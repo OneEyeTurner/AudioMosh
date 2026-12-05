@@ -7,7 +7,7 @@ use common::*;
 use mosh_core::ids::{PeerId, SourceId};
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, join};
 use mosh_core::wire::{ALPN, GuestMsg, HostMsg, MAX_CONTROL_FRAME, RoomSecret, encode_frame};
-use mosh_engine::{Room, RoomTicket};
+use mosh_engine::{Room, RoomEvent, RoomTicket};
 
 /// Long enough for a stream or a dial that is allowed to finish on loopback.
 const BLOCKED: Duration = Duration::from_millis(300);
@@ -89,7 +89,7 @@ async fn idle_connections_cannot_lock_out_a_join() {
     wait_state(&host, |s| s.members.contains_key(&g.me())).await;
     assert!(idle[0].close_reason().is_some(), "oldest was not evicted");
     let newest = idle.last().unwrap();
-    let closed = tokio::time::timeout(Duration::from_secs(3), newest.closed()).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), newest.closed()).await;
     assert!(
         closed.is_ok(),
         "an idle connection outlived the Hello deadline"
@@ -125,6 +125,14 @@ async fn removal_closes_a_guest_that_stopped_reading() {
 #[tokio::test]
 async fn a_refused_join_hears_why() {
     let (host, ticket) = host().await;
+    let bad = Room::join(endpoint().await, &ticket, "a\u{202E}b".into()).await;
+    let err = bad.err().unwrap();
+    assert_eq!(
+        err.downcast_ref::<Reject>(),
+        Some(&Reject::BadName),
+        "{err:#}"
+    );
+
     let taken = Room::join(endpoint().await, &ticket, " HOST ".into()).await;
     let err = taken.err().unwrap();
     assert_eq!(
@@ -237,4 +245,45 @@ async fn a_guest_refuses_incoming_connections() {
     let dialer = endpoint().await;
     let dial = tokio::time::timeout(Duration::from_secs(2), dialer.connect(addr, ALPN)).await;
     assert!(dial.is_ok_and(|r| r.is_err()), "a dial to a guest hung");
+}
+
+/// The host closes a removed guest after a grace period, which can beat `Kicked` on a slow link.
+/// The close code still tells the guest it was kicked.
+#[tokio::test]
+async fn a_close_with_the_kicked_code_reads_as_kicked() {
+    let fake = endpoint().await;
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        secret: RoomSecret([1; 16]),
+    };
+    let (joined, wait_joined) = tokio::sync::oneshot::channel::<()>();
+    let fake_host = tokio::spawn(async move {
+        let conn = fake
+            .accept()
+            .await
+            .unwrap()
+            .accept()
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, recv) = conn.accept_bi().await.unwrap();
+        let mut state = RoomState::default();
+        join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
+        let guest = PeerId(*conn.remote_id().as_bytes());
+        let you = join(&mut state, guest, "ann".into()).unwrap();
+        let welcome = HostMsg::Welcome { you, state };
+        send.write_all(&encode_frame(&welcome)).await.unwrap();
+        wait_joined.await.unwrap();
+        conn.close(3u32.into(), b"kicked");
+        (fake, conn, send, recv)
+    });
+    let mut g = Room::join(endpoint().await, &ticket, "ann".into())
+        .await
+        .unwrap();
+    joined.send(()).unwrap();
+    let _held = fake_host.await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(3), g.next_event())
+        .await
+        .unwrap();
+    assert_eq!(event, Some(RoomEvent::Kicked));
 }

@@ -17,6 +17,9 @@ const STREAM_WINDOW: u32 = 320 * 1024;
 const _: () = assert!(STREAM_WINDOW as usize > MAX_CONTROL_FRAME + 4);
 /// About 100 full-size audio datagrams waiting for the reader. Older ones are dropped first.
 const DATAGRAM_BUFFER: usize = 128 * 1024;
+/// Unacknowledged control data this endpoint keeps per connection: two full frames. The QUIC
+/// default of 10 MB would let a peer that withholds ACKs pin that much in its host.
+const SEND_WINDOW: u64 = 2 * MAX_CONTROL_FRAME as u64;
 
 /// Loads the endpoint secret key from `path`, or creates it (mode 0600 on unix) when missing.
 pub fn load_or_create_identity(path: &Path) -> Result<SecretKey> {
@@ -71,8 +74,8 @@ pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
         .await?)
 }
 
-/// Caps what a peer, with or without the room secret, can make this endpoint buffer. The QUIC
-/// defaults allow 100 streams of each kind at 1.25 MB each.
+/// Caps what a peer, with or without the room secret, can make this endpoint buffer, in either
+/// direction. The QUIC defaults allow 100 streams of each kind at 1.25 MB each, and 10 MB unsent.
 fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_uni_streams(0u32.into())
@@ -80,6 +83,7 @@ fn transport() -> QuicTransportConfig {
         .stream_receive_window(STREAM_WINDOW.into())
         .receive_window(STREAM_WINDOW.into())
         .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
+        .send_window(SEND_WINDOW)
         .build()
 }
 

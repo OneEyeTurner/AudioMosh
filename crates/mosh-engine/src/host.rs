@@ -17,7 +17,7 @@ use crate::router::{Out, Router, Sink};
 use crate::{RoomEvent, now_ms_since};
 
 /// A new connection must deliver its `Hello` within this time.
-const HELLO_DEADLINE: Duration = Duration::from_secs(2);
+const HELLO_DEADLINE: Duration = Duration::from_secs(4);
 /// Connections still owing a `Hello`. One more evicts the oldest, so a flood cannot lock out a
 /// guest that arrives in between.
 const MAX_PENDING: usize = 64;
@@ -27,7 +27,7 @@ const CLOSE_GRACE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(250);
 const CLOSE_BAD_SECRET: u32 = 1;
 const CLOSE_PROTOCOL: u32 = 2;
-const CLOSE_KICKED: u32 = 3;
+pub(crate) const CLOSE_KICKED: u32 = 3;
 const CLOSE_ROOM_ENDED: u32 = 4;
 const CLOSE_REPLACED: u32 = 5;
 

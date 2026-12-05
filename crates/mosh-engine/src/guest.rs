@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::Endpoint;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use mosh_core::ids::{MemberIdx, StreamKey};
 use mosh_core::room::RoomState;
 use mosh_core::wire::{DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
+use crate::host::CLOSE_KICKED;
 use crate::{AudioIn, RoomEvent, RoomTicket};
 use mosh_core::wire::ALPN;
 
@@ -131,7 +132,7 @@ impl Task {
                     let Some(msg) = cmd else { break None };
                     tokio::select! {
                         written = write_msg(&mut send, &msg) => if let Err(e) = written {
-                            break Some(RoomEvent::Disconnected(e.to_string()));
+                            break Some(lost(&conn, e));
                         },
                         _ = &mut stop => break None,
                     }
@@ -144,7 +145,7 @@ impl Task {
                     Ok(Some(HostMsg::Kicked)) => break Some(RoomEvent::Kicked),
                     Ok(Some(HostMsg::Welcome { .. })) => break Some(RoomEvent::Disconnected("host sent a second Welcome".into())),
                     Ok(None) => break Some(RoomEvent::Disconnected("host ended the room".into())),
-                    Err(e) => break Some(RoomEvent::Disconnected(e.to_string())),
+                    Err(e) => break Some(lost(&conn, e)),
                 },
             }
         };
@@ -153,5 +154,16 @@ impl Task {
         }
         conn.close(0u32.into(), b"bye");
         endpoint.close().await;
+    }
+}
+
+/// The event for a connection that failed. The host closes a removed guest after a grace period,
+/// and on a slow link that close can arrive before `Kicked` does, so the close code decides.
+fn lost(conn: &Connection, e: impl std::fmt::Display) -> RoomEvent {
+    match conn.close_reason() {
+        Some(ConnectionError::ApplicationClosed(c)) if c.error_code == CLOSE_KICKED.into() => {
+            RoomEvent::Kicked
+        }
+        _ => RoomEvent::Disconnected(e.to_string()),
     }
 }
