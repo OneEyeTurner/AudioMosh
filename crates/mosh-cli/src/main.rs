@@ -40,7 +40,7 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Host { mode, common } => {
-            let endpoint = open_endpoint(&common).await?;
+            let endpoint = open_endpoint(&common, "identity.key").await?;
             let (room, ticket) = Room::host(endpoint, name(&common)).await?;
             println!("ticket: {ticket}");
             if mode != mosh_core::room::ModeKind::Open {
@@ -51,7 +51,7 @@ async fn main() -> Result<()> {
         Cmd::Join { ticket, common } => {
             // Parsed here, not by clap, so a typo never echoes the ticket into a terminal log.
             let ticket: RoomTicket = ticket.parse().context("that is not a valid ticket")?;
-            let endpoint = open_endpoint(&common).await?;
+            let endpoint = open_endpoint(&common, "join.key").await?;
             let room = Room::join(endpoint, &ticket, name(&common)).await?;
             run(room, common).await?;
         }
@@ -82,10 +82,12 @@ fn config_dir() -> Result<PathBuf> {
     dir.context("no config directory: pass --identity")
 }
 
-async fn open_endpoint(c: &Common) -> Result<mosh_engine::Endpoint> {
+/// `join` defaults to its own key file: iroh refuses to connect an endpoint to itself, so a host
+/// and a guest on one machine need distinct identities.
+async fn open_endpoint(c: &Common, default_key: &str) -> Result<mosh_engine::Endpoint> {
     let path = match &c.identity {
         Some(p) => p.clone(),
-        None => config_dir()?.join("audiomosh/identity.key"),
+        None => config_dir()?.join("audiomosh").join(default_key),
     };
     bind(load_or_create_identity(&path)?, c.relays.into()).await
 }

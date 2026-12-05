@@ -10,6 +10,15 @@ use std::process::{Child, Command, Stdio};
 const MOSH: &str = env!("CARGO_BIN_EXE_mosh");
 const DURATION: &str = "30";
 
+/// `mosh` with its config dir, and so its default identity files, inside `dir`.
+fn mosh(dir: &Path) -> Command {
+    let mut c = Command::new(MOSH);
+    for var in ["XDG_CONFIG_HOME", "HOME", "APPDATA"] {
+        c.env(var, dir);
+    }
+    c
+}
+
 /// Kills the process on drop, so a failed assertion never leaves a `mosh` running.
 struct KillOnDrop(Child);
 
@@ -20,14 +29,14 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// The P6 plan's commands, with no `--identity`, as a user on one machine runs them.
 fn two_processes(relays: &str) {
     let dir = std::env::temp_dir().join(format!("mosh-live-{}-{relays}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let key = |n: &str| dir.join(n).to_string_lossy().into_owned();
     let wav = dir.join("out.wav");
 
     let mut host = KillOnDrop(
-        Command::new(MOSH)
+        mosh(&dir)
             .args([
                 "host",
                 "--publish",
@@ -37,7 +46,6 @@ fn two_processes(relays: &str) {
                 "--relays",
                 relays,
             ])
-            .args(["--identity", &key("host.key")])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -53,7 +61,7 @@ fn two_processes(relays: &str) {
         .to_owned();
     assert!(ticket.starts_with("mosh1"));
 
-    let guest = Command::new(MOSH)
+    let guest = mosh(&dir)
         .args([
             "join",
             &ticket,
@@ -61,7 +69,6 @@ fn two_processes(relays: &str) {
             &format!("wav:{}", wav.display()),
         ])
         .args(["--duration", DURATION, "--relays", relays])
-        .args(["--identity", &key("guest.key")])
         .output()
         .unwrap();
     assert!(

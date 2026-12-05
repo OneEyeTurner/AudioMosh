@@ -159,7 +159,7 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 ## Security
 
 - **Transport.** iroh QUIC uses TLS 1.3 with Ed25519 endpoint keys. Traffic is end-to-end encrypted. Relays forward ciphertext only.
-- **Identity.** Each install keeps one endpoint secret key in the app config directory, so a friend's `PeerId` stays stable across sessions.
+- **Identity.** Each install keeps one endpoint secret key in the app config directory, so a friend's `PeerId` stays stable across sessions. The `mosh` CLI keeps a second key, `join.key`, for `join`. iroh refuses to connect an endpoint to itself, so a host and a guest on one machine need distinct keys.
 - **Joining.** A ticket is the host's endpoint address plus a random 128-bit room secret, encoded as text with a `mosh1` prefix. A guest sends the secret in `Hello`. The host compares it in constant time and closes the connection on mismatch. Anyone holding the ticket can join, so share it only with the group. The host can kick.
 - **Untrusted input.** Everything a peer sends is parsed at the boundary with size limits: control frames 256 KiB, names 32 characters, labels 64 characters, queue 200 entries, members 16. The host drops datagrams that are malformed, oversized, or for a source the sender has not published. The host caps forwarding per source at 100 packets per second, so one member cannot use fan-out to flood the room.
 - **Files.** Peers never send file paths. A queue entry is a title and an owner. Only the owner's engine knows which local file it maps to.

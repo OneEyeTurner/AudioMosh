@@ -56,7 +56,7 @@ pub struct Common {
     /// Seconds to stay, default until Ctrl-C.
     #[arg(long)]
     pub duration: Option<f64>,
-    /// Secret key file, default <config dir>/audiomosh/identity.key.
+    /// Secret key file, default <config dir>/audiomosh/identity.key, or join.key for `join`.
     #[arg(long)]
     pub identity: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = RelayArg::Default)]
