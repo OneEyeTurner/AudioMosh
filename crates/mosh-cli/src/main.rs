@@ -111,6 +111,12 @@ fn describe(s: &RoomState) -> String {
 }
 
 async fn run(room: Room, c: Common) -> Result<()> {
+    if matches!(c.output, args::OutputSpec::Device(_)) && capture::discord_share_active() {
+        eprintln!(
+            "warning: a Discord screen share with audio may be capturing every output stream, \
+             so the call would hear this room"
+        );
+    }
     let session = Session::start(room, c.output.clone().into())?;
     session.listen(c.listen.clone());
     for (i, p) in c.publish.iter().enumerate() {
