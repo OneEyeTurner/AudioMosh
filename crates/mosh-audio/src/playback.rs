@@ -15,8 +15,10 @@ use thiserror::Error;
 
 use crate::receive::{Mixer, ReceiveError, StreamStats};
 
-/// Ring depth in 10 ms mix blocks.
+/// Ring depth in 10 ms mix blocks when the device period is small.
 const RING_BLOCKS: usize = 4;
+/// The largest device period the ring holds twice. Native ALSA's default periods reach 2048 frames.
+const MAX_PERIOD_FRAMES: usize = 8192;
 const STATS_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Error)]
@@ -31,6 +33,10 @@ pub enum PlaybackError {
     SampleFormat(SampleFormat),
     #[error("device has no channels")]
     NoChannels,
+    #[error(
+        "shortcut: the device period of {0} frames is more than the output ring holds twice, raise MAX_PERIOD_FRAMES"
+    )]
+    Period(usize),
     #[error(transparent)]
     Receive(#[from] ReceiveError),
     #[error("mix thread: {0}")]
@@ -126,8 +132,8 @@ impl Playback {
             return Err(PlaybackError::NoChannels);
         }
         let mixer = Mixer::new(config.sample_rate)?;
-        let block = mixer.block_frames() * CHANNELS;
-        let (producer, consumer) = RingBuffer::<f32>::new(block * RING_BLOCKS);
+        let block_frames = mixer.block_frames();
+        let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity(block_frames));
         let device_underruns = Arc::new(AtomicU64::new(0));
 
         let stream = match format {
@@ -137,6 +143,7 @@ impl Playback {
             SampleFormat::U16 => build::<u16>(&dev, config, consumer, &device_underruns)?,
             other => return Err(PlaybackError::SampleFormat(other)),
         };
+        let depth = ring_depth(stream.buffer_size().ok(), block_frames)?;
 
         let (commands, rx) = mpsc::channel();
         let stats = SharedStats::default();
@@ -145,7 +152,7 @@ impl Playback {
             let (stats, stop) = (stats.clone(), stop.clone());
             thread::Builder::new()
                 .name("mosh-mix".into())
-                .spawn(move || mix_loop(mixer, rx, producer, stats, stop))?
+                .spawn(move || mix_loop(mixer, rx, producer, depth, stats, stop))?
         };
         let playback = Playback {
             stream,
@@ -216,10 +223,41 @@ fn fill<T: SizedSample + FromSample<f32>>(
     !dry
 }
 
+/// Ring size in samples for mix blocks of `block_frames`.
+fn ring_capacity(block_frames: usize) -> usize {
+    (2 * MAX_PERIOD_FRAMES).max(RING_BLOCKS * block_frames) * CHANNELS
+}
+
+/// Samples the mix thread keeps in the ring: two device periods, so every callback finds a full period, and at least
+/// `RING_BLOCKS` blocks, the latency when the period is smaller or unknown.
+fn ring_depth(period_frames: Option<u32>, block_frames: usize) -> Result<usize> {
+    let period = period_frames.map_or(0, |p| p as usize);
+    if period > MAX_PERIOD_FRAMES {
+        return Err(PlaybackError::Period(period));
+    }
+    Ok((2 * period).max(RING_BLOCKS * block_frames) * CHANNELS)
+}
+
+/// Mixes one block into the ring if it then holds at most `depth` samples. Returns false when there is no room.
+fn mix_block(mixer: &mut Mixer, ring: &mut Producer<f32>, block: &mut [f32], depth: usize) -> bool {
+    if ring.buffer().capacity() - ring.slots() + block.len() > depth {
+        return false;
+    }
+    mixer.render(block);
+    if let Ok(mut chunk) = ring.write_chunk(block.len()) {
+        let (a, b) = chunk.as_mut_slices();
+        a.copy_from_slice(&block[..a.len()]);
+        b.copy_from_slice(&block[a.len()..]);
+        chunk.commit_all();
+    }
+    true
+}
+
 fn mix_loop(
     mut mixer: Mixer,
     commands: Receiver<Command>,
     mut ring: Producer<f32>,
+    depth: usize,
     stats: SharedStats,
     stop: Arc<AtomicBool>,
 ) {
@@ -238,16 +276,8 @@ fn mix_loop(
             *stats.lock().unwrap_or_else(|e| e.into_inner()) = mixer.stats();
             last_stats = Instant::now();
         }
-        if ring.slots() < block.len() {
+        if !mix_block(&mut mixer, &mut ring, &mut block, depth) {
             thread::sleep(Duration::from_millis(2));
-            continue;
-        }
-        mixer.render(&mut block);
-        if let Ok(mut chunk) = ring.write_chunk(block.len()) {
-            let (a, b) = chunk.as_mut_slices();
-            a.copy_from_slice(&block[..a.len()]);
-            b.copy_from_slice(&block[a.len()..]);
-            chunk.commit_all();
         }
     }
 }
@@ -273,6 +303,30 @@ mod tests {
         let mut out = [0.0f32; 4];
         assert!(fill(&mut out, 2, &mut ring));
         assert_eq!(out, [1.0, -1.0, 2.0, -2.0]);
+    }
+
+    #[test]
+    fn the_ring_covers_a_2048_frame_alsa_period_and_keeps_40_ms_for_small_ones() {
+        let mut mixer = Mixer::new(48_000).unwrap();
+        let frames = mixer.block_frames();
+        let (mut mix, mut ring) = RingBuffer::<f32>::new(ring_capacity(frames));
+        let depth = ring_depth(Some(2048), frames).unwrap();
+        let (mut block, mut period) = (vec![0.0; frames * CHANNELS], vec![0.0f32; 2048 * CHANNELS]);
+        // The mix thread tops the ring up between callbacks.
+        for _ in 0..10 {
+            while mix_block(&mut mixer, &mut mix, &mut block, depth) {}
+            assert!(
+                fill(&mut period, CHANNELS, &mut ring),
+                "a 2048-frame callback ran dry"
+            );
+        }
+        let small = 4 * frames * CHANNELS;
+        assert_eq!(ring_depth(Some(256), frames).unwrap(), small);
+        assert_eq!(ring_depth(None, frames).unwrap(), small);
+        assert!(matches!(
+            ring_depth(Some(1 << 20), frames),
+            Err(PlaybackError::Period(_))
+        ));
     }
 
     /// Opens the device named by `MOSH_TEST_DEVICE`, waits 6 s so a caller can check the routing, then streams 6 s of
