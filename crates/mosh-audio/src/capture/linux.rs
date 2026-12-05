@@ -118,9 +118,12 @@ impl Graph {
         false
     }
 
-    /// Records a client's info props. pipewire-pulse connects on behalf of its own clients, so
-    /// their socket pid is pipewire-pulse's, and the pid the pulse client reports is the only
-    /// one there is. Every other client's pid comes from its socket, which it cannot spoof.
+    /// Records a client's info props. A native client's pid is its socket pid, which the server
+    /// reads from the socket. pipewire-pulse connects on behalf of its own clients, so their
+    /// socket pid is pipewire-pulse's, and the pid the pulse client reports is the only one there
+    /// is. Every other prop, `client.api` included, is what the client says about itself: a
+    /// native client can claim to be a pulse client and report any pid. That is a courtesy, not a
+    /// security boundary.
     fn client_info(&mut self, id: u32, props: &DictRef) {
         let pid_key = match props.get("client.api") {
             Some("pipewire-pulse") => "application.process.id",

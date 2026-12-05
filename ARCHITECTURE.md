@@ -140,7 +140,7 @@ The output callback never locks, allocates or blocks.
 pub enum CaptureTarget { Apps(Vec<AppRef>), EverythingExcept(Vec<AppRef>), Device(DeviceRef) }
 ```
 
-Apps are matched by `application.process.binary`, then `application.name`. On Linux no node carries a process id or binary on its registry global, so both come from the info of the stream's PipeWire client. A native client's pid is its socket pid, which it cannot spoof. A pipewire-pulse client's socket pid is pipewire-pulse's own, so its pid is the one the pulse client reports. A stream counts as an app only once its client's info has arrived, so AudioMosh's own playback never passes for a foreign app.
+Apps are matched by `application.process.binary`, then `application.name`. On Linux no node carries a process id or binary on its registry global, so both come from the info of the stream's PipeWire client. A native client's pid is its socket pid, which the server reads from the socket. A pipewire-pulse client's socket pid is pipewire-pulse's own, so its pid is the one the pulse client reports. Everything else a client says about itself, `client.api` included, is a courtesy, not a security boundary: a native client can claim to be a pulse client and report any pid. A stream counts as an app only once its client's info has arrived, so AudioMosh's own playback never passes for a foreign app.
 
 On Linux, a prototype on 2026-12-05 recorded a 440 Hz tone at full level from an app that played into a silent null sink, through a capture stream targeting the app's node serial.
 
