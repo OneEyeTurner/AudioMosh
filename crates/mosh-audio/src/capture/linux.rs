@@ -59,6 +59,8 @@ struct Stream {
 struct Proc {
     pid: Option<u32>,
     binary: Option<String>,
+    /// AudioMosh's own client, so none of its streams is an app.
+    own: bool,
 }
 
 /// Mirror of the registry objects capture cares about.
@@ -70,6 +72,7 @@ struct Graph {
     ports: HashMap<u32, Port>,
     own_name: String,
     own: Option<u32>,
+    own_pid: u32,
 }
 
 impl Graph {
@@ -124,16 +127,21 @@ impl Graph {
     /// is. Every other prop, `client.api` included, is what the client says about itself: a
     /// native client can claim to be a pulse client and report any pid. That is a courtesy, not a
     /// security boundary.
+    ///
+    /// The client is AudioMosh's own when either pid is `own_pid`. Inside a pid namespace the
+    /// server reads AudioMosh's host pid from the socket, and only the pid it reports is the one
+    /// AudioMosh knows. A foreign client that reports AudioMosh's pid, by spoofing or from
+    /// another pid namespace, is hidden too.
     fn client_info(&mut self, id: u32, props: &DictRef) {
-        let pid_key = match props.get("client.api") {
-            Some("pipewire-pulse") => "application.process.id",
-            _ => "pipewire.sec.pid",
-        };
+        let pid = |key| -> Option<u32> { props.get(key)?.parse().ok() };
+        let (socket, reported) = (pid("pipewire.sec.pid"), pid("application.process.id"));
+        let pulse = props.get("client.api") == Some("pipewire-pulse");
         self.clients.insert(
             id,
             Proc {
-                pid: props.get(pid_key).and_then(|p| p.parse().ok()),
+                pid: if pulse { reported } else { socket },
                 binary: props.get("application.process.binary").map(str::to_owned),
+                own: [socket, reported].contains(&Some(self.own_pid)),
             },
         );
     }
@@ -161,13 +169,14 @@ impl Graph {
         );
     }
 
-    /// App streams whose node info and client info have both arrived. Until then a stream is no
-    /// app, so AudioMosh's own playback never passes for a foreign app while its pid is unknown.
+    /// App streams whose node info and client info have both arrived, AudioMosh's own left out.
+    /// Until both arrive a stream is no app, so AudioMosh's own playback never passes for a
+    /// foreign app while its pids are unknown.
     fn apps(&self) -> Vec<AppInfo> {
         self.streams
             .iter()
             .filter_map(|(&node, s)| {
-                let p = self.clients.get(&s.client?)?;
+                let p = self.clients.get(&s.client?).filter(|p| !p.own)?;
                 Some(AppInfo {
                     node,
                     name: s.name.clone(),
@@ -224,7 +233,6 @@ struct State {
     links: HashMap<(u32, u32), Link>,
     core: pw::core::CoreRc,
     target: CaptureTarget,
-    own_pid: u32,
 }
 
 impl State {
@@ -235,7 +243,7 @@ impl State {
         let apps = self.graph.apps();
         let want = wanted_links(
             &self.graph,
-            &selected(&apps, &self.target, self.own_pid),
+            &selected(&apps, &self.target, self.graph.own_pid),
             own,
         );
         let stale: Vec<_> = self
@@ -442,7 +450,10 @@ fn watch<S: Mirror + 'static>(
 
 fn snapshot() -> Result<Graph, CaptureError> {
     let conn = Conn::new()?;
-    let graph = Rc::new(RefCell::new(Graph::default()));
+    let graph = Rc::new(RefCell::new(Graph {
+        own_pid: std::process::id(),
+        ..Graph::default()
+    }));
     let _watch = watch(&conn.core, &graph)?;
     // The first roundtrip lists the globals, the second brings the info of those it bound.
     conn.roundtrip()?;
@@ -567,6 +578,7 @@ fn run(
 
     let graph = Graph {
         own_name,
+        own_pid,
         ..Graph::default()
     };
     let state = Rc::new(RefCell::new(State {
@@ -574,7 +586,6 @@ fn run(
         links: HashMap::new(),
         core: core.clone(),
         target,
-        own_pid,
     }));
     let registry = if device {
         None
@@ -764,6 +775,30 @@ mod tests {
             (a.pid, a.binary.as_deref()),
             (Some(552158), Some("wine64-preloader"))
         );
+    }
+
+    /// AudioMosh in a pid namespace: the server reads its host pid, it knows its namespace pid.
+    #[test]
+    fn own_client_is_known_by_either_pid() {
+        let mut g = Graph {
+            own_pid: 3,
+            ..Graph::default()
+        };
+        game(&mut g);
+        let node = props(&[
+            ("client.id", "300"),
+            ("node.name", "AudioMosh"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(301, &ObjectType::Node, node.dict());
+        g.node_info(301, node.dict());
+        let client = props(&[
+            ("pipewire.sec.pid", "9000"),
+            ("application.process.id", "3"),
+        ]);
+        g.client_info(300, client.dict());
+        let nodes: Vec<_> = g.apps().iter().map(|a| a.node).collect();
+        assert_eq!(nodes, [202]);
     }
 
     #[test]
