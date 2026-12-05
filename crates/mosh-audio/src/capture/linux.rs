@@ -1256,6 +1256,101 @@ mod private {
         stops_on_its_own(open(CaptureTarget::Apps(vec![])).unwrap());
     }
 
+    /// A null sink whose monitor ports put out FL and FR: an app that plays silence. The pw-cli
+    /// child owns it and keeps it while its stdin is open.
+    fn silent_app(name: &str) -> Child {
+        let mut app = Command::new("pw-cli")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        writeln!(
+            app.stdin.as_mut().unwrap(),
+            "create-node adapter {{ factory.name=support.null-audio-sink node.name={name} \
+             media.class=Stream/Output/Audio audio.position=[FL FR] \
+             adapter.auto-port-config={{ mode=dsp monitor=true control=false position=preserve }} }}"
+        )
+        .unwrap();
+        app
+    }
+
+    /// An app stream on a connection of this process, as AudioMosh's own playback makes one. It
+    /// lives as long as the result.
+    fn own_stream(name: &str) -> (pipewire::node::Node, super::Conn) {
+        let conn = super::Conn::new().unwrap();
+        let node = conn
+            .core
+            .create_object::<pipewire::node::Node>(
+                "adapter",
+                &pipewire::properties::properties! {
+                    "factory.name" => "support.null-audio-sink",
+                    "node.name" => name,
+                    "media.class" => "Stream/Output/Audio",
+                    "audio.position" => "[FL FR]",
+                },
+            )
+            .unwrap();
+        conn.roundtrip().unwrap();
+        (node, conn)
+    }
+
+    fn node_exists(name: &str) -> bool {
+        let out = Command::new("pw-cli")
+            .args(["ls", "Node"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("node.name = \"{name}\""))
+    }
+
+    const IN_PID_NAMESPACE: &str = "MOSH_IN_PID_NAMESPACE";
+
+    /// AudioMosh in a pid namespace (firejail, Flatpak, a container) against a daemon outside it.
+    /// The server sees AudioMosh's host pid, while `std::process::id()` is its namespace pid.
+    #[test]
+    #[ignore]
+    fn own_stream_in_a_pid_namespace_is_no_app() {
+        const TEST: &str = "own_stream_in_a_pid_namespace_is_no_app";
+        if std::env::var_os(IN_PID_NAMESPACE).is_none() {
+            let Some(_daemon) = private_daemon(TEST) else {
+                return;
+            };
+            let status = Command::new("unshare")
+                .arg("-Urpf")
+                .arg(std::env::current_exe().unwrap())
+                .args(only(TEST))
+                .env(IN_PID_NAMESPACE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{TEST} failed in its pid namespace");
+            return;
+        }
+        let _own = own_stream("mosh-own");
+        let mut other = silent_app("mosh-other");
+        until("the other app exists", || node_exists("mosh-other"));
+        assert!(node_exists("mosh-own"));
+        let listed: Vec<_> = super::super::list_apps()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        let apps = super::list_apps().unwrap();
+        let picked = super::super::selected(
+            &apps,
+            &CaptureTarget::EverythingExcept(vec![]),
+            std::process::id(),
+        );
+        let picked: Vec<_> = apps
+            .iter()
+            .filter(|a| picked.contains(&a.node))
+            .map(|a| a.name.as_str())
+            .collect();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert_eq!(listed, ["mosh-other"], "apps listed");
+        assert_eq!(picked, ["mosh-other"], "apps everything-except links");
+    }
+
     fn link_count() -> usize {
         let out = Command::new("pw-cli")
             .args(["ls", "Link"])
@@ -1281,21 +1376,7 @@ mod private {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        // A null sink whose monitor ports put out FL and FR: an app that plays silence. pw-cli
-        // owns it and keeps it while its stdin is open.
-        let mut app = Command::new("pw-cli")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        writeln!(
-            app.stdin.as_mut().unwrap(),
-            "create-node adapter {{ factory.name=support.null-audio-sink node.name=mosh-silent \
-             media.class=Stream/Output/Audio audio.position=[FL FR] \
-             adapter.auto-port-config={{ mode=dsp monitor=true control=false position=preserve }} }}"
-        )
-        .unwrap();
+        let mut app = silent_app("mosh-silent");
         until("the app is listed", || {
             super::list_apps()
                 .unwrap()
