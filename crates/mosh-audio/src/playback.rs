@@ -58,7 +58,7 @@ pub fn list_output_devices() -> Result<Vec<String>> {
 enum Command {
     Packet(StreamKey, u32, Vec<u8>),
     Gain(StreamKey, f32),
-    Retain(Vec<StreamKey>),
+    Subscribe(Vec<StreamKey>),
 }
 
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
@@ -81,8 +81,9 @@ impl PlaybackHandle {
         let _ = self.commands.send(Command::Gain(stream, gain));
     }
 
-    pub fn retain(&self, keep: &[StreamKey]) {
-        let _ = self.commands.send(Command::Retain(keep.to_vec()));
+    /// Plays only these streams. Packets for any other stream are dropped.
+    pub fn subscribe(&self, streams: &[StreamKey]) {
+        let _ = self.commands.send(Command::Subscribe(streams.to_vec()));
     }
 
     /// Per-stream stats, refreshed about every 100 ms.
@@ -268,7 +269,7 @@ fn mix_loop(
             match commands.try_recv() {
                 Ok(Command::Packet(s, seq, p)) => mixer.push_packet(s, seq, p),
                 Ok(Command::Gain(s, g)) => mixer.set_gain(s, g),
-                Ok(Command::Retain(keep)) => mixer.retain(&keep),
+                Ok(Command::Subscribe(streams)) => mixer.subscribe(&streams),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
@@ -347,6 +348,7 @@ mod tests {
             member: MemberIdx(1),
             source: SourceId(0),
         };
+        handle.subscribe(&[key]);
         // Silent lead-in: check where the stream is routed before any sound plays.
         thread::sleep(Duration::from_secs(6));
         let tone = std::env::var_os("MOSH_TEST_TONE").is_some();
