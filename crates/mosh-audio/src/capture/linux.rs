@@ -722,4 +722,36 @@ mod live {
             "capture ports or links remain"
         );
     }
+
+    /// Read-only: lists the session's app streams and creates nothing, so it is safe while
+    /// another app captures every stream.
+    #[test]
+    #[ignore]
+    fn session_apps_have_pids_and_no_virtual_streams() {
+        let apps = super::super::list_apps().unwrap();
+        let picked = selected(
+            &apps,
+            &CaptureTarget::EverythingExcept(super::super::default_exclusions()),
+            std::process::id(),
+        );
+        for a in &apps {
+            println!("{a:?} picked={}", picked.contains(&a.node));
+        }
+        for a in &apps {
+            let pid = a.pid.unwrap_or_else(|| panic!("no pid: {a:?}"));
+            assert!(
+                std::path::Path::new(&format!("/proc/{pid}")).exists(),
+                "pid of a dead process: {a:?}"
+            );
+            // Loopback, filter-chain, echo-cancel and combine-stream outputs re-emit a sink's mix.
+            let info = Command::new("pw-cli")
+                .args(["info", &a.node.to_string()])
+                .output()
+                .expect("pw-cli");
+            assert!(
+                !String::from_utf8_lossy(&info.stdout).contains("node.link-group"),
+                "virtual stream listed: {a:?}"
+            );
+        }
+    }
 }
