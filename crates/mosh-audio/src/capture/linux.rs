@@ -525,9 +525,23 @@ mod live {
         _lock: std::sync::MutexGuard<'static, ()>,
     }
 
+    /// Panics when another app captures every new output stream. Discord's screen share with
+    /// audio creates `discord_capture` nodes that link to each new stream, including test
+    /// players on a null sink, so a test tone would reach the owner's Discord call.
+    pub(crate) fn assert_no_foreign_capture() {
+        let dump = Command::new("pw-dump").output().expect("pw-dump");
+        let dump = String::from_utf8_lossy(&dump.stdout);
+        assert!(
+            !dump.contains("\"discord_capture\""),
+            "refusing to play test audio: a Discord screen share with audio is capturing every \
+             output stream (discord_capture nodes exist). Stop the share and rerun."
+        );
+    }
+
     impl Rig {
         fn new() -> Self {
             let lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            assert_no_foreign_capture();
             let out = Command::new("pactl")
                 .args([
                     "load-module",
