@@ -101,10 +101,11 @@ async fn open_endpoint(c: &Common, default_key: &str) -> Result<mosh_engine::End
     bind(load_or_create_identity(&path)?, c.relays.into()).await
 }
 
+/// Names come from peers, so they are escaped: a hostile host can send any state to a guest.
 fn describe(s: &RoomState) -> String {
     let who = |k: mosh_core::ids::StreamKey| {
         let name = s.members.get(&k.member).map_or("?", |m| m.name.as_str());
-        format!("{name}:{}", k.source.0)
+        format!("{}:{}", name.escape_debug(), k.source.0)
     };
     let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
     let stage = s.stage.map_or("none".into(), who);
@@ -184,4 +185,37 @@ async fn stop_signal() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+    use mosh_core::room::Member;
+
+    #[test]
+    fn peer_names_cannot_drive_the_terminal() {
+        // Sets the terminal title, then clears the screen.
+        let name = "\x1b]0;pwned\x07\x1b[2J";
+        let s = RoomState {
+            members: [(
+                MemberIdx(0),
+                Member {
+                    peer: PeerId([0; 32]),
+                    name: name.into(),
+                    sources: Default::default(),
+                    vote: None,
+                },
+            )]
+            .into(),
+            stage: Some(StreamKey {
+                member: MemberIdx(0),
+                source: SourceId(0),
+            }),
+            ..Default::default()
+        };
+        let line = describe(&s);
+        assert!(!line.contains(['\x1b', '\x07']), "{line:?}");
+        assert!(line.contains("pwned"), "{line:?}");
+    }
 }
