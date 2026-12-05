@@ -82,7 +82,10 @@ impl StreamPlayer {
             FixedAsync::Output,
         )?;
         Ok(Self {
-            jitter: JitterBuffer::new(),
+            // `pop` skips whatever is pending past the target, so a stream resumes at the target after an outage.
+            // shortcut: a backlog flushed over several 10 ms blocks can stay pending on top of a full queue, up to
+            // 200 ms late, so trim against queue plus pending if real links flush that way.
+            jitter: JitterBuffer::new(TARGET_PACKETS),
             decoder: OpusDecoder::new()?,
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
             drift: DriftController::new(TARGET_FRAMES, SAMPLE_RATE),
@@ -139,12 +142,6 @@ impl StreamPlayer {
     /// Adds nothing until the queue first reaches the target, and again after an underrun.
     pub fn render(&mut self, out: &mut [f32]) {
         assert_eq!(out.len(), self.block_frames * CHANNELS, "wrong block size");
-        // Resume at the target delay from the newest packets, not from the gap or backlog the underrun left.
-        // shortcut: a backlog still arriving after playback resumes (a stall flushed over several blocks) plays late,
-        // so trim against queue plus backlog while playing too if real links flush that way.
-        if !self.playing && self.jitter.catch_up(TARGET_PACKETS) {
-            self.queue.clear();
-        }
         self.decode_ahead();
         let queued = self.queue.len() / CHANNELS;
         if !self.playing {

@@ -130,7 +130,7 @@ Fixed format on the wire: 48 kHz, stereo, 20 ms frames (960 samples per channel)
 
 **Receive, per stream:** `JitterBuffer` (reorders by `seq`, reports `Packet`, `Lost` or `NotYet`), Opus decode (`Lost` uses FEC from the next packet when present, else PLC), PCM queue, drift-corrected resample to the device rate, mix of all subscribed streams, SPSC ring, `cpal` output callback.
 
-**Resume.** After an underrun, a stream resumes at the target delay from its newest packets. It skips the stale gap or backlog in the jitter buffer instead of playing it late, because drift correction recovers only 5 ms per second.
+**Stalls.** When more than the 200 ms target is pending in the jitter buffer after an outage or a stall, `pop` skips the older sequences and the gap before the next held packet. Playback resumes at the target delay instead of playing the backlog late, because drift correction recovers only 5 ms per second. A jump of more than 64 sequences resyncs only after the next sequence confirms it, so one stray packet cannot reset a stream.
 
 **Drift.** Sender and receiver sound cards never run at exactly the same rate. Each stream's `DriftController` reads its smoothed PCM queue fill and returns a resample ratio within ±0.5% that steers the fill back to the target. This is a pure function in the core, tested with simulated clocks that disagree by up to 0.1%.
 
