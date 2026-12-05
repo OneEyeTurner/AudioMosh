@@ -95,7 +95,7 @@ Mode rules:
 - **RoundRobin.** The stage rotates through publishing members in `MemberIdx` order every `turn_ms`.
 - **Queue.** The stage follows the head of the queue. The entry's owner plays the file on its reserved queue source. The owner sends `TrackEnded` at the end. `Skip` pops the head. Entries of a member who leaves are dropped. Queue intents work in every mode. Only the stage following the queue needs `Queue` mode.
 
-Every mutation goes through `join`, `leave`, `apply` or `tick`, and each one that changes state increments `epoch`. Removing a source or member clears the stage and any votes that point at it.
+Every mutation goes through `join`, `leave`, `apply` or `tick`, and each one that changes state increments `epoch`. Removing a source or member clears any votes that point at it, and a stage that pointed at it is recomputed by the mode rules above: Open and RoundRobin move it to another published stream, Elected to the vote winner, Queue to the head's queue source. It clears when the mode finds no published stream.
 
 Solo and mix are local. A listener's subscription set decides what the host forwards to it: by default `[stage]`, in solo one chosen stream, in mix several. Per-stream volume is local too.
 
