@@ -1,4 +1,5 @@
 //! Output device: a real-time callback fed from an SPSC ring by a mix thread.
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -69,6 +70,7 @@ pub struct PlaybackHandle {
     commands: Sender<Command>,
     stats: SharedStats,
     device_underruns: Arc<AtomicU64>,
+    device_errors: Arc<AtomicU64>,
 }
 
 impl PlaybackHandle {
@@ -94,6 +96,11 @@ impl PlaybackHandle {
     /// Output callbacks that found the ring empty.
     pub fn device_underruns(&self) -> u64 {
         self.device_underruns.load(Ordering::Relaxed)
+    }
+
+    /// Errors the output device reported, such as ALSA xruns.
+    pub fn device_errors(&self) -> u64 {
+        self.device_errors.load(Ordering::Relaxed)
     }
 }
 
@@ -136,12 +143,14 @@ impl Playback {
         let block_frames = mixer.block_frames();
         let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity(block_frames));
         let device_underruns = Arc::new(AtomicU64::new(0));
+        let device_errors = Arc::new(AtomicU64::new(0));
+        let counters = (&device_underruns, &device_errors);
 
         let stream = match format {
-            SampleFormat::F32 => build::<f32>(&dev, config, consumer, &device_underruns)?,
-            SampleFormat::I16 => build::<i16>(&dev, config, consumer, &device_underruns)?,
-            SampleFormat::I32 => build::<i32>(&dev, config, consumer, &device_underruns)?,
-            SampleFormat::U16 => build::<u16>(&dev, config, consumer, &device_underruns)?,
+            SampleFormat::F32 => build::<f32>(&dev, config, consumer, counters)?,
+            SampleFormat::I16 => build::<i16>(&dev, config, consumer, counters)?,
+            SampleFormat::I32 => build::<i32>(&dev, config, consumer, counters)?,
+            SampleFormat::U16 => build::<u16>(&dev, config, consumer, counters)?,
             other => return Err(PlaybackError::SampleFormat(other)),
         };
         let depth = ring_depth(stream.buffer_size().ok(), block_frames)?;
@@ -166,6 +175,7 @@ impl Playback {
             commands,
             stats,
             device_underruns,
+            device_errors,
         };
         Ok((playback, handle))
     }
@@ -175,13 +185,13 @@ fn build<T>(
     dev: &cpal::Device,
     config: StreamConfig,
     mut ring: Consumer<f32>,
-    underruns: &Arc<AtomicU64>,
+    (underruns, errors): (&Arc<AtomicU64>, &Arc<AtomicU64>),
 ) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
     let channels = usize::from(config.channels);
-    let underruns = underruns.clone();
+    let (underruns, errors) = (underruns.clone(), errors.clone());
     let stream = dev.build_output_stream(
         config,
         move |data: &mut [T], _| {
@@ -189,7 +199,10 @@ where
                 underruns.fetch_add(1, Ordering::Relaxed);
             }
         },
-        |e| eprintln!("audio output error: {e}"),
+        // Runs on the audio thread: count, and let `PlaybackHandle::device_errors` report it.
+        move |_| {
+            errors.fetch_add(1, Ordering::Relaxed);
+        },
         None,
     )?;
     Ok(stream)
@@ -364,9 +377,10 @@ mod tests {
             );
         }
         println!(
-            "stats: {:?}, device underruns {}",
+            "stats: {:?}, device underruns {}, device errors {}",
             handle.stats(),
-            handle.device_underruns()
+            handle.device_underruns(),
+            handle.device_errors()
         );
     }
 }
