@@ -11,8 +11,10 @@ use pw::link::Link;
 use pw::properties::properties;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
+use pw::spa::utils::dict::DictRef;
 use pw::types::ObjectType;
 use rtrb::Producer;
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -44,10 +46,24 @@ struct Port {
     chan: Chan,
 }
 
+/// An app output stream, as its registry global describes it.
+struct Stream {
+    client: Option<u32>,
+    name: String,
+    node_name: String,
+}
+
+/// The process behind a PipeWire client.
+struct Proc {
+    pid: Option<u32>,
+    binary: Option<String>,
+}
+
 /// Mirror of the registry objects capture cares about.
 #[derive(Default)]
 struct Graph {
-    apps: BTreeMap<u32, AppInfo>,
+    streams: BTreeMap<u32, Stream>,
+    clients: HashMap<u32, Proc>,
     sources: BTreeMap<u32, String>,
     ports: HashMap<u32, Port>,
     own_name: String,
@@ -55,8 +71,11 @@ struct Graph {
 }
 
 impl Graph {
-    fn add(&mut self, id: u32, ty: &ObjectType, props: &pw::spa::utils::dict::DictRef) {
+    /// Records a registry global. Returns true when the object's info props are needed too: no
+    /// global carries a process id or binary, only a client's info does.
+    fn add(&mut self, id: u32, ty: &ObjectType, props: &DictRef) -> bool {
         match ty {
+            ObjectType::Client => return true,
             ObjectType::Node => {
                 let node_name = props.get("node.name").unwrap_or_default().to_owned();
                 match props.get("media.class") {
@@ -65,18 +84,13 @@ impl Graph {
                             .get("application.name")
                             .unwrap_or(&node_name)
                             .to_owned();
-                        let binary = props.get("application.process.binary").map(str::to_owned);
-                        let pid = props
-                            .get("application.process.id")
-                            .and_then(|p| p.parse().ok());
-                        self.apps.insert(
+                        let client = props.get("client.id").and_then(|c| c.parse().ok());
+                        self.streams.insert(
                             id,
-                            AppInfo {
-                                node: id,
+                            Stream {
+                                client,
                                 name,
                                 node_name,
-                                binary,
-                                pid,
                             },
                         );
                     }
@@ -94,7 +108,7 @@ impl Graph {
                     props.get("node.id").and_then(|n| n.parse().ok()),
                     props.get("port.direction"),
                 ) else {
-                    return;
+                    return false;
                 };
                 let chan = match props.get("audio.channel") {
                     Some("FL") => Chan::Fl,
@@ -113,10 +127,47 @@ impl Graph {
             }
             _ => {}
         }
+        false
+    }
+
+    /// Records a client's info props. pipewire-pulse connects on behalf of its own clients, so
+    /// their socket pid is pipewire-pulse's, and the pid the pulse client reports is the only
+    /// one there is. Every other client's pid comes from its socket, which it cannot spoof.
+    fn client_info(&mut self, id: u32, props: &DictRef) {
+        let pid_key = match props.get("client.api") {
+            Some("pipewire-pulse") => "application.process.id",
+            _ => "pipewire.sec.pid",
+        };
+        self.clients.insert(
+            id,
+            Proc {
+                pid: props.get(pid_key).and_then(|p| p.parse().ok()),
+                binary: props.get("application.process.binary").map(str::to_owned),
+            },
+        );
+    }
+
+    /// App streams whose client info has arrived. A stream waits for it, so AudioMosh's own
+    /// playback never passes for a foreign app while its pid is unknown.
+    fn apps(&self) -> Vec<AppInfo> {
+        self.streams
+            .iter()
+            .filter_map(|(&node, s)| {
+                let p = self.clients.get(&s.client?)?;
+                Some(AppInfo {
+                    node,
+                    name: s.name.clone(),
+                    node_name: s.node_name.clone(),
+                    binary: p.binary.clone(),
+                    pid: p.pid,
+                })
+            })
+            .collect()
     }
 
     fn remove(&mut self, id: u32) {
-        self.apps.remove(&id);
+        self.streams.remove(&id);
+        self.clients.remove(&id);
         self.sources.remove(&id);
         self.ports.remove(&id);
         if self.own == Some(id) {
@@ -167,7 +218,7 @@ impl State {
     /// event retries.
     fn sync(&mut self) {
         let Some(own) = self.graph.own else { return };
-        let apps: Vec<AppInfo> = self.graph.apps.values().cloned().collect();
+        let apps = self.graph.apps();
         let want = wanted_links(
             &self.graph,
             &selected(&apps, &self.target, self.own_pid),
@@ -232,34 +283,74 @@ fn roundtrip(
     Ok(())
 }
 
-/// Feeds every registry global and removal into `state`, then re-syncs links.
-fn watch(
+/// What a registry watch feeds: the graph, and a hook run after each change.
+trait Mirror {
+    fn graph(&mut self) -> &mut Graph;
+    fn changed(&mut self) {}
+}
+
+impl Mirror for Graph {
+    fn graph(&mut self) -> &mut Graph {
+        self
+    }
+}
+
+impl Mirror for State {
+    fn graph(&mut self) -> &mut Graph {
+        &mut self.graph
+    }
+    fn changed(&mut self) {
+        self.sync();
+    }
+}
+
+/// Feeds every registry global and removal into `state`, binds the objects whose info props
+/// it needs and feeds those too. Dropping the result stops every update.
+fn watch<S: Mirror + 'static>(
     core: &pw::core::CoreRc,
-    state: &Rc<RefCell<State>>,
-) -> Result<(pw::registry::RegistryRc, pw::registry::Listener), pw::Error> {
+    state: &Rc<RefCell<S>>,
+) -> Result<(pw::registry::Listener, pw::registry::RegistryRc), pw::Error> {
     let registry = core.get_registry_rc()?;
+    // Each bound proxy with its listener, kept until its global goes.
+    let bound: Rc<RefCell<HashMap<u32, Box<dyn Any>>>> = Rc::default();
     let listener = registry
         .add_listener_local()
         .global({
-            let state = state.clone();
+            let (state, bound, registry) = (state.clone(), bound.clone(), registry.clone());
             move |g| {
-                if let Some(props) = g.props {
-                    let mut s = state.borrow_mut();
-                    s.graph.add(g.id, &g.type_, props);
-                    s.sync();
+                let Some(props) = g.props else { return };
+                if state.borrow_mut().graph().add(g.id, &g.type_, props)
+                    && let Ok(client) = registry.bind::<pw::client::Client, _>(g)
+                {
+                    let (id, state) = (g.id, state.clone());
+                    let listener = client
+                        .add_listener_local()
+                        .info(move |info| {
+                            if let Some(props) = info.props() {
+                                let mut s = state.borrow_mut();
+                                s.graph().client_info(id, props);
+                                s.changed();
+                            }
+                        })
+                        .register();
+                    bound
+                        .borrow_mut()
+                        .insert(g.id, Box::new((listener, client)));
                 }
+                state.borrow_mut().changed();
             }
         })
         .global_remove({
             let state = state.clone();
             move |id| {
+                bound.borrow_mut().remove(&id);
                 let mut s = state.borrow_mut();
-                s.graph.remove(id);
-                s.sync();
+                s.graph().remove(id);
+                s.changed();
             }
         })
         .register();
-    Ok((registry, listener))
+    Ok((listener, registry))
 }
 
 fn snapshot() -> Result<Graph, CaptureError> {
@@ -267,25 +358,16 @@ fn snapshot() -> Result<Graph, CaptureError> {
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None)?;
-    let registry = core.get_registry_rc()?;
     let graph = Rc::new(RefCell::new(Graph::default()));
-    let _listener = registry
-        .add_listener_local()
-        .global({
-            let graph = graph.clone();
-            move |g| {
-                if let Some(props) = g.props {
-                    graph.borrow_mut().add(g.id, &g.type_, props);
-                }
-            }
-        })
-        .register();
+    let _watch = watch(&core, &graph)?;
+    // The first roundtrip lists the globals, the second brings the info of those it bound.
+    roundtrip(&mainloop, &core)?;
     roundtrip(&mainloop, &core)?;
     Ok(graph.take())
 }
 
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
-    Ok(snapshot()?.apps.into_values().collect())
+    Ok(snapshot()?.apps())
 }
 
 pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
@@ -502,6 +584,104 @@ mod tests {
             want,
             BTreeSet::from([(10, 90), (11, 91), (20, 90), (20, 91)])
         );
+    }
+
+    fn props(kv: &[(&str, &str)]) -> pw::properties::PropertiesBox {
+        let mut p = pw::properties::PropertiesBox::new();
+        for &(k, v) in kv {
+            p.insert(k, v);
+        }
+        p
+    }
+
+    // Props below are trimmed from `pw-dump` on a PipeWire 1.6 desktop.
+    fn discord_voice(g: &mut Graph) {
+        let node = props(&[
+            ("client.id", "166"),
+            ("client.api", "pipewire-pulse"),
+            ("application.name", "WEBRTC VoiceEngine"),
+            ("node.name", "WEBRTC VoiceEngine"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        let client = props(&[
+            ("pipewire.sec.pid", "3710"),
+            ("application.name", "WEBRTC VoiceEngine"),
+        ]);
+        let client_info = props(&[
+            ("application.name", "WEBRTC VoiceEngine"),
+            ("application.process.binary", "Discord"),
+            ("application.process.id", "194622"),
+            ("client.api", "pipewire-pulse"),
+            ("pipewire.sec.pid", "3710"),
+        ]);
+        assert!(g.add(166, &ObjectType::Client, client.dict()));
+        g.add(146, &ObjectType::Node, node.dict());
+        g.client_info(166, client_info.dict());
+    }
+
+    /// A native client, here a Proton game, that reports a pid other than its socket's.
+    fn game(g: &mut Graph) {
+        let node = props(&[
+            ("client.id", "200"),
+            ("application.name", "Halo Infinite"),
+            ("node.name", "Halo Infinite"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        let client_info = props(&[
+            ("application.name", "Halo Infinite"),
+            ("application.process.binary", "wine64-preloader"),
+            ("application.process.id", "1"),
+            ("pipewire.sec.pid", "552158"),
+        ]);
+        g.add(202, &ObjectType::Node, node.dict());
+        g.client_info(200, client_info.dict());
+    }
+
+    fn app(g: &Graph, node: u32) -> AppInfo {
+        g.apps().into_iter().find(|a| a.node == node).unwrap()
+    }
+
+    #[test]
+    fn pulse_stream_takes_pid_and_binary_from_its_client() {
+        let mut g = Graph::default();
+        discord_voice(&mut g);
+        let a = app(&g, 146);
+        assert_eq!(
+            (a.pid, a.binary.as_deref()),
+            (Some(194622), Some("Discord"))
+        );
+    }
+
+    #[test]
+    fn native_stream_takes_its_client_socket_pid() {
+        let mut g = Graph::default();
+        game(&mut g);
+        let a = app(&g, 202);
+        assert_eq!(
+            (a.pid, a.binary.as_deref()),
+            (Some(552158), Some("wine64-preloader"))
+        );
+    }
+
+    #[test]
+    fn stream_waits_for_its_client_info() {
+        let mut g = Graph::default();
+        let node = props(&[
+            ("client.id", "200"),
+            ("node.name", "Halo Infinite"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(202, &ObjectType::Node, node.dict());
+        assert!(g.apps().is_empty());
+    }
+
+    #[test]
+    fn default_exclusions_skip_discord_voice() {
+        let mut g = Graph::default();
+        discord_voice(&mut g);
+        game(&mut g);
+        let t = CaptureTarget::EverythingExcept(super::super::default_exclusions());
+        assert_eq!(selected(&g.apps(), &t, 100), [202]);
     }
 }
 
