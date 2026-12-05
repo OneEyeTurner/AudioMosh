@@ -106,7 +106,9 @@ pub trait Message: Serialize + DeserializeOwned {
 impl Message for GuestMsg {
     fn validate(&self) -> Result<(), WireError> {
         match self {
-            GuestMsg::Hello { name, .. } => check_name(name),
+            // `join` checks the name, so a bad one gets a typed `BadName` instead of a dropped
+            // connection.
+            GuestMsg::Hello { .. } => Ok(()),
             GuestMsg::Intent(i) => validate_intent(i),
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
@@ -125,40 +127,66 @@ impl Message for HostMsg {
     }
 }
 
-/// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them is a control,
-/// bidi or zero-width character. Those reorder or hide text, so two names could look alike.
+/// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them can reorder or
+/// break the text around it: controls, line and paragraph separators, and bidi embeddings,
+/// overrides and isolates. Invisible characters such as joiners stay allowed, because emoji,
+/// Persian and Hebrew text need them; `name_key` ignores them.
 pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     let n = s.chars().take(max + 1).count();
-    (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || is_invisible(c))
+    (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || breaks_text(c))
 }
 
-/// The zero-width joiner U+200D is allowed because emoji sequences such as 🏳️‍🌈 need it.
-fn is_invisible(c: char) -> bool {
+fn breaks_text(c: char) -> bool {
     matches!(
         c,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200C}'
-            | '\u{200E}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}'
+        '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
 }
 
-/// Two members' names clash when this matches. The joiner and variation selectors are dropped
-/// because next to letters they render as nothing.
+/// Unicode's Default_Ignorable_Code_Point: characters that render as nothing by themselves.
+fn is_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Two members' names clash when this matches. It drops the characters that render as nothing,
+/// so they cannot make a second name that looks like the first.
 pub(crate) fn name_key(name: &str) -> String {
-    name.trim()
+    let key: String = name
         .chars()
-        .filter(|c| !matches!(c, '\u{200D}' | '\u{FE00}'..='\u{FE0F}'))
+        .filter(|c| !is_ignorable(*c))
         .flat_map(char::to_lowercase)
-        .collect()
+        .collect();
+    key.trim().to_owned()
+}
+
+/// A name a member may take: 1 to 32 characters that pass `text_ok`, and at least one of them
+/// visible. Exported so an app can check a name before it joins.
+pub fn valid_name(name: &str) -> bool {
+    let name = name.trim();
+    text_ok(name, MAX_NAME_CHARS) && !name_key(name).is_empty()
 }
 
 fn check_name(name: &str) -> Result<(), WireError> {
-    if text_ok(name.trim(), MAX_NAME_CHARS) {
+    if valid_name(name) {
         Ok(())
     } else {
         Err(WireError::Limit("bad name"))
@@ -504,14 +532,6 @@ mod tests {
     #[test]
     fn over_limit_guest_messages_are_rejected() {
         let long = |n| "x".repeat(n);
-        rejected(&GuestMsg::Hello {
-            secret: secret(),
-            name: long(33),
-        });
-        rejected(&GuestMsg::Hello {
-            secret: secret(),
-            name: "  ".into(),
-        });
         rejected(&GuestMsg::Intent(Intent::Publish(
             SourceId(0),
             info(&long(65)),
@@ -521,13 +541,9 @@ mod tests {
             title: long(129),
             duration_ms: None,
         }));
-        rejected(&GuestMsg::Hello {
-            secret: secret(),
-            name: "\u{202E}nna".into(),
-        });
         rejected(&GuestMsg::Intent(Intent::Publish(
             SourceId(0),
-            info("mu\u{200B}sic"),
+            info("mu\u{202E}sic"),
         )));
         rejected(&GuestMsg::Intent(Intent::Enqueue {
             title: "song\u{0}".into(),
@@ -565,7 +581,7 @@ mod tests {
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "x".repeat(33));
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "a\u{2067}b".into());
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "BO".into());
-        mutate(|s| s.queue[0].title = "x\u{FEFF}".into());
+        mutate(|s| s.queue[0].title = "x\u{2029}".into());
         mutate(|s| {
             let m = s.members.get_mut(&MemberIdx(1)).unwrap();
             m.sources.insert(SourceId(5), info(&"x".repeat(65)));

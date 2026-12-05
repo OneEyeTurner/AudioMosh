@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::wire::{
-    MAX_LABEL_CHARS, MAX_MEMBERS, MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
-    MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, name_key, text_ok,
+    MAX_LABEL_CHARS, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
+    MIN_TURN_MS, name_key, text_ok, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,7 +156,7 @@ fn transact<R>(
 
 pub fn join(state: &mut RoomState, peer: PeerId, name: String) -> Result<MemberIdx, Reject> {
     let name = name.trim();
-    if !text_ok(name, MAX_NAME_CHARS) {
+    if !valid_name(name) {
         return Err(Reject::BadName);
     }
     transact(state, |s| {
@@ -512,17 +512,9 @@ mod tests {
     }
 
     #[test]
-    fn text_with_control_bidi_or_zero_width_characters_is_rejected() {
+    fn text_that_can_reorder_or_break_lines_is_rejected() {
         let mut s = room(1);
-        for bad in [
-            "a\u{7}b",
-            "a\nb",
-            "\u{202E}nna",
-            "a\u{200B}nn",
-            "a\u{200C}b",
-            "x\u{2066}y",
-            "\u{FEFF}ann",
-        ] {
+        for bad in ["a\u{7}b", "a\nb", "x\u{2028}y", "\u{202E}nna", "x\u{2066}y"] {
             assert_eq!(
                 join(&mut s, peer(1), bad.into()),
                 Err(Reject::BadName),
@@ -541,16 +533,39 @@ mod tests {
         }
         assert!(join(&mut s, peer(1), "Zoë 🎧 ann-2".into()).is_ok());
         assert!(join(&mut s, peer(2), "pride 🏳\u{FE0F}\u{200D}🌈".into()).is_ok());
+        // Persian needs the zero-width non-joiner, and Hebrew text uses the right-to-left mark.
+        assert!(join(&mut s, peer(3), "علی\u{200C}رضا".into()).is_ok());
+        let hebrew = Intent::Enqueue {
+            title: "שיר\u{200F} 2".into(),
+            duration_ms: None,
+        };
+        assert_eq!(go(&mut s, 0, hebrew), Ok(()));
     }
 
     #[test]
-    fn a_joiner_or_variation_selector_does_not_make_a_new_name() {
+    fn invisible_characters_do_not_make_a_new_name() {
         let mut s = room(1);
-        for lookalike in ["m\u{200D}0", "M0\u{FE0F}"] {
+        for lookalike in [
+            "m\u{200D}0",
+            "M0\u{FE0F}",
+            "m0\u{034F}",
+            "m0\u{E0100}",
+            "m0\u{E0041}",
+            "m0\u{180B}",
+            "\u{200B}m0",
+            "m\u{AD}0",
+        ] {
             assert_eq!(
                 join(&mut s, peer(1), lookalike.into()),
                 Err(Reject::NameTaken),
                 "{lookalike:?}"
+            );
+        }
+        for blank in ["\u{200D}", "\u{FE0F}", "\u{3164}", "\u{200B} \u{FEFF}"] {
+            assert_eq!(
+                join(&mut s, peer(1), blank.into()),
+                Err(Reject::BadName),
+                "{blank:?}"
             );
         }
     }
