@@ -455,10 +455,19 @@ fn watch<S: Mirror + 'static>(
     Ok((listener, registry))
 }
 
-/// libpipewire reports the basename of `/proc/self/exe` as `application.process.binary`.
+/// The name libpipewire reports as `application.process.binary` for every client this process
+/// opens. It is read from libpipewire's own cache, so it still matches after the executable is
+/// replaced on disk, when `/proc/self/exe` would say "(deleted)".
 fn own_binary() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    exe.file_name()?.to_str().map(str::to_owned)
+    // SAFETY: pw_get_prgname returns null or a pointer to libpipewire's static, NUL-terminated
+    // program name, which lives for the whole process.
+    let name = unsafe { pw::sys::pw_get_prgname() };
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: non-null, NUL-terminated and static, as above.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) };
+    name.to_str().ok().map(str::to_owned)
 }
 
 fn snapshot() -> Result<Graph, CaptureError> {
@@ -832,8 +841,9 @@ mod tests {
         assert_eq!(nodes, [202]);
     }
 
-    /// A Proton or Flatpak app can report a small namespace pid that equals AudioMosh's own. Only
-    /// the socket pid, or the reported pid together with AudioMosh's binary, marks a client as own.
+    /// A native app under Proton can report a small namespace pid that equals AudioMosh's own.
+    /// Only the socket pid, or the reported pid together with AudioMosh's binary, marks a client
+    /// as own.
     #[test]
     fn a_foreign_client_that_reports_our_pid_is_still_an_app() {
         let mut g = Graph {
@@ -856,6 +866,44 @@ mod tests {
         g.client_info(300, client.dict());
         let nodes: Vec<_> = g.apps().iter().map(|a| a.node).collect();
         assert_eq!(nodes, [301]);
+    }
+
+    /// One stream from client 300 and its client info, then the listed app nodes.
+    fn apps_with_client(own_binary: Option<&str>, client: &[(&str, &str)]) -> Vec<u32> {
+        let mut g = Graph {
+            own_pid: 3,
+            own_binary: own_binary.map(str::to_owned),
+            ..Graph::default()
+        };
+        let node = props(&[
+            ("client.id", "300"),
+            ("node.name", "Some Stream"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(301, &ObjectType::Node, node.dict());
+        g.node_info(301, node.dict());
+        g.client_info(300, props(client).dict());
+        g.apps().iter().map(|a| a.node).collect()
+    }
+
+    #[test]
+    fn own_client_is_known_by_its_socket_pid_alone() {
+        let client = [
+            ("pipewire.sec.pid", "3"),
+            ("application.process.id", "77"),
+            ("application.process.binary", "other"),
+        ];
+        assert_eq!(apps_with_client(Some("mosh"), &client), [] as [u32; 0]);
+    }
+
+    #[test]
+    fn a_reported_pid_is_not_own_when_our_binary_is_unknown() {
+        let client = [
+            ("pipewire.sec.pid", "9000"),
+            ("application.process.id", "3"),
+            ("application.process.binary", "mosh"),
+        ];
+        assert_eq!(apps_with_client(None, &client), [301]);
     }
 
     #[test]
