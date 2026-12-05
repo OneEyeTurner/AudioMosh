@@ -15,7 +15,8 @@ pub const ALPN: &[u8] = b"audiomosh/0";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
-pub const MAX_CONTROL_FRAME: usize = 64 * 1024;
+/// Fits the largest valid `RoomState` (about 141 KiB with 4-byte characters everywhere).
+pub const MAX_CONTROL_FRAME: usize = 256 * 1024;
 pub const MAX_OPUS_PAYLOAD: usize = 1100;
 
 pub const MAX_MEMBERS: usize = 16;
@@ -595,5 +596,53 @@ mod tests {
             encode_datagram(&h, &[0; MAX_OPUS_PAYLOAD + 1], &mut out),
             Err(WireError::PayloadTooLarge(MAX_OPUS_PAYLOAD + 1))
         );
+    }
+
+    #[test]
+    fn largest_valid_state_fits_one_frame() {
+        let wide = |n: usize| "\u{1D11E}".repeat(n);
+        let mut s = RoomState {
+            epoch: u64::MAX,
+            mode: Mode::RoundRobin {
+                turn_ms: MAX_TURN_MS,
+                next_at_ms: u64::MAX,
+            },
+            next_queue_id: u32::MAX,
+            ..RoomState::default()
+        };
+        for m in 0..MAX_MEMBERS as u8 {
+            let sources = (0..MAX_SOURCES_PER_MEMBER as u8)
+                .map(|i| (SourceId(200 + i), info(&wide(MAX_LABEL_CHARS))))
+                .collect();
+            let member = Member {
+                peer: PeerId([m; 32]),
+                name: wide(MAX_NAME_CHARS),
+                sources,
+                vote: Some(key(m, 200)),
+            };
+            s.members.insert(MemberIdx(m), member);
+        }
+        s.stage = Some(key(0, 200));
+        for i in 0..MAX_QUEUE as u32 {
+            s.queue.push(QueueEntry {
+                id: u32::MAX - i,
+                owner: MemberIdx(15),
+                title: wide(MAX_TITLE_CHARS),
+                duration_ms: Some(u32::MAX),
+            });
+        }
+        let msg = HostMsg::Welcome {
+            you: MemberIdx(15),
+            state: s,
+        };
+        let frame = encode_frame(&msg);
+        assert!(
+            frame.len() - 4 <= MAX_CONTROL_FRAME,
+            "{} bytes",
+            frame.len()
+        );
+        let mut dec = FrameDecoder::<HostMsg>::new();
+        dec.push(&frame);
+        assert_eq!(dec.next_msg(), Ok(Some(msg)));
     }
 }
