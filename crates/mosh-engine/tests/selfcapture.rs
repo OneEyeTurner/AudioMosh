@@ -25,9 +25,14 @@ async fn own_playback_is_not_captured() {
          output stream. Stop the share and rerun."
     );
     let Ok(device) = std::env::var("MOSH_TEST_DEVICE") else {
-        println!("skipped: set MOSH_TEST_DEVICE to a silent output device (and PULSE_SINK)");
+        println!("skipped: set MOSH_TEST_DEVICE to a silent output device and PULSE_SINK");
         return;
     };
+    // Without it, `alsa:pulse` plays the guest's tone on the default sink: the speakers.
+    assert!(
+        std::env::var_os("PULSE_SINK").is_some_and(|s| !s.is_empty()),
+        "refusing to play test audio: set PULSE_SINK to a null sink"
+    );
     let (host_room, ticket) = host().await;
     let host = Session::start(host_room, Output::Device(Some(device))).unwrap();
     let guest_room = guest(&ticket, "g").await;
