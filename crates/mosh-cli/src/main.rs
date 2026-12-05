@@ -9,17 +9,16 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use args::{Cli, Cmd, Common};
-use clap::Parser;
 use mosh_audio::{capture, playback};
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
+use mosh_core::room::{Intent, RoomState, SourceInfo};
 use mosh_engine::{
     Room, RoomEvent, RoomTicket, Session, SourceInput, bind, load_or_create_identity,
 };
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    match Cli::parse().cmd {
+    match Cli::parse_checked().cmd {
         Cmd::Apps => {
             for a in capture::list_apps()? {
                 println!(
@@ -126,11 +125,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 .chars()
                 .take(mosh_core::wire::MAX_LABEL_CHARS)
                 .collect(),
-            kind: if matches!(p, args::Publish::Everything) {
-                SourceKind::System
-            } else {
-                SourceKind::Apps
-            },
+            kind: p.kind(),
         };
         session.publish(SourceId(i as u8), info, input)?;
     }

@@ -5,11 +5,12 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
-use mosh_core::room::ModeKind;
-use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS};
+use mosh_core::room::{ModeKind, SourceKind};
+use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
 use mosh_engine::{Listen, Output, Relays};
 
 #[derive(Parser, Debug)]
@@ -17,6 +18,24 @@ use mosh_engine::{Listen, Output, Relays};
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,
+}
+
+impl Cli {
+    /// `Cli::parse` plus the checks clap cannot express, so they fail before anything opens.
+    pub fn parse_checked() -> Cli {
+        let cli = Cli::parse();
+        if let Cmd::Host { common, .. } | Cmd::Join { common, .. } = &cli.cmd
+            && common.publish.len() > MAX_SOURCES_PER_MEMBER
+        {
+            Cli::command()
+                .error(
+                    ErrorKind::TooManyValues,
+                    format!("--publish may be given at most {MAX_SOURCES_PER_MEMBER} times"),
+                )
+                .exit();
+        }
+        cli
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -95,6 +114,14 @@ impl Publish {
             Publish::App(a) => a.clone(),
             Publish::Everything => "everything".into(),
             Publish::Device(d) => d.clone().unwrap_or_else(|| "input device".into()),
+        }
+    }
+
+    pub fn kind(&self) -> SourceKind {
+        match self {
+            Publish::Tone(_) | Publish::App(_) => SourceKind::Apps,
+            Publish::Everything => SourceKind::System,
+            Publish::Device(_) => SourceKind::Device,
         }
     }
 
@@ -254,6 +281,16 @@ mod tests {
         ] {
             assert!(parse_publish(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn publish_kinds() {
+        let kind = |s: &str| parse_publish(s).unwrap().kind();
+        assert_eq!(kind("tone:440"), SourceKind::Apps);
+        assert_eq!(kind("app:Spotify"), SourceKind::Apps);
+        assert_eq!(kind("everything"), SourceKind::System);
+        assert_eq!(kind("device"), SourceKind::Device);
+        assert_eq!(kind("device:mic"), SourceKind::Device);
     }
 
     #[test]

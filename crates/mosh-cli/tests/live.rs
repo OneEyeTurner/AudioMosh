@@ -1,5 +1,6 @@
-//! Two `mosh` processes share a tone. Run with `cargo test -p mosh-cli -- --ignored --nocapture`.
-//! Nothing is audible: the host outputs to `none` and the guest writes a WAV.
+//! `mosh` as a process. In the ignored tests two processes share a tone: run them with
+//! `cargo test -p mosh-cli -- --ignored --nocapture`. Nothing is audible: the host outputs to
+//! `none` and the guest writes a WAV.
 #[path = "../../mosh-engine/tests/common/wavcheck.rs"]
 mod wavcheck;
 
@@ -130,4 +131,28 @@ fn tone_crosses_two_processes_without_relays() {
 #[ignore = "30 s, needs the internet and the n0 relays"]
 fn tone_crosses_two_processes_through_the_relays() {
     two_processes("default");
+}
+
+#[test]
+fn too_many_sources_is_an_argument_error() {
+    let dir = std::env::temp_dir().join(format!("mosh-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut host = mosh(&dir);
+    host.args([
+        "host",
+        "--output",
+        "none",
+        "--relays",
+        "disabled",
+        "--duration",
+        "1",
+    ]);
+    for _ in 0..=mosh_core::wire::MAX_SOURCES_PER_MEMBER {
+        host.args(["--publish", "tone:440"]);
+    }
+    let out = host.output().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(out.status.code(), Some(2), "a usage error");
+    assert!(out.stdout.is_empty(), "no room was opened");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--publish"));
 }
