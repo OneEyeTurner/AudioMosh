@@ -403,7 +403,9 @@ async fn control_writer(
             }
             m = ctrl_rx.recv() => match m {
                 Some(m) => m,
-                None => break,
+                // The sink was removed. Whoever removed it closes the connection with the right
+                // code: `Actor::remove` after its grace period, or the replacing join at once.
+                None => return,
             },
             _ = conn.closed() => return,
         };

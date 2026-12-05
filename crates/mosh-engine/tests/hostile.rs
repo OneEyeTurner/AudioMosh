@@ -4,9 +4,13 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
+use iroh::endpoint::{ConnectionError, QuicTransportConfig, presets};
+use iroh::{Endpoint, RelayMode};
 use mosh_core::ids::{PeerId, SourceId};
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, join};
-use mosh_core::wire::{ALPN, GuestMsg, HostMsg, MAX_CONTROL_FRAME, RoomSecret, encode_frame};
+use mosh_core::wire::{
+    ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_CONTROL_FRAME, RoomSecret, encode_frame,
+};
 use mosh_engine::{Room, RoomEvent, RoomTicket};
 
 /// Long enough for a stream or a dial that is allowed to finish on loopback.
@@ -286,4 +290,114 @@ async fn a_close_with_the_kicked_code_reads_as_kicked() {
         .await
         .unwrap();
     assert_eq!(event, Some(RoomEvent::Kicked));
+}
+
+/// A guest that stops reading and keeps sending refused intents fills its 8-slot control queue,
+/// so the host cannot queue `Kicked`. The connection must still close with the kick code.
+#[tokio::test]
+async fn a_kick_keeps_its_close_code_when_the_writer_is_backed_up() {
+    let (host, ticket) = host().await;
+    let ep = stingy_endpoint(2048).await;
+    let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let hello = GuestMsg::Hello {
+        secret: ticket.secret,
+        name: "slow".into(),
+    };
+    send.write_all(&encode_frame(&hello)).await.unwrap();
+    let mut dec = FrameDecoder::<HostMsg>::new();
+    let mut buf = [0u8; 4096];
+    let me = loop {
+        if let Some(HostMsg::Welcome { you, .. }) = dec.next_msg().unwrap() {
+            break you;
+        }
+        let n = recv.read(&mut buf).await.unwrap().unwrap();
+        dec.push(&buf[..n]);
+    };
+    // Stop reading while the snapshots grow, so the host's writer stalls on the 2 KiB window.
+    for i in 0..40 {
+        host.intent(enqueue(i));
+    }
+    wait_state(&host, |s| s.queue.len() == 40).await;
+    let refused = encode_frame(&GuestMsg::Intent(Intent::RemoveQueued(9999)));
+    for _ in 0..9 {
+        send.write_all(&refused).await.unwrap();
+    }
+    tokio::time::sleep(BLOCKED).await;
+    host.kick(me).unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            while let Ok(Some(_)) = dec.next_msg() {}
+            match recv.read(&mut buf).await {
+                Ok(Some(n)) => dec.push(&buf[..n]),
+                _ => break,
+            }
+        }
+        conn.closed().await
+    })
+    .await
+    .expect("the kicked guest was never closed");
+    let code = match closed {
+        ConnectionError::ApplicationClosed(c) => c.error_code,
+        other => panic!("closed by {other:?}"),
+    };
+    assert_eq!(code, 3u32.into(), "close code");
+}
+
+/// A peer that grants a huge receive window and then stops acknowledging must not make an
+/// endpoint queue more than its send window.
+#[tokio::test]
+async fn a_silent_peer_cannot_make_a_writer_queue_more_than_the_send_window() {
+    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let silent = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let generous = QuicTransportConfig::builder()
+                .stream_receive_window((16u32 << 20).into())
+                .receive_window((16u32 << 20).into())
+                .build();
+            let ep = Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+                .transport_config(generous)
+                .alpns(vec![ALPN.to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            addr_tx.send(ep.addr()).unwrap();
+            let conn = ep.accept().await.unwrap().accept().unwrap().await.unwrap();
+            let stream = conn.accept_bi().await.unwrap();
+            ready_tx.send(()).unwrap();
+            // Block the only runtime thread, so the endpoint reads no packets and sends no ACKs.
+            std::thread::sleep(Duration::from_secs(3));
+            drop((stream, conn, ep));
+        });
+    });
+    let writer = endpoint().await;
+    let conn = writer.connect(addr_rx.recv().unwrap(), ALPN).await.unwrap();
+    let (mut send, _recv) = conn.open_bi().await.unwrap();
+    send.write_all(b"x").await.unwrap();
+    ready_rx.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let chunk = vec![0u8; 16 * 1024];
+    let mut queued = 0;
+    while let Ok(Ok(n)) = tokio::time::timeout(BLOCKED, send.write(&chunk)).await {
+        queued += n;
+        if queued > 4 << 20 {
+            break;
+        }
+    }
+    assert!(
+        queued <= 2 * MAX_CONTROL_FRAME + 64 * 1024,
+        "queued {} KiB toward a silent peer",
+        queued / 1024
+    );
+    conn.close(0u32.into(), b"");
+    silent.join().unwrap();
 }
