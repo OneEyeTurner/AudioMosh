@@ -1,1 +1,652 @@
 //! Jitter buffer and drift controller for received streams.
+
+/// A newest buffered packet this many sequence numbers ahead makes a missing expected packet `Lost`.
+pub const REORDER_WINDOW: u32 = 3;
+/// Most packets held at once. A confirmed jump further than this resyncs.
+pub const CAPACITY: usize = 64;
+
+/// Serial-number distance `a - b`, correct across `u32` wraparound.
+fn dist(a: u32, b: u32) -> i32 {
+    a.wrapping_sub(b) as i32
+}
+
+/// What the receiver should do for the next frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// The encoded payload for the expected sequence.
+    Packet(Vec<u8>),
+    /// The expected packet is gone. Conceal one frame.
+    Lost,
+    /// Wait for more datagrams.
+    NotYet,
+}
+
+/// Counters for stats. `received` counts every `push`, including duplicates and late packets.
+/// `lost` counts sequence numbers skipped without a packet. `late` counts packets that came after their turn, or were
+/// dropped unplayed to cap the delay or by a resync.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JitterStats {
+    pub received: u64,
+    pub duplicates: u64,
+    pub late: u64,
+    pub lost: u64,
+}
+
+/// Reorders one stream's packets by wrapping `seq`.
+#[derive(Debug)]
+pub struct JitterBuffer {
+    // Slot `seq % CAPACITY` holds `seq`. 2^32 is a multiple of CAPACITY, so wraparound keeps slots consistent.
+    slots: [Option<Vec<u8>>; CAPACITY],
+    started: bool,
+    expected: u32,
+    newest: u32,
+    max_delay: u32,
+    /// A packet too far from `expected` to store, kept until the next sequence number confirms the jump.
+    probation: Option<(u32, Vec<u8>)>,
+    stats: JitterStats,
+}
+
+impl JitterBuffer {
+    /// `pop` plays at most the newest `max_delay` sequence numbers. After a stall it skips older ones, so the delay
+    /// returns to the receiver's target instead of growing by the stall. Pass the target delay in frames.
+    pub fn new(max_delay: u32) -> Self {
+        assert!(
+            (REORDER_WINDOW + 1..=CAPACITY as u32).contains(&max_delay),
+            "max_delay {max_delay} must exceed the reorder window and fit the buffer"
+        );
+        Self {
+            slots: std::array::from_fn(|_| None),
+            started: false,
+            expected: 0,
+            newest: 0,
+            max_delay,
+            probation: None,
+            stats: JitterStats::default(),
+        }
+    }
+
+    pub fn stats(&self) -> JitterStats {
+        self.stats
+    }
+
+    fn slot(seq: u32) -> usize {
+        seq as usize % CAPACITY
+    }
+
+    /// Stores a datagram payload. Duplicates and packets older than the expected sequence are dropped.
+    /// A packet more than `CAPACITY` away waits for the next sequence number before the buffer jumps to it.
+    pub fn push(&mut self, seq: u32, payload: Vec<u8>) {
+        self.stats.received += 1;
+        let d = dist(seq, self.expected);
+        if !self.started {
+            self.restart(seq);
+        } else if d.unsigned_abs() as usize > CAPACITY {
+            // A sender restart or a long outage, confirmed by two in a row. One stray packet is ignored.
+            match self.probation.take() {
+                Some((prev, first)) if prev.wrapping_add(1) == seq => {
+                    self.restart(prev);
+                    self.slots[Self::slot(prev)] = Some(first);
+                }
+                _ => {
+                    self.probation = Some((seq, payload));
+                    return;
+                }
+            }
+        } else if d < 0 {
+            self.stats.late += 1;
+            return;
+        } else if d as usize == CAPACITY {
+            // Full: give up on the expected packet so the window moves forward.
+            self.skip();
+        }
+        let slot = &mut self.slots[Self::slot(seq)];
+        if slot.is_some() {
+            self.stats.duplicates += 1;
+            return;
+        }
+        *slot = Some(payload);
+        if dist(seq, self.newest) > 0 {
+            self.newest = seq;
+        }
+    }
+
+    /// Starts over at `seq`, counting the packets it drops as late.
+    fn restart(&mut self, seq: u32) {
+        self.stats.late += self.slots.iter().filter(|s| s.is_some()).count() as u64;
+        self.slots.fill_with(|| None);
+        self.started = true;
+        self.expected = seq;
+        self.newest = seq;
+    }
+
+    /// Gives up on the expected sequence number: lost if it never arrived, late if its packet is dropped unplayed.
+    fn skip(&mut self) {
+        match self.slots[Self::slot(self.expected)].take() {
+            Some(_) => self.stats.late += 1,
+            None => self.stats.lost += 1,
+        }
+        self.expected = self.expected.wrapping_add(1);
+    }
+
+    /// Next frame decision. Advances the expected sequence on `Packet` and `Lost`.
+    /// When more than `max_delay` sequence numbers are pending, it first skips the older ones and the gap after them.
+    pub fn pop(&mut self) -> Next {
+        if !self.started {
+            return Next::NotYet;
+        }
+        if dist(self.newest, self.expected) >= self.max_delay as i32 {
+            let head = self.newest.wrapping_add(1).wrapping_sub(self.max_delay);
+            while self.expected != self.newest
+                && (dist(head, self.expected) > 0
+                    || self.slots[Self::slot(self.expected)].is_none())
+            {
+                self.skip();
+            }
+        }
+        if let Some(p) = self.slots[Self::slot(self.expected)].take() {
+            self.expected = self.expected.wrapping_add(1);
+            return Next::Packet(p);
+        }
+        if dist(self.newest, self.expected) >= REORDER_WINDOW as i32 {
+            self.skip();
+            return Next::Lost;
+        }
+        Next::NotYet
+    }
+
+    /// Payload of the packet that follows the one `pop` last returned, for FEC after a `Lost`.
+    pub fn next_payload(&self) -> Option<&[u8]> {
+        self.slots[Self::slot(self.expected)].as_deref()
+    }
+}
+
+/// Steers the resample ratio so the PCM queue fill settles at a target.
+///
+/// Units: fill and target are samples per channel at `sample_rate`.
+/// Cadence: `update` runs once per 10 ms output block (480 samples at 48 kHz); the constants assume it.
+#[derive(Debug)]
+pub struct DriftController {
+    target: f64,
+    rate: f64,
+    smoothed: f64,
+    integral: f64,
+    primed: bool,
+}
+
+impl DriftController {
+    const BLOCK_S: f64 = 0.01;
+    /// EMA weight per update, a 0.5 s time constant.
+    const ALPHA: f64 = Self::BLOCK_S / 0.5;
+    /// Proportional gain, ratio offset per second of fill error.
+    const KP: f64 = 0.4;
+    /// Integral gain per second of fill error per second. It absorbs the steady clock offset.
+    const KI: f64 = 0.04;
+    const MAX_DEV: f64 = 0.005;
+
+    pub fn new(target_samples: usize, sample_rate: u32) -> Self {
+        Self {
+            target: target_samples as f64,
+            rate: f64::from(sample_rate),
+            smoothed: target_samples as f64,
+            integral: 0.0,
+            primed: false,
+        }
+    }
+
+    /// Takes the raw queue fill and returns output samples per input sample for the next block.
+    /// Above target the ratio is below 1, so the queue drains faster.
+    pub fn update(&mut self, fill_samples: usize) -> f64 {
+        let fill = fill_samples as f64;
+        if self.primed {
+            self.smoothed += Self::ALPHA * (fill - self.smoothed);
+        } else {
+            self.smoothed = fill;
+            self.primed = true;
+        }
+        let err_s = (self.smoothed - self.target) / self.rate;
+        self.integral =
+            (self.integral + Self::KI * Self::BLOCK_S * err_s).clamp(-Self::MAX_DEV, Self::MAX_DEV);
+        (1.0 - (Self::KP * err_s + self.integral)).clamp(1.0 - Self::MAX_DEV, 1.0 + Self::MAX_DEV)
+    }
+
+    /// Smoothed fill minus target, in milliseconds. Positive means too full.
+    pub fn error_ms(&self) -> f64 {
+        (self.smoothed - self.target) / self.rate * 1000.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 200 ms target in 20 ms frames, as the receiver passes it.
+    const MAX: u32 = 10;
+
+    fn p(seq: u32) -> Vec<u8> {
+        seq.to_le_bytes().to_vec()
+    }
+
+    fn pop_all(jb: &mut JitterBuffer) -> Vec<Next> {
+        let mut out = Vec::new();
+        loop {
+            match jb.pop() {
+                Next::NotYet => return out,
+                n => out.push(n),
+            }
+        }
+    }
+
+    #[test]
+    fn in_order() {
+        let mut jb = JitterBuffer::new(MAX);
+        assert_eq!(jb.pop(), Next::NotYet);
+        for s in 10..13 {
+            jb.push(s, p(s));
+        }
+        assert_eq!(
+            pop_all(&mut jb),
+            vec![
+                Next::Packet(p(10)),
+                Next::Packet(p(11)),
+                Next::Packet(p(12))
+            ]
+        );
+    }
+
+    #[test]
+    fn reorder_within_window() {
+        let mut jb = JitterBuffer::new(MAX);
+        jb.push(0, p(0));
+        jb.push(2, p(2));
+        jb.push(3, p(3));
+        jb.push(1, p(1));
+        let got = pop_all(&mut jb);
+        assert_eq!(got.len(), 4);
+        assert!(got.iter().all(|n| matches!(n, Next::Packet(_))));
+        assert_eq!(got[1], Next::Packet(p(1)));
+        assert_eq!(jb.stats().lost, 0);
+    }
+
+    #[test]
+    fn single_loss_waits_for_window_then_reports_lost() {
+        let mut jb = JitterBuffer::new(MAX);
+        jb.push(0, p(0));
+        jb.push(2, p(2));
+        jb.push(3, p(3));
+        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        assert_eq!(jb.pop(), Next::NotYet);
+        jb.push(4, p(4));
+        assert_eq!(jb.pop(), Next::Lost);
+        assert_eq!(jb.next_payload(), Some(&p(2)[..]));
+        assert_eq!(jb.pop(), Next::Packet(p(2)));
+        assert_eq!(jb.stats().lost, 1);
+    }
+
+    #[test]
+    fn burst_loss() {
+        let mut jb = JitterBuffer::new(MAX);
+        jb.push(0, p(0));
+        for s in 5..8 {
+            jb.push(s, p(s));
+        }
+        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        let got = pop_all(&mut jb);
+        assert_eq!(got[..4], [Next::Lost, Next::Lost, Next::Lost, Next::Lost]);
+        assert_eq!(
+            got[4..],
+            [Next::Packet(p(5)), Next::Packet(p(6)), Next::Packet(p(7))]
+        );
+        assert_eq!(jb.stats().lost, 4);
+    }
+
+    #[test]
+    fn duplicate_is_dropped() {
+        let mut jb = JitterBuffer::new(MAX);
+        jb.push(0, p(0));
+        jb.push(0, p(0));
+        jb.push(1, p(1));
+        jb.push(1, p(1));
+        assert_eq!(pop_all(&mut jb).len(), 2);
+        assert_eq!(jb.stats().duplicates, 2);
+    }
+
+    #[test]
+    fn late_packet_is_dropped() {
+        let mut jb = JitterBuffer::new(MAX);
+        for s in [0, 2, 3, 4] {
+            jb.push(s, p(s));
+        }
+        assert_eq!(
+            pop_all(&mut jb),
+            vec![
+                Next::Packet(p(0)),
+                Next::Lost,
+                Next::Packet(p(2)),
+                Next::Packet(p(3)),
+                Next::Packet(p(4))
+            ]
+        );
+        jb.push(1, p(1));
+        jb.push(4, p(4));
+        assert_eq!(jb.pop(), Next::NotYet);
+        assert_eq!(jb.stats().late, 2);
+    }
+
+    #[test]
+    fn wraparound() {
+        let mut jb = JitterBuffer::new(MAX);
+        let start = u32::MAX - 2;
+        // Arrive out of order across the wrap, with the packet at u32::MAX missing.
+        for s in [start, start.wrapping_add(1), 0, 1, 2, 3] {
+            jb.push(s, p(s));
+        }
+        assert_eq!(
+            pop_all(&mut jb),
+            vec![
+                Next::Packet(p(u32::MAX - 2)),
+                Next::Packet(p(u32::MAX - 1)),
+                Next::Lost,
+                Next::Packet(p(0)),
+                Next::Packet(p(1)),
+                Next::Packet(p(2)),
+                Next::Packet(p(3)),
+            ]
+        );
+    }
+
+    #[test]
+    fn overflow_skips_expected_forward() {
+        let mut jb = JitterBuffer::new(CAPACITY as u32);
+        jb.push(0, p(0));
+        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        // Packet 1 never arrives. The window fills, and the last push forces a skip past 1.
+        for s in 2..=(CAPACITY as u32 + 1) {
+            jb.push(s, p(s));
+        }
+        let got = pop_all(&mut jb);
+        assert_eq!(got.len(), CAPACITY);
+        assert_eq!(got[0], Next::Packet(p(2)));
+        assert_eq!(got[CAPACITY - 1], Next::Packet(p(CAPACITY as u32 + 1)));
+        assert_eq!(jb.stats().lost, 1);
+    }
+
+    #[test]
+    fn resync_after_large_jump() {
+        for jump in [1_000_000u32, 0u32.wrapping_sub(1_000_000)] {
+            let mut jb = JitterBuffer::new(MAX);
+            jb.push(100, p(100));
+            assert_eq!(jb.pop(), Next::Packet(p(100)));
+            let new = 100u32.wrapping_add(jump);
+            jb.push(new, p(new));
+            jb.push(new + 1, p(new + 1));
+            assert_eq!(
+                pop_all(&mut jb),
+                vec![Next::Packet(p(new)), Next::Packet(p(new + 1))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_stray_far_packet_is_ignored_until_the_next_one_confirms_the_jump() {
+        // One far ahead, one far behind (a stale duplicate).
+        for stray in [1_000_000u32, 900] {
+            let mut jb = JitterBuffer::new(MAX);
+            for s in 1000..1003 {
+                jb.push(s, p(s));
+            }
+            assert_eq!(jb.pop(), Next::Packet(p(1000)));
+            jb.push(stray, p(stray));
+            jb.push(1003, p(1003));
+            assert_eq!(
+                pop_all(&mut jb),
+                vec![
+                    Next::Packet(p(1001)),
+                    Next::Packet(p(1002)),
+                    Next::Packet(p(1003))
+                ],
+                "stray {stray}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resync_counts_the_buffered_packets_it_drops() {
+        let mut jb = JitterBuffer::new(MAX);
+        jb.push(0, p(0));
+        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        // 50 packets wait while the receiver's queue is full. Then 51 to 65 never arrive.
+        for s in 1..=50 {
+            jb.push(s, p(s));
+        }
+        jb.push(66, p(66));
+        jb.push(67, p(67));
+        assert_eq!(
+            pop_all(&mut jb),
+            vec![Next::Packet(p(66)), Next::Packet(p(67))]
+        );
+        assert_eq!(jb.stats().late, 50);
+    }
+
+    #[test]
+    fn a_full_buffer_counts_a_held_expected_packet_as_late_not_lost() {
+        let mut jb = JitterBuffer::new(CAPACITY as u32);
+        for s in 0..=CAPACITY as u32 {
+            jb.push(s, p(s));
+        }
+        assert_eq!((jb.stats().late, jb.stats().lost), (1, 0));
+        assert_eq!(jb.pop(), Next::Packet(p(1)));
+    }
+
+    #[test]
+    fn newest_follows_in_order_flow() {
+        // A lagging `newest` flips sign against `expected` after 2^31 frames and stops `Lost` detection.
+        let mut jb = JitterBuffer::new(MAX);
+        for s in 0..1000 {
+            jb.push(s, p(s));
+            assert_eq!(jb.pop(), Next::Packet(p(s)));
+        }
+        assert_eq!(jb.newest, 999);
+    }
+
+    #[test]
+    fn pop_skips_a_stall_backlog_and_the_gap_ahead_of_the_next_packet() {
+        let mut jb = JitterBuffer::new(4);
+        jb.push(0, p(0));
+        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        // 1 to 4 and 7 never arrive.
+        for s in [5, 6, 8, 9] {
+            jb.push(s, p(s));
+        }
+        // Only 6 to 9 are within 4 of the newest. 5 is dropped and 1 to 4 are lost.
+        assert_eq!(pop_all(&mut jb), vec![Next::Packet(p(6))]);
+        // A single loss inside the window is still concealed.
+        jb.push(10, p(10));
+        assert_eq!(
+            pop_all(&mut jb),
+            vec![
+                Next::Lost,
+                Next::Packet(p(8)),
+                Next::Packet(p(9)),
+                Next::Packet(p(10))
+            ]
+        );
+        assert_eq!((jb.stats().late, jb.stats().lost), (1, 5));
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        // splitmix64
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    const TARGET: usize = 9_600; // 200 ms at 48 kHz
+    const TARGET_MS: f64 = 200.0;
+    const FRAME: usize = 960;
+    const BLOCK: f64 = 480.0;
+
+    struct Run {
+        /// Seconds and delay in ms of each played block. The delay is the PCM queue plus 20 ms for each sequence from
+        /// the expected one to the newest, held or awaited.
+        delays: Vec<(f64, f64)>,
+        /// Seconds at which the queue ran dry.
+        underruns: Vec<f64>,
+        stats: JitterStats,
+        /// Packets the network dropped among the sequences the jitter buffer moved past.
+        drops: u64,
+    }
+
+    /// Plays one stream for `seconds` the way `mosh-audio` does. It decodes ahead to the target plus one frame, plays
+    /// 10 ms blocks at the controller's ratio, and when the queue runs dry it stops until the queue refills to the
+    /// target. The sender's clock runs `drift` fast. The network drops 5% of packets at random and every packet sent
+    /// inside an `outages` window, and delays the rest by 20 to 80 ms.
+    fn simulate(drift: f64, seed: u64, seconds: f64, outages: &[(f64, f64)]) -> Run {
+        let mut rng = Rng(seed);
+        let period = FRAME as f64 / (48_000.0 * (1.0 + drift));
+        let first_seq = u32::MAX - 5_000; // the run crosses the wrap
+        let mut dropped = vec![false; (seconds / period) as usize + 100];
+        let mut pkts = Vec::new();
+        for (k, lost) in dropped.iter_mut().enumerate() {
+            let sent = k as f64 * period;
+            let (random_loss, delay) = (rng.unit() < 0.05, 0.020 + rng.unit() * 0.060);
+            // Frame 0 arrives first, so the stream starts at `first_seq` and no earlier frame straggles in late.
+            let delay = if k == 0 { 0.020 } else { delay };
+            *lost = k > 0 && (random_loss || outages.iter().any(|&(a, b)| (a..b).contains(&sent)));
+            if !*lost {
+                pkts.push((sent + delay, first_seq.wrapping_add(k as u32)));
+            }
+        }
+        pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut jb = JitterBuffer::new(MAX);
+        let mut ctl = DriftController::new(TARGET, 48_000);
+        let (mut queue, mut carry, mut next_pkt, mut playing) = (0usize, 0.0f64, 0usize, false);
+        let (mut delays, mut underruns) = (Vec::new(), Vec::new());
+        for b in 0usize.. {
+            let now = (b + 1) as f64 * 0.01;
+            if now > seconds {
+                break;
+            }
+            while next_pkt < pkts.len() && pkts[next_pkt].0 <= now {
+                jb.push(pkts[next_pkt].1, vec![0; 80]);
+                next_pkt += 1;
+            }
+            while queue < TARGET + FRAME {
+                match jb.pop() {
+                    Next::Packet(_) | Next::Lost => queue += FRAME,
+                    Next::NotYet => break,
+                }
+            }
+            if !playing {
+                if queue < TARGET {
+                    continue;
+                }
+                (playing, ctl, carry) = (true, DriftController::new(TARGET, 48_000), 0.0);
+            }
+            let need = BLOCK / ctl.update(queue) + carry;
+            let take = need.floor();
+            carry = need - take;
+            let Some(left) = queue.checked_sub(take as usize) else {
+                playing = false;
+                underruns.push(now);
+                continue;
+            };
+            queue = left;
+            let pending = (dist(jb.newest, jb.expected) + 1).max(0);
+            delays.push((now, queue as f64 / 48.0 + f64::from(pending) * 20.0));
+        }
+        let passed = dist(jb.expected, first_seq) as usize;
+        let drops = dropped[..passed].iter().filter(|&&d| d).count() as u64;
+        Run {
+            delays,
+            underruns,
+            stats: jb.stats(),
+            drops,
+        }
+    }
+
+    #[test]
+    fn drift_simulation_holds_the_delay_at_target() {
+        const SECONDS: f64 = 600.0;
+        let mut means = Vec::new();
+        for (name, drift, seed) in [
+            ("sender fast +0.1%", 0.001, 1),
+            ("no drift", 0.0, 2),
+            ("sender slow -0.1%", -0.001, 3),
+        ] {
+            let run = simulate(drift, seed, SECONDS, &[]);
+            // Jitter moves single blocks by tens of ms, so bound the peak and hold the mean to the target.
+            let settled: Vec<f64> = run
+                .delays
+                .iter()
+                .filter(|d| d.0 >= 5.0)
+                .map(|d| d.1)
+                .collect();
+            let peak = settled.iter().fold(0.0f64, |a, &d| a.max(d));
+            let tail = &settled[settled.len() - 30_000..];
+            let last = tail.iter().sum::<f64>() / tail.len() as f64;
+            println!(
+                "{name}: peak delay {peak:.0} ms, mean of the last 5 min {last:.1} ms, {:?}, drops {}",
+                run.stats, run.drops
+            );
+            assert!(
+                run.underruns.is_empty(),
+                "{name}: underruns at {:?} s",
+                run.underruns
+            );
+            assert!(peak <= TARGET_MS + 60.0, "{name}: delay reached {peak} ms");
+            assert!(
+                (last - TARGET_MS).abs() <= 5.0,
+                "{name}: steady delay {last} ms"
+            );
+            assert_eq!(
+                run.stats.lost - run.stats.late,
+                run.drops,
+                "{name}: {:?}",
+                run.stats
+            );
+            means.push(last);
+        }
+        // The integral term absorbs the clock offset, so the steady delay does not depend on it.
+        let spread = means.iter().fold(0.0f64, |a, &m| a.max(m))
+            - means.iter().fold(f64::MAX, |a, &m| a.min(m));
+        assert!(spread <= 2.0, "steady delays {means:?} ms");
+    }
+
+    #[test]
+    fn delay_is_back_at_target_when_playback_resumes_after_an_outage() {
+        for outages in [
+            vec![(10.0, 10.6)],
+            vec![(10.0, 11.2)],
+            // The second drop starts while the first one's backlog could still be buffered.
+            vec![(10.0, 10.6), (11.0, 11.6)],
+        ] {
+            let run = simulate(0.0, 2, 30.0, &outages);
+            let end = outages.last().unwrap().1;
+            let after = run.delays.iter().filter(|d| d.0 >= end);
+            let worst = after.map(|d| d.1).fold(0.0f64, f64::max);
+            println!(
+                "outages {outages:?}: worst delay {worst:.0} ms after, {:?}, drops {}",
+                run.stats, run.drops
+            );
+            assert!(
+                worst <= TARGET_MS + 60.0,
+                "outages {outages:?}: delay {worst} ms"
+            );
+            assert_eq!(
+                run.stats.lost - run.stats.late,
+                run.drops,
+                "outages {outages:?}: {:?}",
+                run.stats
+            );
+        }
+    }
+}
