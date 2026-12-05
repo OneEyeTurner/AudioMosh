@@ -144,13 +144,13 @@ Apps are matched by `application.process.binary`, then `application.name`. Some 
 
 On Linux, a prototype on 2026-12-05 recorded a 440 Hz tone at full level from an app that played into a silent null sink, through a capture stream targeting the app's node serial.
 
-Each OS module exposes the same functions (`list_apps`, `list_devices`, `open`) behind `cfg`. There is no trait object.
+Each OS module exposes the same functions (`list_apps`, `list_input_devices`, `open`) behind `cfg`. There is no trait object.
 
 Capturing "everything" would also capture AudioMosh's own playback, which loops the room back into itself, and Discord's voice output, which echoes friends' voices into the room. So AudioMosh never captures itself, and the default share is a picked list of apps. "Everything except" excludes AudioMosh and Discord where the OS allows it.
 
 | OS | Apps | Everything except |
 |---|---|---|
-| Linux | PipeWire: one capture stream per chosen app, with `target.object` set to the app's node serial. The session manager links it, and the app keeps playing to its own output | Same, one capture stream per `Stream/Output/Audio` node except excluded ones, kept in sync from the registry |
+| Linux | PipeWire: one AudioMosh capture stream, not autoconnected, plus a link from each chosen app's output ports to its input ports (FL to FL, FR to FR, mono to both). PipeWire mixes the apps, and each app keeps playing to its own output | Same, linking every `Stream/Output/Audio` node except excluded ones and AudioMosh's own pid. Links follow the registry as apps start and stop |
 | macOS 14.2+ | `CATapDescription` mixdown of chosen processes | Global tap with an exclude list |
 | Windows 10 20348+ | WASAPI process loopback per app (include tree), mixed | Process loopback excluding AudioMosh only. Discord cannot also be excluded, so the UI warns |
 

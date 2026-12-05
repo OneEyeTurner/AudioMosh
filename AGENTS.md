@@ -35,6 +35,7 @@ npm --prefix app run tauri dev
 - Never log a room secret or a full ticket.
 - Never accept a file path from a peer.
 - AudioMosh never captures its own playback.
+- Live audio tests play sound only into a null sink, and only when no other app captures every output stream. Discord's screen share with audio creates `discord_capture` nodes that link to each new stream, null-sink players included. The live-test rigs in `mosh-audio` refuse to run while such nodes exist.
 - When a change departs from `ARCHITECTURE.md`, update that file in the same PR.
 
 ## Platforms

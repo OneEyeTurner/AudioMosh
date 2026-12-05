@@ -1,0 +1,725 @@
+//! PipeWire capture.
+//!
+//! Apps: one AudioMosh capture stream that is never autoconnected, plus a link from each
+//! selected app's output ports to its input ports, matched by channel. PipeWire mixes several
+//! apps on the shared input port, and each app keeps playing to its own sink. The link set
+//! follows the registry as apps start and stop. Devices: a plain autoconnected capture stream.
+
+use super::{AppInfo, CaptureError, CaptureTarget, selected};
+use pipewire as pw;
+use pw::link::Link;
+use pw::properties::properties;
+use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
+use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
+use pw::types::ObjectType;
+use rtrb::Producer;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+
+const APP_CLASS: &str = "Stream/Output/Audio";
+const SOURCE_CLASS: &str = "Audio/Source";
+
+impl From<pw::Error> for CaptureError {
+    fn from(e: pw::Error) -> Self {
+        CaptureError::Backend(e.to_string())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Chan {
+    Fl,
+    Fr,
+    Mono,
+    Other,
+}
+
+#[derive(Debug)]
+struct Port {
+    node: u32,
+    out: bool,
+    chan: Chan,
+}
+
+/// Mirror of the registry objects capture cares about.
+#[derive(Default)]
+struct Graph {
+    apps: BTreeMap<u32, AppInfo>,
+    sources: BTreeMap<u32, String>,
+    ports: HashMap<u32, Port>,
+    own_name: String,
+    own: Option<u32>,
+}
+
+impl Graph {
+    fn add(&mut self, id: u32, ty: &ObjectType, props: &pw::spa::utils::dict::DictRef) {
+        match ty {
+            ObjectType::Node => {
+                let node_name = props.get("node.name").unwrap_or_default().to_owned();
+                match props.get("media.class") {
+                    Some(APP_CLASS) => {
+                        let name = props
+                            .get("application.name")
+                            .unwrap_or(&node_name)
+                            .to_owned();
+                        let binary = props.get("application.process.binary").map(str::to_owned);
+                        let pid = props
+                            .get("application.process.id")
+                            .and_then(|p| p.parse().ok());
+                        self.apps.insert(
+                            id,
+                            AppInfo {
+                                node: id,
+                                name,
+                                node_name,
+                                binary,
+                                pid,
+                            },
+                        );
+                    }
+                    Some(SOURCE_CLASS) => {
+                        self.sources.insert(id, node_name);
+                    }
+                    _ if !self.own_name.is_empty() && node_name == self.own_name => {
+                        self.own = Some(id)
+                    }
+                    _ => {}
+                }
+            }
+            ObjectType::Port => {
+                let (Some(node), Some(dir)) = (
+                    props.get("node.id").and_then(|n| n.parse().ok()),
+                    props.get("port.direction"),
+                ) else {
+                    return;
+                };
+                let chan = match props.get("audio.channel") {
+                    Some("FL") => Chan::Fl,
+                    Some("FR") => Chan::Fr,
+                    Some("MONO") => Chan::Mono,
+                    _ => Chan::Other,
+                };
+                self.ports.insert(
+                    id,
+                    Port {
+                        node,
+                        out: dir == "out",
+                        chan,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn remove(&mut self, id: u32) {
+        self.apps.remove(&id);
+        self.sources.remove(&id);
+        self.ports.remove(&id);
+        if self.own == Some(id) {
+            self.own = None;
+        }
+    }
+}
+
+/// Output ports of `selected` nodes paired with `own`'s input ports: FL to FL, FR to FR, and a
+/// mono port to both. Other channels (surround) are not captured.
+// shortcut: stereo only, upgrade when a surround app must be downmixed rather than skipped.
+fn wanted_links(g: &Graph, selected: &[u32], own: u32) -> BTreeSet<(u32, u32)> {
+    let input = |chan| {
+        g.ports
+            .iter()
+            .find(|(_, p)| p.node == own && !p.out && p.chan == chan)
+            .map(|(id, _)| *id)
+    };
+    let (fl, fr) = (input(Chan::Fl), input(Chan::Fr));
+    let mut want = BTreeSet::new();
+    for (&id, p) in g
+        .ports
+        .iter()
+        .filter(|(_, p)| p.out && selected.contains(&p.node))
+    {
+        let dests: &[Option<u32>] = match p.chan {
+            Chan::Fl => &[fl],
+            Chan::Fr => &[fr],
+            Chan::Mono => &[fl, fr],
+            Chan::Other => &[],
+        };
+        want.extend(dests.iter().flatten().map(|&d| (id, d)));
+    }
+    want
+}
+
+struct State {
+    graph: Graph,
+    // Declared before `core`: proxies go before the connection they belong to.
+    links: HashMap<(u32, u32), Link>,
+    core: pw::core::CoreRc,
+    target: CaptureTarget,
+    own_pid: u32,
+}
+
+impl State {
+    /// Brings the live links in line with the registry. Errors are ignored: the next registry
+    /// event retries.
+    fn sync(&mut self) {
+        let Some(own) = self.graph.own else { return };
+        let apps: Vec<AppInfo> = self.graph.apps.values().cloned().collect();
+        let want = wanted_links(
+            &self.graph,
+            &selected(&apps, &self.target, self.own_pid),
+            own,
+        );
+        let stale: Vec<_> = self
+            .links
+            .keys()
+            .filter(|k| !want.contains(k))
+            .copied()
+            .collect();
+        for key in stale {
+            let link = self.links.remove(&key).expect("key came from links");
+            // A link whose port vanished is already gone on the server.
+            if self.graph.ports.contains_key(&key.0) && self.graph.ports.contains_key(&key.1) {
+                let _ = self.core.destroy_object(link);
+            }
+        }
+        for key in want {
+            if self.links.contains_key(&key) {
+                continue;
+            }
+            let props = properties! {
+                "link.output.port" => key.0.to_string(),
+                "link.input.port" => key.1.to_string(),
+            };
+            if let Ok(link) = self.core.create_object::<Link>("link-factory", &props) {
+                self.links.insert(key, link);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        for (_, link) in self.links.drain() {
+            let _ = self.core.destroy_object(link);
+        }
+    }
+}
+
+/// Waits until the server has answered everything sent so far.
+fn roundtrip(
+    mainloop: &pw::main_loop::MainLoopRc,
+    core: &pw::core::CoreRc,
+) -> Result<(), pw::Error> {
+    let done = Rc::new(Cell::new(false));
+    let pending = core.sync(0)?;
+    let _listener = core
+        .add_listener_local()
+        .done({
+            let (done, mainloop) = (done.clone(), mainloop.clone());
+            move |id, seq| {
+                if id == pw::core::PW_ID_CORE && seq == pending {
+                    done.set(true);
+                    mainloop.quit();
+                }
+            }
+        })
+        .register();
+    while !done.get() {
+        mainloop.run();
+    }
+    Ok(())
+}
+
+/// Feeds every registry global and removal into `state`, then re-syncs links.
+fn watch(
+    core: &pw::core::CoreRc,
+    state: &Rc<RefCell<State>>,
+) -> Result<(pw::registry::RegistryRc, pw::registry::Listener), pw::Error> {
+    let registry = core.get_registry_rc()?;
+    let listener = registry
+        .add_listener_local()
+        .global({
+            let state = state.clone();
+            move |g| {
+                if let Some(props) = g.props {
+                    let mut s = state.borrow_mut();
+                    s.graph.add(g.id, &g.type_, props);
+                    s.sync();
+                }
+            }
+        })
+        .global_remove({
+            let state = state.clone();
+            move |id| {
+                let mut s = state.borrow_mut();
+                s.graph.remove(id);
+                s.sync();
+            }
+        })
+        .register();
+    Ok((registry, listener))
+}
+
+fn snapshot() -> Result<Graph, CaptureError> {
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_rc(None)?;
+    let registry = core.get_registry_rc()?;
+    let graph = Rc::new(RefCell::new(Graph::default()));
+    let _listener = registry
+        .add_listener_local()
+        .global({
+            let graph = graph.clone();
+            move |g| {
+                if let Some(props) = g.props {
+                    graph.borrow_mut().add(g.id, &g.type_, props);
+                }
+            }
+        })
+        .register();
+    roundtrip(&mainloop, &core)?;
+    Ok(graph.take())
+}
+
+pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
+    Ok(snapshot()?.apps.into_values().collect())
+}
+
+pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
+    let mut names: Vec<_> = snapshot()?.sources.into_values().collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+fn format_pod() -> Vec<u8> {
+    let mut info = AudioInfoRaw::new();
+    info.set_format(AudioFormat::F32LE);
+    info.set_rate(48_000);
+    info.set_channels(2);
+    let mut position = [0; pw::spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
+    position[0] = pw::spa::sys::SPA_AUDIO_CHANNEL_FL;
+    position[1] = pw::spa::sys::SPA_AUDIO_CHANNEL_FR;
+    info.set_position(position);
+    let obj = Object {
+        type_: pw::spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: pw::spa::param::ParamType::EnumFormat.as_raw(),
+        properties: info.into(),
+    };
+    PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
+        .expect("serializing into a Vec cannot fail")
+        .0
+        .into_inner()
+}
+
+struct Ring {
+    producer: Producer<f32>,
+    dropped: Arc<AtomicU64>,
+}
+
+/// Real-time callback: no locks, no allocation. When the ring is full the newest samples are
+/// dropped, always in whole stereo frames.
+fn on_process(stream: &pw::stream::Stream, ring: &mut Ring) {
+    let Some(mut buffer) = stream.dequeue_buffer() else {
+        return;
+    };
+    let Some(data) = buffer.datas_mut().first_mut() else {
+        return;
+    };
+    let (offset, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
+    let Some(bytes) = data.data() else { return };
+    let end = (offset + size).min(bytes.len());
+    let bytes = &bytes[offset.min(end)..end];
+    let total = (bytes.len() / 4) & !1;
+    let n = ring.producer.slots().min(total) & !1;
+    if let Ok(chunk) = ring.producer.write_chunk_uninit(n) {
+        chunk.fill_from_iter(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b)),
+        );
+    }
+    if total > n {
+        ring.dropped
+            .fetch_add((total - n) as u64, Ordering::Relaxed);
+    }
+}
+
+fn run(
+    target: CaptureTarget,
+    producer: Producer<f32>,
+    dropped: Arc<AtomicU64>,
+    quit: pw::channel::Receiver<()>,
+    ready: &mpsc::Sender<Result<(), CaptureError>>,
+) -> Result<(), pw::Error> {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let own_pid = std::process::id();
+    let own_name = format!(
+        "audiomosh-capture-{own_pid}-{}",
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_rc(None)?;
+    let _quit = quit.attach(mainloop.loop_(), {
+        let mainloop = mainloop.clone();
+        move |()| mainloop.quit()
+    });
+
+    let mut props = properties! {
+        "media.type" => "Audio",
+        "media.category" => "Capture",
+        "media.role" => "Music",
+        "node.name" => own_name.as_str(),
+    };
+    let device = match &target {
+        CaptureTarget::Device(d) => {
+            if let Some(name) = d {
+                props.insert("target.object", name.as_str());
+            }
+            true
+        }
+        _ => false,
+    };
+    let stream = pw::stream::StreamBox::new(&core, "audiomosh-capture", props)?;
+    let _listener = stream
+        .add_local_listener_with_user_data(Ring { producer, dropped })
+        .process(on_process)
+        .register()?;
+    let pod = format_pod();
+    let mut params = [Pod::from_bytes(&pod).expect("format_pod builds a valid pod")];
+    let mut flags = pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS;
+    if device {
+        flags |= pw::stream::StreamFlags::AUTOCONNECT;
+    }
+    stream.connect(pw::spa::utils::Direction::Input, None, flags, &mut params)?;
+
+    let graph = Graph {
+        own_name,
+        ..Graph::default()
+    };
+    let state = Rc::new(RefCell::new(State {
+        graph,
+        links: HashMap::new(),
+        core: core.clone(),
+        target,
+        own_pid,
+    }));
+    let _registry = if device {
+        None
+    } else {
+        Some(watch(&core, &state)?)
+    };
+
+    let _ = ready.send(Ok(()));
+    mainloop.run();
+
+    // Links must be gone on the server before `Capture::drop` returns.
+    state.borrow_mut().clear();
+    roundtrip(&mainloop, &core)
+}
+
+pub struct Handle {
+    quit: pw::channel::Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        let _ = self.quit.send(());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+pub fn open(
+    target: CaptureTarget,
+    producer: Producer<f32>,
+    dropped: Arc<AtomicU64>,
+) -> Result<Handle, CaptureError> {
+    if let CaptureTarget::Device(Some(name)) = &target
+        && !list_input_devices()?.contains(name)
+    {
+        return Err(CaptureError::DeviceNotFound(name.clone()));
+    }
+    let (quit, quit_rx) = pw::channel::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("mosh-capture".into())
+        .spawn(move || {
+            if let Err(e) = run(target, producer, dropped, quit_rx, &ready_tx) {
+                let _ = ready_tx.send(Err(e.into()));
+            }
+        })
+        .map_err(|e| CaptureError::Backend(e.to_string()))?;
+    let handle = Handle {
+        quit,
+        thread: Some(thread),
+    };
+    ready_rx
+        .recv()
+        .map_err(|_| CaptureError::Backend("capture thread exited".into()))??;
+    Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph(ports: &[(u32, u32, bool, Chan)]) -> Graph {
+        let ports = ports
+            .iter()
+            .map(|&(id, node, out, chan)| (id, Port { node, out, chan }))
+            .collect();
+        Graph {
+            ports,
+            ..Graph::default()
+        }
+    }
+
+    #[test]
+    fn links_match_channels_and_mono_feeds_both() {
+        // own node 9 has inputs 90 (FL) and 91 (FR); app 1 is stereo, app 2 is mono, app 3 unselected.
+        let g = graph(&[
+            (90, 9, false, Chan::Fl),
+            (91, 9, false, Chan::Fr),
+            (10, 1, true, Chan::Fl),
+            (11, 1, true, Chan::Fr),
+            (20, 2, true, Chan::Mono),
+            (30, 3, true, Chan::Fl),
+            (12, 1, true, Chan::Other),
+        ]);
+        let want = wanted_links(&g, &[1, 2], 9);
+        assert_eq!(
+            want,
+            BTreeSet::from([(10, 90), (11, 91), (20, 90), (20, 91)])
+        );
+    }
+}
+
+/// Live tests need a running PipeWire and WirePlumber. They load a null sink and play into it,
+/// so nothing reaches the speakers, and they touch no stream or link they did not create.
+#[cfg(test)]
+mod live {
+    use super::super::{AppMatch, Capture, open};
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const SINK: &str = "mosh_test_p5b";
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// Null sink and tone players, torn down on drop even when a test fails.
+    struct Rig {
+        module: String,
+        players: Vec<Child>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// Panics when another app captures every new output stream. Discord's screen share with
+    /// audio creates `discord_capture` nodes that link to each new stream, including test
+    /// players on a null sink, so a test tone would reach the owner's Discord call.
+    pub(crate) fn assert_no_foreign_capture() {
+        let dump = Command::new("pw-dump").output().expect("pw-dump");
+        let dump = String::from_utf8_lossy(&dump.stdout);
+        assert!(
+            !dump.contains("\"discord_capture\""),
+            "refusing to play test audio: a Discord screen share with audio is capturing every \
+             output stream (discord_capture nodes exist). Stop the share and rerun."
+        );
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            assert_no_foreign_capture();
+            let out = Command::new("pactl")
+                .args([
+                    "load-module",
+                    "module-null-sink",
+                    &format!("sink_name={SINK}"),
+                ])
+                .output()
+                .expect("pactl");
+            assert!(
+                out.status.success(),
+                "null sink: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let module = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            Rig {
+                module,
+                players: vec![],
+                _lock: lock,
+            }
+        }
+
+        fn play(&mut self, app: &str, hz: f32) {
+            let wav = std::env::temp_dir().join(format!("{app}-{hz}.wav"));
+            let mut bytes = Vec::new();
+            let frames = 48_000u32 * 30;
+            let data_len = frames * 4;
+            bytes.extend(b"RIFF");
+            bytes.extend((36 + data_len).to_le_bytes());
+            bytes.extend(b"WAVEfmt ");
+            bytes.extend(16u32.to_le_bytes());
+            bytes.extend([1, 0, 2, 0]); // PCM, stereo
+            bytes.extend(48_000u32.to_le_bytes());
+            bytes.extend((48_000u32 * 4).to_le_bytes());
+            bytes.extend([4, 0, 16, 0]);
+            bytes.extend(b"data");
+            bytes.extend(data_len.to_le_bytes());
+            for i in 0..frames {
+                let s = ((i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5 * 32767.0)
+                    as i16;
+                bytes.extend(s.to_le_bytes());
+                bytes.extend(s.to_le_bytes());
+            }
+            std::fs::write(&wav, bytes).unwrap();
+            let child = Command::new("pw-play")
+                .args([
+                    "--target",
+                    SINK,
+                    "-P",
+                    &format!("{{ application.name = \"{app}\" }}"),
+                ])
+                .arg(&wav)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("pw-play");
+            self.players.push(child);
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            for p in &mut self.players {
+                let _ = p.kill();
+                let _ = p.wait();
+            }
+            let _ = Command::new("pactl")
+                .args(["unload-module", &self.module])
+                .status();
+        }
+    }
+
+    /// Amplitude of the `hz` component, by the Goertzel recurrence.
+    fn tone(samples: &[f32], hz: f32) -> f32 {
+        let w = std::f32::consts::TAU * hz / 48_000.0;
+        let c = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        for &x in samples {
+            let s = x + c * s1 - s2;
+            s2 = s1;
+            s1 = s;
+        }
+        2.0 * (s1 * s1 + s2 * s2 - c * s1 * s2).max(0.0).sqrt() / samples.len() as f32
+    }
+
+    /// Left channel of two seconds of capture, after a short settle.
+    fn record(cap: &mut Capture) -> Vec<f32> {
+        let mut all = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        while all.len() < 48_000 * 2 * 3 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            cap.read(&mut all);
+        }
+        assert!(all.len() >= 48_000 * 2 * 3, "only {} samples", all.len());
+        all.iter().skip(48_000 * 2).step_by(2).copied().collect()
+    }
+
+    fn wait_for_app(name: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !list_apps().unwrap().iter().any(|a| a.name == name) {
+            assert!(Instant::now() < end, "{name} never appeared");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_app_by_name_holds_its_tone() {
+        let mut rig = Rig::new();
+        rig.play("mosh-test-a", 440.0);
+        wait_for_app("mosh-test-a");
+        let mut cap = open(CaptureTarget::Apps(vec![AppMatch::Name(
+            "mosh-test-a".into(),
+        )]))
+        .unwrap();
+        let left = record(&mut cap);
+        let (peak_hz, peak) = (800..960)
+            .map(|i| i as f32 / 2.0)
+            .map(|hz| (hz, tone(&left, hz)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        println!("peak {peak_hz} Hz at {peak:.3}, dropped {}", cap.dropped());
+        assert!((peak_hz - 440.0).abs() <= 2.0 && peak > 0.2);
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_everything_except_skips_excluded_app() {
+        let mut rig = Rig::new();
+        rig.play("mosh-test-a", 440.0);
+        rig.play("mosh-test-b", 660.0);
+        wait_for_app("mosh-test-a");
+        wait_for_app("mosh-test-b");
+        let mut cap = open(CaptureTarget::EverythingExcept(vec![AppMatch::Name(
+            "mosh-test-a".into(),
+        )]))
+        .unwrap();
+        let left = record(&mut cap);
+        let (a, b) = (tone(&left, 440.0), tone(&left, 660.0));
+        println!(
+            "440 Hz {a:.5}, 660 Hz {b:.5}, ratio {:.1} dB",
+            20.0 * (b / a).log10()
+        );
+        assert!(b > 0.2 && a < b / 31.6);
+    }
+
+    fn linked_into(node_name: &str) -> bool {
+        let out = Command::new("pw-link").arg("-l").output().expect("pw-link");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l.starts_with(node_name) && lines.peek().is_some_and(|n| n.contains("|<-")) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_drop_removes_its_links() {
+        let mut rig = Rig::new();
+        rig.play("mosh-test-a", 440.0);
+        wait_for_app("mosh-test-a");
+        let prefix = format!("audiomosh-capture-{}", std::process::id());
+        let cap = open(CaptureTarget::Apps(vec![AppMatch::Name(
+            "mosh-test-a".into(),
+        )]))
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !linked_into(&prefix) {
+            assert!(Instant::now() < end, "no link appeared");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(cap);
+        let listing = Command::new("pw-link").arg("-l").output().unwrap().stdout;
+        assert!(
+            !String::from_utf8_lossy(&listing).contains(&prefix),
+            "capture ports or links remain"
+        );
+    }
+}
