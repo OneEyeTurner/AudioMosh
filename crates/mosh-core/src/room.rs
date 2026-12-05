@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::wire::{
     MAX_LABEL_CHARS, MAX_MEMBERS, MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
-    MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, chars_in,
+    MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, name_key, text_ok,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,11 +107,11 @@ pub enum Intent {
 pub enum Reject {
     #[error("room is full")]
     RoomFull,
-    #[error("name must be 1 to 32 characters")]
+    #[error("name must be 1 to 32 characters with no control, bidi or zero-width characters")]
     BadName,
     #[error("sender is not in the room")]
     NotInRoom,
-    #[error("label must be 1 to 64 characters")]
+    #[error("label must be 1 to 64 characters with no control, bidi or zero-width characters")]
     BadLabel,
     #[error("a member may publish at most 8 sources")]
     TooManySources,
@@ -121,7 +121,7 @@ pub enum Reject {
     WrongMode,
     #[error("turn length must be 10 seconds to 60 minutes")]
     BadTurn,
-    #[error("title must be 1 to 128 characters")]
+    #[error("title must be 1 to 128 characters with no control, bidi or zero-width characters")]
     BadTitle,
     #[error("queue is full")]
     QueueFull,
@@ -129,6 +129,8 @@ pub enum Reject {
     QueueEmpty,
     #[error("no queue entry {0}")]
     UnknownQueueEntry(u32),
+    #[error("another member already uses that name")]
+    NameTaken,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -154,10 +156,17 @@ fn transact<R>(
 
 pub fn join(state: &mut RoomState, peer: PeerId, name: String) -> Result<MemberIdx, Reject> {
     let name = name.trim();
-    if !chars_in(name, MAX_NAME_CHARS) {
+    if !text_ok(name, MAX_NAME_CHARS) {
         return Err(Reject::BadName);
     }
     transact(state, |s| {
+        let key = name_key(name);
+        if s.members
+            .values()
+            .any(|m| m.peer != peer && name_key(&m.name) == key)
+        {
+            return Err(Reject::NameTaken);
+        }
         if let Some((idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
             m.name = name.to_owned();
             return Ok(*idx);
@@ -203,7 +212,7 @@ pub fn apply(
         let member = s.members.get_mut(&from).ok_or(Reject::NotInRoom)?;
         match intent {
             Intent::Publish(id, info) => {
-                if !chars_in(&info.label, MAX_LABEL_CHARS) {
+                if !text_ok(&info.label, MAX_LABEL_CHARS) {
                     return Err(Reject::BadLabel);
                 }
                 if !member.sources.contains_key(&id)
@@ -256,7 +265,7 @@ pub fn apply(
                 }
             }
             Intent::Enqueue { title, duration_ms } => {
-                if !chars_in(&title, MAX_TITLE_CHARS) {
+                if !text_ok(&title, MAX_TITLE_CHARS) {
                     return Err(Reject::BadTitle);
                 }
                 if s.queue.len() >= MAX_QUEUE {
@@ -485,6 +494,52 @@ mod tests {
         assert!(join(&mut s, peer(1), "😀".repeat(32)).is_ok());
         assert_eq!(join(&mut s, peer(2), "😀".repeat(33)), Err(Reject::BadName));
         assert_eq!(join(&mut s, peer(0), String::new()), Err(Reject::BadName));
+    }
+
+    #[test]
+    fn join_rejects_a_name_another_member_holds() {
+        let mut s = room(2);
+        let epoch = s.epoch;
+        assert_eq!(join(&mut s, peer(5), " M1 ".into()), Err(Reject::NameTaken));
+        assert_eq!(
+            join(&mut s, peer(0), "m1".into()),
+            Err(Reject::NameTaken),
+            "a rename onto a taken name"
+        );
+        assert_eq!(s.epoch, epoch);
+        assert_eq!(join(&mut s, peer(1), "M1".into()), Ok(MemberIdx(1)));
+        assert_eq!(s.members[&MemberIdx(1)].name, "M1", "own name, new case");
+    }
+
+    #[test]
+    fn text_with_control_bidi_or_zero_width_characters_is_rejected() {
+        let mut s = room(1);
+        for bad in [
+            "a\u{7}b",
+            "a\nb",
+            "\u{202E}nna",
+            "a\u{200B}nn",
+            "a\u{200D}b",
+            "x\u{2066}y",
+            "\u{FEFF}ann",
+        ] {
+            assert_eq!(
+                join(&mut s, peer(1), bad.into()),
+                Err(Reject::BadName),
+                "{bad:?}"
+            );
+            assert_eq!(
+                go(&mut s, 0, Intent::Publish(SourceId(0), info(bad))),
+                Err(Reject::BadLabel),
+                "{bad:?}"
+            );
+            let enqueue = Intent::Enqueue {
+                title: bad.into(),
+                duration_ms: None,
+            };
+            assert_eq!(go(&mut s, 0, enqueue), Err(Reject::BadTitle), "{bad:?}");
+        }
+        assert!(join(&mut s, peer(1), "Zoë 🎧 ann-2".into()).is_ok());
     }
 
     #[test]
