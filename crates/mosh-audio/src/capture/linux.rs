@@ -568,7 +568,7 @@ fn run(
         target,
         own_pid,
     }));
-    let _registry = if device {
+    let registry = if device {
         None
     } else {
         Some(watch(core, &state)?)
@@ -578,7 +578,9 @@ fn run(
     // Runs until `Handle::drop` or until the server goes away.
     conn.mainloop.run();
 
-    // Links must be gone on the server before `Capture::drop` returns.
+    // Stop following the registry first, or the removal of each link below re-syncs and makes
+    // it again. Links must be gone on the server before `Capture::drop` returns.
+    drop(registry);
     state.borrow_mut().clear();
     conn.roundtrip()
 }
