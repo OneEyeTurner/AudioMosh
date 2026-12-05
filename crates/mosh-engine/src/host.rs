@@ -229,6 +229,8 @@ impl Actor {
         if result.is_err() {
             req.conn.close(CLOSE_PROTOCOL.into(), b"join refused");
         }
+        // The Welcome is built from the watch, so it must already list the new member.
+        self.publish();
         let _ = req.reply.send(result);
     }
 }
