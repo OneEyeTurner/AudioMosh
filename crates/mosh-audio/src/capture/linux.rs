@@ -7,7 +7,9 @@
 
 use super::{AppInfo, CaptureError, CaptureTarget, selected};
 use pipewire as pw;
+use pw::client::ClientChangeMask;
 use pw::link::Link;
+use pw::node::NodeChangeMask;
 use pw::properties::properties;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
@@ -313,7 +315,8 @@ impl Mirror for State {
     }
 }
 
-/// An info callback that feeds the props to `f`, then runs the change hook.
+/// An info callback that feeds the props to `f`, then runs the change hook. Callers pass `None`
+/// when the event did not change the props: its dict is then empty, not the object's props.
 fn on_info<S: Mirror + 'static>(
     state: &Rc<RefCell<S>>,
     id: u32,
@@ -351,13 +354,19 @@ fn watch<S: Mirror + 'static>(
                 let kept: Option<Box<dyn Any>> = if g.type_ == ObjectType::Client {
                     registry.bind::<pw::client::Client, _>(g).ok().map(|c| {
                         let feed = on_info(&state, g.id, Graph::client_info);
-                        let l = c.add_listener_local().info(move |i| feed(i.props()));
+                        let l = c.add_listener_local().info(move |i| {
+                            let changed = i.change_mask().contains(ClientChangeMask::PROPS);
+                            feed(i.props().filter(|_| changed))
+                        });
                         Box::new((l.register(), c)) as _
                     })
                 } else {
                     registry.bind::<pw::node::Node, _>(g).ok().map(|n| {
                         let feed = on_info(&state, g.id, Graph::node_info);
-                        let l = n.add_listener_local().info(move |i| feed(i.props()));
+                        let l = n.add_listener_local().info(move |i| {
+                            let changed = i.change_mask().contains(NodeChangeMask::PROPS);
+                            feed(i.props().filter(|_| changed))
+                        });
                         Box::new((l.register(), n)) as _
                     })
                 };
