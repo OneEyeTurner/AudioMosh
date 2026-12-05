@@ -1080,9 +1080,9 @@ mod live {
 /// only that dir, so nothing it does can reach the session's graph or play a sound.
 #[cfg(test)]
 mod private {
-    use super::super::{AppMatch, CaptureTarget, open};
+    use super::super::{AppMatch, Capture, CaptureTarget, open};
     use std::io::Write;
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc;
@@ -1117,15 +1117,24 @@ mod private {
         }
     }
 
+    /// Arguments that make the test binary run `test` alone.
+    fn only(test: &str) -> [String; 4] {
+        [
+            format!("capture::linux::private::{test}"),
+            "--exact".into(),
+            "--ignored".into(),
+            "--nocapture".into(),
+        ]
+    }
+
     /// In the test process: reruns `test` in a child pointed at a fresh runtime dir, asserts it
-    /// passed, and returns `None`. In that child: starts the daemon in the dir and returns it.
-    fn private_daemon(test: &str) -> Option<Daemon> {
+    /// passed, and returns `None`. In that child: returns the dir.
+    fn private_dir(test: &str) -> Option<PathBuf> {
         let Some(dir) = std::env::var_os(DIR_VAR).map(PathBuf::from) else {
             let dir = std::env::temp_dir().join(format!("mosh-pw-{}-{test}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let status = Command::new(std::env::current_exe().unwrap())
-                .args([&format!("capture::linux::private::{test}"), "--exact"])
-                .args(["--ignored", "--nocapture"])
+                .args(only(test))
                 .env(DIR_VAR, &dir)
                 .env("XDG_RUNTIME_DIR", &dir)
                 .env("PIPEWIRE_RUNTIME_DIR", &dir)
@@ -1145,6 +1154,12 @@ mod private {
             std::env::var_os("PIPEWIRE_RUNTIME_DIR"),
             Some(dir.clone().into())
         );
+        Some(dir)
+    }
+
+    /// Like `private_dir`, and in the child starts the daemon in the dir and returns it.
+    fn private_daemon(test: &str) -> Option<Daemon> {
+        let dir = private_dir(test)?;
         let conf = dir.join("private.conf");
         std::fs::write(&conf, CONF).unwrap();
         let child = Command::new("pipewire")
@@ -1169,6 +1184,26 @@ mod private {
         }
     }
 
+    /// Asserts that `cap` stops on its own within 5 s and that dropping it then returns. The wait
+    /// and the drop run on another thread, so a capture that hangs fails the test, not stalls it.
+    fn stops_on_its_own(cap: Capture) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(5);
+            while cap.is_running() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = tx.send(cap.is_running());
+            drop(cap);
+            let _ = tx.send(false);
+        });
+        assert!(!rx.recv().unwrap(), "the capture still reports it runs");
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "dropping the stopped capture hangs"
+        );
+    }
+
     #[test]
     #[ignore]
     fn drop_returns_after_server_dies() {
@@ -1179,16 +1214,29 @@ mod private {
         assert!(cap.is_running());
         daemon.child.kill().unwrap();
         daemon.child.wait().unwrap();
-        until("the capture reports it stopped", || !cap.is_running());
-        let (tx, rx) = mpsc::channel();
+        stops_on_its_own(cap);
+    }
+
+    /// A server whose first message announces more fds than libpipewire takes. libpipewire then
+    /// drops the connection with EPROTO, not EPIPE, and keeps the socket open.
+    #[test]
+    #[ignore]
+    fn malformed_message_stops_the_capture() {
+        let Some(dir) = private_dir("malformed_message_stops_the_capture") else {
+            return;
+        };
+        let server = UnixListener::bind(dir.join("pipewire-0")).unwrap();
         std::thread::spawn(move || {
-            drop(cap);
-            let _ = tx.send(());
+            let (mut sock, _) = server.accept().unwrap();
+            // Header words: object id, opcode and size, seq, fd count. libpipewire takes 1024 fds.
+            let header: Vec<u8> = [0u32, 0, 0, 2000]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            sock.write_all(&header).unwrap();
+            let _ = std::io::copy(&mut sock, &mut std::io::sink());
         });
-        assert!(
-            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "dropping the capture hangs once PipeWire is gone"
-        );
+        stops_on_its_own(open(CaptureTarget::Apps(vec![])).unwrap());
     }
 
     fn link_count() -> usize {
