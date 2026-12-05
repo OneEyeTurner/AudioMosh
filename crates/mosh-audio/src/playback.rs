@@ -177,28 +177,8 @@ where
     let underruns = underruns.clone();
     let stream = dev.build_output_stream(
         config,
-        // Real-time: no locks, allocation or blocking in here.
         move |data: &mut [T], _| {
-            let mut dry = false;
-            for frame in data.chunks_exact_mut(channels) {
-                let (l, r) = match (ring.pop(), ring.pop()) {
-                    (Ok(l), Ok(r)) => (l, r),
-                    _ => {
-                        dry = true;
-                        (0.0, 0.0)
-                    }
-                };
-                for (c, out) in frame.iter_mut().enumerate() {
-                    let v = match (channels, c) {
-                        (1, _) => (l + r) * 0.5,
-                        (_, 0) => l,
-                        (_, 1) => r,
-                        _ => 0.0,
-                    };
-                    *out = T::from_sample(v);
-                }
-            }
-            if dry {
+            if !fill(data, channels, &mut ring) {
                 underruns.fetch_add(1, Ordering::Relaxed);
             }
         },
@@ -206,6 +186,35 @@ where
         None,
     )?;
     Ok(stream)
+}
+
+/// Fills `data` (`channels` samples per frame) from the stereo ring, with silence where it runs dry.
+/// Returns false if it ran dry. Real-time: no locks, allocation or blocking in here.
+fn fill<T: SizedSample + FromSample<f32>>(
+    data: &mut [T],
+    channels: usize,
+    ring: &mut Consumer<f32>,
+) -> bool {
+    let mut dry = false;
+    for frame in data.chunks_exact_mut(channels) {
+        // Pop a frame only when it is whole, else a block committed between the two pops shifts L into R for good.
+        let (l, r) = if ring.slots() >= CHANNELS {
+            (ring.pop().unwrap_or(0.0), ring.pop().unwrap_or(0.0))
+        } else {
+            dry = true;
+            (0.0, 0.0)
+        };
+        for (c, out) in frame.iter_mut().enumerate() {
+            let v = match (channels, c) {
+                (1, _) => (l + r) * 0.5,
+                (_, 0) => l,
+                (_, 1) => r,
+                _ => 0.0,
+            };
+            *out = T::from_sample(v);
+        }
+    }
+    !dry
 }
 
 fn mix_loop(
@@ -250,6 +259,22 @@ mod tests {
     use crate::codec::testutil::sine_stereo;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
+
+    #[test]
+    fn half_a_frame_stays_in_the_ring_so_left_and_right_stay_paired() {
+        let (mut mix, mut ring) = RingBuffer::<f32>::new(8);
+        // The callback runs while the ring holds only a left sample.
+        mix.push(1.0).unwrap();
+        let mut out = [9.0f32; 2];
+        assert!(!fill(&mut out, 2, &mut ring), "ran dry");
+        assert_eq!(out, [0.0, 0.0]);
+        for s in [-1.0, 2.0, -2.0] {
+            mix.push(s).unwrap();
+        }
+        let mut out = [0.0f32; 4];
+        assert!(fill(&mut out, 2, &mut ring));
+        assert_eq!(out, [1.0, -1.0, 2.0, -2.0]);
+    }
 
     /// Opens the device named by `MOSH_TEST_DEVICE`, waits 6 s so a caller can check the routing, then streams 6 s of
     /// a 440 Hz tone through the mixer. The tone plays only if `MOSH_TEST_TONE` is set, otherwise it is silence.
