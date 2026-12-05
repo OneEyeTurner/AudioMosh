@@ -92,7 +92,7 @@ impl PlaybackHandle {
 
 /// Owns the output stream and the mix thread. Dropping it stops both.
 pub struct Playback {
-    _stream: Stream,
+    stream: Stream,
     stop: Arc<AtomicBool>,
     mix: Option<JoinHandle<()>>,
 }
@@ -147,20 +147,19 @@ impl Playback {
                 .name("mosh-mix".into())
                 .spawn(move || mix_loop(mixer, rx, producer, stats, stop))?
         };
-        stream.play()?;
+        let playback = Playback {
+            stream,
+            stop,
+            mix: Some(mix),
+        };
+        // If play fails, dropping `playback` stops and joins the mix thread.
+        playback.stream.play()?;
         let handle = PlaybackHandle {
             commands,
             stats,
             device_underruns,
         };
-        Ok((
-            Playback {
-                _stream: stream,
-                stop,
-                mix: Some(mix),
-            },
-            handle,
-        ))
+        Ok((playback, handle))
     }
 }
 
