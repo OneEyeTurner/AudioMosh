@@ -1,13 +1,13 @@
 //! Peers that try to exhaust the host, block joins, or outstay their removal.
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
-use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind};
-use mosh_core::wire::{ALPN, GuestMsg, MAX_CONTROL_FRAME, encode_frame};
-use mosh_engine::Room;
+use mosh_core::ids::{PeerId, SourceId};
+use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, join};
+use mosh_core::wire::{ALPN, GuestMsg, HostMsg, MAX_CONTROL_FRAME, RoomSecret, encode_frame};
+use mosh_engine::{Room, RoomTicket};
 
 /// Long enough for a stream or a dial that is allowed to finish on loopback.
 const BLOCKED: Duration = Duration::from_millis(300);
@@ -183,4 +183,58 @@ async fn host_commands_get_through_a_guest_intent_flood() {
     host.kick(mallory).unwrap();
     wait_state(&host, |s| !s.members.contains_key(&mallory)).await;
     floods.iter().for_each(|f| f.abort());
+}
+
+#[tokio::test]
+async fn leave_ends_a_guest_whose_host_withholds_credit() {
+    let fake = stingy_endpoint(256).await;
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        secret: RoomSecret([1; 16]),
+    };
+    let fake_host = tokio::spawn(async move {
+        let conn = fake
+            .accept()
+            .await
+            .unwrap()
+            .accept()
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, recv) = conn.accept_bi().await.unwrap();
+        let mut state = RoomState::default();
+        join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
+        let guest = PeerId(*conn.remote_id().as_bytes());
+        let you = join(&mut state, guest, "ann".into()).unwrap();
+        let welcome = HostMsg::Welcome { you, state };
+        send.write_all(&encode_frame(&welcome)).await.unwrap();
+        // `recv` is never read again, so the guest's writes stall at the window.
+        (fake, conn, send, recv)
+    });
+    let g = Room::join(endpoint().await, &ticket, "ann".into())
+        .await
+        .unwrap();
+    let (_fake, conn, _send, _recv) = fake_host.await.unwrap();
+    for _ in 0..64 {
+        g.intent(Intent::Skip);
+    }
+    tokio::time::sleep(BLOCKED).await;
+
+    let started = Instant::now();
+    g.leave().await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "leave took {took:?}");
+    let closed = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+    assert!(closed.is_ok(), "the guest kept its connection after leave");
+}
+
+#[tokio::test]
+async fn a_guest_refuses_incoming_connections() {
+    let (_host, ticket) = host().await;
+    let ep = endpoint().await;
+    let addr = ep.addr();
+    let _g = Room::join(ep, &ticket, "ann".into()).await.unwrap();
+    let dialer = endpoint().await;
+    let dial = tokio::time::timeout(Duration::from_secs(2), dialer.connect(addr, ALPN)).await;
+    assert!(dial.is_ok_and(|r| r.is_err()), "a dial to a guest hung");
 }

@@ -16,6 +16,7 @@ use mosh_core::wire::ALPN;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+const BYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) struct Connected {
     pub conn: Connection,
@@ -116,17 +117,27 @@ impl Task {
         } = c;
         let end = loop {
             tokio::select! {
+                // Writes stay bounded by `stop`, so a host that withholds stream credit cannot
+                // keep this task and its endpoint alive after `leave`.
                 _ = &mut stop => {
-                    let _ = write_msg(&mut send, &GuestMsg::Bye).await;
-                    finish_flush(&mut send).await;
+                    let _ = tokio::time::timeout(BYE_TIMEOUT, async {
+                        let _ = write_msg(&mut send, &GuestMsg::Bye).await;
+                        finish_flush(&mut send).await;
+                    })
+                    .await;
                     break None;
                 }
                 cmd = cmd_rx.recv() => {
                     let Some(msg) = cmd else { break None };
-                    if let Err(e) = write_msg(&mut send, &msg).await {
-                        break Some(RoomEvent::Disconnected(e.to_string()));
+                    tokio::select! {
+                        written = write_msg(&mut send, &msg) => if let Err(e) = written {
+                            break Some(RoomEvent::Disconnected(e.to_string()));
+                        },
+                        _ = &mut stop => break None,
                     }
                 }
+                // Guests serve nothing, so a dial from another member is refused at once.
+                Some(incoming) = endpoint.accept() => incoming.refuse(),
                 msg = read_msg(&mut recv, &mut dec) => match msg {
                     Ok(Some(HostMsg::State(s))) => { state_tx.send_replace(s); }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
