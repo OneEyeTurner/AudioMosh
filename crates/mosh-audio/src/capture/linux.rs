@@ -1016,3 +1016,207 @@ mod live {
         }
     }
 }
+
+/// Tests against a private PipeWire daemon with no session manager and no devices, listening in
+/// a temporary runtime dir. Each test reruns itself in a child process whose PipeWire env names
+/// only that dir, so nothing it does can reach the session's graph or play a sound.
+#[cfg(test)]
+mod private {
+    use super::super::{AppMatch, CaptureTarget, open};
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    const DIR_VAR: &str = "MOSH_PRIVATE_PIPEWIRE";
+    const CONF: &str = "
+        context.properties = { core.daemon = true core.name = pipewire-0 support.dbus = false }
+        context.spa-libs = {
+            audio.convert.* = audioconvert/libspa-audioconvert
+            support.* = support/libspa-support
+        }
+        context.modules = [
+            { name = libpipewire-module-protocol-native }
+            { name = libpipewire-module-access }
+            { name = libpipewire-module-metadata }
+            { name = libpipewire-module-client-node }
+            { name = libpipewire-module-adapter }
+            { name = libpipewire-module-link-factory }
+        ]";
+
+    /// The private daemon and its runtime dir. Kills the daemon on drop.
+    struct Daemon {
+        child: Child,
+        dir: PathBuf,
+    }
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// In the test process: reruns `test` in a child pointed at a fresh runtime dir, asserts it
+    /// passed, and returns `None`. In that child: starts the daemon in the dir and returns it.
+    fn private_daemon(test: &str) -> Option<Daemon> {
+        let Some(dir) = std::env::var_os(DIR_VAR).map(PathBuf::from) else {
+            let dir = std::env::temp_dir().join(format!("mosh-pw-{}-{test}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([&format!("capture::linux::private::{test}"), "--exact"])
+                .args(["--ignored", "--nocapture"])
+                .env(DIR_VAR, &dir)
+                .env("XDG_RUNTIME_DIR", &dir)
+                .env("PIPEWIRE_RUNTIME_DIR", &dir)
+                .env("PIPEWIRE_REMOTE", "pipewire-0")
+                .env_remove("PIPEWIRE_CORE")
+                .env_remove("PIPEWIRE_CONFIG_DIR")
+                .status()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(
+                status.success(),
+                "{test} failed against its private PipeWire"
+            );
+            return None;
+        };
+        assert_eq!(
+            std::env::var_os("PIPEWIRE_RUNTIME_DIR"),
+            Some(dir.clone().into())
+        );
+        let conf = dir.join("private.conf");
+        std::fs::write(&conf, CONF).unwrap();
+        let child = Command::new("pipewire")
+            .arg("-c")
+            .arg(&conf)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("pipewire");
+        let daemon = Daemon { child, dir };
+        until("the private daemon listens", || {
+            UnixStream::connect(daemon.dir.join("pipewire-0")).is_ok()
+        });
+        Some(daemon)
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < end, "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn drop_returns_after_server_dies() {
+        let Some(mut daemon) = private_daemon("drop_returns_after_server_dies") else {
+            return;
+        };
+        let cap = open(CaptureTarget::Apps(vec![])).unwrap();
+        daemon.child.kill().unwrap();
+        daemon.child.wait().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(cap);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "dropping the capture hangs once PipeWire is gone"
+        );
+    }
+
+    fn link_count() -> usize {
+        let out = Command::new("pw-cli")
+            .args(["ls", "Link"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .matches("type PipeWire:Interface:Link")
+            .count()
+    }
+
+    /// Links a silent app into the capture, drops the capture, and counts every link the server
+    /// ever announced. Each link must be made once.
+    #[test]
+    #[ignore]
+    fn drop_does_not_relink() {
+        let Some(daemon) = private_daemon("drop_does_not_relink") else {
+            return;
+        };
+        let log = daemon.dir.join("pw-mon.log");
+        let mut mon = Command::new("pw-mon")
+            .arg("-N")
+            .stdout(std::fs::File::create(&log).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // A null sink whose monitor ports put out FL and FR: an app that plays silence. pw-cli
+        // owns it and keeps it while its stdin is open.
+        let mut app = Command::new("pw-cli")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        writeln!(
+            app.stdin.as_mut().unwrap(),
+            "create-node adapter {{ factory.name=support.null-audio-sink node.name=mosh-silent \
+             media.class=Stream/Output/Audio audio.position=[FL FR] \
+             adapter.auto-port-config={{ mode=dsp monitor=true control=false position=preserve }} }}"
+        )
+        .unwrap();
+        until("the app is listed", || {
+            super::list_apps()
+                .unwrap()
+                .iter()
+                .any(|a| a.name == "mosh-silent")
+        });
+        let cap = open(CaptureTarget::Apps(vec![AppMatch::Name(
+            "mosh-silent".into(),
+        )]))
+        .unwrap();
+        // Without a session manager no one gives the capture stream ports, so do it here.
+        let own = format!("audiomosh-capture-{}-0", std::process::id());
+        let config = r#"{ "direction": "Input", "mode": "dsp", "format": { "mediaType": "audio",
+            "mediaSubtype": "raw", "format": "F32P", "rate": 48000, "channels": 2,
+            "position": [ "FL", "FR" ] } }"#;
+        until("the capture has ports", || {
+            let _ = Command::new("pw-cli")
+                .args(["set-param", &own, "PortConfig", config])
+                .output();
+            let inputs = Command::new("pw-link").arg("-i").output().unwrap().stdout;
+            String::from_utf8_lossy(&inputs).contains(&own)
+        });
+        until("both channels are linked", || link_count() == 2);
+        drop(cap);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(link_count(), 0, "links outlive the capture");
+        Command::new("kill")
+            .args(["-INT", &mon.id().to_string()])
+            .status()
+            .unwrap();
+        mon.wait().unwrap();
+        let _ = app.kill();
+        let _ = app.wait();
+        let mut made = 0;
+        let mut added = false;
+        for line in std::fs::read_to_string(&log).unwrap().lines() {
+            if !line.starts_with(char::is_whitespace) {
+                added = line == "added:";
+            } else if added
+                && line
+                    .trim_start()
+                    .starts_with("type: PipeWire:Interface:Link")
+            {
+                made += 1;
+            }
+        }
+        assert_eq!(made, 2, "links made over the test");
+    }
+}
