@@ -1,5 +1,6 @@
 //! Host side: accept loop, handshake, and the actor that owns the room state.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,14 +10,20 @@ use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::room::{Intent, Reject, RoomState, apply, join, leave, tick};
 use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, RoomSecret, parse_datagram};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::router::{Out, Router, Sink};
 use crate::{RoomEvent, now_ms_since};
 
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_HANDSHAKES: usize = 16;
+/// A new connection must deliver its `Hello` within this time.
+const HELLO_DEADLINE: Duration = Duration::from_secs(2);
+/// Connections still owing a `Hello`. One more evicts the oldest, so a flood cannot lock out a
+/// guest that arrives in between.
+const MAX_PENDING: usize = 64;
+/// How long a removed member's writer gets to deliver `Kicked` before the host closes the
+/// connection itself.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(250);
 const CLOSE_BAD_SECRET: u32 = 1;
 const CLOSE_PROTOCOL: u32 = 2;
@@ -68,8 +75,11 @@ pub(crate) struct Actor {
     pub host: PeerId,
     pub me: MemberIdx,
     pub state: RoomState,
+    /// Guest commands. Bounded, so a flooding guest waits instead of growing it.
     pub cmd_tx: mpsc::Sender<HostCmd>,
     pub cmd_rx: mpsc::Receiver<HostCmd>,
+    /// The host's own commands, kept apart so that guests cannot fill their queue.
+    pub local_rx: mpsc::UnboundedReceiver<HostCmd>,
     pub events: mpsc::Sender<RoomEvent>,
     pub started: Instant,
     pub next_session: u64,
@@ -83,7 +93,8 @@ impl Actor {
             router: self.router.clone(),
             cmd: self.cmd_tx.clone(),
         });
-        let handshakes = Arc::new(Semaphore::new(MAX_HANDSHAKES));
+        // Dropping a sender cancels its handshake. A handshake past `Hello` drops the receiver.
+        let mut pending: VecDeque<oneshot::Sender<()>> = VecDeque::new();
         let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -93,15 +104,20 @@ impl Actor {
                 _ = ticker.tick() => { tick(&mut self.state, now_ms); }
                 incoming = self.endpoint.accept() => {
                     let Some(incoming) = incoming else { break };
-                    let Ok(permit) = handshakes.clone().try_acquire_owned() else {
-                        incoming.refuse();
-                        continue;
-                    };
                     let Ok(accepting) = incoming.accept() else { continue };
-                    let ctx = ctx.clone();
-                    tokio::spawn(async move { handshake(accepting, ctx, permit).await });
+                    pending.retain(|p| !p.is_closed());
+                    if pending.len() >= MAX_PENDING {
+                        pending.pop_front();
+                    }
+                    let (evict, evicted) = oneshot::channel();
+                    pending.push_back(evict);
+                    tokio::spawn(handshake(accepting, ctx.clone(), evicted));
                 }
                 cmd = self.cmd_rx.recv() => {
+                    let Some(cmd) = cmd else { break };
+                    self.handle(cmd, now_ms);
+                }
+                cmd = self.local_rx.recv() => {
                     let Some(cmd) = cmd else { break };
                     self.handle(cmd, now_ms);
                 }
@@ -150,7 +166,7 @@ impl Actor {
             }
             HostCmd::Leave { who, session } => {
                 if self.is_current(who, session) {
-                    self.remove(who);
+                    self.remove(who, CLOSE_ROOM_ENDED, b"left the room");
                 }
             }
             HostCmd::Kick(who) => {
@@ -165,10 +181,8 @@ impl Actor {
                     .get(&who)
                     .and_then(|s| s.ctrl.clone());
                 if let Some(ctrl) = ctrl {
-                    // The writer flushes `Kicked` and closes. If its queue is full, closing the
-                    // sink below drops the sender and the writer closes the connection anyway.
                     let _ = ctrl.try_send(HostMsg::Kicked);
-                    self.remove(who);
+                    self.remove(who, CLOSE_KICKED, b"kicked");
                 }
             }
         }
@@ -183,10 +197,22 @@ impl Actor {
             .is_some_and(|s| s.session == session)
     }
 
-    fn remove(&mut self, who: MemberIdx) {
+    /// Drops `who` from the room. A guest's connection closes after `CLOSE_GRACE` even when its
+    /// writer is stuck behind flow control, and the close ends every task that serves it.
+    fn remove(&mut self, who: MemberIdx, code: u32, reason: &'static [u8]) {
         leave(&mut self.state, who);
-        self.router.sinks.write().unwrap().remove(&who);
+        let sink = self.router.sinks.write().unwrap().remove(&who);
         self.router.forget_member(who);
+        if let Some(Sink {
+            out: Out::Conn(conn),
+            ..
+        }) = sink
+        {
+            tokio::spawn(async move {
+                tokio::time::sleep(CLOSE_GRACE).await;
+                conn.close(code.into(), reason);
+            });
+        }
     }
 
     fn reject(&self, who: MemberIdx, reject: Reject) {
@@ -226,38 +252,65 @@ impl Actor {
             }
             (idx, session)
         });
-        if result.is_err() {
-            req.conn.close(CLOSE_PROTOCOL.into(), b"join refused");
-        }
         // The Welcome is built from the watch, so it must already list the new member.
         self.publish();
         let _ = req.reply.send(result);
     }
 }
 
-struct Joined {
+struct Greeted {
     conn: Connection,
     send: SendStream,
     recv: RecvStream,
     dec: FrameDecoder<GuestMsg>,
-    idx: MemberIdx,
-    session: u64,
-    ctrl_rx: mpsc::Receiver<HostMsg>,
+    peer: PeerId,
+    name: String,
 }
 
-async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, permit: OwnedSemaphorePermit) {
-    let joined = tokio::time::timeout(HELLO_TIMEOUT, hello(accepting, &ctx)).await;
-    drop(permit);
-    let Ok(Ok(j)) = joined else { return };
-    let Joined {
+/// Only the `Hello` runs under the deadline and can be evicted. Once `Join` is queued the task
+/// always waits for the answer, so the actor never adds a member that has no reader or writer.
+async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiver<()>) {
+    let greeted = tokio::select! {
+        _ = evicted => return,
+        hello = tokio::time::timeout(HELLO_DEADLINE, hello(accepting, &ctx)) => hello,
+    };
+    let Ok(Ok(Greeted {
         conn,
         mut send,
         recv,
         dec,
-        idx,
-        session,
-        ctrl_rx,
-    } = j;
+        peer,
+        name,
+    })) = greeted
+    else {
+        return;
+    };
+    let (ctrl, ctrl_rx) = mpsc::channel(8);
+    let (reply, reply_rx) = oneshot::channel();
+    let join = JoinReq {
+        peer,
+        name,
+        conn: conn.clone(),
+        ctrl,
+        reply,
+    };
+    if ctx.cmd.send(HostCmd::Join(join)).await.is_err() {
+        return;
+    }
+    let (idx, session) = match reply_rx.await {
+        Ok(Ok(joined)) => joined,
+        Ok(Err(reject)) => {
+            // Bounded, so a guest that withholds stream credit cannot keep this task alive.
+            let _ = tokio::time::timeout(CLOSE_GRACE, async {
+                let _ = write_msg(&mut send, &HostMsg::Rejected(reject)).await;
+                finish_flush(&mut send).await;
+            })
+            .await;
+            conn.close(CLOSE_PROTOCOL.into(), b"join refused");
+            return;
+        }
+        Err(_) => return,
+    };
     tokio::spawn(control_reader(recv, dec, idx, session, ctx.cmd.clone()));
     tokio::spawn(datagram_reader(
         conn.clone(),
@@ -268,10 +321,10 @@ async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, permit: OwnedSemaphorePe
     control_writer(conn, &mut send, idx, ctx.router.state.subscribe(), ctrl_rx).await;
 }
 
-async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<Joined> {
+async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<Greeted> {
     let conn = accepting.await?;
     let peer = PeerId(*conn.remote_id().as_bytes());
-    let (mut send, mut recv) = conn.accept_bi().await?;
+    let (send, mut recv) = conn.accept_bi().await?;
     let mut dec = FrameDecoder::<GuestMsg>::new();
     let Some(GuestMsg::Hello { secret, name }) = read_msg(&mut recv, &mut dec).await? else {
         conn.close(CLOSE_PROTOCOL.into(), b"expected hello");
@@ -281,34 +334,14 @@ async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<Joined> {
         conn.close(CLOSE_BAD_SECRET.into(), b"bad secret");
         bail!("bad secret");
     }
-    let (ctrl, ctrl_rx) = mpsc::channel(8);
-    let (reply, reply_rx) = oneshot::channel();
-    ctx.cmd
-        .send(HostCmd::Join(JoinReq {
-            peer,
-            name,
-            conn: conn.clone(),
-            ctrl,
-            reply,
-        }))
-        .await?;
-    match reply_rx.await? {
-        Ok((idx, session)) => Ok(Joined {
-            conn,
-            send,
-            recv,
-            dec,
-            idx,
-            session,
-            ctrl_rx,
-        }),
-        Err(reject) => {
-            let _ = write_msg(&mut send, &HostMsg::Rejected(reject.clone())).await;
-            finish_flush(&mut send).await;
-            conn.close(CLOSE_PROTOCOL.into(), b"join refused");
-            bail!("join refused: {reject}")
-        }
-    }
+    Ok(Greeted {
+        conn,
+        send,
+        recv,
+        dec,
+        peer,
+        name,
+    })
 }
 
 async fn control_reader(
@@ -385,4 +418,60 @@ async fn control_writer(
         }
     }
     conn.close(CLOSE_ROOM_ENDED.into(), b"left the room");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Relays, bind};
+    use iroh::SecretKey;
+    use mosh_core::wire::ALPN;
+
+    /// The actor may answer a queued join late. The handshake must still be waiting for the
+    /// answer, or the actor would add a member that has no reader or writer.
+    #[tokio::test]
+    async fn a_join_answered_after_the_hello_deadline_still_completes() {
+        let host_ep = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+        let guest_ep = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+        let secret = RoomSecret([1; 16]);
+        let (cmd, mut cmd_rx) = mpsc::channel(1);
+        let ctx = Arc::new(Ctx {
+            secret,
+            host: PeerId(*host_ep.id().as_bytes()),
+            router: Arc::new(Router::new(RoomState::default())),
+            cmd,
+        });
+        let addr = host_ep.addr();
+        tokio::spawn(async move {
+            let accepting = host_ep.accept().await.unwrap().accept().unwrap();
+            let (_evict, evicted) = oneshot::channel();
+            handshake(accepting, ctx, evicted).await;
+            drop(host_ep);
+        });
+        let conn = guest_ep.connect(addr, ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let hello = GuestMsg::Hello {
+            secret,
+            name: "ann".into(),
+        };
+        write_msg(&mut send, &hello).await.unwrap();
+        let Some(HostCmd::Join(req)) = cmd_rx.recv().await else {
+            panic!("expected a join");
+        };
+        tokio::time::sleep(HELLO_DEADLINE + Duration::from_millis(500)).await;
+        let answered = req.reply.send(Ok((MemberIdx(1), 1)));
+        assert!(answered.is_ok(), "the handshake gave up on a queued join");
+        let mut dec = FrameDecoder::<HostMsg>::new();
+        let welcome = tokio::time::timeout(Duration::from_secs(2), read_msg(&mut recv, &mut dec))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            welcome,
+            Some(HostMsg::Welcome {
+                you: MemberIdx(1),
+                ..
+            })
+        ));
+    }
 }

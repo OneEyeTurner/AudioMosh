@@ -4,10 +4,30 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use mosh_core::wire::{ALPN, MAX_CONTROL_FRAME};
+use mosh_core::ids::SourceId;
+use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind};
+use mosh_core::wire::{ALPN, GuestMsg, MAX_CONTROL_FRAME, encode_frame};
+use mosh_engine::Room;
 
 /// Long enough for a stream or a dial that is allowed to finish on loopback.
 const BLOCKED: Duration = Duration::from_millis(300);
+
+fn publish(src: u8) -> Intent {
+    Intent::Publish(
+        SourceId(src),
+        SourceInfo {
+            label: "s".into(),
+            kind: SourceKind::System,
+        },
+    )
+}
+
+fn enqueue(i: usize) -> Intent {
+    Intent::Enqueue {
+        title: format!("{i:0>100}"),
+        duration_ms: None,
+    }
+}
 
 #[tokio::test]
 async fn a_peer_cannot_open_uni_streams_or_a_second_bidi_stream() {
@@ -53,4 +73,114 @@ async fn a_stream_nobody_reads_stalls_after_one_control_frame() {
     hold.abort();
     assert!(buffered > MAX_CONTROL_FRAME + 4, "{buffered} bytes");
     assert!(buffered <= 2 * MAX_CONTROL_FRAME, "{buffered} bytes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_connections_cannot_lock_out_a_join() {
+    let (host, ticket) = host().await;
+    let ep = endpoint().await;
+    let mut idle = Vec::new();
+    for _ in 0..100 {
+        if let Ok(conn) = ep.connect(ticket.addr.clone(), ALPN).await {
+            idle.push(conn);
+        }
+    }
+    let g = guest(&ticket, "ann").await;
+    wait_state(&host, |s| s.members.contains_key(&g.me())).await;
+    assert!(idle[0].close_reason().is_some(), "oldest was not evicted");
+    let newest = idle.last().unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(3), newest.closed()).await;
+    assert!(
+        closed.is_ok(),
+        "an idle connection outlived the Hello deadline"
+    );
+}
+
+#[tokio::test]
+async fn removal_closes_a_guest_that_stopped_reading() {
+    let (host, ticket) = host().await;
+    let mut kicked = RawGuest::join_on(stingy_endpoint(2048).await, &ticket, "mallory").await;
+    let mut quitter = RawGuest::join_on(stingy_endpoint(2048).await, &ticket, "trudy").await;
+    // Each change sends both a bigger snapshot that they never read, until the writers stall.
+    for i in 0..40 {
+        host.intent(enqueue(i));
+    }
+    wait_state(&host, |s| s.queue.len() == 40).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    host.kick(kicked.me).unwrap();
+    // A second Hello is a protocol error, which ends the session.
+    let hello = GuestMsg::Hello {
+        secret: ticket.secret,
+        name: "trudy".into(),
+    };
+    quitter.send_msg(&hello).await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+    for raw in [&mut kicked, &mut quitter] {
+        let closed = tokio::time::timeout(Duration::from_secs(3), raw.conn.closed()).await;
+        assert!(closed.is_ok(), "a removed guest is still connected");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_join_hears_why() {
+    let (host, ticket) = host().await;
+    let taken = Room::join(endpoint().await, &ticket, " HOST ".into()).await;
+    let err = taken.err().unwrap();
+    assert_eq!(
+        err.downcast_ref::<Reject>(),
+        Some(&Reject::NameTaken),
+        "{err:#}"
+    );
+
+    let mut guests = Vec::new();
+    for i in 0..15 {
+        guests.push(guest(&ticket, &format!("g{i}")).await);
+    }
+    wait_state(&host, |s| s.members.len() == 16).await;
+    let err = Room::join(endpoint().await, &ticket, "late".into())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        err.downcast_ref::<Reject>(),
+        Some(&Reject::RoomFull),
+        "{err:#}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_commands_get_through_a_guest_intent_flood() {
+    let (host, ticket) = host().await;
+    let mut flooders = Vec::new();
+    for name in ["mallory", "trudy", "eve"] {
+        flooders.push(RawGuest::join(&ticket, name).await);
+    }
+    // A long queue makes every change cost the actor more than it costs a reader.
+    for i in 0..200 {
+        flooders[0].send_msg(&GuestMsg::Intent(enqueue(i))).await;
+    }
+    wait_state(&host, |s| s.queue.len() == 200).await;
+    let on = encode_frame(&GuestMsg::Intent(publish(1)));
+    let off = encode_frame(&GuestMsg::Intent(Intent::Unpublish(SourceId(1))));
+    let burst = [on, off].concat().repeat(500);
+    let mallory = flooders[0].me;
+    let floods: Vec<_> = flooders
+        .into_iter()
+        .map(|mut raw| {
+            let burst = burst.clone();
+            tokio::spawn(async move { while raw.try_send(&burst).await {} })
+        })
+        .collect();
+    tokio::time::sleep(BLOCKED).await;
+
+    for src in 0..8 {
+        host.intent(publish(src));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let me = host.me();
+    wait_state(&host, |s| (0..8).all(|src| s.is_published(key(me, src)))).await;
+    host.kick(mallory).unwrap();
+    wait_state(&host, |s| !s.members.contains_key(&mallory)).await;
+    floods.iter().for_each(|f| f.abort());
 }

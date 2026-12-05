@@ -57,7 +57,9 @@ pub(crate) async fn connect(
                     state,
                 })
             }
-            Some(HostMsg::Rejected(r)) => bail!("host refused the join: {r}"),
+            Some(HostMsg::Rejected(r)) => {
+                Err(anyhow::Error::new(r).context("host refused the join"))
+            }
             Some(_) => bail!("host sent an unexpected first message"),
             None => bail!("host closed the connection"),
         }
