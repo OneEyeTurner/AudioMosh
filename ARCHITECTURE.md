@@ -150,7 +150,7 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 
 | OS | Apps | Everything except |
 |---|---|---|
-| Linux | PipeWire: one AudioMosh capture stream, not autoconnected, plus a link from each chosen app's output ports to its input ports (FL to FL, FR to FR, mono to both). PipeWire mixes the apps, and each app keeps playing to its own output | Same, linking every `Stream/Output/Audio` node except excluded ones and AudioMosh's own pid. Links follow the registry as apps start and stop |
+| Linux | PipeWire: one AudioMosh capture stream, not autoconnected, plus a link from each chosen app's output ports to its input ports (FL to FL, FR to FR, mono to both). PipeWire mixes the apps, and each app keeps playing to its own output | Same, linking every `Stream/Output/Audio` node except excluded ones and AudioMosh's own pid. A stream in a `node.link-group` is no app: it is the playback half of a loopback, filter-chain, echo-cancel or combine-stream sink, and carries apps that are captured already. Links follow the registry as apps start and stop |
 | macOS 14.2+ | `CATapDescription` mixdown of chosen processes | Global tap with an exclude list |
 | Windows 10 20348+ | WASAPI process loopback per app (include tree), mixed | Process loopback excluding AudioMosh only. Discord cannot also be excluded, so the UI warns |
 

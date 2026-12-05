@@ -46,7 +46,7 @@ struct Port {
     chan: Chan,
 }
 
-/// An app output stream, as its registry global describes it.
+/// An app output stream, as its node info describes it.
 struct Stream {
     client: Option<u32>,
     name: String,
@@ -72,28 +72,14 @@ struct Graph {
 
 impl Graph {
     /// Records a registry global. Returns true when the object's info props are needed too: no
-    /// global carries a process id or binary, only a client's info does.
+    /// global carries a process id, a binary or a link group, only client and node info do.
     fn add(&mut self, id: u32, ty: &ObjectType, props: &DictRef) -> bool {
         match ty {
             ObjectType::Client => return true,
             ObjectType::Node => {
                 let node_name = props.get("node.name").unwrap_or_default().to_owned();
                 match props.get("media.class") {
-                    Some(APP_CLASS) => {
-                        let name = props
-                            .get("application.name")
-                            .unwrap_or(&node_name)
-                            .to_owned();
-                        let client = props.get("client.id").and_then(|c| c.parse().ok());
-                        self.streams.insert(
-                            id,
-                            Stream {
-                                client,
-                                name,
-                                node_name,
-                            },
-                        );
-                    }
+                    Some(APP_CLASS) => return true,
                     Some(SOURCE_CLASS) => {
                         self.sources.insert(id, node_name);
                     }
@@ -147,7 +133,30 @@ impl Graph {
         );
     }
 
-    /// App streams whose client info has arrived. A stream waits for it, so AudioMosh's own
+    /// Records an app stream's info props. A stream in a link group plays out what its sink half
+    /// receives (loopback, filter-chain, echo-cancel, combine-stream). It is no app: capturing
+    /// it would capture every app routed to that sink a second time.
+    fn node_info(&mut self, id: u32, props: &DictRef) {
+        if props.get("node.link-group").is_some() {
+            return;
+        }
+        let node_name = props.get("node.name").unwrap_or_default().to_owned();
+        let name = props
+            .get("application.name")
+            .unwrap_or(&node_name)
+            .to_owned();
+        let client = props.get("client.id").and_then(|c| c.parse().ok());
+        self.streams.insert(
+            id,
+            Stream {
+                client,
+                name,
+                node_name,
+            },
+        );
+    }
+
+    /// App streams whose node and client info have arrived. A stream waits for it, so AudioMosh's own
     /// playback never passes for a foreign app while its pid is unknown.
     fn apps(&self) -> Vec<AppInfo> {
         self.streams
@@ -304,6 +313,22 @@ impl Mirror for State {
     }
 }
 
+/// An info callback that feeds the props to `f`, then runs the change hook.
+fn on_info<S: Mirror + 'static>(
+    state: &Rc<RefCell<S>>,
+    id: u32,
+    f: fn(&mut Graph, u32, &DictRef),
+) -> impl Fn(Option<&DictRef>) + 'static {
+    let state = state.clone();
+    move |props| {
+        if let Some(props) = props {
+            let mut s = state.borrow_mut();
+            f(s.graph(), id, props);
+            s.changed();
+        }
+    }
+}
+
 /// Feeds every registry global and removal into `state`, binds the objects whose info props
 /// it needs and feeds those too. Dropping the result stops every update.
 fn watch<S: Mirror + 'static>(
@@ -319,25 +344,26 @@ fn watch<S: Mirror + 'static>(
             let (state, bound, registry) = (state.clone(), bound.clone(), registry.clone());
             move |g| {
                 let Some(props) = g.props else { return };
-                if state.borrow_mut().graph().add(g.id, &g.type_, props)
-                    && let Ok(client) = registry.bind::<pw::client::Client, _>(g)
-                {
-                    let (id, state) = (g.id, state.clone());
-                    let listener = client
-                        .add_listener_local()
-                        .info(move |info| {
-                            if let Some(props) = info.props() {
-                                let mut s = state.borrow_mut();
-                                s.graph().client_info(id, props);
-                                s.changed();
-                            }
-                        })
-                        .register();
-                    bound
-                        .borrow_mut()
-                        .insert(g.id, Box::new((listener, client)));
+                if !state.borrow_mut().graph().add(g.id, &g.type_, props) {
+                    state.borrow_mut().changed();
+                    return;
                 }
-                state.borrow_mut().changed();
+                let kept: Option<Box<dyn Any>> = if g.type_ == ObjectType::Client {
+                    registry.bind::<pw::client::Client, _>(g).ok().map(|c| {
+                        let feed = on_info(&state, g.id, Graph::client_info);
+                        let l = c.add_listener_local().info(move |i| feed(i.props()));
+                        Box::new((l.register(), c)) as _
+                    })
+                } else {
+                    registry.bind::<pw::node::Node, _>(g).ok().map(|n| {
+                        let feed = on_info(&state, g.id, Graph::node_info);
+                        let l = n.add_listener_local().info(move |i| feed(i.props()));
+                        Box::new((l.register(), n)) as _
+                    })
+                };
+                if let Some(kept) = kept {
+                    bound.borrow_mut().insert(g.id, kept);
+                }
             }
         })
         .global_remove({
@@ -615,7 +641,8 @@ mod tests {
             ("pipewire.sec.pid", "3710"),
         ]);
         assert!(g.add(166, &ObjectType::Client, client.dict()));
-        g.add(146, &ObjectType::Node, node.dict());
+        assert!(g.add(146, &ObjectType::Node, node.dict()));
+        g.node_info(146, node.dict());
         g.client_info(166, client_info.dict());
     }
 
@@ -634,6 +661,7 @@ mod tests {
             ("pipewire.sec.pid", "552158"),
         ]);
         g.add(202, &ObjectType::Node, node.dict());
+        g.node_info(202, node.dict());
         g.client_info(200, client_info.dict());
     }
 
@@ -672,6 +700,59 @@ mod tests {
             ("media.class", "Stream/Output/Audio"),
         ]);
         g.add(202, &ObjectType::Node, node.dict());
+        g.node_info(202, node.dict());
+        assert!(g.apps().is_empty());
+    }
+
+    /// The playback half of a module-loopback virtual sink, owned by the PipeWire daemon.
+    fn loopback(g: &mut Graph) {
+        let node = props(&[
+            ("client.id", "37"),
+            ("node.description", "Headphones (Out 3-4)"),
+            ("node.name", "air_headphones.playback"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        let node_info = props(&[
+            ("client.id", "37"),
+            ("node.name", "air_headphones.playback"),
+            ("media.class", "Stream/Output/Audio"),
+            ("node.virtual", "true"),
+            ("node.passive", "true"),
+            ("node.group", "loopback-2329-30"),
+            ("node.link-group", "loopback-2329-30"),
+            ("audio.position", "[ AUX2 AUX3 ]"),
+        ]);
+        let client_info = props(&[
+            ("application.name", "pipewire"),
+            ("application.process.binary", "pipewire"),
+            ("application.process.id", "2329"),
+            ("pipewire.sec.pid", "2329"),
+            ("core.daemon", "true"),
+        ]);
+        assert!(g.add(40, &ObjectType::Node, node.dict()));
+        g.node_info(40, node_info.dict());
+        g.client_info(37, client_info.dict());
+    }
+
+    #[test]
+    fn loopback_playback_is_not_an_app() {
+        let mut g = Graph::default();
+        loopback(&mut g);
+        game(&mut g);
+        let t = CaptureTarget::EverythingExcept(vec![]);
+        assert_eq!(selected(&g.apps(), &t, 100), [202]);
+    }
+
+    #[test]
+    fn stream_waits_for_its_node_info() {
+        let mut g = Graph::default();
+        let node = props(&[
+            ("client.id", "37"),
+            ("node.name", "air_headphones.playback"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(40, &ObjectType::Node, node.dict());
+        g.client_info(37, props(&[("pipewire.sec.pid", "2329")]).dict());
         assert!(g.apps().is_empty());
     }
 
