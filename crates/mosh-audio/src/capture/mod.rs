@@ -140,7 +140,8 @@ impl Capture {
         n
     }
 
-    /// False once the capture has stopped for good, as it does when the audio server goes away.
+    /// False once the capture has stopped for good, as it does when the audio server goes away or
+    /// removes the capture.
     /// A stopped capture reads nothing more. Open a new one to go on.
     pub fn is_running(&self) -> bool {
         self.handle.is_running()

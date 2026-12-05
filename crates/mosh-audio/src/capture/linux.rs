@@ -14,6 +14,7 @@ use pw::properties::properties;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
 use pw::spa::utils::dict::DictRef;
+use pw::stream::StreamState;
 use pw::types::ObjectType;
 use rtrb::Producer;
 use std::any::Any;
@@ -568,6 +569,19 @@ fn run(
         .add_local_listener_with_user_data(Ring { producer, dropped })
         .process(on_process)
         .register()?;
+    // Its own listener, so the real-time callback's data is never shared with this one.
+    let _state = stream
+        .add_local_listener::<()>()
+        .state_changed({
+            let mainloop = conn.mainloop.clone();
+            move |_, _, _, new| {
+                // A failed or unconnected stream has lost its node: no buffer will come again.
+                if matches!(new, StreamState::Error(_) | StreamState::Unconnected) {
+                    mainloop.quit();
+                }
+            }
+        })
+        .register()?;
     let pod = format_pod();
     let mut params = [Pod::from_bytes(&pod).expect("format_pod builds a valid pod")];
     let mut flags = pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS;
@@ -594,7 +608,7 @@ fn run(
     };
 
     let _ = ready.send(Ok(()));
-    // Runs until `Handle::drop` or until the server goes away.
+    // Runs until `Handle::drop`, until the server goes away, or until the stream loses its node.
     conn.mainloop.run();
 
     // Stop following the registry first, or the removal of each link below re-syncs and makes
@@ -610,7 +624,8 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// False once the capture thread has ended, as it does when the server goes away.
+    /// False once the capture thread has ended, as it does when the server goes away or the
+    /// capture stream loses its node.
     pub fn is_running(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
