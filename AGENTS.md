@@ -1,0 +1,49 @@
+# AudioMosh agent guide
+
+AudioMosh shares live computer audio between friends in a peer-to-peer room. Read `ARCHITECTURE.md` before you change code. It names the types, the wire format and the security rules. `docs/plan.md` lists the PRs in landing order.
+
+## Layout
+
+- `crates/mosh-core`: pure logic. No I/O, no async, no clocks, no threads. Time is a `now_ms: u64` argument.
+- `crates/mosh-engine`: networking (iroh), codec, capture, playback.
+- `crates/mosh-cli`: headless `mosh` binary. Use it to verify audio and networking without the UI.
+- `app/`: Tauri 2 + Svelte 5 app. `app/src-tauri` calls `mosh-engine`.
+
+## Commands
+
+Run all three before you open a PR. CI runs the same.
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The app, once it exists:
+
+```bash
+npm --prefix app install
+npm --prefix app run tauri dev
+```
+
+## Rules
+
+- Keep `mosh-core` pure. If a rule needs the time, take `now_ms`. If it needs randomness, take the random value as an argument.
+- The audio output and capture callbacks never lock, allocate or block. Move data through SPSC rings.
+- Parse everything a peer sends at the boundary, with the limits in `ARCHITECTURE.md`. Trust internal types after that.
+- The host never trusts the `member` byte of a datagram. It stamps the sender's real index from the connection.
+- Never log a room secret or a full ticket.
+- Never accept a file path from a peer.
+- AudioMosh never captures its own playback.
+- When a change departs from `ARCHITECTURE.md`, update that file in the same PR.
+
+## Platforms
+
+Linux is tested on the development machine. The owner tests macOS. Windows is built in CI and tested by friends. Code for one OS lives behind `cfg(target_os = ...)` in its own module.
+
+## Workflow
+
+- Work on a branch, one change per PR. Title: `type(scope): subject`.
+- PR body headings, in order, empty ones dropped: `## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`. 40 lines at most.
+- Commits use the repo-local git identity. Never commit with a work email.
+- Development follows pstack (`/poteto-mode`). Verification uses the project skill in `.claude/skills/verify/` once it exists.

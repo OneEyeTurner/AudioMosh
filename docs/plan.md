@@ -1,0 +1,88 @@
+# AudioMosh build plan
+
+This plan takes AudioMosh from an empty repository to a room where friends share app audio on Linux and macOS, with Windows built in CI. Each PR is one change with its own evidence. Check a box only with evidence linked or quoted in the PR.
+
+## Landing order and dependencies
+
+| PR | Title | Depends on | Branches from |
+|---|---|---|---|
+| P0 | skeleton: docs, workspace, `mosh-core` stubs | none | initial commit on `main` |
+| P1 | `chore(app): scaffold Tauri app and CI` | P0 | `main` |
+| P2 | `feat(core): room reducer and wire format` | P0 | `main` |
+| P3 | `feat(core): jitter buffer and drift controller` | P0 | `main` |
+| P4 | `feat(engine): iroh host router and guest client` | P2 | `main` after P2 |
+| P5 | `feat(engine): opus codec, playback, Linux capture` | P3, P4 | `main` after P4 |
+| P6 | `feat(cli): host, join, publish and record` | P4, P5 | `main` after P5 |
+| P7 | `feat(app): room UI on the engine` | P1, P6 | `main` after P6 |
+| P8 | `chore(skills): project verification skill` | P6, P7 | `main` after P7 |
+| P9 | `feat(engine): macOS process-tap capture` | P5 | `main` after P5 |
+| P10 | `feat(engine): Windows process-loopback capture` | P5 | `main` after P5 |
+| P11 | `feat(engine): file sources and queue playback` | P6 | `main` after P6 |
+| P12 | `ci(release): build AppImage, dmg and exe on tags` | P7 | `main` after P7 |
+| P13 | `feat(engine): send-side effects` | P5 | `main` after P5 |
+
+P1, P2 and P3 are independent and run in parallel. P9, P10, P11 and P13 are independent of each other. P7 changes the interaction and waits for the owner's review before merge.
+
+## P1: Tauri app and CI
+
+- [ ] Depends on: P0.
+- [ ] Files: `app/**`, `.github/workflows/ci.yml`, root `Cargo.toml` (`members`).
+- [ ] Change: Tauri 2 + Svelte 5 + TypeScript app that opens one window, with strict CSP and no plugins beyond the defaults. CI runs fmt, clippy and tests on Linux, macOS and Windows, and builds the app on Linux.
+- [ ] Result: `npm --prefix app run tauri dev` opens an AudioMosh window.
+- [ ] Unit: `cargo test --workspace` passes.
+- [ ] Live: launch the dev app on Linux and screenshot the window.
+- [ ] Perf: n/a, no runtime path yet.
+
+## P2: room reducer and wire format
+
+- [ ] Depends on: P0.
+- [ ] Files: `crates/mosh-core/src/{ids,room,wire}.rs`.
+- [ ] Change: the types and functions in `ARCHITECTURE.md` (Core types, Wire protocol), with every limit enforced at decode.
+- [ ] Result: the reducer implements all four modes. Control frames and datagram headers round-trip and reject bad input.
+- [ ] Unit: table tests for each intent in each mode. Round-trip tests for every message. Rejection tests for oversized frames, long names, bad datagram kinds. A property test that `epoch` rises on every change and that no stage or vote points at a missing stream.
+- [ ] Live: n/a, pure library. P6 drives it end to end.
+- [ ] Perf: n/a.
+
+## P3: jitter buffer and drift controller
+
+- [ ] Depends on: P0.
+- [ ] Files: `crates/mosh-core/src/playout.rs`.
+- [ ] Change: `JitterBuffer` (reorder by wrapping `seq`, report `Packet`, `Lost`, `NotYet`, bounded size) and `DriftController` (smoothed fill to a resample ratio within ±0.5%).
+- [ ] Result: a simulated sender and receiver with clocks 0.1% apart keep the queue near target for 10 simulated minutes.
+- [ ] Unit: reorder, loss, duplicate, late and wraparound cases. The simulated drift test above, in both directions, with 5% random loss and up to 60 ms jitter.
+- [ ] Live: n/a, pure library.
+- [ ] Perf: in the drift simulation, queue fill stays within ±40 ms of target after a 5-second settle. Fails above ±40 ms.
+
+## P4: iroh host router and guest client
+
+- [ ] Depends on: P2.
+- [ ] Files: `crates/mosh-engine/**` (new crate), root `Cargo.toml` dependencies.
+- [ ] Change: endpoint with a persistent key, ticket create and parse, host accept loop with `Hello` secret check, control loop over the reducer, datagram forwarding with stamping, validation and the 100 packets per second cap. Guest connect, control client, datagram send and receive.
+- [ ] Result: two in-process endpoints join a room, exchange state and forward datagrams.
+- [ ] Unit: wrong secret rejected. A forged `member` byte is restamped. Datagrams for unpublished sources are dropped. The rate cap holds.
+- [ ] Live: two `mosh-engine` test endpoints on this machine connect through iroh with relays on.
+- [ ] Perf: host forwarding adds under 2 ms at p99 on loopback, measured over 10,000 datagrams.
+
+## P5: codec, playback, Linux capture
+
+- [ ] Depends on: P3, P4.
+- [ ] Files: `crates/mosh-engine/src/{codec,playback,capture/**}.rs`.
+- [ ] Change: Opus encode and decode at 48 kHz stereo 20 ms with FEC. `cpal` playback with per-stream jitter buffer, drift resample and mix into an SPSC ring. PipeWire capture of chosen apps and of everything except AudioMosh and Discord.
+- [ ] Result: audio from a chosen Linux app reaches a local playback path.
+- [ ] Unit: encode and decode of a sine keeps its frequency. The mixer sums two streams without clipping logic errors.
+- [ ] Live: capture a test tone played by `pw-play`, record the decoded output to WAV, and check the tone frequency.
+- [ ] Perf: encode plus decode per 20 ms frame under 1 ms on this machine.
+
+## P6: CLI
+
+- [ ] Depends on: P4, P5.
+- [ ] Files: `crates/mosh-cli/**`.
+- [ ] Change: `mosh host`, `mosh join <ticket>`, `--publish sine:<hz>|app:<name>|everything`, `--listen stage|<member>:<source>`, `--record <wav>`, `--name`.
+- [ ] Result: two processes on this machine share a sine tone through a room.
+- [ ] Unit: argument parsing.
+- [ ] Live: host publishes `sine:440`, guest records 30 s. The recording holds 440 Hz within 1 Hz, with no gap longer than 40 ms.
+- [ ] Perf: end-to-end delay from send to playout between 150 ms and 250 ms.
+
+## P7 to P13
+
+Sections are written when each PR's dependencies land, using the same boxes.

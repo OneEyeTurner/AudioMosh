@@ -1,0 +1,9 @@
+/target
+node_modules/
+/app/dist/
+/app/src-tauri/target/
+/app/src-tauri/gen/schemas/
+/.worktrees/
+/.audit/
+*.wav
+.DS_Store

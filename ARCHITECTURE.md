@@ -1,0 +1,166 @@
+# AudioMosh architecture
+
+AudioMosh lets a small group of friends share live audio from their computers into one room while they talk in Discord. There is no bot and no central server. One friend hosts a room, the others join with a ticket string, and audio travels peer to peer over encrypted QUIC.
+
+This file is the design sketch. Change it in the same PR as any change that departs from it, and record who accepted the change.
+
+## Goals and limits
+
+- Rooms hold up to 16 members. The design targets 2 to 8.
+- Music tolerates delay, conversation does not. Playout delay targets 150 ms to 250 ms, which buys simple, clean audio over low latency.
+- Platforms: Linux and macOS are tested directly. Windows builds in CI and is tested by friends.
+- The app is portable: one AppImage, one `.app`, one `.exe`. Nothing to install on a server.
+
+## Stack
+
+| Concern | Choice | Why |
+|---|---|---|
+| App shell | Tauri 2 + Svelte 5 + TypeScript | Small binary. The webview draws UI only, so its WebRTC support does not matter. |
+| Networking | `iroh` 1.x | Peer-to-peer QUIC with hole punching, relay fallback, end-to-end encryption, Ed25519 identities. |
+| Codec | Opus (`opus` crate, libopus) | 48 kHz stereo at 128 kbps. Built-in packet loss concealment and forward error correction. |
+| Playback and input devices | `cpal` | Cross-platform device I/O. |
+| App and system capture | PipeWire (Linux), Core Audio process taps (macOS 14.2+), WASAPI process loopback (Windows) | Per-app capture needs native APIs on every OS. |
+| File decode | `symphonia` | Pure Rust decoders for common formats. |
+| Resampling | `rubato` | Pure Rust. Used for device rate conversion and drift correction. |
+| Wire format | `postcard` + `serde` | Compact, schema-in-code, bounded decoding. |
+
+## Topology: host star with forwarding
+
+Two shapes were sketched.
+
+- **A. Host star (chosen).** The room creator is the host. Each guest holds one connection, to the host. The host owns the room state, applies every change, and forwards audio packets to the members who subscribe to each stream, without decoding them.
+- **B. Full mesh with replicated state.** Every member connects to every other member, sends its audio directly, and replicates room state through gossip with conflict resolution.
+
+A wins because room state has one owner and one write path (intent to host, host reducer, snapshot to all), and a guest needs one connection and no merge logic. B costs N² connections and a conflict-resolution scheme.
+
+A's costs, accepted for now:
+
+- The host's upload carries every forwarded stream. One 128 kbps stream to 7 listeners is about 1.1 Mbps with overhead. Four streams in mix mode to 7 listeners is about 4.2 Mbps.
+- The room ends when the host leaves. Host handoff to the oldest member is a later upgrade.
+
+The host is also a member. Its own sources and its own playback attach to its router through in-process channels, so the router has one code path for local and remote members.
+
+## Crates
+
+```
+crates/mosh-core    pure logic: ids, wire format, room reducer, jitter buffer, drift control. No I/O, no async.
+crates/mosh-engine  I/O: iroh endpoint, host router, Opus codec, capture, playback, file decode.
+crates/mosh-cli     headless binary for hosting, joining and recording. The verification driver.
+app/                Tauri app. src-tauri depends on mosh-engine. Commands stay thin.
+```
+
+`mosh-core` may depend on pure Rust libraries but never on sockets, threads, clocks or devices. Time enters as a `now_ms: u64` argument. That keeps every rule in the core testable without hardware or network.
+
+## Core types (`mosh-core`)
+
+```rust
+// ids
+pub struct PeerId(pub [u8; 32]);   // iroh endpoint public key
+pub struct MemberIdx(pub u8);      // host-assigned, compact alias for a PeerId in this room
+pub struct SourceId(pub u8);       // a member's source slot
+pub struct StreamKey { pub member: MemberIdx, pub source: SourceId }
+
+// room
+pub struct RoomState {
+    pub epoch: u64,                              // increments on every change
+    pub members: BTreeMap<MemberIdx, Member>,
+    pub mode: Mode,
+    pub stage: Option<StreamKey>,                // the stream everyone hears by default
+    pub queue: Vec<QueueEntry>,
+}
+pub struct Member { pub peer: PeerId, pub name: String, pub sources: BTreeMap<SourceId, SourceInfo>, pub vote: Option<StreamKey> }
+pub struct SourceInfo { pub label: String, pub kind: SourceKind }
+pub enum SourceKind { Apps, System, Device, File }
+pub enum Mode { Open, Elected, RoundRobin { turn_ms: u64, next_at_ms: u64 }, Queue }
+pub struct QueueEntry { pub id: u32, pub owner: MemberIdx, pub title: String, pub duration_ms: Option<u32> }
+
+pub enum Intent {
+    Publish(SourceId, SourceInfo), Unpublish(SourceId),
+    SetMode(ModeKind), TakeStage(StreamKey), Vote(Option<StreamKey>),
+    Enqueue { title: String, duration_ms: Option<u32> }, RemoveQueued(u32), Skip, TrackEnded(u32),
+}
+
+pub fn join(state: &mut RoomState, peer: PeerId, name: String) -> Result<MemberIdx, Reject>;
+pub fn leave(state: &mut RoomState, who: MemberIdx);
+pub fn apply(state: &mut RoomState, from: MemberIdx, intent: Intent, now_ms: u64) -> Result<(), Reject>;
+pub fn tick(state: &mut RoomState, now_ms: u64) -> bool;   // advances round robin; true when state changed
+```
+
+Mode rules:
+
+- **Open.** Any member may `TakeStage` any published stream.
+- **Elected.** Each member holds at most one vote. The stage is the plurality winner. A tie keeps the current stage.
+- **RoundRobin.** The stage rotates through publishing members in `MemberIdx` order every `turn_ms`.
+- **Queue.** The stage follows the head of the queue. The entry's owner plays the file on its reserved queue source. The owner sends `TrackEnded` at the end. `Skip` pops the head. Entries of a member who leaves are dropped.
+
+Every mutation goes through `join`, `leave`, `apply` or `tick`, and each one that changes state increments `epoch`. Removing a source or member clears the stage and any votes that point at it.
+
+Solo and mix are local. A listener's subscription set decides what the host forwards to it: by default `[stage]`, in solo one chosen stream, in mix several. Per-stream volume is local too.
+
+## Wire protocol
+
+ALPN is `audiomosh/0`. A version mismatch fails the handshake.
+
+**Control** runs on one reliable bidirectional QUIC stream per guest. Frames are a `u32` little-endian length followed by a postcard body, capped at 64 KiB.
+
+```rust
+pub enum GuestMsg { Hello { secret: RoomSecret, name: String }, Intent(Intent), Subscribe(Vec<StreamKey>), Bye }
+pub enum HostMsg  { Welcome { you: MemberIdx, state: RoomState }, State(RoomState), Rejected(Reject), Kicked }
+```
+
+The host sends full `RoomState` snapshots. They are a few KB, idempotent, and need no ordering logic beyond `epoch`.
+
+**Audio** runs on QUIC datagrams, one 20 ms Opus frame per datagram.
+
+```
+byte 0     kind/version (0x01)
+byte 1     member  (MemberIdx; the host overwrites it with the sender's real index)
+byte 2     source  (SourceId)
+bytes 3-6  seq     (u32 little-endian, per stream, wraps)
+bytes 7..  Opus payload (at most 1100 bytes)
+```
+
+## Audio pipeline
+
+Fixed format on the wire: 48 kHz, stereo, 20 ms frames (960 samples per channel).
+
+**Send:** capture callback, SPSC ring, encode thread (resample to 48 kHz stereo if needed, effects later, 960-sample frames, Opus encode), datagram to host. Live sources are paced by the capture device. File sources are paced by the sender's monotonic clock.
+
+**Receive, per stream:** `JitterBuffer` (reorders by `seq`, reports `Packet`, `Lost` or `NotYet`), Opus decode (`Lost` uses FEC from the next packet when present, else PLC), PCM queue, drift-corrected resample to the device rate, mix of all subscribed streams, SPSC ring, `cpal` output callback.
+
+**Drift.** Sender and receiver sound cards never run at exactly the same rate. Each stream's `DriftController` reads its smoothed PCM queue fill and returns a resample ratio within ±0.5% that steers the fill back to the target. This is a pure function in the core, tested with simulated clocks that disagree by up to 0.1%.
+
+The output callback never locks, allocates or blocks.
+
+## Capture
+
+```rust
+pub enum CaptureTarget { Apps(Vec<AppRef>), EverythingExcept(Vec<AppRef>), Device(DeviceRef) }
+```
+
+Each OS module exposes the same functions (`list_apps`, `list_devices`, `open`) behind `cfg`. There is no trait object.
+
+Capturing "everything" would also capture AudioMosh's own playback, which loops the room back into itself, and Discord's voice output, which echoes friends' voices into the room. So AudioMosh never captures itself, and the default share is a picked list of apps. "Everything except" excludes AudioMosh and Discord where the OS allows it.
+
+| OS | Apps | Everything except |
+|---|---|---|
+| Linux | PipeWire: link each chosen app's output ports to AudioMosh's capture stream, kept in sync from the registry | Same mechanism, linking every audio output node except excluded ones |
+| macOS 14.2+ | `CATapDescription` mixdown of chosen processes | Global tap with an exclude list |
+| Windows 10 20348+ | WASAPI process loopback per app (include tree), mixed | Process loopback excluding AudioMosh only. Discord cannot also be excluded, so the UI warns |
+
+## Security
+
+- **Transport.** iroh QUIC uses TLS 1.3 with Ed25519 endpoint keys. Traffic is end-to-end encrypted. Relays forward ciphertext only.
+- **Identity.** Each install keeps one endpoint secret key in the app config directory, so a friend's `PeerId` stays stable across sessions.
+- **Joining.** A ticket is the host's endpoint address plus a random 128-bit room secret, encoded as text with a `mosh1` prefix. A guest sends the secret in `Hello`. The host compares it in constant time and closes the connection on mismatch. Anyone holding the ticket can join, so share it only with the group. The host can kick.
+- **Untrusted input.** Everything a peer sends is parsed at the boundary with size limits: control frames 64 KiB, names 32 characters, labels 64 characters, queue 200 entries, members 16. The host drops datagrams that are malformed, oversized, or for a source the sender has not published. The host caps forwarding per source at 100 packets per second, so one member cannot use fan-out to flood the room.
+- **Files.** Peers never send file paths. A queue entry is a title and an owner. Only the owner's engine knows which local file it maps to.
+- **App shell.** Strict CSP with no remote content, no shell or filesystem plugins, and only AudioMosh's own commands in the Tauri capability list. Commands validate their arguments.
+
+## Distribution
+
+GitHub Actions builds an AppImage on Linux, a `.dmg` on macOS and an `.exe` on Windows for every release tag. The macOS build is unsigned, so the first launch needs right-click, Open. macOS also asks once for audio capture permission (`NSAudioCaptureUsageDescription`).
+
+## Later
+
+Effects on the send path (pitch, EQ, reverb, speed for file sources), URL sources, host handoff, mesh audio for large rooms.
