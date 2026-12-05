@@ -1,5 +1,4 @@
 //! Jitter buffer and drift controller for received streams.
-//! Pure AudioMosh logic. No sockets, threads, clocks or devices: time enters as `now_ms`.
 
 /// A newest buffered packet this many sequence numbers ahead makes a missing expected packet `Lost`.
 pub const REORDER_WINDOW: u32 = 3;
