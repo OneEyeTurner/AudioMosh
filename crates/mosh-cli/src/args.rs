@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -55,8 +56,8 @@ pub struct Common {
     #[arg(long, value_parser = parse_output, default_value = "device")]
     pub output: OutputSpec,
     /// Seconds to stay, default until Ctrl-C.
-    #[arg(long)]
-    pub duration: Option<f64>,
+    #[arg(long, value_parser = parse_duration)]
+    pub duration: Option<Duration>,
     /// Secret key file, default <config dir>/audiomosh/identity.key, or join.key for `join`.
     #[arg(long)]
     pub identity: Option<PathBuf>,
@@ -170,6 +171,12 @@ pub fn parse_publish(s: &str) -> Result<Publish> {
         }
         _ => bail!("publish is tone:<hz>, app:<name>, everything or device[:<name>]"),
     })
+}
+
+pub fn parse_duration(s: &str) -> Result<Duration> {
+    let secs = f64::from_str(s).context("duration is a number of seconds")?;
+    Duration::try_from_secs_f64(secs)
+        .map_err(|_| anyhow::anyhow!("duration must be 0 to 1.8e19 seconds"))
 }
 
 pub fn parse_listen(s: &str) -> Result<Listen> {
@@ -290,6 +297,17 @@ mod tests {
     }
 
     #[test]
+    fn durations() {
+        let duration = |d: &str| Cli::try_parse_from(["mosh", "host", "--duration", d]);
+        for good in ["0", "2.5", "86400"] {
+            assert!(duration(good).is_ok(), "{good}");
+        }
+        for bad in ["inf", "-inf", "NaN", "1e30", "-1", "x", ""] {
+            assert!(duration(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn whole_command_lines() {
         let c = Cli::try_parse_from([
             "mosh",
@@ -314,7 +332,7 @@ mod tests {
         assert_eq!(mode, ModeKind::RoundRobin { turn_ms: 20_000 });
         assert_eq!(common.publish.len(), 2);
         assert_eq!(common.listen, Listen::Stage);
-        assert_eq!(common.duration, Some(5.0));
+        assert_eq!(common.duration, Some(Duration::from_secs(5)));
         let c = Cli::try_parse_from(["mosh", "join", "mosh1abc", "--listen", "mix"]).unwrap();
         let Cmd::Join { ticket, common } = c.cmd else {
             panic!()

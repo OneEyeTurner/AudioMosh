@@ -6,7 +6,6 @@
 mod args;
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use args::{Cli, Cmd, Common};
@@ -144,7 +143,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
     );
     let mut sleep = std::pin::pin!(async {
         match c.duration {
-            Some(s) => tokio::time::sleep(Duration::from_secs_f64(s.max(0.0))).await,
+            Some(d) => tokio::time::sleep(d).await,
             None => std::future::pending().await,
         }
     });
