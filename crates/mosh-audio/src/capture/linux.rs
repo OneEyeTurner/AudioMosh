@@ -74,6 +74,8 @@ struct Graph {
     own_name: String,
     own: Option<u32>,
     own_pid: u32,
+    /// AudioMosh's own executable name, as libpipewire reports it in `application.process.binary`.
+    own_binary: Option<String>,
 }
 
 impl Graph {
@@ -129,10 +131,11 @@ impl Graph {
     /// native client can claim to be a pulse client and report any pid. That is a courtesy, not a
     /// security boundary.
     ///
-    /// The client is AudioMosh's own when either pid is `own_pid`. Inside a pid namespace the
-    /// server reads AudioMosh's host pid from the socket, and only the pid it reports is the one
-    /// AudioMosh knows. A foreign client that reports AudioMosh's pid, by spoofing or from
-    /// another pid namespace, is hidden too.
+    /// The client is AudioMosh's own when its socket pid is `own_pid`, or when it reports both
+    /// `own_pid` and AudioMosh's binary. Inside a pid namespace the server reads AudioMosh's host
+    /// pid from the socket, and only the reported pid is the one AudioMosh knows. A Proton or
+    /// Flatpak app can report the same small namespace pid, so the binary must match too. A
+    /// foreign client that reports both, by spoofing, is hidden.
     fn client_info(&mut self, id: u32, props: &DictRef) {
         let pid = |key| -> Option<u32> { props.get(key)?.parse().ok() };
         let (socket, reported) = (pid("pipewire.sec.pid"), pid("application.process.id"));
@@ -142,7 +145,10 @@ impl Graph {
             Proc {
                 pid: if pulse { reported } else { socket },
                 binary: props.get("application.process.binary").map(str::to_owned),
-                own: [socket, reported].contains(&Some(self.own_pid)),
+                own: socket == Some(self.own_pid)
+                    || (reported == Some(self.own_pid)
+                        && self.own_binary.is_some()
+                        && props.get("application.process.binary") == self.own_binary.as_deref()),
             },
         );
     }
@@ -449,10 +455,17 @@ fn watch<S: Mirror + 'static>(
     Ok((listener, registry))
 }
 
+/// libpipewire reports the basename of `/proc/self/exe` as `application.process.binary`.
+fn own_binary() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    exe.file_name()?.to_str().map(str::to_owned)
+}
+
 fn snapshot() -> Result<Graph, CaptureError> {
     let conn = Conn::new()?;
     let graph = Rc::new(RefCell::new(Graph {
         own_pid: std::process::id(),
+        own_binary: own_binary(),
         ..Graph::default()
     }));
     let _watch = watch(&conn.core, &graph)?;
@@ -593,6 +606,7 @@ fn run(
     let graph = Graph {
         own_name,
         own_pid,
+        own_binary: own_binary(),
         ..Graph::default()
     };
     let state = Rc::new(RefCell::new(State {
@@ -797,6 +811,7 @@ mod tests {
     fn own_client_is_known_by_either_pid() {
         let mut g = Graph {
             own_pid: 3,
+            own_binary: Some("mosh".into()),
             ..Graph::default()
         };
         game(&mut g);
@@ -810,10 +825,37 @@ mod tests {
         let client = props(&[
             ("pipewire.sec.pid", "9000"),
             ("application.process.id", "3"),
+            ("application.process.binary", "mosh"),
         ]);
         g.client_info(300, client.dict());
         let nodes: Vec<_> = g.apps().iter().map(|a| a.node).collect();
         assert_eq!(nodes, [202]);
+    }
+
+    /// A Proton or Flatpak app can report a small namespace pid that equals AudioMosh's own. Only
+    /// the socket pid, or the reported pid together with AudioMosh's binary, marks a client as own.
+    #[test]
+    fn a_foreign_client_that_reports_our_pid_is_still_an_app() {
+        let mut g = Graph {
+            own_pid: 3,
+            own_binary: Some("mosh".into()),
+            ..Graph::default()
+        };
+        let node = props(&[
+            ("client.id", "300"),
+            ("node.name", "Some Game"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(301, &ObjectType::Node, node.dict());
+        g.node_info(301, node.dict());
+        let client = props(&[
+            ("pipewire.sec.pid", "9000"),
+            ("application.process.id", "3"),
+            ("application.process.binary", "wine64-preloader"),
+        ]);
+        g.client_info(300, client.dict());
+        let nodes: Vec<_> = g.apps().iter().map(|a| a.node).collect();
+        assert_eq!(nodes, [301]);
     }
 
     #[test]
