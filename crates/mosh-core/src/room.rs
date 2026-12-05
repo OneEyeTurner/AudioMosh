@@ -324,9 +324,10 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// The one place that restores the stage invariants. Every mutation ends here.
 ///
 /// Votes for streams that no longer exist are cleared, then the stage is recomputed per mode:
-/// Open keeps a still-published stage. Elected takes the plurality winner; a tie, or no votes,
-/// keeps a still-published stage (else the lowest tied stream). RoundRobin keeps a published
-/// non-queue stage, else picks the next publisher. Queue follows the head's queue source.
+/// Open keeps a still-published stage. Elected takes the plurality winner; a tie keeps the stage
+/// only if it is one of the tied leaders (else the lowest leader wins), and no votes keeps a
+/// still-published stage. RoundRobin keeps a published non-queue stage, else picks the next
+/// publisher. Queue follows the head's queue source.
 fn repair(s: &mut RoomState) {
     let stale: Vec<MemberIdx> = s
         .members
@@ -367,11 +368,10 @@ fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
     let Some(top) = tally.values().copied().max() else {
         return current;
     };
-    let mut leaders = tally.into_iter().filter(|(_, n)| *n == top).map(|(k, _)| k);
-    match (leaders.next(), leaders.next()) {
-        (Some(only), None) => Some(only),
-        (first, _) => current.or(first),
-    }
+    let leads = |k: &StreamKey| tally.get(k) == Some(&top);
+    current
+        .filter(leads)
+        .or_else(|| tally.keys().copied().find(leads))
 }
 
 /// Lowest non-queue stream of the first publisher after `after`, wrapping around.
@@ -680,6 +680,24 @@ mod tests {
     }
 
     #[test]
+    fn elected_tie_keeps_the_stage_only_when_it_is_a_tied_leader() {
+        let mut s = room(5);
+        for m in 0..3 {
+            publish(&mut s, m, 0);
+        }
+        mode(&mut s, ModeKind::Elected);
+        let (x, y, z) = (key(0, 0), key(1, 0), key(2, 0));
+        for (voter, target) in [(0, x), (1, x), (2, x), (3, y), (4, z)] {
+            go(&mut s, voter, Intent::Vote(Some(target))).unwrap();
+        }
+        assert_eq!(s.stage, Some(x));
+        go(&mut s, 1, Intent::Vote(Some(y))).unwrap();
+        assert_eq!(s.stage, Some(x), "x=2 y=2: x is a tied leader and stays");
+        go(&mut s, 2, Intent::Vote(Some(z))).unwrap();
+        assert_eq!(s.stage, Some(y), "x=1 y=2 z=2: x lost, lowest leader wins");
+    }
+
+    #[test]
     fn open_stage_survives_switch_to_elected_without_votes() {
         let mut s = room(2);
         publish(&mut s, 1, 0);
@@ -905,6 +923,12 @@ mod tests {
                 prop_assert!(s.stage.is_none_or(|k| s.is_published(k)));
                 for m in s.members.values() {
                     prop_assert!(m.vote.is_none_or(|k| s.is_published(k)));
+                }
+                if s.mode == Mode::Elected {
+                    let votes = |k| s.members.values().filter(|m| m.vote == Some(k)).count();
+                    if let Some(top) = s.members.values().filter_map(|m| m.vote).map(votes).max() {
+                        prop_assert_eq!(s.stage.map(votes), Some(top), "stage is a plurality leader");
+                    }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
             }

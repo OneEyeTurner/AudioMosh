@@ -90,7 +90,7 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool;   // advances round rob
 Mode rules:
 
 - **Open.** Any member may `TakeStage` any published stream.
-- **Elected.** Each member holds at most one vote. The stage is the plurality winner. A tie keeps the current stage if it is still published, else the lowest tied stream wins.
+- **Elected.** Each member holds at most one vote. The stage is the plurality winner. A tie keeps the current stage if it is one of the tied leaders, else the lowest tied leader wins. With no votes, a still-published stage stays.
 - **RoundRobin.** The stage rotates through publishing members in `MemberIdx` order every `turn_ms`.
 - **Queue.** The stage follows the head of the queue. The entry's owner plays the file on its reserved queue source. The owner sends `TrackEnded` at the end. `Skip` pops the head. Entries of a member who leaves are dropped. Queue intents work in every mode. Only the stage following the queue needs `Queue` mode.
 
