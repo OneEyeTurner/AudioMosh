@@ -519,7 +519,7 @@ mod tests {
             "a\nb",
             "\u{202E}nna",
             "a\u{200B}nn",
-            "a\u{200D}b",
+            "a\u{200C}b",
             "x\u{2066}y",
             "\u{FEFF}ann",
         ] {
@@ -540,6 +540,19 @@ mod tests {
             assert_eq!(go(&mut s, 0, enqueue), Err(Reject::BadTitle), "{bad:?}");
         }
         assert!(join(&mut s, peer(1), "Zoë 🎧 ann-2".into()).is_ok());
+        assert!(join(&mut s, peer(2), "pride 🏳\u{FE0F}\u{200D}🌈".into()).is_ok());
+    }
+
+    #[test]
+    fn a_joiner_or_variation_selector_does_not_make_a_new_name() {
+        let mut s = room(1);
+        for lookalike in ["m\u{200D}0", "M0\u{FE0F}"] {
+            assert_eq!(
+                join(&mut s, peer(1), lookalike.into()),
+                Err(Reject::NameTaken),
+                "{lookalike:?}"
+            );
+        }
     }
 
     #[test]
