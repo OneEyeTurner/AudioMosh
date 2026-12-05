@@ -48,10 +48,10 @@ P1, P2 and P3 are independent and run in parallel. P9, P10, P11 and P13 are inde
 - [ ] Depends on: P0.
 - [ ] Files: `crates/mosh-core/src/playout.rs`.
 - [ ] Change: `JitterBuffer` (reorder by wrapping `seq`, report `Packet`, `Lost`, `NotYet`, bounded size) and `DriftController` (smoothed fill to a resample ratio within ±0.5%).
-- [ ] Result: a simulated sender and receiver with clocks 0.1% apart keep the queue near target for 10 simulated minutes.
-- [ ] Unit: reorder, loss, duplicate, late and wraparound cases. The simulated drift test above, in both directions, with 5% random loss and up to 60 ms jitter.
+- [ ] Result: a simulated sender and receiver with clocks 0.1% apart keep the delay near target for 10 simulated minutes, and return to it when playback resumes after an outage.
+- [ ] Unit: reorder, loss, duplicate, late, wraparound, stall skip and far-jump confirmation cases. The simulated drift test above, in both directions, with 5% random loss and up to 60 ms jitter, and outages of 0.6 s, 1.2 s and two 0.6 s drops 0.4 s apart.
 - [ ] Live: n/a, pure library.
-- [ ] Perf: in the drift simulation, after a 5-second settle, the controller's smoothed fill stays within ±40 ms of target and the raw fill never reaches zero. Fails on either.
+- [ ] Perf: the simulation measures delay itself as the PCM queue plus the jitter buffer's pending sequences, not the controller's own error. After a 5-second settle the delay stays at most 60 ms above target, the mean of the last 5 minutes is within 5 ms of target and within 2 ms across clock offsets, and the queue never runs dry. After an outage the delay is within 60 ms of target once playback resumes. `lost` minus `late` equals the packets the simulation dropped. Fails on any.
 
 ## P4: iroh host router and guest client
 
