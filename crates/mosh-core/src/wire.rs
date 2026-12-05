@@ -1,1 +1,728 @@
 //! Control messages, audio datagram header, framing and limits.
+//!
+//! Every peer, the host included, is untrusted: each decoded message is validated against the
+//! limits below and an over-limit message is an error, never clamped. The one exception is the
+//! `Hello` name, which `room::join` checks, so a bad name gets a typed `BadName` reply.
+
+use std::marker::PhantomData;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use thiserror::Error;
+
+use crate::ids::{MemberIdx, SourceId, StreamKey};
+use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
+
+pub const ALPN: &[u8] = b"audiomosh/0";
+pub const SAMPLE_RATE: u32 = 48_000;
+pub const CHANNELS: usize = 2;
+pub const FRAME_SAMPLES: usize = 960;
+/// Fits the largest valid `RoomState` (about 141 KiB with 4-byte characters everywhere).
+pub const MAX_CONTROL_FRAME: usize = 256 * 1024;
+pub const MAX_OPUS_PAYLOAD: usize = 1100;
+
+pub const MAX_MEMBERS: usize = 16;
+pub const MAX_NAME_CHARS: usize = 32;
+pub const MAX_LABEL_CHARS: usize = 64;
+pub const MAX_TITLE_CHARS: usize = 128;
+pub const MAX_QUEUE: usize = 200;
+pub const MAX_SOURCES_PER_MEMBER: usize = 8;
+pub const MAX_SUBSCRIPTIONS: usize = MAX_MEMBERS * MAX_SOURCES_PER_MEMBER;
+pub const MIN_TURN_MS: u64 = 10_000;
+pub const MAX_TURN_MS: u64 = 60 * 60 * 1000;
+
+/// First byte of every audio datagram.
+pub const DATAGRAM_KIND: u8 = 0x01;
+pub const DATAGRAM_HEADER_LEN: usize = 7;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum WireError {
+    #[error("control frame declares {0} bytes, over the limit")]
+    FrameTooLarge(usize),
+    #[error("postcard decode failed: {0}")]
+    Decode(#[from] postcard::Error),
+    #[error("trailing bytes after message")]
+    Trailing,
+    #[error("limit violated: {0}")]
+    Limit(&'static str),
+    #[error("frame decoder already failed")]
+    Poisoned,
+    #[error("bad datagram kind {0:#04x}")]
+    BadKind(u8),
+    #[error("datagram shorter than its header")]
+    Short,
+    #[error("opus payload of {0} bytes is over the limit")]
+    PayloadTooLarge(usize),
+}
+
+/// Random 128-bit room secret carried in `Hello`.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct RoomSecret(pub [u8; 16]);
+
+impl RoomSecret {
+    /// Constant-time comparison: always inspects every byte.
+    pub fn ct_eq(&self, other: &RoomSecret) -> bool {
+        let diff = self
+            .0
+            .iter()
+            .zip(&other.0)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        std::hint::black_box(diff) == 0
+    }
+}
+
+impl std::fmt::Debug for RoomSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RoomSecret(..)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GuestMsg {
+    Hello { secret: RoomSecret, name: String },
+    Intent(Intent),
+    Subscribe(Vec<StreamKey>),
+    Bye,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostMsg {
+    Welcome { you: MemberIdx, state: RoomState },
+    State(RoomState),
+    Rejected(Reject),
+    Kicked,
+}
+
+impl PartialEq for RoomSecret {
+    fn eq(&self, other: &Self) -> bool {
+        self.ct_eq(other)
+    }
+}
+impl Eq for RoomSecret {}
+
+/// A control message that can be framed and that knows its own limits.
+pub trait Message: Serialize + DeserializeOwned {
+    fn validate(&self) -> Result<(), WireError>;
+}
+
+impl Message for GuestMsg {
+    fn validate(&self) -> Result<(), WireError> {
+        match self {
+            // `join` checks the name, so a bad one gets a typed `BadName` instead of a dropped
+            // connection.
+            GuestMsg::Hello { .. } => Ok(()),
+            GuestMsg::Intent(i) => validate_intent(i),
+            GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
+                Err(WireError::Limit("too many subscriptions"))
+            }
+            GuestMsg::Subscribe(_) | GuestMsg::Bye => Ok(()),
+        }
+    }
+}
+
+impl Message for HostMsg {
+    fn validate(&self) -> Result<(), WireError> {
+        match self {
+            HostMsg::Welcome { state, .. } | HostMsg::State(state) => validate_state(state),
+            HostMsg::Rejected(_) | HostMsg::Kicked => Ok(()),
+        }
+    }
+}
+
+/// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them can break or
+/// hide the text around it: controls, line and paragraph separators, interlinear annotation
+/// characters, and bidi embeddings, overrides and isolates. Invisible characters such as joiners
+/// stay allowed, because emoji, Persian and Hebrew text need them; `name_key` ignores them.
+pub(crate) fn text_ok(s: &str, max: usize) -> bool {
+    let n = s.chars().take(max + 1).count();
+    (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || breaks_text(c))
+}
+
+fn breaks_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
+/// Unicode's Default_Ignorable_Code_Point: characters that render as nothing by themselves.
+fn is_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Two members' names clash when this matches. It drops the characters that render as nothing
+/// and collapses whitespace, so neither can make a second name that looks like the first.
+pub(crate) fn name_key(name: &str) -> String {
+    let key: String = name
+        .chars()
+        .filter(|c| !is_ignorable(*c))
+        .flat_map(char::to_lowercase)
+        .collect();
+    key.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The direction marks LRM, RLM and ALM are invisible but reorder the emoji and punctuation
+/// around them, so a name with one could draw exactly like another member's. Titles and labels
+/// keep them, because Hebrew and Arabic text uses them.
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}')
+}
+
+/// A name a member may take: 1 to 32 characters that pass `text_ok`, no direction mark, and at
+/// least one character that is not invisible. Exported so an app can check a name before it joins.
+pub fn valid_name(name: &str) -> bool {
+    let name = name.trim();
+    text_ok(name, MAX_NAME_CHARS)
+        && !name.chars().any(is_direction_mark)
+        && !name_key(name).is_empty()
+}
+
+fn check_name(name: &str) -> Result<(), WireError> {
+    if valid_name(name) {
+        Ok(())
+    } else {
+        Err(WireError::Limit("bad name"))
+    }
+}
+
+fn check_label(label: &str) -> Result<(), WireError> {
+    if text_ok(label, MAX_LABEL_CHARS) {
+        Ok(())
+    } else {
+        Err(WireError::Limit("bad label"))
+    }
+}
+
+fn check_title(title: &str) -> Result<(), WireError> {
+    if text_ok(title, MAX_TITLE_CHARS) {
+        Ok(())
+    } else {
+        Err(WireError::Limit("bad title"))
+    }
+}
+
+fn check_turn(turn_ms: u64) -> Result<(), WireError> {
+    if (MIN_TURN_MS..=MAX_TURN_MS).contains(&turn_ms) {
+        Ok(())
+    } else {
+        Err(WireError::Limit("turn length"))
+    }
+}
+
+fn check_info(info: &SourceInfo) -> Result<(), WireError> {
+    check_label(&info.label)
+}
+
+pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
+    match intent {
+        Intent::Publish(_, info) => check_info(info),
+        Intent::Enqueue { title, .. } => check_title(title),
+        Intent::SetMode(ModeKind::RoundRobin { turn_ms }) => check_turn(*turn_ms),
+        _ => Ok(()),
+    }
+}
+
+/// Checks every limit, plus that the stage, votes and queue owners point at things that exist.
+pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
+    use crate::room::Mode;
+    if state.members.len() > MAX_MEMBERS {
+        return Err(WireError::Limit("too many members"));
+    }
+    if state.queue.len() > MAX_QUEUE {
+        return Err(WireError::Limit("queue too long"));
+    }
+    if let Mode::RoundRobin { turn_ms, .. } = state.mode {
+        check_turn(turn_ms)?;
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for m in state.members.values() {
+        check_name(&m.name)?;
+        if !names.insert(name_key(&m.name)) {
+            return Err(WireError::Limit("two members share a name"));
+        }
+        if m.sources.len() > MAX_SOURCES_PER_MEMBER {
+            return Err(WireError::Limit("too many sources"));
+        }
+        for info in m.sources.values() {
+            check_info(info)?;
+        }
+        if m.vote.is_some_and(|v| !state.is_published(v)) {
+            return Err(WireError::Limit("vote for unpublished stream"));
+        }
+    }
+    for e in &state.queue {
+        check_title(&e.title)?;
+        if !state.members.contains_key(&e.owner) {
+            return Err(WireError::Limit("queue entry without owner"));
+        }
+    }
+    if state.stage.is_some_and(|s| !state.is_published(s)) {
+        return Err(WireError::Limit("stage on unpublished stream"));
+    }
+    Ok(())
+}
+
+/// `u32` little-endian length, then the postcard body.
+pub fn encode_frame<T: Message>(msg: &T) -> Vec<u8> {
+    let body = postcard::to_stdvec(msg).expect("postcard serializes these types infallibly");
+    debug_assert!(
+        body.len() <= MAX_CONTROL_FRAME,
+        "message over the frame cap"
+    );
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Reassembles control frames from arbitrary byte chunks. After any error the stream cannot be
+/// resynchronised, so the decoder stays failed and the caller should drop the connection.
+pub struct FrameDecoder<T> {
+    buf: Vec<u8>,
+    failed: bool,
+    _msg: PhantomData<fn() -> T>,
+}
+
+impl<T: Message> Default for FrameDecoder<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Message> FrameDecoder<T> {
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            failed: false,
+            _msg: PhantomData,
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        if !self.failed {
+            self.buf.extend_from_slice(bytes);
+        }
+    }
+
+    /// The next complete, validated message, or `None` when more bytes are needed.
+    pub fn next_msg(&mut self) -> Result<Option<T>, WireError> {
+        if self.failed {
+            return Err(WireError::Poisoned);
+        }
+        let result = self.try_next();
+        if result.is_err() {
+            self.failed = true;
+            self.buf = Vec::new();
+        }
+        result
+    }
+
+    fn try_next(&mut self) -> Result<Option<T>, WireError> {
+        let Some(head) = self.buf.first_chunk::<4>() else {
+            return Ok(None);
+        };
+        let len = u32::from_le_bytes(*head) as usize;
+        if len > MAX_CONTROL_FRAME {
+            return Err(WireError::FrameTooLarge(len));
+        }
+        if self.buf.len() < 4 + len {
+            return Ok(None);
+        }
+        let (msg, rest) = postcard::take_from_bytes::<T>(&self.buf[4..4 + len])?;
+        if !rest.is_empty() {
+            return Err(WireError::Trailing);
+        }
+        msg.validate()?;
+        self.buf.drain(..4 + len);
+        Ok(Some(msg))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioHeader {
+    pub member: MemberIdx,
+    pub source: SourceId,
+    pub seq: u32,
+}
+
+/// Replaces the contents of `out` with header plus `payload`.
+pub fn encode_datagram(
+    header: &AudioHeader,
+    payload: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), WireError> {
+    if payload.len() > MAX_OPUS_PAYLOAD {
+        return Err(WireError::PayloadTooLarge(payload.len()));
+    }
+    out.clear();
+    out.extend_from_slice(&[DATAGRAM_KIND, header.member.0, header.source.0]);
+    out.extend_from_slice(&header.seq.to_le_bytes());
+    out.extend_from_slice(payload);
+    Ok(())
+}
+
+pub fn parse_datagram(datagram: &[u8]) -> Result<(AudioHeader, &[u8]), WireError> {
+    let Some((head, payload)) = datagram.split_first_chunk::<DATAGRAM_HEADER_LEN>() else {
+        return Err(WireError::Short);
+    };
+    if head[0] != DATAGRAM_KIND {
+        return Err(WireError::BadKind(head[0]));
+    }
+    if payload.len() > MAX_OPUS_PAYLOAD {
+        return Err(WireError::PayloadTooLarge(payload.len()));
+    }
+    let header = AudioHeader {
+        member: MemberIdx(head[1]),
+        source: SourceId(head[2]),
+        seq: u32::from_le_bytes([head[3], head[4], head[5], head[6]]),
+    };
+    Ok((header, payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::PeerId;
+    use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
+
+    fn info(label: &str) -> SourceInfo {
+        SourceInfo {
+            label: label.into(),
+            kind: SourceKind::File,
+        }
+    }
+    fn key(m: u8, s: u8) -> StreamKey {
+        StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(s),
+        }
+    }
+    fn sample_state() -> RoomState {
+        let mut s = RoomState::default();
+        join(&mut s, PeerId([1; 32]), "ann".into()).unwrap();
+        join(&mut s, PeerId([2; 32]), "bo".into()).unwrap();
+        let m = s.members.get_mut(&MemberIdx(1)).unwrap();
+        m.sources.insert(SourceId(0), info("music"));
+        m.vote = Some(key(1, 0));
+        s.stage = Some(key(1, 0));
+        s.mode = Mode::Elected;
+        s.queue.push(QueueEntry {
+            id: 4,
+            owner: MemberIdx(0),
+            title: "song".into(),
+            duration_ms: Some(1000),
+        });
+        s.epoch = 9;
+        s
+    }
+    fn secret() -> RoomSecret {
+        RoomSecret([7; 16])
+    }
+
+    fn guest_msgs() -> Vec<GuestMsg> {
+        vec![
+            GuestMsg::Hello {
+                secret: secret(),
+                name: "ann".into(),
+            },
+            GuestMsg::Intent(Intent::Publish(SourceId(1), info("x"))),
+            GuestMsg::Intent(Intent::Unpublish(SourceId(1))),
+            GuestMsg::Intent(Intent::SetMode(ModeKind::RoundRobin { turn_ms: 20_000 })),
+            GuestMsg::Intent(Intent::SetMode(ModeKind::Queue)),
+            GuestMsg::Intent(Intent::TakeStage(key(1, 2))),
+            GuestMsg::Intent(Intent::Vote(Some(key(1, 2)))),
+            GuestMsg::Intent(Intent::Vote(None)),
+            GuestMsg::Intent(Intent::Enqueue {
+                title: "t".into(),
+                duration_ms: None,
+            }),
+            GuestMsg::Intent(Intent::RemoveQueued(3)),
+            GuestMsg::Intent(Intent::Skip),
+            GuestMsg::Intent(Intent::TrackEnded(3)),
+            GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
+            GuestMsg::Bye,
+        ]
+    }
+    fn host_msgs() -> Vec<HostMsg> {
+        vec![
+            HostMsg::Welcome {
+                you: MemberIdx(1),
+                state: sample_state(),
+            },
+            HostMsg::State(sample_state()),
+            HostMsg::State(RoomState::default()),
+            HostMsg::Rejected(Reject::RoomFull),
+            HostMsg::Rejected(Reject::UnknownStream(key(1, 2))),
+            HostMsg::Kicked,
+        ]
+    }
+
+    fn roundtrip<T: Message + Clone + PartialEq + std::fmt::Debug>(msgs: Vec<T>) {
+        for m in msgs {
+            let frame = encode_frame(&m);
+            let mut d = FrameDecoder::<T>::new();
+            for b in &frame {
+                assert_eq!(d.next_msg().unwrap(), None);
+                d.push(&[*b]);
+            }
+            assert_eq!(d.next_msg().unwrap(), Some(m.clone()));
+            assert_eq!(d.next_msg().unwrap(), None);
+
+            let mut d = FrameDecoder::<T>::new();
+            d.push(&[frame.clone(), frame].concat());
+            assert_eq!(d.next_msg().unwrap(), Some(m.clone()));
+            assert_eq!(d.next_msg().unwrap(), Some(m));
+            assert_eq!(d.next_msg().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn every_guest_message_round_trips() {
+        roundtrip(guest_msgs());
+    }
+
+    #[test]
+    fn every_host_message_round_trips() {
+        roundtrip(host_msgs());
+    }
+
+    #[test]
+    fn oversized_declared_length_is_rejected_before_the_body_arrives() {
+        let mut d = FrameDecoder::<GuestMsg>::new();
+        d.push(&(MAX_CONTROL_FRAME as u32 + 1).to_le_bytes());
+        assert_eq!(
+            d.next_msg(),
+            Err(WireError::FrameTooLarge(MAX_CONTROL_FRAME + 1))
+        );
+        assert_eq!(d.next_msg(), Err(WireError::Poisoned));
+        d.push(&encode_frame(&GuestMsg::Bye));
+        assert_eq!(d.next_msg(), Err(WireError::Poisoned));
+        let mut d = FrameDecoder::<GuestMsg>::new();
+        d.push(&u32::MAX.to_le_bytes());
+        assert!(matches!(d.next_msg(), Err(WireError::FrameTooLarge(_))));
+    }
+
+    #[test]
+    fn garbage_and_trailing_bytes_are_rejected() {
+        let mut d = FrameDecoder::<GuestMsg>::new();
+        d.push(&[2, 0, 0, 0, 0xff, 0xff]);
+        assert!(matches!(d.next_msg(), Err(WireError::Decode(_))));
+        let mut body = postcard::to_stdvec(&GuestMsg::Bye).unwrap();
+        body.push(0);
+        let mut d = FrameDecoder::<GuestMsg>::new();
+        d.push(&(body.len() as u32).to_le_bytes());
+        d.push(&body);
+        assert_eq!(d.next_msg(), Err(WireError::Trailing));
+    }
+
+    fn rejected<T: Message + std::fmt::Debug>(msg: &T) {
+        let mut d = FrameDecoder::<T>::new();
+        d.push(&encode_frame(msg));
+        assert!(matches!(d.next_msg(), Err(WireError::Limit(_))), "{msg:?}");
+    }
+
+    #[test]
+    fn over_limit_guest_messages_are_rejected() {
+        let long = |n| "x".repeat(n);
+        rejected(&GuestMsg::Intent(Intent::Publish(
+            SourceId(0),
+            info(&long(65)),
+        )));
+        rejected(&GuestMsg::Intent(Intent::Publish(SourceId(0), info(""))));
+        rejected(&GuestMsg::Intent(Intent::Enqueue {
+            title: long(129),
+            duration_ms: None,
+        }));
+        rejected(&GuestMsg::Intent(Intent::Publish(
+            SourceId(0),
+            info("mu\u{202E}sic"),
+        )));
+        rejected(&GuestMsg::Intent(Intent::Enqueue {
+            title: "song\u{0}".into(),
+            duration_ms: None,
+        }));
+        rejected(&GuestMsg::Intent(Intent::SetMode(ModeKind::RoundRobin {
+            turn_ms: 5,
+        })));
+        rejected(&GuestMsg::Subscribe(vec![key(0, 0); MAX_SUBSCRIPTIONS + 1]));
+    }
+
+    #[test]
+    fn over_limit_room_states_are_rejected() {
+        let member = |name: &str| Member {
+            peer: PeerId([0; 32]),
+            name: name.into(),
+            sources: Default::default(),
+            vote: None,
+        };
+        let mut s = sample_state();
+        for i in 2..=16 {
+            s.members.insert(MemberIdx(i), member("m"));
+        }
+        assert_eq!(s.members.len(), 17);
+        rejected(&HostMsg::State(s));
+
+        let mutate = |f: fn(&mut RoomState)| {
+            let mut s = sample_state();
+            f(&mut s);
+            rejected(&HostMsg::Welcome {
+                you: MemberIdx(0),
+                state: s,
+            });
+        };
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "x".repeat(33));
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "a\u{2067}b".into());
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "BO".into());
+        mutate(|s| s.queue[0].title = "x\u{2029}".into());
+        mutate(|s| {
+            let m = s.members.get_mut(&MemberIdx(1)).unwrap();
+            m.sources.insert(SourceId(5), info(&"x".repeat(65)));
+        });
+        mutate(|s| {
+            let m = s.members.get_mut(&MemberIdx(1)).unwrap();
+            for i in 1..9 {
+                m.sources.insert(SourceId(i), info("x"));
+            }
+        });
+        mutate(|s| s.queue[0].title = "x".repeat(129));
+        mutate(|s| s.queue = vec![s.queue[0].clone(); MAX_QUEUE + 1]);
+        mutate(|s| s.stage = Some(key(5, 5)));
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
+        mutate(|s| s.queue[0].owner = MemberIdx(9));
+        mutate(|s| {
+            s.mode = Mode::RoundRobin {
+                turn_ms: 1,
+                next_at_ms: 0,
+            }
+        });
+    }
+
+    #[test]
+    fn room_secret_compares_without_leaking_in_debug() {
+        assert!(secret().ct_eq(&RoomSecret([7; 16])));
+        for i in 0..16 {
+            let mut other = [7; 16];
+            other[i] ^= 1;
+            assert!(!secret().ct_eq(&RoomSecret(other)));
+        }
+        assert_eq!(format!("{:?}", secret()), "RoomSecret(..)");
+    }
+
+    #[test]
+    fn datagram_round_trip_and_layout() {
+        let h = AudioHeader {
+            member: MemberIdx(3),
+            source: SourceId(255),
+            seq: 0x0403_0201,
+        };
+        let mut out = vec![9, 9];
+        encode_datagram(&h, &[0xaa, 0xbb], &mut out).unwrap();
+        assert_eq!(out, [1, 3, 255, 1, 2, 3, 4, 0xaa, 0xbb]);
+        assert_eq!(parse_datagram(&out).unwrap(), (h, &[0xaa, 0xbb][..]));
+        let mut out = Vec::new();
+        encode_datagram(&h, &[], &mut out).unwrap();
+        assert_eq!(parse_datagram(&out).unwrap(), (h, &[][..]));
+    }
+
+    #[test]
+    fn bad_datagrams_are_rejected() {
+        let h = AudioHeader {
+            member: MemberIdx(0),
+            source: SourceId(0),
+            seq: 1,
+        };
+        let mut ok = Vec::new();
+        encode_datagram(&h, &[0; MAX_OPUS_PAYLOAD], &mut ok).unwrap();
+        assert!(parse_datagram(&ok).is_ok());
+        let mut bad = ok.clone();
+        bad[0] = 2;
+        assert_eq!(parse_datagram(&bad), Err(WireError::BadKind(2)));
+        assert_eq!(parse_datagram(&ok[..6]), Err(WireError::Short));
+        assert_eq!(parse_datagram(&[]), Err(WireError::Short));
+        ok.push(0);
+        assert_eq!(
+            parse_datagram(&ok),
+            Err(WireError::PayloadTooLarge(MAX_OPUS_PAYLOAD + 1))
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            encode_datagram(&h, &[0; MAX_OPUS_PAYLOAD + 1], &mut out),
+            Err(WireError::PayloadTooLarge(MAX_OPUS_PAYLOAD + 1))
+        );
+    }
+
+    #[test]
+    fn largest_valid_state_fits_one_frame() {
+        let wide = |n: usize| "\u{1D11E}".repeat(n);
+        let mut s = RoomState {
+            epoch: u64::MAX,
+            mode: Mode::RoundRobin {
+                turn_ms: MAX_TURN_MS,
+                next_at_ms: u64::MAX,
+            },
+            next_queue_id: u32::MAX,
+            ..RoomState::default()
+        };
+        for m in 0..MAX_MEMBERS as u8 {
+            let sources = (0..MAX_SOURCES_PER_MEMBER as u8)
+                .map(|i| (SourceId(200 + i), info(&wide(MAX_LABEL_CHARS))))
+                .collect();
+            let member = Member {
+                peer: PeerId([m; 32]),
+                // Names must differ, so the last char is a distinct 4-byte letter.
+                name: format!(
+                    "{}{}",
+                    wide(MAX_NAME_CHARS - 1),
+                    char::from_u32(0x1D400 + u32::from(m)).unwrap()
+                ),
+                sources,
+                vote: Some(key(m, 200)),
+            };
+            s.members.insert(MemberIdx(m), member);
+        }
+        s.stage = Some(key(0, 200));
+        for i in 0..MAX_QUEUE as u32 {
+            s.queue.push(QueueEntry {
+                id: u32::MAX - i,
+                owner: MemberIdx(15),
+                title: wide(MAX_TITLE_CHARS),
+                duration_ms: Some(u32::MAX),
+            });
+        }
+        let msg = HostMsg::Welcome {
+            you: MemberIdx(15),
+            state: s,
+        };
+        let frame = encode_frame(&msg);
+        assert!(
+            frame.len() - 4 <= MAX_CONTROL_FRAME,
+            "{} bytes",
+            frame.len()
+        );
+        let mut dec = FrameDecoder::<HostMsg>::new();
+        dec.push(&frame);
+        assert_eq!(dec.next_msg(), Ok(Some(msg)));
+    }
+}

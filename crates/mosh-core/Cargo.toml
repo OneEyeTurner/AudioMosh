@@ -10,3 +10,6 @@ publish.workspace = true
 serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"
