@@ -1431,6 +1431,10 @@ mod private {
 
     /// Links a silent app into the capture, drops the capture, and counts every link the server
     /// ever announced. Each link must be made once.
+    // shortcut: catches a relink in about half the runs, upgrade if the shutdown order changes
+    // again. With the watch dropped after the clear, as before 3201ff9, it failed in 17 of 32
+    // runs: the capture asks for both links again every time, but the server makes them only
+    // when it reads the request before the capture hangs up.
     #[test]
     #[ignore]
     fn drop_does_not_relink() {
