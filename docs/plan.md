@@ -11,8 +11,9 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P2 | `feat(core): room reducer and wire format` | P0 | `main` |
 | P3 | `feat(core): jitter buffer and drift controller` | P0 | `main` |
 | P4 | `feat(engine): iroh host router and guest client` | P2 | `main` after P2 |
-| P5 | `feat(engine): opus codec, playback, Linux capture` | P3, P4 | `main` after P4 |
-| P6 | `feat(cli): host, join, publish and record` | P4, P5 | `main` after P5 |
+| P5a | `feat(audio): opus codec, receive pipeline, playback` | P2, P3 | `p5-audio-base` |
+| P5b | `feat(audio): Linux PipeWire capture` | P2 | `p5-audio-base` |
+| P6 | `feat(cli): host, join, publish and record` | P4, P5a, P5b | `main` after P5 |
 | P7 | `feat(app): room UI on the engine` | P1, P6 | `main` after P6 |
 | P8 | `chore(skills): project verification skill` | P6, P7 | `main` after P7 |
 | P9 | `feat(engine): macOS process-tap capture` | P5 | `main` after P5 |
@@ -21,7 +22,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P12 | `ci(release): build AppImage, dmg and exe on tags` | P7 | `main` after P7 |
 | P13 | `feat(engine): send-side effects` | P5 | `main` after P5 |
 
-P1, P2 and P3 are independent and run in parallel. P9, P10, P11 and P13 are independent of each other. P7 changes the interaction and waits for the owner's review before merge.
+P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P9, P10, P11 and P13 are independent of each other. P7 changes the interaction and waits for the owner's review before merge.
 
 ## P1: Tauri app and CI
 
@@ -51,7 +52,7 @@ P1, P2 and P3 are independent and run in parallel. P9, P10, P11 and P13 are inde
 - [ ] Result: a simulated sender and receiver with clocks 0.1% apart keep the queue near target for 10 simulated minutes.
 - [ ] Unit: reorder, loss, duplicate, late and wraparound cases. The simulated drift test above, in both directions, with 5% random loss and up to 60 ms jitter.
 - [ ] Live: n/a, pure library.
-- [ ] Perf: in the drift simulation, queue fill stays within ±40 ms of target after a 5-second settle. Fails above ±40 ms.
+- [ ] Perf: in the drift simulation, after a 5-second settle, the controller's smoothed fill stays within ±40 ms of target and the raw fill never reaches zero. Fails on either.
 
 ## P4: iroh host router and guest client
 
@@ -63,15 +64,25 @@ P1, P2 and P3 are independent and run in parallel. P9, P10, P11 and P13 are inde
 - [ ] Live: two `mosh-engine` test endpoints on this machine connect through iroh with relays on.
 - [ ] Perf: host forwarding adds under 2 ms at p99 on loopback, measured over 10,000 datagrams.
 
-## P5: codec, playback, Linux capture
+## P5a: codec, receive pipeline, playback
 
-- [ ] Depends on: P3, P4.
-- [ ] Files: `crates/mosh-engine/src/{codec,playback,capture/**}.rs`.
-- [ ] Change: Opus encode and decode at 48 kHz stereo 20 ms with FEC. `cpal` playback with per-stream jitter buffer, drift resample and mix into an SPSC ring. PipeWire capture of chosen apps and of everything except AudioMosh and Discord.
-- [ ] Result: audio from a chosen Linux app reaches a local playback path.
-- [ ] Unit: encode and decode of a sine keeps its frequency. The mixer sums two streams without clipping logic errors.
-- [ ] Live: capture a test tone played by `pw-play`, record the decoded output to WAV, and check the tone frequency.
+- [ ] Depends on: P2, P3.
+- [ ] Files: `crates/mosh-audio/src/{codec,receive,playback,send}.rs`.
+- [ ] Change: Opus encode and decode at 48 kHz stereo 20 ms with FEC. Per-stream receive pipeline (jitter buffer, decode with FEC and PLC, drift-corrected resample, mix). `cpal` playback fed through an SPSC ring. Send framing into 960-sample Opus frames.
+- [ ] Result: packets in, continuous audio out at the device rate.
+- [ ] Unit: a sine survives encode and decode at its frequency. The receive pipeline, fed packets with loss and jitter, renders without gaps.
+- [ ] Live: playback into a null sink, recorded back with `pw-record`, holds the tone. Nothing plays on the owner's speakers.
 - [ ] Perf: encode plus decode per 20 ms frame under 1 ms on this machine.
+
+## P5b: Linux PipeWire capture
+
+- [ ] Depends on: P2.
+- [ ] Files: `crates/mosh-audio/src/capture/**`.
+- [ ] Change: list apps, capture chosen apps, capture everything except AudioMosh and excluded apps, capture an input device. Stubs that return an unsupported error on macOS and Windows.
+- [ ] Result: 48 kHz stereo samples from a chosen app arrive through an SPSC ring.
+- [ ] Unit: app matching by binary and by name. Exclusion always contains AudioMosh's own process.
+- [ ] Live: a `pw-play` tone into a null sink, captured by app name, holds 440 Hz. Everything-except mode skips an excluded app.
+- [ ] Perf: n/a, the capture rate is set by PipeWire.
 
 ## P6: CLI
 
