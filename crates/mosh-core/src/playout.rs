@@ -114,6 +114,26 @@ impl JitterBuffer {
         Next::NotYet
     }
 
+    /// Drops every pending sequence but the newest `keep`, then the gap that leads them, so the next `pop` is a
+    /// `Packet`. Counts dropped packets as late and missing ones as lost. Returns false when `keep` or fewer were
+    /// pending and nothing changed. A receiver calls it to resume at its target delay after an underrun.
+    pub fn catch_up(&mut self, keep: u32) -> bool {
+        if !self.started || dist(self.newest, self.expected) < keep as i32 {
+            return false;
+        }
+        let head = self.newest.wrapping_add(1).wrapping_sub(keep);
+        while self.expected != self.newest
+            && (dist(head, self.expected) > 0 || self.slots[Self::slot(self.expected)].is_none())
+        {
+            match self.slots[Self::slot(self.expected)].take() {
+                Some(_) => self.stats.late += 1,
+                None => self.stats.lost += 1,
+            }
+            self.expected = self.expected.wrapping_add(1);
+        }
+        true
+    }
+
     /// Payload of the packet that follows the one `pop` last returned, for FEC after a `Lost`.
     pub fn next_payload(&self) -> Option<&[u8]> {
         self.slots[Self::slot(self.expected)].as_deref()
@@ -325,6 +345,29 @@ mod tests {
         assert_eq!(got[0], Next::Packet(p(2)));
         assert_eq!(got[CAPACITY - 1], Next::Packet(p(CAPACITY as u32 + 1)));
         assert_eq!(jb.stats().lost, 1);
+    }
+
+    #[test]
+    fn catch_up_keeps_the_newest_and_skips_the_gap_before_them() {
+        let mut jb = JitterBuffer::new();
+        assert!(!jb.catch_up(3));
+        jb.push(0, p(0));
+        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        // 1 to 4 and 7 never arrive.
+        for s in [5, 6, 8, 9] {
+            jb.push(s, p(s));
+        }
+        // The newest 3 are 7 to 9. 7 is missing, so playback resumes at 8.
+        assert!(jb.catch_up(3));
+        assert_eq!(
+            pop_all(&mut jb),
+            vec![Next::Packet(p(8)), Next::Packet(p(9))]
+        );
+        assert_eq!((jb.stats().late, jb.stats().lost), (2, 5));
+        jb.push(10, p(10));
+        jb.push(11, p(11));
+        assert!(!jb.catch_up(3), "within the window");
+        assert_eq!(pop_all(&mut jb).len(), 2);
     }
 
     #[test]

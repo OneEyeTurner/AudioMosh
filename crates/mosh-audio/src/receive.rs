@@ -16,6 +16,7 @@ use crate::codec::{FRAME_LEN, OpusDecoder};
 
 /// Steady buffer: 200 ms at 48 kHz.
 const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
+const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
 /// Device rates the resampler is built for. Blocks are 10 ms, so the rate also bounds the block size.
 const RATE_RANGE: std::ops::RangeInclusive<u32> = 8_000..=384_000;
 
@@ -138,6 +139,12 @@ impl StreamPlayer {
     /// Adds nothing until the queue first reaches the target, and again after an underrun.
     pub fn render(&mut self, out: &mut [f32]) {
         assert_eq!(out.len(), self.block_frames * CHANNELS, "wrong block size");
+        // Resume at the target delay from the newest packets, not from the gap or backlog the underrun left.
+        // shortcut: a backlog still arriving after playback resumes (a stall flushed over several blocks) plays late,
+        // so trim against queue plus backlog while playing too if real links flush that way.
+        if !self.playing && self.jitter.catch_up(TARGET_PACKETS) {
+            self.queue.clear();
+        }
         self.decode_ahead();
         let queued = self.queue.len() / CHANNELS;
         if !self.playing {
@@ -352,7 +359,70 @@ mod tests {
             .map(|p| (p.0 - 3_000.0, p.1, p.2.clone()))
             .collect();
         let more = run(&mut mixer, &late, 60);
-        assert!(more[more.len() - 4_000..].iter().any(|&s| s != 0.0));
+        // Only the newest 200 ms plays. The 40 older packets would have added 800 ms of delay.
+        assert!(more[..4_000].iter().any(|&s| s != 0.0));
+        assert_eq!(*more.last().unwrap(), 0.0);
+        assert_eq!(mixer.stats()[0].1.jitter.late, 40);
+    }
+
+    /// Send-to-playout delays in ms of 100 ms 440 Hz bursts sent in silence at the frames in `bursts`,
+    /// with the packets in `lost` dropped. Also returns the underrun count.
+    fn burst_delays(bursts: &[usize], lost: std::ops::Range<usize>) -> (Vec<f64>, u64) {
+        let frames = bursts.iter().max().unwrap() + 80;
+        let mut sender = Sender::new(1000);
+        let mut pkts = Vec::new();
+        for k in 0..frames {
+            let on = bursts.iter().any(|&b| (b..b + 5).contains(&k));
+            let amp = if on { 0.5 } else { 0.0 };
+            let pcm = sine_stereo(440.0, 48_000.0, amp, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            sender.push(&pcm, |seq, p| {
+                if !lost.contains(&k) {
+                    pkts.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()));
+                }
+            });
+        }
+        let mut mixer = Mixer::new(RATE).unwrap();
+        // Stop before the last packet plays, so the end of the stream is not an underrun.
+        let out = run(&mut mixer, &pkts, 2 * frames);
+        let per_ms = f64::from(RATE) / 1000.0;
+        // A burst starts at the first loud sample after 50 ms of quiet.
+        let (mut onsets, mut quiet) = (Vec::new(), 0.0);
+        for (i, s) in out.iter().enumerate() {
+            if s.abs() > 0.05 {
+                if quiet >= 50.0 {
+                    onsets.push(i as f64 / per_ms);
+                }
+                quiet = 0.0;
+            } else {
+                quiet += 1.0 / per_ms;
+            }
+        }
+        let delays = onsets.iter().zip(bursts).map(|(o, &b)| o - b as f64 * 20.0);
+        (delays.collect(), mixer.stats()[0].1.underruns)
+    }
+
+    #[test]
+    fn playout_delay_returns_to_baseline_after_an_outage() {
+        // Each outage ends at frame END. One burst rides the first packet after it, another follows 1 s later.
+        const END: usize = 120;
+        let bursts = [END, END + 50];
+        let (base, underruns) = burst_delays(&bursts, 0..0);
+        assert_eq!((base.len(), underruns), (2, 0), "baseline {base:?}");
+        // One lost packet, then 0.5 s, 1 s, and 1.28 s: the most the 64-slot jitter buffer holds as a gap.
+        for lost in [1, 25, 50, 64] {
+            let (got, underruns) = burst_delays(&bursts, END - lost..END);
+            let worst = got
+                .iter()
+                .zip(&base)
+                .map(|(g, b)| (g - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                got.len() == base.len() && worst <= 5.0,
+                "{lost} lost packets: delays {got:?} ms, baseline {base:?} ms"
+            );
+            // A single loss is concealed in place. A long outage drains the queue once.
+            assert_eq!(underruns, u64::from(lost > 1), "{lost} lost packets");
+        }
     }
 
     #[test]
