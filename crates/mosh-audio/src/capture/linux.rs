@@ -19,6 +19,7 @@ use rtrb::Producer;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, ErrorKind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -269,29 +270,72 @@ impl State {
     }
 }
 
-/// Waits until the server has answered everything sent so far.
-fn roundtrip(
-    mainloop: &pw::main_loop::MainLoopRc,
-    core: &pw::core::CoreRc,
-) -> Result<(), pw::Error> {
-    let done = Rc::new(Cell::new(false));
-    let pending = core.sync(0)?;
-    let _listener = core
-        .add_listener_local()
-        .done({
-            let (done, mainloop) = (done.clone(), mainloop.clone());
-            move |id, seq| {
-                if id == pw::core::PW_ID_CORE && seq == pending {
-                    done.set(true);
-                    mainloop.quit();
+/// A connection to the PipeWire server. When the server goes away it marks itself dead and
+/// quits its loop, so nothing waits on it forever.
+struct Conn {
+    _on_error: pw::core::Listener,
+    core: pw::core::CoreRc,
+    mainloop: pw::main_loop::MainLoopRc,
+    dead: Rc<Cell<bool>>,
+}
+
+impl Conn {
+    fn new() -> Result<Self, pw::Error> {
+        pw::init();
+        let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+        let context = pw::context::ContextRc::new(&mainloop, None)?;
+        let core = context.connect_rc(None)?;
+        let dead = Rc::new(Cell::new(false));
+        let on_error = core
+            .add_listener_local()
+            .error({
+                let (dead, mainloop) = (dead.clone(), mainloop.clone());
+                move |id, _, res, _| {
+                    // The server hung up: no reply or event will come again.
+                    let hung_up =
+                        io::Error::from_raw_os_error(-res).kind() == ErrorKind::BrokenPipe;
+                    if id == pw::core::PW_ID_CORE && hung_up {
+                        dead.set(true);
+                        mainloop.quit();
+                    }
                 }
-            }
+            })
+            .register();
+        Ok(Conn {
+            _on_error: on_error,
+            core,
+            mainloop,
+            dead,
         })
-        .register();
-    while !done.get() {
-        mainloop.run();
     }
-    Ok(())
+
+    /// Waits until the server has answered everything sent so far.
+    fn roundtrip(&self) -> Result<(), CaptureError> {
+        let done = Rc::new(Cell::new(false));
+        let pending = self.core.sync(0)?;
+        let _listener = self
+            .core
+            .add_listener_local()
+            .done({
+                let (done, mainloop) = (done.clone(), self.mainloop.clone());
+                move |id, seq| {
+                    if id == pw::core::PW_ID_CORE && seq == pending {
+                        done.set(true);
+                        mainloop.quit();
+                    }
+                }
+            })
+            .register();
+        while !done.get() && !self.dead.get() {
+            self.mainloop.run();
+        }
+        if self.dead.get() {
+            return Err(CaptureError::Backend(
+                "the PipeWire server went away".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What a registry watch feeds: the graph, and a hook run after each change.
@@ -389,15 +433,12 @@ fn watch<S: Mirror + 'static>(
 }
 
 fn snapshot() -> Result<Graph, CaptureError> {
-    pw::init();
-    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
-    let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context.connect_rc(None)?;
+    let conn = Conn::new()?;
     let graph = Rc::new(RefCell::new(Graph::default()));
-    let _watch = watch(&core, &graph)?;
+    let _watch = watch(&conn.core, &graph)?;
     // The first roundtrip lists the globals, the second brings the info of those it bound.
-    roundtrip(&mainloop, &core)?;
-    roundtrip(&mainloop, &core)?;
+    conn.roundtrip()?;
+    conn.roundtrip()?;
     Ok(graph.take())
 }
 
@@ -473,7 +514,7 @@ fn run(
     dropped: Arc<AtomicU64>,
     quit: pw::channel::Receiver<()>,
     ready: &mpsc::Sender<Result<(), CaptureError>>,
-) -> Result<(), pw::Error> {
+) -> Result<(), CaptureError> {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let own_pid = std::process::id();
     let own_name = format!(
@@ -481,12 +522,10 @@ fn run(
         SEQ.fetch_add(1, Ordering::Relaxed)
     );
 
-    pw::init();
-    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
-    let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context.connect_rc(None)?;
-    let _quit = quit.attach(mainloop.loop_(), {
-        let mainloop = mainloop.clone();
+    let conn = Conn::new()?;
+    let core = &conn.core;
+    let _quit = quit.attach(conn.mainloop.loop_(), {
+        let mainloop = conn.mainloop.clone();
         move |()| mainloop.quit()
     });
 
@@ -505,7 +544,7 @@ fn run(
         }
         _ => false,
     };
-    let stream = pw::stream::StreamBox::new(&core, "audiomosh-capture", props)?;
+    let stream = pw::stream::StreamBox::new(core, "audiomosh-capture", props)?;
     let _listener = stream
         .add_local_listener_with_user_data(Ring { producer, dropped })
         .process(on_process)
@@ -532,20 +571,28 @@ fn run(
     let _registry = if device {
         None
     } else {
-        Some(watch(&core, &state)?)
+        Some(watch(core, &state)?)
     };
 
     let _ = ready.send(Ok(()));
-    mainloop.run();
+    // Runs until `Handle::drop` or until the server goes away.
+    conn.mainloop.run();
 
     // Links must be gone on the server before `Capture::drop` returns.
     state.borrow_mut().clear();
-    roundtrip(&mainloop, &core)
+    conn.roundtrip()
 }
 
 pub struct Handle {
     quit: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    /// False once the capture thread has ended, as it does when the server goes away.
+    pub fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
 }
 
 impl Drop for Handle {
@@ -573,7 +620,7 @@ pub fn open(
         .name("mosh-capture".into())
         .spawn(move || {
             if let Err(e) = run(target, producer, dropped, quit_rx, &ready_tx) {
-                let _ = ready_tx.send(Err(e.into()));
+                let _ = ready_tx.send(Err(e));
             }
         })
         .map_err(|e| CaptureError::Backend(e.to_string()))?;
@@ -1127,8 +1174,10 @@ mod private {
             return;
         };
         let cap = open(CaptureTarget::Apps(vec![])).unwrap();
+        assert!(cap.is_running());
         daemon.child.kill().unwrap();
         daemon.child.wait().unwrap();
+        until("the capture reports it stopped", || !cap.is_running());
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             drop(cap);

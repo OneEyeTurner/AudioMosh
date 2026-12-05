@@ -5,6 +5,12 @@ use std::sync::{Arc, atomic::AtomicU64};
 
 pub struct Handle;
 
+impl Handle {
+    pub fn is_running(&self) -> bool {
+        false
+    }
+}
+
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
     Err(CaptureError::Unsupported)
 }

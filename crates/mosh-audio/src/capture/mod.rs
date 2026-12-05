@@ -114,7 +114,7 @@ pub fn open(target: CaptureTarget) -> Result<Capture, CaptureError> {
     Ok(Capture {
         rx,
         dropped,
-        _handle: handle,
+        handle,
     })
 }
 
@@ -122,7 +122,7 @@ pub fn open(target: CaptureTarget) -> Result<Capture, CaptureError> {
 pub struct Capture {
     rx: rtrb::Consumer<f32>,
     dropped: Arc<AtomicU64>,
-    _handle: sys::Handle,
+    handle: sys::Handle,
 }
 
 impl Capture {
@@ -138,6 +138,12 @@ impl Capture {
         out.extend_from_slice(b);
         chunk.commit_all();
         n
+    }
+
+    /// False once the capture has stopped for good, as it does when the audio server goes away.
+    /// A stopped capture reads nothing more. Open a new one to go on.
+    pub fn is_running(&self) -> bool {
+        self.handle.is_running()
     }
 
     /// Samples (not frames) discarded because the ring was full.
