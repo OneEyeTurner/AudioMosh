@@ -107,11 +107,13 @@ pub enum Intent {
 pub enum Reject {
     #[error("room is full")]
     RoomFull,
-    #[error("name must be 1 to 32 characters with no control, bidi or zero-width characters")]
+    #[error(
+        "name must be 1 to 32 characters, not all invisible, with no control or text direction characters"
+    )]
     BadName,
     #[error("sender is not in the room")]
     NotInRoom,
-    #[error("label must be 1 to 64 characters with no control, bidi or zero-width characters")]
+    #[error("label must be 1 to 64 characters with no control or bidi override characters")]
     BadLabel,
     #[error("a member may publish at most 8 sources")]
     TooManySources,
@@ -121,7 +123,7 @@ pub enum Reject {
     WrongMode,
     #[error("turn length must be 10 seconds to 60 minutes")]
     BadTurn,
-    #[error("title must be 1 to 128 characters with no control, bidi or zero-width characters")]
+    #[error("title must be 1 to 128 characters with no control or bidi override characters")]
     BadTitle,
     #[error("queue is full")]
     QueueFull,
@@ -514,7 +516,14 @@ mod tests {
     #[test]
     fn text_that_can_reorder_or_break_lines_is_rejected() {
         let mut s = room(1);
-        for bad in ["a\u{7}b", "a\nb", "x\u{2028}y", "\u{202E}nna", "x\u{2066}y"] {
+        for bad in [
+            "a\u{7}b",
+            "a\nb",
+            "x\u{2028}y",
+            "\u{202E}nna",
+            "x\u{2066}y",
+            "x\u{FFF9}y",
+        ] {
             assert_eq!(
                 join(&mut s, peer(1), bad.into()),
                 Err(Reject::BadName),
@@ -566,6 +575,28 @@ mod tests {
                 join(&mut s, peer(1), blank.into()),
                 Err(Reject::BadName),
                 "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn direction_marks_and_spacing_cannot_forge_a_name() {
+        let mut s = room(1);
+        join(&mut s, peer(1), "🎧🎸".into()).unwrap();
+        join(&mut s, peer(2), "ann bo".into()).unwrap();
+        // A direction mark reorders the emoji around it, so the first draws as 🎧🎸.
+        for forged in ["\u{200F}🎸🎧\u{200F}", "\u{61C}🎸🎧", "a\u{200E}b"] {
+            assert_eq!(
+                join(&mut s, peer(3), forged.into()),
+                Err(Reject::BadName),
+                "{forged:?}"
+            );
+        }
+        for spaced in ["ann\u{A0}bo", "ann  bo", "ann\u{3000}bo"] {
+            assert_eq!(
+                join(&mut s, peer(3), spaced.into()),
+                Err(Reject::NameTaken),
+                "{spaced:?}"
             );
         }
     }

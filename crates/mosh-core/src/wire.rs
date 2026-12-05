@@ -1,7 +1,8 @@
 //! Control messages, audio datagram header, framing and limits.
 //!
 //! Every peer, the host included, is untrusted: each decoded message is validated against the
-//! limits below and an over-limit message is an error, never clamped.
+//! limits below and an over-limit message is an error, never clamped. The one exception is the
+//! `Hello` name, which `room::join` checks, so a bad name gets a typed `BadName` reply.
 
 use std::marker::PhantomData;
 
@@ -127,10 +128,10 @@ impl Message for HostMsg {
     }
 }
 
-/// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them can reorder or
-/// break the text around it: controls, line and paragraph separators, and bidi embeddings,
-/// overrides and isolates. Invisible characters such as joiners stay allowed, because emoji,
-/// Persian and Hebrew text need them; `name_key` ignores them.
+/// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them can break or
+/// hide the text around it: controls, line and paragraph separators, interlinear annotation
+/// characters, and bidi embeddings, overrides and isolates. Invisible characters such as joiners
+/// stay allowed, because emoji, Persian and Hebrew text need them; `name_key` ignores them.
 pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     let n = s.chars().take(max + 1).count();
     (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || breaks_text(c))
@@ -139,7 +140,11 @@ pub(crate) fn text_ok(s: &str, max: usize) -> bool {
 fn breaks_text(c: char) -> bool {
     matches!(
         c,
-        '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FFF9}'..='\u{FFFB}'
     )
 }
 
@@ -167,22 +172,31 @@ fn is_ignorable(c: char) -> bool {
     )
 }
 
-/// Two members' names clash when this matches. It drops the characters that render as nothing,
-/// so they cannot make a second name that looks like the first.
+/// Two members' names clash when this matches. It drops the characters that render as nothing
+/// and collapses whitespace, so neither can make a second name that looks like the first.
 pub(crate) fn name_key(name: &str) -> String {
     let key: String = name
         .chars()
         .filter(|c| !is_ignorable(*c))
         .flat_map(char::to_lowercase)
         .collect();
-    key.trim().to_owned()
+    key.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A name a member may take: 1 to 32 characters that pass `text_ok`, and at least one of them
-/// visible. Exported so an app can check a name before it joins.
+/// The direction marks LRM, RLM and ALM are invisible but reorder the emoji and punctuation
+/// around them, so a name with one could draw exactly like another member's. Titles and labels
+/// keep them, because Hebrew and Arabic text uses them.
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}')
+}
+
+/// A name a member may take: 1 to 32 characters that pass `text_ok`, no direction mark, and at
+/// least one character that is not invisible. Exported so an app can check a name before it joins.
 pub fn valid_name(name: &str) -> bool {
     let name = name.trim();
-    text_ok(name, MAX_NAME_CHARS) && !name_key(name).is_empty()
+    text_ok(name, MAX_NAME_CHARS)
+        && !name.chars().any(is_direction_mark)
+        && !name_key(name).is_empty()
 }
 
 fn check_name(name: &str) -> Result<(), WireError> {
