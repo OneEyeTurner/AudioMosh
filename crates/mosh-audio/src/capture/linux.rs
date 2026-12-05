@@ -159,8 +159,8 @@ impl Graph {
         );
     }
 
-    /// App streams whose node and client info have arrived. A stream waits for it, so AudioMosh's own
-    /// playback never passes for a foreign app while its pid is unknown.
+    /// App streams whose node info and client info have both arrived. Until then a stream is no
+    /// app, so AudioMosh's own playback never passes for a foreign app while its pid is unknown.
     fn apps(&self) -> Vec<AppInfo> {
         self.streams
             .iter()
