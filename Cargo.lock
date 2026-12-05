@@ -674,6 +674,7 @@ name = "mosh-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "libc",
  "mosh-core",
  "opus",
  "pipewire",

@@ -19,7 +19,6 @@ use rtrb::Producer;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{self, ErrorKind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -270,7 +269,15 @@ impl State {
     }
 }
 
-/// A connection to the PipeWire server. When the server goes away it marks itself dead and
+/// True for the core errors libpipewire raises when it drops the connection: a hangup, a reset,
+/// a message it cannot parse, or no memory to read one. The server sends core errors too, such
+/// as ENOENT for an unknown resource, and those leave the connection up.
+fn connection_lost(id: u32, res: i32) -> bool {
+    id == pw::core::PW_ID_CORE
+        && [libc::EPIPE, libc::ECONNRESET, libc::EPROTO, libc::ENOMEM].contains(&-res)
+}
+
+/// A connection to the PipeWire server. When the connection drops it marks itself dead and
 /// quits its loop, so nothing waits on it forever.
 struct Conn {
     _on_error: pw::core::Listener,
@@ -291,10 +298,8 @@ impl Conn {
             .error({
                 let (dead, mainloop) = (dead.clone(), mainloop.clone());
                 move |id, _, res, _| {
-                    // The server hung up: no reply or event will come again.
-                    let hung_up =
-                        io::Error::from_raw_os_error(-res).kind() == ErrorKind::BrokenPipe;
-                    if id == pw::core::PW_ID_CORE && hung_up {
+                    // No reply or event will come again.
+                    if connection_lost(id, res) {
                         dead.set(true);
                         mainloop.quit();
                     }
@@ -649,6 +654,15 @@ mod tests {
             ports,
             ..Graph::default()
         }
+    }
+
+    #[test]
+    fn only_a_dropped_connection_is_lost() {
+        for e in [libc::EPIPE, libc::ECONNRESET, libc::EPROTO, libc::ENOMEM] {
+            assert!(connection_lost(pw::core::PW_ID_CORE, -e), "{e}");
+            assert!(!connection_lost(5, -e), "{e} on another object");
+        }
+        assert!(!connection_lost(pw::core::PW_ID_CORE, -libc::ENOENT));
     }
 
     #[test]
