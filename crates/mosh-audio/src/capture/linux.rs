@@ -1269,6 +1269,24 @@ mod private {
         stops_on_its_own(cap);
     }
 
+    /// The server destroys the capture's node, as `pw-cli destroy` or a session manager can.
+    #[test]
+    #[ignore]
+    fn destroyed_node_stops_the_capture() {
+        let Some(_daemon) = private_daemon("destroyed_node_stops_the_capture") else {
+            return;
+        };
+        let cap = open(CaptureTarget::Apps(vec![])).unwrap();
+        let own = format!("audiomosh-capture-{}-0", std::process::id());
+        until("the capture node exists", || node_exists(&own));
+        Command::new("pw-cli")
+            .args(["destroy", &own])
+            .output()
+            .unwrap();
+        until("the capture node is gone", || !node_exists(&own));
+        stops_on_its_own(cap);
+    }
+
     /// A server whose first message announces more fds than libpipewire takes. libpipewire then
     /// drops the connection with EPROTO, not EPIPE, and keeps the socket open.
     #[test]
