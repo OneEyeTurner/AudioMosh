@@ -1,0 +1,176 @@
+//! `mosh`: host or join a room from the terminal.
+//!
+//! stdout carries one line from `host` (`ticket: ...`) and nothing else. Logs and state changes
+//! go to stderr, and never show the ticket.
+
+mod args;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use args::{Cli, Cmd, Common};
+use clap::Parser;
+use mosh_audio::{capture, playback};
+use mosh_core::ids::SourceId;
+use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
+use mosh_engine::{
+    Room, RoomEvent, RoomTicket, Session, SourceInput, bind, load_or_create_identity,
+};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Apps => {
+            for a in capture::list_apps()? {
+                println!(
+                    "{}\t{}\t{}",
+                    a.name,
+                    a.binary.unwrap_or_default(),
+                    a.pid.map(|p| p.to_string()).unwrap_or_default()
+                );
+            }
+        }
+        Cmd::Devices => {
+            for d in capture::list_input_devices()? {
+                println!("input\t{d}");
+            }
+            for d in playback::list_output_devices()? {
+                println!("output\t{d}");
+            }
+        }
+        Cmd::Host { mode, common } => {
+            let endpoint = open_endpoint(&common).await?;
+            let (room, ticket) = Room::host(endpoint, name(&common)).await?;
+            println!("ticket: {ticket}");
+            if mode != mosh_core::room::ModeKind::Open {
+                room.intent(Intent::SetMode(mode));
+            }
+            run(room, common).await?;
+        }
+        Cmd::Join { ticket, common } => {
+            // Parsed here, not by clap, so a typo never echoes the ticket into a terminal log.
+            let ticket: RoomTicket = ticket.parse().context("that is not a valid ticket")?;
+            let endpoint = open_endpoint(&common).await?;
+            let room = Room::join(endpoint, &ticket, name(&common)).await?;
+            run(room, common).await?;
+        }
+    }
+    Ok(())
+}
+
+fn name(c: &Common) -> String {
+    c.name.clone().unwrap_or_else(|| {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "mosh".into())
+            .chars()
+            .take(mosh_core::wire::MAX_NAME_CHARS)
+            .collect()
+    })
+}
+
+fn config_dir() -> Result<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let dir = if cfg!(target_os = "windows") {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
+    };
+    dir.context("no config directory: pass --identity")
+}
+
+async fn open_endpoint(c: &Common) -> Result<mosh_engine::Endpoint> {
+    let path = match &c.identity {
+        Some(p) => p.clone(),
+        None => config_dir()?.join("audiomosh/identity.key"),
+    };
+    bind(load_or_create_identity(&path)?, c.relays.into()).await
+}
+
+fn describe(s: &RoomState) -> String {
+    let who = |k: mosh_core::ids::StreamKey| {
+        let name = s.members.get(&k.member).map_or("?", |m| m.name.as_str());
+        format!("{name}:{}", k.source.0)
+    };
+    let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
+    let stage = s.stage.map_or("none".into(), who);
+    format!("members {members:?}, mode {:?}, stage {stage}", s.mode)
+}
+
+async fn run(room: Room, c: Common) -> Result<()> {
+    let session = Session::start(room, c.output.clone().into())?;
+    session.listen(c.listen.clone());
+    for (i, p) in c.publish.iter().enumerate() {
+        let input = match (p.target(), p) {
+            (Some(t), _) => SourceInput::Capture(t),
+            (None, args::Publish::Tone(hz)) => SourceInput::Tone { hz: *hz },
+            (None, _) => unreachable!("only tones have no capture target"),
+        };
+        let info = SourceInfo {
+            label: p
+                .label()
+                .chars()
+                .take(mosh_core::wire::MAX_LABEL_CHARS)
+                .collect(),
+            kind: if matches!(p, args::Publish::Everything) {
+                SourceKind::System
+            } else {
+                SourceKind::Apps
+            },
+        };
+        session.publish(SourceId(i as u8), info, input)?;
+    }
+
+    let mut state = session.room().state();
+    eprintln!(
+        "joined as member {}: {}",
+        session.room().me().0,
+        describe(&state.borrow())
+    );
+    let mut sleep = std::pin::pin!(async {
+        match c.duration {
+            Some(s) => tokio::time::sleep(Duration::from_secs_f64(s.max(0.0))).await,
+            None => std::future::pending().await,
+        }
+    });
+    let mut stop = std::pin::pin!(stop_signal());
+    let mut outcome = Ok(());
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            _ = &mut sleep => break,
+            ev = session.room().next_event() => match ev {
+                Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
+                Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
+                Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
+                None => break,
+            },
+            r = state.changed() => {
+                if r.is_err() { break }
+                eprintln!("{}", describe(&state.borrow_and_update()));
+            }
+        }
+    }
+    eprintln!("leaving: {:?}", session.stats());
+    session.close().await;
+    outcome
+}
+
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            return tokio::signal::ctrl_c().await.unwrap_or(());
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}

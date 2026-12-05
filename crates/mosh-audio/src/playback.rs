@@ -264,6 +264,11 @@ mod tests {
             );
             return;
         };
+        assert!(
+            !crate::capture::discord_share_active(),
+            "refusing to play test audio: a Discord screen share with audio is capturing every \
+             output stream. Stop the share and rerun."
+        );
         let (_playback, handle) = Playback::start(Some(&device)).unwrap();
         let key = StreamKey {
             member: MemberIdx(1),

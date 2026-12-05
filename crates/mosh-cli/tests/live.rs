@@ -1,0 +1,113 @@
+//! Two `mosh` processes share a tone. Run with `cargo test -p mosh-cli -- --ignored --nocapture`.
+//! Nothing is audible: the host outputs to `none` and the guest writes a WAV.
+#[path = "../../mosh-engine/tests/common/wavcheck.rs"]
+mod wavcheck;
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const MOSH: &str = env!("CARGO_BIN_EXE_mosh");
+const DURATION: &str = "30";
+
+fn two_processes(relays: &str) {
+    let dir = std::env::temp_dir().join(format!("mosh-live-{}-{relays}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = |n: &str| dir.join(n).to_string_lossy().into_owned();
+    let wav = dir.join("out.wav");
+
+    let mut host = Command::new(MOSH)
+        .args([
+            "host",
+            "--publish",
+            "tone:440",
+            "--output",
+            "none",
+            "--relays",
+            relays,
+        ])
+        .args(["--identity", &key("host.key")])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(host.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let ticket = line
+        .trim()
+        .strip_prefix("ticket: ")
+        .expect("ticket line")
+        .to_owned();
+    assert!(ticket.starts_with("mosh1"));
+
+    let guest = Command::new(MOSH)
+        .args([
+            "join",
+            &ticket,
+            "--output",
+            &format!("wav:{}", wav.display()),
+        ])
+        .args(["--duration", DURATION, "--relays", relays])
+        .args(["--identity", &key("guest.key")])
+        .output()
+        .unwrap();
+    assert!(
+        guest.status.success(),
+        "{}",
+        String::from_utf8_lossy(&guest.stderr)
+    );
+    assert!(guest.stdout.is_empty(), "guest prints nothing on stdout");
+
+    Command::new("kill")
+        .args(["-INT", &host.id().to_string()])
+        .status()
+        .unwrap();
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    let mut host_err = String::new();
+    host.stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut host_err)
+        .unwrap();
+    assert!(host.wait().unwrap().success(), "{host_err}");
+    assert_eq!(rest, "", "host prints one stdout line only");
+    for log in [
+        &host_err,
+        &String::from_utf8_lossy(&guest.stderr).into_owned(),
+    ] {
+        assert!(
+            !log.contains(&ticket) && !log.contains("mosh1"),
+            "ticket in logs"
+        );
+    }
+    check(&wav, &String::from_utf8_lossy(&guest.stderr));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn check(wav: &Path, guest_log: &str) {
+    let w = wavcheck::read(wav);
+    let first = w.first_sound(0.01).expect("the WAV holds no sound");
+    let hz = w.frequency(first + 4800);
+    let gap = w.longest_zero_run_ms(first);
+    println!(
+        "wav {:.1} s, first sound at {:.0} ms, {hz:.3} Hz, longest zero run {gap:.1} ms\n{guest_log}",
+        w.samples.len() as f64 / 96_000.0,
+        first as f64 / 48.0,
+    );
+    assert!((hz - 440.0).abs() < 1.0, "frequency {hz}");
+    assert!(gap <= 40.0, "zero run {gap} ms");
+}
+
+#[test]
+#[ignore = "30 s, spawns two processes"]
+fn tone_crosses_two_processes_without_relays() {
+    two_processes("disabled");
+}
+
+#[test]
+#[ignore = "30 s, needs the internet and the n0 relays"]
+fn tone_crosses_two_processes_through_the_relays() {
+    two_processes("default");
+}

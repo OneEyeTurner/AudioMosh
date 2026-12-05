@@ -90,7 +90,7 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool;   // advances round rob
 
 Mode rules:
 
-- **Open.** Any member may `TakeStage` any published stream.
+- **Open.** Any member may `TakeStage` any published stream. When the stage is empty or its stream is no longer published, it moves to the lowest published non-queue stream (the pick round robin uses), so a friend who starts sharing in an empty room is heard.
 - **Elected.** Each member holds at most one vote. The stage is the plurality winner. A tie keeps the current stage if it is still published, else the lowest tied stream wins.
 - **RoundRobin.** The stage rotates through publishing members in `MemberIdx` order every `turn_ms`.
 - **Queue.** The stage follows the head of the queue. The entry's owner plays the file on its reserved queue source. The owner sends `TrackEnded` at the end. `Skip` pops the head. Entries of a member who leaves are dropped. Queue intents work in every mode. Only the stage following the queue needs `Queue` mode.
@@ -133,6 +133,8 @@ Fixed format on the wire: 48 kHz, stereo, 20 ms frames (960 samples per channel)
 **Drift.** Sender and receiver sound cards never run at exactly the same rate. Each stream's `DriftController` reads its smoothed PCM queue fill and returns a resample ratio within ±0.5% that steers the fill back to the target. This is a pure function in the core, tested with simulated clocks that disagree by up to 0.1%.
 
 The output callback never locks, allocates or blocks.
+
+**Session.** `mosh-engine::Session` joins a `Room` to this pipeline. A thread per published source (tone or capture) feeds a `Sender` into `Room::send_audio`. One task hands received packets to the output (device, a clock-paced WAV writer, or nothing). Another task derives the subscription set from the listen mode (stage, solo, mix) and the room state, and calls `subscribe` only when the set changes. `Room::recv_audio` and `next_event` take `&self`, so receiving and sending share one `Room`. `capture::discord_share_active()` reports a Discord screen share, which would also broadcast AudioMosh's playback.
 
 ## Capture
 

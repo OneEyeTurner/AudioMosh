@@ -17,8 +17,8 @@ async fn audio_flows_between_guests_through_the_n0_relays() {
         ticket.addr.relay_urls().next().is_some(),
         "host has no home relay"
     );
-    let mut a = Room::join(ep(1).await, &ticket, "a".into()).await.unwrap();
-    let mut b = Room::join(ep(2).await, &ticket, "b".into()).await.unwrap();
+    let a = Room::join(ep(1).await, &ticket, "a".into()).await.unwrap();
+    let b = Room::join(ep(2).await, &ticket, "b".into()).await.unwrap();
     a.intent(info());
     let k = key(a.me(), 1);
     a.subscribe(vec![k]);

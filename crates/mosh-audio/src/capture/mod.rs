@@ -103,6 +103,14 @@ pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
     Ok(apps)
 }
 
+/// True while a Discord screen share with audio captures every output stream (PipeWire nodes
+/// named `discord_capture`). Playing AudioMosh's output then also broadcasts it to the call.
+/// A failed registry read counts as `false`: the guarded tests still run only where PipeWire
+/// works, and the app only uses this to show a warning. Always `false` on macOS and Windows.
+pub fn discord_share_active() -> bool {
+    sys::discord_share_active().unwrap_or(false)
+}
+
 pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
     sys::list_input_devices()
 }

@@ -20,3 +20,7 @@ pub fn open(
 ) -> Result<Handle, CaptureError> {
     Err(CaptureError::Unsupported)
 }
+
+pub fn discord_share_active() -> Result<bool, CaptureError> {
+    Ok(false)
+}

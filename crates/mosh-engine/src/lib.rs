@@ -7,11 +7,15 @@ mod host;
 mod net;
 mod room;
 mod router;
+mod session;
 mod ticket;
+mod wav;
 
+pub use iroh::Endpoint;
 pub use net::{Relays, bind, load_or_create_identity};
 pub use room::{AudioIn, Room, RoomEvent};
 pub use router::DropStats;
+pub use session::{Listen, Output, Session, SessionStats, SourceInput, subscription_set};
 pub use ticket::RoomTicket;
 
 use std::time::Instant;

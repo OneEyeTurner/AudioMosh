@@ -1,0 +1,88 @@
+//! End-to-end delay: timed tone bursts from a host session to a guest session's WAV, both in
+//! this process on one clock. Run with `cargo test -p mosh-engine --test delay -- --nocapture`.
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::wavcheck;
+use common::*;
+use mosh_audio::codec::FRAME_LEN;
+use mosh_audio::send::Sender;
+use mosh_core::ids::SourceId;
+use mosh_core::wire::SAMPLE_RATE;
+use mosh_engine::{Output, Session};
+
+const BURSTS: u64 = 8;
+const BURST_SAMPLES: u64 = 2_400; // 50 ms
+const FRAME: u64 = 960;
+const HZ: f64 = 440.0;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn burst_delay_is_inside_the_playout_target() {
+    let (host_room, ticket) = host().await;
+    let host = Session::start(host_room, Output::None).unwrap();
+    let guest_room = guest(&ticket, "g").await;
+    let path = std::env::temp_dir().join(format!("mosh-delay-{}.wav", std::process::id()));
+    // The WAV thread starts a few hundred microseconds after this instant.
+    let t0 = Instant::now();
+    let guest = Session::start(guest_room, Output::Wav(path.clone())).unwrap();
+
+    host.room().intent(info());
+    let key = key(host.room().me(), 1);
+    wait_state(host.room(), |s| s.stage == Some(key)).await;
+    // Wait for the guest to subscribe to the stage before the first sound.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let sends = tokio::task::block_in_place(|| {
+        let room = host.room();
+        let mut sender = Sender::new(rand::random());
+        let mut onsets = Vec::new();
+        let start = Instant::now();
+        let mut frame = vec![0.0; FRAME_LEN];
+        for n in 0..(BURSTS + 1) * SAMPLE_RATE as u64 / FRAME {
+            std::thread::sleep(
+                (start + Duration::from_millis(20) * n as u32)
+                    .saturating_duration_since(Instant::now()),
+            );
+            let first = n * FRAME;
+            for (i, pair) in frame.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let s = first + i as u64;
+                let on = s >= SAMPLE_RATE as u64 && s % SAMPLE_RATE as u64 / BURST_SAMPLES == 0;
+                let v = if on {
+                    (s as f64 * HZ / f64::from(SAMPLE_RATE) * std::f64::consts::TAU).sin() as f32
+                        * 0.5
+                } else {
+                    0.0
+                };
+                pair.fill(v);
+            }
+            if first >= SAMPLE_RATE as u64 && first.is_multiple_of(SAMPLE_RATE as u64) {
+                onsets.push(Instant::now());
+            }
+            sender.push(&frame, |seq, p| room.send_audio(SourceId(1), seq, p));
+        }
+        onsets
+    });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let underruns: u64 = guest.stats().streams.iter().map(|s| s.1.underruns).sum();
+    guest.close().await;
+    host.close().await;
+
+    let wav = wavcheck::read(&path);
+    let left = wav.left();
+    let mut delays = Vec::new();
+    for sent in sends {
+        let from = ((sent - t0).as_secs_f64() * wavcheck::RATE) as usize;
+        let at = left[from..]
+            .iter()
+            .position(|s| s.abs() > 0.15)
+            .expect("burst missing from the WAV");
+        delays.push(((from + at) as f64 / wavcheck::RATE - (sent - t0).as_secs_f64()) * 1000.0);
+    }
+    println!("delay per burst (ms): {delays:.1?}, underruns {underruns}");
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(delays.len() as u64, BURSTS);
+    for d in &delays {
+        assert!((150.0..=250.0).contains(d), "{d} ms");
+    }
+}

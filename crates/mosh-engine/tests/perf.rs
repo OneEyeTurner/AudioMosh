@@ -69,7 +69,7 @@ async fn host_forwarding_latency() {
     // Through the host router.
     let (host, ticket) = host().await;
     let a = guest(&ticket, "a").await;
-    let mut b = guest(&ticket, "b").await;
+    let b = guest(&ticket, "b").await;
     let keys: Vec<_> = (0..SOURCES).map(|s| key(a.me(), s)).collect();
     for s in 0..SOURCES {
         a.intent(mosh_core::room::Intent::Publish(

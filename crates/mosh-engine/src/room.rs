@@ -52,8 +52,9 @@ enum Backend {
 pub struct Room {
     me: MemberIdx,
     state: watch::Receiver<RoomState>,
-    audio: mpsc::Receiver<AudioIn>,
-    events: mpsc::Receiver<RoomEvent>,
+    // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
+    audio: tokio::sync::Mutex<mpsc::Receiver<AudioIn>>,
+    events: tokio::sync::Mutex<mpsc::Receiver<RoomEvent>>,
     backend: Backend,
     /// Dropping this stops the actor, so a dropped `Room` also tears down.
     stop: Option<oneshot::Sender<()>>,
@@ -110,8 +111,8 @@ impl Room {
         let room = Room {
             me,
             state: router.state.subscribe(),
-            audio,
-            events,
+            audio: audio.into(),
+            events: events.into(),
             backend: Backend::Host {
                 cmd: cmd_tx,
                 router,
@@ -145,8 +146,8 @@ impl Room {
         Ok(Room {
             me,
             state,
-            audio,
-            events,
+            audio: audio.into(),
+            events: events.into(),
             backend,
             stop: Some(stop),
             task: tokio::spawn(task.run(stop_rx)),
@@ -216,12 +217,13 @@ impl Room {
         }
     }
 
-    pub async fn recv_audio(&mut self) -> Option<AudioIn> {
-        self.audio.recv().await
+    /// One receiver at a time: a second concurrent call waits for the first.
+    pub async fn recv_audio(&self) -> Option<AudioIn> {
+        self.audio.lock().await.recv().await
     }
 
-    pub async fn next_event(&mut self) -> Option<RoomEvent> {
-        self.events.recv().await
+    pub async fn next_event(&self) -> Option<RoomEvent> {
+        self.events.lock().await.recv().await
     }
 
     /// Host only: remove a member and close its connection.
