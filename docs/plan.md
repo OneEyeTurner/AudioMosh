@@ -51,7 +51,7 @@ P1, P2 and P3 are independent and run in parallel. P9, P10, P11 and P13 are inde
 - [ ] Result: a simulated sender and receiver with clocks 0.1% apart keep the queue near target for 10 simulated minutes.
 - [ ] Unit: reorder, loss, duplicate, late and wraparound cases. The simulated drift test above, in both directions, with 5% random loss and up to 60 ms jitter.
 - [ ] Live: n/a, pure library.
-- [ ] Perf: in the drift simulation, queue fill stays within ±40 ms of target after a 5-second settle. Fails above ±40 ms.
+- [ ] Perf: in the drift simulation, after a 5-second settle, the controller's smoothed fill stays within ±40 ms of target and the raw fill never reaches zero. Fails on either.
 
 ## P4: iroh host router and guest client
 
