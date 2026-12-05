@@ -5,10 +5,20 @@ mod wavcheck;
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 const MOSH: &str = env!("CARGO_BIN_EXE_mosh");
 const DURATION: &str = "30";
+
+/// Kills the process on drop, so a failed assertion never leaves a `mosh` running.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 fn two_processes(relays: &str) {
     let dir = std::env::temp_dir().join(format!("mosh-live-{}-{relays}", std::process::id()));
@@ -16,22 +26,24 @@ fn two_processes(relays: &str) {
     let key = |n: &str| dir.join(n).to_string_lossy().into_owned();
     let wav = dir.join("out.wav");
 
-    let mut host = Command::new(MOSH)
-        .args([
-            "host",
-            "--publish",
-            "tone:440",
-            "--output",
-            "none",
-            "--relays",
-            relays,
-        ])
-        .args(["--identity", &key("host.key")])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(host.stdout.take().unwrap());
+    let mut host = KillOnDrop(
+        Command::new(MOSH)
+            .args([
+                "host",
+                "--publish",
+                "tone:440",
+                "--output",
+                "none",
+                "--relays",
+                relays,
+            ])
+            .args(["--identity", &key("host.key")])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(host.0.stdout.take().unwrap());
     let mut line = String::new();
     out.read_line(&mut line).unwrap();
     let ticket = line
@@ -60,18 +72,19 @@ fn two_processes(relays: &str) {
     assert!(guest.stdout.is_empty(), "guest prints nothing on stdout");
 
     Command::new("kill")
-        .args(["-INT", &host.id().to_string()])
+        .args(["-INT", &host.0.id().to_string()])
         .status()
         .unwrap();
     let mut rest = String::new();
     out.read_to_string(&mut rest).unwrap();
     let mut host_err = String::new();
-    host.stderr
+    host.0
+        .stderr
         .take()
         .unwrap()
         .read_to_string(&mut host_err)
         .unwrap();
-    assert!(host.wait().unwrap().success(), "{host_err}");
+    assert!(host.0.wait().unwrap().success(), "{host_err}");
     assert_eq!(rest, "", "host prints one stdout line only");
     for log in [
         &host_err,
