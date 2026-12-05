@@ -3,7 +3,7 @@
 #[path = "../../mosh-engine/tests/common/wavcheck.rs"]
 mod wavcheck;
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
@@ -61,14 +61,14 @@ fn two_processes(relays: &str) {
         .to_owned();
     assert!(ticket.starts_with("mosh1"));
 
+    // Through stdin, so the room secret stays out of the guest's argv.
+    let (ticket_in, mut ticket_out) = std::io::pipe().unwrap();
+    writeln!(ticket_out, "{ticket}").unwrap();
+    drop(ticket_out);
     let guest = mosh(&dir)
-        .args([
-            "join",
-            &ticket,
-            "--output",
-            &format!("wav:{}", wav.display()),
-        ])
+        .args(["join", "-", "--output", &format!("wav:{}", wav.display())])
         .args(["--duration", DURATION, "--relays", relays])
+        .stdin(ticket_in)
         .output()
         .unwrap();
     assert!(

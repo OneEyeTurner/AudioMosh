@@ -48,9 +48,18 @@ async fn main() -> Result<()> {
             }
             run(room, common).await?;
         }
-        Cmd::Join { ticket, common } => {
+        Cmd::Join { mut ticket, common } => {
+            if ticket == "-" {
+                ticket.clear();
+                std::io::stdin()
+                    .read_line(&mut ticket)
+                    .context("reading the ticket from stdin")?;
+            }
             // Parsed here, not by clap, so a typo never echoes the ticket into a terminal log.
-            let ticket: RoomTicket = ticket.parse().context("that is not a valid ticket")?;
+            let ticket: RoomTicket = ticket
+                .trim()
+                .parse()
+                .context("that is not a valid ticket")?;
             let endpoint = open_endpoint(&common, "join.key").await?;
             let room = Room::join(endpoint, &ticket, name(&common)).await?;
             run(room, common).await?;

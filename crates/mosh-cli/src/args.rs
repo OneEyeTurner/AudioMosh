@@ -29,7 +29,8 @@ pub enum Cmd {
     },
     /// Join a room.
     Join {
-        /// A `mosh1...` ticket.
+        /// A `mosh1...` ticket, or `-` to read it from stdin. Other users can read the
+        /// arguments of a running process, and the ticket holds the room secret.
         ticket: String,
         #[command(flatten)]
         common: Common,
