@@ -132,22 +132,29 @@ pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || is_invisible(c))
 }
 
+/// The zero-width joiner U+200D is allowed because emoji sequences such as 🏳️‍🌈 need it.
 fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
             | '\u{061C}'
             | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
+            | '\u{200B}'..='\u{200C}'
+            | '\u{200E}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
     )
 }
 
-/// Two members' names clash when this matches.
+/// Two members' names clash when this matches. The joiner and variation selectors are dropped
+/// because next to letters they render as nothing.
 pub(crate) fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
+    name.trim()
+        .chars()
+        .filter(|c| !matches!(c, '\u{200D}' | '\u{FE00}'..='\u{FE0F}'))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn check_name(name: &str) -> Result<(), WireError> {
