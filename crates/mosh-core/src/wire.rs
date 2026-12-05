@@ -125,33 +125,52 @@ impl Message for HostMsg {
     }
 }
 
-/// True when `s` has between 1 and `max` chars (chars, not bytes).
-pub(crate) fn chars_in(s: &str, max: usize) -> bool {
+/// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them is a control,
+/// bidi or zero-width character. Those reorder or hide text, so two names could look alike.
+pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     let n = s.chars().take(max + 1).count();
-    (1..=max).contains(&n)
+    (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || is_invisible(c))
+}
+
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Two members' names clash when this matches.
+pub(crate) fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 fn check_name(name: &str) -> Result<(), WireError> {
-    if chars_in(name.trim(), MAX_NAME_CHARS) {
+    if text_ok(name.trim(), MAX_NAME_CHARS) {
         Ok(())
     } else {
-        Err(WireError::Limit("name length"))
+        Err(WireError::Limit("bad name"))
     }
 }
 
 fn check_label(label: &str) -> Result<(), WireError> {
-    if chars_in(label, MAX_LABEL_CHARS) {
+    if text_ok(label, MAX_LABEL_CHARS) {
         Ok(())
     } else {
-        Err(WireError::Limit("label length"))
+        Err(WireError::Limit("bad label"))
     }
 }
 
 fn check_title(title: &str) -> Result<(), WireError> {
-    if chars_in(title, MAX_TITLE_CHARS) {
+    if text_ok(title, MAX_TITLE_CHARS) {
         Ok(())
     } else {
-        Err(WireError::Limit("title length"))
+        Err(WireError::Limit("bad title"))
     }
 }
 
@@ -188,8 +207,12 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     if let Mode::RoundRobin { turn_ms, .. } = state.mode {
         check_turn(turn_ms)?;
     }
+    let mut names = std::collections::BTreeSet::new();
     for m in state.members.values() {
         check_name(&m.name)?;
+        if !names.insert(name_key(&m.name)) {
+            return Err(WireError::Limit("two members share a name"));
+        }
         if m.sources.len() > MAX_SOURCES_PER_MEMBER {
             return Err(WireError::Limit("too many sources"));
         }
@@ -491,6 +514,18 @@ mod tests {
             title: long(129),
             duration_ms: None,
         }));
+        rejected(&GuestMsg::Hello {
+            secret: secret(),
+            name: "\u{202E}nna".into(),
+        });
+        rejected(&GuestMsg::Intent(Intent::Publish(
+            SourceId(0),
+            info("mu\u{200B}sic"),
+        )));
+        rejected(&GuestMsg::Intent(Intent::Enqueue {
+            title: "song\u{0}".into(),
+            duration_ms: None,
+        }));
         rejected(&GuestMsg::Intent(Intent::SetMode(ModeKind::RoundRobin {
             turn_ms: 5,
         })));
@@ -521,6 +556,9 @@ mod tests {
             });
         };
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "x".repeat(33));
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "a\u{2067}b".into());
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "BO".into());
+        mutate(|s| s.queue[0].title = "x\u{FEFF}".into());
         mutate(|s| {
             let m = s.members.get_mut(&MemberIdx(1)).unwrap();
             m.sources.insert(SourceId(5), info(&"x".repeat(65)));
@@ -616,7 +654,12 @@ mod tests {
                 .collect();
             let member = Member {
                 peer: PeerId([m; 32]),
-                name: wide(MAX_NAME_CHARS),
+                // Names must differ, so the last char is a distinct 4-byte letter.
+                name: format!(
+                    "{}{}",
+                    wide(MAX_NAME_CHARS - 1),
+                    char::from_u32(0x1D400 + u32::from(m)).unwrap()
+                ),
                 sources,
                 vote: Some(key(m, 200)),
             };

@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::wire::{
     MAX_LABEL_CHARS, MAX_MEMBERS, MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
-    MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, chars_in,
+    MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, name_key, text_ok,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,11 +107,11 @@ pub enum Intent {
 pub enum Reject {
     #[error("room is full")]
     RoomFull,
-    #[error("name must be 1 to 32 characters")]
+    #[error("name must be 1 to 32 characters with no control, bidi or zero-width characters")]
     BadName,
     #[error("sender is not in the room")]
     NotInRoom,
-    #[error("label must be 1 to 64 characters")]
+    #[error("label must be 1 to 64 characters with no control, bidi or zero-width characters")]
     BadLabel,
     #[error("a member may publish at most 8 sources")]
     TooManySources,
@@ -121,7 +121,7 @@ pub enum Reject {
     WrongMode,
     #[error("turn length must be 10 seconds to 60 minutes")]
     BadTurn,
-    #[error("title must be 1 to 128 characters")]
+    #[error("title must be 1 to 128 characters with no control, bidi or zero-width characters")]
     BadTitle,
     #[error("queue is full")]
     QueueFull,
@@ -129,6 +129,8 @@ pub enum Reject {
     QueueEmpty,
     #[error("no queue entry {0}")]
     UnknownQueueEntry(u32),
+    #[error("another member already uses that name")]
+    NameTaken,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -154,10 +156,17 @@ fn transact<R>(
 
 pub fn join(state: &mut RoomState, peer: PeerId, name: String) -> Result<MemberIdx, Reject> {
     let name = name.trim();
-    if !chars_in(name, MAX_NAME_CHARS) {
+    if !text_ok(name, MAX_NAME_CHARS) {
         return Err(Reject::BadName);
     }
     transact(state, |s| {
+        let key = name_key(name);
+        if s.members
+            .values()
+            .any(|m| m.peer != peer && name_key(&m.name) == key)
+        {
+            return Err(Reject::NameTaken);
+        }
         if let Some((idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
             m.name = name.to_owned();
             return Ok(*idx);
@@ -203,7 +212,7 @@ pub fn apply(
         let member = s.members.get_mut(&from).ok_or(Reject::NotInRoom)?;
         match intent {
             Intent::Publish(id, info) => {
-                if !chars_in(&info.label, MAX_LABEL_CHARS) {
+                if !text_ok(&info.label, MAX_LABEL_CHARS) {
                     return Err(Reject::BadLabel);
                 }
                 if !member.sources.contains_key(&id)
@@ -256,7 +265,7 @@ pub fn apply(
                 }
             }
             Intent::Enqueue { title, duration_ms } => {
-                if !chars_in(&title, MAX_TITLE_CHARS) {
+                if !text_ok(&title, MAX_TITLE_CHARS) {
                     return Err(Reject::BadTitle);
                 }
                 if s.queue.len() >= MAX_QUEUE {
@@ -324,9 +333,10 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// The one place that restores the stage invariants. Every mutation ends here.
 ///
 /// Votes for streams that no longer exist are cleared, then the stage is recomputed per mode:
-/// Open keeps a still-published stage. Elected takes the plurality winner; a tie, or no votes,
-/// keeps a still-published stage (else the lowest tied stream). RoundRobin keeps a published
-/// non-queue stage, else picks the next publisher. Queue follows the head's queue source.
+/// Open keeps a still-published stage. Elected takes the plurality winner; a tie keeps the stage
+/// only if it is one of the tied leaders (else the lowest leader wins), and no votes keeps a
+/// still-published stage. RoundRobin keeps a published non-queue stage, else picks the next
+/// publisher. Queue follows the head's queue source.
 fn repair(s: &mut RoomState) {
     let stale: Vec<MemberIdx> = s
         .members
@@ -367,11 +377,10 @@ fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
     let Some(top) = tally.values().copied().max() else {
         return current;
     };
-    let mut leaders = tally.into_iter().filter(|(_, n)| *n == top).map(|(k, _)| k);
-    match (leaders.next(), leaders.next()) {
-        (Some(only), None) => Some(only),
-        (first, _) => current.or(first),
-    }
+    let leads = |k: &StreamKey| tally.get(k) == Some(&top);
+    current
+        .filter(leads)
+        .or_else(|| tally.keys().copied().find(leads))
 }
 
 /// Lowest non-queue stream of the first publisher after `after`, wrapping around.
@@ -485,6 +494,52 @@ mod tests {
         assert!(join(&mut s, peer(1), "😀".repeat(32)).is_ok());
         assert_eq!(join(&mut s, peer(2), "😀".repeat(33)), Err(Reject::BadName));
         assert_eq!(join(&mut s, peer(0), String::new()), Err(Reject::BadName));
+    }
+
+    #[test]
+    fn join_rejects_a_name_another_member_holds() {
+        let mut s = room(2);
+        let epoch = s.epoch;
+        assert_eq!(join(&mut s, peer(5), " M1 ".into()), Err(Reject::NameTaken));
+        assert_eq!(
+            join(&mut s, peer(0), "m1".into()),
+            Err(Reject::NameTaken),
+            "a rename onto a taken name"
+        );
+        assert_eq!(s.epoch, epoch);
+        assert_eq!(join(&mut s, peer(1), "M1".into()), Ok(MemberIdx(1)));
+        assert_eq!(s.members[&MemberIdx(1)].name, "M1", "own name, new case");
+    }
+
+    #[test]
+    fn text_with_control_bidi_or_zero_width_characters_is_rejected() {
+        let mut s = room(1);
+        for bad in [
+            "a\u{7}b",
+            "a\nb",
+            "\u{202E}nna",
+            "a\u{200B}nn",
+            "a\u{200D}b",
+            "x\u{2066}y",
+            "\u{FEFF}ann",
+        ] {
+            assert_eq!(
+                join(&mut s, peer(1), bad.into()),
+                Err(Reject::BadName),
+                "{bad:?}"
+            );
+            assert_eq!(
+                go(&mut s, 0, Intent::Publish(SourceId(0), info(bad))),
+                Err(Reject::BadLabel),
+                "{bad:?}"
+            );
+            let enqueue = Intent::Enqueue {
+                title: bad.into(),
+                duration_ms: None,
+            };
+            assert_eq!(go(&mut s, 0, enqueue), Err(Reject::BadTitle), "{bad:?}");
+        }
+        assert!(join(&mut s, peer(1), "Zoë 🎧 ann-2".into()).is_ok());
     }
 
     #[test]
@@ -677,6 +732,24 @@ mod tests {
         assert_eq!(s.stage, Some(key(1, 0)), "no votes keeps a valid stage");
         go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
         assert_eq!(s.stage, None, "no votes and invalid stage");
+    }
+
+    #[test]
+    fn elected_tie_keeps_the_stage_only_when_it_is_a_tied_leader() {
+        let mut s = room(5);
+        for m in 0..3 {
+            publish(&mut s, m, 0);
+        }
+        mode(&mut s, ModeKind::Elected);
+        let (x, y, z) = (key(0, 0), key(1, 0), key(2, 0));
+        for (voter, target) in [(0, x), (1, x), (2, x), (3, y), (4, z)] {
+            go(&mut s, voter, Intent::Vote(Some(target))).unwrap();
+        }
+        assert_eq!(s.stage, Some(x));
+        go(&mut s, 1, Intent::Vote(Some(y))).unwrap();
+        assert_eq!(s.stage, Some(x), "x=2 y=2: x is a tied leader and stays");
+        go(&mut s, 2, Intent::Vote(Some(z))).unwrap();
+        assert_eq!(s.stage, Some(y), "x=1 y=2 z=2: x lost, lowest leader wins");
     }
 
     #[test]
@@ -905,6 +978,12 @@ mod tests {
                 prop_assert!(s.stage.is_none_or(|k| s.is_published(k)));
                 for m in s.members.values() {
                     prop_assert!(m.vote.is_none_or(|k| s.is_published(k)));
+                }
+                if s.mode == Mode::Elected {
+                    let votes = |k| s.members.values().filter(|m| m.vote == Some(k)).count();
+                    if let Some(top) = s.members.values().filter_map(|m| m.vote).map(votes).max() {
+                        prop_assert_eq!(s.stage.map(votes), Some(top), "stage is a plurality leader");
+                    }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
             }
