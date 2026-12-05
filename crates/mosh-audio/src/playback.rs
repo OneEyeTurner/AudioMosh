@@ -1,1 +1,292 @@
 //! Output device: a real-time callback fed from an SPSC ring by a mix thread.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
+use mosh_core::ids::StreamKey;
+use mosh_core::wire::CHANNELS;
+use rtrb::{Consumer, Producer, RingBuffer};
+use thiserror::Error;
+
+use crate::receive::{Mixer, ReceiveError, StreamStats};
+
+/// Ring depth in 10 ms mix blocks.
+const RING_BLOCKS: usize = 4;
+const STATS_EVERY: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Error)]
+pub enum PlaybackError {
+    #[error("audio device: {0}")]
+    Device(#[from] cpal::Error),
+    #[error("no output device {0:?}")]
+    NoDevice(String),
+    #[error("no default output device")]
+    NoDefaultDevice,
+    #[error("unsupported sample format {0}")]
+    SampleFormat(SampleFormat),
+    #[error("device has no channels")]
+    NoChannels,
+    #[error(transparent)]
+    Receive(#[from] ReceiveError),
+    #[error("mix thread: {0}")]
+    Thread(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, PlaybackError>;
+
+/// IDs of the output devices, as `Playback::start` accepts them.
+pub fn list_output_devices() -> Result<Vec<String>> {
+    let host = cpal::default_host();
+    Ok(host
+        .output_devices()?
+        .filter_map(|d| d.id().ok())
+        .map(|id| id.to_string())
+        .collect())
+}
+
+enum Command {
+    Packet(StreamKey, u32, Vec<u8>),
+    Gain(StreamKey, f32),
+    Retain(Vec<StreamKey>),
+}
+
+type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
+
+/// Feeds the mix thread. Cheap to clone and safe to move to any thread.
+#[derive(Clone)]
+pub struct PlaybackHandle {
+    commands: Sender<Command>,
+    stats: SharedStats,
+    device_underruns: Arc<AtomicU64>,
+}
+
+impl PlaybackHandle {
+    // A send fails only after `Playback` is dropped, when nothing is left to play.
+    pub fn push_packet(&self, stream: StreamKey, seq: u32, payload: Vec<u8>) {
+        let _ = self.commands.send(Command::Packet(stream, seq, payload));
+    }
+
+    pub fn set_gain(&self, stream: StreamKey, gain: f32) {
+        let _ = self.commands.send(Command::Gain(stream, gain));
+    }
+
+    pub fn retain(&self, keep: &[StreamKey]) {
+        let _ = self.commands.send(Command::Retain(keep.to_vec()));
+    }
+
+    /// Per-stream stats, refreshed about every 100 ms.
+    pub fn stats(&self) -> Vec<(StreamKey, StreamStats)> {
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Output callbacks that found the ring empty.
+    pub fn device_underruns(&self) -> u64 {
+        self.device_underruns.load(Ordering::Relaxed)
+    }
+}
+
+/// Owns the output stream and the mix thread. Dropping it stops both.
+pub struct Playback {
+    _stream: Stream,
+    stop: Arc<AtomicBool>,
+    mix: Option<JoinHandle<()>>,
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.mix.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Playback {
+    /// Opens `device` (an ID from `list_output_devices`) or the default output device, and starts playing.
+    pub fn start(device: Option<&str>) -> Result<(Playback, PlaybackHandle)> {
+        let host = cpal::default_host();
+        let dev = match device {
+            Some(name) => name
+                .parse()
+                .ok()
+                .and_then(|id| host.device_by_id(&id))
+                .ok_or_else(|| PlaybackError::NoDevice(name.to_owned()))?,
+            None => host
+                .default_output_device()
+                .ok_or(PlaybackError::NoDefaultDevice)?,
+        };
+        let supported = dev.default_output_config()?;
+        let (format, config) = (supported.sample_format(), supported.config());
+        if config.channels == 0 {
+            return Err(PlaybackError::NoChannels);
+        }
+        let mixer = Mixer::new(config.sample_rate)?;
+        let block = mixer.block_frames() * CHANNELS;
+        let (producer, consumer) = RingBuffer::<f32>::new(block * RING_BLOCKS);
+        let device_underruns = Arc::new(AtomicU64::new(0));
+
+        let stream = match format {
+            SampleFormat::F32 => build::<f32>(&dev, config, consumer, &device_underruns)?,
+            SampleFormat::I16 => build::<i16>(&dev, config, consumer, &device_underruns)?,
+            SampleFormat::I32 => build::<i32>(&dev, config, consumer, &device_underruns)?,
+            SampleFormat::U16 => build::<u16>(&dev, config, consumer, &device_underruns)?,
+            other => return Err(PlaybackError::SampleFormat(other)),
+        };
+
+        let (commands, rx) = mpsc::channel();
+        let stats = SharedStats::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mix = {
+            let (stats, stop) = (stats.clone(), stop.clone());
+            thread::Builder::new()
+                .name("mosh-mix".into())
+                .spawn(move || mix_loop(mixer, rx, producer, stats, stop))?
+        };
+        stream.play()?;
+        let handle = PlaybackHandle {
+            commands,
+            stats,
+            device_underruns,
+        };
+        Ok((
+            Playback {
+                _stream: stream,
+                stop,
+                mix: Some(mix),
+            },
+            handle,
+        ))
+    }
+}
+
+fn build<T>(
+    dev: &cpal::Device,
+    config: StreamConfig,
+    mut ring: Consumer<f32>,
+    underruns: &Arc<AtomicU64>,
+) -> Result<Stream>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let channels = usize::from(config.channels);
+    let underruns = underruns.clone();
+    let stream = dev.build_output_stream(
+        config,
+        // Real-time: no locks, allocation or blocking in here.
+        move |data: &mut [T], _| {
+            let mut dry = false;
+            for frame in data.chunks_exact_mut(channels) {
+                let (l, r) = match (ring.pop(), ring.pop()) {
+                    (Ok(l), Ok(r)) => (l, r),
+                    _ => {
+                        dry = true;
+                        (0.0, 0.0)
+                    }
+                };
+                for (c, out) in frame.iter_mut().enumerate() {
+                    let v = match (channels, c) {
+                        (1, _) => (l + r) * 0.5,
+                        (_, 0) => l,
+                        (_, 1) => r,
+                        _ => 0.0,
+                    };
+                    *out = T::from_sample(v);
+                }
+            }
+            if dry {
+                underruns.fetch_add(1, Ordering::Relaxed);
+            }
+        },
+        |e| eprintln!("audio output error: {e}"),
+        None,
+    )?;
+    Ok(stream)
+}
+
+fn mix_loop(
+    mut mixer: Mixer,
+    commands: Receiver<Command>,
+    mut ring: Producer<f32>,
+    stats: SharedStats,
+    stop: Arc<AtomicBool>,
+) {
+    let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+    let mut last_stats = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        loop {
+            match commands.try_recv() {
+                Ok(Command::Packet(s, seq, p)) => mixer.push_packet(s, seq, p),
+                Ok(Command::Gain(s, g)) => mixer.set_gain(s, g),
+                Ok(Command::Retain(keep)) => mixer.retain(&keep),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        if last_stats.elapsed() >= STATS_EVERY {
+            *stats.lock().unwrap_or_else(|e| e.into_inner()) = mixer.stats();
+            last_stats = Instant::now();
+        }
+        if ring.slots() < block.len() {
+            thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        mixer.render(&mut block);
+        if let Ok(mut chunk) = ring.write_chunk(block.len()) {
+            let (a, b) = chunk.as_mut_slices();
+            a.copy_from_slice(&block[..a.len()]);
+            b.copy_from_slice(&block[a.len()..]);
+            chunk.commit_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::testutil::sine_stereo;
+    use crate::send::Sender;
+    use mosh_core::ids::{MemberIdx, SourceId};
+
+    /// Opens the device named by `MOSH_TEST_DEVICE`, waits 6 s so a caller can check the routing, then streams 6 s of
+    /// a 440 Hz tone through the mixer. The tone plays only if `MOSH_TEST_TONE` is set, otherwise it is silence.
+    /// Point the device at something that cannot reach the speakers, for example `PULSE_SINK=<null sink>` with `alsa:pulse`.
+    #[test]
+    #[ignore]
+    fn live_tone() {
+        let Ok(device) = std::env::var("MOSH_TEST_DEVICE") else {
+            println!(
+                "skipped: set MOSH_TEST_DEVICE to a silent output device, one of {:?}",
+                list_output_devices()
+            );
+            return;
+        };
+        let (_playback, handle) = Playback::start(Some(&device)).unwrap();
+        let key = StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(0),
+        };
+        // Silent lead-in: check where the stream is routed before any sound plays.
+        thread::sleep(Duration::from_secs(6));
+        let tone = std::env::var_os("MOSH_TEST_TONE").is_some();
+        let mut sender = Sender::new(0);
+        let start = Instant::now();
+        for k in 0..300usize {
+            let amp = if tone { 0.5 } else { 0.0 };
+            let pcm = sine_stereo(440.0, 48_000.0, amp, k * 960, 960);
+            sender.push(&pcm, |seq, p| handle.push_packet(key, seq, p.to_vec()));
+            thread::sleep(
+                (start + Duration::from_millis(20 * (k as u64 + 1)))
+                    .saturating_duration_since(Instant::now()),
+            );
+        }
+        println!(
+            "stats: {:?}, device underruns {}",
+            handle.stats(),
+            handle.device_underruns()
+        );
+    }
+}
