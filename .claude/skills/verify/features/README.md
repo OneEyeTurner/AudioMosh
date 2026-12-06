@@ -1,0 +1,12 @@
+# AudioMosh feature map
+
+Each file says how a user reaches a feature, how the e2e hook drives it, and what proves it.
+
+| Feature | File | Covered by `verify.sh` |
+|---|---|---|
+| Host a room and share audio | [host-and-share.md](host-and-share.md) | yes, run A |
+| Join a room and hear it | [join-and-hear.md](join-and-hear.md) | yes, run B |
+| Modes, queue, vote, skip | not mapped yet | no |
+| Kick, host leaves, reconnect | not mapped yet | no |
+| Per-stream volume, listen modes solo and mix | not mapped yet | no |
+| App capture (`app:<name>`, everything) | not mapped yet | no, needs a real app playing into PipeWire |
