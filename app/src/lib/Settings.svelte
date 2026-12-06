@@ -3,6 +3,7 @@
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
   import Icon from "./Icon.svelte";
+  import Toasts from "./Toasts.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
 
   let dlg: HTMLDialogElement;
@@ -18,7 +19,7 @@
   }
 
   // A modal dialog already makes the page behind it inert. This also keeps Tab from leaving the
-  // dialog for the webview's host window.
+  // dialog for the webview's host window, and brings focus back if it fell out.
   function trap(e: KeyboardEvent) {
     if (e.key !== "Tab") return;
     const all = dlg.querySelectorAll<HTMLElement>("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
@@ -26,10 +27,12 @@
     if (!els.length) return;
     const first = els[0];
     const last = els[els.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
+    const at = document.activeElement;
+    const inside = at instanceof HTMLElement && dlg.contains(at) && at !== dlg;
+    if (e.shiftKey && (!inside || at === first)) {
       e.preventDefault();
       last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
+    } else if (!e.shiftKey && (!inside || at === last)) {
       e.preventDefault();
       first.focus();
     }
@@ -66,6 +69,8 @@
       </dd>
     </dl>
   </section>
+
+  <Toasts />
 </dialog>
 
 <style>

@@ -22,8 +22,8 @@
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>
-<Toasts />
-{#if store.settingsOpen}<Settings />{/if}
+<!-- A modal dialog makes the page behind it inert, so Settings shows the toasts while it is open. -->
+{#if store.settingsOpen}<Settings />{:else}<Toasts />{/if}
 
 <style>
   .shell { height: 100%; display: flex; flex-direction: column; }

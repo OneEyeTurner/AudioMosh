@@ -212,13 +212,14 @@ test("no check runs before update_info answers, or when the install cannot updat
 
 test("a manual check never doubles up with a running one", () => {
   const timed = begin(on, false);
-  assert.equal(timed.checking, true);
+  assert.equal(timed.checking, "timed");
+  assert.equal(begin(on, true).checking, "manual");
   assert.equal(canCheck(timed), false);
   assert.equal(begin(timed, true), timed);
   assert.equal(begin(timed, false), timed);
   assert.deepEqual(checkStatus(timed, "0.2.0"), { text: "Checking…", tone: "muted" });
   const after = done(upToDate(timed, T));
-  assert.equal(after.checking, false);
+  assert.equal(after.checking, null);
   assert.ok(canCheck(after));
   assert.equal(done(after), after);
 });
@@ -263,8 +264,8 @@ test("a failed manual check says why in plain words", () => {
 
 test("a failed background download is quiet in the banner and shown in Settings", () => {
   let s = found(begin(on, true), "0.2.1-dev.9", true, T);
-  s = failed(s, "operation timed out");
-  s = done(checkFailed(s, plainError("operation timed out", "download"), T));
+  s = failed(s, OFFLINE);
+  s = done(checkFailed(s, plainError(OFFLINE, "download"), T));
   assert.equal(visible(s.phase), false);
   assert.equal(checkStatus(s, "0.2.1-dev.8").text, "Couldn't reach GitHub. Check your connection and try again.");
 });
@@ -275,15 +276,45 @@ test("a manual check brings back a version put off with Later; a timed one does 
   assert.equal(checkStatus(put, "0.2.0").text, "You chose Later for version 0.3.0. Check again to get it.");
   const timed = found(begin(put, false), "0.3.0", false, T + 1);
   assert.deepEqual(timed.phase, { kind: "none" });
+  assert.equal(timed.dismissed, "0.3.0");
   const manual = found(begin(put, true), "0.3.0", false, T + 1);
   assert.equal(manual.dismissed, null);
   assert.deepEqual(manual.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
 });
 
+test("a manual check that fails keeps the version put off with Later", () => {
+  const put = later(found(on, "0.3.0", false, T));
+  const s = done(checkFailed(begin(put, true), "Couldn't reach GitHub. Check your connection and try again.", T + 1));
+  assert.equal(s.dismissed, "0.3.0");
+  assert.deepEqual(found(begin(s, false), "0.3.0", false, T + 2).phase, { kind: "none" });
+});
+
 test("a check result never replaces a download or an install, and is not recorded", () => {
-  const dl = begin(start(found(on, "0.3.0", false, T)), true);
-  assert.equal(found(dl, "0.4.0", false, T), dl);
-  assert.equal(upToDate(dl, T), dl);
+  // The user clicked Restart while a manual check ran.
+  const dl = start(begin(found(on, "0.3.0", false, T), true));
+  assert.equal(dl.checking, "manual");
+  assert.equal(dl.phase.kind, "downloading");
+  assert.equal(found(dl, "0.4.0", false, T + 1), dl);
+  assert.equal(upToDate(dl, T + 1), dl);
+});
+
+test("a failed check while an update waits says so, and the update stays ready", () => {
+  const s = done(checkFailed(begin(found(on, "0.3.0", false, T), false), "Couldn't reach GitHub. Check your connection and try again.", T + 1));
+  assert.deepEqual(s.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
+  assert.deepEqual(checkStatus(s, "0.2.0"), {
+    text: "Couldn't reach GitHub. Check your connection and try again. Version 0.3.0 is still ready.",
+    tone: "error",
+  });
+  // A check that then finds it again clears the failure.
+  assert.equal(checkStatus(done(found(begin(s, true), "0.3.0", false, T + 2)), "0.2.0").text, "Version 0.3.0 is ready.");
+});
+
+test("a manual check clears the last failed install's error; a timed one keeps it", () => {
+  const s = failed(start(found(on, "0.3.0", false, T)), "disk full");
+  const timed = found(begin(s, false), "0.3.0", false, T + 1);
+  assert.deepEqual(timed.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "The update failed: disk full." });
+  const manual = found(begin(s, true), "0.3.0", false, T + 1);
+  assert.deepEqual(manual.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
 });
 
 test("a failed install shows its reason as the status", () => {
@@ -293,7 +324,10 @@ test("a failed install shows its reason as the status", () => {
 
 test("plugin errors read in plain words", () => {
   assert.equal(plainError(OFFLINE, "check"), "Couldn't reach GitHub. Check your connection and try again.");
-  assert.equal(plainError("operation timed out", "download"), "Couldn't reach GitHub. Check your connection and try again.");
+  assert.equal(plainError("operation timed out", "check"), "Couldn't reach GitHub. Check your connection and try again.");
+  assert.equal(plainError("operation timed out", "download"), "The download took too long. Try again.");
+  assert.equal(plainError("error sending request for url (https://example.invalid/a.AppImage)", "download"), "Couldn't reach GitHub. Check your connection and try again.");
+  assert.equal(plainError("`Download request failed with status: 404 Not Found`", "download"), "The download failed: Download request failed with status: 404 Not Found.");
   assert.equal(plainError("Could not fetch a valid release JSON from the remote", "check"), "GitHub has no update information right now. Try again in a few minutes.");
   assert.equal(plainError("invalid updater binary format", "download"), "The download failed: invalid updater binary format.");
   assert.equal(plainError("expected value at line 1 column 1.", "check"), "The check failed: expected value at line 1 column 1.");

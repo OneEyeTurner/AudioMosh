@@ -28,6 +28,15 @@
   let restartBtn = $state<HTMLButtonElement>();
   let checkBtn = $state<HTMLButtonElement>();
 
+  // The restart button and the progress bar come and go with the phase. When the one that had
+  // focus goes, put focus on the Check button, which always stays.
+  $effect(() => {
+    void phase.kind;
+    void tick().then(() => {
+      if (!document.activeElement || document.activeElement === document.body) checkBtn?.focus();
+    });
+  });
+
   // aria-disabled rather than disabled, so focus stays on the button while it checks and the
   // status line announces the outcome.
   function checkNow() {
@@ -39,7 +48,7 @@
   async function restart() {
     const done = updater.install();
     await tick();
-    bar?.focus();
+    (bar ?? checkBtn)?.focus();
     await done;
     await tick();
     if (!document.activeElement || document.activeElement === document.body) (restartBtn ?? checkBtn)?.focus();
@@ -47,7 +56,7 @@
 </script>
 
 <div class="updates" data-testid="update-settings" data-phase={phase.kind} data-checking={s.checking}>
-  <p class={`status ${status.tone}`} role="status" data-testid="update-status">{#if status.text}<bdi>{status.text}</bdi>{/if}</p>
+  <p class={`status ${status.tone}`} id="update-status" role="status" data-testid="update-status">{#if status.text}<bdi>{status.text}</bdi>{/if}</p>
 
   {#if phase.kind === "downloading"}
     <div class="progress">
@@ -77,6 +86,7 @@
       class="btn"
       data-testid="update-check"
       aria-disabled={!enabled}
+      aria-describedby="update-status"
       bind:this={checkBtn}
       onclick={checkNow}
     >
@@ -93,7 +103,9 @@
 
 <style>
   .updates { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
-  .status { min-height: 1.45em; overflow-wrap: anywhere; }
+  .status { overflow-wrap: anywhere; }
+  /* Kept in the page while empty, so the screen reader hears it when it fills, but takes no room. */
+  .status:empty { margin-bottom: -10px; }
   .status.ok { color: var(--green-text); }
   .status.accent { color: var(--accent-text); font-weight: 500; }
   .status.error { color: var(--red-text); }

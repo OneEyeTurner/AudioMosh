@@ -21,6 +21,9 @@ class Updater {
   version = $state("");
   channel = $state<u.Channel>("prod");
   #update: Update | null = null;
+  /** The held update once its download is verified, so a check that finds it again does not
+   * download it again. */
+  #fetched: Update | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #stopped = false;
 
@@ -98,8 +101,11 @@ class Updater {
         this.#hold(update);
       }
       this.state = u.found(this.state, update.version, this.channel === "dev", Date.now());
-      // A dev build downloads first and asks once the update is verified.
-      if (this.state.phase.kind === "downloading") {
+      // A dev build downloads first and asks once the update is verified. A manual check can
+      // bring back one that is downloaded already, after Later.
+      if (this.state.phase.kind === "downloading" && this.#fetched === this.#update) {
+        this.state = u.downloaded(this.state);
+      } else if (this.state.phase.kind === "downloading") {
         try {
           await this.#download();
         } catch (e) {
@@ -118,6 +124,7 @@ class Updater {
   #hold(update: Update | null) {
     const old = this.#update;
     this.#update = update;
+    if (this.#fetched !== update) this.#fetched = null;
     if (old && old !== update) old.close().catch(() => {});
   }
 
@@ -127,6 +134,7 @@ class Updater {
     if (!update) throw new Error("no update to download");
     try {
       await update.download((e) => (this.state = u.progress(this.state, e)), { timeout: u.DOWNLOAD_TIMEOUT_MS });
+      this.#fetched = update;
     } catch (e) {
       // A background download fails quietly: failed() hides it and the next check retries.
       console.warn("Update download failed:", errText(e));

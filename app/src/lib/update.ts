@@ -37,8 +37,9 @@ export interface UpdateState {
   dismissed: string | null;
   /** Whether this install may update itself, as `update_info` says. */
   allowed: Allowed;
-  /** A check runs now. Only one runs at a time, timed or manual. */
-  checking: boolean;
+  /** The check that runs now, if one does. Only one runs at a time. A manual one is the Settings
+   * button's. */
+  checking: "timed" | "manual" | null;
   /** How the last check ended, for Settings. Null before the first one ends. */
   last: LastCheck | null;
 }
@@ -66,7 +67,7 @@ export const initial: UpdateState = {
   phase: { kind: "none" },
   dismissed: null,
   allowed: { kind: "unknown" },
-  checking: false,
+  checking: null,
   last: null,
 };
 
@@ -89,25 +90,29 @@ export function canCheck(s: UpdateState): boolean {
 }
 
 /** A check starts. Returns `s` itself when it may not, so a manual check never doubles up with a
- * timed one. A manual check also brings back a version put off with Later, because the user
- * asked. */
+ * timed one. A manual check is the user trying again, so it clears the last failed attempt's
+ * error. */
 export function begin(s: UpdateState, manual: boolean): UpdateState {
   if (!canCheck(s)) return s;
-  return { ...s, checking: true, dismissed: manual ? null : s.dismissed };
+  const p = s.phase;
+  const phase = manual && p.kind === "ready" && p.error ? { ...p, error: "" } : p;
+  return { ...s, phase, checking: manual ? "manual" : "timed" };
 }
 
 /** The check, and any background download it started, is over. */
 export function done(s: UpdateState): UpdateState {
-  return s.checking ? { ...s, checking: false } : s;
+  return s.checking ? { ...s, checking: null } : s;
 }
 
 /** A check found `version`, newer than the running app. With `background`, the app downloads it
  * before it shows anything. A download or an install under way keeps its update, so then the
- * result is dropped. */
+ * result is dropped. A manual check brings back a version put off with Later, because the user
+ * asked. */
 export function found(s: UpdateState, version: string, background: boolean, now: number): UpdateState {
   if (!mayCheck(s)) return s;
-  const t = { ...s, last: { kind: "found", version, at: now } as const };
-  if (version === s.dismissed) return t;
+  const dismissed = s.checking === "manual" ? null : s.dismissed;
+  const t = { ...s, dismissed, last: { kind: "found", version, at: now } as const };
+  if (version === dismissed) return t;
   if (s.phase.kind === "ready" && s.phase.version === version) return t;
   if (background) {
     return { ...t, phase: { kind: "downloading", version, background, received: 0, total: null } };
@@ -131,10 +136,14 @@ export function checkFailed(s: UpdateState, reason: string, now: number): Update
 /** Network failures as the updater plugin words them: reqwest's "error sending request", DNS,
  * refused connections and timeouts. */
 const UNREACHABLE = /error sending request|connect|dns|resolve|timed? ?out|network|offline/i;
+const TIMED_OUT = /timed? ?out/i;
 
 /** A check's or a download's error, as the plugin gives it, in plain words. */
 export function plainError(raw: string, step: "check" | "download"): string {
-  const why = raw.trim().replace(/\.$/, "") || "unknown error";
+  // The plugin wraps some download errors in backticks.
+  const why = raw.trim().replace(/^`(.*)`$/s, "$1").replace(/\.$/, "") || "unknown error";
+  // A download that started and then ran out of time did reach GitHub.
+  if (step === "download" && TIMED_OUT.test(why)) return "The download took too long. Try again.";
   if (UNREACHABLE.test(why)) return "Couldn't reach GitHub. Check your connection and try again.";
   // GitHub answered, but not with a manifest: a 404 while a release is being replaced, say.
   if (step === "check" && /valid release JSON/i.test(why)) {
@@ -254,7 +263,12 @@ export function checkStatus(
   if (p.kind === "installing") return { text: `Installing version ${p.version}. ${name} restarts in a moment.`, tone: "accent" };
   if (p.kind === "downloading") return { text: `Downloading version ${p.version}…`, tone: "accent" };
   if (s.checking) return { text: "Checking…", tone: "muted" };
-  if (p.kind === "ready") return p.error ? { text: p.error, tone: "error" } : { text: `Version ${p.version} is ready.`, tone: "accent" };
+  if (p.kind === "ready") {
+    if (p.error) return { text: p.error, tone: "error" };
+    // A check that failed after this version was found. It is still ready.
+    if (last?.kind === "failed") return { text: `${last.reason} Version ${p.version} is still ready.`, tone: "error" };
+    return { text: `Version ${p.version} is ready.`, tone: "accent" };
+  }
   if (!last) return { text: "", tone: "muted" };
   switch (last.kind) {
     case "failed":
