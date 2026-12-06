@@ -135,7 +135,7 @@ impl Drop for AbortOnDrop {
 
 enum Cmd {
     Packet(StreamKey, u32, Vec<u8>),
-    Retain(Vec<StreamKey>),
+    Subscribe(Vec<StreamKey>),
 }
 
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
@@ -212,12 +212,12 @@ impl Sink {
         }
     }
 
-    fn retain(&self, keep: &[StreamKey]) {
+    fn subscribe(&self, keep: &[StreamKey]) {
         match self {
             Sink::None => {}
-            Sink::Device { handle, .. } => handle.retain(keep),
+            Sink::Device { handle, .. } => handle.subscribe(keep),
             Sink::Wav { tx, .. } => {
-                let _ = tx.send(Cmd::Retain(keep.to_vec()));
+                let _ = tx.send(Cmd::Subscribe(keep.to_vec()));
             }
         }
     }
@@ -259,7 +259,7 @@ fn wav_loop(
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
-                Cmd::Retain(keep) => mixer.retain(&keep),
+                Cmd::Subscribe(keep) => mixer.subscribe(&keep),
             }
         }
         mixer.render(&mut block);
@@ -369,7 +369,7 @@ impl Session {
                 while let Some(a) = room.recv_audio().await {
                     received.fetch_add(1, Ordering::Relaxed);
                     // A packet may outlive its subscription by a moment. Playing it would
-                    // recreate a player that `retain` just removed.
+                    // recreate a player that `subscribe` just removed.
                     if set_rx.borrow().contains(&a.stream) {
                         sink.packet(a.stream, a.seq, a.payload.to_vec());
                     }
@@ -479,7 +479,7 @@ async fn follow(
         if want != *set.borrow() {
             room.subscribe(want.clone());
             set.send_replace(want.clone());
-            sink.retain(&want);
+            sink.subscribe(&want);
         }
         tokio::select! {
             r = state.changed() => if r.is_err() { return },

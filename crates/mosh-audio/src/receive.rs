@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 use mosh_core::ids::StreamKey;
 use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
-use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, SAMPLE_RATE};
+use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_SUBSCRIPTIONS, SAMPLE_RATE};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
     Adjustable, Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
@@ -16,6 +16,7 @@ use crate::codec::{FRAME_LEN, OpusDecoder};
 
 /// Steady buffer: 200 ms at 48 kHz.
 const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
+const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
 /// Device rates the resampler is built for. Blocks are 10 ms, so the rate also bounds the block size.
 const RATE_RANGE: std::ops::RangeInclusive<u32> = 8_000..=384_000;
 
@@ -81,7 +82,10 @@ impl StreamPlayer {
             FixedAsync::Output,
         )?;
         Ok(Self {
-            jitter: JitterBuffer::new(),
+            // `pop` skips whatever is pending past the target, so a stream resumes at the target after an outage.
+            // shortcut: a backlog flushed over several 10 ms blocks can stay pending on top of a full queue, up to
+            // 200 ms late, so trim against queue plus pending if real links flush that way.
+            jitter: JitterBuffer::new(TARGET_PACKETS),
             decoder: OpusDecoder::new()?,
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
             drift: DriftController::new(TARGET_FRAMES, SAMPLE_RATE),
@@ -180,11 +184,12 @@ impl StreamPlayer {
     }
 }
 
-/// Mixes every heard stream into one output block.
+/// Mixes every subscribed stream into one output block.
 pub struct Mixer {
     device_rate: u32,
     players: HashMap<StreamKey, StreamPlayer>,
-    gains: HashMap<StreamKey, f32>,
+    /// The streams to play and their gains. Packets for any other stream are dropped.
+    subscribed: HashMap<StreamKey, f32>,
 }
 
 impl Mixer {
@@ -195,7 +200,7 @@ impl Mixer {
         Ok(Self {
             device_rate,
             players: HashMap::new(),
-            gains: HashMap::new(),
+            subscribed: HashMap::new(),
         })
     }
 
@@ -204,31 +209,41 @@ impl Mixer {
         self.device_rate as usize / 100
     }
 
-    /// Creates the stream's player on its first packet. Oversized payloads are dropped.
+    /// Creates a subscribed stream's player on its first packet. Drops packets for other streams and oversized payloads.
     pub fn push_packet(&mut self, stream: StreamKey, seq: u32, payload: Vec<u8>) {
+        let Some(&gain) = self.subscribed.get(&stream) else {
+            return;
+        };
         if payload.len() > MAX_OPUS_PAYLOAD {
             return;
         }
         let player = self.players.entry(stream).or_insert_with(|| {
             let mut p = StreamPlayer::new(self.device_rate).expect("rate validated by Mixer::new");
-            p.set_gain(self.gains.get(&stream).copied().unwrap_or(1.0));
+            p.set_gain(gain);
             p
         });
         player.push_packet(seq, payload);
     }
 
-    /// Takes effect now, or on the stream's first packet if it has no player yet.
+    /// Sets a subscribed stream's gain, now or on its first packet. Ignored for other streams.
     pub fn set_gain(&mut self, stream: StreamKey, gain: f32) {
-        self.gains.insert(stream, gain);
-        if let Some(p) = self.players.get_mut(&stream) {
-            p.set_gain(gain);
+        if let Some(g) = self.subscribed.get_mut(&stream) {
+            *g = gain;
+            if let Some(p) = self.players.get_mut(&stream) {
+                p.set_gain(gain);
+            }
         }
     }
 
-    /// Drops players and gains for streams not in `keep`.
-    pub fn retain(&mut self, keep: &[StreamKey]) {
+    /// Plays only `streams`, the first `MAX_SUBSCRIPTIONS` of them. Frees the players and gains of streams left out.
+    /// A newly subscribed stream starts at gain 1.
+    pub fn subscribe(&mut self, streams: &[StreamKey]) {
+        let keep = &streams[..streams.len().min(MAX_SUBSCRIPTIONS)];
+        self.subscribed.retain(|k, _| keep.contains(k));
+        for &k in keep {
+            self.subscribed.entry(k).or_insert(1.0);
+        }
         self.players.retain(|k, _| keep.contains(k));
-        self.gains.retain(|k, _| keep.contains(k));
     }
 
     pub fn stats(&self) -> Vec<(StreamKey, StreamStats)> {
@@ -253,6 +268,13 @@ mod tests {
     use crate::codec::testutil::*;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
+
+    /// A mixer subscribed to `KEY`.
+    fn keyed_mixer() -> Mixer {
+        let mut m = Mixer::new(RATE).unwrap();
+        m.subscribe(&[KEY]);
+        m
+    }
 
     const RATE: u32 = 44_100;
     const KEY: StreamKey = StreamKey {
@@ -319,7 +341,7 @@ mod tests {
 
     #[test]
     fn lossy_reordered_stream_plays_gapless_at_440() {
-        let mut mixer = Mixer::new(RATE).unwrap();
+        let mut mixer = keyed_mixer();
         let out = run(&mut mixer, &packets(520, 0.05, 60.0, 7), 1000);
         let first = out.iter().position(|&s| s != 0.0).expect("audio played");
         // Prebuffer is about 200 ms.
@@ -339,7 +361,7 @@ mod tests {
 
     #[test]
     fn silent_before_prebuffer_and_recovers_after_underrun() {
-        let mut mixer = Mixer::new(RATE).unwrap();
+        let mut mixer = keyed_mixer();
         let pkts = packets(100, 0.0, 0.0, 1);
         // Feed 1 s of audio and let the stream starve, then deliver the rest at once.
         let out = run(&mut mixer, &pkts[..50], 300);
@@ -352,15 +374,78 @@ mod tests {
             .map(|p| (p.0 - 3_000.0, p.1, p.2.clone()))
             .collect();
         let more = run(&mut mixer, &late, 60);
-        assert!(more[more.len() - 4_000..].iter().any(|&s| s != 0.0));
+        // Only the newest 200 ms plays. The 40 older packets would have added 800 ms of delay.
+        assert!(more[..4_000].iter().any(|&s| s != 0.0));
+        assert_eq!(*more.last().unwrap(), 0.0);
+        assert_eq!(mixer.stats()[0].1.jitter.late, 40);
+    }
+
+    /// Send-to-playout delays in ms of 100 ms 440 Hz bursts sent in silence at the frames in `bursts`,
+    /// with the packets in `lost` dropped. Also returns the underrun count.
+    fn burst_delays(bursts: &[usize], lost: std::ops::Range<usize>) -> (Vec<f64>, u64) {
+        let frames = bursts.iter().max().unwrap() + 80;
+        let mut sender = Sender::new(1000);
+        let mut pkts = Vec::new();
+        for k in 0..frames {
+            let on = bursts.iter().any(|&b| (b..b + 5).contains(&k));
+            let amp = if on { 0.5 } else { 0.0 };
+            let pcm = sine_stereo(440.0, 48_000.0, amp, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            sender.push(&pcm, |seq, p| {
+                if !lost.contains(&k) {
+                    pkts.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()));
+                }
+            });
+        }
+        let mut mixer = keyed_mixer();
+        // Stop before the last packet plays, so the end of the stream is not an underrun.
+        let out = run(&mut mixer, &pkts, 2 * frames);
+        let per_ms = f64::from(RATE) / 1000.0;
+        // A burst starts at the first loud sample after 50 ms of quiet.
+        let (mut onsets, mut quiet) = (Vec::new(), 0.0);
+        for (i, s) in out.iter().enumerate() {
+            if s.abs() > 0.05 {
+                if quiet >= 50.0 {
+                    onsets.push(i as f64 / per_ms);
+                }
+                quiet = 0.0;
+            } else {
+                quiet += 1.0 / per_ms;
+            }
+        }
+        let delays = onsets.iter().zip(bursts).map(|(o, &b)| o - b as f64 * 20.0);
+        (delays.collect(), mixer.stats()[0].1.underruns)
     }
 
     #[test]
-    fn gain_retain_and_clamp() {
-        let mut mixer = Mixer::new(RATE).unwrap();
+    fn playout_delay_returns_to_baseline_after_an_outage() {
+        // Each outage ends at frame END. One burst rides the first packet after it, another follows 1 s later.
+        const END: usize = 120;
+        let bursts = [END, END + 50];
+        let (base, underruns) = burst_delays(&bursts, 0..0);
+        assert_eq!((base.len(), underruns), (2, 0), "baseline {base:?}");
+        // One lost packet, then 0.5 s, 1 s, and 1.28 s: the most the 64-slot jitter buffer holds as a gap.
+        for lost in [1, 25, 50, 64] {
+            let (got, underruns) = burst_delays(&bursts, END - lost..END);
+            let worst = got
+                .iter()
+                .zip(&base)
+                .map(|(g, b)| (g - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                got.len() == base.len() && worst <= 5.0,
+                "{lost} lost packets: delays {got:?} ms, baseline {base:?} ms"
+            );
+            // A single loss is concealed in place. A long outage drains the queue once.
+            assert_eq!(underruns, u64::from(lost > 1), "{lost} lost packets");
+        }
+    }
+
+    #[test]
+    fn gain_subscribe_and_clamp() {
+        let mut mixer = keyed_mixer();
         let pkts = packets(60, 0.0, 0.0, 1);
         let peak_at = |gain: f32| {
-            let mut m = Mixer::new(RATE).unwrap();
+            let mut m = keyed_mixer();
             m.set_gain(KEY, gain);
             let out = run(&mut m, &pkts, 500);
             out.iter().fold(0.0f32, |a, s| a.max(s.abs()))
@@ -370,14 +455,45 @@ mod tests {
         assert_eq!(peak_at(100.0), 1.0, "mix clamps to full scale");
         run(&mut mixer, &pkts, 10);
         assert_eq!(mixer.stats().len(), 1);
-        mixer.retain(&[]);
+        mixer.subscribe(&[]);
         assert!(mixer.stats().is_empty());
     }
 
     #[test]
     fn oversized_payload_is_ignored() {
-        let mut mixer = Mixer::new(RATE).unwrap();
+        let mut mixer = keyed_mixer();
         mixer.push_packet(KEY, 0, vec![0; MAX_OPUS_PAYLOAD + 1]);
         assert!(mixer.stats().is_empty());
+    }
+
+    #[test]
+    fn only_subscribed_streams_play_and_the_set_is_bounded() {
+        let other = StreamKey {
+            member: MemberIdx(2),
+            ..KEY
+        };
+        let payload = packets(1, 0.0, 0.0, 1).remove(0).2;
+        let heard = |m: &Mixer| m.stats().iter().map(|s| s.0).collect::<Vec<_>>();
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&[KEY]);
+        mixer.push_packet(KEY, 0, payload.clone());
+        mixer.push_packet(other, 0, payload.clone());
+        assert_eq!(heard(&mixer), [KEY]);
+        // A packet still in flight after the unsubscribe does not bring the player back.
+        mixer.subscribe(&[]);
+        mixer.push_packet(KEY, 1, payload.clone());
+        assert_eq!(heard(&mixer), []);
+        // More keys than a subscription may hold, as a hostile host could send.
+        let many: Vec<StreamKey> = (0..=MAX_SUBSCRIPTIONS)
+            .map(|i| StreamKey {
+                member: MemberIdx((i / 8) as u8),
+                source: SourceId((i % 8) as u8),
+            })
+            .collect();
+        mixer.subscribe(&many);
+        for &k in &many {
+            mixer.push_packet(k, 0, payload.clone());
+        }
+        assert_eq!(mixer.stats().len(), MAX_SUBSCRIPTIONS);
     }
 }
