@@ -1,1 +1,499 @@
 //! Per-stream receive pipeline: jitter buffer, decode, drift-corrected resample, mix.
+
+use std::collections::{HashMap, VecDeque};
+
+use mosh_core::ids::StreamKey;
+use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
+use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_SUBSCRIPTIONS, SAMPLE_RATE};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{
+    Adjustable, Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
+};
+use thiserror::Error;
+
+use crate::codec::{FRAME_LEN, OpusDecoder};
+
+/// Steady buffer: 200 ms at 48 kHz.
+const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
+const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
+/// Device rates the resampler is built for. Blocks are 10 ms, so the rate also bounds the block size.
+const RATE_RANGE: std::ops::RangeInclusive<u32> = 8_000..=384_000;
+
+#[derive(Debug, Error)]
+pub enum ReceiveError {
+    #[error("unsupported device rate {0} Hz")]
+    BadRate(u32),
+    #[error("resampler: {0}")]
+    Resampler(#[from] rubato::ResamplerConstructionError),
+    #[error("opus: {0}")]
+    Codec(#[from] crate::codec::CodecError),
+}
+
+/// What a UI can show about one stream.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StreamStats {
+    pub jitter: JitterStats,
+    /// Smoothed buffer fill minus the 200 ms target. Positive means too full.
+    pub error_ms: f64,
+    /// Times the PCM queue ran dry after playback started.
+    pub underruns: u64,
+}
+
+pub struct StreamPlayer {
+    jitter: JitterBuffer,
+    decoder: OpusDecoder,
+    /// Interleaved 48 kHz stereo, oldest first.
+    queue: VecDeque<f32>,
+    drift: DriftController,
+    resampler: Async<f32>,
+    /// `device_rate / 48000`, before the drift ratio.
+    base_ratio: f64,
+    block_frames: usize,
+    gain: f32,
+    playing: bool,
+    underruns: u64,
+    pcm: [f32; FRAME_LEN],
+    resample_in: Vec<f32>,
+    resample_out: Vec<f32>,
+}
+
+impl StreamPlayer {
+    /// Renders blocks of 10 ms at `device_rate`.
+    pub fn new(device_rate: u32) -> Result<Self, ReceiveError> {
+        if !RATE_RANGE.contains(&device_rate) {
+            return Err(ReceiveError::BadRate(device_rate));
+        }
+        let block_frames = device_rate as usize / 100;
+        let base_ratio = f64::from(device_rate) / f64::from(SAMPLE_RATE);
+        let params = SincInterpolationParameters {
+            sinc_len: 128,
+            f_cutoff: Some(0.95),
+            oversampling_factor: 128,
+            interpolation: SincInterpolationType::Linear,
+            window: WindowFunction::BlackmanHarris2,
+        };
+        let resampler = Async::<f32>::new_sinc(
+            base_ratio,
+            1.1,
+            &params,
+            block_frames,
+            CHANNELS,
+            FixedAsync::Output,
+        )?;
+        Ok(Self {
+            // `pop` skips whatever is pending past the target, so a stream resumes at the target after an outage.
+            // shortcut: a backlog flushed over several 10 ms blocks can stay pending on top of a full queue, up to
+            // 200 ms late, so trim against queue plus pending if real links flush that way.
+            jitter: JitterBuffer::new(TARGET_PACKETS),
+            decoder: OpusDecoder::new()?,
+            queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
+            drift: DriftController::new(TARGET_FRAMES, SAMPLE_RATE),
+            base_ratio,
+            block_frames,
+            gain: 1.0,
+            playing: false,
+            underruns: 0,
+            pcm: [0.0; FRAME_LEN],
+            resample_in: vec![0.0; resampler.input_frames_max() * CHANNELS],
+            resample_out: vec![0.0; resampler.output_frames_max() * CHANNELS],
+            resampler,
+        })
+    }
+
+    pub fn push_packet(&mut self, seq: u32, payload: Vec<u8>) {
+        self.jitter.push(seq, payload);
+    }
+
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = gain;
+    }
+
+    pub fn stats(&self) -> StreamStats {
+        StreamStats {
+            jitter: self.jitter.stats(),
+            error_ms: self.drift.error_ms(),
+            underruns: self.underruns,
+        }
+    }
+
+    /// Decodes until the queue holds the target plus one frame, or the jitter buffer has nothing ready.
+    fn decode_ahead(&mut self) {
+        while self.queue.len() / CHANNELS < TARGET_FRAMES + FRAME_SAMPLES {
+            let decoded = match self.jitter.pop() {
+                Next::NotYet => break,
+                Next::Packet(p) => self.decoder.decode(&p, &mut self.pcm),
+                Next::Lost => match self.jitter.next_payload() {
+                    Some(next) => self.decoder.decode_fec(next, &mut self.pcm),
+                    None => self.decoder.conceal(&mut self.pcm),
+                },
+            };
+            if decoded.is_err() {
+                // A corrupt packet still owns its 20 ms slot. Keep the timeline with concealment, else silence.
+                if self.decoder.conceal(&mut self.pcm).is_err() {
+                    self.pcm.fill(0.0);
+                }
+            }
+            self.queue.extend(self.pcm);
+        }
+    }
+
+    /// Adds one 10 ms block (`2 * block_frames` interleaved samples) into `out`.
+    /// Adds nothing until the queue first reaches the target, and again after an underrun.
+    pub fn render(&mut self, out: &mut [f32]) {
+        assert_eq!(out.len(), self.block_frames * CHANNELS, "wrong block size");
+        self.decode_ahead();
+        let queued = self.queue.len() / CHANNELS;
+        if !self.playing {
+            if queued < TARGET_FRAMES {
+                return;
+            }
+            self.playing = true;
+            self.drift = DriftController::new(TARGET_FRAMES, SAMPLE_RATE);
+            self.resampler.reset();
+        }
+        let ratio = self.base_ratio * self.drift.update(queued);
+        self.resampler
+            .set_resample_ratio(ratio, true)
+            .expect("drift ratio is within 0.5% of nominal, inside the 10% bound");
+        let need = self.resampler.input_frames_next();
+        if queued < need {
+            self.playing = false;
+            self.underruns += 1;
+            return;
+        }
+        for (dst, src) in self
+            .resample_in
+            .iter_mut()
+            .zip(self.queue.drain(..need * CHANNELS))
+        {
+            *dst = src;
+        }
+        let input = InterleavedSlice::new(&self.resample_in, CHANNELS, need)
+            .expect("input buffer holds input_frames_max frames");
+        let mut output =
+            InterleavedSlice::new_mut(&mut self.resample_out, CHANNELS, self.block_frames)
+                .expect("output buffer holds one block");
+        let (_, written) = self
+            .resampler
+            .process_into_buffer(&input, &mut output, None)
+            .expect("buffers sized by the resampler");
+        for (o, s) in out.iter_mut().zip(&self.resample_out[..written * CHANNELS]) {
+            *o += s * self.gain;
+        }
+    }
+}
+
+/// Mixes every subscribed stream into one output block.
+pub struct Mixer {
+    device_rate: u32,
+    players: HashMap<StreamKey, StreamPlayer>,
+    /// The streams to play and their gains. Packets for any other stream are dropped.
+    subscribed: HashMap<StreamKey, f32>,
+}
+
+impl Mixer {
+    pub fn new(device_rate: u32) -> Result<Self, ReceiveError> {
+        if !RATE_RANGE.contains(&device_rate) {
+            return Err(ReceiveError::BadRate(device_rate));
+        }
+        Ok(Self {
+            device_rate,
+            players: HashMap::new(),
+            subscribed: HashMap::new(),
+        })
+    }
+
+    /// Frames per `render` call: 10 ms at the device rate.
+    pub fn block_frames(&self) -> usize {
+        self.device_rate as usize / 100
+    }
+
+    /// Creates a subscribed stream's player on its first packet. Drops packets for other streams and oversized payloads.
+    pub fn push_packet(&mut self, stream: StreamKey, seq: u32, payload: Vec<u8>) {
+        let Some(&gain) = self.subscribed.get(&stream) else {
+            return;
+        };
+        if payload.len() > MAX_OPUS_PAYLOAD {
+            return;
+        }
+        let player = self.players.entry(stream).or_insert_with(|| {
+            let mut p = StreamPlayer::new(self.device_rate).expect("rate validated by Mixer::new");
+            p.set_gain(gain);
+            p
+        });
+        player.push_packet(seq, payload);
+    }
+
+    /// Sets a subscribed stream's gain, now or on its first packet. Ignored for other streams.
+    pub fn set_gain(&mut self, stream: StreamKey, gain: f32) {
+        if let Some(g) = self.subscribed.get_mut(&stream) {
+            *g = gain;
+            if let Some(p) = self.players.get_mut(&stream) {
+                p.set_gain(gain);
+            }
+        }
+    }
+
+    /// Plays only `streams`, the first `MAX_SUBSCRIPTIONS` of them. Frees the players and gains of streams left out.
+    /// A newly subscribed stream starts at gain 1.
+    pub fn subscribe(&mut self, streams: &[StreamKey]) {
+        let keep = &streams[..streams.len().min(MAX_SUBSCRIPTIONS)];
+        self.subscribed.retain(|k, _| keep.contains(k));
+        for &k in keep {
+            self.subscribed.entry(k).or_insert(1.0);
+        }
+        self.players.retain(|k, _| keep.contains(k));
+    }
+
+    pub fn stats(&self) -> Vec<(StreamKey, StreamStats)> {
+        self.players.iter().map(|(k, p)| (*k, p.stats())).collect()
+    }
+
+    /// Overwrites `out` (`2 * block_frames()` interleaved samples) with the mix, clamped to [-1, 1].
+    pub fn render(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        for p in self.players.values_mut() {
+            p.render(out);
+        }
+        for s in out.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::testutil::*;
+    use crate::send::Sender;
+    use mosh_core::ids::{MemberIdx, SourceId};
+
+    /// A mixer subscribed to `KEY`.
+    fn keyed_mixer() -> Mixer {
+        let mut m = Mixer::new(RATE).unwrap();
+        m.subscribe(&[KEY]);
+        m
+    }
+
+    const RATE: u32 = 44_100;
+    const KEY: StreamKey = StreamKey {
+        member: MemberIdx(1),
+        source: SourceId(0),
+    };
+
+    /// Deterministic xorshift in [0, 1).
+    struct Rng(u64);
+    impl Rng {
+        fn unit(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// `(arrival ms, seq, payload)` for `frames` packets of a 440 Hz sine, sorted by arrival.
+    fn packets(frames: usize, loss: f64, jitter_ms: f64, seed: u64) -> Vec<(f64, u32, Vec<u8>)> {
+        let mut rng = Rng(seed);
+        let mut sender = Sender::new(u32::MAX - 100);
+        let mut out = Vec::new();
+        for k in 0..frames {
+            let pcm = sine_stereo(440.0, 48_000.0, 0.5, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            sender.push(&pcm, |seq, p| {
+                if rng.unit() >= loss {
+                    out.push((
+                        k as f64 * 20.0 + 20.0 + rng.unit() * jitter_ms,
+                        seq,
+                        p.to_vec(),
+                    ));
+                }
+            });
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+
+    /// Feeds `pkts` by arrival time and renders `blocks` 10 ms blocks. Returns the left channel.
+    fn run(mixer: &mut Mixer, pkts: &[(f64, u32, Vec<u8>)], blocks: usize) -> Vec<f32> {
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        let (mut next, mut left) = (0, Vec::new());
+        for b in 0..blocks {
+            let now = (b + 1) as f64 * 10.0;
+            while next < pkts.len() && pkts[next].0 <= now {
+                mixer.push_packet(KEY, pkts[next].1, pkts[next].2.clone());
+                next += 1;
+            }
+            mixer.render(&mut block);
+            left.extend(block.iter().step_by(2));
+        }
+        left
+    }
+
+    fn longest_zero_run(x: &[f32]) -> usize {
+        let (mut best, mut cur) = (0, 0);
+        for &s in x {
+            cur = if s == 0.0 { cur + 1 } else { 0 };
+            best = best.max(cur);
+        }
+        best
+    }
+
+    #[test]
+    fn lossy_reordered_stream_plays_gapless_at_440() {
+        let mut mixer = keyed_mixer();
+        let out = run(&mut mixer, &packets(520, 0.05, 60.0, 7), 1000);
+        let first = out.iter().position(|&s| s != 0.0).expect("audio played");
+        // Prebuffer is about 200 ms.
+        assert!(
+            (8_000..12_000).contains(&first),
+            "started at sample {first}"
+        );
+        let play = &out[first..];
+        let gap = longest_zero_run(play);
+        assert!(gap <= RATE as usize * 40 / 1000, "gap of {gap} samples");
+        let tail = &play[play.len() - 4 * RATE as usize..];
+        let (freq, _) = peak(tail, f64::from(RATE), 430.0, 450.0);
+        assert!((freq - 440.0).abs() <= 2.0, "freq {freq}");
+        let stats = mixer.stats()[0].1;
+        assert!(stats.jitter.lost > 0 && stats.underruns == 0, "{stats:?}");
+    }
+
+    #[test]
+    fn silent_before_prebuffer_and_recovers_after_underrun() {
+        let mut mixer = keyed_mixer();
+        let pkts = packets(100, 0.0, 0.0, 1);
+        // Feed 1 s of audio and let the stream starve, then deliver the rest at once.
+        let out = run(&mut mixer, &pkts[..50], 300);
+        assert!(out[..7_000].iter().all(|&s| s == 0.0));
+        assert!(out[8_000..15_000].iter().any(|&s| s != 0.0));
+        assert_eq!(mixer.stats()[0].1.underruns, 1);
+        assert_eq!(*out.last().unwrap(), 0.0);
+        let late: Vec<_> = pkts[50..]
+            .iter()
+            .map(|p| (p.0 - 3_000.0, p.1, p.2.clone()))
+            .collect();
+        let more = run(&mut mixer, &late, 60);
+        // Only the newest 200 ms plays. The 40 older packets would have added 800 ms of delay.
+        assert!(more[..4_000].iter().any(|&s| s != 0.0));
+        assert_eq!(*more.last().unwrap(), 0.0);
+        assert_eq!(mixer.stats()[0].1.jitter.late, 40);
+    }
+
+    /// Send-to-playout delays in ms of 100 ms 440 Hz bursts sent in silence at the frames in `bursts`,
+    /// with the packets in `lost` dropped. Also returns the underrun count.
+    fn burst_delays(bursts: &[usize], lost: std::ops::Range<usize>) -> (Vec<f64>, u64) {
+        let frames = bursts.iter().max().unwrap() + 80;
+        let mut sender = Sender::new(1000);
+        let mut pkts = Vec::new();
+        for k in 0..frames {
+            let on = bursts.iter().any(|&b| (b..b + 5).contains(&k));
+            let amp = if on { 0.5 } else { 0.0 };
+            let pcm = sine_stereo(440.0, 48_000.0, amp, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            sender.push(&pcm, |seq, p| {
+                if !lost.contains(&k) {
+                    pkts.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()));
+                }
+            });
+        }
+        let mut mixer = keyed_mixer();
+        // Stop before the last packet plays, so the end of the stream is not an underrun.
+        let out = run(&mut mixer, &pkts, 2 * frames);
+        let per_ms = f64::from(RATE) / 1000.0;
+        // A burst starts at the first loud sample after 50 ms of quiet.
+        let (mut onsets, mut quiet) = (Vec::new(), 0.0);
+        for (i, s) in out.iter().enumerate() {
+            if s.abs() > 0.05 {
+                if quiet >= 50.0 {
+                    onsets.push(i as f64 / per_ms);
+                }
+                quiet = 0.0;
+            } else {
+                quiet += 1.0 / per_ms;
+            }
+        }
+        let delays = onsets.iter().zip(bursts).map(|(o, &b)| o - b as f64 * 20.0);
+        (delays.collect(), mixer.stats()[0].1.underruns)
+    }
+
+    #[test]
+    fn playout_delay_returns_to_baseline_after_an_outage() {
+        // Each outage ends at frame END. One burst rides the first packet after it, another follows 1 s later.
+        const END: usize = 120;
+        let bursts = [END, END + 50];
+        let (base, underruns) = burst_delays(&bursts, 0..0);
+        assert_eq!((base.len(), underruns), (2, 0), "baseline {base:?}");
+        // One lost packet, then 0.5 s, 1 s, and 1.28 s: the most the 64-slot jitter buffer holds as a gap.
+        for lost in [1, 25, 50, 64] {
+            let (got, underruns) = burst_delays(&bursts, END - lost..END);
+            let worst = got
+                .iter()
+                .zip(&base)
+                .map(|(g, b)| (g - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                got.len() == base.len() && worst <= 5.0,
+                "{lost} lost packets: delays {got:?} ms, baseline {base:?} ms"
+            );
+            // A single loss is concealed in place. A long outage drains the queue once.
+            assert_eq!(underruns, u64::from(lost > 1), "{lost} lost packets");
+        }
+    }
+
+    #[test]
+    fn gain_subscribe_and_clamp() {
+        let mut mixer = keyed_mixer();
+        let pkts = packets(60, 0.0, 0.0, 1);
+        let peak_at = |gain: f32| {
+            let mut m = keyed_mixer();
+            m.set_gain(KEY, gain);
+            let out = run(&mut m, &pkts, 500);
+            out.iter().fold(0.0f32, |a, s| a.max(s.abs()))
+        };
+        let full = peak_at(1.0);
+        assert!((peak_at(0.5) / full - 0.5).abs() < 0.02);
+        assert_eq!(peak_at(100.0), 1.0, "mix clamps to full scale");
+        run(&mut mixer, &pkts, 10);
+        assert_eq!(mixer.stats().len(), 1);
+        mixer.subscribe(&[]);
+        assert!(mixer.stats().is_empty());
+    }
+
+    #[test]
+    fn oversized_payload_is_ignored() {
+        let mut mixer = keyed_mixer();
+        mixer.push_packet(KEY, 0, vec![0; MAX_OPUS_PAYLOAD + 1]);
+        assert!(mixer.stats().is_empty());
+    }
+
+    #[test]
+    fn only_subscribed_streams_play_and_the_set_is_bounded() {
+        let other = StreamKey {
+            member: MemberIdx(2),
+            ..KEY
+        };
+        let payload = packets(1, 0.0, 0.0, 1).remove(0).2;
+        let heard = |m: &Mixer| m.stats().iter().map(|s| s.0).collect::<Vec<_>>();
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&[KEY]);
+        mixer.push_packet(KEY, 0, payload.clone());
+        mixer.push_packet(other, 0, payload.clone());
+        assert_eq!(heard(&mixer), [KEY]);
+        // A packet still in flight after the unsubscribe does not bring the player back.
+        mixer.subscribe(&[]);
+        mixer.push_packet(KEY, 1, payload.clone());
+        assert_eq!(heard(&mixer), []);
+        // More keys than a subscription may hold, as a hostile host could send.
+        let many: Vec<StreamKey> = (0..=MAX_SUBSCRIPTIONS)
+            .map(|i| StreamKey {
+                member: MemberIdx((i / 8) as u8),
+                source: SourceId((i % 8) as u8),
+            })
+            .collect();
+        mixer.subscribe(&many);
+        for &k in &many {
+            mixer.push_packet(k, 0, payload.clone());
+        }
+        assert_eq!(mixer.stats().len(), MAX_SUBSCRIPTIONS);
+    }
+}
