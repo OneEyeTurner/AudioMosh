@@ -25,7 +25,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | open |
 | P15 | `feat(app): stage control bar` | P11b | `main` | |
 | P16 | `feat(queue): queue a pasted link` | P15 | `main` after P15 | |
-| P17 | `feat(core): invite gate` | none | `main` | |
+| P17 | `feat(core): invite gate` | design | `main` | |
 | P18 | `feat(engine): invites with knock and revoke on audiomosh/2` | P17 | `main` after P17 | |
 | P19 | `feat(app): open invite links from Discord` | P18 | `main` after P18 | |
 | P20 | `feat(app): invite panel, knocks and admit` | P19 | `main` after P19 | |
