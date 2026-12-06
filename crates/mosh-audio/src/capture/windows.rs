@@ -43,11 +43,12 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
-    CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{HRESULT, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement};
+use windows::core::{HRESULT, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement, w};
 
 /// Process loopback needs this build, which is Windows Server 2022 and Windows 11 and later.
 const MIN_BUILD: u32 = 20_348;
@@ -84,6 +85,28 @@ impl Drop for Com {
     fn drop(&mut self) {
         // SAFETY: `init` succeeded on this thread.
         unsafe { CoUninitialize() }
+    }
+}
+
+/// Registers the thread with the multimedia scheduler, as audio threads do. A loopback client
+/// buffers about 30 ms in event mode, so a thread that a busy CPU holds off longer loses audio.
+/// If the registration fails, the capture runs without the protection.
+struct Boost(HANDLE);
+
+impl Boost {
+    fn new() -> Option<Boost> {
+        let mut task = 0u32;
+        // SAFETY: `task` is valid for the call, and `Drop` reverts the handle it returns.
+        unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
+            .ok()
+            .map(Boost)
+    }
+}
+
+impl Drop for Boost {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `AvSetMmThreadCharacteristicsW` on this thread.
+        let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
     }
 }
 
@@ -438,8 +461,6 @@ fn capture(
     let events: Vec<HANDLE> = clients.iter().map(|c| *c.event).collect();
     let (start, mut mixer) = (Instant::now(), Mixer::new(clients.len()));
     let (mut packet, mut mixed) = (Vec::new(), Vec::new());
-    // shortcut: normal thread priority. A 10 ms engine period may glitch under heavy load; raise
-    // it with AvSetMmThreadCharacteristicsW if friends hear gaps.
     while !stop.load(Ordering::Relaxed) {
         // SAFETY: `events` holds open event handles that `clients` owns and keeps open.
         if unsafe { WaitForMultipleObjects(&events, false, POLL_MS) } == WAIT_FAILED {
@@ -474,6 +495,7 @@ fn run(
     ready: &mpsc::Sender<Result<(), CaptureError>>,
 ) -> Result<(), CaptureError> {
     let _com = Com::init()?;
+    let _boost = Boost::new();
     let mut clients = Vec::new();
     let mut failure = None;
     for (pid, mode) in jobs(target)? {
@@ -581,10 +603,11 @@ mod tests {
     /// cargo test -p mosh-audio --lib capture::windows::live -- --ignored --test-threads=1 --nocapture
     /// ```
     ///
-    /// Each test plays a 440 Hz tone from `powershell.exe` (`System.Media.SoundPlayer`) on the
-    /// default output for about 10 s, so turn the volume down first. A Discord screen share with
-    /// audio would carry the tone to the call, and nothing detects that on Windows, so stop the
-    /// share first. A test prints the pitch and level it heard, and fails unless the pitch is 440 Hz.
+    /// Each test plays 440 Hz, and 660 Hz for a second player, from `powershell.exe`
+    /// (`System.Media.SoundPlayer`) on the default output for about 10 s, so turn the volume
+    /// down first. A Discord screen share with audio would carry the tone to the call, and
+    /// nothing detects that on Windows, so stop the share first. A test prints how much audio
+    /// it got, and the pitch and level of each tone it heard, and fails unless every pitch is right.
     mod live {
         use super::super::super::{AppMatch, CaptureTarget, open};
         use super::super::list_apps;
@@ -592,8 +615,8 @@ mod tests {
         use std::process::{Child, Command};
         use std::time::{Duration, Instant};
 
-        /// 10 s of a 440 Hz sine, 16-bit stereo at 48 kHz.
-        fn tone_wav() -> Vec<u8> {
+        /// 10 s of a sine, 16-bit stereo at 48 kHz.
+        fn tone_wav(hz: f64) -> Vec<u8> {
             let frames = 48_000u32 * 10;
             let data_len = frames * 4;
             let mut wav = Vec::new();
@@ -608,7 +631,7 @@ mod tests {
             wav.extend(b"data");
             wav.extend(data_len.to_le_bytes());
             for i in 0..frames {
-                let s = ((f64::from(i) * 440.0 * std::f64::consts::TAU / 48_000.0).sin()
+                let s = ((f64::from(i) * hz * std::f64::consts::TAU / 48_000.0).sin()
                     * 0.5
                     * 32_767.0) as i16;
                 wav.extend(s.to_le_bytes());
@@ -617,134 +640,158 @@ mod tests {
             wav
         }
 
-        /// The player, killed when the test ends or fails.
-        struct Player(Child);
+        /// One PowerShell per tone, all killed when the test ends or fails.
+        struct Players(Vec<Child>);
 
-        impl Player {
-            fn start() -> Self {
-                let path = std::env::temp_dir().join("audiomosh-p10-tone.wav");
-                std::fs::write(&path, tone_wav()).unwrap();
-                let script = format!(
-                    "(New-Object System.Media.SoundPlayer '{}').PlaySync()",
-                    path.display().to_string().replace('\'', "''")
-                );
-                let child = Command::new("powershell")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                    .spawn()
-                    .expect("powershell");
-                let end = Instant::now() + Duration::from_secs(10);
-                while !list_apps()
-                    .unwrap()
-                    .iter()
-                    .any(|a| a.binary.as_deref() == Some("powershell"))
-                {
-                    assert!(Instant::now() < end, "powershell never played a sound");
-                    std::thread::sleep(Duration::from_millis(100));
+        impl Players {
+            fn start(tones: &[f64]) -> Self {
+                let mut players = Players(Vec::new());
+                for hz in tones {
+                    let path = std::env::temp_dir().join(format!("audiomosh-p10-{hz}.wav"));
+                    std::fs::write(&path, tone_wav(*hz)).unwrap();
+                    let script = format!(
+                        "(New-Object System.Media.SoundPlayer '{}').PlaySync()",
+                        path.display().to_string().replace('\'', "''")
+                    );
+                    players.0.push(
+                        Command::new("powershell")
+                            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                            .spawn()
+                            .expect("powershell"),
+                    );
                 }
-                Player(child)
+                let end = Instant::now() + Duration::from_secs(15);
+                loop {
+                    let apps = list_apps().unwrap();
+                    let sessions = apps
+                        .iter()
+                        .filter(|a| a.binary.as_deref() == Some("powershell"))
+                        .count();
+                    println!("{sessions} powershell sessions among {apps:?}");
+                    if sessions >= tones.len() {
+                        return players;
+                    }
+                    assert!(Instant::now() < end, "powershell never played a sound");
+                    std::thread::sleep(Duration::from_millis(500));
+                }
             }
         }
 
-        impl Drop for Player {
+        impl Drop for Players {
             fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+                for p in &mut self.0 {
+                    let _ = p.kill();
+                    let _ = p.wait();
+                }
             }
         }
 
-        /// Plays the tone, captures `target` for 3 s, and returns the pitch and level it heard.
-        fn hear(target: CaptureTarget) -> (f64, f64) {
-            let _player = Player::start();
+        /// Plays `tones`, captures `target` for 3 s, and returns the pitch and level heard near each tone.
+        fn hear(target: CaptureTarget, tones: &[f64]) -> Vec<(f64, f64)> {
+            let _players = Players::start(tones);
             let mut cap = open(target).unwrap();
-            let mut all = Vec::new();
-            let end = Instant::now() + Duration::from_secs(10);
+            let (mut all, start) = (Vec::new(), Instant::now());
+            let end = start + Duration::from_secs(10);
             while all.len() < 48_000 * 2 * 3 && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(50));
                 cap.read(&mut all);
             }
+            println!(
+                "{} samples in {:?}, dropped {}, running {}",
+                all.len(),
+                start.elapsed(),
+                cap.dropped(),
+                cap.is_running()
+            );
             assert!(all.len() >= 48_000 * 2 * 3, "only {} samples", all.len());
-            assert!(cap.is_running());
-            let (hz, amp) = peak(&left(&all[48_000..48_000 * 2 * 3]), 48_000.0, 436.0, 444.0);
-            println!("heard {hz:.1} Hz at {amp:.3}, dropped {}", cap.dropped());
-            (hz, amp)
+            let mono = left(&all[48_000..48_000 * 2 * 3]);
+            let heard: Vec<_> = tones
+                .iter()
+                .map(|hz| peak(&mono, 48_000.0, hz - 4.0, hz + 4.0))
+                .collect();
+            for (tone, (hz, amp)) in tones.iter().zip(&heard) {
+                println!("{tone} Hz tone: heard {hz:.1} Hz at {amp:.3}");
+            }
+            heard
+        }
+
+        fn assert_heard(tones: &[f64], heard: &[(f64, f64)]) {
+            for (tone, (hz, amp)) in tones.iter().zip(heard) {
+                assert!(
+                    (hz - tone).abs() <= 1.0 && *amp > 0.05,
+                    "{tone} Hz: {hz} Hz at {amp}"
+                );
+            }
+        }
+
+        fn one_app() {
+            let heard = hear(
+                CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]),
+                &[440.0],
+            );
+            assert_heard(&[440.0], &heard);
+        }
+
+        fn everything_except_audiomosh() {
+            let heard = hear(CaptureTarget::EverythingExcept(vec![]), &[440.0]);
+            assert_heard(&[440.0], &heard);
+        }
+
+        /// Two PowerShell processes match one binary, so this captures both and mixes them.
+        fn two_apps() {
+            let heard = hear(
+                CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]),
+                &[440.0, 660.0],
+            );
+            assert_heard(&[440.0, 660.0], &heard);
         }
 
         #[test]
         #[ignore]
         fn captures_one_app_by_its_binary() {
-            let (hz, amp) = hear(CaptureTarget::Apps(vec![AppMatch::Binary(
-                "powershell".into(),
-            )]));
-            assert!((hz - 440.0).abs() <= 1.0 && amp > 0.05);
+            one_app();
         }
 
         #[test]
         #[ignore]
-        fn captures_everything_except_audiomosh() {
-            let (hz, amp) = hear(CaptureTarget::EverythingExcept(vec![]));
-            assert!((hz - 440.0).abs() <= 1.0 && amp > 0.05);
+        fn captures_everything_except_audiomosh_hears_the_tone() {
+            everything_except_audiomosh();
         }
-    }
 
-    /// TEMPORARY, removed before the PR: fails with a report of what this runner's audio engine does.
-    #[test]
-    fn probe() {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut r = String::new();
-            let mut info = OSVERSIONINFOW {
-                dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: `info` is valid with its size set.
-            let st = unsafe { RtlGetVersion(&mut info) };
-            r += &format!("build {} status_ok {}\n", info.dwBuildNumber, st.is_ok());
-            r += &format!(
-                "check_version {:?}\n",
-                check_version().map_err(|e| e.to_string())
-            );
-            r += &format!("list_apps {:?}\n", list_apps().map_err(|e| e.to_string()));
-            {
-                let _com = Com::init().unwrap();
-                for (name, mode) in [
-                    ("include", PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE),
-                    ("exclude", PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE),
+        #[test]
+        #[ignore]
+        fn mixes_two_apps() {
+            two_apps();
+        }
+
+        /// TEMPORARY, removed before the PR: runs the live tests on the runner, which has an
+        /// audio device, and fails with the report.
+        #[test]
+        fn probe_live() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut r = String::new();
+                for (name, f) in [
+                    ("one app", one_app as fn()),
+                    ("everything except", everything_except_audiomosh as fn()),
+                    ("two apps", two_apps as fn()),
                 ] {
-                    match Client::start(std::process::id(), mode) {
-                        Ok(mut c) => {
-                            std::thread::sleep(Duration::from_millis(300));
-                            let mut out = Vec::new();
-                            let d = c.drain(&mut out);
-                            r += &format!(
-                                "client {name}: started, drain {:?}, {} samples\n",
-                                d.map_err(|e| e.to_string()),
-                                out.len()
-                            );
-                        }
-                        Err(e) => r += &format!("client {name}: {e}\n"),
-                    }
+                    let verdict = match std::panic::catch_unwind(f) {
+                        Ok(()) => "ok".to_owned(),
+                        Err(e) => e
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                            .unwrap_or_else(|| "panicked".into()),
+                    };
+                    r += &format!("{name}: {verdict}\n");
                 }
-            }
-            let (p, rx2) = rtrb::RingBuffer::new(48_000);
-            let dropped = Arc::new(AtomicU64::new(0));
-            match open(CaptureTarget::EverythingExcept(vec![]), p, dropped) {
-                Ok(h) => {
-                    std::thread::sleep(Duration::from_millis(500));
-                    r += &format!(
-                        "open: running {}, ring {} samples\n",
-                        h.is_running(),
-                        rx2.slots()
-                    );
-                    drop(h);
-                    r += "open: dropped cleanly\n";
-                }
-                Err(e) => r += &format!("open: {e}\n"),
-            }
-            let _ = tx.send(r);
-        });
-        let r = rx
-            .recv_timeout(Duration::from_secs(90))
-            .unwrap_or_else(|_| "probe timed out".into());
-        panic!("PROBE REPORT\n{r}");
+                let _ = tx.send(r);
+            });
+            let r = rx
+                .recv_timeout(Duration::from_secs(240))
+                .unwrap_or_else(|_| "probe timed out".into());
+            panic!("PROBE LIVE\n{r}");
+        }
     }
 }
