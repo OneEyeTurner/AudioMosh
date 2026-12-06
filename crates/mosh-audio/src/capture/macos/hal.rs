@@ -181,12 +181,66 @@ pub fn process_bundle_id(object: Object) -> Option<String> {
     get_string(object, kAudioProcessPropertyBundleID)
 }
 
+/// The device audio plays to, if there is one.
+pub fn default_output() -> Option<Object> {
+    get_u32(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, None)
+        .ok()
+        .filter(|&device| device != 0)
+}
+
 /// The UID of the device audio plays to, if there is one.
 pub fn default_output_uid() -> Option<String> {
-    let device = get_u32(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, None)
-        .ok()
-        .filter(|&device| device != 0)?;
-    get_string(device, kAudioDevicePropertyDeviceUID)
+    get_string(default_output()?, kAudioDevicePropertyDeviceUID)
+}
+
+/// The channel count of each input buffer an IO proc on `device` receives.
+#[cfg(test)]
+pub fn input_channels(device: Object) -> Result<Vec<u32>, i32> {
+    let mut addr = AudioObjectPropertyAddress {
+        mSelector: objc2_core_audio::kAudioDevicePropertyStreamConfiguration,
+        mScope: objc2_core_audio::kAudioObjectPropertyScopeInput,
+        mElement: kAudioObjectPropertyElementMain,
+    };
+    let mut size = 0u32;
+    // SAFETY: `addr` and `size` are live locals, and there is no qualifier.
+    check(unsafe {
+        AudioObjectGetPropertyDataSize(
+            device,
+            NonNull::from(&mut addr),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+        )
+    })?;
+    // Whole `u64` words, so the buffer list's pointers are aligned.
+    let mut words = vec![0u64; (size as usize).div_ceil(size_of::<u64>())];
+    // SAFETY: `words` holds at least `size` bytes, and the call reports how many it filled.
+    check(unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            NonNull::from(&mut addr),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(words.as_mut_slice()).cast::<c_void>(),
+        )
+    })?;
+    let list = words.as_ptr().cast::<AudioBufferList>();
+    let header = std::mem::offset_of!(AudioBufferList, mBuffers);
+    if (size as usize) < header {
+        return Err(BAD_SIZE);
+    }
+    // SAFETY: the call filled the header, and `words` is aligned for it.
+    let count = unsafe { (*list).mNumberBuffers } as usize;
+    if header + count * size_of::<AudioBuffer>() > size as usize {
+        return Err(BAD_SIZE);
+    }
+    // SAFETY: the call filled `count` buffers after the header, as checked above.
+    let first = unsafe { (&raw const (*list).mBuffers).cast::<AudioBuffer>() };
+    Ok((0..count)
+        // SAFETY: `i < count`.
+        .map(|i| unsafe { (*first.add(i)).mNumberChannels })
+        .collect())
 }
 
 /// The process object of `pid`, if that process has talked to Core Audio yet.

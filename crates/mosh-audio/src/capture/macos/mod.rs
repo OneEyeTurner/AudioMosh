@@ -148,6 +148,40 @@ mod tests {
         assert_eq!(supports_process_tap(major, minor), hal::tap_supported());
     }
 
+    /// The IO proc must get the tap's two channels and nothing else. A default output device with
+    /// inputs of its own (a USB headset, BlackHole) would otherwise put its microphone or its
+    /// loopback into the capture. Reading the layout starts no IO, so it runs on the CI runner.
+    #[test]
+    fn aggregate_inputs_are_only_the_tap() {
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let plan = model::Plan {
+            exclude: true,
+            objects: vec![],
+        };
+        let (major, minor) = hal::os_version();
+        if !supports_process_tap(major, minor) {
+            assert!(matches!(
+                hal::open_tap(&plan),
+                Err(CaptureError::Unsupported)
+            ));
+            return;
+        }
+        let (_tap, aggregate, _) = hal::open_tap(&plan).unwrap();
+        let channels = hal::input_channels(aggregate.id).unwrap();
+        let output = hal::default_output().map(hal::input_channels);
+        let _ = writeln!(
+            std::io::stdout(),
+            "aggregate inputs {channels:?}, default output inputs {output:?}"
+        );
+        assert_eq!(
+            channels.iter().sum::<u32>(),
+            2,
+            "input buffers {channels:?}"
+        );
+    }
+
     /// Builds a global tap and its aggregate device, then tries to start IO, on the CI runner.
     /// There, `AudioDeviceCreateIOProcID` never returns: a sample of the stuck process showed it
     /// waiting on a Mach message to coreaudiod, most likely for the audio capture permission no
