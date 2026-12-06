@@ -6,7 +6,8 @@
 //!
 //! This plays sound, so it refuses while a Discord screen share with audio is live, and it needs
 //! a silent output: `PULSE_SINK=<null sink> MOSH_TEST_DEVICE=alsa:pulse cargo test -p mosh-engine
-//! --test selfcapture -- --ignored --nocapture`.
+//! --test selfcapture -- --ignored --nocapture`. Nothing else may play while it runs, because the
+//! check counts any sound near 1 kHz in the host's stream as self-capture.
 mod common;
 
 use std::time::Duration;
