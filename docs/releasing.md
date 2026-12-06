@@ -50,6 +50,16 @@ Every push to `main` runs `dev.yml`. It builds AudioMosh Dev version `X.Y.(Z+1)-
 - **A bad dev build.** Push the fix to `main`. The updater never downgrades, so a revert gets a new, higher dev version like any other push. Re-running an older run cannot replace a newer dev build: the publish refuses.
 - **Versions.** Dev builds need a plain `X.Y.Z` in `Cargo.toml`. With a prerelease version there, such as `0.3.0-rc.1`, `dev.yml` stops at its prepare job until `main` is back on `X.Y.Z`.
 
+## Proof galleries
+
+Every PR gets one comment from `github-actions[bot]` that shows what it ships: per journey of the verify skill (A hosts and shares, B joins, C queues), the lobby and room screenshots, a GIF of the whole journey, and a spectrogram and waveform of the tone the other side recorded, with its frequency, RMS and purity. A before and after table puts main's newest room screenshots beside the PR's. Each new push edits the same comment. The `proof` job in `ci.yml` makes it after `build app` and is not a required check, so a red proof never blocks a merge; read its checks before merging. `.claude/skills/verify/SKILL.md` (In CI) explains the run and the security checks.
+
+- **Where the files live.** On the orphan branch `proof`: `pr-<N>/<short sha>/` for a PR, `main/<short sha>/` for a push to `main`, and `main/LATEST` names main's newest. The comment embeds them through `raw.githubusercontent.com`. Each folder holds `proof.json`, a manifest under 2 KB with the PR, commit, each journey's result and numbers, and every file with a caption. Read that instead of the images.
+- **Why a branch.** `gh pr comment --attach` would let GitHub host the files, but it refuses the job's `GITHUB_TOKEN` ("attaching files requires write access to the repository", even with `contents: write`), and the repo uses no personal token.
+- **Size limits.** Each publish replaces the branch with one parentless commit, so it has no history to grow. It keeps the newest gallery of each open PR and the last 3 of `main`, and every publish deletes the folders of closed PRs, so the comments of a closed PR lose their images. GitHub caches images it has shown for a while. A gallery is at most about 16 MB (three GIFs of up to 5 MB). A normal `git clone` fetches the branch too; `git clone --single-branch` skips it.
+- **Forks.** A PR from a fork runs the journeys but publishes nothing. Its gallery is the run's `proof` artifact.
+- **Never commit to `proof`.** The next publish replaces it.
+
 ## A bad release
 
 Turn it back into a draft or mark it as a pre-release. `releases/latest` then serves the previous release, and apps that have not updated yet see nothing newer. Apps that already updated stay on the bad version, because the updater never downgrades. Fix forward with a higher version. An app that had already downloaded the bad version, and is waiting for the user to restart, can still install it.

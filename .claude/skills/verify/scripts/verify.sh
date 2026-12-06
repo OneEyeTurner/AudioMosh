@@ -121,8 +121,9 @@ shot() { # shot <name>: screenshot the app window
 }
 
 # CI only: record the display while a journey runs, for the PR's proof gallery. A no-op locally.
-rec_start() { # rec_start <name>
+rec_start() { # rec_start <name>; also ends a recording that a journey's early return left running
   [ -n "$CI_MODE" ] || return 0
+  rec_stop
   ffmpeg -nostdin -loglevel error -f x11grab -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
     -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err" &
   REC_PID=$!; PIDS+=("$REC_PID")
@@ -288,6 +289,7 @@ strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 run_app_hosts
 run_app_joins
 run_app_queues
+rec_stop
 
 cleanup
 rm -f -- "$OUT"/*.fifo "$OUT"/*.shot.err
