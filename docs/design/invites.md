@@ -79,7 +79,7 @@ Why a table of random tokens and not tokens derived from the room secret, such a
 
 Today's guarantee is kept: an attacker must guess 128 random bits, and the comparison leaks no timing about the token's bytes.
 
-The table is bounded: at most 32 live invites, and at most 64 records in all. A live invite is never evicted: with 32 live, making another fails, and the app says "32 links are live. Turn one off first." When the table is full, the oldest record that no longer admits anyone goes. A pruned token is unknown, so its holder gets the generic refusal instead of "expired" or "turned off". Nothing else depends on old records: a member, or a device the host vouched for, rejoins on its key alone, and a pruned record counts as a dead invite (decision 6).
+The table is bounded: at most 32 live invites, and at most 64 records in all. A live invite is never evicted: with 32 live, making another fails, and the app says "32 links are live. Turn one off first." When the table is full, the oldest record that no longer admits anyone and has no guest waiting on it goes. A pruned token is unknown, so its holder gets the generic refusal instead of "expired" or "turned off". Nothing else depends on old records: a member, or a device the host vouched for, rejoins on its key alone, and a pruned record counts as a dead invite (decision 6).
 
 ### 2. Expiry
 
@@ -372,7 +372,7 @@ A second review, by a different model family, read the revised design against th
 | 7 | SHOULD-FIX | The knock card shows only what the guest chose. | The guest's waiting screen shows its device code, so the host can check it by voice. |
 | 8 | SHOULD-FIX | Each merge ships to AudioMosh Dev, with no interim behaviour stated. | Stated under "Implementation plan": one open invite until P20. |
 | 9 | SHOULD-FIX | The verify skill reads the ticket from the webview, which P20 removes. | P20 adds a debug-only command that returns the link. |
-| 10 | NIT | Throwaway keys could push friends out of the admitted set. | A full set forgets unvouched devices first. |
+| 10 | NIT | Throwaway keys could push friends out of the admitted set. | A full set forgets devices that can no longer rejoin first, then unvouched ones. |
 | 11 | NIT | The known-devices file had no cap. | 256, the oldest forgotten first. |
 | 12 | NIT | "One click" overstated the steps. | Goal 1 names them. |
 | 13 | NIT | The address bounds could exceed the length cap, some addresses were not refused, and the page and parser disagreed on case. | The cap applies first and the host fills to fit. Unspecified, multicast and port-0 addresses are refused. Both accept either case. |

@@ -544,6 +544,113 @@ fn a_full_admitted_set_forgets_unvouched_devices_first() {
 }
 
 #[test]
+fn a_full_admitted_set_forgets_devices_that_can_no_longer_rejoin_first() {
+    let p = |i: usize| {
+        let mut b = [0u8; 32];
+        b[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        PeerId(b)
+    };
+    let mut g = Gate::default();
+    let friend_link = make(&mut g, 1, policy(None, Some(1), false));
+    let short = make(&mut g, 2, open_for(MIN_INVITE_TTL_MS));
+    let open = make(&mut g, 3, InvitePolicy::OPEN);
+    // The friend's one-person link is used up but still lets them back in.
+    g.joined(p(0), Some(friend_link));
+    g.joined(p(1), Some(short));
+    g.tick(T0 + MIN_INVITE_TTL_MS);
+    for i in 2..=MAX_DEVICES {
+        g.joined(p(i), Some(open));
+    }
+    assert!(!g.is_admitted(&p(1)), "its link expired, so it goes first");
+    assert!(g.is_admitted(&p(0)), "the friend can still rejoin");
+    assert_eq!(
+        g.enter(&tok(9), p(0), &[], T0 + MIN_INVITE_TTL_MS),
+        Ok(Door::Rejoin)
+    );
+}
+
+#[test]
+fn joining_another_way_takes_out_the_devices_own_knock() {
+    let mut g = Gate::default();
+    let ask = make(&mut g, 1, ASK);
+    let open = make(&mut g, 2, InvitePolicy::OPEN);
+    let (k, _) = g.knock(peer(1), "ada".into(), ask, T0).unwrap();
+    assert_eq!(g.enter(&tok(2), peer(1), &[], T0), Ok(Door::Join(open)));
+    assert_eq!(
+        ids(&g.joined(peer(1), Some(open))),
+        [k],
+        "the caller closes it"
+    );
+    assert!(g.knocks().is_empty(), "the card goes and frees its slot");
+    assert_eq!(g.admit(k), None, "an Admit aimed at it does nothing");
+    let uses: Vec<_> = g.invites(T0).iter().map(|i| i.uses).collect();
+    assert_eq!(uses, [0, 1], "one person, one use");
+}
+
+#[test]
+fn the_own_knock_comes_before_the_knocks_a_last_use_drops() {
+    let mut g = Gate::default();
+    let ask = make(&mut g, 1, ASK);
+    let one = make(&mut g, 2, policy(None, Some(1), true));
+    let (own, _) = g.knock(peer(1), "ada".into(), ask, T0).unwrap();
+    let (other, _) = g.knock(peer(2), "bo".into(), one, T0).unwrap();
+    g.set_known([peer(1)]);
+    assert_eq!(g.enter(&tok(2), peer(1), &[], T0), Ok(Door::Join(one)));
+    assert_eq!(ids(&g.joined(peer(1), Some(one))), [own, other]);
+}
+
+#[test]
+fn an_admit_aimed_at_a_replaced_knock_does_nothing() {
+    let mut g = Gate::default();
+    let id = make(&mut g, 1, ASK);
+    let (old, _) = g.knock(peer(1), "ada".into(), id, T0).unwrap();
+    let (new, _) = g.knock(peer(1), "ada".into(), id, T0 + 1).unwrap();
+    assert_eq!(g.admit(old), None);
+    assert_eq!(g.deny(old, T0), None);
+    assert_eq!(g.admit(new).map(|k| k.id), Some(new));
+}
+
+#[test]
+fn a_knock_with_a_bad_name_is_refused_after_the_invites_own_reason() {
+    let mut g = Gate::default();
+    let id = make(&mut g, 1, ASK);
+    for name in ["", "   ", "a\u{202e}b", &"x".repeat(33)] {
+        assert_eq!(
+            g.knock(peer(1), name.into(), id, T0),
+            Err(Refusal::BadName),
+            "{name:?}"
+        );
+    }
+    assert!(g.knocks().is_empty(), "a bad name never reaches a card");
+    // A name comes before a denial, and a dead invite before a name.
+    let (k, _) = g.knock(peer(2), "bo".into(), id, T0).unwrap();
+    g.deny(k, T0);
+    assert_eq!(g.knock(peer(2), "".into(), id, T0), Err(Refusal::BadName));
+    g.revoke(id, &[]);
+    assert_eq!(g.knock(peer(1), "".into(), id, T0), Err(Refusal::Revoked));
+}
+
+#[test]
+fn a_full_table_keeps_a_dead_record_that_a_guest_still_waits_on() {
+    let mut g = Gate::default();
+    let first = make(&mut g, 0, policy(Some(MIN_INVITE_TTL_MS), None, true));
+    let (k, _) = g.knock(peer(1), "ada".into(), first, T0).unwrap();
+    let later = T0 + MIN_INVITE_TTL_MS;
+    for i in 1..MAX_INVITE_RECORDS as u8 {
+        let id = g.create(tok(i), InvitePolicy::OPEN, None, later).unwrap();
+        g.revoke(id, &[]);
+    }
+    g.create(tok(250), InvitePolicy::OPEN, None, later).unwrap();
+    let ids: Vec<_> = g.invites(later).iter().map(|i| i.id).collect();
+    assert!(
+        ids.contains(&first),
+        "the knock's card still names its invite"
+    );
+    assert_eq!(ids.len(), MAX_INVITE_RECORDS);
+    assert_eq!(g.admit(k).map(|k| k.invite), Some(first));
+}
+
+#[test]
 fn a_kicked_device_must_knock_even_through_an_open_invite() {
     let mut g = Gate::default();
     let id = make(&mut g, 1, InvitePolicy::OPEN);
@@ -874,7 +981,7 @@ struct Model {
 
 struct MInvite {
     id: InviteId,
-    token: u8,
+    token: InviteToken,
     policy: InvitePolicy,
     created: u64,
     uses: u16,
@@ -897,6 +1004,28 @@ impl Model {
     fn index(&self, id: InviteId) -> usize {
         self.invites.iter().position(|r| r.id == id).unwrap()
     }
+    /// The checks `create` makes for a valid policy, and the record it prunes to make room.
+    fn create(&mut self, token: &InviteToken) -> Result<(), InviteError> {
+        if self.invites.iter().any(|r| r.token == *token) {
+            return Err(InviteError::Duplicate);
+        }
+        let live = (0..self.invites.len())
+            .filter(|&i| self.status(i) == InviteStatus::Live)
+            .count();
+        if live >= MAX_LIVE_INVITES {
+            return Err(InviteError::TooMany);
+        }
+        if self.invites.len() >= MAX_INVITE_RECORDS {
+            let prune = (0..self.invites.len())
+                .find(|&i| {
+                    let id = self.invites[i].id;
+                    self.status(i) != InviteStatus::Live && !self.knocks.iter().any(|k| k.2 == id)
+                })
+                .unwrap();
+            self.invites.remove(prune);
+        }
+        Ok(())
+    }
     fn denied(&self, p: PeerId) -> bool {
         self.denied
             .iter()
@@ -905,18 +1034,20 @@ impl Model {
     fn rejoins(&self, p: PeerId) -> bool {
         self.members.contains(&p)
             || self.admitted.iter().any(|&(a, via, vouched)| {
-                let r = &self.invites[self.index(via)];
+                // A pruned record lets no one back in on it.
+                let r = self.invites.iter().find(|r| r.id == via);
                 a == p
                     && (vouched
-                        || (!r.revoked
-                            && r.policy.ttl_ms.is_none_or(|t| self.clock < r.created + t)))
+                        || r.is_some_and(|r| {
+                            !r.revoked && r.policy.ttl_ms.is_none_or(|t| self.clock < r.created + t)
+                        }))
             })
     }
-    fn door(&self, token: u8, p: PeerId) -> Result<Door, Refusal> {
+    fn door(&self, token: &InviteToken, p: PeerId) -> Result<Door, Refusal> {
         if self.rejoins(p) {
             return Ok(Door::Rejoin);
         }
-        let Some(i) = self.invites.iter().position(|r| r.token == token) else {
+        let Some(i) = self.invites.iter().position(|r| r.token == *token) else {
             return Err(Refusal::Unknown);
         };
         if let Some(r) = Refusal::of(self.status(i)) {
@@ -932,9 +1063,12 @@ impl Model {
             Ok(Door::Join(r.id))
         }
     }
-    fn knock(&self, p: PeerId, id: InviteId) -> Result<(), Refusal> {
+    fn knock(&self, p: PeerId, id: InviteId, bad_name: bool) -> Result<(), Refusal> {
         if let Some(r) = Refusal::of(self.status(self.index(id))) {
             return Err(r);
+        }
+        if bad_name {
+            return Err(Refusal::BadName);
         }
         if self.denied(p) {
             return Err(Refusal::NotAdmitted);
@@ -947,8 +1081,10 @@ impl Model {
         }
         Ok(())
     }
-    /// Returns the knocks it dropped because the invite's last use went.
+    /// Returns the device's own knock, then the knocks it dropped because the invite's last
+    /// use went.
     fn joined(&mut self, p: PeerId, via: Option<InviteId>) -> Vec<KnockId> {
+        let mut gone = self.drop_knocks(|k| k.1 == p);
         self.kicked.retain(|k| *k != p);
         if !self.members.contains(&p) {
             self.members.push(p);
@@ -962,7 +1098,7 @@ impl Model {
                 if let Some(b) = before {
                     self.admitted[b].2 |= vouched;
                 }
-                return Vec::new();
+                return gone;
             }
         };
         let was_vouched = before.is_some_and(|b| self.admitted[b].2);
@@ -971,10 +1107,9 @@ impl Model {
         let i = self.index(id);
         self.invites[i].uses += 1;
         if self.status(i) == InviteStatus::UsedUp {
-            self.drop_knocks(|k| k.2 == id)
-        } else {
-            Vec::new()
+            gone.extend(self.drop_knocks(|k| k.2 == id));
         }
+        gone
     }
     fn drop_knocks(
         &mut self,
@@ -994,10 +1129,12 @@ impl Model {
 #[derive(Debug, Clone)]
 enum Op {
     Create(u8, Option<u64>, Option<u16>, bool),
+    /// Many invites at once, each with a token no other op uses, so the caps and pruning run.
+    Flood(u8, Option<u64>),
     Revoke(u8),
     RevokeAll,
     Enter(u8, u8),
-    Knock(u8, u8),
+    Knock(u8, u8, bool),
     Admit(u8),
     Deny(u8),
     Cancel(u8),
@@ -1011,18 +1148,20 @@ enum Op {
 fn arb_op() -> impl Strategy<Value = (i64, Op)> {
     let ttl = prop_oneof![Just(None), Just(Some(MIN_INVITE_TTL_MS)), Just(Some(HOUR))];
     let uses = prop_oneof![Just(None), Just(Some(1u16)), Just(Some(2u16))];
+    let flood_ttl = prop_oneof![Just(None), Just(Some(MIN_INVITE_TTL_MS))];
     let op = prop_oneof![
-        1 => (0u8..12, ttl, uses, any::<bool>()).prop_map(|(t, ttl, u, a)| Op::Create(t, ttl, u, a)),
+        2 => (0u8..8, ttl, uses, any::<bool>()).prop_map(|(t, ttl, u, a)| Op::Create(t, ttl, u, a)),
+        1 => (1u8..40, flood_ttl).prop_map(|(n, ttl)| Op::Flood(n, ttl)),
         1 => (0u8..12).prop_map(Op::Revoke),
         1 => Just(Op::RevokeAll),
-        3 => (0u8..14, 0u8..12).prop_map(|(t, p)| Op::Enter(t, p)),
-        3 => (0u8..14, 0u8..12).prop_map(|(t, p)| Op::Knock(t, p)),
+        3 => (0u8..10, 0u8..8).prop_map(|(t, p)| Op::Enter(t, p)),
+        3 => (0u8..10, 0u8..8, prop::bool::weighted(0.1)).prop_map(|(t, p, b)| Op::Knock(t, p, b)),
         1 => (0u8..10).prop_map(Op::Admit),
-        1 => (0u8..10).prop_map(Op::Deny),
+        2 => (0u8..10).prop_map(Op::Deny),
         1 => (0u8..10).prop_map(Op::Cancel),
         1 => Just(Op::Tick),
-        1 => (0u8..12).prop_map(Op::Kick),
-        1 => (0u8..12).prop_map(Op::Leave),
+        1 => (0u8..8).prop_map(Op::Kick),
+        1 => (0u8..8).prop_map(Op::Leave),
         1 => any::<u8>().prop_map(Op::SetKnown),
         1 => (0u8..12, any::<bool>()).prop_map(|(i, on)| Op::SetApproval(i, on)),
     ];
@@ -1037,6 +1176,7 @@ fn arb_op() -> impl Strategy<Value = (i64, Op)> {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
     /// Drives random operations at random times, with the clock sometimes stepping back. Every
     /// answer must match the model, and the gate's knocks, uses and admitted devices must stay
     /// equal to the model's after every step.
@@ -1045,24 +1185,35 @@ proptest! {
         let mut g = Gate::default();
         let mut m = Model::default();
         let mut now = T0;
+        let mut flood = 0u32;
         for (dt, op) in ops {
             now = now.saturating_add_signed(dt);
-            match op {
-                Op::Create(t, ttl, uses, approval) => {
-                    let p = policy(ttl, uses, approval);
-                    let fresh = !m.invites.iter().any(|r| r.token == t);
-                    m.clock = m.clock.max(now);
-                    match g.create(tok(t), p, None, now) {
-                        Ok(id) => {
-                            prop_assert!(fresh);
-                            m.invites.push(MInvite {
-                                id, token: t, policy: p, created: m.clock, uses: 0, revoked: false,
-                            });
-                        }
-                        Err(InviteError::Duplicate) => prop_assert!(!fresh),
-                        Err(e) => prop_assert!(false, "unexpected {e:?}"),
-                    }
+            let creates = match &op {
+                Op::Create(t, ttl, uses, approval) => vec![(tok(*t), policy(*ttl, *uses, *approval))],
+                Op::Flood(n, ttl) => (0..*n)
+                    .map(|_| {
+                        flood += 1;
+                        // Bytes that differ, so no flood token equals a `tok`.
+                        let mut b = [0xee; 16];
+                        b[..4].copy_from_slice(&flood.to_le_bytes());
+                        (InviteToken(b), policy(*ttl, None, false))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (token, p) in creates {
+                m.clock = m.clock.max(now);
+                let expected = m.create(&token);
+                let made = g.create(token, p, None, now);
+                prop_assert_eq!(made.map(|_| ()), expected);
+                if let Ok(id) = made {
+                    m.invites.push(MInvite {
+                        id, token, policy: p, created: m.clock, uses: 0, revoked: false,
+                    });
                 }
+            }
+            match op {
+                Op::Create(..) | Op::Flood(..) => {}
                 Op::Revoke(i) => {
                     if let Some(r) = m.invites.get_mut(i as usize) {
                         r.revoked = true;
@@ -1084,15 +1235,13 @@ proptest! {
                     m.clock = m.clock.max(now);
                     let list = g.door_list(&m.members);
                     let door = g.enter(&tok(t), peer(p), &m.members, now);
-                    prop_assert_eq!(door, m.door(t, peer(p)));
-                    // The door list turns away only those the gate turns away, for the same
-                    // reason, and closes everyone the gate does not know.
-                    let checked = list.check(&tok(t), &peer(p), now);
-                    if let Err(r) = checked {
-                        prop_assert_eq!(door, Err(r));
-                    }
-                    if door == Err(Refusal::Unknown) {
-                        prop_assert_eq!(checked, Err(Refusal::Unknown));
+                    prop_assert_eq!(door, m.door(&tok(t), peer(p)));
+                    // From the same state at the same time, the door list turns away exactly
+                    // those the gate turns away, for the same reason.
+                    prop_assert_eq!(list.check(&tok(t), &peer(p), now), door.map(|_| ()));
+                    // Only a live invite lets anyone in or knock.
+                    if let Ok(Door::Join(id) | Door::Knock(id)) = door {
+                        prop_assert_eq!(status(&g, id, now), InviteStatus::Live);
                     }
                     let via = match door {
                         Ok(Door::Join(id)) => Some(Some(id)),
@@ -1103,14 +1252,16 @@ proptest! {
                         prop_assert_eq!(ids(&g.joined(peer(p), via)), m.joined(peer(p), via));
                     }
                 }
-                Op::Knock(t, p) => {
+                Op::Knock(t, p, bad_name) => {
                     // As the host does: ask the gate, then knock if it says so.
                     m.clock = m.clock.max(now);
                     let door = g.enter(&tok(t), peer(p), &m.members, now);
-                    prop_assert_eq!(door, m.door(t, peer(p)));
+                    prop_assert_eq!(door, m.door(&tok(t), peer(p)));
                     if let Ok(Door::Knock(id)) = door {
-                        let expected = m.knock(peer(p), id);
-                        match g.knock(peer(p), "x".into(), id, now) {
+                        prop_assert_eq!(status(&g, id, now), InviteStatus::Live);
+                        let expected = m.knock(peer(p), id, bad_name);
+                        let name = if bad_name { "" } else { "x" };
+                        match g.knock(peer(p), name.into(), id, now) {
                             Ok((k, replaced)) => {
                                 prop_assert_eq!(expected, Ok(()));
                                 let old = m.knocks.iter().find(|k| k.1 == peer(p)).map(|k| k.0);
@@ -1191,13 +1342,21 @@ proptest! {
             let ks: Vec<_> = g.knocks().iter().map(|k| (k.id, k.peer, k.invite, k.deadline_ms)).collect();
             prop_assert_eq!(&ks, &m.knocks);
             prop_assert!(ks.len() <= MAX_KNOCKS);
+            let infos = g.invites(now);
             for (i, k) in ks.iter().enumerate() {
                 prop_assert!(ks[i + 1..].iter().all(|o| o.1 != k.1));
                 prop_assert!(ks.iter().filter(|o| o.2 == k.2).count() <= MAX_KNOCKS_PER_INVITE);
-                prop_assert!(!m.invites[m.index(k.2)].revoked);
+                // Its invite is still in the table, and not revoked.
+                let info = infos.iter().find(|i| i.id == k.2);
+                prop_assert!(info.is_some_and(|i| i.status != InviteStatus::Revoked));
+                // A member is never waiting at the door.
+                prop_assert!(!m.members.contains(&k.1));
             }
+            // The table stays within its caps.
+            prop_assert!(infos.len() <= MAX_INVITE_RECORDS);
+            prop_assert!(infos.iter().filter(|i| i.status == InviteStatus::Live).count() <= MAX_LIVE_INVITES);
             // The same devices are admitted and known.
-            for p in 0..12 {
+            for p in 0..8 {
                 let admitted = m.admitted.iter().any(|a| a.0 == peer(p));
                 prop_assert_eq!(g.is_admitted(&peer(p)), admitted);
             }
