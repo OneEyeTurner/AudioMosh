@@ -1,7 +1,6 @@
 //! URL fetching against a local HTTP server and a stub `yt-dlp`. Nothing here reaches the
 //! internet.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -231,6 +230,7 @@ async fn without_ytdlp_a_page_link_asks_for_it_and_typed_audio_still_plays() {
 mod stub {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     /// A `yt-dlp` stand-in: a shell script in a scratch folder that also holds `tone.wav`.
     struct Stub {
