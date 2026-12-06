@@ -3,18 +3,14 @@
 //! do tests on every OS, so Linux runs these tests too.
 
 use super::AppInfo;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-/// One audio session of the default render endpoint, as WASAPI reports it.
 pub struct Session {
     pub pid: u32,
     pub display_name: String,
-    /// Full path of the process's executable, when the process lets us read it.
     pub exe: Option<String>,
 }
 
-/// The apps among `sessions`, one per process, in session order. System sounds (pid 0) and
-/// `own_pid` are not apps.
 pub fn apps(sessions: &[Session], own_pid: u32) -> Vec<AppInfo> {
     let mut seen = HashSet::new();
     sessions
@@ -53,10 +49,32 @@ fn without_exe(file: &str) -> &str {
     }
 }
 
-/// How long a stream may go without data before the mix stops waiting for it. A loopback
-/// delivers a packet every engine period, 10 ms on most hardware.
-pub const IDLE_MS: u64 = 50;
-/// One second of interleaved stereo at 48 kHz. A stream never queues more.
+/// The `selected` processes to capture in include-tree mode, in order. Windows captures a
+/// process with all its descendants, so AudioMosh and its ancestors are left out, as their trees
+/// play AudioMosh's output, and so is any process inside another selected one's tree.
+pub fn roots(selected: &[u32], parents: &HashMap<u32, u32>, own_pid: u32) -> Vec<u32> {
+    // shortcut: trusts each parent pid, which Windows may have given to a new process after the
+    // parent exited. Compare creation times if a process is ever wrongly left out.
+    let lineage =
+        |pid| std::iter::successors(Some(pid), |p| parents.get(p).copied()).take(parents.len() + 1);
+    let ours: HashSet<u32> = lineage(own_pid).collect();
+    let wanted: HashSet<u32> = selected
+        .iter()
+        .copied()
+        .filter(|p| !ours.contains(p))
+        .collect();
+    selected
+        .iter()
+        .copied()
+        .filter(|&p| {
+            wanted.contains(&p) && !lineage(p).skip(1).any(|a| a != p && wanted.contains(&a))
+        })
+        .collect()
+}
+
+/// How long the mix waits for a stream that delivers nothing. A loopback delivers a packet every
+/// engine period, 10 ms on most hardware.
+pub const SILENCE_WAIT_MS: u64 = 50;
 const MAX_QUEUED: usize = 48_000 * 2;
 
 #[derive(Default)]
@@ -66,12 +84,9 @@ struct Stream {
     ended: bool,
 }
 
-/// Sums the captures of several processes into one stream of interleaved stereo.
-///
-/// All of them run on the same audio engine clock, so they need no resampling and only line up
-/// by waiting: `mix` emits only the samples that every live stream has queued. A stream that
-/// delivers nothing for `IDLE_MS`, as a loopback may while its app is silent, stops being waited
-/// for, and joins the mix again when its data returns. The sum is not clipped.
+/// All the streams run on the same audio engine clock, so they need no resampling and only line
+/// up by waiting. No doc promises that a loopback keeps delivering while its app is silent, so a
+/// stream that delivers nothing for `SILENCE_WAIT_MS` stops being waited for.
 pub struct Mixer {
     streams: Vec<Stream>,
 }
@@ -83,7 +98,6 @@ impl Mixer {
         }
     }
 
-    /// Queues whole stereo frames that stream `i` captured at `now_ms`.
     pub fn push(&mut self, i: usize, samples: &[f32], now_ms: u64) {
         assert!(samples.len().is_multiple_of(2), "whole stereo frames");
         if samples.is_empty() {
@@ -99,18 +113,15 @@ impl Mixer {
         }
     }
 
-    /// Stream `i` is over. Nothing waits for it, and what it queued still plays.
     pub fn end(&mut self, i: usize) {
         self.streams[i].ended = true;
     }
 
-    /// Appends the mix of the samples every live stream has queued to `out`, and returns how
-    /// many it appended. With no live stream it appends everything the others still hold.
     pub fn mix(&mut self, now_ms: u64, out: &mut Vec<f32>) -> usize {
         let live = |s: &Stream| {
             !s.ended
                 && s.last_data_ms
-                    .is_some_and(|t| now_ms.saturating_sub(t) <= IDLE_MS)
+                    .is_some_and(|t| now_ms.saturating_sub(t) <= SILENCE_WAIT_MS)
         };
         let queued = |s: &Stream| s.queued.len();
         let n = if self.streams.iter().any(live) {
@@ -121,6 +132,7 @@ impl Mixer {
         .unwrap_or(0);
         let start = out.len();
         out.resize(start + n, 0.0);
+        // shortcut: the sum is not clipped; limit it if loud apps overload the encoder.
         for s in &mut self.streams {
             let take = s.queued.len().min(n);
             for (o, x) in out[start..].iter_mut().zip(s.queued.drain(..take)) {
@@ -216,6 +228,34 @@ mod tests {
         assert_eq!(pids, [5, 6]);
     }
 
+    #[test]
+    fn audiomosh_and_its_ancestors_are_never_captured() {
+        // explorer 10 > terminal 20 > AudioMosh, and Spotify 30 elsewhere.
+        let parents = HashMap::from([(OWN, 20), (20, 10), (30, 1)]);
+        assert_eq!(roots(&[10, 20, OWN, 30], &parents, OWN), [30]);
+    }
+
+    #[test]
+    fn a_process_inside_another_selected_tree_is_captured_once() {
+        // 31 and its child 32 run under 30.
+        let parents = HashMap::from([(OWN, 1), (31, 30), (32, 31), (40, 1)]);
+        assert_eq!(roots(&[32, 30, 40, 31], &parents, OWN), [30, 40]);
+    }
+
+    #[test]
+    fn a_sibling_of_audiomosh_is_captured_though_their_parent_is_refused() {
+        // The terminal 20 started both AudioMosh and app 21.
+        let parents = HashMap::from([(OWN, 20), (21, 20)]);
+        assert_eq!(roots(&[20, 21], &parents, OWN), [21]);
+    }
+
+    #[test]
+    fn a_parent_loop_ends_the_walk() {
+        // Pid 0 is its own parent, and a reused pid can close a loop.
+        let parents = HashMap::from([(OWN, 0), (0, 0), (7, 8), (8, 7), (9, 0)]);
+        assert_eq!(roots(&[7, 9], &parents, OWN), [7, 9]);
+    }
+
     fn mixed(m: &mut Mixer, now_ms: u64) -> Vec<f32> {
         let mut out = Vec::new();
         assert_eq!(m.mix(now_ms, &mut out), out.len());
@@ -254,12 +294,10 @@ mod tests {
         m.push(0, &[1.0, 1.0], 0);
         m.push(1, &[1.0, 1.0], 0);
         assert_eq!(mixed(&mut m, 0), [2.0, 2.0]);
-        // Stream 1 stops delivering while stream 0 goes on.
         m.push(0, &[1.0, 1.0], 20);
         assert!(mixed(&mut m, 20).is_empty(), "still waiting for stream 1");
         m.push(0, &[1.0, 1.0], 55);
         assert_eq!(mixed(&mut m, 55), [1.0, 1.0, 1.0, 1.0]);
-        // Its app starts again.
         m.push(0, &[1.0, 1.0], 60);
         m.push(1, &[5.0, 5.0], 60);
         assert_eq!(mixed(&mut m, 60), [6.0, 6.0]);

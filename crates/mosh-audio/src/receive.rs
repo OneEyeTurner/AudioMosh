@@ -6,19 +6,15 @@ use mosh_core::ids::StreamKey;
 use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
 use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_SUBSCRIPTIONS, SAMPLE_RATE};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{
-    Adjustable, Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
-    WindowFunction,
-};
+use rubato::{Adjustable, Async, FixedAsync, Resampler};
 use thiserror::Error;
 
 use crate::codec::{FRAME_LEN, OpusDecoder};
+use crate::resample::{RATE_RANGE, SINC};
 
 /// Steady buffer: 200 ms at 48 kHz.
 const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
-/// Device rates the resampler is built for. Blocks are 10 ms, so the rate also bounds the block size.
-const RATE_RANGE: std::ops::RangeInclusive<u32> = 8_000..=384_000;
 
 #[derive(Debug, Error)]
 pub enum ReceiveError {
@@ -66,17 +62,10 @@ impl StreamPlayer {
         }
         let block_frames = device_rate as usize / 100;
         let base_ratio = f64::from(device_rate) / f64::from(SAMPLE_RATE);
-        let params = SincInterpolationParameters {
-            sinc_len: 128,
-            f_cutoff: Some(0.95),
-            oversampling_factor: 128,
-            interpolation: SincInterpolationType::Linear,
-            window: WindowFunction::BlackmanHarris2,
-        };
         let resampler = Async::<f32>::new_sinc(
             base_ratio,
             1.1,
-            &params,
+            &SINC,
             block_frames,
             CHANNELS,
             FixedAsync::Output,
