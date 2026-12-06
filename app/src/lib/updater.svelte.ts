@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
@@ -10,6 +11,8 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * check only logs: offline is normal, and nobody asked. */
 class Updater {
   state = $state<u.UpdateState>(u.initial);
+  /** The running version, shown in the lobby so a tester can see an update land. */
+  version = $state("");
   #update: Update | null = null;
   #checking = false;
 
@@ -17,6 +20,10 @@ class Updater {
   start(): () => void {
     let stopped = false;
     const timers: ReturnType<typeof setTimeout>[] = [];
+    getVersion().then(
+      (v) => (this.version = v),
+      (e) => console.warn("No app version:", errText(e)),
+    );
     void (async () => {
       let blocker: string | null;
       try {

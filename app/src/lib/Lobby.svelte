@@ -1,5 +1,6 @@
 <script lang="ts">
   import { store } from "./store.svelte";
+  import { updater } from "./updater.svelte";
   import Wordmark from "./Wordmark.svelte";
 
   let ticket = $state("");
@@ -39,6 +40,7 @@
 
     {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
     {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
+    {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
   </form>
 </div>
 
@@ -54,6 +56,7 @@
   .field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; font-size: 13px; }
   .big { min-height: 40px; }
   .mono { font-family: var(--mono); }
+  .version { font-size: 12px; text-align: center; }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 4px 0; }
   .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
   .notice {
