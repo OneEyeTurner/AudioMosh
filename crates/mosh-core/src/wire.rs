@@ -1,7 +1,8 @@
 //! Control messages, audio datagram header, framing and limits.
 //!
 //! Every peer, the host included, is untrusted: each decoded message is validated against the
-//! limits below and an over-limit message is an error, never clamped.
+//! limits below and an over-limit message is an error, never clamped. The one exception is the
+//! `Hello` name, which `room::join` checks, so a bad name gets a typed `BadName` reply.
 
 use std::marker::PhantomData;
 
@@ -106,7 +107,9 @@ pub trait Message: Serialize + DeserializeOwned {
 impl Message for GuestMsg {
     fn validate(&self) -> Result<(), WireError> {
         match self {
-            GuestMsg::Hello { name, .. } => check_name(name),
+            // `join` checks the name, so a bad one gets a typed `BadName` instead of a dropped
+            // connection.
+            GuestMsg::Hello { .. } => Ok(()),
             GuestMsg::Intent(i) => validate_intent(i),
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
@@ -125,33 +128,98 @@ impl Message for HostMsg {
     }
 }
 
-/// True when `s` has between 1 and `max` chars (chars, not bytes).
-pub(crate) fn chars_in(s: &str, max: usize) -> bool {
+/// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them can break or
+/// hide the text around it: controls, line and paragraph separators, interlinear annotation
+/// characters, and bidi embeddings, overrides and isolates. Invisible characters such as joiners
+/// stay allowed, because emoji, Persian and Hebrew text need them; `name_key` ignores them.
+pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     let n = s.chars().take(max + 1).count();
-    (1..=max).contains(&n)
+    (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || breaks_text(c))
+}
+
+fn breaks_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
+/// Unicode's Default_Ignorable_Code_Point: characters that render as nothing by themselves.
+fn is_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Two members' names clash when this matches. It drops the characters that render as nothing
+/// and collapses whitespace, so neither can make a second name that looks like the first.
+pub(crate) fn name_key(name: &str) -> String {
+    let key: String = name
+        .chars()
+        .filter(|c| !is_ignorable(*c))
+        .flat_map(char::to_lowercase)
+        .collect();
+    key.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The direction marks LRM, RLM and ALM are invisible but reorder the emoji and punctuation
+/// around them, so a name with one could draw exactly like another member's. Titles and labels
+/// keep them, because Hebrew and Arabic text uses them.
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}')
+}
+
+/// A name a member may take: 1 to 32 characters that pass `text_ok`, no direction mark, and at
+/// least one character that is not invisible. Exported so an app can check a name before it joins.
+pub fn valid_name(name: &str) -> bool {
+    let name = name.trim();
+    text_ok(name, MAX_NAME_CHARS)
+        && !name.chars().any(is_direction_mark)
+        && !name_key(name).is_empty()
 }
 
 fn check_name(name: &str) -> Result<(), WireError> {
-    if chars_in(name.trim(), MAX_NAME_CHARS) {
+    if valid_name(name) {
         Ok(())
     } else {
-        Err(WireError::Limit("name length"))
+        Err(WireError::Limit("bad name"))
     }
 }
 
 fn check_label(label: &str) -> Result<(), WireError> {
-    if chars_in(label, MAX_LABEL_CHARS) {
+    if text_ok(label, MAX_LABEL_CHARS) {
         Ok(())
     } else {
-        Err(WireError::Limit("label length"))
+        Err(WireError::Limit("bad label"))
     }
 }
 
 fn check_title(title: &str) -> Result<(), WireError> {
-    if chars_in(title, MAX_TITLE_CHARS) {
+    if text_ok(title, MAX_TITLE_CHARS) {
         Ok(())
     } else {
-        Err(WireError::Limit("title length"))
+        Err(WireError::Limit("bad title"))
     }
 }
 
@@ -188,8 +256,12 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     if let Mode::RoundRobin { turn_ms, .. } = state.mode {
         check_turn(turn_ms)?;
     }
+    let mut names = std::collections::BTreeSet::new();
     for m in state.members.values() {
         check_name(&m.name)?;
+        if !names.insert(name_key(&m.name)) {
+            return Err(WireError::Limit("two members share a name"));
+        }
         if m.sources.len() > MAX_SOURCES_PER_MEMBER {
             return Err(WireError::Limit("too many sources"));
         }
@@ -474,14 +546,6 @@ mod tests {
     #[test]
     fn over_limit_guest_messages_are_rejected() {
         let long = |n| "x".repeat(n);
-        rejected(&GuestMsg::Hello {
-            secret: secret(),
-            name: long(33),
-        });
-        rejected(&GuestMsg::Hello {
-            secret: secret(),
-            name: "  ".into(),
-        });
         rejected(&GuestMsg::Intent(Intent::Publish(
             SourceId(0),
             info(&long(65)),
@@ -489,6 +553,14 @@ mod tests {
         rejected(&GuestMsg::Intent(Intent::Publish(SourceId(0), info(""))));
         rejected(&GuestMsg::Intent(Intent::Enqueue {
             title: long(129),
+            duration_ms: None,
+        }));
+        rejected(&GuestMsg::Intent(Intent::Publish(
+            SourceId(0),
+            info("mu\u{202E}sic"),
+        )));
+        rejected(&GuestMsg::Intent(Intent::Enqueue {
+            title: "song\u{0}".into(),
             duration_ms: None,
         }));
         rejected(&GuestMsg::Intent(Intent::SetMode(ModeKind::RoundRobin {
@@ -521,6 +593,9 @@ mod tests {
             });
         };
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "x".repeat(33));
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "a\u{2067}b".into());
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().name = "BO".into());
+        mutate(|s| s.queue[0].title = "x\u{2029}".into());
         mutate(|s| {
             let m = s.members.get_mut(&MemberIdx(1)).unwrap();
             m.sources.insert(SourceId(5), info(&"x".repeat(65)));
@@ -616,7 +691,12 @@ mod tests {
                 .collect();
             let member = Member {
                 peer: PeerId([m; 32]),
-                name: wide(MAX_NAME_CHARS),
+                // Names must differ, so the last char is a distinct 4-byte letter.
+                name: format!(
+                    "{}{}",
+                    wide(MAX_NAME_CHARS - 1),
+                    char::from_u32(0x1D400 + u32::from(m)).unwrap()
+                ),
                 sources,
                 vote: Some(key(m, 200)),
             };

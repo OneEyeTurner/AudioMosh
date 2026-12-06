@@ -91,7 +91,7 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool;   // advances round rob
 Mode rules:
 
 - **Open.** Any member may `TakeStage` any published stream. When the stage is empty or its stream is no longer published, it moves to the lowest published non-queue stream (the pick round robin uses), so a friend who starts sharing in an empty room is heard.
-- **Elected.** Each member holds at most one vote. The stage is the plurality winner. A tie keeps the current stage if it is still published, else the lowest tied stream wins.
+- **Elected.** Each member holds at most one vote. The stage is the plurality winner. A tie keeps the current stage if it is one of the tied leaders, else the lowest tied leader wins. With no votes, a still-published stage stays.
 - **RoundRobin.** The stage rotates through publishing members in `MemberIdx` order every `turn_ms`.
 - **Queue.** The stage follows the head of the queue. The entry's owner plays the file on its reserved queue source. The owner sends `TrackEnded` at the end. `Skip` pops the head. Entries of a member who leaves are dropped. Queue intents work in every mode. Only the stage following the queue needs `Queue` mode.
 
@@ -130,6 +130,8 @@ Fixed format on the wire: 48 kHz, stereo, 20 ms frames (960 samples per channel)
 
 **Receive, per stream:** `JitterBuffer` (reorders by `seq`, reports `Packet`, `Lost` or `NotYet`), Opus decode (`Lost` uses FEC from the next packet when present, else PLC), PCM queue, drift-corrected resample to the device rate, mix of all subscribed streams, SPSC ring, `cpal` output callback.
 
+**Stalls.** When more than the 200 ms target is pending in the jitter buffer after an outage or a stall, `pop` skips the older sequences and the gap before the next held packet. Playback resumes at the target delay instead of playing the backlog late, because drift correction recovers only 5 ms per second. A jump of more than 64 sequences resyncs only after the next sequence confirms it, so one stray packet cannot reset a stream.
+
 **Drift.** Sender and receiver sound cards never run at exactly the same rate. Each stream's `DriftController` reads its smoothed PCM queue fill and returns a resample ratio within ±0.5% that steers the fill back to the target. This is a pure function in the core, tested with simulated clocks that disagree by up to 0.1%.
 
 The output callback never locks, allocates or blocks.
@@ -161,9 +163,9 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 - **Transport.** iroh QUIC uses TLS 1.3 with Ed25519 endpoint keys. Traffic is end-to-end encrypted. Relays forward ciphertext only.
 - **Identity.** Each install keeps one endpoint secret key in the app config directory, so a friend's `PeerId` stays stable across sessions. The `mosh` CLI keeps a second key, `join.key`, for `join`. iroh refuses to connect an endpoint to itself, so a host and a guest on one machine need distinct keys.
 - **Joining.** A ticket is the host's endpoint address plus a random 128-bit room secret, encoded as text with a `mosh1` prefix. A guest sends the secret in `Hello`. The host compares it in constant time and closes the connection on mismatch. Anyone holding the ticket can join, so share it only with the group. The host can kick.
-- **Untrusted input.** Everything a peer sends is parsed at the boundary with size limits: control frames 256 KiB, names 32 characters, labels 64 characters, queue 200 entries, members 16. The host drops datagrams that are malformed, oversized, or for a source the sender has not published. The host caps forwarding per source at 100 packets per second, so one member cannot use fan-out to flood the room.
+- **Untrusted input.** Everything a peer sends is parsed at the boundary with size limits: control frames 256 KiB, names 32 characters, labels 64 characters, titles 128 characters, queue 200 entries, members 16. Names, labels and titles must not contain control characters, line or paragraph separators, interlinear annotation characters, or bidi embeddings, overrides and isolates, because those can break or hide the text around them. Names also must not contain the direction marks LRM, RLM and ALM, which are invisible but reorder the emoji and punctuation around them; titles and labels keep them for Hebrew and Arabic text. Other invisible characters such as joiners stay allowed, because emoji and Persian text need them. Two names clash when they match case-insensitively after removing every default-ignorable character and collapsing whitespace; a clash is refused with `NameTaken`, and a name made only of invisible characters is `BadName`. Lookalikes that need no invisible character are not detected: letters from other scripts (Cyrillic а for Latin a), composed and decomposed accents, blank-looking symbols such as U+2800, and right-to-left letters that draw in another order. The `Hello` name is not checked when the message is decoded: `join` checks it, so a bad name gets a typed `BadName`. The host drops datagrams that are malformed, oversized, or for a source the sender has not published. The host caps forwarding per source at 100 packets per second, so one member cannot use fan-out to flood the room.
 - **Files.** Peers never send file paths. A queue entry is a title and an owner. Only the owner's engine knows which local file it maps to.
-- **App shell.** Strict CSP with no remote content, no shell or filesystem plugins, and only AudioMosh's own commands in the Tauri capability list. Commands validate their arguments.
+- **App shell.** Strict CSP with no remote content, no shell or filesystem plugins, and only AudioMosh's own commands in the Tauri capability list. Commands validate their arguments. The UI draws every peer string isolated (`<bdi>`, or `unicode-bidi: isolate` with `dir="auto"`), so a name or title cannot reorder the text around it.
 
 ## Distribution
 
