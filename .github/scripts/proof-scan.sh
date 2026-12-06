@@ -11,6 +11,7 @@ dir=${1:?usage: proof-scan.sh <dir>}
 TICKET='mosh[1il|][a-z0-9]{16,}'
 PATHS='/home/|/Users/|/root/|/tmp/|runner/work|[A-Za-z]:\\Users'
 tmp=$(mktemp -d)
+mkdir "$tmp/canaries" "$tmp/frames"
 trap 'rm -r -f -- "$tmp"' EXIT
 fail=0
 
@@ -32,24 +33,24 @@ export -f ocr ocr_hit canary_read
 # 14 px, dark on light and light on dark), or the scan fails. Bodies only, so the repo holds no mosh1 string.
 CANARIES=(aqwzzrrgmaaxynod7bkrz46kgjbx7derpnsyaxopng3s oifnbi62zzl34hqzpsgreedh7ezhubkhcc7gfzrnki2a
   ntas7oh5ryvee3yf72qgu7agllttovmym2mdzqi74lox)
-: >"$tmp/canaries"
+: >"$tmp/canaries.list"
 for i in "${!CANARIES[@]}"; do
   for pt in 12 13 14; do
     for scheme in "dark #0f1117 #e5e7eb" "light #ffffff #111827"; do
       read -r name bg fg <<<"$scheme"
-      f=$tmp/canary-$i-$pt-$name.png
+      f=$tmp/canaries/canary-$i-$pt-$name.png
       convert -size 1100x200 xc:"$bg" -font DejaVu-Sans-Mono -pointsize "$pt" -fill "$fg" \
         -annotate +380+100 "mosh1${CANARIES[$i]}" "$f"
-      echo "$f" >>"$tmp/canaries"
+      echo "$f" >>"$tmp/canaries.list"
     done
   done
 done
-missed=$(xargs -P "$(nproc)" -I{} bash -c 'canary_read "$1" "$2" || basename "$1"' _ {} "$TICKET" <"$tmp/canaries")
+missed=$(xargs -P "$(nproc)" -I{} bash -c 'canary_read "$1" "$2" || basename "$1"' _ {} "$TICKET" <"$tmp/canaries.list")
 if [ -n "$missed" ]; then
   printf 'FAIL the OCR cannot read these canaries, so it cannot vouch for the images: %s\n' "$(tr '\n' ' ' <<<"$missed")"
   exit 1
 fi
-echo "PASS the OCR reads all $(wc -l <"$tmp/canaries") canaries"
+echo "PASS the OCR reads all $(wc -l <"$tmp/canaries.list") canaries"
 
 if grep -raEil "$TICKET" "$dir"; then echo "FAIL ticket text in the files above"; fail=1; fi
 if grep -raEl "$PATHS" "$dir"; then echo "FAIL a local path in the files above"; fail=1; fi
@@ -59,9 +60,9 @@ for f in "$dir"/*.png; do [ -e "$f" ] && echo "$f" >>"$tmp/list"; done
 for g in "$dir"/*.gif; do
   [ -e "$g" ] || continue
   # mpdecimate drops frames that barely differ from the one before, so a long static stretch costs one OCR.
-  ffmpeg -nostdin -loglevel error -i "$g" -vf mpdecimate -fps_mode vfr "$tmp/$(basename "$g" .gif)-%05d.png" || fail=1
+  ffmpeg -nostdin -loglevel error -i "$g" -vf mpdecimate -fps_mode vfr "$tmp/frames/$(basename "$g" .gif)-%05d.png" || fail=1
 done
-for f in "$tmp"/*-[0-9]*.png; do [ -e "$f" ] && echo "$f" >>"$tmp/list"; done
+for f in "$tmp"/frames/*.png; do [ -e "$f" ] && echo "$f" >>"$tmp/list"; done
 hits=$(xargs -P "$(nproc)" -I{} bash -c 'ocr_hit "$1" "$2"' _ {} "$TICKET" <"$tmp/list")
 if [ -n "$hits" ]; then
   printf 'FAIL OCR found ticket text in, or could not read: %s\n' "$hits"
