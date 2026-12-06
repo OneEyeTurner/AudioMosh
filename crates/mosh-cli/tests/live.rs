@@ -30,48 +30,56 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The P6 plan's commands, with no `--identity`, as a user on one machine runs them.
-fn two_processes(relays: &str) {
-    let dir = std::env::temp_dir().join(format!("mosh-live-{}-{relays}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let wav = dir.join("out.wav");
+/// A running `mosh host` and the ticket it printed.
+struct Host {
+    proc: KillOnDrop,
+    stdout: BufReader<std::process::ChildStdout>,
+    ticket: String,
+}
 
-    let mut host = KillOnDrop(
-        mosh(&dir)
-            .args([
-                "host",
-                "--name",
-                "host",
-                "--publish",
-                "tone:440",
-                "--output",
-                "none",
-                "--relays",
-                relays,
-            ])
+fn start_host(dir: &Path, relays: &str, extra: &[&str]) -> Host {
+    let mut proc = KillOnDrop(
+        mosh(dir)
+            .args(["host", "--name", "host", "--output", "none"])
+            .args(["--relays", relays])
+            .args(extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let mut out = BufReader::new(host.0.stdout.take().unwrap());
+    let mut stdout = BufReader::new(proc.0.stdout.take().unwrap());
     let mut line = String::new();
-    out.read_line(&mut line).unwrap();
+    stdout.read_line(&mut line).unwrap();
     let ticket = line
         .trim()
         .strip_prefix("ticket: ")
         .expect("ticket line")
         .to_owned();
     assert!(ticket.starts_with("mosh1"));
+    Host {
+        proc,
+        stdout,
+        ticket,
+    }
+}
 
-    // Through stdin, so the room secret stays out of the guest's argv.
+/// A guest that records the room to `wav` for `secs`. The ticket goes through stdin, so the room
+/// secret stays out of the guest's argv.
+fn run_guest(
+    dir: &Path,
+    host: &Host,
+    relays: &str,
+    wav: &Path,
+    secs: &str,
+) -> std::process::Output {
     let (ticket_in, mut ticket_out) = std::io::pipe().unwrap();
-    writeln!(ticket_out, "{ticket}").unwrap();
+    writeln!(ticket_out, "{}", host.ticket).unwrap();
     drop(ticket_out);
-    let guest = mosh(&dir)
+    let guest = mosh(dir)
         .args(["join", "-", "--name", "guest"])
         .args(["--output", &format!("wav:{}", wav.display())])
-        .args(["--duration", DURATION, "--relays", relays])
+        .args(["--duration", secs, "--relays", relays])
         .stdin(ticket_in)
         .output()
         .unwrap();
@@ -81,22 +89,39 @@ fn two_processes(relays: &str) {
         String::from_utf8_lossy(&guest.stderr)
     );
     assert!(guest.stdout.is_empty(), "guest prints nothing on stdout");
+    guest
+}
 
+/// Stops the host with Ctrl-C and returns its stderr. It printed one stdout line only.
+fn stop_host(mut host: Host) -> String {
     Command::new("kill")
-        .args(["-INT", &host.0.id().to_string()])
+        .args(["-INT", &host.proc.0.id().to_string()])
         .status()
         .unwrap();
     let mut rest = String::new();
-    out.read_to_string(&mut rest).unwrap();
-    let mut host_err = String::new();
-    host.0
+    host.stdout.read_to_string(&mut rest).unwrap();
+    let mut err = String::new();
+    host.proc
+        .0
         .stderr
         .take()
         .unwrap()
-        .read_to_string(&mut host_err)
+        .read_to_string(&mut err)
         .unwrap();
-    assert!(host.0.wait().unwrap().success(), "{host_err}");
+    assert!(host.proc.0.wait().unwrap().success(), "{err}");
     assert_eq!(rest, "", "host prints one stdout line only");
+    err
+}
+
+/// The P6 plan's commands, with no `--identity`, as a user on one machine runs them.
+fn two_processes(relays: &str) {
+    let dir = std::env::temp_dir().join(format!("mosh-live-{}-{relays}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("out.wav");
+    let host = start_host(&dir, relays, &["--publish", "tone:440"]);
+    let guest = run_guest(&dir, &host, relays, &wav, DURATION);
+    let ticket = host.ticket.clone();
+    let host_err = stop_host(host);
     for log in [
         &host_err,
         &String::from_utf8_lossy(&guest.stderr).into_owned(),
@@ -158,4 +183,60 @@ fn too_many_sources_is_an_argument_error() {
     assert_eq!(out.status.code(), Some(2), "a usage error");
     assert!(out.stdout.is_empty(), "no room was opened");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--publish"));
+}
+
+/// The P11 plan's commands: the host queues a 440 Hz and a 660 Hz file, the guest records both.
+#[test]
+#[ignore = "12 s, spawns two processes"]
+fn queued_files_play_in_order() {
+    let dir = std::env::temp_dir().join(format!("mosh-queue-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    wavcheck::write_tone(&a, 440.0, 3.0);
+    wavcheck::write_tone(&b, 660.0, 3.0);
+    let host = start_host(
+        &dir,
+        "disabled",
+        &[
+            "--mode",
+            "queue",
+            "--queue",
+            a.to_str().unwrap(),
+            "--queue",
+            b.to_str().unwrap(),
+        ],
+    );
+    let wav = dir.join("out.wav");
+    let guest = run_guest(&dir, &host, "disabled", &wav, "10");
+    stop_host(host);
+    let w = wavcheck::read(&wav);
+    let first = w.first_sound(0.01).expect("the WAV holds no sound");
+    // Cut at the track length from the first sound, away from the edges, and measure each half.
+    let seg = |from: f64, to: f64| wavcheck::Wav {
+        samples: w.samples
+            [(first + (from * 48_000.0) as usize) * 2..(first + (to * 48_000.0) as usize) * 2]
+            .to_vec(),
+    };
+    let (one, two) = (seg(0.5, 2.5), seg(3.5, 5.5));
+    let (hz1, hz2) = (one.frequency(0), two.frequency(0));
+    let gap = w.longest_zero_run_ms(first);
+    println!(
+        "first sound at {:.0} ms, first track {hz1:.2} Hz, second {hz2:.2} Hz, longest zero run {gap:.1} ms\n{}",
+        first as f64 / 48.0,
+        String::from_utf8_lossy(&guest.stderr)
+    );
+    assert!((hz1 - 440.0).abs() < 1.0, "first track {hz1} Hz");
+    assert!((hz2 - 660.0).abs() < 1.0, "second track {hz2} Hz");
+    assert!(
+        one.amplitude_at(660.0) < 0.02 && two.amplitude_at(440.0) < 0.02,
+        "tones overlap"
+    );
+    let end = first + 6 * 48_000;
+    assert!(
+        w.samples[(end + 48_000) * 2..]
+            .iter()
+            .all(|s| s.abs() < 0.001),
+        "sound after both files ended"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

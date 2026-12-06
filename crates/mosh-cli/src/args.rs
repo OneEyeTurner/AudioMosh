@@ -68,6 +68,10 @@ pub struct Common {
     /// tone:<hz>, app:<name>, everything or device[:<name>]. Repeatable.
     #[arg(long, value_parser = parse_publish)]
     pub publish: Vec<Publish>,
+    /// An audio file to add to the room's queue once joined. Repeatable, played in order. The
+    /// queue plays when the host runs `--mode queue`.
+    #[arg(long, value_name = "FILE")]
+    pub queue: Vec<PathBuf>,
     /// stage, solo:<member>:<source> or mix.
     #[arg(long, value_parser = parse_listen, default_value = "stage")]
     pub listen: Listen,
@@ -370,6 +374,18 @@ mod tests {
         assert_eq!(common.publish.len(), 2);
         assert_eq!(common.listen, Listen::Stage);
         assert_eq!(common.duration, Some(Duration::from_secs(5)));
+        let c = Cli::try_parse_from([
+            "mosh", "host", "--mode", "queue", "--queue", "a.wav", "--queue", "b.mp3",
+        ])
+        .unwrap();
+        let Cmd::Host { mode, common } = c.cmd else {
+            panic!()
+        };
+        assert_eq!(mode, ModeKind::Queue);
+        assert_eq!(
+            common.queue,
+            [PathBuf::from("a.wav"), PathBuf::from("b.mp3")]
+        );
         let c = Cli::try_parse_from(["mosh", "join", "mosh1abc", "--listen", "mix"]).unwrap();
         let Cmd::Join { ticket, common } = c.cmd else {
             panic!()
