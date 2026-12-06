@@ -596,6 +596,29 @@ mod tests {
         );
     }
 
+    /// Process loopback streams even when nothing plays, so this runs on a CI runner with no
+    /// sound card. A real tone is the `live` tests' job.
+    #[test]
+    fn everything_except_audiomosh_streams_and_stops_on_drop() {
+        let target = CaptureTarget::EverythingExcept(super::super::default_exclusions());
+        let mut cap = match super::super::open(target) {
+            Ok(cap) => cap,
+            Err(CaptureError::Unsupported) => return, // Windows before build 20348
+            Err(e) => panic!("{e}"),
+        };
+        let (mut got, end) = (Vec::new(), Instant::now() + Duration::from_secs(5));
+        while got.len() < 48_000 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+            cap.read(&mut got);
+        }
+        assert!(got.len() >= 48_000, "only {} samples", got.len());
+        assert!(cap.is_running());
+        assert_eq!(cap.dropped(), 0);
+        let dropping = Instant::now();
+        drop(cap);
+        assert!(dropping.elapsed() < Duration::from_secs(2));
+    }
+
     /// Tests that capture a real tone through the real audio engine. They are audible and need a
     /// Windows build that supports process loopback, so friends run them, not CI:
     ///
@@ -611,10 +634,6 @@ mod tests {
     mod live {
         use super::super::super::{AppMatch, CaptureTarget, open};
         use super::super::list_apps;
-        use super::super::{
-            CLSCTX_ALL, CoCreateInstance, Com, IMMDeviceEnumerator, IUnknown, MMDeviceEnumerator,
-            eMultimedia, eRender,
-        };
         use crate::codec::testutil::{left, peak};
         use std::process::{Child, Command};
         use std::time::{Duration, Instant};
@@ -675,15 +694,7 @@ mod tests {
                     if sessions >= tones.len() {
                         return players;
                     }
-                    assert!(
-                        Instant::now() < end,
-                        "powershell never played a sound ({:?})",
-                        players
-                            .0
-                            .iter_mut()
-                            .map(|p| p.try_wait())
-                            .collect::<Vec<_>>()
-                    );
+                    assert!(Instant::now() < end, "powershell never played a sound");
                     std::thread::sleep(Duration::from_millis(500));
                 }
             }
@@ -736,7 +747,9 @@ mod tests {
             }
         }
 
-        fn one_app() {
+        #[test]
+        #[ignore]
+        fn captures_one_app_by_its_binary() {
             let heard = hear(
                 CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]),
                 &[440.0],
@@ -744,100 +757,22 @@ mod tests {
             assert_heard(&[440.0], &heard);
         }
 
-        fn everything_except_audiomosh() {
+        #[test]
+        #[ignore]
+        fn captures_everything_except_audiomosh_hears_the_tone() {
             let heard = hear(CaptureTarget::EverythingExcept(vec![]), &[440.0]);
             assert_heard(&[440.0], &heard);
         }
 
         /// Two PowerShell processes match one binary, so this captures both and mixes them.
-        fn two_apps() {
+        #[test]
+        #[ignore]
+        fn mixes_two_apps() {
             let heard = hear(
                 CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]),
                 &[440.0, 660.0],
             );
             assert_heard(&[440.0, 660.0], &heard);
-        }
-
-        #[test]
-        #[ignore]
-        fn captures_one_app_by_its_binary() {
-            one_app();
-        }
-
-        #[test]
-        #[ignore]
-        fn captures_everything_except_audiomosh_hears_the_tone() {
-            everything_except_audiomosh();
-        }
-
-        #[test]
-        #[ignore]
-        fn mixes_two_apps() {
-            two_apps();
-        }
-
-        /// TEMPORARY: what the runner has for audio.
-        fn diag() -> String {
-            let out = Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "Start-Service Audiosrv; Start-Sleep 2; (Get-Service Audiosrv).Status; \
-                     Get-CimInstance Win32_SoundDevice | Format-List Name,Status; \
-                     Get-PnpDevice -Class AudioEndpoint | Format-List FriendlyName,Status",
-                ])
-                .output()
-                .expect("powershell");
-            let endpoint = std::thread::spawn(|| {
-                let _com = Com::init().unwrap();
-                // SAFETY: COM is initialized on this thread, and the call is on an interface it returned.
-                unsafe {
-                    let e: IMMDeviceEnumerator =
-                        CoCreateInstance(&MMDeviceEnumerator, None::<&IUnknown>, CLSCTX_ALL)
-                            .unwrap();
-                    format!(
-                        "{:?}",
-                        e.GetDefaultAudioEndpoint(eRender, eMultimedia)
-                            .map(|_| "present")
-                    )
-                }
-            })
-            .join();
-            format!(
-                "{}{}\nendpoint: {endpoint:?}\n",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-        }
-
-        /// TEMPORARY, removed before the PR: runs the live tests on the runner and fails with the report.
-        #[test]
-        fn probe_live() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut r = diag();
-                for (name, f) in [
-                    ("one app", one_app as fn()),
-                    ("everything except", everything_except_audiomosh as fn()),
-                    ("two apps", two_apps as fn()),
-                ] {
-                    let verdict = match std::panic::catch_unwind(f) {
-                        Ok(()) => "ok".to_owned(),
-                        Err(e) => e
-                            .downcast_ref::<String>()
-                            .cloned()
-                            .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                            .unwrap_or_else(|| "panicked".into()),
-                    };
-                    r += &format!("{name}: {verdict}\n");
-                }
-                let _ = tx.send(r);
-            });
-            let r = rx
-                .recv_timeout(Duration::from_secs(240))
-                .unwrap_or_else(|_| "probe timed out".into());
-            panic!("PROBE LIVE\n{r}");
         }
     }
 }
