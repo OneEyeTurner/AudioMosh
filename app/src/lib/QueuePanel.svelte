@@ -17,7 +17,7 @@
   <div class="head">
     <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if v.queue.length}<span class="sr-only">, {v.queue.length === 1 ? "1 track" : `${v.queue.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{v.queue.length}</span>{/if}</h2>
     <div class="actions">
-      <button class="btn btn-sm" data-testid="queue-skip" disabled={!live || !v.queue.length} onclick={() => void store.intent({ kind: "skip" })}><Icon name="skip" size={14} />Skip</button>
+      <button class="btn btn-sm" data-testid="queue-skip" disabled={!live || !v.queue.length} onclick={() => void store.intent({ kind: "skip", id: v.queue[0].id })}><Icon name="skip" size={14} />Skip</button>
       <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
         {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}
       </button>
@@ -39,7 +39,7 @@
           </span>
           {#if current}<span class="chip chip-you" data-testid="queue-current">On stage</span>{/if}
           <span class="num muted dur">{fmtDuration(q.durationMs)}</span>
-          {#if q.owner === v.me}
+          {#if q.owner === v.me || v.me === v.host}
             <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
           {:else}
             <span class="icon-btn spacer" aria-hidden="true"></span>

@@ -160,7 +160,7 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
     // A session starts on the stage. Listen to nothing first, so the first stage subscribe meets
     // the full queue.
     g.listen(Listen::Solo(key(MemberIdx(9), 9)));
-    let flood = || (0..1_000).for_each(|_| g.room().intent(Intent::Skip));
+    let flood = || (0..1_000).for_each(|_| g.room().intent(Intent::Skip(0)));
     flood();
     tokio::time::sleep(SETTLE).await;
     // Refill what the guest task wrote before it stalled, so the subscribe finds the queue full.

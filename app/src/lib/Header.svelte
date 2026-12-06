@@ -12,17 +12,19 @@
     { kind: "queue", label: "Queue" },
   ];
   const mode = $derived(store.view?.mode.kind);
+  const isHost = $derived(store.view?.me === store.view?.host);
 </script>
 
 <header class="header">
   <div class="group">
   <Wordmark />
-  <div class="seg" role="group" aria-label="Room mode">
+  <div class="seg" role="group" aria-label="Room mode" aria-describedby={isHost ? undefined : "mode-why"}>
     {#each MODES as m (m.kind)}
-      <button data-testid={`mode-${m.kind}`} aria-pressed={mode === m.kind} onclick={() => void store.setMode(m.kind)}>{m.label}</button>
+      <button data-testid={`mode-${m.kind}`} aria-pressed={mode === m.kind} disabled={!isHost} onclick={() => void store.setMode(m.kind)}>{m.label}</button>
     {/each}
   </div>
-  {#if mode === "roundRobin"}
+  {#if !isHost}<span class="muted" id="mode-why" data-testid="mode-why">The host sets the mode</span>{/if}
+  {#if mode === "roundRobin" && isHost}
     <label class="turn">
       <span class="muted">Turn</span>
       <input

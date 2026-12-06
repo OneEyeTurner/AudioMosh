@@ -171,6 +171,9 @@ run_app_joins() {
   sleep 0.5
   check "B app exit 0" "$rc" "exit $rc"
   grep -q '^E2E JOINED' "$log"; check "B app joined the room" $?
+  grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
+  grep -q '^E2E MODE_REFUSED toasts=.*Only the host can change the mode\..* mode=open$' "$log"
+  check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
   local st; st=$(grep '^E2E STATS' "$log")
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
   check "B app received packets, no underruns, one stream" $? "$st"
@@ -179,7 +182,7 @@ run_app_joins() {
   tone "B app heard mosh host" "$OUT/b-app.wav" 440
 }
 
-# Run C: the app hosts in Queue mode and queues a generated WAV through `enqueue_files`, `mosh join` records the stage.
+# Run C: the app hosts in Queue mode and queues a generated WAV through `enqueue_files`, `mosh join` queues it once and records the stage.
 run_app_queues() {
   say "--- C: app queues a file in Queue mode, mosh joins and records"
   local log=$OUT/c-app.log track=$OUT/c-track.wav; : >"$log"
@@ -197,7 +200,7 @@ PY
   wait_for 60 has_file "$SECRET/c.ticket"; check "C app hosted (ticket issued)" $?
   [ -s "$SECRET/c.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/c-join.wav" "$SECRET/c.ticket" /dev/null "$OUT/c-join.err" \
-    join - --name guest --identity "$SECRET/c-guest.key" --listen stage --relays disabled --duration 12
+    join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot c-queue
   wait "$app"; local rc=$?
@@ -211,7 +214,10 @@ PY
   grep -q '^E2E SKIP outside=true queue=false$' "$log"; check "C Skip works only in Queue mode" $? "$(grep '^E2E SKIP' "$log")"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "C app sent packets" $? "$(grep '^E2E STATS' "$log")"
   grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
-  grep -q '^E2E REMOVABLE 3$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed all 3 own entries" $?
+  grep -q '^E2E ORDER 0,0,1,0$' "$log"; check "C the guest's track lands behind the host's next one" $? "$(grep '^E2E ORDER' "$log")"
+  grep -q '^E2E HOST_REMOVED button=true gone=true$' "$log"; check "C the host removes the guest's entry" $? "$(grep '^E2E HOST_REMOVED' "$log")"
+  grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on one track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
+  grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
   grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
   tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
 }

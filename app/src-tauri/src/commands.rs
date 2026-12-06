@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::playback;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::room::{Intent, SourceInfo, SourceKind};
+use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::{
     Listen, NotListed, Output, Relays, Room, RoomEvent, RoomTicket, Session, SourceInput, bind,
@@ -556,9 +556,10 @@ pub async fn enqueue_files(state: State<'_, AppState>, paths: Vec<String>) -> Re
     enqueue_paths(&state, paths).await
 }
 
-/// Stops once the user leaves the room or the host fails to list an entry, and reports each file
-/// left as not added. Otherwise a dead room would hold the batch for 5 s per file, and the old
-/// session would go on queuing in a room the user already left.
+/// Stops once the user leaves the room, the queue or the user's share of it is full, or the host
+/// fails to list an entry, and reports each file left as not added. Otherwise a dead room would
+/// hold the batch for 5 s per file, and the old session would go on queuing in a room the user
+/// already left.
 async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>> {
     if paths.len() > MAX_QUEUE {
         return Err(format!("Add at most {MAX_QUEUE} files at a time."));
@@ -589,14 +590,17 @@ async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>>
                         .chain()
                         .nth(1)
                         .map_or_else(|| e.to_string(), ToString::to_string);
-                    (format!("{name}: {why}"), e.is::<NotListed>())
+                    (
+                        format!("{name}: {why}"),
+                        e.is::<NotListed>() || e.is::<Reject>(),
+                    )
                 })
             }
             Err(msg) => Err((msg, false)),
         };
-        if let Err((line, unlisted)) = outcome {
+        if let Err((line, stop)) = outcome {
             failed.push(line);
-            if unlisted {
+            if stop {
                 break;
             }
         }
@@ -672,7 +676,9 @@ pub enum IntentSpec {
     Vote {
         key: Option<KeyView>,
     },
-    Skip,
+    Skip {
+        id: u32,
+    },
     RemoveQueued {
         id: u32,
     },
@@ -686,7 +692,7 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
             Intent::TakeStage(KeyView { member, source }.into())
         }
         IntentSpec::Vote { key } => Intent::Vote(key.map(Into::into)),
-        IntentSpec::Skip => Intent::Skip,
+        IntentSpec::Skip { id } => Intent::Skip(id),
         IntentSpec::RemoveQueued { id } => Intent::RemoveQueued(id),
     };
     let (session, _) = current(&state).await?;
@@ -858,6 +864,8 @@ mod tests {
                 turn_ms: Some(30_000)
             }
         ));
+        let skip: IntentSpec = serde_json::from_str(r#"{"kind":"skip","id":7}"#).unwrap();
+        assert!(matches!(skip, IntentSpec::Skip { id: 7 }));
         let vote: IntentSpec = serde_json::from_str(r#"{"kind":"vote","key":null}"#).unwrap();
         assert!(matches!(vote, IntentSpec::Vote { key: None }));
         let solo: ListenSpec =
@@ -953,6 +961,18 @@ mod tests {
         assert_eq!(failed[1..], ["song.wav: not added", "song.wav: not added"]);
         // One 5 s wait, not one per file.
         assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_batch_stops_at_the_members_share_of_the_queue() {
+        let (dir, paths) = wavs("share", 103);
+        let (host, state) = guest_in_slot(&dir).await;
+        let failed = enqueue_paths(&state, paths).await.unwrap();
+        // Two members, so the guest's share is 100 entries.
+        assert_eq!(host.state().borrow().queue.len(), 100);
+        assert!(failed[0].contains("share"), "{failed:?}");
+        assert_eq!(failed[1..], ["song.wav: not added", "song.wav: not added"]);
+        host.leave().await;
     }
 
     #[tokio::test]

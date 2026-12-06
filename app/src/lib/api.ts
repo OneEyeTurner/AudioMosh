@@ -45,7 +45,7 @@ export type Intent =
   | { kind: "setMode"; mode: ModeKind; turnMs?: number }
   | { kind: "takeStage"; member: number; source: number }
   | { kind: "vote"; key: KeyView | null }
-  | { kind: "skip" }
+  | { kind: "skip"; id: number }
   | { kind: "removeQueued"; id: number };
 
 export interface StreamStats {

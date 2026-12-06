@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::room::{Intent, Mode, RoomState, SourceInfo, SourceKind};
-use mosh_core::wire::{MAX_LABEL_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
+use mosh_core::room::{Intent, Mode, RoomState, SourceInfo, SourceKind, may_enqueue};
+use mosh_core::wire::{MAX_LABEL_CHARS, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
 
 use super::{AbortOnDrop, PUBLISH_WAIT, Worker, retire};
@@ -184,10 +184,7 @@ impl Queue {
             .await?
             .with_context(|| format!("cannot queue {}", path.display()))?;
         let _one = self.one_at_a_time.lock().await;
-        ensure!(
-            room.state().borrow().queue.len() < MAX_QUEUE,
-            "the queue is full"
-        );
+        may_enqueue(&room.state().borrow(), room.me())?;
         let ticket = {
             let mut inner = self.files.lock();
             inner.next_ticket += 1;
@@ -411,6 +408,36 @@ mod tests {
     }
 
     const ME: MemberIdx = MemberIdx(1);
+
+    fn add(s: &mut RoomState, who: u8) -> u32 {
+        let id = s.next_queue_id;
+        let track = Intent::Enqueue {
+            title: "t".into(),
+            duration_ms: None,
+        };
+        apply(s, MemberIdx(who), track, 0).unwrap();
+        id
+    }
+
+    #[test]
+    fn my_entries_slotted_between_others_take_the_paths_in_order() {
+        let mut s = state(ModeKind::Queue, &[]);
+        for _ in 0..5 {
+            add(&mut s, 0);
+        }
+        let mut i = pending(&["a", "b", "c"]);
+        let a = add(&mut s, 1);
+        let b = add(&mut s, 1);
+        assert!(i.sync(&s, ME).is_empty());
+        let c = add(&mut s, 1);
+        assert!(i.sync(&s, ME).is_empty());
+        // The reducer slots each of mine between the other member's entries, not at the end.
+        let owners: Vec<u8> = s.queue.iter().map(|e| e.owner.0).collect();
+        assert_eq!(owners, [0, 0, 1, 0, 1, 0, 1, 0]);
+        for (id, path) in [(a, "a"), (b, "b"), (c, "c")] {
+            assert_eq!(i.my_paths[&id].as_deref(), Some(Path::new(path)));
+        }
+    }
 
     #[test]
     fn my_new_entries_take_the_pending_paths_in_order() {
