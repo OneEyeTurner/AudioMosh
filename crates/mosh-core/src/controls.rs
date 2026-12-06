@@ -1,0 +1,291 @@
+//! What the stage offers the member looking at it, derived from the room state alone.
+//!
+//! The stage bar draws only the controls a [`StageControls`] allows. Each flag is either an intent
+//! the host accepts from this member right now, or a local setting that changes what this member
+//! hears. Live audio plays as it is captured, so nothing can retime it. A queued track is decoded
+//! from a file on its owner's machine, so later speed, pitch and effects controls belong to queued
+//! tracks only: they add a flag here and a control in the bar.
+
+use crate::ids::{MemberIdx, SourceId, StreamKey};
+use crate::room::{HOST_IDX, Mode, RoomState};
+
+/// What kind of stream is on stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageKind {
+    /// A member's live share: apps, the system mix or a device. It plays in real time only.
+    Live,
+    /// A member's queued track, decoded from a file on the owner's machine.
+    Queued,
+}
+
+/// Who is looking at the stage, relative to it. The owner of the stage stream counts as its
+/// owner even when it is the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Owner,
+    Host,
+    Guest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageControls {
+    pub key: StreamKey,
+    pub kind: StageKind,
+    pub role: Role,
+    /// The queue entry on stage: the head, while the room is in Queue mode and the stage is its
+    /// owner's queue source.
+    pub entry: Option<u32>,
+    /// The host accepts `Intent::Skip` from this member, and it ends the entry on stage.
+    pub skip: bool,
+    /// This member hears the stream when it listens to the stage, so a local volume changes
+    /// what it hears. A member never hears its own live share.
+    pub volume: bool,
+}
+
+/// The controls `me` may use on the stage. `None` when nothing is on stage or `me` is not in the
+/// room.
+pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls> {
+    let key = state.stage.filter(|k| state.is_published(*k))?;
+    if !state.members.contains_key(&me) {
+        return None;
+    }
+    // By source, not by the kind a member claims: only the queue task sends on the queue source.
+    let kind = if key.source == SourceId::QUEUE {
+        StageKind::Queued
+    } else {
+        StageKind::Live
+    };
+    let role = if key.member == me {
+        Role::Owner
+    } else if me == HOST_IDX {
+        Role::Host
+    } else {
+        Role::Guest
+    };
+    let entry = state
+        .queue
+        .first()
+        .filter(|e| kind == StageKind::Queued && state.mode == Mode::Queue && e.owner == key.member)
+        .map(|e| e.id);
+    Some(StageControls {
+        key,
+        kind,
+        role,
+        entry,
+        // Any member may skip in Queue mode, and Skip pops the head, which is the entry on stage.
+        skip: entry.is_some(),
+        volume: key.audible_to(me),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::PeerId;
+    use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join, leave, tick};
+    use proptest::prelude::*;
+
+    fn key(m: u8, s: u8) -> StreamKey {
+        StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(s),
+        }
+    }
+
+    fn go(s: &mut RoomState, who: u8, intent: Intent) {
+        apply(s, MemberIdx(who), intent, 0).unwrap();
+    }
+
+    fn publish(s: &mut RoomState, who: u8, src: u8, kind: SourceKind) {
+        let info = SourceInfo {
+            label: "x".into(),
+            kind,
+        };
+        go(s, who, Intent::Publish(SourceId(src), info));
+    }
+
+    fn enqueue(s: &mut RoomState, who: u8) {
+        let title = "song".into();
+        go(
+            s,
+            who,
+            Intent::Enqueue {
+                title,
+                duration_ms: Some(1000),
+            },
+        );
+    }
+
+    /// Members 0 (the host), 1 and 2.
+    fn room() -> RoomState {
+        let mut s = RoomState::default();
+        for i in 0..3 {
+            join(&mut s, PeerId([i; 32]), format!("m{i}")).unwrap();
+        }
+        s
+    }
+
+    fn controls(s: &RoomState, me: u8) -> StageControls {
+        stage_controls(s, MemberIdx(me)).expect("something is on stage")
+    }
+
+    #[test]
+    fn nothing_on_stage_offers_nothing() {
+        assert_eq!(stage_controls(&room(), MemberIdx(1)), None);
+    }
+
+    #[test]
+    fn a_live_share_is_live_and_only_others_get_a_volume() {
+        let mut s = room();
+        publish(&mut s, 1, 0, SourceKind::Apps);
+        assert_eq!(s.stage, Some(key(1, 0)), "Open mode stages the first share");
+        let theirs = controls(&s, 2);
+        assert_eq!(
+            theirs,
+            StageControls {
+                key: key(1, 0),
+                kind: StageKind::Live,
+                role: Role::Guest,
+                entry: None,
+                skip: false,
+                volume: true,
+            }
+        );
+        let mine = controls(&s, 1);
+        assert_eq!((mine.role, mine.volume), (Role::Owner, false));
+        assert_eq!(controls(&s, 0).role, Role::Host);
+    }
+
+    #[test]
+    fn a_live_share_stays_live_whatever_kind_it_claims() {
+        let mut s = room();
+        publish(&mut s, 1, 3, SourceKind::File);
+        assert_eq!(controls(&s, 2).kind, StageKind::Live);
+    }
+
+    #[test]
+    fn a_queued_track_in_queue_mode_can_be_skipped_by_anyone() {
+        let mut s = room();
+        go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
+        enqueue(&mut s, 1);
+        publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
+        let head = s.queue[0].id;
+        for (me, role) in [(0, Role::Host), (1, Role::Owner), (2, Role::Guest)] {
+            let c = controls(&s, me);
+            assert_eq!(c.kind, StageKind::Queued, "member {me}");
+            assert_eq!(c.role, role, "member {me}");
+            assert_eq!(c.entry, Some(head), "member {me}");
+            assert!(c.skip, "member {me}");
+            assert!(
+                c.volume,
+                "member {me}: the owner hears its own queued track"
+            );
+        }
+    }
+
+    #[test]
+    fn a_queue_source_outside_queue_mode_has_no_entry_to_skip() {
+        let mut s = room();
+        enqueue(&mut s, 1);
+        publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
+        go(&mut s, 2, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
+        let c = controls(&s, 2);
+        assert_eq!((c.kind, c.entry, c.skip), (StageKind::Queued, None, false));
+    }
+
+    #[test]
+    fn a_member_outside_the_room_sees_no_controls() {
+        let mut s = room();
+        publish(&mut s, 1, 0, SourceKind::Apps);
+        leave(&mut s, MemberIdx(2));
+        assert_eq!(stage_controls(&s, MemberIdx(2)), None);
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Join(u8),
+        Leave(u8),
+        Apply(u8, Intent),
+        Tick,
+    }
+
+    fn arb_op() -> impl Strategy<Value = (u64, Op)> {
+        let src = prop_oneof![0u8..2, Just(255u8)].prop_map(SourceId);
+        let kind = prop_oneof![Just(SourceKind::Apps), Just(SourceKind::File)];
+        let intent = prop_oneof![
+            (src.clone(), kind).prop_map(|(i, kind)| Intent::Publish(
+                i,
+                SourceInfo {
+                    label: "x".into(),
+                    kind
+                }
+            )),
+            src.clone().prop_map(Intent::Unpublish),
+            prop_oneof![
+                Just(ModeKind::Open),
+                Just(ModeKind::Elected),
+                Just(ModeKind::Queue),
+                Just(ModeKind::RoundRobin { turn_ms: 10_000 }),
+            ]
+            .prop_map(Intent::SetMode),
+            (0u8..4, src).prop_map(|(m, s)| Intent::TakeStage(StreamKey {
+                member: MemberIdx(m),
+                source: s
+            })),
+            Just(Intent::Enqueue {
+                title: "t".into(),
+                duration_ms: None
+            }),
+            (0u32..6).prop_map(Intent::RemoveQueued),
+            Just(Intent::Skip),
+            (0u32..6).prop_map(Intent::TrackEnded),
+        ];
+        let op = prop_oneof![
+            (0u8..6).prop_map(Op::Join),
+            (1u8..4).prop_map(Op::Leave),
+            (0u8..4, intent).prop_map(|(m, i)| Op::Apply(m, i)),
+            Just(Op::Tick),
+        ];
+        (0u64..12_000, op)
+    }
+
+    proptest! {
+        /// The bar offers Skip exactly when the host would take it and it would end the entry
+        /// on stage, and a volume exactly when the member hears the stream.
+        #[test]
+        fn controls_match_what_the_room_accepts(ops in proptest::collection::vec(arb_op(), 1..80)) {
+            let mut s = RoomState::default();
+            let mut now = 0;
+            for (dt, op) in ops {
+                now += dt;
+                match op {
+                    Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}")); }
+                    Op::Leave(m) => leave(&mut s, MemberIdx(m)),
+                    Op::Apply(m, i) => { let _ = apply(&mut s, MemberIdx(m), i, now); }
+                    Op::Tick => { tick(&mut s, now); }
+                }
+                for me in (0..4).map(MemberIdx) {
+                    let c = stage_controls(&s, me);
+                    let in_room = s.members.contains_key(&me);
+                    prop_assert_eq!(c.is_some(), in_room && s.stage.is_some());
+                    let Some(c) = c else { continue };
+                    prop_assert_eq!(Some(c.key), s.stage);
+                    prop_assert_eq!(c.volume, c.key.audible_to(me));
+                    let mut after = s.clone();
+                    let skipped = apply(&mut after, me, Intent::Skip, now).is_ok();
+                    if c.skip {
+                        prop_assert!(skipped, "Skip offered but refused");
+                        let gone = s.queue.first().map(|e| e.id);
+                        prop_assert_eq!(c.entry, gone, "Skip would end another entry");
+                    }
+                    if c.entry.is_some() {
+                        prop_assert_eq!(c.skip, skipped, "Skip allowed but not offered");
+                    }
+                    if c.kind == StageKind::Live {
+                        prop_assert!(c.entry.is_none() && !c.skip);
+                    }
+                }
+            }
+        }
+    }
+}

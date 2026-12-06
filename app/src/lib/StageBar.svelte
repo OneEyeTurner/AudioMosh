@@ -1,0 +1,69 @@
+<script lang="ts">
+  import type { NowPlayingView } from "./api";
+  import { store } from "./store.svelte";
+  import { vars, refocus } from "./actions";
+  import { fmtDuration, fmtElapsed } from "./util";
+  import Icon from "./Icon.svelte";
+  import VolumeSlider from "./VolumeSlider.svelte";
+
+  // Draws only what `np.can` allows. Later controls (seek, speed, pitch, effects) arrive as new
+  // flags in `can`, set only for queued tracks, and a control here for each.
+  let { np, ownerName }: { np: NowPlayingView; ownerName: string } = $props();
+
+  const live = $derived(np.kind === "live");
+  // The local volume changes what you hear only while you hear the stage.
+  const hearing = $derived(
+    np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
+  );
+  const since = $derived(store.stageTrack?.entry === np.entry ? (store.stageTrack?.since ?? null) : null);
+  const total = $derived(np.entry === null ? null : np.durationMs);
+
+  let now = $state(performance.now());
+  $effect(() => {
+    if (since === null) return;
+    now = performance.now();
+    const t = setInterval(() => (now = performance.now()), 500);
+    return () => clearInterval(t);
+  });
+  const elapsed = $derived(since === null ? null : Math.max(0, Math.min(now - since, total ?? Infinity)));
+  const done = $derived(elapsed !== null && total ? `${(100 * elapsed) / total}%` : "0%");
+</script>
+
+<div class="bar" role="group" aria-label="Stage controls" data-testid="stage-bar">
+  <span class="chip kind" class:live data-testid="stage-kind">
+    {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
+    {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
+  </span>
+  {#if np.entry !== null && (elapsed !== null || total !== null)}
+    <span class="time num muted" data-testid="stage-time">
+      {#if elapsed !== null}
+        <span><span class="sr-only">Played </span>{fmtElapsed(elapsed)}</span>
+        {#if total}<span class="track" aria-hidden="true"><i use:vars={{ "--done": done }}></i></span>{/if}
+      {/if}
+      {#if total !== null}<span><span class="sr-only">{elapsed === null ? "Length " : " of "}</span>{fmtDuration(total)}</span>{/if}
+    </span>
+  {/if}
+  <span class="end">
+    {#if hearing}
+      <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${np.title}`} /></span>
+    {/if}
+    {#if np.can.skip}
+      <button class="btn btn-sm" data-testid="stage-skip" use:refocus={"stage-title"} onclick={() => void store.intent({ kind: "skip" })}>
+        <Icon name="skip" size={14} />Skip<span class="sr-only"> <bdi>{np.title}</bdi></span>
+      </button>
+    {/if}
+  </span>
+</div>
+
+<style>
+  .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); min-height: 41px; }
+  .kind { flex: none; }
+  .kind.live { color: var(--green-text); border-color: rgba(34, 197, 94, 0.45); }
+  .kind .dot { width: 6px; height: 6px; }
+  .time { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; flex: 1 1 160px; min-width: 0; }
+  .track { flex: 1; min-width: 40px; max-width: 280px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+  .track i { display: block; height: 100%; width: var(--done, 0%); background: var(--live); }
+  .end { display: flex; align-items: center; gap: 12px; margin-left: auto; min-width: 0; }
+  .vol { display: flex; align-items: center; gap: 6px; width: 190px; min-width: 120px; color: var(--muted); }
+  .vol :global(svg) { flex: none; }
+</style>

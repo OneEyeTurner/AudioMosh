@@ -31,9 +31,13 @@ export const AUDIO_EXTENSIONS = ["wav", "flac", "mp3", "ogg", "oga", "m4a", "mp4
 
 export function fmtDuration(ms: number | null): string {
   if (ms === null) return "–";
-  const s = Math.round(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  return clock(Math.round(ms / 1000));
 }
+
+/** Time played so far, in whole seconds, so it never runs ahead of the track. */
+export const fmtElapsed = (ms: number) => clock(Math.floor(ms / 1000));
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 export function fmtTurn(ms: number): string {
   const s = Math.round(ms / 1000);

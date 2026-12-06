@@ -13,6 +13,19 @@ export type ModeView =
   | { kind: "roundRobin"; turnMs: number }
   | { kind: "queue" };
 export interface QueueView { id: number; owner: number; title: string; durationMs: number | null }
+/** The controls the stage bar may draw. The engine derives them from the room rules. */
+export interface StageCan { skip: boolean; volume: boolean }
+export interface NowPlayingView {
+  key: KeyView;
+  kind: "live" | "queued";
+  role: "owner" | "host" | "guest";
+  /** The queued entry's full title, else the source label. */
+  title: string;
+  sourceKind: SourceKind;
+  entry: number | null;
+  durationMs: number | null;
+  can: StageCan;
+}
 export interface RoomView {
   me: number;
   host: number;
@@ -21,6 +34,7 @@ export interface RoomView {
   stage: KeyView | null;
   members: MemberView[];
   queue: QueueView[];
+  nowPlaying: NowPlayingView | null;
 }
 
 /** "When someone else takes the stage", for one share. */

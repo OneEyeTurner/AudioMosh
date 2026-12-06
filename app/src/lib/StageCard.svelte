@@ -2,36 +2,38 @@
   import { store } from "./store.svelte";
   import { QUEUE_SOURCE, findMember } from "./util";
   import Icon from "./Icon.svelte";
+  import StageBar from "./StageBar.svelte";
 
   const v = $derived(store.view!);
-  const owner = $derived(v.stage ? findMember(v, v.stage.member) : undefined);
-  const source = $derived(owner?.sources.find((s) => s.id === v.stage?.source));
+  const np = $derived(v.nowPlaying);
+  const owner = $derived(np ? findMember(v, np.key.member) : undefined);
   const playing = $derived(store.stagePlaying);
-  const mineOnStage = $derived(v.stage?.member === v.me);
+  const mineOnStage = $derived(np?.role === "owner");
   const away = $derived(store.listen.kind === "solo");
 </script>
 
-<section class="card stage" data-testid="stage-card" data-state={playing ? "playing" : "idle"}>
-  <h2 class="card-title">Stage</h2>
+<section class="card stage" data-testid="stage-card" data-state={playing ? "playing" : "idle"} aria-labelledby="stage-title">
+  <h2 class="card-title" id="stage-title" tabindex="-1">Stage</h2>
   <div class="row">
     <div class="eq" class:on={playing} aria-hidden="true">
       <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
     </div>
     <div class="who">
-      {#if owner && source}
-        <p class="owner" data-testid="stage-owner"><bdi>{owner.name}</bdi></p>
-        <p class="label muted" data-testid="stage-label"><Icon name={source.kind} size={14} /><span class="trunc"><bdi>{source.label}</bdi></span></p>
+      {#if np && owner}
+        <p class="title" data-testid="stage-label" title={np.title}><bdi>{np.title}</bdi></p>
+        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc"><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
       {:else}
-        <p class="owner idle-text">Nothing on stage</p>
-        <p class="label muted">Share some audio, or take the stage from a member's source.</p>
+        <p class="title idle-text">Nothing on stage</p>
+        <p class="owner muted">Share some audio, or take the stage from a member's source.</p>
       {/if}
     </div>
     <span class="state num" class:live={playing}>
-      {#if playing}<i class="dot live"></i>Live{:else}Idle{/if}
+      {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
     </span>
   </div>
-  {#if mineOnStage && v.stage?.source === QUEUE_SOURCE && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
-  {:else if mineOnStage && v.stage?.source !== QUEUE_SOURCE}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
+  {#if np && owner}<StageBar {np} ownerName={owner.name} />{/if}
+  {#if mineOnStage && np?.key.source === QUEUE_SOURCE && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
+  {:else if mineOnStage && np?.key.source !== QUEUE_SOURCE}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
   {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
 </section>
 
@@ -40,9 +42,10 @@
   .stage[data-state="playing"] { border-color: var(--accent); background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; }
   .row { display: flex; align-items: center; gap: 18px; }
   .who { flex: 1; min-width: 0; }
-  .owner { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .idle-text { color: var(--muted); }
-  .label { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  .owner :global(svg) { flex: none; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .hint { font-size: 13px; }
