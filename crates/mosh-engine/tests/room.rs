@@ -1,0 +1,196 @@
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use mosh_core::ids::{MemberIdx, SourceId};
+use mosh_core::room::{Intent, ModeKind, Reject};
+use mosh_core::wire::{GuestMsg, RoomSecret};
+use mosh_engine::{RoomEvent, RoomTicket};
+
+async fn no_audio_within(room: &mut mosh_engine::Room, ms: u64) -> bool {
+    tokio::time::timeout(Duration::from_millis(ms), room.recv_audio())
+        .await
+        .is_err()
+}
+
+#[tokio::test]
+async fn host_and_guest_agree_on_two_members() {
+    let (host, ticket) = host().await;
+    let g = guest(&ticket, "ann").await;
+    let hs = wait_state(&host, |s| s.members.len() == 2).await;
+    let gs = wait_state(&g, |s| s.members.len() == 2 && s.epoch == hs.epoch).await;
+    assert_eq!(hs, gs);
+    assert_ne!(host.me(), g.me());
+}
+
+#[tokio::test]
+async fn wrong_secret_fails_and_host_state_is_unchanged() {
+    let (host, ticket) = host().await;
+    let before = host.state().borrow().clone();
+    let bad = RoomTicket {
+        addr: ticket.addr.clone(),
+        secret: RoomSecret([7; 16]),
+    };
+    assert!(
+        mosh_engine::Room::join(endpoint().await, &bad, "eve".into())
+            .await
+            .is_err()
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*host.state().borrow(), before);
+}
+
+#[tokio::test]
+async fn forged_member_byte_is_restamped() {
+    let (mut host, ticket) = host().await;
+    let mut raw = RawGuest::join(&ticket, "mallory").await;
+    raw.send_msg(&GuestMsg::Intent(info())).await;
+    let real = raw.me;
+    host.subscribe(vec![key(real, 1)]);
+    wait_state(&host, |s| s.is_published(key(real, 1))).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    raw.send_raw_audio(host.me(), 1, 42, b"hello");
+    let got = tokio::time::timeout(WAIT, host.recv_audio())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.stream, key(real, 1));
+    assert_eq!(got.seq, 42);
+    assert_eq!(&got.payload[..], b"hello");
+}
+
+#[tokio::test]
+async fn unpublished_source_is_not_forwarded() {
+    let (mut host, ticket) = host().await;
+    let g = guest(&ticket, "ann").await;
+    host.subscribe(vec![key(g.me(), 5)]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for seq in 0..5 {
+        g.send_audio(SourceId(5), seq, b"x");
+    }
+    assert!(no_audio_within(&mut host, 400).await);
+    assert!(host.drops().unpublished >= 1);
+}
+
+#[tokio::test]
+async fn burst_is_capped_by_the_token_bucket() {
+    let (mut host, ticket) = host().await;
+    let g = guest(&ticket, "ann").await;
+    g.intent(info());
+    host.subscribe(vec![key(g.me(), 1)]);
+    wait_state(&host, |s| s.is_published(key(g.me(), 1))).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let start = Instant::now();
+    for seq in 0..500 {
+        g.send_audio(SourceId(1), seq, b"x");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut got = 0u32;
+    while tokio::time::timeout(Duration::from_millis(20), host.recv_audio())
+        .await
+        .is_ok()
+    {
+        got += 1;
+    }
+    let allowed = 20.0 + 100.0 * start.elapsed().as_secs_f64();
+    assert!(got >= 10, "forwarded only {got}");
+    assert!(
+        f64::from(got) <= allowed.ceil(),
+        "forwarded {got}, allowed {allowed}"
+    );
+    assert!(host.drops().rate_limited > 400);
+}
+
+#[tokio::test]
+async fn audio_reaches_subscriber_but_not_sender() {
+    let (host, ticket) = host().await;
+    let mut a = guest(&ticket, "a").await;
+    let mut b = guest(&ticket, "b").await;
+    a.intent(info());
+    let k = key(a.me(), 1);
+    a.subscribe(vec![k]);
+    b.subscribe(vec![k]);
+    wait_state(&host, |s| s.is_published(k)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.send_audio(SourceId(1), 9, b"pcm");
+    let got = tokio::time::timeout(WAIT, b.recv_audio())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((got.stream, got.seq, &got.payload[..]), (k, 9, &b"pcm"[..]));
+    assert!(no_audio_within(&mut a, 300).await);
+}
+
+#[tokio::test]
+async fn abrupt_disconnect_removes_member() {
+    let (host, ticket) = host().await;
+    let raw = RawGuest::join(&ticket, "ann").await;
+    wait_state(&host, |s| s.members.len() == 2).await;
+    raw.conn.close(0u32.into(), b"gone");
+    wait_state(&host, |s| s.members.len() == 1).await;
+}
+
+#[tokio::test]
+async fn graceful_leave_removes_member() {
+    let (host, ticket) = host().await;
+    let g = guest(&ticket, "ann").await;
+    wait_state(&host, |s| s.members.len() == 2).await;
+    g.leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+}
+
+#[tokio::test]
+async fn refused_intent_comes_back_as_event() {
+    let (_host, ticket) = host().await;
+    let mut g = guest(&ticket, "ann").await;
+    g.intent(Intent::Skip);
+    let ev = tokio::time::timeout(WAIT, g.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev, RoomEvent::Rejected(Reject::QueueEmpty));
+}
+
+#[tokio::test]
+async fn kick_removes_and_notifies() {
+    let (host, ticket) = host().await;
+    let mut g = guest(&ticket, "ann").await;
+    wait_state(&host, |s| s.members.len() == 2).await;
+    assert!(g.kick(MemberIdx(0)).is_err());
+    assert!(host.kick(host.me()).is_err());
+    host.kick(g.me()).unwrap();
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let ev = tokio::time::timeout(WAIT, g.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev, RoomEvent::Kicked);
+}
+
+#[tokio::test]
+async fn host_intents_use_the_same_reducer() {
+    let (host, _ticket) = host().await;
+    host.intent(Intent::SetMode(ModeKind::Elected));
+    wait_state(&host, |s| s.epoch > 1).await;
+}
+
+#[test]
+fn ticket_round_trips_and_rejects_bad_input() {
+    use std::str::FromStr;
+    let sk = iroh::SecretKey::generate();
+    let t = RoomTicket {
+        addr: iroh::EndpointAddr::new(sk.public()),
+        secret: RoomSecret([9; 16]),
+    };
+    let s = t.to_string();
+    assert!(s.starts_with("mosh1"));
+    assert_eq!(s, s.to_lowercase());
+    let back = RoomTicket::from_str(&s).unwrap();
+    assert_eq!(back.addr, t.addr);
+    assert_eq!(back.secret, t.secret);
+    assert!(RoomTicket::from_str(&s.replacen("mosh1", "mosh2", 1)).is_err());
+    assert!(RoomTicket::from_str(&format!("mosh1{}", "a".repeat(5000))).is_err());
+    assert!(RoomTicket::from_str(&format!("{s}aa")).is_err());
+    assert!(!format!("{t:?}").contains("9, 9"));
+}
