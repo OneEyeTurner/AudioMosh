@@ -309,21 +309,16 @@ mod tests {
                 data.extend(s.to_le_bytes());
             }
         }
-        // An ID3v2.3 tag in front of the RIFF header: symphonia 0.6 drops WAV INFO chunks.
+        // An ID3v2.4 tag in front of the RIFF header: symphonia 0.6 drops WAV INFO chunks.
         let mut b = Vec::new();
         if let Some(t) = title {
+            let syncsafe = |n: u32| [21, 14, 7, 0].map(|shift| (n >> shift) as u8 & 0x7f);
             let frame_len = 1 + t.len() as u32;
-            let body = 10 + frame_len;
-            b.extend(b"ID3\x03\x00\x00");
-            b.extend([
-                (body >> 21) as u8 & 0x7f,
-                (body >> 14) as u8 & 0x7f,
-                (body >> 7) as u8 & 0x7f,
-                body as u8 & 0x7f,
-            ]);
+            b.extend(b"ID3\x04\x00\x00");
+            b.extend(syncsafe(10 + frame_len));
             b.extend(b"TIT2");
-            b.extend(frame_len.to_be_bytes());
-            b.extend([0, 0, 0]);
+            b.extend(syncsafe(frame_len));
+            b.extend([0, 0, 3]); // flags, then the UTF-8 text encoding
             b.extend(t.as_bytes());
         }
         let block = channels * 2;
@@ -422,8 +417,8 @@ mod tests {
         let title = FileSource::open(&path).unwrap().title();
         assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
         let rtl = write(
-            "a\u{202E}b\u{7}c.wav",
-            &wav_bytes(440.0, 0.1, 48_000, 2, None),
+            "rtl.wav",
+            &wav_bytes(440.0, 0.1, 48_000, 2, Some("a\u{202E}b\u{7}c")),
         );
         assert_eq!(FileSource::open(&rtl).unwrap().title(), "abc");
         let blank = write("\u{202E}.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
