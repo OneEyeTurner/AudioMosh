@@ -19,7 +19,7 @@ Take the file for your OS from the latest release.
 
 ## Updates
 
-Install once by hand, then AudioMosh updates itself. It checks this repo's Releases shortly after it starts and every 6 hours. When a new version is out, a banner says "AudioMosh <version> is ready". Choose **Restart to update**, or **Later** to keep going. In a room the button reads **Leave room and restart**, because the app restarts. It never restarts on its own. Every update is checked against the project's signing key before it installs.
+Install once by hand, then AudioMosh updates itself. It checks this repo's Releases shortly after it starts and every 6 hours. When a new version is out, a banner says "AudioMosh <version> is ready". Choose **Restart to update**, or **Later** to keep going. In a room the button reads **Leave room and restart**, because the app restarts. It never restarts on its own. To look now instead of waiting, open Settings with the gear and choose **Check for updates**. Every update is checked against the project's signing key before it installs.
 
 - v0.1.0 has no updater, so install the next release by hand once. Updates arrive in the app after that.
 - **Linux:** only the AppImage updates itself. Keep it in a folder you can write to, such as `~/Applications`.

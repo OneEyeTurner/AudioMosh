@@ -63,6 +63,9 @@ class RoomStore {
 
   toasts = $state<Toast[]>([]);
 
+  /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
+  settingsOpen = $state(false);
+
   /** Files are being dragged over the window. */
   dragging = $state(false);
   /** Files are being added to the queue. */

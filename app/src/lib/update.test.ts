@@ -4,9 +4,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   actionLabel,
+  ago,
+  allow,
   announcement,
+  begin,
+  canCheck,
   CHECK_EVERY_MS,
+  checkFailed,
+  checkStatus,
+  done,
   downloaded,
+  everyText,
   failed,
   found,
   initial,
@@ -15,6 +23,7 @@ import {
   megabytes,
   nextStep,
   percent,
+  plainError,
   productName,
   progress,
   start,
@@ -23,9 +32,11 @@ import {
   wait,
 } from "./update.ts";
 
-const ready = found(initial, "0.2.0");
+/** When the checks in these tests end. */
+const T = 1_700_000_000_000;
+const ready = found(initial, "0.2.0", false, T);
 // What a dev build holds after it downloaded 0.2.1-dev.7 in the background.
-const fetched = downloaded(found(initial, "0.2.1-dev.7", true));
+const fetched = downloaded(found(initial, "0.2.1-dev.7", true, T));
 
 test("a found update shows the banner", () => {
   assert.deepEqual(ready.phase, { kind: "ready", version: "0.2.0", downloaded: false, error: "" });
@@ -35,29 +46,29 @@ test("a found update shows the banner", () => {
 test("Later hides that version until a newer one appears", () => {
   const s = later(ready);
   assert.deepEqual(s.phase, { kind: "none" });
-  assert.equal(found(s, "0.2.0"), s);
-  assert.deepEqual(found(s, "0.3.0").phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
+  assert.deepEqual(found(s, "0.2.0", false, T).phase, { kind: "none" });
+  assert.deepEqual(found(s, "0.3.0", false, T).phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
 });
 
 test("a check never interrupts a download or an install", () => {
   const dl = start(ready);
   assert.equal(mayCheck(dl), false);
-  assert.equal(found(dl, "0.3.0"), dl);
-  assert.equal(upToDate(dl), dl);
+  assert.equal(found(dl, "0.3.0", false, T), dl);
+  assert.equal(upToDate(dl, T), dl);
   const inst = downloaded(dl);
   assert.equal(mayCheck(inst), false);
-  assert.equal(found(inst, "0.3.0"), inst);
+  assert.equal(found(inst, "0.3.0", false, T), inst);
 });
 
 test("finding the same version again keeps the last error", () => {
   const s = failed(start(ready), "offline");
   assert.ok(mayCheck(s));
-  assert.equal(found(s, "0.2.0"), s);
+  assert.equal(found(s, "0.2.0", false, T).phase, s.phase);
 });
 
 test("an up-to-date check hides a withdrawn release", () => {
-  assert.deepEqual(upToDate(ready).phase, { kind: "none" });
-  assert.equal(upToDate(initial), initial);
+  assert.deepEqual(upToDate(ready, T).phase, { kind: "none" });
+  assert.deepEqual(upToDate(initial, T), { ...initial, last: { kind: "upToDate", at: T } });
 });
 
 test("download progress adds up chunks", () => {
@@ -111,7 +122,7 @@ test("Later and start only act on a waiting update", () => {
 });
 
 test("a background download shows nothing until it is verified", () => {
-  const s = found(initial, "0.2.1-dev.7", true);
+  const s = found(initial, "0.2.1-dev.7", true, T);
   assert.equal(s.phase.kind, "downloading");
   assert.equal(visible(s.phase), false);
   assert.equal(announcement(s.phase, false, "AudioMosh Dev"), "");
@@ -120,10 +131,10 @@ test("a background download shows nothing until it is verified", () => {
 });
 
 test("a failed background download stays quiet, and the next check retries", () => {
-  const s = failed(found(initial, "0.2.1-dev.7", true), "offline");
+  const s = failed(found(initial, "0.2.1-dev.7", true, T), "offline");
   assert.deepEqual(s.phase, { kind: "none" });
   assert.equal(s.dismissed, null);
-  assert.equal(found(s, "0.2.1-dev.7", true).phase.kind, "downloading");
+  assert.equal(found(s, "0.2.1-dev.7", true, T).phase.kind, "downloading");
 });
 
 test("a downloaded update installs without downloading again", () => {
@@ -132,9 +143,9 @@ test("a downloaded update installs without downloading again", () => {
 
 test("a downloaded update stops the checks, so the held download stays in use", () => {
   assert.equal(mayCheck(fetched), false);
-  assert.equal(found(fetched, "0.2.1-dev.8", true), fetched);
-  assert.equal(upToDate(fetched), fetched);
-  assert.deepEqual(later(fetched), { phase: { kind: "none" }, dismissed: "0.2.1-dev.7" });
+  assert.equal(found(fetched, "0.2.1-dev.8", true, T), fetched);
+  assert.equal(upToDate(fetched, T), fetched);
+  assert.deepEqual(later(fetched), { ...fetched, phase: { kind: "none" }, dismissed: "0.2.1-dev.7" });
 });
 
 test("the update leaves a room only if the button said so at the click", () => {
@@ -180,4 +191,162 @@ test("dev checks every 30 minutes under its own name", () => {
 
 test("sizes read in megabytes", () => {
   assert.equal(megabytes(12_345_678), "12.3 MB");
+});
+
+// Settings: the Check for updates button.
+
+const on = allow(initial, null);
+const OFFLINE = "error sending request for url (https://github.com/OneEyeTurner/AudioMosh/releases/download/dev/latest.json)";
+
+test("no check runs before update_info answers, or when the install cannot update", () => {
+  assert.equal(canCheck(initial), false);
+  assert.equal(begin(initial, true), initial);
+  assert.equal(checkStatus(initial, "0.2.0").text, "");
+  const off = allow(initial, "debug builds do not update themselves");
+  assert.deepEqual(off.allowed, { kind: "no", why: "debug builds do not update themselves" });
+  assert.equal(canCheck(off), false);
+  assert.equal(begin(off, true), off);
+  assert.equal(checkStatus(off, "0.2.0").text, "This copy can't update itself: debug builds do not update themselves.");
+  assert.ok(canCheck(on));
+});
+
+test("a manual check never doubles up with a running one", () => {
+  const timed = begin(on, false);
+  assert.equal(timed.checking, "timed");
+  assert.equal(begin(on, true).checking, "manual");
+  assert.equal(canCheck(timed), false);
+  assert.equal(begin(timed, true), timed);
+  assert.equal(begin(timed, false), timed);
+  assert.deepEqual(checkStatus(timed, "0.2.0"), { text: "Checking…", tone: "muted" });
+  const after = done(upToDate(timed, T));
+  assert.equal(after.checking, null);
+  assert.ok(canCheck(after));
+  assert.equal(done(after), after);
+});
+
+test("no check starts during a download, an install or while a downloaded update waits", () => {
+  for (const s of [start(found(on, "0.3.0", false, T)), downloaded(start(found(on, "0.3.0", false, T))), downloaded(found(on, "0.3.0-dev.2", true, T))]) {
+    assert.equal(canCheck(s), false);
+    assert.equal(begin(s, true), s);
+  }
+});
+
+test("a manual check that finds nothing says so, with the running version and the time", () => {
+  const s = done(upToDate(begin(on, true), T));
+  assert.deepEqual(s.last, { kind: "upToDate", at: T });
+  assert.deepEqual(checkStatus(s, "0.2.1-dev.9"), { text: "You're up to date (0.2.1-dev.9).", tone: "ok" });
+  assert.equal(checkStatus(s, "").text, "You're up to date.");
+});
+
+test("a manual check that finds a release offers it", () => {
+  const s = done(found(begin(on, true), "0.3.0", false, T));
+  assert.deepEqual(s.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
+  assert.deepEqual(checkStatus(s, "0.2.0"), { text: "Version 0.3.0 is ready.", tone: "accent" });
+  assert.ok(canCheck(s));
+});
+
+test("a manual check on dev shows the download, then offers the restart", () => {
+  let s = found(begin(on, true), "0.2.1-dev.9", true, T);
+  s = progress(s, { event: "Started", data: { contentLength: 100 } });
+  assert.deepEqual(checkStatus(s, "0.2.1-dev.8", "AudioMosh Dev"), { text: "Downloading version 0.2.1-dev.9…", tone: "accent" });
+  s = done(downloaded(s));
+  assert.deepEqual(checkStatus(s, "0.2.1-dev.8", "AudioMosh Dev"), { text: "Version 0.2.1-dev.9 is ready.", tone: "accent" });
+  assert.equal(canCheck(s), false);
+  assert.match(checkStatus(start(s), "0.2.1-dev.8", "AudioMosh Dev").text, /^Installing version 0.2.1-dev.9. AudioMosh Dev restarts/);
+});
+
+test("a failed manual check says why in plain words", () => {
+  const s = done(checkFailed(begin(on, true), plainError(OFFLINE, "check"), T));
+  assert.deepEqual(s.phase, { kind: "none" });
+  assert.deepEqual(checkStatus(s, "0.2.0"), { text: "Couldn't reach GitHub. Check your connection and try again.", tone: "error" });
+  assert.ok(canCheck(s));
+});
+
+test("a failed background download is quiet in the banner and shown in Settings", () => {
+  let s = found(begin(on, true), "0.2.1-dev.9", true, T);
+  s = failed(s, OFFLINE);
+  s = done(checkFailed(s, plainError(OFFLINE, "download"), T));
+  assert.equal(visible(s.phase), false);
+  assert.equal(checkStatus(s, "0.2.1-dev.8").text, "Couldn't reach GitHub. Check your connection and try again.");
+});
+
+test("a manual check brings back a version put off with Later; a timed one does not", () => {
+  const put = later(done(found(begin(on, false), "0.3.0", false, T)));
+  assert.equal(put.dismissed, "0.3.0");
+  assert.equal(checkStatus(put, "0.2.0").text, "You chose Later for version 0.3.0. Check again to get it.");
+  const timed = found(begin(put, false), "0.3.0", false, T + 1);
+  assert.deepEqual(timed.phase, { kind: "none" });
+  assert.equal(timed.dismissed, "0.3.0");
+  const manual = found(begin(put, true), "0.3.0", false, T + 1);
+  assert.equal(manual.dismissed, null);
+  assert.deepEqual(manual.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
+});
+
+test("a manual check that fails keeps the version put off with Later", () => {
+  const put = later(found(on, "0.3.0", false, T));
+  const s = done(checkFailed(begin(put, true), "Couldn't reach GitHub. Check your connection and try again.", T + 1));
+  assert.equal(s.dismissed, "0.3.0");
+  assert.deepEqual(found(begin(s, false), "0.3.0", false, T + 2).phase, { kind: "none" });
+});
+
+test("a check result never replaces a download or an install, and is not recorded", () => {
+  // The user clicked Restart while a manual check ran.
+  const dl = start(begin(found(on, "0.3.0", false, T), true));
+  assert.equal(dl.checking, "manual");
+  assert.equal(dl.phase.kind, "downloading");
+  assert.equal(found(dl, "0.4.0", false, T + 1), dl);
+  assert.equal(upToDate(dl, T + 1), dl);
+});
+
+test("a failed check while an update waits says so, and the update stays ready", () => {
+  const s = done(checkFailed(begin(found(on, "0.3.0", false, T), false), "Couldn't reach GitHub. Check your connection and try again.", T + 1));
+  assert.deepEqual(s.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
+  assert.deepEqual(checkStatus(s, "0.2.0"), {
+    text: "Couldn't reach GitHub. Check your connection and try again. Version 0.3.0 is still ready.",
+    tone: "error",
+  });
+  // A check that then finds it again clears the failure.
+  assert.equal(checkStatus(done(found(begin(s, true), "0.3.0", false, T + 2)), "0.2.0").text, "Version 0.3.0 is ready.");
+});
+
+test("a manual check clears the last failed install's error; a timed one keeps it", () => {
+  const s = failed(start(found(on, "0.3.0", false, T)), "disk full");
+  const timed = found(begin(s, false), "0.3.0", false, T + 1);
+  assert.deepEqual(timed.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "The update failed: disk full." });
+  const manual = found(begin(s, true), "0.3.0", false, T + 1);
+  assert.deepEqual(manual.phase, { kind: "ready", version: "0.3.0", downloaded: false, error: "" });
+});
+
+test("a failed install shows its reason as the status", () => {
+  const s = failed(start(found(on, "0.3.0", false, T)), "disk full");
+  assert.deepEqual(checkStatus(s, "0.2.0"), { text: "The update failed: disk full.", tone: "error" });
+});
+
+test("plugin errors read in plain words", () => {
+  assert.equal(plainError(OFFLINE, "check"), "Couldn't reach GitHub. Check your connection and try again.");
+  assert.equal(plainError("operation timed out", "check"), "Couldn't reach GitHub. Check your connection and try again.");
+  assert.equal(plainError("operation timed out", "download"), "The download took too long. Try again.");
+  assert.equal(plainError("error sending request for url (https://example.invalid/a.AppImage)", "download"), "Couldn't reach GitHub. Check your connection and try again.");
+  assert.equal(plainError("`Download request failed with status: 404 Not Found`", "download"), "The download failed: Download request failed with status: 404 Not Found.");
+  assert.equal(plainError("Could not fetch a valid release JSON from the remote", "check"), "GitHub has no update information right now. Try again in a few minutes.");
+  assert.equal(plainError("invalid updater binary format", "download"), "The download failed: invalid updater binary format.");
+  assert.equal(plainError("expected value at line 1 column 1.", "check"), "The check failed: expected value at line 1 column 1.");
+  assert.equal(plainError(" ", "check"), "The check failed: unknown error.");
+});
+
+test("last checked reads in plain time", () => {
+  assert.equal(ago(T, T), "just now");
+  assert.equal(ago(T, T - 5_000), "just now");
+  assert.equal(ago(T, T + 59_999), "just now");
+  assert.equal(ago(T, T + 60_000), "1 minute ago");
+  assert.equal(ago(T, T + 45 * 60_000), "45 minutes ago");
+  assert.equal(ago(T, T + 60 * 60_000), "1 hour ago");
+  assert.equal(ago(T, T + 7 * 60 * 60_000), "7 hours ago");
+  assert.equal(ago(T, T + 24 * 60 * 60_000), "1 day ago");
+  assert.equal(ago(T, T + 3 * 24 * 60 * 60_000), "3 days ago");
+});
+
+test("each channel says how often it checks", () => {
+  assert.equal(everyText("dev"), "every 30 minutes");
+  assert.equal(everyText("prod"), "every 6 hours");
 });

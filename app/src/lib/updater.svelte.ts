@@ -14,14 +14,17 @@ interface UpdateInfo {
 }
 
 /** Checks GitHub Releases for a newer AudioMosh and installs it when the user asks. A failed
- * check only logs: offline is normal, and nobody asked. */
+ * timed check only logs, and Settings shows it: offline is normal, and nobody asked. */
 class Updater {
   state = $state<u.UpdateState>(u.initial);
   /** The running version, shown in the lobby so a tester can see an update land. */
   version = $state("");
   channel = $state<u.Channel>("prod");
   #update: Update | null = null;
-  #checking = false;
+  /** The held update once its download is verified, so a check that finds it again does not
+   * download it again. */
+  #fetched: Update | null = null;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   #stopped = false;
 
   get name() {
@@ -32,8 +35,6 @@ class Updater {
    * that stops. */
   start(): () => void {
     this.#stopped = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    let interval: ReturnType<typeof setInterval> | undefined;
     getVersion().then(
       (v) => (this.version = v),
       (e) => console.warn("No app version:", errText(e)),
@@ -44,28 +45,43 @@ class Updater {
         info = await invoke<UpdateInfo>("update_info");
       } catch (e) {
         console.warn("Update check skipped:", errText(e));
+        this.state = u.allow(this.state, "it could not read its update details");
         return;
       }
       this.channel = info.channel;
+      this.state = u.allow(this.state, info.blocker);
       if (info.blocker) {
         console.info(`Update check skipped: ${info.blocker}.`);
         return;
       }
       if (this.#stopped) return;
-      timeout = setTimeout(() => void this.check(), u.FIRST_CHECK_MS);
-      interval = setInterval(() => void this.check(), u.CHECK_EVERY_MS[info.channel]);
+      this.#schedule(u.FIRST_CHECK_MS);
     })();
     return () => {
       this.#stopped = true;
-      clearTimeout(timeout);
-      clearInterval(interval);
+      clearTimeout(this.#timer);
       this.#hold(null);
     };
   }
 
-  async check() {
-    if (this.#checking || this.#stopped || !u.mayCheck(this.state)) return;
-    this.#checking = true;
+  /** The next timed check runs `ms` from now, and each one after it a full interval later. */
+  #schedule(ms: number) {
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => {
+      this.#schedule(u.CHECK_EVERY_MS[this.channel]);
+      void this.check(false);
+    }, ms);
+  }
+
+  /** Checks now, unless a check, a download or an install is under way. The Settings button
+   * makes a `manual` check: it brings back a version put off with Later, and the next timed
+   * check waits a full interval from now. */
+  async check(manual: boolean) {
+    if (this.#stopped) return;
+    const next = u.begin(this.state, manual);
+    if (next === this.state) return;
+    this.state = next;
+    if (manual) this.#schedule(u.CHECK_EVERY_MS[this.channel]);
     try {
       const update = await check({ timeout: u.CHECK_TIMEOUT_MS });
       // The user may have clicked the button while this check ran. Its download or install uses
@@ -76,7 +92,7 @@ class Updater {
       }
       if (!update) {
         this.#hold(null);
-        this.state = u.upToDate(this.state);
+        this.state = u.upToDate(this.state, Date.now());
         return;
       }
       if (update.version === this.#update?.version) {
@@ -84,13 +100,23 @@ class Updater {
       } else {
         this.#hold(update);
       }
-      this.state = u.found(this.state, update.version, this.channel === "dev");
-      // A dev build downloads first and asks once the update is verified.
-      if (this.state.phase.kind === "downloading") await this.#download().catch(() => {});
+      this.state = u.found(this.state, update.version, this.channel === "dev", Date.now());
+      // A dev build downloads first and asks once the update is verified. A manual check can
+      // bring back one that is downloaded already, after Later.
+      if (this.state.phase.kind === "downloading" && this.#fetched === this.#update) {
+        this.state = u.downloaded(this.state);
+      } else if (this.state.phase.kind === "downloading") {
+        try {
+          await this.#download();
+        } catch (e) {
+          this.state = u.checkFailed(this.state, u.plainError(errText(e), "download"), Date.now());
+        }
+      }
     } catch (e) {
       console.warn("Update check failed:", errText(e));
+      this.state = u.checkFailed(this.state, u.plainError(errText(e), "check"), Date.now());
     } finally {
-      this.#checking = false;
+      this.state = u.done(this.state);
     }
   }
 
@@ -98,6 +124,7 @@ class Updater {
   #hold(update: Update | null) {
     const old = this.#update;
     this.#update = update;
+    if (this.#fetched !== update) this.#fetched = null;
     if (old && old !== update) old.close().catch(() => {});
   }
 
@@ -107,6 +134,7 @@ class Updater {
     if (!update) throw new Error("no update to download");
     try {
       await update.download((e) => (this.state = u.progress(this.state, e)), { timeout: u.DOWNLOAD_TIMEOUT_MS });
+      this.#fetched = update;
     } catch (e) {
       // A background download fails quietly: failed() hides it and the next check retries.
       console.warn("Update download failed:", errText(e));

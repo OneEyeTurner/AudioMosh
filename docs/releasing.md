@@ -41,7 +41,7 @@ A tag with a hyphen, such as `v0.3.0-rc.1`, makes a draft prerelease. Publishing
 
 ## The dev channel
 
-Every push to `main` runs `dev.yml`. It builds AudioMosh Dev version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit and replaces the files of the `dev` prerelease. Installed dev builds check every 30 minutes, download in the background, then offer the restart. A newer push cancels a dev build still in progress.
+Every push to `main` runs `dev.yml`. It builds AudioMosh Dev version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit and replaces the files of the `dev` prerelease. Installed dev builds check every 30 minutes, download in the background, then offer the restart. To get a build right after it publishes, open Settings with the gear and choose **Check for updates**. A newer push cancels a dev build still in progress.
 
 - **Opting in.** A friend installs AudioMosh Dev once from the `dev` prerelease on the Releases page (`https://github.com/OneEyeTurner/AudioMosh/releases/tag/dev`). It installs beside AudioMosh, with its own name, settings and identity, and updates itself from then on. To leave, uninstall it.
 - **Rooms.** A dev build carries the protocol version (ALPN) that `main` has. Once `main` changes it, dev builds and releases cannot join each other's rooms, so testers stay on dev together until the next release.
