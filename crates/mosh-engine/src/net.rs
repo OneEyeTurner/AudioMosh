@@ -6,9 +6,20 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use iroh::endpoint::presets;
+use iroh::endpoint::{QuicTransportConfig, presets};
 use iroh::{Endpoint, RelayMode, SecretKey};
-use mosh_core::wire::ALPN;
+use mosh_core::wire::{ALPN, MAX_CONTROL_FRAME};
+
+/// Receive window of the control stream, and of the whole connection, since that stream is the
+/// only one a peer may open.
+const STREAM_WINDOW: u32 = 320 * 1024;
+// A full control frame and its 4-byte length must fit in one window.
+const _: () = assert!(STREAM_WINDOW as usize > MAX_CONTROL_FRAME + 4);
+/// About 100 full-size audio datagrams waiting for the reader. Older ones are dropped first.
+const DATAGRAM_BUFFER: usize = 128 * 1024;
+/// Unacknowledged control data this endpoint keeps per connection: two full frames. The QUIC
+/// default of 10 MB would let a peer that withholds ACKs pin that much in its host.
+const SEND_WINDOW: u64 = 2 * MAX_CONTROL_FRAME as u64;
 
 /// Loads the endpoint secret key from `path`, or creates it (mode 0600 on unix) when missing.
 pub fn load_or_create_identity(path: &Path) -> Result<SecretKey> {
@@ -58,8 +69,22 @@ pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
     Ok(builder
         .secret_key(secret)
         .alpns(vec![ALPN.to_vec()])
+        .transport_config(transport())
         .bind()
         .await?)
+}
+
+/// Caps what a peer, with or without the room secret, can make this endpoint buffer, in either
+/// direction. The QUIC defaults allow 100 streams of each kind at 1.25 MB each, and 10 MB unsent.
+fn transport() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .max_concurrent_uni_streams(0u32.into())
+        .max_concurrent_bidi_streams(1u32.into())
+        .stream_receive_window(STREAM_WINDOW.into())
+        .receive_window(STREAM_WINDOW.into())
+        .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
+        .send_window(SEND_WINDOW)
+        .build()
 }
 
 #[cfg(test)]

@@ -40,7 +40,7 @@ pub enum RoomEvent {
 
 enum Backend {
     Host {
-        cmd: mpsc::Sender<HostCmd>,
+        cmd: mpsc::UnboundedSender<HostCmd>,
         router: Arc<Router>,
     },
     Guest {
@@ -93,6 +93,7 @@ impl Room {
             },
         );
         let (cmd_tx, cmd_rx) = mpsc::channel(CMD_QUEUE);
+        let (local_tx, local_rx) = mpsc::unbounded_channel();
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
         let (stop, stop_rx) = oneshot::channel();
         let actor = Actor {
@@ -102,8 +103,9 @@ impl Room {
             host,
             me,
             state,
-            cmd_tx: cmd_tx.clone(),
+            cmd_tx,
             cmd_rx,
+            local_rx,
             events: events_tx,
             started: Instant::now(),
             next_session: LOCAL_SESSION,
@@ -114,7 +116,7 @@ impl Room {
             audio: audio.into(),
             events: events.into(),
             backend: Backend::Host {
-                cmd: cmd_tx,
+                cmd: local_tx,
                 router,
             },
             stop: Some(stop),
@@ -166,7 +168,7 @@ impl Room {
     pub fn intent(&self, intent: Intent) {
         match &self.backend {
             Backend::Host { cmd, .. } => {
-                let _ = cmd.try_send(HostCmd::Intent {
+                let _ = cmd.send(HostCmd::Intent {
                     who: self.me,
                     session: LOCAL_SESSION,
                     intent,
@@ -183,7 +185,7 @@ impl Room {
         keys.truncate(MAX_SUBSCRIPTIONS);
         match &self.backend {
             Backend::Host { cmd, .. } => {
-                let _ = cmd.try_send(HostCmd::Subscribe {
+                let _ = cmd.send(HostCmd::Subscribe {
                     who: self.me,
                     session: LOCAL_SESSION,
                     keys,
@@ -230,7 +232,7 @@ impl Room {
     pub fn kick(&self, who: MemberIdx) -> Result<()> {
         match &self.backend {
             Backend::Host { cmd, .. } if who != self.me => {
-                cmd.try_send(HostCmd::Kick(who))?;
+                cmd.send(HostCmd::Kick(who))?;
                 Ok(())
             }
             Backend::Host { .. } => bail!("the host cannot kick itself"),
