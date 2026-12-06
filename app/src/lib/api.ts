@@ -9,7 +9,7 @@ export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
-export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null }
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
@@ -95,9 +95,10 @@ export interface Stats { packetsSent: number; packetsReceived: number; underruns
 
 export interface EndedEvent { reason: "kicked" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
-/** The host left and `to` took over. `toMe` when this member hosts now. No invite comes with it:
- * the new host copies one. */
-export interface HostChangedEvent { from: string; to: string; toMe: boolean }
+/** `to` hosts the room now. `from` hosted before, or is null when this member did and stepped
+ * down. `lost` is set when the old host vanished. No invite comes with it: the new host copies
+ * one. */
+export interface HostChangedEvent { from: string | null; to: string; toMe: boolean; lost: boolean }
 export interface HandoffEvent { source: number; held: Held }
 
 /** Tauri rejects with a bare string; callers always get an Error. */
@@ -200,6 +201,8 @@ export interface RoomEvents {
   ended(e: EndedEvent): void;
   rejected(message: string): void;
   hostChanged(e: HostChangedEvent): void;
+  /** True while this member looks for the room after losing its host. */
+  reconnecting(on: boolean): void;
   shareStopped(e: ShareStoppedEvent): void;
   handoff(e: HandoffEvent): void;
   fetchProgress(p: FetchProgress): void;
@@ -214,6 +217,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<EndedEvent>("room://ended", (e) => h.ended(e.payload)),
     listen<{ message: string }>("room://rejected", (e) => h.rejected(e.payload.message)),
     listen<HostChangedEvent>("room://host-changed", (e) => h.hostChanged(e.payload)),
+    listen<boolean>("room://reconnecting", (e) => h.reconnecting(e.payload)),
     listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
     listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
     listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),

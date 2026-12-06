@@ -56,6 +56,7 @@
     {/each}
   </div>
   {#if !isHost}<span class="muted" id="mode-why" data-testid="mode-why">The host sets the mode</span>{/if}
+  {#if store.reconnecting}<span class="chip" role="status" data-testid="reconnecting">Reconnecting…</span>{/if}
   {#if mode === "roundRobin" && isHost}
     <label class="turn">
       <span class="muted">Turn</span>

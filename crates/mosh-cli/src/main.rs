@@ -255,9 +255,13 @@ async fn run(room: Room, c: Common) -> Result<()> {
             _ = &mut sleep => break,
             ev = session.room().next_event() => match ev {
                 Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
-                Some(RoomEvent::HostChanged { from }) => {
+                Some(RoomEvent::HostChanged { from, lost }) => {
                     let host = host_name(&state.borrow());
-                    eprintln!("{:?} left. {host:?} is hosting now.", from);
+                    match (from, lost) {
+                        (Some(from), false) => eprintln!("{from:?} left. {host:?} is hosting now."),
+                        (Some(from), true) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                        (None, _) => eprintln!("{host:?} is hosting now."),
+                    }
                     // The old host's invites ended with it, so a new host makes one, as the app does.
                     if session.room().is_host() {
                         match session.room().invite(InvitePolicy::OPEN, None).await {
@@ -269,6 +273,8 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 Some(RoomEvent::AdmitFailed { name, reason }) => {
                     eprintln!("could not admit {}: {reason}", name.escape_debug());
                 }
+                Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
+                Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
                 Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
                 Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
                 None => break,

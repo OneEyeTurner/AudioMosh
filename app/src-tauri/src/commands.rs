@@ -631,18 +631,21 @@ struct Rejected {
     message: String,
 }
 
-/// The host left and another member took over. Names are a peer's words.
+/// Another member hosts the room now. Names are a peer's words.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct HostChanged {
-    from: String,
+    /// Who hosted before, or `None` when this member did and stepped down.
+    from: Option<String>,
     to: String,
     to_me: bool,
+    /// The old host vanished instead of handing the room on.
+    lost: bool,
 }
 
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
 /// over starts with none and makes its own from the header.
-fn host_changed(app: &AppHandle, session: &Arc<Session>, from: String) {
+fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
     let room = session.room();
     let (to, to_me) = {
         let s = room.state();
@@ -650,7 +653,15 @@ fn host_changed(app: &AppHandle, session: &Arc<Session>, from: String) {
         let to = s.members.get(&s.host).map(|m| m.name.clone());
         (to.unwrap_or_default(), s.host == room.me())
     };
-    let _ = app.emit("room://host-changed", HostChanged { from, to, to_me });
+    let _ = app.emit(
+        "room://host-changed",
+        HostChanged {
+            from,
+            to,
+            to_me,
+            lost,
+        },
+    );
 }
 
 #[derive(Serialize, Clone)]
@@ -688,8 +699,14 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
                             },
                         );
                     }
-                    Some(RoomEvent::HostChanged { from }) => {
-                        host_changed(&app, &session, from);
+                    Some(RoomEvent::HostChanged { from, lost }) => {
+                        host_changed(&app, &session, from, lost);
+                    }
+                    Some(RoomEvent::Reconnecting) => {
+                        let _ = app.emit("room://reconnecting", true);
+                    }
+                    Some(RoomEvent::Reconnected) => {
+                        let _ = app.emit("room://reconnecting", false);
                     }
                     Some(RoomEvent::AdmitFailed { name, reason }) => {
                         let _ = app.emit(

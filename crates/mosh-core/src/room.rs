@@ -14,8 +14,8 @@ use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use crate::wire::{
-    MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS,
-    name_key, text_ok, valid_label, valid_name,
+    MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
+    MIN_TURN_MS, name_key, text_ok, valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +100,10 @@ pub struct RoomState {
     pub next_queue_id: u32,
     /// The join order the next new member gets.
     pub next_join: u64,
+    /// The keys of hosts this room had before, oldest first, at most [`MAX_FORMER`]: every host
+    /// after them lets them back in on their keys, so an old host that comes back after two host
+    /// changes can still join. A key leaves the list when it joins again.
+    pub former: Vec<PeerId>,
 }
 
 impl RoomState {
@@ -177,6 +181,9 @@ pub enum Reject {
     KnockTimeout,
     #[error("too many people are waiting to join. Try again in a minute")]
     TooManyKnocks,
+    /// A member that lost its host and is looking for the room, and will not host for this dial.
+    #[error("that member is not hosting")]
+    NotHosting,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -221,6 +228,7 @@ pub fn join(
         {
             return Err(Reject::NameTaken);
         }
+        s.former.retain(|p| *p != peer);
         if let Some((idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
             m.name = name.to_owned();
             m.addr = addr;
@@ -270,6 +278,17 @@ fn remove(s: &mut RoomState, who: MemberIdx) {
     repair(s);
 }
 
+/// Removes the old host `old` and remembers its key in `former`.
+fn retire(s: &mut RoomState, old: MemberIdx) {
+    if let Some(peer) = s.members.get(&old).map(|m| m.peer) {
+        s.former.retain(|p| *p != peer);
+        s.former.push(peer);
+        let over = s.former.len().saturating_sub(MAX_FORMER);
+        s.former.drain(..over);
+    }
+    remove(s, old);
+}
+
 /// Who would host next, in order: the heir, then every other member by join order, oldest first.
 /// Leaves out the host. Away marks do not change it, and joins and leaves never reorder the rest,
 /// so two snapshots of one room order any two members the same way unless their heirs differ.
@@ -295,7 +314,7 @@ pub fn move_target(s: &RoomState) -> Option<MemberIdx> {
 }
 
 /// The host leaves and `to` takes over: `term` rises, and the old host goes with its sources and
-/// queue entries. `to` must be another member who is not away.
+/// queue entries, its key kept in `former`. `to` must be another member who is not away.
 pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
         if to == s.host || s.members.get(&to).is_none_or(Member::is_away) {
@@ -303,7 +322,7 @@ pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
         }
         let old = std::mem::replace(&mut s.host, to);
         s.term = s.term.saturating_add(1);
-        remove(s, old);
+        retire(s, old);
         Ok(())
     })
 }
@@ -311,7 +330,8 @@ pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
 /// `me` starts hosting `state` at `now_ms` on its own clock. Nobody is connected to it yet, so
 /// every other member is away until it reconnects or `away_until` passes. A round-robin turn
 /// restarts, because `next_at_ms` was on the old host's clock. When the state still names another
-/// host (that host vanished instead of handing off), the old host is removed and `term` rises.
+/// host (that host vanished instead of handing off), the old host is removed, its key kept in
+/// `former`, and `term` rises.
 pub fn promote(
     state: &mut RoomState,
     me: MemberIdx,
@@ -325,7 +345,7 @@ pub fn promote(
         if s.host != me {
             let old = std::mem::replace(&mut s.host, me);
             s.term = s.term.saturating_add(1);
-            remove(s, old);
+            retire(s, old);
         }
         for (&i, m) in s.members.iter_mut() {
             m.away_until = (i != me).then_some(away_until);
@@ -499,18 +519,38 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
     queue.len()
 }
 
+/// Marks a guest whose connection dropped as away until `until`, on the host's clock. It keeps its
+/// index, sources, votes and queue entries until then, and [`join`] from the same peer brings it
+/// back. The host is never away.
+pub fn away(state: &mut RoomState, who: MemberIdx, until: u64) {
+    if who == state.host {
+        return;
+    }
+    let _ = transact(state, |s| {
+        // The heir stays, so every member keeps the same line. A hand-off skips it while away.
+        if let Some(m) = s.members.get_mut(&who) {
+            m.away_until = Some(until);
+        }
+        Ok(())
+    });
+}
+
+/// The members whose time away runs out at `now_ms`: [`tick`] removes them.
+pub fn expired(state: &RoomState, now_ms: u64) -> Vec<MemberIdx> {
+    state
+        .members
+        .iter()
+        .filter(|&(&i, m)| i != state.host && m.away_until.is_some_and(|t| t <= now_ms))
+        .map(|(&i, _)| i)
+        .collect()
+}
+
 /// Advances round robin and removes members who stayed away past their `away_until`. Returns
 /// whether the state changed.
 pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
     let before = state.epoch;
     let _ = transact(state, |s| {
-        let gone: Vec<MemberIdx> = s
-            .members
-            .iter()
-            .filter(|&(&i, m)| i != s.host && m.away_until.is_some_and(|t| t <= now_ms))
-            .map(|(&i, _)| i)
-            .collect();
-        for who in gone {
+        for who in expired(s, now_ms) {
             remove(s, who);
         }
         if let Mode::RoundRobin {
@@ -1566,6 +1606,28 @@ mod tests {
     }
 
     #[test]
+    fn a_host_change_remembers_the_old_host_until_it_joins_again() {
+        let mut s = room(3);
+        move_host(&mut s, MemberIdx(1)).unwrap();
+        promote(&mut s, MemberIdx(2), 0, 1_000).unwrap();
+        assert_eq!(s.former, vec![peer(0), peer(1)]);
+        join(&mut s, peer(0), "m0".into(), PeerAddr::default()).unwrap();
+        assert_eq!(
+            s.former,
+            vec![peer(1)],
+            "a former host that joins is a member"
+        );
+        let n = MAX_FORMER as u8;
+        let mut s = room(n + 2);
+        for to in 1..=n + 1 {
+            promote(&mut s, MemberIdx(to), 0, 1_000).unwrap();
+        }
+        let kept: Vec<PeerId> = (1..=n).map(peer).collect();
+        assert_eq!(s.former, kept, "the oldest goes first");
+        assert_eq!(crate::wire::validate_state(&s), Ok(()));
+    }
+
+    #[test]
     fn a_received_state_at_any_epoch_never_overflows() {
         // A guest runs `promote` on a state its host sent. The wire caps the epoch, and the
         // reducer saturates past that, so a hostile epoch can never panic a guest.
@@ -1576,6 +1638,33 @@ mod tests {
             promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
             assert!(s.epoch >= epoch);
         }
+    }
+
+    #[test]
+    fn a_dropped_guest_is_away_and_keeps_everything_until_it_returns() {
+        let mut s = room(3);
+        publish(&mut s, 2, 0);
+        enqueue(&mut s, 2, "t");
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(2)))).unwrap();
+        let epoch = s.epoch;
+        away(&mut s, MemberIdx(2), 5_000);
+        assert_eq!(s.epoch, epoch + 1);
+        let m = &s.members[&MemberIdx(2)];
+        assert_eq!(m.away_until, Some(5_000));
+        assert!(s.is_published(key(2, 0)));
+        assert_eq!(s.queue.len(), 1);
+        assert_eq!(s.heir, Some(MemberIdx(2)), "the line stays the same");
+        assert_eq!(move_target(&s), Some(MemberIdx(1)), "a hand-off skips it");
+        away(&mut s, MemberIdx(0), 5_000);
+        assert_eq!(
+            s.members[&MemberIdx(0)].away_until,
+            None,
+            "the host is never away"
+        );
+        assert_eq!(expired(&s, 4_999), vec![]);
+        assert_eq!(expired(&s, 5_000), vec![MemberIdx(2)]);
+        join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
+        assert_eq!(expired(&s, 5_000), vec![]);
     }
 
     #[test]

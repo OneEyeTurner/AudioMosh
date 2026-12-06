@@ -6,6 +6,7 @@ import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./ut
 import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
+import { hostChangedText, iso } from "./notice";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -22,12 +23,6 @@ const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
 const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-// First strong isolate and pop directional isolate, built from code points so no bidi
-// control sits in the source.
-const FSI = String.fromCodePoint(0x2068);
-const PDI = String.fromCodePoint(0x2069);
-/** Bidi-isolates a peer's name inside a sentence. */
-const iso = (name: string) => FSI + name + PDI;
 /** Whether `v` is older than `cur`: snapshots order by (term, epoch). */
 const older = (v: RoomView, cur: RoomView) => v.term < cur.term || (v.term === cur.term && v.epoch < cur.epoch);
 
@@ -59,6 +54,8 @@ class RoomStore {
   inbox = $state<InboxView>(EMPTY_INBOX);
   #inboxAt = 0;
   #lapseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The connection to the host dropped, and the room is being looked for. */
+  reconnecting = $state(false);
   leaving = $state(false);
 
   /** The lobby's name field. It starts as the name in settings. */
@@ -163,9 +160,13 @@ class RoomStore {
       rejected: (m) => this.toast(m),
       hostChanged: (e) => {
         if (this.phase !== "room") return;
-        this.toast(`${iso(e.from)} left. ${e.toMe ? "You are hosting now. Copy an invite link to bring someone in." : `${iso(e.to)} is hosting now.`}`, "info");
+        this.reconnecting = false;
+        this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
+      },
+      reconnecting: (on) => {
+        if (this.phase === "room") this.reconnecting = on;
       },
       gate: (g) => {
         this.#gateEvents++;
@@ -545,6 +546,7 @@ class RoomStore {
     this.cards = [];
     clearTimeout(this.#cardTimer);
     this.invitePanel = false;
+    this.reconnecting = false;
     this.listen = { kind: "stage" };
     this.soloPick = null;
     this.volumes = {};
