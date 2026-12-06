@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ids::PeerId;
+use crate::room::Reject;
 use crate::wire::valid_name;
 
 /// Invites that still admit new people. Making one more fails with [`InviteError::TooMany`].
@@ -176,6 +177,20 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// What the host sends for it. `None` for [`Refusal::Unknown`], which gets no message: the
+    /// host closes the connection, so a stranger learns nothing about the room.
+    pub fn reject(self) -> Option<Reject> {
+        match self {
+            Refusal::Unknown => None,
+            Refusal::Revoked => Some(Reject::InviteRevoked),
+            Refusal::UsedUp => Some(Reject::InviteUsedUp),
+            Refusal::Expired => Some(Reject::InviteExpired),
+            Refusal::TooManyKnocks => Some(Reject::TooManyKnocks),
+            Refusal::NotAdmitted => Some(Reject::NotAdmitted),
+            Refusal::BadName => Some(Reject::BadName),
+        }
+    }
+
     fn of(status: InviteStatus) -> Option<Refusal> {
         match status {
             InviteStatus::Live => None,

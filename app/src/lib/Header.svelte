@@ -52,12 +52,14 @@
   {/if}
   </div>
   <div class="group right">
+  {#if store.ticket}
   <div class="invite">
     <button class="btn" data-testid="invite-button" onclick={() => void store.copyTicket()}>
       <Icon name={store.copied ? "check" : "copy"} />{store.copied ? "Copied" : "Invite"}
     </button>
     <code class="masked" data-testid="ticket-masked" title="Invite ticket (hidden)">{maskTicket(store.ticket)}</code>
   </div>
+  {/if}
   <label class="out">
     <Icon name="speaker" />
     <span class="sr-only">Output device</span>

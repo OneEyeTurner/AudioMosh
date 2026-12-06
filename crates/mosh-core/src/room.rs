@@ -165,6 +165,18 @@ pub enum Reject {
     NotHost,
     #[error("the next host must be another member who is connected")]
     BadHeir,
+    #[error("this invite expired. Ask the host for a new link")]
+    InviteExpired,
+    #[error("the host turned this invite off. Ask for a new link")]
+    InviteRevoked,
+    #[error("someone already used this invite. Ask the host for a new link")]
+    InviteUsedUp,
+    #[error("the host did not let you in")]
+    NotAdmitted,
+    #[error("the host did not answer. Try again")]
+    KnockTimeout,
+    #[error("too many people are waiting to join. Try again in a minute")]
+    TooManyKnocks,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.

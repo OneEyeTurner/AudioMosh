@@ -10,13 +10,14 @@ use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
 use mosh_core::ids::{MemberIdx, SourceId};
+use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, fetch, find_ytdlp};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::{
-    Listen, NotListed, Output, Relays, Room, RoomEvent, RoomTicket, Session, SourceInput, bind,
-    load_or_create_identity,
+    Listen, NotListed, Output, Relays, Room, RoomEvent, Session, SourceInput, bind,
+    load_or_create_identity, parse_invite,
 };
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
@@ -271,7 +272,10 @@ pub async fn host_room(
     if slot.is_some() {
         return Err("You are already in a room.".into());
     }
-    let (room, ticket) = Room::host(endpoint(&app).await?, name).await.map_err(err)?;
+    let room = Room::host(endpoint(&app).await?, name).await.map_err(err)?;
+    // Until the invite panel lands, the room has one invite with no expiry and no approval, as
+    // strong as the ticket it replaces.
+    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.map_err(err)?;
     enter(&app, &mut slot, room, ticket.to_string(), output).await
 }
 
@@ -284,19 +288,44 @@ pub async fn join_room(
     output: Option<String>,
 ) -> Res<Joined> {
     let name = self::name(&name)?;
-    // A fixed message, so no part of the ticket, which carries the room secret, reaches the UI.
-    let parsed: RoomTicket = ticket
-        .trim()
-        .parse()
-        .map_err(|_| "That is not a valid ticket.".to_string())?;
+    // A fixed message, so no part of the ticket, which carries the invite, reaches the UI.
+    let parsed = parse_invite(&ticket).map_err(|e| e.to_string())?;
     let mut slot = state.0.lock().await;
     if slot.is_some() {
         return Err("You are already in a room.".into());
     }
-    let room = Room::join(endpoint(&app).await?, &parsed, name)
-        .await
-        .map_err(err)?;
+    let room = join_unless_knocking(endpoint(&app).await?, &parsed, name).await?;
     enter(&app, &mut slot, room, parsed.to_string(), output).await
+}
+
+/// Until the invite panel lands, no AudioMosh host can let anyone in by hand.
+const MUST_KNOCK: &str =
+    "The host has to let you in, and this version of AudioMosh cannot ask yet.";
+
+/// Joins, or gives up once the host puts us in its waiting list. Waiting there would hold the
+/// room slot, and Leave with it, until the knock times out.
+async fn join_unless_knocking(
+    endpoint: mosh_engine::Endpoint,
+    ticket: &mosh_engine::RoomTicket,
+    name: String,
+) -> Res<Room> {
+    let (knocking, knocked) = oneshot::channel();
+    tokio::select! {
+        joined = Room::join_knocking(endpoint, ticket, name, Some(knocking)) => {
+            joined.map_err(join_error)
+        }
+        // Dropping the join closes its endpoint, which takes the knock away.
+        Ok(()) = knocked => Err(MUST_KNOCK.into()),
+    }
+}
+
+/// A refusal from the host reads as the app's sentence for it. Other errors already end in one
+/// of the engine's sentences, or are transport errors.
+fn join_error(e: anyhow::Error) -> String {
+    match e.downcast_ref::<Reject>() {
+        Some(r) => reject_text(r),
+        None => err(e),
+    }
 }
 
 #[derive(Serialize)]
@@ -419,20 +448,25 @@ struct HostChanged {
     from: String,
     to: String,
     to_me: bool,
-    /// An invite to the new host.
+    /// The new host's invite when this member took over, else empty: only the host invites.
     ticket: String,
 }
 
-/// Points the remembered invite at the new host and tells the UI who hosts now.
+/// Tells the UI who hosts now. Invites die with the host that made them, so only a member
+/// that took over has one: until the invite panel lands, it makes one as `host_room` does.
 async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: String) {
     let room = session.room();
-    let ticket = room.ticket().to_string();
     let (to, to_me) = {
         let s = room.state();
         let s = s.borrow();
         let to = s.members.get(&s.host).map(|m| m.name.clone());
         (to.unwrap_or_default(), s.host == room.me())
     };
+    let ticket = match to_me {
+        true => room.invite(InvitePolicy::OPEN, None).await.ok(),
+        false => None,
+    };
+    let ticket = ticket.map(|(_, t)| t.to_string()).unwrap_or_default();
     let state = app.state::<AppState>();
     if let Some(a) = state.0.lock().await.as_mut()
         && Arc::ptr_eq(&a.session, session)
@@ -487,6 +521,14 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
                     }
                     Some(RoomEvent::HostChanged { from }) => {
                         host_changed(&app, &session, from).await;
+                    }
+                    Some(RoomEvent::AdmitFailed { name, reason }) => {
+                        let _ = app.emit(
+                            "room://rejected",
+                            Rejected {
+                                message: format!("{name} could not join. {}", reject_text(&reason)),
+                            },
+                        );
                     }
                     Some(RoomEvent::Kicked) => {
                         return room_ended(&app, &session, "kicked", String::new()).await;
@@ -1030,6 +1072,35 @@ pub async fn stats(state: State<'_, AppState>) -> Res<StatsView> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_join_the_host_must_approve_gives_up_and_takes_its_knock_away() {
+        let ep = || bind(mosh_engine::SecretKey::generate(), Relays::Disabled);
+        let host = Room::host(ep().await.unwrap(), "host".into())
+            .await
+            .unwrap();
+        let ask = InvitePolicy {
+            approval: true,
+            ..InvitePolicy::OPEN
+        };
+        let (_, ticket) = host.invite(ask, None).await.unwrap();
+        let joined = tokio::time::timeout(
+            Duration::from_secs(5),
+            join_unless_knocking(ep().await.unwrap(), &ticket, "ann".into()),
+        )
+        .await
+        .expect("the join waited for the host");
+        assert_eq!(joined.err().as_deref(), Some(MUST_KNOCK));
+        let mut gate = host.gate().unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            gate.wait_for(|g| g.knocks.is_empty()),
+        )
+        .await
+        .expect("the knock stayed")
+        .unwrap();
+        assert_eq!(host.state().borrow().members.len(), 1);
+    }
+
     #[test]
     fn app_lists_have_one_entry_per_name() {
         let app = |name: &str, binary: Option<&str>| capture::AppInfo {
@@ -1195,9 +1266,10 @@ mod tests {
                 Relays::Disabled,
             )
         };
-        let (host, ticket) = Room::host(ep("host.key").await.unwrap(), "host".into())
+        let host = Room::host(ep("host.key").await.unwrap(), "host".into())
             .await
             .unwrap();
+        let (_, ticket) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
         let guest = Room::join(ep("guest.key").await.unwrap(), &ticket, "guest".into())
             .await
             .unwrap();

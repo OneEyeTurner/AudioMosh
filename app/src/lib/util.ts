@@ -16,9 +16,9 @@ export function initials(name: string): string {
   return letters.map((w) => Array.from(w)[0]).join("").toUpperCase();
 }
 
-/** Tickets are secrets, and even a few characters of one carry bits of the room secret: only the prefix reaches the DOM text. */
+/** Tickets are secrets, and even a few characters of one carry bits of the invite: only the prefix reaches the DOM text. */
 export function maskTicket(t: string): string {
-  return `${t.startsWith("mosh1") ? "mosh1" : ""}••••••••`;
+  return `${/^mosh\d/.exec(t)?.[0] ?? ""}••••••••`;
 }
 
 /** The reserved source of a member's queued playback. It is not something the member shares. */

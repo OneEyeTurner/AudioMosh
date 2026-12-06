@@ -984,7 +984,7 @@ mod tests {
         let endpoint = crate::bind(iroh::SecretKey::generate(), crate::Relays::Disabled)
             .await
             .unwrap();
-        let (room, _ticket) = Room::host(endpoint, "host".into()).await.unwrap();
+        let room = Room::host(endpoint, "host".into()).await.unwrap();
         let s = Session::start(room, Output::None).await.unwrap();
         let info = SourceInfo {
             label: "app".into(),

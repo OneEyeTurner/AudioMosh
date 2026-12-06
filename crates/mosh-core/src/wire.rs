@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
+use crate::invite::InviteToken;
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
-pub const ALPN: &[u8] = b"audiomosh/2";
+/// The protocol version. A host and a guest on different versions never exchange a frame.
+pub const ALPN: &[u8] = b"audiomosh/3";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -63,33 +65,12 @@ pub enum WireError {
     PayloadTooLarge(usize),
 }
 
-/// Random 128-bit room secret carried in `Hello`.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub struct RoomSecret(pub [u8; 16]);
-
-impl RoomSecret {
-    /// Constant-time comparison: always inspects every byte.
-    pub fn ct_eq(&self, other: &RoomSecret) -> bool {
-        let diff = self
-            .0
-            .iter()
-            .zip(&other.0)
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
-        std::hint::black_box(diff) == 0
-    }
-}
-
-impl std::fmt::Debug for RoomSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RoomSecret(..)")
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GuestMsg {
-    /// `addr` is where the sender can be reached if it becomes the host.
+    /// The invite token from the ticket, which the host checks in constant time, and where the
+    /// sender can be reached if it becomes the host.
     Hello {
-        secret: RoomSecret,
+        invite: InviteToken,
         name: String,
         addr: PeerAddr,
     },
@@ -100,18 +81,17 @@ pub enum GuestMsg {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostMsg {
-    Welcome { you: MemberIdx, state: RoomState },
+    Welcome {
+        you: MemberIdx,
+        state: RoomState,
+    },
     State(RoomState),
     Rejected(Reject),
     Kicked,
+    /// The invite needs the host's approval: wait for `Welcome` or `Rejected`. Sent at most
+    /// once, and only as the first message.
+    Knocking,
 }
-
-impl PartialEq for RoomSecret {
-    fn eq(&self, other: &Self) -> bool {
-        self.ct_eq(other)
-    }
-}
-impl Eq for RoomSecret {}
 
 /// A control message that can be framed and that knows its own limits.
 pub trait Message: Serialize + DeserializeOwned {
@@ -137,7 +117,7 @@ impl Message for HostMsg {
     fn validate(&self) -> Result<(), WireError> {
         match self {
             HostMsg::Welcome { state, .. } | HostMsg::State(state) => validate_state(state),
-            HostMsg::Rejected(_) | HostMsg::Kicked => Ok(()),
+            HostMsg::Rejected(_) | HostMsg::Kicked | HostMsg::Knocking => Ok(()),
         }
     }
 }
@@ -513,8 +493,8 @@ mod tests {
         s.epoch = 9;
         s
     }
-    fn secret() -> RoomSecret {
-        RoomSecret([7; 16])
+    fn invite() -> InviteToken {
+        InviteToken([7; 16])
     }
     fn relay() -> PeerAddr {
         PeerAddr {
@@ -526,7 +506,7 @@ mod tests {
     fn guest_msgs() -> Vec<GuestMsg> {
         vec![
             GuestMsg::Hello {
-                secret: secret(),
+                invite: invite(),
                 name: "ann".into(),
                 addr: relay(),
             },
@@ -561,6 +541,9 @@ mod tests {
             HostMsg::Rejected(Reject::RoomFull),
             HostMsg::Rejected(Reject::UnknownStream(key(1, 2))),
             HostMsg::Kicked,
+            HostMsg::Knocking,
+            HostMsg::Rejected(Reject::InviteExpired),
+            HostMsg::Rejected(Reject::TooManyKnocks),
         ]
     }
 
@@ -653,7 +636,7 @@ mod tests {
         })));
         rejected(&GuestMsg::Subscribe(vec![key(0, 0); MAX_SUBSCRIPTIONS + 1]));
         let hello = |addr| GuestMsg::Hello {
-            secret: secret(),
+            invite: invite(),
             name: "ann".into(),
             addr,
         };
@@ -736,17 +719,6 @@ mod tests {
         let mut s = sample_state();
         s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);
         assert!(validate_state(&s).is_ok());
-    }
-
-    #[test]
-    fn room_secret_compares_without_leaking_in_debug() {
-        assert!(secret().ct_eq(&RoomSecret([7; 16])));
-        for i in 0..16 {
-            let mut other = [7; 16];
-            other[i] ^= 1;
-            assert!(!secret().ct_eq(&RoomSecret(other)));
-        }
-        assert_eq!(format!("{:?}", secret()), "RoomSecret(..)");
     }
 
     #[test]

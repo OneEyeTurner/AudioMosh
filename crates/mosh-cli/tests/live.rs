@@ -64,7 +64,7 @@ fn start_host(dir: &Path, relays: &str, extra: &[&str]) -> Host {
     }
 }
 
-/// The ticket goes through stdin, so the room secret stays out of the guest's argv.
+/// The ticket goes through stdin, so the invite stays out of the guest's argv.
 fn run_guest(
     dir: &Path,
     host: &Host,

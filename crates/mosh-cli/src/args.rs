@@ -41,17 +41,26 @@ impl Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
-    /// Host a room and print its ticket on stdout.
+    /// Host a room and print the ticket of its one invite on stdout. The invite never asks
+    /// first, because a headless host has no one to admit a knock.
     Host {
         #[arg(long, value_parser = parse_mode, default_value = "open")]
         mode: ModeKind,
+        /// The invite admits new people for this many minutes, 1 to 10080. By default it lasts
+        /// as long as the room.
+        #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u64).range(1..=10_080))]
+        invite_expires: Option<u64>,
+        /// At most this many people, 1 to 16, may join through the invite. By default any
+        /// number may.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=16))]
+        invite_uses: Option<u16>,
         #[command(flatten)]
         common: Common,
     },
     /// Join a room.
     Join {
-        /// A `mosh1...` ticket, or `-` to read it from stdin. Other users can read the
-        /// arguments of a running process, and the ticket holds the room secret.
+        /// A `mosh2...` ticket or an invite link, or `-` to read it from stdin. Other users can
+        /// read the arguments of a running process, and the ticket holds the invite.
         ticket: String,
         #[command(flatten)]
         common: Common,
@@ -402,7 +411,7 @@ mod tests {
             "5",
         ])
         .unwrap();
-        let Cmd::Host { mode, common } = c.cmd else {
+        let Cmd::Host { mode, common, .. } = c.cmd else {
             panic!()
         };
         assert_eq!(mode, ModeKind::RoundRobin { turn_ms: 20_000 });
@@ -413,7 +422,7 @@ mod tests {
             "mosh", "host", "--mode", "queue", "--queue", "a.wav", "--queue", "b.mp3",
         ])
         .unwrap();
-        let Cmd::Host { mode, common } = c.cmd else {
+        let Cmd::Host { mode, common, .. } = c.cmd else {
             panic!()
         };
         assert_eq!(mode, ModeKind::Queue);
@@ -424,14 +433,48 @@ mod tests {
                 QueueItem::File(PathBuf::from("b.mp3"))
             ]
         );
-        let c = Cli::try_parse_from(["mosh", "join", "mosh1abc", "--listen", "mix"]).unwrap();
+        let c = Cli::try_parse_from(["mosh", "join", "mosh2abc", "--listen", "mix"]).unwrap();
         let Cmd::Join { ticket, common } = c.cmd else {
             panic!()
         };
-        assert_eq!(ticket, "mosh1abc");
+        assert_eq!(ticket, "mosh2abc");
         assert_eq!(common.output, OutputSpec::Device(None));
         assert!(Cli::try_parse_from(["mosh", "join"]).is_err());
         assert!(Cli::try_parse_from(["mosh", "host", "--relays", "x"]).is_err());
         assert!(Cli::try_parse_from(["mosh", "host", "--publish", "tone:x"]).is_err());
+    }
+
+    #[test]
+    fn invite_limits() {
+        let host = |args: &[&str]| {
+            let mut all = vec!["mosh", "host"];
+            all.extend(args);
+            Cli::try_parse_from(all).map(|c| match c.cmd {
+                Cmd::Host {
+                    invite_expires,
+                    invite_uses,
+                    ..
+                } => (invite_expires, invite_uses),
+                _ => panic!(),
+            })
+        };
+        assert_eq!(host(&[]).unwrap(), (None, None));
+        assert_eq!(
+            host(&["--invite-expires", "30", "--invite-uses", "1"]).unwrap(),
+            (Some(30), Some(1))
+        );
+        assert_eq!(
+            host(&["--invite-expires", "10080"]).unwrap(),
+            (Some(10_080), None)
+        );
+        for bad in [
+            &["--invite-expires", "0"][..],
+            &["--invite-expires", "10081"],
+            &["--invite-expires", "-1"],
+            &["--invite-uses", "0"],
+            &["--invite-uses", "17"],
+        ] {
+            assert!(host(bad).is_err(), "{bad:?}");
+        }
     }
 }
