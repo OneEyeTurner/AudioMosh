@@ -99,7 +99,7 @@ Revoking also forgets the devices that invite admitted and that are not in the r
 
 An invite can require approval. A guest who arrives through such an invite does not join. The host answers its `Hello` with `Knocking`, and the guest waits. The host's UI shows a card: the guest's name, a short fingerprint of its device key, which link it used, and whether this device was kicked earlier in this room. The host clicks **Admit** or **Deny**, or **Turn off this link**, which revokes the invite and drops every knock from it.
 
-Approval belongs to each invite, and the host keeps the policy, so it can change without a new link. It is on by default for new links. The host can turn it off for new links in the invite settings, and turn it on or off for any link already sent. Turning it back on for new links leaves links already sent as they are, and the panel marks every live link that lets anyone in. With approval on, a leaked link gets a stranger a knock, not a seat: the host sees a name it does not expect.
+Approval belongs to each invite, and the host keeps the policy, so it can change without a new link. It is on by default for new links. The host can turn it off for new links in the invite settings, and turn it on or off for any link already sent. Turning it on for a sent link also forgets the devices that link let in without approval and that are not in the room, so keys enrolled through a leaked open link must knock too. Turning it off leaves the knocks already waiting as cards: none is admitted until the host clicks Admit. Turning it back on for new links leaves links already sent as they are, and the panel marks every live link that lets anyone in. With approval on, a leaked link gets a stranger a knock, not a seat: the host sees a name it does not expect.
 
 Limits:
 
@@ -127,7 +127,7 @@ An invite can be limited to one person. A use is counted when a person who was n
 
 Identity in a room is the iroh endpoint key, which the QUIC handshake proves. The host remembers, for the life of the room:
 
-- **Admitted devices**, each with the invite that let it in, and whether the host vouched for it: it came in by Admit, or it was a known device. A device enters this set when it joins. A member of the room, and an admitted device the host vouched for, reconnect at once on the key alone, whatever token they bring, because the QUIC handshake proved the key. So a friend whose connection drops gets back in without a new link or a knock, and revoking or expiring a leaked link never locks out a friend who is in the room. A device the host did not vouch for, one that joined through a link without approval, rejoins on its key only while it is in the room or that link is live. After that it needs a live link like anyone else. Otherwise someone who read an open link in time could join and leave with many fresh keys, and come back on each one after the link expired. A device leaves the set when it is kicked, and when its invite is revoked while it is not in the room (decision 3).
+- **Admitted devices**, each with the invite that let it in, and whether the host vouched for it: it came in by Admit, or it was a known device. A device enters this set when it joins. A member of the room, and an admitted device the host vouched for, reconnect at once on the key alone, whatever token they bring, because the QUIC handshake proved the key. So a friend whose connection drops gets back in without a new link or a knock, and revoking or expiring a leaked link never locks out a friend who is in the room. A device the host did not vouch for, one that joined through a link without approval, rejoins on its key only while it is in the room or until that link expires or is turned off. A link that is used up still counts, so the friend a one-person link was for gets back in after a dropped connection. After that it needs a live link like anyone else, so a friend who came in through an open link and drops out after it expired asks for a new one. Otherwise someone who read an open link in time could join and leave with many fresh keys, and come back on each one after the link expired. A grace period after a lost connection was left out: approval is on by default, and a friend the host let in is vouched for. A device leaves the set when it is kicked, and when its invite is revoked while it is not in the room (decision 3).
 - **Kicked devices.** A kicked device leaves the admitted set and must knock to come back, even through a link without approval. The knock card says the device was kicked. If the host admits it, the mark clears.
 - **Denied devices**, for 10 minutes each (decision 4).
 
@@ -206,11 +206,19 @@ Handshake rules kept: `Hello` within 4 s, at most 64 connections waiting for the
 
 `mosh_core::invite::Gate` holds the invite table, the knocks, and the admitted and kicked devices. It is pure: no I/O, no clock, `now_ms` and the random token are arguments, and every rule above is a unit test. The host actor owns one `Gate` next to its `RoomState`.
 
-The handshake task reads the `Hello` under the 4 s deadline, as today. Still under that deadline, and still evictable, it checks the connection against a read-only door list that the actor publishes whenever the gate or the members change: every token the table holds, with whether its invite is revoked or used up and when it expires; the devices denied in the last 10 minutes; and the members and admitted devices. The check compares against every token in constant time. A connection whose token matches nothing, from a device that is neither a member nor admitted, is closed there with code 1, exactly where a bad secret is closed today. A token whose invite is revoked, used up, or expired by the handshake task's clock, and a denied device, get their `Rejected` there too. None of these reach the actor's command queue, which members' intents also use. Only a connection that passes hands its token, name and connection to the actor. The actor asks the gate again, because the list may be a moment old and the gate's clock never runs backwards, and the gate answers one of:
+The handshake task reads the `Hello` under the 4 s deadline, as today. Still under that deadline, and still evictable, it checks the connection against a read-only door list that the actor publishes whenever the gate or the members change. The list holds every token the table holds, with whether its invite is revoked or used up and when it expires; the devices that may rejoin now, each with when that ends (members and devices the host vouched for never end, the others end when their link expires, is turned off or is pruned); and the devices denied in the last 10 minutes. The token is compared against every token in constant time, and the checks run in this order:
+
+1. A device that may rejoin now passes, whatever token it brings.
+2. A token that matches nothing is closed with code 1, no message, exactly where a bad secret is closed today.
+3. A token whose invite is revoked, used up, or expired by the list's clock gets that `Rejected`.
+4. A denied device gets `NotAdmitted`.
+5. Everyone else passes.
+
+None of the refused reach the actor's command queue, which members' intents also use. Only a connection that passes hands its token, name and connection to the actor. The gate runs the same checks in the same order, so the list never turns away anyone the gate would let in, and never for another reason. The actor asks the gate again, because the list may be a moment old and the gate's clock never runs backwards, and the gate answers one of:
 
 - **Unknown token.** Close with code 1, no message.
 - **Refused** (`InviteExpired`, `InviteRevoked`, `InviteUsedUp`, `TooManyKnocks`, `NotAdmitted` for a device denied in the last 10 minutes, or `BadName`). Send `Rejected` with the reason, then close.
-- **Join.** A member, an admitted device the host vouched for, an admitted device whose link is still live, a known device through a live invite, or a live invite without approval and a device that was not kicked. Run `room::join` as today, which may refuse with `RoomFull` or `NameTaken`. On success the gate counts the use and marks the device admitted.
+- **Join.** A member, an admitted device the host vouched for, an admitted device whose link has not expired or been turned off, a known device through a live invite, or a live invite without approval and a device that was not kicked. Run `room::join` as today, which may refuse with `RoomFull` or `NameTaken`. On success the gate counts the use and marks the device admitted.
 - **Knock.** Send `Knocking`, add the knock, and keep the handshake task waiting for the actor's answer.
 
 The host's own key never gets in, as today. A device that is a member right now never knocks: it is admitted, so it rejoins and replaces its old connection, as today.
@@ -289,7 +297,7 @@ The webview gets no deep-link permission and no ticket from a link. A ticket typ
 
 Host:
 
-- **Copy invite link** in the header copies the newest live link that has the current settings and admits more than one person, and makes one if there is none. **New link**, in the menu next to it, always makes a fresh one, and so does every copy of a one-person link. A toast says when the link expires and whether people must ask. The menu also opens the invite panel.
+- **Copy invite link** in the header copies the newest live link that has the current settings, admits more than one person, and has at least a quarter of its lifetime left, and makes one if there is none. **New link**, in the menu next to it, always makes a fresh one, and so does every copy of a one-person link. A toast says when the link expires and whether people must ask. The menu also opens the invite panel.
 - The invite panel holds the settings for new links (expiry, "Ask me before letting people in", "One person only", an optional label), a **Copy for Discord** button that copies a masked link, `[Join my AudioMosh room](<link>)`, and the list of live links: "Ada's link · expires 21:30 · asks you · 2 joined" with **Copy**, an **Ask me** switch, and **Turn off**, a warning on every link that lets anyone in, and **Turn off all links**. It also shows how many devices are known, with **Forget all**. The panel never shows a link or a token, not even masked.
 - Rust makes the link and writes it to the clipboard (`tauri-plugin-clipboard-manager`, used from Rust only, with no permission for the webview). The command returns only the invite's metadata, so a link never passes through the webview.
 - A knock shows a card above the room: "Ada wants to join · device 3fa2 c1d0 9b7e 44a1 · Ada's link" with **Admit**, **Deny** and **Turn off this link**, plus "was kicked" or "same name as another guest" when they apply. Cards keep their order, new ones go at the bottom, and a card that goes away leaves its space for a second, so nothing moves under the pointer. Buttons ignore clicks for 400 ms after the cards change. Admit names the knock's id, and a replaced knock has a new id, so a click can only admit the card it was aimed at.
@@ -376,23 +384,35 @@ A second review, by a different model family, read the revised design against th
 | 19 | NIT | The page did not explain an older app. | It says it needs AudioMosh 0.3 or newer. The downloads go to the releases page, because file names carry the version. |
 | 20 | NIT | An update's relaunch could collide with single-instance. | P19 tests it on Windows and Linux. |
 
+A re-review of the fixes found no MUST-FIX, 3 SHOULD-FIX and 3 NIT, all from the fixes themselves:
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| R1 | SHOULD-FIX | The unvouched rule locked the friend of a one-person open link out after a dropped connection, because the link was used up. | Only expiry, turning off or pruning ends an unvouched rejoin, not using up. A grace period was left out (decision 6). |
+| R2 | SHOULD-FIX | The door list's order was unstated, so read literally it refused a member reconnecting with an old token, and it let unvouched devices with a dead link reach the actor. | The order is written out and matches the gate's. The list holds only the devices that may rejoin now. |
+| R3 | SHOULD-FIX | Changing approval on a sent link left two effects undefined. | Turning it on forgets that link's absent unvouched devices. Turning it off leaves waiting knocks for the host to answer. |
+| R4 | NIT | Copy could reuse a link with a minute left. | Copy reuses only a link with at least a quarter of its lifetime left. |
+| R5 | NIT | The `sh` hand-off under "Later" could invite shell injection. | The link goes in as a positional argument, and the brief exposure is stated. |
+| R6 | NIT | "Never create a root site" was unenforced. | Listed under "What the owner must do". |
+
 ## Implementation plan
 
 | PR | Title | Depends on | Tests written first |
 |---|---|---|---|
 | this PR | `docs(design): invite links with expiry, revocation and host approval` | none | n/a |
-| P17 | `feat(core): invite gate` | this PR | Expiry at and around the boundary, a clock stepped back, revoke one and all and the devices they forget, use limits, tampered and unknown tokens, knock, admit, deny and its cooldown, timeout, both knock caps, members, vouched, unvouched, known and kicked devices, changing approval, labels, the door list never refusing someone the gate admits. A property test against a model over random operations and times. |
+| P17 | `feat(core): invite gate` | this PR | Expiry at and around the boundary, a clock stepped back, revoke one and all and the devices they forget, use limits, tampered and unknown tokens, knock, admit, deny and its cooldown, timeout, both knock caps, members, vouched, unvouched, known and kicked devices, the friend of a used-up one-person link rejoining, changing approval both ways, labels, the door list never refusing someone the gate admits, or for another reason. A property test against a model over random operations and times. |
 | P18 | `feat(engine): invites with knock and revoke on audiomosh/2` | P17 | An expired, a revoked and a used-up invite are refused over a real connection, with the right reason. A made-up token is closed in the handshake. A knock is admitted, denied, or cancelled by the guest, including the races in "The host". An admitted device rejoins after its invite is revoked, and one that left before the revoke does not. A device that came in through an open link and left needs a new link once that link expires. `parse_invite` refuses junk and over-bound addresses, with a property test that it never panics. `mosh1` gets its message. |
 | P19 | `feat(app): open invite links from Discord` | P18 | The link handler refuses junk, other schemes and extra arguments. The pending invite lapses and is never replaced silently. The Linux desktop entry escapes its path. Updates still relaunch with single-instance on Windows and Linux. The page's fragment check refuses junk (`node --test`). |
 | P20 | `feat(app): invite panel, knocks and admit` | P19 | The pending join refuses a second join and is cancelled by Leave. The known-devices file round-trips and a kick forgets. Store tests for the invite list and the knock cards. The verify skill hosts with an invite and reads its link from a debug-only command in `e2e.rs`, because the webview no longer sees it. |
 
-`ARCHITECTURE.md` changes in P18 (Wire protocol, Security) and in P19 and P20 (App shell, Distribution). P16 is the pasted-link queue, still in review.
+`ARCHITECTURE.md` changes in P18 (Wire protocol, Security) and in P19 and P20 (App shell, Distribution). P16 is the pasted-link queue.
 
 Every merge to `main` ships to AudioMosh Dev, so each step leaves a working app. After P18 the app and the CLI host with one invite with no expiry and no approval, as strong as today's ticket, and the app copies it as it copies the ticket today. After P19 links open the app and fill the join form, still against that one invite. P20 brings the panel, approval by default, and tickets out of the webview.
 
 ## What the owner must do
 
 - **Enable GitHub Pages** once P19 merges: repo Settings, Pages, "Build and deployment", Source: **GitHub Actions**. The workflow publishes `site/` to `https://oneeyeturner.github.io/AudioMosh/`.
+- **Never create a root Pages site**, a repository named `oneeyeturner.github.io`: it could take over the invite page (see "The page").
 - **Consider branch protection** on `main` that requires the code owner's review, so the `CODEOWNERS` entry for `site/` binds. Optional, and a repo setting.
 - **Try a link on each OS** once AudioMosh Dev has P19: click a Dev link from Discord with the app closed and again with it open, on Linux (AppImage), macOS (app in Applications) and Windows (installed). Each should open the app with the join form filled and wait for a click.
 
@@ -402,4 +422,4 @@ Every merge to `main` ships to AudioMosh Dev, so each step leaves a working app.
 - An OS notification with an Admit button, for hosts in a fullscreen game.
 - A custom domain for the page.
 - A Discord join button, as above.
-- Hand a link that launches the AppImage to the app on standard input, through a desktop entry that runs `sh` with a here-document and `exec`, so the runtime's helper never sees it. It needs its own hand-off to a running instance, because the single-instance plugin forwards only arguments.
+- Hand a link that launches the AppImage to the app on standard input, through a desktop entry that runs `sh` with a here-document and `exec`, so the runtime's helper never sees it. The link must reach `sh` as a positional argument (`sh -c '...' sh %u`, used as `"$1"`), never spliced into the script, or a crafted link would run as a command. It is still in `sh`'s command line for the moment before `exec`. It also needs its own hand-off to a running instance, because the single-instance plugin forwards only arguments.
