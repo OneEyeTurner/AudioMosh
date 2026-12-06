@@ -3,7 +3,6 @@ name: release
 on:
   push:
     tags: ['v*']
-    branches: [p12-release]
   workflow_dispatch:
     inputs:
       os:
