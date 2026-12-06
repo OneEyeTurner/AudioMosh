@@ -527,7 +527,7 @@ fn old_temporary_files_are_swept() {
 mod fetching {
     use super::*;
     use crate::fetch::ytdlp::Program;
-    use crate::fetch::{FetchOptions, MediaUrl, YtDlp, fetch};
+    use crate::fetch::{FetchOptions, YtDlp};
 
     async fn installed() -> (Releases, tempfile::TempDir, Arc<Tools>) {
         let rel = Releases::new(release::current().unwrap_or_else(linux));
@@ -576,6 +576,7 @@ mod fetching {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_link_to_a_page_runs_the_managed_ytdlp() {
+        use crate::fetch::{MediaUrl, fetch};
         let (_rel, _home, tools) = installed().await;
         let opts = FetchOptions {
             ytdlp: YtDlp::Managed,
