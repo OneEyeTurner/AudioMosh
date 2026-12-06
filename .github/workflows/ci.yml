@@ -80,7 +80,7 @@ jobs:
       # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
       # It runs here rather than in build-app so the proof job does not wait for it.
       - name: Check the app in release
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !cancelled()
         run: cargo check --release -p audiomosh-app
 
   # Builds the debug app the way verify.sh does, so the proof job can drive it through the e2e hook.
