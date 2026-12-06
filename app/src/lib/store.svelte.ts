@@ -1,6 +1,8 @@
 import * as api from "./api";
 import type { AppEntry, Drops, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SourceKind } from "./api";
-import { findMember, keyOf, sameKey } from "./util";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open } from "@tauri-apps/plugin-dialog";
+import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -49,6 +51,11 @@ class RoomStore {
 
   toasts = $state<Toast[]>([]);
 
+  /** Files are being dragged over the window. */
+  dragging = $state(false);
+  /** Files are being added to the queue. */
+  adding = $state(false);
+
   dropsTotal = $derived(Object.values(this.drops).reduce((a, b) => a + b, 0));
   stagePlaying = $derived.by(() => {
     const v = this.view;
@@ -72,6 +79,16 @@ class RoomStore {
       rejected: (m) => this.toast(m),
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
     });
+    // A drag only counts in a room, and only when it carries files: text dragged in has no paths.
+    const offDrop = await getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "enter") this.dragging = this.phase === "room" && p.paths.length > 0;
+      else if (p.type !== "over") this.dragging = false;
+      if (p.type === "drop" && this.phase === "room") {
+        if (p.paths.length) void this.enqueueFiles(p.paths);
+        else this.toast("Drop audio files from your file manager to queue them.");
+      }
+    });
     api.appInfo().then(
       (info) => {
         this.os = info.os;
@@ -88,7 +105,10 @@ class RoomStore {
       this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
       this.#openRoom(r);
     }, this.#fail);
-    return off;
+    return () => {
+      off();
+      offDrop();
+    };
   }
 
   toast(text: string, kind: Toast["kind"] = "error") {
@@ -220,7 +240,7 @@ class RoomStore {
   }
 
   #syncShares(v: RoomView) {
-    const mine = findMember(v, v.me)?.sources ?? [];
+    const mine = (findMember(v, v.me)?.sources ?? []).filter((s) => s.id !== QUEUE_SOURCE);
     for (const s of mine) {
       const r = this.shares.find((x) => x.id === s.id);
       if (!r) this.shares.push({ id: s.id, label: s.label, kind: s.kind, state: "live", reason: "" });
@@ -370,6 +390,37 @@ class RoomStore {
     } catch (e) {
       this.inputDevices = [];
       this.#fail(e);
+    }
+  }
+  async addFiles() {
+    let picked: string[] | null;
+    try {
+      picked = await open({
+        multiple: true,
+        directory: false,
+        title: "Add songs to the queue",
+        filters: [{ name: "Audio", extensions: AUDIO_EXTENSIONS }],
+      });
+    } catch (e) {
+      this.#fail(e);
+      return;
+    }
+    if (picked?.length) await this.enqueueFiles(picked);
+  }
+  async enqueueFiles(paths: string[]) {
+    if (this.adding) {
+      this.toast("Still adding the last files. Try again in a moment.", "info");
+      return;
+    }
+    this.adding = true;
+    try {
+      const failed = await api.enqueueFiles(paths);
+      for (const line of failed.slice(0, 2)) this.toast(line);
+      if (failed.length > 2) this.toast(`${failed.length - 2} more files could not be added.`);
+    } catch (e) {
+      this.#fail(e);
+    } finally {
+      this.adding = false;
     }
   }
   startShare = (spec: ShareSpec, label: string) => api.share(spec, label);

@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Prove AudioMosh host, join, share and hear on the Linux dev machine. Builds the Tauri app and the `mosh` CLI, drives the real app window through the debug e2e hook against a `mosh` peer in both directions, measures the tones, and screenshots the window. Use after any change to the app, engine, audio or CLI, and before a PR.
+description: Prove AudioMosh host, join, share and hear on the Linux dev machine. Builds the Tauri app and the `mosh` CLI, drives the real app window through the debug e2e hook against a `mosh` peer in all three journeys, measures the tones, and screenshots the window. Use after any change to the app, engine, audio or CLI, and before a PR.
 ---
 
 # Verify AudioMosh
@@ -18,6 +18,7 @@ Run it from the worktree you changed. The script takes the repo from the current
 
 - **A, the app hosts and shares.** The app window hosts, shares `tone:523` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 523 Hz within 1 Hz.
 - **B, the app joins.** `mosh host --publish tone:440 --output none` hosts, the app joins from the lobby with `MOSH_E2E_OUTPUT=wav:`. Checks: packets received, zero underruns, one stream, stage `playing`, a clean leave, the recording holds 440 Hz within 1 Hz.
+- **C, the app queues a file.** The app hosts, switches to Queue mode and queues a generated 660 Hz WAV three times through `enqueue_files` (the real dialog cannot be scripted). A folder and a missing file must come back as errors. `mosh join --listen stage --output wav:` records it. Checks: the queue panel marks the head on stage, the stage plays, the queue source is hidden from "Your audio", the owner removes all three entries, the recording holds 660 Hz within 1 Hz.
 - Screenshots of the lobby and the room, one pair per direction, checked for more than 10 colors so a blank window fails.
 
 ## Safety, enforced by the script

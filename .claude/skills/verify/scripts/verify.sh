@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then both directions against a `mosh` peer. Default.
+#   run     doctor, build, then journeys A, B and C against a `mosh` peer. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`.
 # Run it from the worktree you changed: ROOT is the current directory's repo and must be this script's repo.
@@ -177,6 +177,41 @@ run_app_joins() {
   tone "B app heard mosh host" "$OUT/b-app.wav" 440
 }
 
+# Run C: the app hosts in Queue mode and queues a generated WAV through `enqueue_files`, `mosh join` records the stage.
+run_app_queues() {
+  say "--- C: app queues a file in Queue mode, mosh joins and records"
+  local log=$OUT/c-app.log track=$OUT/c-track.wav; : >"$log"
+  python3 - "$track" <<'PY'
+import sys, wave, numpy as np
+t = np.arange(48000 * 40) / 48000
+x = (0.5 * np.sin(2 * np.pi * 660 * t) * 32767).astype("<i2")
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
+  local js; js=$(cat "$E2E/lib.js" "$E2E/queue.js")
+  printf '%s' "${js//__TRACK__/$track}" >"$OUT/c-script.js"
+  launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_file "$SECRET/c.ticket"; check "C app hosted (ticket issued)" $?
+  [ -s "$SECRET/c.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/c-join.wav" "$SECRET/c.ticket" /dev/null "$OUT/c-join.err" \
+    join - --name guest --identity "$SECRET/c-guest.key" --listen stage --relays disabled --duration 12
+  local peer=$LAUNCHED
+  wait_for 60 has_line "$log" READY && shot c-queue
+  wait "$app"; local rc=$?
+  wait "$peer"; local prc=$?
+  sleep 0.5
+  check "C app exit 0" "$rc" "exit $rc"
+  check "C mosh join exit 0" "$prc" "exit $prc"
+  grep -q '^E2E BAD_FILES 2$' "$log"; check "C a folder and a missing file are refused" $?
+  grep -q '^E2E QUEUED failed=0$' "$log"; check "C the WAV queued" $?
+  grep -q '^E2E ON_STAGE' "$log"; check "C the queue panel marks the track on stage" $?
+  grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "C app sent packets" $? "$(grep '^E2E STATS' "$log")"
+  grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
+  grep -q '^E2E REMOVABLE 3$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed all 3 own entries" $?
+  tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -198,13 +233,15 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
+strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
+run_app_queues
 
 cleanup
 rm -f -- "$OUT"/*.fifo "$OUT"/*.shot.err

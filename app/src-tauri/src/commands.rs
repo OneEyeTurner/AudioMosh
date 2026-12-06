@@ -1,14 +1,14 @@
 //! Tauri commands, thin over [`Session`]. Every argument is checked here, because the webview is
 //! only as trustworthy as the page it shows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::playback;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{Intent, SourceInfo, SourceKind};
-use mosh_core::wire::{MAX_NAME_CHARS, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
+use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::{
     Listen, Output, Relays, Room, RoomEvent, RoomTicket, Session, SourceInput, bind,
     load_or_create_identity,
@@ -519,6 +519,68 @@ pub async fn stop_share(state: State<'_, AppState>, source: u8) -> Res<()> {
     session.unpublish(SourceId(source)).await.map_err(err)
 }
 
+const MAX_PATH_CHARS: usize = 4096;
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// A path from the file dialog or a drop. The webview could send anything, so only an absolute
+/// path to a regular file passes: a folder is a mistake to explain, and a FIFO would hang its reader.
+fn local_file(path: &str) -> Res<PathBuf> {
+    if path.is_empty() || path.chars().count() > MAX_PATH_CHARS || path.contains('\0') {
+        return Err("not a usable file path".into());
+    }
+    let p = PathBuf::from(path);
+    let name = file_name(&p);
+    if !p.is_absolute() {
+        return Err(format!("{name}: not a full file path"));
+    }
+    let meta = std::fs::metadata(&p).map_err(|e| format!("{name}: cannot read the file: {e}"))?;
+    if meta.is_dir() {
+        return Err(format!("{name} is a folder. Add audio files, not folders."));
+    }
+    if !meta.is_file() {
+        return Err(format!("{name}: not a regular file"));
+    }
+    Ok(p)
+}
+
+/// Queues files from this machine, one at a time, in the order given. Returns one readable line per
+/// file that did not queue, so an empty list means all did. The paths stay on this machine.
+#[tauri::command]
+pub async fn enqueue_files(state: State<'_, AppState>, paths: Vec<String>) -> Res<Vec<String>> {
+    if paths.len() > MAX_QUEUE {
+        return Err(format!("Add at most {MAX_QUEUE} files at a time."));
+    }
+    let (session, _) = current(&state).await?;
+    let mut failed = Vec::new();
+    for path in paths {
+        let checked = blocking(move || local_file(&path)).await?;
+        let outcome = match checked {
+            Ok(p) => {
+                let name = file_name(&p);
+                // `enqueue` wraps the cause in "cannot queue <full path>", so show the cause alone.
+                session.enqueue(p).await.map_err(|e| {
+                    let why = e
+                        .chain()
+                        .nth(1)
+                        .map_or_else(|| e.to_string(), ToString::to_string);
+                    format!("{name}: {why}")
+                })
+            }
+            Err(msg) => Err(msg),
+        };
+        if let Err(line) = outcome {
+            failed.push(line);
+        }
+    }
+    Ok(failed)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ListenSpec {
@@ -783,6 +845,17 @@ mod tests {
                 source: 2
             }
         ));
+    }
+
+    #[test]
+    fn only_full_paths_to_files_are_queued() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        assert!(local_file(file).is_ok());
+        let folder = local_file(env!("CARGO_MANIFEST_DIR")).unwrap_err();
+        assert!(folder.contains("folder"), "{folder}");
+        for bad in ["", "song.wav", "a\0b", "/no/such/file.wav"] {
+            assert!(local_file(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

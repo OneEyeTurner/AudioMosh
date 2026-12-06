@@ -1,6 +1,6 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { findMember } from "./util";
+  import { QUEUE_SOURCE, findMember } from "./util";
   import Icon from "./Icon.svelte";
 
   const v = $derived(store.view!);
@@ -30,7 +30,8 @@
       {#if playing}<i class="dot live"></i>Live{:else}Idle{/if}
     </span>
   </div>
-  {#if mineOnStage}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
+  {#if mineOnStage && v.stage?.source === QUEUE_SOURCE && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
+  {:else if mineOnStage}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
   {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
 </section>
 

@@ -16,10 +16,16 @@ export function initials(name: string): string {
   return letters.map((w) => Array.from(w)[0]).join("").toUpperCase();
 }
 
-/** Tickets are secrets: only the prefix and the last 4 characters ever reach the DOM text. */
+/** Tickets are secrets, and even a few characters of one carry bits of the room secret: only the prefix reaches the DOM text. */
 export function maskTicket(t: string): string {
-  return `${t.startsWith("mosh1") ? "mosh1" : ""}••••••••${t.slice(-4)}`;
+  return `${t.startsWith("mosh1") ? "mosh1" : ""}••••••••`;
 }
+
+/** The reserved source of a member's queued playback. It is not something the member shares. */
+export const QUEUE_SOURCE = 255;
+
+/** Extensions the file dialog offers. The engine decides what it can really decode. */
+export const AUDIO_EXTENSIONS = ["wav", "flac", "mp3", "ogg", "oga", "m4a", "mp4"];
 
 export function fmtDuration(ms: number | null): string {
   if (ms === null) return "–";

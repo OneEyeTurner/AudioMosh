@@ -1,6 +1,6 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { findMember, fmtDuration, fmtTurn, sameKey } from "./util";
+  import { fmtTurn, sameKey } from "./util";
   import { vars } from "./actions";
   import Icon from "./Icon.svelte";
 
@@ -48,41 +48,17 @@
         {/each}
       </ol>
     {:else}<p class="muted">Nobody is sharing yet.</p>{/if}
-  {:else}
-    <div class="qhead">
-      <h2 class="card-title">Queue</h2>
-      <button class="btn btn-sm" data-testid="queue-skip" disabled={!v.queue.length} onclick={() => void store.intent({ kind: "skip" })}><Icon name="skip" size={14} />Skip</button>
-    </div>
-    {#if v.queue.length}
-      <ol class="queue">
-        {#each v.queue as q, i (q.id)}
-          <li class:current={i === 0}>
-            <span class="n num">{i + 1}</span>
-            <span class="title trunc"><bdi>{q.title}</bdi></span>
-            <span class="muted trunc owner"><bdi>{findMember(v, q.owner)?.name ?? "?"}</bdi></span>
-            <span class="num muted dur">{fmtDuration(q.durationMs)}</span>
-            {#if q.owner === v.me}
-              <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => void store.intent({ kind: "removeQueued", id: q.id })}><Icon name="trash" /></button>
-            {/if}
-          </li>
-        {/each}
-      </ol>
-    {:else}<p class="muted">The queue is empty.</p>{/if}
   {/if}
 </section>
 
 <style>
   .panel { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
   .panel p :global(svg) { vertical-align: -2px; }
-  .tallies, .order, .queue { display: flex; flex-direction: column; gap: 4px; }
+  .tallies, .order { display: flex; flex-direction: column; gap: 4px; }
   .tallies li { display: grid; grid-template-columns: minmax(0, 1fr) 90px 2ch; align-items: center; gap: 12px; padding: 4px 8px; border-radius: 8px; }
-  .tallies li.lead, .order li.current, .queue li.current { background: var(--live-soft); }
+  .tallies li.lead, .order li.current { background: var(--live-soft); }
   .bar { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; }
   .fill { display: block; width: var(--w, 0); height: 100%; background: var(--live); border-radius: 3px; }
-  .order li, .queue li { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 8px; }
+  .order li { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 8px; }
   .n { color: var(--muted); width: 2ch; text-align: right; flex: none; }
-  .title { flex: 1; font-weight: 500; }
-  .owner { max-width: 28%; font-size: 13px; }
-  .dur { font-size: 13px; }
-  .qhead { display: flex; align-items: center; justify-content: space-between; }
 </style>

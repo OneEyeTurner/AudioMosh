@@ -106,7 +106,7 @@
         {/if}
       {:else if tab === "everything"}
         <p>Shares all system audio. AudioMosh and Discord are skipped, so the room does not echo back into itself or into your call.</p>
-        {#if store.os === "windows"}<p class="muted">On Windows only AudioMosh can be skipped. Mute Discord's voice output if friends hear themselves.</p>{/if}
+        {#if store.os === "windows"}<p class="inline-warning" data-testid="windows-everything-warning" role="note"><Icon name="warning" size={14} /><span>On Windows this also shares Discord. Only AudioMosh can be skipped, so your friends' voices would play back into the room. Share individual apps instead, or mute Discord's voice output.</span></p>{/if}
       {:else if tab === "device"}
         <label class="field"><span>Input device</span>
           <select class="input" data-testid="device-select" bind:value={device}>
