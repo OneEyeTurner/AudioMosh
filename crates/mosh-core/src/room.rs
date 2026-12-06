@@ -301,9 +301,9 @@ pub fn apply(
                 }
                 s.queue.remove(at);
             }
-            // Outside Queue mode nothing plays, so the head is only the next entry waiting. A
-            // Skip that crossed a TrackEnded or another Skip names a gone head, so it is a no-op.
+            // A Skip that crossed a TrackEnded or another Skip names a gone head, so it is a no-op.
             Intent::Skip(id) => {
+                // Outside Queue mode nothing plays, so the head is only the next entry waiting.
                 if s.mode != Mode::Queue {
                     return Err(Reject::WrongMode);
                 }
@@ -332,7 +332,7 @@ pub fn may_enqueue(s: &RoomState, who: MemberIdx) -> Result<(), Reject> {
     if s.queue.len() >= MAX_QUEUE {
         return Err(Reject::QueueFull);
     }
-    let share = (MAX_QUEUE / s.members.len().max(1)).max(1);
+    let share = MAX_QUEUE / s.members.len().max(1);
     if s.queue.iter().filter(|e| e.owner == who).count() >= share {
         return Err(Reject::QueueShareFull);
     }

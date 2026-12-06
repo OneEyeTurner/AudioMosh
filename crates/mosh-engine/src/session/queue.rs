@@ -409,6 +409,36 @@ mod tests {
 
     const ME: MemberIdx = MemberIdx(1);
 
+    fn add(s: &mut RoomState, who: u8) -> u32 {
+        let id = s.next_queue_id;
+        let track = Intent::Enqueue {
+            title: "t".into(),
+            duration_ms: None,
+        };
+        apply(s, MemberIdx(who), track, 0).unwrap();
+        id
+    }
+
+    #[test]
+    fn my_entries_slotted_between_others_take_the_paths_in_order() {
+        let mut s = state(ModeKind::Queue, &[]);
+        for _ in 0..5 {
+            add(&mut s, 0);
+        }
+        let mut i = pending(&["a", "b", "c"]);
+        let a = add(&mut s, 1);
+        let b = add(&mut s, 1);
+        assert!(i.sync(&s, ME).is_empty());
+        let c = add(&mut s, 1);
+        assert!(i.sync(&s, ME).is_empty());
+        // The reducer slots each of mine between the other member's entries, not at the end.
+        let owners: Vec<u8> = s.queue.iter().map(|e| e.owner.0).collect();
+        assert_eq!(owners, [0, 0, 1, 0, 1, 0, 1, 0]);
+        for (id, path) in [(a, "a"), (b, "b"), (c, "c")] {
+            assert_eq!(i.my_paths[&id].as_deref(), Some(Path::new(path)));
+        }
+    }
+
     #[test]
     fn my_new_entries_take_the_pending_paths_in_order() {
         let mut i = pending(&["a", "b", "c"]);
