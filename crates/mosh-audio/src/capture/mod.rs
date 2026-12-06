@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod device;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "windows", test))]
+mod loopback;
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(target_os = "macos")]
@@ -16,8 +18,9 @@ mod macos;
 use macos as sys;
 #[cfg(target_os = "windows")]
 mod windows;
+// `self::` because the `windows` crate is a dependency too, and a bare name would be ambiguous.
 #[cfg(target_os = "windows")]
-use windows as sys;
+use self::windows as sys;
 
 /// 500 ms of interleaved stereo at 48 kHz.
 const RING_SAMPLES: usize = 48_000;

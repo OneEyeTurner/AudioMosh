@@ -148,7 +148,7 @@ Apps are matched by `application.process.binary`, then `application.name`. On Li
 
 On Linux, a prototype on 2026-12-05 recorded a 440 Hz tone at full level from an app that played into a silent null sink, through a capture stream targeting the app's node serial.
 
-Each OS module exposes the same functions (`list_apps`, `list_input_devices`, `open`) behind `cfg`. There is no trait object.
+Each OS module exposes the same functions (`list_apps`, `list_input_devices`, `open`) behind `cfg`. There is no trait object. On macOS and Windows the module captures apps only: `capture::list_input_devices` and `open(Device)` go to `device.rs`, which uses `cpal`, and the OS module's `list_input_devices` is never called.
 
 Capturing "everything" would also capture AudioMosh's own playback, which loops the room back into itself, and Discord's voice output, which echoes friends' voices into the room. So AudioMosh never captures itself, and the default share is a picked list of apps. "Everything except" excludes AudioMosh and Discord where the OS allows it.
 
@@ -156,7 +156,13 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 |---|---|---|
 | Linux | PipeWire: one AudioMosh capture stream, not autoconnected, plus a link from each chosen app's output ports to its input ports (FL to FL, FR to FR, mono to both). PipeWire mixes the apps, and each app keeps playing to its own output | Same, linking every `Stream/Output/Audio` node except excluded ones and AudioMosh's own pid. A stream in a `node.link-group` is no app: it is the playback half of a loopback, filter-chain, echo-cancel or combine-stream sink, and carries apps that are captured already. Links follow the registry as apps start and stop |
 | macOS 14.2+ | `CATapDescription` mixdown of chosen processes | Global tap with an exclude list |
-| Windows 10 20348+ | WASAPI process loopback per app (include tree), mixed | Process loopback excluding AudioMosh only. Discord cannot also be excluded, so the UI warns |
+| Windows 10 20348+ | One WASAPI process-loopback client per chosen app, include-tree mode. One thread drains them all into a mixer that sums what every live stream has queued | One loopback client in exclude-tree mode for AudioMosh's own process. Windows excludes one tree only, so Discord stays in and the UI warns |
+
+**Windows.** `list_apps` reads the audio sessions of the default render device, with one app per process and no system sounds or AudioMosh. `binary` is the executable name without `.exe`, `name` is the session's display name (the binary when it has none or names a resource string), and `node` is the pid. An app that plays to another device is not listed, though loopback could capture it. Each client is activated with `ActivateAudioInterfaceAsync` on `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK` and initialized shared, loopback and event-driven with an explicit 48 kHz stereo `f32` format, because a process-loopback client has no mix format. Before build 20348, `list_apps` and `open` of apps return `Unsupported`.
+
+Departures from Linux. `open(Apps)` captures the apps that match at that moment and does not follow apps that start later, and it fails when none match. The mixer waits for every stream that delivered in the last 50 ms and drops a silent one from the wait until its data returns, so a loopback that sends nothing while its app is silent costs the others at most 50 ms. Unverified until a friend runs the ignored live tests: whether a loopback sends packets while its app is silent, and whether the engine accepts the `f32` format with automatic conversion. If one app and its child process both have sessions, both are captured and the child's audio is heard twice. A capture ends, and `is_running` turns false, when every captured process has exited or its audio fails.
+
+**Input devices on macOS and Windows.** `device.rs` opens the default input config of a device named by the same ID string as `playback::list_output_devices`, or of the default device. A mono device feeds both channels, a device with more than two channels contributes its first two, and a device not at 48 kHz goes through a `rubato` resampler whose buffers are sized once, so the `cpal` callback never locks, allocates or blocks. A full ring drops the newest samples and counts them in `dropped`. A stream error other than a reroute, an xrun or a refused real-time priority ends the capture.
 
 ## Security
 
