@@ -25,7 +25,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
-Status on 2026-12-06: every PR through P12 is merged. The boxes left open need what this machine cannot give. P9 and P10 need their ignored live tests run on a Mac and on a Windows PC. P12 needs a tagged release that friends download and run. The guarded P6 self-capture test plays sound through a real device, so it runs only by hand. Follow-up work is tracked in issues #20 to #23.
+Status on 2026-12-06: every PR through P12 is merged. The boxes left open need what this machine cannot give. P9 and P10 need their ignored live tests run on a Mac and on a Windows PC. P12 needs a tagged release that friends download and run. Its manual run on main (Actions run 47657968751) built the AppImage, dmg and exe, and the AppImage opens the lobby on this machine. The guarded P6 self-capture test plays sound through a real device, so it runs only by hand. Follow-up work is tracked in issues #20 to #23.
 
 ## P1: Tauri app and CI
 
@@ -165,7 +165,7 @@ Status on 2026-12-06: every PR through P12 is merged. The boxes left open need w
 - [x] Change: on a `v*` tag, build an AppImage on Ubuntu 24.04, a `.dmg` for Apple Silicon, and an NSIS `.exe`, and attach them to a draft release. A manual run uploads them as workflow artifacts only. The AppImage uses the host's PipeWire client library instead of bundling one.
 - [ ] Result: each friend downloads one file for their OS and runs it.
 - [x] Unit: n/a.
-- [ ] Live: a manual run produces the three files, and the AppImage starts on this machine.
+- [x ] Live: a manual run produces the three files, and the AppImage starts on this machine.
 - [x] Perf: n/a.
 
 ## P13: send-side effects
