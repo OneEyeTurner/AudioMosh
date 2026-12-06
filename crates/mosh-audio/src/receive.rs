@@ -472,6 +472,25 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_whose_every_other_packet_comes_late_still_starts() {
+        // Sequences still in flight hold no audio yet, so the start must not count them as buffered.
+        for extra in [70.0, 90.0] {
+            let mut pkts = packets(300, 0.0, 0.0, 1);
+            for p in pkts.iter_mut().filter(|p| p.1 % 2 == 0) {
+                p.0 += extra;
+            }
+            pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut mixer = keyed_mixer();
+            let out = run(&mut mixer, &pkts, 600);
+            let start_ms = out.iter().position(|&s| s != 0.0).map(|i| i * 1000 / RATE as usize);
+            assert!(
+                start_ms.is_some_and(|ms| ms <= 300),
+                "even packets {extra} ms late: first sound at {start_ms:?} ms"
+            );
+        }
+    }
+
+    #[test]
     fn playout_delay_returns_near_baseline_after_a_stall_flush() {
         const END: usize = 120;
         let settled = END + 30 + TRIM_AFTER as usize;
