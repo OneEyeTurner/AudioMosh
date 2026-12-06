@@ -1,0 +1,184 @@
+# Stage hand-off: silence the shared app while someone else is on stage
+
+Status: proposed for v0.2.0. Linux is built. Windows and macOS are follow-ups (see the end).
+
+## The problem
+
+A member shares an app, for example Spotify, and their music holds the stage. Then someone else takes the stage. The first member now hears two things on their own speakers: Spotify, still playing locally, and the new stage, which AudioMosh plays to them. The two clash.
+
+The owner asked for a hot swap:
+
+- While a member is off the stage, AudioMosh silences only the app that member shares.
+- When the member is back on, AudioMosh brings the app back.
+- The member is told this happens and can turn it off.
+
+Pausing beats muting: a muted song runs on in silence and loses its place. So, per share: pause the player where the OS and the app allow it, else mute only that app, else do nothing. Queued tracks are out of scope: AudioMosh decodes them itself and plays them only while they hold the stage.
+
+No wire change. The feature is local to each client and reads only the room state it already gets.
+
+## What the user sees
+
+- The share sheet asks, for an app share and for "Everything": **When someone else takes the stage**: *Pause my player*, *Mute this app* or *Do nothing*. The default is *Pause* where this OS can pause, else *Mute*, else *Do nothing*. Choices the OS cannot do are disabled, with a reason. Input devices and the test tone have nothing to silence and show no choice.
+- Each live share in "Your audio" keeps the setting, so it can change while sharing. *Do nothing* undoes what is held at once.
+- While something is held, the share shows a note: "Spotify paused while Ada is on stage", or "muted".
+- The first time the feature acts, "Your audio" explains it once: what was paused, when it comes back, and where to turn it off. It remembers that it explained.
+- *Pause* falls back to a mute when no player of the app can be paused. The note says which happened.
+- An off-stage pause or mute also silences the share for friends who listen to it in Mix or Solo. The share sheet says so in one line.
+
+## When: the stage, seen from one share
+
+A client learns where the stage is from each `RoomState` snapshot, through `Room::state()`. A share is the stream `StreamKey { member: me, source }`. Its view of the stage is `mosh_core::handoff::Stage::of(state.stage, share)`:
+
+| `state.stage` | Stage | Why |
+|---|---|---|
+| this share | `Mine` | The room hears it. |
+| another member's stream | `Other` | AudioMosh plays it to me, so it clashes. |
+| my own queued track (`SourceId::QUEUE`) | `Other` | AudioMosh plays my queue back to me (`StreamKey::audible_to`), so it clashes too. |
+| another of my live shares | `Empty` | AudioMosh never plays my live sources to me. Nothing clashes. |
+| none | `Empty` | Nothing plays. |
+
+The app is silenced while the stage is `Other`, and comes back when it is `Mine` or `Empty`. Every way the stage moves arrives as a snapshot, so the rule covers every mode:
+
+- **Open.** `TakeStage` from anyone. The reducer also moves an empty or stale stage to the lowest published stream, so a member who shares into an empty room is on stage at once, and one who shares while someone else is on is silenced.
+- **Elected.** A vote can move the stage on every change. The debounce below absorbs a tie that flips.
+- **Round robin.** `tick` moves the stage every `turn_ms`, 10 s at the least. Each member's player pauses for the others' turns and resumes, in place, for its own.
+- **Queue.** The stage follows the head's queue source. Between two tracks, or while the next owner publishes its queue source, the stage is empty for a moment. When the queue runs out it stays empty and the apps come back.
+- **Mode changes, leaves and kicks** recompute the stage in `repair`, and arrive as one more snapshot.
+- **The host leaving** ends the room (there is no host hand-off yet). A room that ends restores every share, as below.
+
+The listen mode does not matter: the stage decides, not what this member chose to hear.
+
+**Debounce.** Snapshots can flip the stage quickly (two friends grabbing it, a tied vote). The state machine acts only on a stage that holds still:
+
+| Constant | Value | Rule |
+|---|---|---|
+| `SILENCE_AFTER_MS` | 1000 | The stage must be `Other` this long before the app is silenced. |
+| `RESTORE_ON_STAGE_MS` | 250 | The stage must be `Mine` this long before the app comes back. The room hears the share from the moment it takes the stage, so this stays short. |
+| `RESTORE_EMPTY_MS` | 3000 | An `Empty` stage brings the app back only after this long, so a gap between queued tracks does not resume a player for a second. |
+| `CHECK_EVERY_MS` | 2000 | While something is held, check that it still is. |
+| `RETRY_MS` | 2000 | A failed unmute is tried again after this long. |
+
+A stage that flips every half second never touches the player (`a_stage_that_flips_every_half_second_never_touches_the_player`).
+
+## The decision logic: `mosh_core::handoff`
+
+One `Handoff` per share. It follows the `mosh-core` rules: no I/O, no clocks, time is `now_ms`. Inputs: `stage(Stage, now)`, `set_policy(Policy, now)`, `end()`, and `outcome(Outcome, now)` for each action it asked for. `next(now)` returns `Act(Action)`, `Wait(until_ms)`, `Idle` or `Finished`. Actions are `Pause`, `Mute`, `Resume`, `Unmute` and `Check`. One action runs at a time.
+
+Rules, each with a unit test:
+
+- **Silence once per off-stage period.** A period starts when the stage becomes `Other`. In it the machine tries once: `Pause` if the policy is *Pause* and the OS can pause, else `Mute` if allowed. A stage that moves from one other member to another is the same period.
+- **Pause, then mute.** A pause that fails (no player of the app, or one that cannot pause) falls back to a mute when the policy is *Pause* and the OS can mute. A pause that finds the app's player not playing does nothing and holds nothing: the app is silent already.
+- **Undo only what is held.** `Resume` follows only a pause that succeeded, `Unmute` only a mute. The platform also checks, before it resumes, that the player is still paused and is still the same process.
+- **The user wins.** While something is held, `Check` runs every 2 s. A player the user resumed, stopped or quit is forgotten: nothing is resumed later, and it is not paused again in this period. A mute the user undid on one stream undoes the rest.
+- **Restore.** Back on stage after 250 ms, an empty stage after 3 s, at once on *Do nothing* or `end()`. A failed resume is not retried: the player stays paused, which is safe, and a resume much later would surprise. A failed unmute is retried every 2 s, because a muted app is the unsafe state.
+- **Changing the setting** applies at once while off stage and nothing is held. A pause already held stays when the user switches to *Mute*: it silences the app too and keeps the song's place.
+- **End.** After `end()`, once nothing is held, `next` returns `Finished`.
+
+A property test drives random stages, settings, outcomes and ends, and checks that it pauses or mutes only off stage with nothing held and a policy and platform that allow it, resumes only a held pause, unmutes only a held mute, never runs two actions at once, and finishes once restores succeed.
+
+## The engine: `mosh_engine::handoff`
+
+`Handoff` runs one task per tracked share beside the `Session`, not inside it, so the session code does not change. The app tracks a share after `publish` succeeds and untracks it on stop. Each task feeds room snapshots and the setting into the state machine and runs its actions through the `Control` trait on a blocking thread with a 5 s timeout, because D-Bus waits without limit while it connects and a player may hang. A timeout counts as a failure. `untrack` and `close` end the tasks and wait up to 2 s for the restores. A task that still holds a mute 10 s after it ended leaves it to repair (below). Events (`HandoffEvent { source, held }`) feed the UI note.
+
+## Matching the shared source
+
+The share sheet picks apps by name and binary (`AppMatch`). The same matches pick the app's audio streams for capture, and the hand-off reuses them.
+
+**Linux, mute.** The app's PipeWire stream nodes are those `capture::selected` picks: the same nodes the capture links from, never AudioMosh's own.
+
+**Linux, pause.** A player is an MPRIS service, `org.mpris.MediaPlayer2.*` on the session bus. `GetConnectionUnixProcessID` gives the pid of the process that owns its connection. The app's streams give the pid and binary of the processes that play. Rules, in `control::players`:
+
+1. A stream's pid is trusted only when the process at that pid runs the stream's binary (`/proc/<pid>/exe`, or `comm` for a native client, which reports `argv[0]`). A Flatpak app reports a pid from inside its sandbox, which names another process outside it.
+2. A player matches when its pid is a trusted stream pid, or an ancestor of one, up to 8 levels, that runs the same program. Chromium, Firefox and Electron apps such as Cider play from a child process while the browser process owns the player. Requiring the same program stops a terminal that owns a player from matching an `mpv` started in it.
+3. If no player matches by pid, players match by name: the bus name without its prefix and `.instance…` suffix, `Identity`, or `DesktopEntry`, equal to a stream's name or binary or to a name the share was made with. That covers Flatpak and Snap apps, whose bus connection runs through a proxy, and a paused browser that closed its stream.
+4. AudioMosh's own pid is never a player or a stream.
+
+**Windows.** SMTC sessions carry a `SourceAppUserModelId` and no pid. Spotify (exe install) reports `Spotify.exe`, the Store build `SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify`, Chrome `Chrome` (with suffixes for per-user installs and channels), Edge `MSEdge`, and Firefox a hash of its install folder such as `308046B0AF4A39CB` (listed under `HKLM\SOFTWARE\Mozilla\Firefox\TaskBarIDs`). Match an AUMID that names an executable against the app's binary, and a packaged app through `GetApplicationUserModelId` on the app's processes. The audio sessions already carry pids (`IAudioSessionControl2::GetProcessId`), which the capture code reads.
+
+**macOS.** The tap already holds the shared apps' process objects. AppleScript addresses an app by bundle id, which the capture code reads (`node_name`).
+
+## Feasibility
+
+Yes: works with no setup. Partial: works for some installs or with a caveat. No: not possible, or needs setup a friend will not do.
+
+| OS | App | Pause | Mute | Notes |
+|---|---|---|---|---|
+| Linux | Spotify | yes | yes | MPRIS `spotify`. The deb matches by pid, Flatpak and Snap by name. |
+| Linux | Cider | yes | yes | MPRIS `cider` from its main process, matched as the ancestor of its audio process. |
+| Linux | Apple Music, iTunes | n/a | n/a | No Linux client. Cider covers it. |
+| Linux | Chromium, Chrome, Firefox | yes | yes | One player per browser, matched as the ancestor of its audio process. A tab without a media session (a web game) has no player, so *Pause* falls back to mute. |
+| Linux | other apps | partial | yes | Paused if it has MPRIS, else muted. |
+| Linux | Everything | partial | no | Pauses every playing player but AudioMosh's and Discord's. |
+| Windows | Spotify | partial | partial | SMTC, matched by AUMID. Mute through `ISimpleAudioVolume`, which Windows remembers per app. |
+| Windows | Cider | no | partial | Cider for Windows is a .NET app, and its SMTC support is not documented. Its REST API needs a token the user creates. |
+| Windows | Apple Music, iTunes | partial | partial | SMTC, AUMID not confirmed. |
+| Windows | Chrome, Edge, Firefox | partial | partial | SMTC. Firefox's AUMID is a hash, so match it through the registry list. |
+| Windows | Everything | partial | no | Pause every playing SMTC session. |
+| macOS 14.2+ | Spotify | partial | partial | AppleScript, after an Automation prompt. Mute through the tap's mute behavior. |
+| macOS 14.2+ | Music, iTunes | partial | partial | AppleScript, after an Automation prompt. |
+| macOS 14.2+ | Cider | no | partial | No AppleScript dictionary. Its REST API needs a token. |
+| macOS 14.2+ | browsers | no | partial | AppleScript in Safari or Chrome needs a developer setting. MediaRemote is closed. |
+| macOS 14.2+ | Everything | partial | no | AppleScript to Spotify and Music only. |
+
+Linux is built in this work and tested with fakes and a private D-Bus daemon, not against real players. "Partial" on macOS and Windows means designed here and not built.
+
+## Linux
+
+**Pause: MPRIS through `zbus` 5 (blocking API).** Only the user's session bus, no permission. A player is paused only when its `PlaybackStatus` is `Playing` and `CanPause` is true. AudioMosh records the well-known name and its owner's unique name. It resumes only when the same owner still holds the name, the status is `Paused` and `CanPlay` is true. Every call has a 1 s timeout.
+
+**Mute: the stream node's `Props` `mute`.** `pw_node_set_param(Props, { mute: true })` on each of the app's stream nodes, the same call as `wpctl set-mute`. Streams the user had muted already are noted and left muted on unmute. A stream the app opens while muted is muted at the next check.
+
+- **Effect on capture.** audioconvert applies a stream's mute in its channel mixer, before the node's output ports. AudioMosh's capture links from those ports, so it captures silence too. Off stage that is fine. Friends who listen in Mix or Solo hear silence, as they would from a paused player.
+- **WirePlumber remembers the mute.** Its stream-state script (`restore-stream.lua` in 0.4, `state-stream.lua` in 0.5) stores a stream's `mute` whenever its `Props` change, from any client, keyed by `media.role`, `application.id` or `application.name`, and gives the app's next stream the stored value. Only a WirePlumber rule can turn that off. So a mute left behind by a crash, or by a restore that found no stream (a browser closes idle streams), comes back with the app's next stream. And if the app sets `media.role`, the stored mute is shared by every stream with that role. That is why mute is the fallback, and why it has a journal (below).
+
+## Windows (follow-up)
+
+**Pause: `GlobalSystemMediaTransportControlsSessionManager`** (windows-rs `Media_Control`, block with `.join()`). Windows 10 1809 or later, so every machine that can capture apps (build 20348). It works from an unpackaged app and needs no permission. Use `TryPauseAsync` only on a `Playing` session, and `TryPlayAsync` only on a session AudioMosh paused that is still `Paused`. Matching is by AUMID, above.
+
+**Mute: `ISimpleAudioVolume::SetMute`** on the app's sessions on the default render device. Windows saves per-app volume and mute and gives them to the app's next session, so a crash leaves the app muted at its next start. Use the same journal and repair. Pass AudioMosh's own event-context GUID to `SetMute`, so `IAudioSessionEvents::OnSimpleVolumeChanged` tells a user's unmute (another context) from AudioMosh's own.
+
+## macOS 14.2+ (follow-up)
+
+**Mute: the tap's mute behavior.** `CATapDescription.muteBehavior` set to `CATapMuted` sends none of the tapped processes' audio to the hardware while the tap still captures it. `kAudioTapPropertyDescription` can be set on a live tap, so the capture can switch between `CATapUnmuted` and `CATapMuted` without rebuilding the tap. The tap is private to AudioMosh, so the mute should end with AudioMosh's process. Apple does not document that for a crash, so a `kill -9` test on a Mac must confirm it. Only an *Apps* share can mute, because its tap holds exactly the shared processes. A global tap marked muted would silence every other app, Discord included. The capture handle would need a small mute control that the hand-off can reach from another thread.
+
+**Pause: AppleScript** for Spotify (`com.spotify.client`) and Music (`com.apple.Music`): `if application id "…" is running then tell application id "…" to pause`, with `player state` read first. The `running` check keeps AppleScript from launching the app. Sending Apple Events needs `NSAppleEventsUsageDescription` in `Info.plist`, and macOS asks once per target app (Automation). Ad-hoc signing may make macOS ask again after each update. MediaRemote, the private framework behind the system's Now Playing, refuses apps outside Apple since macOS 15.4, so it is not viable. Cider has no AppleScript dictionary. Its REST API on port 10767 needs an app token the user creates in Cider, so it would be an opt-in for later.
+
+## Share everything
+
+AudioMosh cannot mute the whole system without muting itself and Discord, and muting every other app one by one would multiply the persistence problem above. So *Everything* offers *Pause my players* or *Do nothing*, no mute. Pause applies to every playing player except AudioMosh's and those of the excluded apps (Discord, Vesktop). Only the players it paused are resumed.
+
+## Never leave an app muted or paused by surprise
+
+**Restore points.** Back on stage. *Do nothing* chosen. The share stops: by the user, or because its capture died (`share://stopped`). Leave, a kick, a lost connection and a host who ends the room, which all close the session through the app's `close_active`, closing the hand-off first. App exit: the exit handler's `close_room`, within its 3 s. A room whose state channel closes ends every task too.
+
+**Only what AudioMosh paused, and only if still paused.** A player the user paused is never resumed: `pause` skips a player that is not playing and records nothing for it. A player the user resumed while off stage is forgotten at the next check. A player that quit and restarted has a new unique name and is not resumed.
+
+**Pause is the safer default.** A crash leaves the player paused, which the user fixes with one click and which loses nothing. Pauses are not recorded, and the next launch does not resume them: resuming music hours later would surprise more than a paused player.
+
+**Mutes are journaled.** `handoff.json` in the app config folder lists each mute: the app's matches, the streams AudioMosh muted and those the user had muted. The entry is written before the mute happens and removed after the unmute. An entry is live while its task holds the mute. Every entry read at launch, and every entry a task lets go of without undoing it, is left over. The repair task, started with the app, unmutes a left-over app the next time it has a stream, then forgets the entry. It tries every 5 s while any remain. Unmuting is idempotent, so a repair that races a restore does no harm. The journal keeps at most 32 entries, so an app never run again cannot grow it.
+
+**Never AudioMosh's own output.** AudioMosh's streams and pid are left out of every match, and nothing here changes the output device or AudioMosh's playback. AudioMosh's UI plays no media, so it owns no player.
+
+## UI
+
+`app/src/lib`: the choice is a radio group in the share sheet and a labelled select per live share, with the app's tokens (`--accent-strong`, `--surface-2`, `--muted`). The held note is `role="status"`, so a screen reader announces it. The one-time explanation is a dismissible note in "Your audio", not a modal. `localStorage` remembers that it was shown. Peer names in the note are drawn isolated, as every peer string is.
+
+## What ships and what follows
+
+1. `docs(design): stage hand-off`: this document and `mosh_core::handoff` with its tests.
+2. `feat(share)`: `mosh_audio::control` (Linux MPRIS and PipeWire mute, macOS and Windows unsupported), `mosh_engine::handoff` (driver, journal, repair), and the app's setting, note and explanation.
+3. Follow-up issues: Windows SMTC pause and session mute; macOS tap mute; macOS AppleScript pause for Spotify and Music.
+
+## What the owner tests by hand
+
+None of this can run on CI against a real player. On Linux with WirePlumber:
+
+1. Spotify (deb or Flatpak), shared as an app, *Pause*. A friend takes the stage: Spotify pauses within about a second. Take it back: Spotify resumes where it was.
+2. While paused off stage, press play in Spotify. Take the stage back: nothing changes. Hand it over again: Spotify is not paused a second time in that period.
+3. Pause Spotify by hand, then hand the stage over and back: Spotify stays paused.
+4. *Mute this app* with a player without MPRIS (`mpv --no-config` or a game): the app goes silent in `pavucontrol` while off stage, and unmutes on return, on Stop and on Leave. Confirm that a friend in Mix hears silence from it while it is muted.
+5. Kill AudioMosh (`kill -9`) while an app is muted. Start AudioMosh again: the app is unmuted within 5 s of having a stream.
+6. Cider and Firefox: pause and resume as in 1.
+7. Round robin with two sharers, 10 s turns: each player resumes in place on its turn.
+
+On Windows and macOS, once their follow-ups land: Spotify and Cider, as in 1 to 3, plus a crash test for the mute.
