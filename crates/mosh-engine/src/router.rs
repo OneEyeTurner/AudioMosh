@@ -18,16 +18,20 @@ use crate::AudioIn;
 pub(crate) const RATE_PER_SEC: f64 = 100.0;
 pub(crate) const BURST: f64 = 20.0;
 
-/// Token bucket for one (member, source).
+/// Token bucket for one sender: `per_sec` tokens a second, banked up to `burst`.
 pub(crate) struct Bucket {
+    per_sec: f64,
+    burst: f64,
     tokens: f64,
     last: Instant,
 }
 
 impl Bucket {
-    fn new(now: Instant) -> Self {
+    pub(crate) fn new(per_sec: f64, burst: f64, now: Instant) -> Self {
         Self {
-            tokens: BURST,
+            per_sec,
+            burst,
+            tokens: burst,
             last: now,
         }
     }
@@ -35,7 +39,7 @@ impl Bucket {
     pub(crate) fn take(&mut self, now: Instant) -> bool {
         let dt = now.saturating_duration_since(self.last).as_secs_f64();
         self.last = now;
-        self.tokens = (self.tokens + dt * RATE_PER_SEC).min(BURST);
+        self.tokens = (self.tokens + dt * self.per_sec).min(self.burst);
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
             true
@@ -59,7 +63,7 @@ pub(crate) struct Sink {
     pub session: u64,
 }
 
-/// Packets the router refused to forward, by reason.
+/// Packets the router refused to forward, by reason, and guest intents the host dropped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DropStats {
     pub malformed: u64,
@@ -67,6 +71,8 @@ pub struct DropStats {
     pub rate_limited: u64,
     pub send_failed: u64,
     pub local_full: u64,
+    /// Guest intents over the host's per-member intent limit.
+    pub intents_rate_limited: u64,
 }
 
 #[derive(Default)]
@@ -76,6 +82,7 @@ struct Counters {
     rate_limited: AtomicU64,
     send_failed: AtomicU64,
     local_full: AtomicU64,
+    intents_rate_limited: AtomicU64,
 }
 
 pub(crate) struct Router {
@@ -103,6 +110,7 @@ impl Router {
             rate_limited: c.rate_limited.load(Relaxed),
             send_failed: c.send_failed.load(Relaxed),
             local_full: c.local_full.load(Relaxed),
+            intents_rate_limited: c.intents_rate_limited.load(Relaxed),
         }
     }
 
@@ -141,7 +149,7 @@ impl Router {
             .lock()
             .unwrap()
             .entry(key)
-            .or_insert_with(|| Bucket::new(Instant::now()))
+            .or_insert_with(|| Bucket::new(RATE_PER_SEC, BURST, Instant::now()))
             .take(Instant::now());
         if !allowed {
             self.drops.rate_limited.fetch_add(1, Relaxed);
@@ -191,7 +199,7 @@ mod tests {
     #[test]
     fn bucket_allows_burst_then_rate() {
         let t0 = Instant::now();
-        let mut b = Bucket::new(t0);
+        let mut b = Bucket::new(RATE_PER_SEC, BURST, t0);
         let burst = (0..500).filter(|_| b.take(t0)).count();
         assert_eq!(burst, BURST as usize);
         // 100 ms refills 10 tokens.

@@ -241,7 +241,7 @@ impl Room {
         }
     }
 
-    /// Packets the host router refused to forward. All zero on a guest.
+    /// Packets and intents the host dropped. All zero on a guest.
     pub fn drops(&self) -> DropStats {
         match &self.backend {
             Backend::Host { router, .. } => router.drops(),

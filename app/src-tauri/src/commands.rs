@@ -726,6 +726,7 @@ pub struct DropsView {
     rate_limited: u64,
     send_failed: u64,
     local_full: u64,
+    intents_rate_limited: u64,
 }
 
 #[derive(Serialize)]
@@ -766,6 +767,7 @@ pub async fn stats(state: State<'_, AppState>) -> Res<StatsView> {
             rate_limited: s.drops.rate_limited,
             send_failed: s.drops.send_failed,
             local_full: s.drops.local_full,
+            intents_rate_limited: s.drops.intents_rate_limited,
         },
     })
 }

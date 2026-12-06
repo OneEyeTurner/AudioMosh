@@ -51,7 +51,7 @@ export type Intent =
 export interface StreamStats {
   member: number; source: number; received: number; lost: number; late: number; underruns: number; errorMs: number;
 }
-export interface Drops { malformed: number; unpublished: number; rateLimited: number; sendFailed: number; localFull: number }
+export interface Drops { malformed: number; unpublished: number; rateLimited: number; sendFailed: number; localFull: number; intentsRateLimited: number }
 export interface Stats { packetsSent: number; packetsReceived: number; underruns: number; streams: StreamStats[]; drops: Drops }
 
 export interface EndedEvent { reason: "left" | "kicked" | "disconnected"; detail: string }

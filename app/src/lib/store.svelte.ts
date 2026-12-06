@@ -11,7 +11,7 @@ export interface MyShare { id: number; label: string; kind: SourceKind; state: S
 
 const NAME_KEY = "audiomosh.name";
 const OUTPUT_KEY = "audiomosh.output";
-const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0 };
+const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
