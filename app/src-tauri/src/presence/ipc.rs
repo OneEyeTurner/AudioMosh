@@ -4,7 +4,8 @@
 //!
 //! Discord is a local process, but on a shared `/tmp` anyone could own the socket path. So every
 //! frame is size-capped before anything is allocated for it, replies are trusted for nothing, and
-//! nothing from them is kept: the READY reply names the Discord user, and it is dropped unread.
+//! only four fields are read from them. The READY reply names the Discord user. None of it is
+//! kept, and reply text is cleaned before a debug build prints it.
 
 use std::ffi::OsString;
 use std::io;
@@ -76,6 +77,15 @@ fn encode(op: u32, body: &Value) -> Vec<u8> {
     frame
 }
 
+/// Text from the socket, safe to print: at most 200 characters, with no control characters that
+/// could move a terminal's cursor or change its colors.
+fn printable(s: &str) -> String {
+    s.chars()
+        .take(200)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// The fields of a reply that matter here. Anything else in it is ignored and dropped.
 struct Reply {
     cmd: Option<String>,
@@ -100,7 +110,7 @@ fn reply(body: &[u8]) -> Result<Reply, Failure> {
 fn close_reason(body: &[u8]) -> String {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let code = v.get("code").and_then(Value::as_i64).unwrap_or(0);
-    let message = v.get("message").and_then(Value::as_str).unwrap_or("");
+    let message = printable(v.get("message").and_then(Value::as_str).unwrap_or(""));
     format!("Discord closed the connection ({code} {message})")
 }
 
@@ -188,7 +198,7 @@ impl Conn {
                 continue;
             }
             return match r.evt.as_deref() {
-                Some("ERROR") => Err(Failure::Refused(r.message.unwrap_or_default())),
+                Some("ERROR") => Err(Failure::Refused(printable(&r.message.unwrap_or_default()))),
                 _ => Ok(()),
             };
         }
@@ -411,6 +421,25 @@ pub mod fake {
             .expect("the client neither wrote nor hung up")
         }
 
+        /// The next frame, `Some(None)` once the client hangs up, or `None` if nothing comes
+        /// within `wait`.
+        pub async fn try_read(&mut self, wait: Duration) -> Option<Option<(u32, Value)>> {
+            timeout(wait, self.read()).await.ok()
+        }
+
+        /// Reads one SET_ACTIVITY and answers it with Discord's ERROR, as for a bad activity.
+        pub async fn refuse(&mut self) {
+            let (_, cmd) = self.read().await.expect("no command");
+            assert_eq!(cmd["cmd"], "SET_ACTIVITY");
+            let error = json!({
+                "cmd": "SET_ACTIVITY",
+                "evt": "ERROR",
+                "data": { "code": 4000, "message": "child \"activity\" fails" },
+                "nonce": cmd["nonce"],
+            });
+            self.write(OP_FRAME, &error).await;
+        }
+
         /// Reads the handshake, answers READY as Discord does, and returns the handshake body.
         pub async fn handshake(&mut self) -> Value {
             let (op, body) = self.read().await.expect("no handshake");
@@ -488,8 +517,11 @@ mod tests {
     async fn it_skips_addresses_where_nothing_listens() {
         let mut server = Server::bind(addr("skip"));
         let addrs = [addr("nobody"), server.addr()];
-        let (conn, ()) = tokio::join!(connect(&addrs, APP, OP), async {
-            server.accept().await.handshake().await;
+        // The peer lives until the client has read READY: a closed pipe may drop unread bytes.
+        let (conn, _peer) = tokio::join!(connect(&addrs, APP, OP), async {
+            let mut p = server.accept().await;
+            p.handshake().await;
+            p
         });
         assert!(conn.is_ok());
         let none = connect(&[addr("nobody")], APP, OP).await;
@@ -500,11 +532,12 @@ mod tests {
     async fn a_refused_handshake_fails() {
         let mut server = Server::bind(addr("refused"));
         let addrs = [server.addr()];
-        let (conn, ()) = tokio::join!(connect(&addrs, APP, OP), async {
+        let (conn, _peer) = tokio::join!(connect(&addrs, APP, OP), async {
             let mut p = server.accept().await;
             p.read().await.unwrap();
             let close = json!({ "code": 4000, "message": "Invalid Client ID" });
             p.write(OP_CLOSE, &close).await;
+            p
         });
         let Err(Failure::Lost(why)) = conn else {
             panic!("connected anyway");
@@ -537,6 +570,31 @@ mod tests {
         // The connection still works after a refusal.
         let (set, _) = tokio::join!(conn.set_activity(Some(&a)), peer.activity());
         assert_eq!(set, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_never_says_ready_times_out() {
+        let mut server = Server::bind(addr("silent"));
+        let addrs = [server.addr()];
+        let wait = Duration::from_millis(200);
+        let (conn, _peer) = tokio::join!(connect(&addrs, APP, wait), async {
+            let mut p = server.accept().await;
+            p.read().await.unwrap();
+            p
+        });
+        let Err(Failure::Lost(why)) = conn else {
+            panic!("connected without READY");
+        };
+        assert!(why.contains("timed out"), "{why}");
+    }
+
+    #[test]
+    fn text_from_the_socket_is_cleaned_before_it_is_printed() {
+        let body = json!({ "code": 4000, "message": format!("\u{1b}[2J{}", "x".repeat(10_000)) });
+        let why = close_reason(body.to_string().as_bytes());
+        assert!(!why.contains('\u{1b}'), "{why}");
+        assert!(why.len() < 300, "{}", why.len());
+        assert_eq!(printable("a\nb\u{7}c"), "a b c");
     }
 
     #[tokio::test]

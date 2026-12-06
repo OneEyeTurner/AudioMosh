@@ -324,10 +324,17 @@ mod tests {
     use serde_json::Value;
 
     const APP: &str = "1234567890123456789";
+    /// Short enough for tests. The gap is long enough that a stalled runner still makes the
+    /// three snapshot changes in the debounce test inside one gap.
     const FAST: Timing = Timing {
-        gap: Duration::from_millis(500),
+        gap: Duration::from_secs(1),
         retry: Duration::from_millis(50),
         op: Duration::from_secs(5),
+    };
+    /// For a Discord that stops answering.
+    const IMPATIENT: Timing = Timing {
+        op: Duration::from_millis(300),
+        ..FAST
     };
 
     fn start(at: PathBuf, timing: Timing) -> Presence {
@@ -476,6 +483,66 @@ mod tests {
         let mut peer = connected(&mut server).await;
         peer.activity().await;
         close_with(&p, &mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_activity_is_not_sent_again_until_it_changes() {
+        let mut server = Server::bind(addr("refuse"));
+        let p = start(server.addr(), FAST);
+        p.set_enabled(true);
+        let guard = p.enter(HOST_IDX, &room(2));
+        let mut peer = connected(&mut server).await;
+        peer.refuse().await;
+        // Not again on its own, even after the gap has passed.
+        assert!(peer.try_read(FAST.gap * 2).await.is_none());
+        guard.follow(&room(3));
+        assert_eq!(size(&peer.activity().await), serde_json::json!([3, 16]));
+        close_with(&p, &mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn a_discord_that_stops_answering_is_dropped_and_tried_again() {
+        let mut server = Server::bind(addr("hung"));
+        let p = start(server.addr(), IMPATIENT);
+        p.set_enabled(true);
+        let _guard = p.enter(HOST_IDX, &room(2));
+        let mut hung = connected(&mut server).await;
+        // The activity arrives and is never answered, so the client gives up and hangs up.
+        assert!(matches!(hung.read().await, Some((1, _))));
+        assert_eq!(hung.read().await, None);
+        let mut peer = connected(&mut server).await;
+        assert_eq!(size(&peer.activity().await), serde_json::json!([2, 16]));
+        close_with(&p, &mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn closing_waits_for_a_hung_discord_no_longer_than_one_call() {
+        let mut server = Server::bind(addr("hungclose"));
+        let p = start(server.addr(), IMPATIENT);
+        p.set_enabled(true);
+        let _guard = p.enter(HOST_IDX, &room(2));
+        let mut peer = connected(&mut server).await;
+        peer.activity().await;
+        // The clear is read and never answered.
+        let started = Instant::now();
+        let ((), clear) = tokio::join!(p.close(), peer.read());
+        assert!(matches!(clear, Some((1, _))));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(p.task.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_real_timing_stays_under_discords_limit() {
+        // Discord takes 5 activity updates per 20 s. Updates are a gap apart. A clear needs an
+        // update before it, so a window holds at most one clear more than it holds updates.
+        let window = Duration::from_secs(20);
+        let updates = window.div_duration_f64(TIMING.gap).floor() as u32 + 1;
+        assert!(updates + (updates + 1) <= 5, "{updates} updates per window");
+        assert!(TIMING.op < TIMING.retry);
     }
 
     #[tokio::test]

@@ -65,6 +65,9 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::AppState::default())
+        // Off until the UI sends the user's setting, and without a task in a build that has no
+        // Discord application id. Managed here, before any command can ask for it.
+        .manage(presence::Presence::start())
         .setup(|app| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -74,9 +77,6 @@ fn main() {
                 now,
             ));
             handoff::setup(app.handle());
-            // Off until the UI sends the user's setting, and without a task in a build that has
-            // no Discord application id.
-            app.manage(presence::Presence::start());
             Ok(())
         });
     // An install that cannot update itself never loads the updater, so no call can reach it.
