@@ -9,8 +9,8 @@ use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, apply, join};
 use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, RoomSecret, encode_frame};
 use mosh_engine::{Listen, Output, Room, RoomTicket, Session, SourceInput};
 
-/// Long enough for a blocked write to stay blocked, or for a retry to have run, on loopback.
-const BLOCKED: Duration = Duration::from_millis(300);
+// shortcut: assumes loopback settles within 300 ms, raise it if these tests flake on a loaded CI runner.
+const SETTLE: Duration = Duration::from_millis(300);
 
 fn label(label: &str) -> SourceInfo {
     SourceInfo {
@@ -46,15 +46,15 @@ async fn publish_returns_once_the_host_lists_the_source_and_then_sends() {
 async fn publish_fails_when_the_host_never_lists_the_source() {
     let (room, _ticket) = host().await;
     let s = Session::start(room, Output::None).unwrap();
-    // The reducer refuses an empty label, so the host never lists the source.
+    // The reducer refuses an empty label.
     assert!(s.publish(SourceId(1), label(""), TONE).await.is_err());
     s.close().await;
 }
 
 #[tokio::test]
 async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
-    // A fake host that lists its own source on the stage, then reads nothing until told to, so
-    // the guest's control writes stall at the stream window and its command queue fills.
+    // Until told to, the fake host reads nothing, so the guest's writes stall at the stream
+    // window and its command queue fills.
     let fake = stingy_endpoint(256).await;
     let ticket = RoomTicket {
         addr: fake.addr(),
@@ -101,15 +101,16 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
         .await
         .unwrap();
     let g = Session::start(room, Output::None).unwrap();
-    // Listen to nothing while the guest task writes until the window is full and stalls.
+    // A session starts on the stage. Listen to nothing first, so the first stage subscribe meets
+    // the full queue.
     g.listen(Listen::Solo(key(MemberIdx(9), 9)));
     let flood = || (0..1_000).for_each(|_| g.room().intent(Intent::Skip));
     flood();
-    tokio::time::sleep(BLOCKED).await;
+    tokio::time::sleep(SETTLE).await;
     // Refill what the guest task wrote before it stalled, so the subscribe finds the queue full.
     flood();
     g.listen(Listen::Stage);
-    tokio::time::sleep(BLOCKED).await;
+    tokio::time::sleep(SETTLE).await;
     read_tx.send(()).unwrap();
     let _held = tokio::time::timeout(WAIT, fake_host)
         .await

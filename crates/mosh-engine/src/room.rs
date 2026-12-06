@@ -181,8 +181,7 @@ impl Room {
     }
 
     /// Replaces the set of streams the host forwards to us. Extra keys beyond the protocol limit are cut.
-    /// Returns false when the set was not queued, because the command queue is full or the room
-    /// has closed. Call again later.
+    /// Returns false, with nothing queued, when the command queue is full or the room has closed.
     pub fn subscribe(&self, mut keys: Vec<StreamKey>) -> bool {
         keys.truncate(MAX_SUBSCRIPTIONS);
         match &self.backend {

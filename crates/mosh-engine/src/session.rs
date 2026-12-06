@@ -33,9 +33,7 @@ const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
 /// The WAV header and the stats refresh this often.
 const SYNC_EVERY_BLOCKS: u64 = 10;
-/// How soon `follow` tries a subscription again after the room's full command queue refused it.
 const SUBSCRIBE_RETRY: Duration = Duration::from_millis(100);
-/// How long `Session::publish` waits for the host to list the source.
 const PUBLISH_WAIT: Duration = Duration::from_secs(3);
 const TONE_AMPLITUDE: f32 = 0.5;
 
@@ -350,9 +348,8 @@ impl Session {
             async move {
                 while let Some(a) = room.recv_audio().await {
                     received.fetch_add(1, Ordering::Relaxed);
-                    // A packet can outlive its subscription. The sink gets packets and
-                    // subscriptions in one ordered queue and drops packets for streams outside
-                    // the set it last got, so a late packet makes no player.
+                    // The sink takes packets and subscriptions in one ordered queue, so a packet
+                    // that outlives its subscription makes no player.
                     sink.packet(a.stream, a.seq, a.payload.to_vec());
                 }
             }
@@ -463,9 +460,7 @@ impl Session {
     }
 }
 
-/// Subscribes to `subscription_set` whenever the listen mode or the room state changes it. The
-/// sink gets a set only after the room queued it, and a set the room's full queue refused is
-/// tried again until it gets through.
+/// Subscribes to `subscription_set` whenever the listen mode or the room state changes it.
 async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<Sink>) {
     let mut state = room.state();
     let mut applied = Vec::new();
@@ -565,7 +560,6 @@ mod tests {
         );
     }
 
-    /// Polls the sink's per-stream stats for up to 2 s.
     fn wait_streams(sink: &Sink, done: impl Fn(&[(StreamKey, StreamStats)]) -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -590,7 +584,6 @@ mod tests {
         sink.subscribe(&[stream]);
         sink.packet(stream, seq0, first);
         assert!(wait_streams(&sink, |s| s.len() == 1), "no player");
-        // The receive task read this packet just before the follow task dropped its stream.
         sink.subscribe(&[]);
         sink.packet(stream, seq1, late);
         let gone = wait_streams(&sink, |s| s.is_empty());

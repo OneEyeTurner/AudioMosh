@@ -30,8 +30,7 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The P6 plan's commands, with no `--identity`, as a user on one machine runs them. Both
-/// processes would default to the same name, which the room refuses, so each gets `--name`.
+/// The P6 plan's commands, with no `--identity`, as a user on one machine runs them.
 fn two_processes(relays: &str) {
     let dir = std::env::temp_dir().join(format!("mosh-live-{}-{relays}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

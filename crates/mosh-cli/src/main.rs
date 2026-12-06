@@ -28,8 +28,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// The error and its causes, one per line. A host's close reason ends up in the chain, so each
-/// message is escaped like a peer name.
+/// A host's close reason ends up in the chain, so each message is escaped like a peer name.
 fn report(e: &anyhow::Error) -> String {
     e.chain()
         .map(|cause| cause.to_string().escape_debug().to_string())
@@ -241,7 +240,6 @@ mod tests {
 
     #[test]
     fn a_peer_close_reason_cannot_drive_the_terminal() {
-        // A host's close reason reaches the error chain through `RoomEvent::Disconnected`.
         let e = anyhow::anyhow!("closed by peer: \x1b]0;pwned\x07\x1b[2J").context("disconnected");
         let out = report(&e);
         assert!(!out.contains(['\x1b', '\x07']), "{out:?}");
