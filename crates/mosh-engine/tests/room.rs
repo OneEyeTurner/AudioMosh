@@ -144,7 +144,7 @@ async fn graceful_leave_removes_member() {
 async fn refused_intent_comes_back_as_event() {
     let (_host, ticket) = host().await;
     let g = guest(&ticket, "ann").await;
-    g.intent(Intent::Skip);
+    g.intent(Intent::Skip(0));
     let ev = tokio::time::timeout(WAIT, g.next_event())
         .await
         .unwrap()

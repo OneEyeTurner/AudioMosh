@@ -672,7 +672,9 @@ pub enum IntentSpec {
     Vote {
         key: Option<KeyView>,
     },
-    Skip,
+    Skip {
+        id: u32,
+    },
     RemoveQueued {
         id: u32,
     },
@@ -686,7 +688,7 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
             Intent::TakeStage(KeyView { member, source }.into())
         }
         IntentSpec::Vote { key } => Intent::Vote(key.map(Into::into)),
-        IntentSpec::Skip => Intent::Skip,
+        IntentSpec::Skip { id } => Intent::Skip(id),
         IntentSpec::RemoveQueued { id } => Intent::RemoveQueued(id),
     };
     let (session, _) = current(&state).await?;

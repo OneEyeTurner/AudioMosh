@@ -103,7 +103,8 @@ pub enum Intent {
         duration_ms: Option<u32>,
     },
     RemoveQueued(u32),
-    Skip,
+    /// Names the entry its sender saw at the head of the queue.
+    Skip(u32),
     TrackEnded(u32),
 }
 
@@ -139,6 +140,10 @@ pub enum Reject {
     NameTaken,
     #[error("only its owner or the host may remove a queue entry")]
     NotYours,
+    #[error("your share of the queue is full until one of your tracks plays")]
+    QueueShareFull,
+    #[error("only the host can change the mode")]
+    NotHost,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -297,7 +302,7 @@ pub fn apply(
                 s.queue.remove(at);
             }
             // Outside Queue mode nothing plays, so the head is only the next entry waiting.
-            Intent::Skip => {
+            Intent::Skip(_) => {
                 if s.mode != Mode::Queue {
                     return Err(Reject::WrongMode);
                 }
@@ -466,17 +471,19 @@ mod tests {
     fn mode(s: &mut RoomState, k: ModeKind) {
         go(s, 0, Intent::SetMode(k)).unwrap();
     }
+    fn track(title: &str) -> Intent {
+        Intent::Enqueue {
+            title: title.into(),
+            duration_ms: None,
+        }
+    }
     fn enqueue(s: &mut RoomState, who: u8, title: &str) -> u32 {
-        go(
-            s,
-            who,
-            Intent::Enqueue {
-                title: title.into(),
-                duration_ms: None,
-            },
-        )
-        .unwrap();
-        s.queue.last().unwrap().id
+        let id = s.next_queue_id;
+        go(s, who, track(title)).unwrap();
+        id
+    }
+    fn ids(s: &RoomState) -> Vec<u32> {
+        s.queue.iter().map(|e| e.id).collect()
     }
     fn rr() -> ModeKind {
         ModeKind::RoundRobin { turn_ms: T }
@@ -657,7 +664,7 @@ mod tests {
     fn unknown_sender_is_rejected() {
         let mut s = room(1);
         assert_eq!(
-            apply(&mut s, MemberIdx(7), Intent::Skip, 0),
+            apply(&mut s, MemberIdx(7), Intent::Skip(0), 0),
             Err(Reject::NotInRoom)
         );
     }
@@ -718,10 +725,10 @@ mod tests {
             rr(),
             ModeKind::Open,
         ] {
-            go(&mut s, 1, Intent::SetMode(kind)).unwrap();
+            go(&mut s, 0, Intent::SetMode(kind)).unwrap();
         }
         let before = s.clone();
-        go(&mut s, 1, Intent::SetMode(ModeKind::Open)).unwrap();
+        go(&mut s, 0, Intent::SetMode(ModeKind::Open)).unwrap();
         assert_eq!(s, before, "same mode is no change");
         for turn_ms in [T - 1, 3_600_001, 0] {
             assert_eq!(
@@ -916,7 +923,6 @@ mod tests {
     fn queue_lifecycle() {
         let mut s = room(3);
         mode(&mut s, ModeKind::Queue);
-        assert_eq!(go(&mut s, 0, Intent::Skip), Err(Reject::QueueEmpty));
         assert_eq!(
             go(&mut s, 0, Intent::RemoveQueued(9)),
             Err(Reject::UnknownQueueEntry(9))
@@ -956,7 +962,7 @@ mod tests {
         assert_eq!(s.stage, None, "new head's owner has no queue source");
         go(&mut s, 0, Intent::RemoveQueued(b)).unwrap();
         assert_eq!(s.stage, Some(key(1, 255)));
-        go(&mut s, 0, Intent::Skip).unwrap();
+        go(&mut s, 0, Intent::Skip(c)).unwrap();
         assert!(s.queue.is_empty());
         assert_eq!(s.stage, None);
         assert_eq!(enqueue(&mut s, 0, "d"), 3, "ids are never reused");
@@ -975,6 +981,55 @@ mod tests {
         };
         assert_eq!(go(&mut s, 0, over), Err(Reject::QueueFull));
         assert_eq!(s.epoch, epoch);
+        join(&mut s, peer(1), "late".into()).unwrap();
+        assert_eq!(go(&mut s, 1, track("t")), Err(Reject::QueueFull));
+    }
+
+    #[test]
+    fn a_member_may_hold_an_equal_share_of_the_queue() {
+        let mut s = room(2);
+        for _ in 0..100 {
+            enqueue(&mut s, 1, "t");
+        }
+        let before = s.clone();
+        assert_eq!(go(&mut s, 1, track("t")), Err(Reject::QueueShareFull));
+        assert_eq!(s, before);
+        enqueue(&mut s, 0, "t");
+        // A third member shrinks every share to 66, and the entries already queued stay.
+        join(&mut s, peer(2), "m2".into()).unwrap();
+        let held = s.queue.iter().filter(|e| e.owner == MemberIdx(1)).count();
+        assert_eq!(held, 100);
+        assert_eq!(go(&mut s, 1, track("t")), Err(Reject::QueueShareFull));
+        enqueue(&mut s, 2, "t");
+    }
+
+    #[test]
+    fn enqueue_lets_owners_take_turns_after_the_head() {
+        let mut s = room(3);
+        let a1 = enqueue(&mut s, 0, "a1");
+        let a2 = enqueue(&mut s, 0, "a2");
+        let a3 = enqueue(&mut s, 0, "a3");
+        let b1 = enqueue(&mut s, 1, "b1");
+        assert_eq!(ids(&s), [a1, a2, b1, a3], "the head is not a turn");
+        let b2 = enqueue(&mut s, 1, "b2");
+        let c1 = enqueue(&mut s, 2, "c1");
+        assert_eq!(ids(&s), [a1, a2, b1, c1, a3, b2]);
+        let a4 = enqueue(&mut s, 0, "a4");
+        assert_eq!(ids(&s), [a1, a2, b1, c1, a3, b2, a4]);
+    }
+
+    #[test]
+    fn a_new_entry_never_jumps_ahead_of_its_owners_earlier_ones() {
+        let mut s = room(3);
+        let h = enqueue(&mut s, 2, "h");
+        let y: Vec<u32> = (0..5).map(|_| enqueue(&mut s, 0, "y")).collect();
+        let x: Vec<u32> = (0..3).map(|_| enqueue(&mut s, 1, "x")).collect();
+        assert_eq!(ids(&s), [h, y[0], x[0], y[1], x[1], y[2], x[2], y[3], y[4]]);
+        go(&mut s, 1, Intent::RemoveQueued(x[0])).unwrap();
+        go(&mut s, 1, Intent::RemoveQueued(x[1])).unwrap();
+        // x[2] now opens its owner's turns while y[2] sits in a third round before it.
+        let x3 = enqueue(&mut s, 1, "x");
+        assert_eq!(ids(&s), [h, y[0], y[1], y[2], x[2], x3, y[3], y[4]]);
     }
 
     #[test]
@@ -1000,9 +1055,48 @@ mod tests {
             enqueue(&mut s, 1, "a");
             mode(&mut s, k);
             let before = s.clone();
-            assert_eq!(go(&mut s, 0, Intent::Skip), Err(Reject::WrongMode), "{k:?}");
+            let skip = Intent::Skip(s.queue[0].id);
+            assert_eq!(go(&mut s, 0, skip), Err(Reject::WrongMode), "{k:?}");
             assert_eq!(s, before);
         }
+    }
+
+    #[test]
+    fn a_skip_of_an_entry_that_is_no_longer_the_head_changes_nothing() {
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 2, "b");
+        let c = enqueue(&mut s, 1, "c");
+        go(&mut s, 2, Intent::Skip(a)).unwrap();
+        // A second press on `a`, from anyone, and a Skip naming an entry behind the head.
+        let before = s.clone();
+        go(&mut s, 0, Intent::Skip(a)).unwrap();
+        go(&mut s, 2, Intent::Skip(a)).unwrap();
+        go(&mut s, 1, Intent::Skip(c)).unwrap();
+        assert_eq!(s, before);
+        assert_eq!(ids(&s), [b, c]);
+        go(&mut s, 0, Intent::Skip(b)).unwrap();
+        go(&mut s, 0, Intent::Skip(c)).unwrap();
+        let before = s.clone();
+        go(&mut s, 1, Intent::Skip(c)).unwrap();
+        assert_eq!(s, before, "an empty queue has no head to skip");
+    }
+
+    #[test]
+    fn only_the_host_changes_the_mode() {
+        let mut s = room(2);
+        let before = s.clone();
+        for kind in [ModeKind::Queue, ModeKind::Elected, rr(), ModeKind::Open] {
+            assert_eq!(
+                go(&mut s, 1, Intent::SetMode(kind)),
+                Err(Reject::NotHost),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(s, before);
+        go(&mut s, 0, Intent::SetMode(ModeKind::Queue)).unwrap();
+        assert_eq!(s.mode, Mode::Queue);
     }
 
     #[test]
@@ -1066,7 +1160,7 @@ mod tests {
                 duration_ms: None
             }),
             (0u32..6).prop_map(Intent::RemoveQueued),
-            Just(Intent::Skip),
+            (0u32..6).prop_map(Intent::Skip),
             (0u32..6).prop_map(Intent::TrackEnded),
         ]
     }
@@ -1089,6 +1183,10 @@ mod tests {
             for (dt, op) in ops {
                 now += dt;
                 let before = s.clone();
+                let enqueuer = match &op {
+                    Op::Apply(m, Intent::Enqueue { .. }) => Some(MemberIdx(*m)),
+                    _ => None,
+                };
                 let ok = match op {
                     Op::Join(p, n) => join(&mut s, peer(p), n).is_ok(),
                     Op::Leave(m) => { leave(&mut s, MemberIdx(m)); true }
@@ -1113,6 +1211,14 @@ mod tests {
                     }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
+                if let (true, Some(who)) = (ok, enqueuer) {
+                    let at = s.queue.iter().position(|e| e.id == before.next_queue_id).unwrap();
+                    let mut rest = s.queue.clone();
+                    rest.remove(at);
+                    prop_assert_eq!(&rest, &before.queue, "enqueue only inserts");
+                    prop_assert!(at > 0 || before.queue.is_empty(), "the head never moves");
+                    prop_assert!(s.queue[at + 1..].iter().all(|e| e.owner != who), "own order kept");
+                }
             }
         }
     }

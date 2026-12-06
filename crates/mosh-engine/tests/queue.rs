@@ -126,7 +126,8 @@ async fn a_skip_stops_playback_at_once() {
     let (s, _t) = queue_session().await;
     s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
     sent_over(&s, 9, "the file never played").await;
-    s.room().intent(Intent::Skip);
+    let head = s.room().state().borrow().queue[0].id;
+    s.room().intent(Intent::Skip(head));
     wait_state(s.room(), |st| st.queue.is_empty()).await;
     // A frame already on its way may still count.
     tokio::time::sleep(Duration::from_millis(60)).await;
@@ -314,7 +315,8 @@ async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
     let _ = served.join();
     wait_state(h.room(), |st| st.stage.is_some_and(|k| k.source == QUEUE)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    h.room().intent(Intent::Skip);
+    let head = h.room().state().borrow().queue[0].id;
+    h.room().intent(Intent::Skip(head));
     wait_state(g.room(), |st| st.queue.is_empty()).await;
     let unstick = std::thread::spawn({
         let f = fifo.clone();

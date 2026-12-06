@@ -228,7 +228,7 @@ async fn leave_ends_a_guest_whose_host_withholds_credit() {
         .unwrap();
     let (_fake, conn, _send, _recv) = fake_host.await.unwrap();
     for _ in 0..64 {
-        g.intent(Intent::Skip);
+        g.intent(Intent::Skip(0));
     }
     tokio::time::sleep(BLOCKED).await;
 

@@ -11,6 +11,14 @@
     await click("join-button");
     await wait("member-0", 30000);
     await report("JOINED");
+    // Only the host changes the mode. A guest sees the mode buttons locked with the reason, and the
+    // host refuses a guest's SetMode anyway.
+    const locked = ["open", "elected", "roundRobin", "queue"].every((k) => q("mode-" + k)?.disabled);
+    await report("MODE locked=" + locked + " why=" + q("mode-why")?.textContent.trim());
+    await invoke("room_intent", { intent: { kind: "setMode", mode: "elected" } });
+    const toasts = () => [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.textContent.trim());
+    for (let i = 0; i < 50 && !toasts().some((t) => t.includes("host")); i++) await sleep(100);
+    await report("MODE_REFUSED toasts=" + toasts().join("|") + " mode=" + q("mode-panel").dataset.mode);
     await sleep(8000);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, underruns: st.underruns, streams: st.streams.length, lost: st.streams.map((s) => s.lost) }));

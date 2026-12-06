@@ -485,7 +485,7 @@ mod tests {
                 duration_ms: None,
             }),
             GuestMsg::Intent(Intent::RemoveQueued(3)),
-            GuestMsg::Intent(Intent::Skip),
+            GuestMsg::Intent(Intent::Skip(3)),
             GuestMsg::Intent(Intent::TrackEnded(3)),
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
