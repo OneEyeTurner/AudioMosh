@@ -15,6 +15,7 @@ pub use iroh::Endpoint;
 pub use net::{Relays, bind, load_or_create_identity};
 pub use room::{AudioIn, Room, RoomEvent};
 pub use router::DropStats;
+pub use session::diag;
 pub use session::{Listen, Output, Session, SessionStats, SourceInput, subscription_set};
 pub use ticket::RoomTicket;
 

@@ -155,6 +155,14 @@ enum Cmd {
 /// guard on the sink watch first, then this.
 type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 
+/// DIAG: temporary instrumentation for the delay flake.
+pub mod diag {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    pub static AT: Mutex<Vec<(u32, Instant)>> = Mutex::new(Vec::new());
+    pub static WAV_START: Mutex<Option<Instant>> = Mutex::new(None);
+}
+
 struct Arrived {
     at: Instant,
     cmd: Cmd,
@@ -246,8 +254,10 @@ impl Sink {
             Sink::None => {}
             Sink::Device { handle, .. } => handle.push_packet(stream, seq, payload),
             Sink::Wav { tx, .. } => {
+                let at = Instant::now();
+                diag::AT.lock().unwrap().push((seq, at));
                 let _ = tx.send(Arrived {
-                    at: Instant::now(),
+                    at,
                     cmd: Cmd::Packet(stream, seq, payload),
                 });
             }
@@ -294,6 +304,7 @@ fn wav_loop(
     stop: &AtomicBool,
     start: Instant,
 ) {
+    *diag::WAV_START.lock().unwrap() = Some(start);
     let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
     let mut waiting = VecDeque::new();
     let mut n = 0u32;
@@ -317,6 +328,7 @@ fn wav_loop(
                 Cmd::Gain(k, g) => mixer.set_gain(k, g),
             }
         }
+        mosh_audio::receive::diag::BLOCK.store(n, Ordering::Relaxed);
         mixer.render(&mut block);
         wav.push(&block);
         n += 1;

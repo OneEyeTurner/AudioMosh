@@ -12,6 +12,14 @@ use thiserror::Error;
 use crate::codec::{FRAME_LEN, OpusDecoder};
 use crate::resample::{RATE_RANGE, SINC};
 
+/// DIAG: temporary instrumentation for the delay flake.
+pub mod diag {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU32;
+    pub static BLOCK: AtomicU32 = AtomicU32::new(0);
+    pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+}
+
 /// Steady buffer: 200 ms at 48 kHz.
 pub const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
@@ -139,12 +147,25 @@ impl StreamPlayer {
             // only 5 ms of it per second. Drop the oldest audio instead, which no one has heard.
             let pending = self.jitter.pending() as usize * FRAME_SAMPLES;
             let excess = (queued + pending - TARGET_FRAMES).min(queued);
+            diag::LOG.lock().unwrap().push(format!(
+                "reached block={} queued_ms={} pending={} excess_ms={}",
+                diag::BLOCK.load(std::sync::atomic::Ordering::Relaxed),
+                queued / 48,
+                pending / FRAME_SAMPLES,
+                excess / 48
+            ));
             self.queue.drain(..excess * CHANNELS);
             self.decode_ahead();
             queued = self.queue.len() / CHANNELS;
             if queued < TARGET_FRAMES {
                 return;
             }
+            diag::LOG.lock().unwrap().push(format!(
+                "start block={} queued_ms={} pending={}",
+                diag::BLOCK.load(std::sync::atomic::Ordering::Relaxed),
+                queued / 48,
+                self.jitter.pending()
+            ));
             self.playing = true;
             self.drift = DriftController::new(TARGET_FRAMES, SAMPLE_RATE);
             self.resampler.reset();
@@ -157,6 +178,10 @@ impl StreamPlayer {
         if queued < need {
             self.playing = false;
             self.underruns += 1;
+            diag::LOG.lock().unwrap().push(format!(
+                "underrun block={}",
+                diag::BLOCK.load(std::sync::atomic::Ordering::Relaxed)
+            ));
             return;
         }
         for (dst, src) in self

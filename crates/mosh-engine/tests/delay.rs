@@ -35,15 +35,17 @@ async fn burst_delay_is_inside_the_playout_target() {
     // Wait for the guest to subscribe to the stage before the first sound.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let sends = tokio::task::block_in_place(|| {
+    let (sends, start, log) = tokio::task::block_in_place(|| {
         let room = host.room();
         let mut sender = Sender::new(rand::random());
         let mut onsets = Vec::new();
+        let mut log: Vec<(u64, u32, Instant, Instant, Instant, Instant)> = Vec::new();
         let start = Instant::now();
         let mut frame = vec![0.0; FRAME_LEN];
         for n in 0..(BURSTS + 1) * SAMPLE_RATE as u64 / FRAME {
             let due = start + Duration::from_millis(20) * n as u32;
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let woke = Instant::now();
             let first = n * FRAME;
             for (i, pair) in frame.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let s = first + i as u64;
@@ -61,9 +63,13 @@ async fn burst_delay_is_inside_the_playout_target() {
                 // wakes late sends it late, and the receiver's buffer absorbs the wait.
                 onsets.push(due);
             }
-            sender.push(&frame, |seq, p| room.send_audio(SourceId(1), seq, p));
+            sender.push(&frame, |seq, p| {
+                let emit = Instant::now();
+                room.send_audio(SourceId(1), seq, p);
+                log.push((n, seq, due, woke, emit, Instant::now()));
+            });
         }
-        onsets
+        (onsets, start, log)
     });
     tokio::time::sleep(Duration::from_millis(600)).await;
     let streams = guest.stats().streams;
@@ -86,6 +92,59 @@ async fn burst_delay_is_inside_the_playout_target() {
     println!(
         "delay per burst (ms): {delays:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
     );
+    {
+        let ms = |a: Instant, b: Instant| {
+            if a >= b {
+                (a - b).as_secs_f64() * 1000.0
+            } else {
+                -((b - a).as_secs_f64() * 1000.0)
+            }
+        };
+        let wav_start = mosh_engine::diag::WAV_START.lock().unwrap().unwrap();
+        println!(
+            "DIAG wav_start-t0 {:.2} ms, sender start-wav_start {:.2} ms",
+            ms(wav_start, t0),
+            ms(start, wav_start)
+        );
+        for l in mosh_audio::receive::diag::LOG.lock().unwrap().iter() {
+            println!("DIAG {l}");
+        }
+        let at: std::collections::HashMap<u32, Instant> = mosh_engine::diag::AT
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect();
+        let (mut wake, mut send, mut pipe, mut arrive) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut rows = Vec::new();
+        for &(n, seq, due, woke, emit, sent) in &log {
+            wake.push(ms(woke, due));
+            send.push(ms(sent, emit));
+            if let Some(&a) = at.get(&seq) {
+                pipe.push(ms(a, sent));
+                arrive.push(ms(a, due));
+            }
+            if n < 16 {
+                rows.push(format!("{n}:{:.1}/{:.1}", ms(woke, due), ms(sent, emit)));
+            }
+        }
+        let summary = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            let mean = v.iter().sum::<f64>() / v.len() as f64;
+            format!(
+                "mean {mean:.1} p50 {:.1} p90 {:.1} max {:.1}",
+                v[v.len() / 2],
+                v[v.len() * 9 / 10],
+                v[v.len() - 1]
+            )
+        };
+        println!("DIAG frame:wake_late/send_call ms {}", rows.join(" "));
+        println!("DIAG wake_late {}", summary(&mut wake));
+        println!("DIAG send_call {}", summary(&mut send));
+        println!("DIAG pipeline {}", summary(&mut pipe));
+        println!("DIAG arrive_late {}", summary(&mut arrive));
+    }
     std::fs::remove_file(path).unwrap();
     assert_eq!(delays.len() as u64, BURSTS);
     for d in &delays {
