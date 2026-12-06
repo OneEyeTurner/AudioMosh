@@ -74,7 +74,7 @@ pub async fn bind(secret: SecretKey, relays: Relays) -> Result<Endpoint> {
         .await?)
 }
 
-/// Caps what a peer, with or without the room secret, can make this endpoint buffer, in either
+/// Caps what a peer, with or without an invite, can make this endpoint buffer, in either
 /// direction. The QUIC defaults allow 100 streams of each kind at 1.25 MB each, and 10 MB unsent.
 fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()

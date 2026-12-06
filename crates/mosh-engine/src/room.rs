@@ -14,14 +14,15 @@ use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::migrate::accepts;
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, join, promote};
-use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, RoomSecret, encode_datagram};
+use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::guest::{Connected, GuestEnd};
-use crate::host::{Actor, HostCmd, LOCAL_SESSION};
+use crate::host::{Actor, Clock, GateView, HostCmd, LOCAL_SESSION, wall_clock};
 use crate::router::{DropStats, Out, Router, Sink};
 use crate::{RoomTicket, addr, guest};
 
@@ -40,6 +41,24 @@ const MOVE_ATTEMPT: Duration = Duration::from_secs(4);
 const MOVE_RETRY: Duration = Duration::from_millis(250);
 /// How a guest that could not follow the room is told.
 const LOST: &str = "Lost the connection to the room.";
+/// The token a member brings when it follows the room to a new host. The new host lets the
+/// members it knows in on their keys, whatever token they bring, so no invite is needed.
+const ON_KEY: InviteToken = InviteToken([0; 16]);
+
+/// Closes an endpoint in the background when a join fails or is dropped. An endpoint that is
+/// only dropped never sends its close, so the host would hold the guest's knock, or a member it
+/// had just admitted, until the connection timed out.
+struct CloseOnDrop(Option<Endpoint>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if let Some(endpoint) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move { endpoint.close().await });
+        }
+    }
+}
 
 /// One audio packet as the host stamped it.
 #[derive(Debug, Clone)]
@@ -53,6 +72,12 @@ pub struct AudioIn {
 pub enum RoomEvent {
     /// The host refused one of our intents.
     Rejected(Reject),
+    /// Host only: the host admitted a knock, but the room could not take the guest, for
+    /// example because it filled up or someone took the name meanwhile. The guest got `reason`.
+    AdmitFailed {
+        name: String,
+        reason: Reject,
+    },
     Kicked,
     Disconnected(String),
     /// The host named `from` left and handed the room on. The state names the new host, which
@@ -132,7 +157,7 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    fn new(me: MemberIdx) -> Self {
+    pub(crate) fn new(me: MemberIdx) -> Self {
         Self {
             me: AtomicU8::new(me.0),
             end_on_leave: AtomicBool::new(false),
@@ -160,9 +185,9 @@ impl Shared {
 
 pub struct Room {
     shared: Arc<Shared>,
-    endpoint: Endpoint,
-    secret: RoomSecret,
     state: watch::Receiver<RoomState>,
+    /// The invites and knocks while this member hosts. Empty otherwise.
+    gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
     audio: tokio::sync::Mutex<mpsc::Receiver<AudioIn>>,
     events: tokio::sync::Mutex<mpsc::Receiver<RoomEvent>>,
@@ -172,55 +197,79 @@ pub struct Room {
 }
 
 impl Room {
-    pub async fn host(endpoint: Endpoint, name: String) -> Result<(Room, RoomTicket)> {
+    /// Opens a room on `endpoint`, with no invite. Make one with [`Room::invite`].
+    pub async fn host(endpoint: Endpoint, name: String) -> Result<Room> {
+        Room::start_host(endpoint, name, [], wall_clock()).await
+    }
+
+    /// [`Room::host`] on the gate's `clock`, with the `vouched` devices let in on their keys
+    /// alone, as a host that took over a room lets in its members.
+    pub(crate) async fn start_host(
+        endpoint: Endpoint,
+        name: String,
+        vouched: impl IntoIterator<Item = PeerId>,
+        clock: Clock,
+    ) -> Result<Room> {
         let mut state = RoomState::default();
         let host = PeerId(*endpoint.id().as_bytes());
-        // A ticket without a relay only works on a LAN, so give the home relay a moment to connect.
-        // A loopback-only endpoint (`Relays::Disabled`) has no relay to wait for.
+        // An invite without a relay only works on a LAN, so give the home relay a moment to
+        // connect. A loopback-only endpoint (`Relays::Disabled`) has no relay to wait for.
         if !addr::relay_less(&endpoint) {
             let _ = tokio::time::timeout(HOME_RELAY_WAIT, endpoint.online()).await;
         }
         let me = join(&mut state, host, name.clone(), addr::own_hint(&endpoint))?;
-        let secret = RoomSecret(rand::random());
-        let ticket = RoomTicket {
-            addr: endpoint.addr(),
-            secret,
-        };
         let first = Next::Host {
             state: state.clone(),
             started: Instant::now(),
+            vouched: vouched.into_iter().collect(),
+            from: None,
         };
-        let room = Room::start(endpoint, secret, name, me, state, first);
-        Ok((room, ticket))
+        Ok(Room::start(endpoint, name, me, state, first, clock))
     }
 
     pub async fn join(endpoint: Endpoint, ticket: &RoomTicket, name: String) -> Result<Room> {
-        let c = guest::connect(&endpoint, ticket, name.clone()).await?;
+        Room::join_knocking(endpoint, ticket, name, None).await
+    }
+
+    /// [`Room::join`], telling `knocking` when the host puts us in its waiting list. The join
+    /// then waits up to 2 minutes and 10 seconds for the host. Dropping the future cancels it
+    /// and closes the endpoint, so the host drops the knock at once.
+    pub async fn join_knocking(
+        endpoint: Endpoint,
+        ticket: &RoomTicket,
+        name: String,
+        knocking: Option<oneshot::Sender<()>>,
+    ) -> Result<Room> {
+        let mut closer = CloseOnDrop(Some(endpoint.clone()));
+        let c = guest::connect(&endpoint, ticket, name.clone(), knocking).await?;
+        closer.0 = None;
         let (me, state) = (c.me, c.state.clone());
         let first = Next::Guest(c);
-        Ok(Room::start(endpoint, ticket.secret, name, me, state, first))
+        Ok(Room::start(endpoint, name, me, state, first, wall_clock()))
     }
 
     fn start(
         endpoint: Endpoint,
-        secret: RoomSecret,
         name: String,
         me: MemberIdx,
         state: RoomState,
         first: Next,
+        clock: Clock,
     ) -> Room {
         let (state_tx, state_rx) = watch::channel(state);
+        let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
         let (stop, stop_rx) = oneshot::channel();
         let shared = Arc::new(Shared::new(me));
         let driver = Driver {
             endpoint: endpoint.clone(),
-            secret,
             name,
             peer: PeerId(*endpoint.id().as_bytes()),
             shared: shared.clone(),
             state_tx,
+            gate_view,
+            clock,
             audio_tx,
             events: events_tx,
         };
@@ -228,9 +277,8 @@ impl Room {
         let first = driver.ready(first);
         Room {
             shared,
-            endpoint,
-            secret,
             state: state_rx,
+            gate,
             audio: audio.into(),
             events: events.into(),
             stop: Some(stop),
@@ -249,24 +297,6 @@ impl Room {
     /// Whether this member hosts the room right now.
     pub fn is_host(&self) -> bool {
         self.state.borrow().host == self.me()
-    }
-
-    /// An invite to the room as it is now: the current host's address and the room secret. Another
-    /// host's address is only what its relay hint says, if this endpoint knows that relay, so a
-    /// joiner finds it by key.
-    pub fn ticket(&self) -> RoomTicket {
-        let s = self.state.borrow();
-        let addr = if s.host == self.me() {
-            Some(self.endpoint.addr())
-        } else {
-            s.members
-                .get(&s.host)
-                .and_then(|m| addr::dial_addr(&self.endpoint, m.peer, &m.addr))
-        };
-        RoomTicket {
-            addr: addr.unwrap_or_else(|| self.endpoint.addr()),
-            secret: self.secret,
-        }
     }
 
     /// Fire and forget. A guest drops the intent when its command queue is full, and the host drops
@@ -349,15 +379,84 @@ impl Room {
         self.events.lock().await.recv().await
     }
 
-    /// Host only: remove a member and close its connection.
+    /// Host only: remove a member and close its connection. The device must knock to come
+    /// back, even through an invite without approval.
     pub fn kick(&self, who: MemberIdx) -> Result<()> {
+        if who == self.me() {
+            bail!("the host cannot kick itself");
+        }
+        self.host_cmd(HostCmd::Kick(who))
+    }
+
+    /// Host only: makes an invite and returns its ticket, built with the endpoint's current
+    /// address. Invites die with the host that made them: after a host change, the new host
+    /// makes new ones.
+    pub async fn invite(
+        &self,
+        policy: InvitePolicy,
+        label: Option<String>,
+    ) -> Result<(InviteId, RoomTicket)> {
+        let (reply, answer) = oneshot::channel();
+        self.host_cmd(HostCmd::Invite {
+            policy,
+            label,
+            reply,
+        })?;
+        Ok(answer.await??)
+    }
+
+    /// Host only: a fresh ticket for a live invite, with the endpoint's current address.
+    /// `None` once the invite no longer admits anyone.
+    pub async fn invite_link(&self, id: InviteId) -> Result<Option<RoomTicket>> {
+        let (reply, answer) = oneshot::channel();
+        self.host_cmd(HostCmd::InviteLink { id, reply })?;
+        Ok(answer.await?)
+    }
+
+    /// Host only: the invite admits no one new, and its guests still waiting are refused.
+    /// Members stay.
+    pub fn revoke_invite(&self, id: InviteId) -> Result<()> {
+        self.host_cmd(HostCmd::Revoke(id))
+    }
+
+    /// Host only: [`Room::revoke_invite`] for every invite.
+    pub fn revoke_all_invites(&self) -> Result<()> {
+        self.host_cmd(HostCmd::RevokeAll)
+    }
+
+    /// Host only: turns approval on or off for an invite already made.
+    pub fn set_invite_approval(&self, id: InviteId, approval: bool) -> Result<()> {
+        self.host_cmd(HostCmd::SetApproval { id, approval })
+    }
+
+    /// Host only: lets a waiting guest in, and remembers its device as known.
+    pub fn admit(&self, knock: KnockId) -> Result<()> {
+        self.host_cmd(HostCmd::Admit(knock))
+    }
+
+    /// Host only: turns a waiting guest away. Its device cannot knock for 10 minutes.
+    pub fn deny(&self, knock: KnockId) -> Result<()> {
+        self.host_cmd(HostCmd::Deny(knock))
+    }
+
+    /// Host only: the devices the host admitted by hand in earlier rooms, as the app saved
+    /// them. They skip the knock through a live invite.
+    pub fn set_known(&self, devices: Vec<PeerId>) -> Result<()> {
+        self.host_cmd(HostCmd::SetKnown(devices))
+    }
+
+    /// Host only: the invites, the guests waiting and the known devices. `None` on a guest. A
+    /// member that takes over the room starts with an empty view.
+    pub fn gate(&self) -> Option<watch::Receiver<GateView>> {
+        self.is_host().then(|| self.gate.clone())
+    }
+
+    fn host_cmd(&self, cmd: HostCmd) -> Result<()> {
         match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
-            Link::Host { cmd, .. } if who != self.me() => {
-                cmd.send(HostCmd::Kick(who))?;
-                Ok(())
-            }
-            Link::Host { .. } => bail!("the host cannot kick itself"),
-            _ => bail!("only the host can kick"),
+            Link::Host { cmd: tx, .. } => tx
+                .send(cmd)
+                .map_err(|_| anyhow::anyhow!("the room has closed")),
+            _ => bail!("only the host can do that"),
         }
     }
 
@@ -391,7 +490,14 @@ impl Room {
 
 /// What the driver runs next.
 enum Next {
-    Host { state: RoomState, started: Instant },
+    /// `vouched` get in on their keys alone: the members of the room a promoted host took over.
+    /// `from` names the host it took over from.
+    Host {
+        state: RoomState,
+        started: Instant,
+        vouched: Vec<PeerId>,
+        from: Option<String>,
+    },
     Guest(Connected),
     Done,
 }
@@ -405,11 +511,13 @@ enum Ready {
 
 struct Driver {
     endpoint: Endpoint,
-    secret: RoomSecret,
     name: String,
     peer: PeerId,
     shared: Arc<Shared>,
     state_tx: watch::Sender<RoomState>,
+    gate_view: watch::Sender<GateView>,
+    /// The gate's clock, for every term this member hosts.
+    clock: Clock,
     audio_tx: mpsc::Sender<AudioIn>,
     events: mpsc::Sender<RoomEvent>,
 }
@@ -435,7 +543,12 @@ impl Driver {
     /// Puts the link up for the next role.
     fn ready(&self, next: Next) -> Ready {
         match next {
-            Next::Host { state, started } => Ready::Host(Box::new(self.host(state, started))),
+            Next::Host {
+                state,
+                started,
+                vouched,
+                from,
+            } => Ready::Host(Box::new(self.host(state, started, vouched, from))),
             Next::Guest(c) => {
                 let replay = self.shared.replay();
                 let (cmd, cmd_rx) = mpsc::channel(CMD_QUEUE);
@@ -457,8 +570,16 @@ impl Driver {
         }
     }
 
-    fn host(&self, state: RoomState, started: Instant) -> Actor {
+    fn host(
+        &self,
+        state: RoomState,
+        started: Instant,
+        vouched: Vec<PeerId>,
+        from: Option<String>,
+    ) -> Actor {
         let me = self.shared.me();
+        let mut gate = Gate::default();
+        gate.vouch(vouched.into_iter().filter(|p| *p != self.peer));
         let replay = self.shared.replay();
         let router = Arc::new(Router::new(self.state_tx.clone()));
         router.sinks.write().unwrap().insert(
@@ -487,7 +608,6 @@ impl Driver {
         let actor = Actor {
             endpoint: self.endpoint.clone(),
             router,
-            secret: self.secret,
             host: self.peer,
             me,
             state,
@@ -499,8 +619,19 @@ impl Driver {
             started,
             next_session: LOCAL_SESSION,
             intent_buckets: Default::default(),
+            gate,
+            clock: self.clock.clone(),
+            waiting: Default::default(),
+            door: watch::channel(Default::default()).0,
+            gate_view: self.gate_view.clone(),
+            gate_dirty: true,
+            door_members: Vec::new(),
         };
         actor.publish();
+        // Told once the link is up and the state names this member, so the handle can invite.
+        if let Some(from) = from {
+            let _ = self.events.try_send(RoomEvent::HostChanged { from });
+        }
         actor
     }
 
@@ -521,7 +652,12 @@ impl Driver {
         self.shared.set_link(Link::Down);
         match end {
             GuestEnd::Done => Next::Done,
-            GuestEnd::Moved { trusted, to, from } => self.follow(trusted, to, from, stop).await,
+            GuestEnd::Moved {
+                trusted,
+                to,
+                from,
+                old_host,
+            } => self.follow(trusted, to, from, old_host, stop).await,
         }
     }
 
@@ -531,18 +667,24 @@ impl Driver {
         mut trusted: RoomState,
         to: MemberIdx,
         from: String,
+        old_host: Option<PeerId>,
         stop: &mut oneshot::Receiver<()>,
     ) -> Next {
         let me = self.shared.me();
         if to == me {
             let started = Instant::now();
+            // The old host and every member get back in on their keys, before any invite
+            // exists. Invites die with the host that made them.
+            let vouched = trusted.members.values().map(|m| m.peer).chain(old_host);
+            let vouched = vouched.collect();
             if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
                 return self.lost().await;
             }
-            let _ = self.events.try_send(RoomEvent::HostChanged { from });
             return Next::Host {
                 state: trusted,
                 started,
+                vouched,
+                from: Some(from),
             };
         }
         let Some((peer, addr)) = trusted
@@ -557,9 +699,10 @@ impl Driver {
             let attempt = guest::dial(
                 &self.endpoint,
                 addr.clone(),
-                self.secret,
+                ON_KEY,
                 self.name.clone(),
                 MOVE_ATTEMPT,
+                None,
             );
             let dialed = tokio::select! {
                 _ = &mut *stop => return Next::Done,

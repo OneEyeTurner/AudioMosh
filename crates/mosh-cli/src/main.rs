@@ -12,10 +12,11 @@ use anyhow::{Context, Result};
 use args::{Cli, Cmd, Common, QueueItem};
 use mosh_audio::{capture, playback};
 use mosh_core::ids::SourceId;
+use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::{
-    Room, RoomEvent, RoomTicket, Session, SourceInput, bind, load_or_create_identity,
+    Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
 };
 
 #[tokio::main]
@@ -57,9 +58,20 @@ async fn cli() -> Result<()> {
                 println!("output\t{d}");
             }
         }
-        Cmd::Host { mode, common } => {
+        Cmd::Host {
+            mode,
+            invite_expires,
+            invite_uses,
+            common,
+        } => {
             let endpoint = open_endpoint(&common, "identity.key").await?;
-            let (room, ticket) = Room::host(endpoint, name(&common)).await?;
+            let room = Room::host(endpoint, name(&common)).await?;
+            let policy = InvitePolicy {
+                ttl_ms: invite_expires.map(|m| m * 60_000),
+                max_uses: invite_uses,
+                approval: false,
+            };
+            let (_, ticket) = room.invite(policy, None).await?;
             println!("ticket: {ticket}");
             if mode != mosh_core::room::ModeKind::Open {
                 room.intent(Intent::SetMode(mode));
@@ -74,12 +86,16 @@ async fn cli() -> Result<()> {
                     .context("reading the ticket from stdin")?;
             }
             // Parsed here, not by clap, so a typo never echoes the ticket into a terminal log.
-            let ticket: RoomTicket = ticket
-                .trim()
-                .parse()
-                .context("that is not a valid ticket")?;
+            let ticket = parse_invite(&ticket)?;
             let endpoint = open_endpoint(&common, "join.key").await?;
-            let room = Room::join(endpoint, &ticket, name(&common)).await?;
+            let (knocking, knocked) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                if knocked.await.is_ok() {
+                    eprintln!("waiting for the host to let you in");
+                }
+            });
+            let room =
+                Room::join_knocking(endpoint, &ticket, name(&common), Some(knocking)).await?;
             run(room, common).await?;
         }
     }
@@ -242,6 +258,16 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 Some(RoomEvent::HostChanged { from }) => {
                     let host = host_name(&state.borrow());
                     eprintln!("{:?} left. {host:?} is hosting now.", from);
+                    // The old host's invites ended with it, so a new host makes one, as the app does.
+                    if session.room().is_host() {
+                        match session.room().invite(InvitePolicy::OPEN, None).await {
+                            Ok((_, ticket)) => println!("ticket: {ticket}"),
+                            Err(e) => eprintln!("could not make an invite: {e:#}"),
+                        }
+                    }
+                }
+                Some(RoomEvent::AdmitFailed { name, reason }) => {
+                    eprintln!("could not admit {}: {reason}", name.escape_debug());
                 }
                 Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
                 Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }

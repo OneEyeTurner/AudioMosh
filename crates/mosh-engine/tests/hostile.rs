@@ -7,10 +7,9 @@ use common::*;
 use iroh::endpoint::{ConnectionError, QuicTransportConfig, presets};
 use iroh::{Endpoint, RelayMode};
 use mosh_core::ids::{PeerAddr, PeerId, SourceId};
+use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, join};
-use mosh_core::wire::{
-    ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_CONTROL_FRAME, RoomSecret, encode_frame,
-};
+use mosh_core::wire::{ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_CONTROL_FRAME, encode_frame};
 use mosh_engine::{Room, RoomEvent, RoomTicket};
 
 /// Long enough for a stream or a dial that is allowed to finish on loopback.
@@ -115,7 +114,7 @@ async fn removal_closes_a_guest_that_stopped_reading() {
     host.kick(kicked.me).unwrap();
     // A second Hello is a protocol error, which ends the session.
     let hello = GuestMsg::Hello {
-        secret: ticket.secret,
+        invite: ticket.invite,
         name: "trudy".into(),
         addr: PeerAddr::default(),
     };
@@ -313,7 +312,7 @@ async fn leave_ends_a_guest_whose_host_withholds_credit() {
     let fake = stingy_endpoint(256).await;
     let ticket = RoomTicket {
         addr: fake.addr(),
-        secret: RoomSecret([1; 16]),
+        invite: InviteToken([1; 16]),
     };
     let fake_host = tokio::spawn(async move {
         let conn = fake
@@ -375,7 +374,7 @@ async fn a_close_with_the_kicked_code_reads_as_kicked() {
     let fake = endpoint().await;
     let ticket = RoomTicket {
         addr: fake.addr(),
-        secret: RoomSecret([1; 16]),
+        invite: InviteToken([1; 16]),
     };
     let (joined, wait_joined) = tokio::sync::oneshot::channel::<()>();
     let fake_host = tokio::spawn(async move {
@@ -424,7 +423,7 @@ async fn a_kick_keeps_its_close_code_when_the_writer_is_backed_up() {
     let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     let hello = GuestMsg::Hello {
-        secret: ticket.secret,
+        invite: ticket.invite,
         name: "slow".into(),
         addr: PeerAddr::default(),
     };

@@ -10,6 +10,7 @@ use bytes::Bytes;
 use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, presets};
 use iroh::{Endpoint, RelayMode, SecretKey};
 use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
+use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
     ALPN, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
@@ -40,8 +41,11 @@ pub async fn stingy_endpoint(window: u32) -> Endpoint {
         .unwrap()
 }
 
+/// A host with one open invite, as the CLI hosts.
 pub async fn host() -> (Room, RoomTicket) {
-    Room::host(endpoint().await, "host".into()).await.unwrap()
+    let room = Room::host(endpoint().await, "host".into()).await.unwrap();
+    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.unwrap();
+    (room, ticket)
 }
 
 pub async fn guest(ticket: &RoomTicket, name: &str) -> Room {
@@ -105,7 +109,7 @@ impl RawGuest {
         let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         let hello = GuestMsg::Hello {
-            secret: ticket.secret,
+            invite: ticket.invite,
             name: name.into(),
             addr,
         };

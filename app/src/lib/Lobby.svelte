@@ -36,7 +36,7 @@
         class="input mono"
         type="password"
         data-testid="ticket-input"
-        placeholder="Paste a ticket (mosh1...)"
+        placeholder="Paste an invite link or a ticket (mosh2...)"
         bind:value={ticket}
         autocomplete="off"
         spellcheck="false"

@@ -8,10 +8,9 @@ use std::time::Duration;
 
 use common::*;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
+use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, apply, join};
-use mosh_core::wire::{
-    FrameDecoder, GuestMsg, HostMsg, MAX_SOURCES_PER_MEMBER, RoomSecret, encode_frame,
-};
+use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, MAX_SOURCES_PER_MEMBER, encode_frame};
 use mosh_engine::{Listen, Output, Room, RoomTicket, Session, SourceInput};
 
 // shortcut: assumes loopback settles within 300 ms, raise it if these tests flake on a loaded CI runner.
@@ -110,7 +109,7 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
     let fake = stingy_endpoint(256).await;
     let ticket = RoomTicket {
         addr: fake.addr(),
-        secret: RoomSecret([1; 16]),
+        invite: InviteToken([1; 16]),
     };
     let (read_tx, read_rx) = tokio::sync::oneshot::channel::<()>();
     let fake_host = tokio::spawn(async move {
@@ -390,7 +389,7 @@ async fn leaving_while_a_publish_waits_still_says_goodbye() {
     let fake = endpoint().await;
     let ticket = RoomTicket {
         addr: fake.addr(),
-        secret: RoomSecret([1; 16]),
+        invite: InviteToken([1; 16]),
     };
     let (publishing_tx, publishing_rx) = tokio::sync::oneshot::channel::<()>();
     let fake_host = tokio::spawn(async move {

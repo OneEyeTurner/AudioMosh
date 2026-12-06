@@ -292,12 +292,17 @@ mod tests {
     #[test]
     fn no_peer_string_or_id_reaches_the_payload() {
         let (s, guest) = room();
-        let ticketish = "mosh1abcdefghijklmnop";
+        let ticketish = "mosh2abcdefghijklmnop";
         for me in [HOST, guest] {
             let r = InRoom::new(PARTY, JOINED, me, &s);
             let a = activity(true, Some(&r)).unwrap();
             let text = serde_json::to_string(&a).unwrap();
-            let mut leaks = vec![ticketish.to_owned(), "mosh1".into()];
+            let mut leaks = vec![
+                ticketish.to_owned(),
+                "mosh1".into(),
+                "mosh2".into(),
+                "audiomosh://".into(),
+            ];
             for m in s.members.values() {
                 leaks.push(m.name.clone());
                 leaks.push(m.peer.0.iter().map(|b| format!("{b:02x}")).collect());

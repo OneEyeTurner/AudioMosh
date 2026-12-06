@@ -120,6 +120,8 @@ class RoomStore {
   #defaultName = "";
   #prev: { t: number; s: api.Stats } | null = null;
   #toastId = 0;
+  /** Counts rooms entered, so a reply from an earlier room is told apart. Guests have no ticket. */
+  #rooms = 0;
   /** Counts link fetches, so one that ends after a Leave or a cancel touches no newer state. */
   #fetchSeq = 0;
   #cancelled = 0;
@@ -355,6 +357,7 @@ class RoomStore {
   }
 
   #openRoom(joined: api.Joined) {
+    this.#rooms++;
     this.ticket = joined.ticket;
     this.phase = "room";
     this.#onState(joined.room);
@@ -611,11 +614,11 @@ class RoomStore {
       return;
     }
     this.adding = true;
-    const room = this.ticket;
+    const room = this.#rooms;
     try {
       const failed = await api.enqueueFiles(paths);
       // After a Leave the rest come back as not added; that is no news in the lobby or a new room.
-      if (this.ticket !== room) return;
+      if (this.#rooms !== room || this.phase !== "room") return;
       for (const line of failed.slice(0, 2)) this.toast(line);
       if (failed.length > 2) this.toast(`${failed.length - 2} more files could not be added.`);
     } catch (e) {

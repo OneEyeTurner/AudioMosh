@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use mosh_core::ids::{MemberIdx, SourceId};
+use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, ModeKind, Reject};
-use mosh_core::wire::{GuestMsg, RoomSecret};
+use mosh_core::wire::GuestMsg;
 use mosh_engine::{Room, RoomEvent, RoomTicket};
 
 async fn no_audio_within(room: &mut mosh_engine::Room, ms: u64) -> bool {
@@ -25,18 +26,16 @@ async fn host_and_guest_agree_on_two_members() {
 }
 
 #[tokio::test]
-async fn wrong_secret_fails_and_host_state_is_unchanged() {
+async fn a_made_up_invite_fails_and_host_state_is_unchanged() {
     let (host, ticket) = host().await;
     let before = host.state().borrow().clone();
     let bad = RoomTicket {
         addr: ticket.addr.clone(),
-        secret: RoomSecret([7; 16]),
+        invite: InviteToken([7; 16]),
     };
-    assert!(
-        mosh_engine::Room::join(endpoint().await, &bad, "eve".into())
-            .await
-            .is_err()
-    );
+    let refused = mosh_engine::Room::join(endpoint().await, &bad, "eve".into()).await;
+    let why = format!("{:#}", refused.err().expect("joined with a made-up invite"));
+    assert!(why.contains("did not accept this invite"), "{why}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*host.state().borrow(), before);
 }
@@ -175,23 +174,23 @@ async fn host_intents_use_the_same_reducer() {
     wait_state(&host, |s| s.epoch > 1).await;
 }
 
-/// v0.1.0 spoke `audiomosh/0`. Peers on two versions part at the TLS handshake, before any frame:
-/// the guest says why, and the host goes on serving its own version.
+/// AudioMosh 0.2 spoke `audiomosh/1`, with a room secret. Peers on two versions part at the TLS
+/// handshake, before any frame: the guest says why, and the host goes on serving its own version.
 #[tokio::test]
 async fn peers_on_another_version_part_at_the_handshake() {
-    const V0: &[u8] = b"audiomosh/0";
+    const V1: &[u8] = b"audiomosh/1";
     let old_host = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .relay_mode(iroh::RelayMode::Disabled)
         .clear_ip_transports()
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
         .unwrap()
-        .alpns(vec![V0.to_vec()])
+        .alpns(vec![V1.to_vec()])
         .bind()
         .await
         .unwrap();
     let old_ticket = RoomTicket {
         addr: old_host.addr(),
-        secret: RoomSecret([1; 16]),
+        invite: InviteToken([1; 16]),
     };
     tokio::spawn(async move {
         while let Some(incoming) = old_host.accept().await {
@@ -208,8 +207,8 @@ async fn peers_on_another_version_part_at_the_handshake() {
     assert!(why.contains("another version of AudioMosh"), "{why}");
 
     let (host, ticket) = host().await;
-    let old_guest = endpoint().await.connect(ticket.addr.clone(), V0).await;
-    assert!(old_guest.is_err(), "a v0 guest connected");
+    let old_guest = endpoint().await.connect(ticket.addr.clone(), V1).await;
+    assert!(old_guest.is_err(), "a guest on audiomosh/1 connected");
     let _g = guest(&ticket, "bo").await;
     wait_state(&host, |s| s.members.len() == 2).await;
 }
@@ -220,16 +219,16 @@ fn ticket_round_trips_and_rejects_bad_input() {
     let sk = iroh::SecretKey::generate();
     let t = RoomTicket {
         addr: iroh::EndpointAddr::new(sk.public()),
-        secret: RoomSecret([9; 16]),
+        invite: InviteToken([9; 16]),
     };
     let s = t.to_string();
-    assert!(s.starts_with("mosh1"));
+    assert!(s.starts_with("mosh2"));
     assert_eq!(s, s.to_lowercase());
     let back = RoomTicket::from_str(&s).unwrap();
     assert_eq!(back.addr, t.addr);
-    assert_eq!(back.secret, t.secret);
-    assert!(RoomTicket::from_str(&s.replacen("mosh1", "mosh2", 1)).is_err());
-    assert!(RoomTicket::from_str(&format!("mosh1{}", "a".repeat(5000))).is_err());
+    assert_eq!(back.invite, t.invite);
+    assert!(RoomTicket::from_str(&s.replacen("mosh2", "mosh1", 1)).is_err());
+    assert!(RoomTicket::from_str(&format!("mosh2{}", "a".repeat(5000))).is_err());
     assert!(RoomTicket::from_str(&format!("{s}aa")).is_err());
     assert!(!format!("{t:?}").contains("9, 9"));
 }

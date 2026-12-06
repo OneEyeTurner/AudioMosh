@@ -2,6 +2,8 @@
 
 Status: proposed. This change adds the design. Graceful hand-off and fail-over follow as two PRs (see the end). "Hand-off" here always means the host moving. It is unrelated to the stage hand-off of `stage-handoff.md`.
 
+Invites (P18) replaced the room secret after this design was written. Read each "until invites ship" and each mention of the secret as already past: a new host lets its room's members and the old host back in on their keys (`Gate::vouch`), followers send an all-zero token that no invite has, and a stranger with an old link is refused. `ARCHITECTURE.md` (Host migration) describes the code as it is.
+
 ## The problem
 
 A room is a host star. The host is member 0, runs the reducer, stamps every datagram, and is the only peer each guest connects to. When the host leaves, crashes or loses its network, every guest gets "host closed the connection" and the room is gone. `ARCHITECTURE.md` lists host handoff as a later upgrade. The owner asked for it.

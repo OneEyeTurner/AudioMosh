@@ -7,8 +7,9 @@
 set -uo pipefail
 
 dir=${1:?usage: proof-scan.sh <dir>}
-# OCR reads the 1 of mosh1 as 1, l, i or |. The header's masked ticket reads as moshle*eeee and stays clear.
-TICKET='mosh[1il|][a-z0-9]{16,}'
+# Tickets start mosh2, and 0.2 wrote mosh1. OCR reads the 1 as 1, l, i or | and the 2 as 2 or z. The
+# header's masked ticket reads as mosh2eeeeeeee, eight letters, and stays clear.
+TICKET='mosh[0-9il|z][a-z0-9]{16,}'
 PATHS='/home/|/Users/|/root/|/tmp/|runner/work|[A-Za-z]:\\Users'
 tmp=$(mktemp -d)
 trap 'rm -r -f -- "$tmp"' EXIT
@@ -22,7 +23,7 @@ ocr() { set -o pipefail; convert "$1" -resize 200% -colorspace gray png:- | time
 ocr_hit() { local t; t=$(ocr "$1") || { echo "$(basename "$1") (unreadable)"; return; }; grep -Eiq "$2" <<<"$t" && basename "$1"; }
 export -f ocr ocr_hit
 
-canary="mosh1$(head -c 30 /dev/urandom | base32 | tr -d '=' | tr 'A-Z' 'a-z' | head -c 44)"
+canary="mosh2$(head -c 30 /dev/urandom | base32 | tr -d '=' | tr 'A-Z' 'a-z' | head -c 44)"
 convert -size 1100x200 xc:'#0f1117' -font DejaVu-Sans-Mono -pointsize 13 -fill '#e5e7eb' \
   -annotate +380+100 "$canary" "$tmp/canary.png"
 if ! ocr "$tmp/canary.png" | grep -Eiq "$TICKET"; then
