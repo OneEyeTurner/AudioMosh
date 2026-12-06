@@ -124,7 +124,7 @@ shot() { # shot <name>: screenshot the app window
 rec_start() { # rec_start <name>; also ends a recording that a journey's early return left running
   [ -n "$CI_MODE" ] || return 0
   rec_stop
-  ffmpeg -nostdin -loglevel error -f x11grab -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
+  ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
     -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err" &
   REC_PID=$!; PIDS+=("$REC_PID")
 }
