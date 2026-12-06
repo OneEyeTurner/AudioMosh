@@ -79,9 +79,10 @@ build() {
   say "build: frontend, mosh, app (log: target/verify/build.log)"
   {
     [ -d "$ROOT/app/node_modules" ] || npm --prefix "$ROOT/app" ci
-    npm --prefix "$ROOT/app" run build &&
-      cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-cli &&
-      cargo build --manifest-path "$ROOT/Cargo.toml" -p audiomosh-app --features tauri/custom-protocol
+    # The Tauri CLI, as in CI's build-app job: it builds the frontend, embeds app/dist, and fails
+    # when an npm package and its Rust crate differ in minor version, which `cargo build` never checks.
+    cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-cli &&
+      npm --prefix "$ROOT/app" run tauri build -- --debug --no-bundle
   } >"$OUT/build.log" 2>&1
   check "build" $? "$(tail -n1 "$OUT/build.log")"
 }
@@ -206,9 +207,11 @@ PY
   grep -q '^E2E BAD_FILES 2$' "$log"; check "C a folder and a missing file are refused" $?
   grep -q '^E2E QUEUED failed=0$' "$log"; check "C the WAV queued" $?
   grep -q '^E2E ON_STAGE' "$log"; check "C the queue panel marks the track on stage" $?
+  grep -q '^E2E SKIP outside=true queue=false$' "$log"; check "C Skip works only in Queue mode" $? "$(grep '^E2E SKIP' "$log")"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "C app sent packets" $? "$(grep '^E2E STATS' "$log")"
   grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
   grep -q '^E2E REMOVABLE 3$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed all 3 own entries" $?
+  grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
   tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
 }
 

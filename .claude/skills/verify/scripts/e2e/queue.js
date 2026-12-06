@@ -1,5 +1,6 @@
-// The app hosts in Queue mode and queues a WAV through the `enqueue_files` command. A `mosh join` peer
-// listens to the stage and records it. verify.sh replaces __TRACK__ with the generated WAV's path.
+// The app hosts, queues a WAV through the `enqueue_files` command, then switches to Queue mode.
+// A `mosh join` peer listens to the stage and records it. verify.sh replaces __TRACK__ with the
+// generated WAV's path.
 (async () => {
   try {
     await wait("name-input");
@@ -11,13 +12,17 @@
     await wait("invite-button", 30000);
     const cur = await invoke("current_room");
     await report("TICKET " + cur.ticket);
-    await click("mode-queue");
     // A folder and a missing file must come back as readable lines, not queue anything.
     const bad = await invoke("enqueue_files", { paths: ["/", "/no/such/file.wav"] });
     await report("BAD_FILES " + bad.length);
     const failed = await invoke("enqueue_files", { paths: ["__TRACK__", "__TRACK__", "__TRACK__"] });
     await report("QUEUED failed=" + failed.length);
+    // Skip pops the head in any mode, so the panel offers it only in Queue mode.
+    await wait("queue-count");
+    const skipOutside = q("queue-skip").disabled;
+    await click("mode-queue");
     await wait("queue-current", 20000);
+    await report("SKIP outside=" + skipOutside + " queue=" + q("queue-skip").disabled);
     await report("ON_STAGE");
     await wait("member-1", 30000);
     await report("GUEST_JOINED");
@@ -31,7 +36,7 @@
     for (let e; removed < 5 && (e = document.querySelector('[data-testid^="queue-remove-"]')); removed++) { e.click(); await sleep(500); }
     await report("REMOVABLE " + removed);
     await wait("queue-empty", 10000);
-    await report("REMOVED");
+    await report("REMOVED focus=" + document.activeElement?.id);
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

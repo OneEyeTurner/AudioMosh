@@ -18,7 +18,7 @@ Run it from the worktree you changed. The script takes the repo from the current
 
 - **A, the app hosts and shares.** The app window hosts, shares `tone:523` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 523 Hz within 1 Hz.
 - **B, the app joins.** `mosh host --publish tone:440 --output none` hosts, the app joins from the lobby with `MOSH_E2E_OUTPUT=wav:`. Checks: packets received, zero underruns, one stream, stage `playing`, a clean leave, the recording holds 440 Hz within 1 Hz.
-- **C, the app queues a file.** The app hosts, switches to Queue mode and queues a generated 660 Hz WAV three times through `enqueue_files` (the real dialog cannot be scripted). A folder and a missing file must come back as errors. `mosh join --listen stage --output wav:` records it. Checks: the queue panel marks the head on stage, the stage plays, the queue source is hidden from "Your audio", the owner removes all three entries, the recording holds 660 Hz within 1 Hz.
+- **C, the app queues a file.** The app hosts, queues a generated 660 Hz WAV three times through `enqueue_files` (the real dialog cannot be scripted), then switches to Queue mode. A folder and a missing file must come back as errors. `mosh join --listen stage --output wav:` records it. Checks: Skip is disabled until Queue mode, the queue panel marks the head on stage, the stage plays, the queue source is hidden from "Your audio", the owner removes all three entries and the keyboard focus lands on the queue heading, the recording holds 660 Hz within 1 Hz.
 - Screenshots of the lobby and the room, one pair per direction, checked for more than 10 colors so a blank window fails.
 
 ## Safety, enforced by the script
@@ -38,7 +38,7 @@ Run it from the worktree you changed. The script takes the repo from the current
 
 The debug hook, from `app/src-tauri/src/e2e.rs`: `MOSH_E2E_SCRIPT=<file>` runs a JavaScript file in the webview, `e2e_report` prints `E2E <line>` and `EXIT <code>` exits the app, `MOSH_E2E_OUTPUT` sets the output, `MOSH_IDENTITY` picks a key file so two instances run side by side. Scripts are `scripts/e2e/lib.js` (helpers: `wait`, `click`, `type` by `data-testid`) plus `host.js` or `join.js`. To add a journey, write a new script and call it from `verify.sh` the same way. Use `data-testid` handles, never coordinates.
 
-The debug binary embeds `app/dist` only when built with `--features tauri/custom-protocol`, which the script does. A plain build points the window at `localhost:1420` and the lobby never appears.
+The script builds the app through the Tauri CLI (`npm --prefix app run tauri build -- --debug --no-bundle`), the way CI's `build-app` job does. The CLI builds the frontend and embeds `app/dist`, and it fails when an npm package and its Rust crate differ in minor version, such as `@tauri-apps/plugin-dialog` and `tauri-plugin-dialog`. A plain `cargo build` skips that check, and without `--features tauri/custom-protocol` it points the window at `localhost:1420`, so the lobby never appears.
 
 ## Failure triage
 
