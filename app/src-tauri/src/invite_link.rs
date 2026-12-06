@@ -6,7 +6,9 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
 
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use mosh_core::ids::PeerId;
 use mosh_core::invite::fingerprint;
@@ -54,15 +56,19 @@ pub fn has_scheme(s: &str, schemes: &[String]) -> bool {
 struct Invite {
     id: u64,
     ticket: RoomTicket,
+    /// When it arrived on the inbox's monotonic clock, which decides the lapse.
     at_ms: u64,
+    /// When it arrived on the wall clock, for the UI.
+    wall_ms: u64,
 }
 
 impl Invite {
-    fn view(&self) -> InviteView {
+    fn view(&self, now_ms: u64) -> InviteView {
         InviteView {
             id: self.id,
             host: fingerprint(&PeerId(*self.ticket.addr.id.as_bytes())),
-            at_ms: self.at_ms,
+            at_ms: self.wall_ms,
+            lapses_in_ms: (self.at_ms + LAPSE_MS).saturating_sub(now_ms),
         }
     }
 }
@@ -76,6 +82,8 @@ pub struct InviteView {
     pub host: String,
     /// When the link arrived, in wall-clock milliseconds.
     pub at_ms: u64,
+    /// How long until it lapses, so the UI takes the card away on time.
+    pub lapses_in_ms: u64,
 }
 
 /// The pending invite, and a second link that waits for the user to choose.
@@ -101,7 +109,8 @@ pub enum Arrived {
     Invalid,
 }
 
-/// The invites links brought, as plain rules over `now_ms`.
+/// The invites links brought, as plain rules over `now_ms`, a monotonic clock in milliseconds,
+/// so a wall clock stepped back keeps no invite past its lapse.
 #[derive(Default)]
 pub struct Inbox {
     next_id: u64,
@@ -113,7 +122,7 @@ pub struct Inbox {
 impl Inbox {
     /// Takes a link. It never replaces the pending invite: a second link is offered, and a third
     /// replaces only the offer, whose new id makes a choice aimed at the old one fail.
-    pub fn receive(&mut self, link: &str, now_ms: u64) -> Arrived {
+    pub fn receive(&mut self, link: &str, now_ms: u64, wall_ms: u64) -> Arrived {
         self.lapse(now_ms);
         let Ok(ticket) = parse_invite(link) else {
             return Arrived::Invalid;
@@ -128,6 +137,7 @@ impl Inbox {
             id: self.next_id,
             ticket,
             at_ms: now_ms,
+            wall_ms,
         };
         if self.pending.is_none() {
             self.pending = Some(invite);
@@ -168,8 +178,8 @@ impl Inbox {
     pub fn view(&mut self, now_ms: u64) -> InboxView {
         self.lapse(now_ms);
         InboxView {
-            pending: self.pending.as_ref().map(Invite::view),
-            offered: self.offered.as_ref().map(Invite::view),
+            pending: self.pending.as_ref().map(|i| i.view(now_ms)),
+            offered: self.offered.as_ref().map(|i| i.view(now_ms)),
         }
     }
 
@@ -197,24 +207,62 @@ impl Inbox {
     }
 }
 
-/// The app's inbox, managed by Tauri.
-#[derive(Default)]
-pub struct Links(Mutex<Inbox>);
+/// The app's inbox, managed by Tauri, and the start of its monotonic clock.
+pub struct Links(Mutex<Inbox>, Instant);
 
-impl Links {
-    fn with<T>(&self, f: impl FnOnce(&mut Inbox) -> T) -> T {
-        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
-    }
-
-    pub fn clear(&self) {
-        self.with(Inbox::clear);
+impl Default for Links {
+    fn default() -> Self {
+        Links(Mutex::default(), Instant::now())
     }
 }
 
-fn now_ms() -> u64 {
+impl Links {
+    fn with<T>(&self, f: impl FnOnce(&mut Inbox, u64) -> T) -> T {
+        let now = self.1.elapsed().as_millis() as u64;
+        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()), now)
+    }
+
+    pub fn clear(&self) {
+        self.with(|i, _| i.clear());
+    }
+}
+
+fn wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The marker a relaunch for an update leaves, beside the identity key.
+fn relaunch_marker<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
+        p.push(".relaunch");
+        return Some(p.into());
+    }
+    app.path().app_config_dir().ok().map(|d| d.join("relaunch"))
+}
+
+/// The updater is about to relaunch the app, which starts it again with the same arguments. The
+/// new process finds this marker and ignores a link in them, which was opened long before.
+#[tauri::command]
+pub fn before_relaunch<R: Runtime>(app: AppHandle<R>) {
+    if let Some(p) = relaunch_marker(&app) {
+        let _ = std::fs::write(p, b"");
+    }
+}
+
+/// Whether this process is an update's relaunch: a marker under 2 minutes old. Removes it.
+fn relaunched<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(p) = relaunch_marker(app) else {
+        return false;
+    };
+    let fresh = std::fs::metadata(&p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(120));
+    let _ = std::fs::remove_file(&p);
+    fresh
 }
 
 fn app_schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
@@ -222,10 +270,17 @@ fn app_schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     schemes(&plugins)
 }
 
-/// A launch's or a second instance's arguments.
+/// A second instance's arguments.
 pub fn from_args<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
     if let Some(link) = link_in_args(args, &app_schemes(app)) {
         arrive(app, link);
+    }
+}
+
+/// This process's own arguments, unless it is an update's relaunch, which repeats them.
+pub fn from_launch<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
+    if !relaunched(app) {
+        from_args(app, args);
     }
 }
 
@@ -246,8 +301,9 @@ struct LinkEvent {
 
 fn arrive<R: Runtime>(app: &AppHandle<R>, link: &str) {
     let links = app.state::<Links>();
-    let now = now_ms();
-    let (arrived, inbox, raise) = links.with(|i| (i.receive(link, now), i.view(now), i.raise(now)));
+    let wall = wall_ms();
+    let (arrived, inbox, raise) =
+        links.with(|i, now| (i.receive(link, now, wall), i.view(now), i.raise(now)));
     if raise && let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -259,14 +315,13 @@ fn arrive<R: Runtime>(app: &AppHandle<R>, link: &str) {
 /// The invites links brought, for a lobby that just opened.
 #[tauri::command]
 pub fn pending_invite(links: tauri::State<'_, Links>) -> InboxView {
-    links.with(|i| i.view(now_ms()))
+    links.with(|i, now| i.view(now))
 }
 
 /// Keeps the invite `id` names when a second link asked which one to use.
 #[tauri::command]
 pub fn choose_invite(links: tauri::State<'_, Links>, id: u64) -> Res<InboxView> {
-    let now = now_ms();
-    links.with(|i| i.choose(id, now).map(|()| i.view(now)))
+    links.with(|i, now| i.choose(id, now).map(|()| i.view(now)))
 }
 
 #[tauri::command]
@@ -276,7 +331,7 @@ pub fn forget_invite(links: tauri::State<'_, Links>) {
 
 /// The pending invite's ticket, for `join_invite`, if `id` still names it.
 pub fn ticket(links: &Links, id: u64) -> Res<RoomTicket> {
-    links.with(|i| i.ticket(id, now_ms()))
+    links.with(|i, now| i.ticket(id, now))
 }
 
 #[cfg(test)]
@@ -344,7 +399,7 @@ mod tests {
     #[test]
     fn a_link_fills_the_pending_invite_and_the_view_has_no_ticket() {
         let mut inbox = Inbox::default();
-        assert_eq!(inbox.receive(&link(1), 1_000), Arrived::Pending);
+        assert_eq!(inbox.receive(&link(1), 1_000, 1_000), Arrived::Pending);
         let v = inbox.view(1_000);
         let p = v.pending.clone().unwrap();
         assert_eq!(p.at_ms, 1_000);
@@ -360,9 +415,19 @@ mod tests {
     }
 
     #[test]
+    fn the_lapse_runs_on_the_monotonic_clock_and_the_ui_sees_the_wall_time() {
+        let mut inbox = Inbox::default();
+        inbox.receive(&link(1), 1_000, 1_800_000_000_000);
+        let p = inbox.view(61_000).pending.unwrap();
+        assert_eq!(p.at_ms, 1_800_000_000_000);
+        assert_eq!(p.lapses_in_ms, LAPSE_MS - 60_000);
+        assert_eq!(inbox.view(1_000 + LAPSE_MS), InboxView::default());
+    }
+
+    #[test]
     fn junk_is_refused_and_changes_nothing() {
         let mut inbox = Inbox::default();
-        inbox.receive(&link(1), 0);
+        inbox.receive(&link(1), 0, 0);
         let before = inbox.view(0);
         let l = link(2);
         for junk in [
@@ -374,7 +439,7 @@ mod tests {
             format!("{}{}", l, "a".repeat(2000)),
             l.replace("mosh2", "mosh2!"),
         ] {
-            assert_eq!(inbox.receive(&junk, 0), Arrived::Invalid, "{junk:.40}");
+            assert_eq!(inbox.receive(&junk, 0, 0), Arrived::Invalid, "{junk:.40}");
         }
         assert_eq!(inbox.view(0), before);
     }
@@ -382,17 +447,19 @@ mod tests {
     #[test]
     fn a_second_link_never_replaces_the_pending_invite_silently() {
         let mut inbox = Inbox::default();
-        inbox.receive(&link(1), 0);
+        inbox.receive(&link(1), 0, 0);
         let first = inbox.view(0).pending.unwrap();
-        assert_eq!(inbox.receive(&link(1), 10), Arrived::Same);
-        assert_eq!(inbox.receive(&link(2), 20), Arrived::Offered);
+        assert_eq!(inbox.receive(&link(1), 10, 10), Arrived::Same);
+        assert_eq!(inbox.receive(&link(2), 20, 20), Arrived::Offered);
         let v = inbox.view(20);
-        assert_eq!(v.pending.as_ref(), Some(&first));
+        let pending = v.pending.as_ref().unwrap();
+        assert_eq!((pending.id, &pending.host), (first.id, &first.host));
+        assert_eq!(pending.lapses_in_ms, first.lapses_in_ms - 20);
         let second = v.offered.unwrap();
         assert_ne!(second.host, first.host);
-        assert_eq!(inbox.receive(&link(2), 30), Arrived::Same);
+        assert_eq!(inbox.receive(&link(2), 30, 30), Arrived::Same);
         // A third link replaces the offer, so a choice aimed at the second one fails.
-        assert_eq!(inbox.receive(&link(3), 40), Arrived::Offered);
+        assert_eq!(inbox.receive(&link(3), 40, 40), Arrived::Offered);
         assert!(inbox.choose(second.id, 50).is_err());
         let third = inbox.view(50).offered.unwrap();
         inbox.choose(third.id, 60).unwrap();
@@ -409,8 +476,8 @@ mod tests {
     #[test]
     fn keeping_the_first_invite_drops_the_offer() {
         let mut inbox = Inbox::default();
-        inbox.receive(&link(1), 0);
-        inbox.receive(&link(2), 0);
+        inbox.receive(&link(1), 0, 0);
+        inbox.receive(&link(2), 0, 0);
         let v = inbox.view(0);
         let (first, second) = (v.pending.unwrap(), v.offered.unwrap());
         inbox.choose(first.id, 0).unwrap();
@@ -422,20 +489,23 @@ mod tests {
     #[test]
     fn a_pending_invite_lapses_after_ten_minutes_and_takes_its_offer_with_it() {
         let mut inbox = Inbox::default();
-        inbox.receive(&link(1), 0);
+        inbox.receive(&link(1), 0, 0);
         let id = inbox.view(0).pending.unwrap().id;
-        inbox.receive(&link(2), LAPSE_MS - 1);
+        inbox.receive(&link(2), LAPSE_MS - 1, LAPSE_MS - 1);
         assert!(inbox.ticket(id, LAPSE_MS - 1).is_ok());
         assert!(inbox.ticket(id, LAPSE_MS).is_err());
         assert_eq!(inbox.view(LAPSE_MS), InboxView::default());
-        assert_eq!(inbox.receive(&link(2), LAPSE_MS), Arrived::Pending);
+        assert_eq!(
+            inbox.receive(&link(2), LAPSE_MS, LAPSE_MS),
+            Arrived::Pending
+        );
     }
 
     #[test]
     fn entering_a_room_forgets_every_invite() {
         let mut inbox = Inbox::default();
-        inbox.receive(&link(1), 0);
-        inbox.receive(&link(2), 0);
+        inbox.receive(&link(1), 0, 0);
+        inbox.receive(&link(2), 0, 0);
         let id = inbox.view(0).pending.unwrap().id;
         inbox.clear();
         assert_eq!(inbox.view(0), InboxView::default());
@@ -457,10 +527,10 @@ mod tests {
     #[test]
     fn ids_never_repeat() {
         let mut inbox = Inbox::default();
-        inbox.receive(&link(1), 0);
+        inbox.receive(&link(1), 0, 0);
         let a = inbox.view(0).pending.unwrap().id;
         inbox.clear();
-        inbox.receive(&link(1), 0);
+        inbox.receive(&link(1), 0, 0);
         let b = inbox.view(0).pending.unwrap().id;
         assert_ne!(
             a, b,

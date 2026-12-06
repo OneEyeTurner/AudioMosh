@@ -37,6 +37,7 @@ class RoomStore {
   /** Invite links the OS handed the app, without their tickets. */
   inbox = $state<InboxView>(EMPTY_INBOX);
   #inboxAt = 0;
+  #lapseTimer: ReturnType<typeof setTimeout> | undefined;
   copied = $state(false);
   leaving = $state(false);
 
@@ -156,7 +157,12 @@ class RoomStore {
         if (this.fetching) this.fetching = p;
       },
       link: (e) => {
+        const shown = this.inbox.pending?.id;
         this.#setInbox(e.inbox);
+        // The card on screen lapsed in Rust a moment before this link took its place.
+        if (this.phase === "lobby" && e.arrived === "pending" && shown !== undefined && shown !== e.inbox.pending?.id) {
+          this.lobbyNotice = "A new invite link replaced one that had lapsed. Check the host device before you join.";
+        }
         const m = linkMessage(e.arrived, this.phase);
         if (this.phase !== "lobby") {
           if (m) this.toast(m.text, m.kind);
@@ -330,6 +336,11 @@ class RoomStore {
   #setInbox(v: InboxView) {
     this.inbox = v;
     this.#inboxAt = Date.now();
+    // Rust lapses an invite after 10 minutes. The card goes with it, so a later link never
+    // takes over a card the user is still looking at.
+    clearTimeout(this.#lapseTimer);
+    const lapse = Math.min(v.pending?.lapsesInMs ?? Infinity, v.offered?.lapsesInMs ?? Infinity);
+    if (Number.isFinite(lapse)) this.#lapseTimer = setTimeout(() => void this.#loadInbox(), lapse + 100);
   }
   async #loadInbox() {
     try {

@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   deploy:
+    # Only main is reviewed. A dispatch from another branch does nothing.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read

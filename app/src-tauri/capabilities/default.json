@@ -22,6 +22,7 @@
     "allow-pending-invite",
     "allow-choose-invite",
     "allow-forget-invite",
+    "allow-before-relaunch",
     "allow-leave-room",
     "allow-share",
     "allow-stop-share",

@@ -37,6 +37,7 @@ macro_rules! handler {
             invite_link::pending_invite,
             invite_link::choose_invite,
             invite_link::forget_invite,
+            invite_link::before_relaunch,
             commands::leave_room,
             commands::share,
             commands::stop_share,
@@ -67,8 +68,10 @@ fn main() {
     let builder = tauri::Builder::default();
     // First, so a second instance hands its link to this one and exits before anything else runs.
     // On macOS, Launch Services keeps one instance and sends links as `RunEvent::Opened`. A
-    // second instance with its own `MOSH_IDENTITY` is a test peer and runs on its own.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    // second instance with its own `MOSH_IDENTITY` is a test peer and runs on its own. A debug
+    // build shares the release app's identifier, so it stays out: it would swallow the release
+    // app's launches, or take its links.
+    #[cfg(all(not(debug_assertions), any(target_os = "windows", target_os = "linux")))]
     let builder = match std::env::var_os("MOSH_IDENTITY") {
         None => builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             invite_link::from_args(app, &args);
@@ -96,7 +99,7 @@ fn main() {
             let args: Vec<String> = std::env::args_os()
                 .map(|a| a.into_string().unwrap_or_default())
                 .collect();
-            invite_link::from_args(app.handle(), &args);
+            invite_link::from_launch(app.handle(), &args);
             #[cfg(target_os = "linux")]
             {
                 let config = app.config();

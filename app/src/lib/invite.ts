@@ -1,7 +1,7 @@
 /** Invite links the OS handed the app. The ticket stays in Rust: the UI sees the host device's
  * fingerprint and when the link arrived, and joins with the invite's id. */
 
-export interface InviteView { id: number; host: string; atMs: number }
+export interface InviteView { id: number; host: string; atMs: number; lapsesInMs: number }
 export interface InboxView { pending: InviteView | null; offered: InviteView | null }
 export type Arrived = "pending" | "offered" | "same" | "invalid";
 export interface LinkEvent { arrived: Arrived; inbox: InboxView }

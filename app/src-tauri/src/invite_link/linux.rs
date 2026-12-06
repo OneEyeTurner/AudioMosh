@@ -81,25 +81,86 @@ pub fn register(identifier: &str, name: &str, schemes: &[String]) -> Result<(), 
     for scheme in schemes {
         let kind = format!("x-scheme-handler/{scheme}");
         if query(&kind).as_deref() != Some(file.as_str()) {
-            run(Command::new("xdg-mime").args(["default", &file, &kind]))?;
+            run(host_command("xdg-mime").args(["default", &file, &kind]))?;
         }
     }
     if changed {
         // Optional: some desktops read the cache it refreshes. Missing is fine.
-        let _ = run(Command::new("update-desktop-database").arg(&dir));
+        let _ = run(host_command("update-desktop-database").arg(&dir));
     }
     Ok(())
 }
 
+/// Writes through a new file with a random name, so a link planted at a fixed name is never
+/// followed and two instances never write into one file. `rename` replaces a link at `path`
+/// itself, not its target.
 fn write(dir: &Path, path: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("desktop.tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)
+    let tmp = dir.join(format!(".audiomosh-{:016x}.tmp", rand::random::<u64>()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let written = f.write_all(body.as_bytes()).and_then(|()| f.sync_all());
+    drop(f);
+    match written.and_then(|()| std::fs::rename(&tmp, path)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// Variables the AppImage's launcher sets for the app's own libraries and GTK. Host tools such
+/// as `xdg-mime` must not inherit them.
+const APPIMAGE_VARS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GDK_PIXBUF_MODULEDIR",
+    "GIO_MODULE_DIR",
+    "GIO_EXTRA_MODULES",
+    "GSETTINGS_SCHEMA_DIR",
+    "GTK_DATA_PREFIX",
+    "GTK_EXE_PREFIX",
+    "GTK_IM_MODULE_FILE",
+    "GTK_PATH",
+    "GTK_THEME",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PERLLIB",
+    "QT_PLUGIN_PATH",
+];
+
+/// `XDG_DATA_DIRS` without the folders inside the mounted AppImage, which its launcher put first.
+pub fn host_data_dirs(dirs: &str, appdir: &str) -> String {
+    let inside = |d: &&str| !appdir.is_empty() && Path::new(d).starts_with(appdir);
+    dirs.split(':')
+        .filter(|d| !d.is_empty() && !inside(d))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// A command with the host's environment, not the AppImage's.
+fn host_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    for v in APPIMAGE_VARS {
+        cmd.env_remove(v);
+    }
+    let appdir = std::env::var("APPDIR").unwrap_or_default();
+    if let Ok(dirs) = std::env::var("XDG_DATA_DIRS") {
+        match host_data_dirs(&dirs, &appdir) {
+            d if d.is_empty() => cmd.env_remove("XDG_DATA_DIRS"),
+            d => cmd.env("XDG_DATA_DIRS", d),
+        };
+    }
+    cmd
 }
 
 fn query(kind: &str) -> Option<String> {
-    let out = Command::new("xdg-mime")
+    let out = host_command("xdg-mime")
         .args(["query", "default", kind])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -158,6 +219,25 @@ mod tests {
         assert_eq!(exec_arg("/a\rb"), None);
         assert_eq!(exec_arg("/a\tb"), None);
         assert_eq!(exec_arg("/a\0b"), None);
+    }
+
+    #[test]
+    fn host_tools_get_xdg_data_dirs_without_the_appimage() {
+        let m = "/tmp/.mount_AudioMa1b2c3";
+        assert_eq!(
+            host_data_dirs(&format!("{m}/usr/share:/usr/local/share:/usr/share"), m),
+            "/usr/local/share:/usr/share"
+        );
+        assert_eq!(host_data_dirs(&format!("{m}/usr/share"), m), "");
+        assert_eq!(
+            host_data_dirs("/usr/share::/opt/x", ""),
+            "/usr/share:/opt/x"
+        );
+        assert_eq!(
+            host_data_dirs("/tmp/.mount_AudioMa1b2c3x/share", m),
+            "/tmp/.mount_AudioMa1b2c3x/share",
+            "a sibling folder whose name starts the same is not inside"
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "pending_invite",
     "choose_invite",
     "forget_invite",
+    "before_relaunch",
     "leave_room",
     "share",
     "stop_share",
