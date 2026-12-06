@@ -23,6 +23,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P12 | `ci(release): build AppImage, dmg and exe on tags` | P7 | `main` after P7 | #10 |
 | P13 | `feat(engine): send-side effects` | P5 | deferred | deferred |
 | P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | open |
+| P15 | `feat(app): stage control bar` | P11b | `main` | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
@@ -182,3 +183,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Unit: `update::blocker` (debug builds and Linux outside its AppImage never update), the channel, and the banner's transitions in `update.ts`. The manifest script, run on files signed with a throwaway key, refuses a wrong key, a tampered file, a missing or unversioned signature, and a missing platform.
 - [ ] Live: install vN, publish vN+1, and the banner updates and relaunches the app on Linux, Windows and macOS. The same for two AudioMosh Dev builds.
 - [x] Perf: n/a, one small request every 6 hours (every 30 minutes for dev).
+
+## P15: stage control bar
+
+- [x] Depends on: P11b.
+- [x] Files: `crates/mosh-core/src/controls.rs` (new), `app/src-tauri/src/view.rs`, `app/src/lib/{StageCard,StageBar}.svelte`, `ARCHITECTURE.md` (Stage controls).
+- [x] Change: `stage_controls(state, me)` derives what the stage offers this member (kind, role, entry, skip, volume). `RoomView.nowPlaying` carries it. A bar under the stage shows a Live or Queued badge, elapsed and total time of a queued track, a local volume and Skip, each only when allowed. No wire change.
+- [ ] Result: a friend sees what plays, how far in it is, turns it down for themselves and skips it.
+- [x] Unit: table tests per role and kind, and a property test that `skip` matches what the reducer accepts and `volume` matches `audible_to`. `npm run build` type-checks the bar.
+- [ ] Live: the owner runs the app in Queue mode with two queued files and a live share.
+- [x] Perf: n/a.

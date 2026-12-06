@@ -67,6 +67,10 @@ class RoomStore {
   dragging = $state(false);
   /** Files are being added to the queue. */
   adding = $state(false);
+  /** The queued track on stage and when this window saw it start (`performance.now()`). The
+   * room carries no clock, so `since` is null for a track already playing when the window
+   * first saw the room, and the stage bar then shows its length only. */
+  stageTrack = $state<{ entry: number; since: number | null } | null>(null);
 
   dropsTotal = $derived(Object.values(this.drops).reduce((a, b) => a + b, 0));
   stagePlaying = $derived.by(() => {
@@ -233,6 +237,7 @@ class RoomStore {
     this.#timers = [];
     this.#prev = null;
     this.view = null;
+    this.stageTrack = null;
     this.ticket = "";
     this.copied = false;
     this.listen = { kind: "stage" };
@@ -248,7 +253,11 @@ class RoomStore {
 
   #onState(v: RoomView) {
     if (this.phase === "lobby" || (this.view && v.epoch < this.view.epoch)) return;
+    const seen = this.view !== null;
     this.view = v;
+    const entry = v.nowPlaying?.entry ?? null;
+    if (entry === null) this.stageTrack = null;
+    else if (this.stageTrack?.entry !== entry) this.stageTrack = { entry, since: seen ? performance.now() : null };
     if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
     const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
     // The engine forgets a volume when its stream is unpublished.

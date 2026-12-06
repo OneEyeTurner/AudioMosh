@@ -43,7 +43,7 @@ The host is also a member. Its own sources and its own playback attach to its ro
 ## Crates
 
 ```
-crates/mosh-core    pure logic: ids, wire format, room reducer, jitter buffer, drift control. No I/O, no async.
+crates/mosh-core    pure logic: ids, wire format, room reducer, stage controls, jitter buffer, drift control. No I/O, no async.
 crates/mosh-audio   audio I/O: Opus codec, capture, playback, receive pipeline. No networking.
 crates/mosh-engine  networking (iroh endpoint, host router) and the session glue between rooms and audio.
 crates/mosh-cli     headless binary for hosting, joining and recording. The verification driver.
@@ -193,6 +193,27 @@ While another stream holds the stage, AudioMosh can pause the player of the app 
 
 `mosh_audio::control` does the pausing and muting, behind `cfg`: on Linux it pauses MPRIS players on the session bus (zbus, blocking) and mutes the app's PipeWire stream nodes through their `Props`. macOS and Windows return `Unsupported` for now. A share maps to players through `control::players`, which matches by the pid of the process that owns the player's bus name, or an ancestor of a stream's process that runs the same program, then by name. AudioMosh's own pid and streams are always left out. `mosh_engine::handoff::Handoff` runs one task per tracked share beside the `Session`. It feeds room snapshots into the core and runs each action on a blocking thread: a pause or mute to its end, a resume, unmute or check with a 5 s timeout. D-Bus calls and PipeWire roundtrips have their own limits; only connecting to PipeWire has none. A resume that a player refuses or does not answer is retried for that player only. A share the room stops listing ends on its own, and a task sends events only while it owns its source. Each mute is recorded in a `Journal` (`handoff.json`, written through a temporary file and a rename) before it happens: `Control::mute` passes its plan to a callback, and a mute whose entry cannot be written does not happen. `repair`, started with the app, unmutes an entry a crash or a failed unmute left behind once the app has a stream again, every 5 s for a minute and then every 30 s, and skips an entry whose app a live share mutes. Pauses are not recorded: a crash or a kill leaves a player paused, which is safe.
 
+## Stage controls
+
+The stage card ends in a control bar. `mosh_core::controls::stage_controls(state, me)` derives what the bar may offer from the room state alone, so it is pure and every member computes what the host would enforce. It returns nothing when nothing is on stage, and otherwise:
+
+```rust
+pub struct StageControls {
+    pub key: StreamKey,
+    pub kind: StageKind,      // Live (a share) or Queued (the queue source), by source id, not by claimed SourceKind
+    pub role: Role,           // Owner of the stage stream, else Host, else Guest
+    pub entry: Option<u32>,   // the head, when the room is in Queue mode and the stage is its owner's queue source
+    pub skip: bool,           // Intent::Skip(entry) passes for me and ends that entry
+    pub volume: bool,         // I hear the stream (StreamKey::audible_to), so a local volume changes something
+}
+```
+
+A property test drives random rooms through the reducer. Whenever a stream is on stage, it checks that `skip` is set exactly when `apply(Skip(head))` from that member succeeds and ends the head, that such a Skip removes `entry` and nothing else, and that `volume` is set exactly when the stream is audible to the member. A change to the skip rules breaks that test until the derivation follows. A Skip with nothing on stage (the head's owner has not published its queue source yet) is the queue panel's to offer. `view.rs` sends the result as `RoomView.nowPlaying`, with the entry's full title (the queue source's label is cut to 64 characters) and length, and `can: { skip, volume }`.
+
+The bar draws a Live or Queued badge, the elapsed and total time of a queued track, a local volume for the stage stream, and Skip, each only when `can` allows it. The volume is the per-stream gain of `Session::set_gain`, so it changes only what this member hears and nothing goes on the wire. The room carries no clock, so the elapsed time is local: the window notes when a new entry reaches the stage and counts from there. A window that first sees the room while a track plays shows its length only. The stage card's heading shows the entry title for a queued track and the source label for a share, with the owner below.
+
+Later controls add a flag to `StageControls` and a control to the bar, and the flag is false until the control works. Speed, pitch, seek and effects go to queued tracks only, because live audio plays at the rate its device captures it and no one can read ahead of it. They run on the owner's machine, in the queue playback thread between `FileSource::read` and `Sender::push`, so the room hears the result through the same Opus stream and the wire does not change. Nightcore, speed and pitch rising together, is a `rubato` resample: the thread reads the decoder faster and resamples to 48 kHz. Pitch and speed apart need a time-stretch library (Signalsmith Stretch is MIT licensed; Rubber Band is GPL or commercial). Seek is a `symphonia` seek in the same thread. Owner-only controls need no wire change. A control any member could use would add an intent and a field on `QueueEntry`, which is a wire change and an ALPN bump.
+
 ## Security
 
 - **Transport.** iroh QUIC uses TLS 1.3 with Ed25519 endpoint keys. Traffic is end-to-end encrypted. Relays forward ciphertext only.
@@ -248,4 +269,4 @@ A release stays a draft until the owner publishes it. The steps are in `docs/rel
 
 ## Later
 
-Effects on the send path (pitch, EQ, reverb, speed for file sources), URL sources, host handoff, mesh audio for large rooms.
+Effects on the send path for queued tracks (pitch, EQ, reverb, speed; see Stage controls), URL sources, host handoff, mesh audio for large rooms.

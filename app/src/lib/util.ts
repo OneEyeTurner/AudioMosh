@@ -29,11 +29,16 @@ export const QUEUE_SOURCE = 255;
 // shortcut: other casings such as .mP3 stay hidden in the Linux dialog (a drop still takes them), list every casing if users hit one.
 export const AUDIO_EXTENSIONS = ["wav", "flac", "mp3", "ogg", "oga", "m4a", "mp4"].flatMap((e) => [e, e.toUpperCase(), e[0].toUpperCase() + e.slice(1)]);
 
+/** A track's length. Whole seconds, floored like `fmtElapsed`, so a finished track reads 1:01 of 1:01. */
 export function fmtDuration(ms: number | null): string {
   if (ms === null) return "–";
-  const s = Math.round(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  return fmtElapsed(ms);
 }
+
+/** Time played so far, in whole seconds, so it never runs ahead of the track. */
+export const fmtElapsed = (ms: number) => clock(Math.floor(ms / 1000));
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 export function fmtTurn(ms: number): string {
   const s = Math.round(ms / 1000);

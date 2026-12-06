@@ -2,6 +2,7 @@
 //!
 //! Every string here came from a peer. The UI draws each one isolated.
 
+use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::room::{HOST_IDX, Mode, ModeKind, Reject, RoomState, SourceKind};
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,44 @@ pub struct QueueView {
     pub duration_ms: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StageKindView {
+    Live,
+    Queued,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RoleView {
+    Owner,
+    Host,
+    Guest,
+}
+
+/// The controls the stage bar may draw, from [`stage_controls`]. Later effects add fields here.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct CanView {
+    pub skip: bool,
+    pub volume: bool,
+}
+
+/// What is on stage, for the stage card and its control bar.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlayingView {
+    /// The member is `key.member`.
+    pub key: KeyView,
+    pub kind: StageKindView,
+    pub role: RoleView,
+    /// The queue entry's full title, else the source label.
+    pub title: String,
+    pub source_kind: KindView,
+    pub entry: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub can: CanView,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomView {
@@ -89,10 +128,46 @@ pub struct RoomView {
     pub stage: Option<KeyView>,
     pub members: Vec<MemberView>,
     pub queue: Vec<QueueView>,
+    pub now_playing: Option<NowPlayingView>,
 }
 
 fn short_id(p: &PeerId) -> String {
     p.0[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn kind_view(k: SourceKind) -> KindView {
+    match k {
+        SourceKind::Apps => KindView::Apps,
+        SourceKind::System => KindView::System,
+        SourceKind::Device => KindView::Device,
+        SourceKind::File => KindView::File,
+    }
+}
+
+fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
+    let c = stage_controls(s, me)?;
+    let source = s.members.get(&c.key.member)?.sources.get(&c.key.source)?;
+    let entry = c.entry.and_then(|id| s.queue.iter().find(|e| e.id == id));
+    Some(NowPlayingView {
+        key: c.key.into(),
+        kind: match c.kind {
+            StageKind::Live => StageKindView::Live,
+            StageKind::Queued => StageKindView::Queued,
+        },
+        role: match c.role {
+            Role::Owner => RoleView::Owner,
+            Role::Host => RoleView::Host,
+            Role::Guest => RoleView::Guest,
+        },
+        title: entry.map_or_else(|| source.label.clone(), |e| e.title.clone()),
+        source_kind: kind_view(source.kind),
+        entry: c.entry,
+        duration_ms: entry.and_then(|e| e.duration_ms),
+        can: CanView {
+            skip: c.skip,
+            volume: c.volume,
+        },
+    })
 }
 
 pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
@@ -120,12 +195,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                     .map(|(id, info)| SourceView {
                         id: id.0,
                         label: info.label.clone(),
-                        kind: match info.kind {
-                            SourceKind::Apps => KindView::Apps,
-                            SourceKind::System => KindView::System,
-                            SourceKind::Device => KindView::Device,
-                            SourceKind::File => KindView::File,
-                        },
+                        kind: kind_view(info.kind),
                     })
                     .collect(),
                 vote: m.vote.map(Into::into),
@@ -141,6 +211,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                 duration_ms: e.duration_ms,
             })
             .collect(),
+        now_playing: now_playing(s, me),
     }
 }
 
@@ -221,6 +292,55 @@ mod tests {
         );
         assert_eq!(v["stage"], serde_json::json!({"member": 1, "source": 3}));
         assert_eq!(v["queue"], serde_json::json!([]));
+        assert_eq!(
+            v["nowPlaying"],
+            serde_json::json!({
+                "key": {"member": 1, "source": 3},
+                "kind": "live",
+                "role": "owner",
+                "title": "tone",
+                "sourceKind": "device",
+                "entry": null,
+                "durationMs": null,
+                "can": {"skip": false, "volume": false},
+            })
+        );
+        assert_eq!(
+            room_view(&s, host).now_playing.unwrap().role,
+            RoleView::Host
+        );
+    }
+
+    #[test]
+    fn a_queued_track_shows_its_full_title_and_length() {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([0xab; 32]), "host".into()).unwrap();
+        let guest = join(&mut s, PeerId([0x01; 32]), "guest".into()).unwrap();
+        apply(&mut s, host, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        let title = "t".repeat(100);
+        let duration_ms = Some(61_000);
+        let queued = Intent::Enqueue {
+            title: title.clone(),
+            duration_ms,
+        };
+        apply(&mut s, guest, queued, 0).unwrap();
+        let info = SourceInfo {
+            label: title[..64].into(),
+            kind: SourceKind::File,
+        };
+        apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
+        let np = room_view(&s, host).now_playing.unwrap();
+        assert_eq!(np.kind, StageKindView::Queued);
+        assert_eq!((np.title, np.duration_ms), (title, duration_ms));
+        assert_eq!(np.entry, Some(s.queue[0].id));
+        assert_eq!(
+            np.can,
+            CanView {
+                skip: true,
+                volume: true
+            }
+        );
+        assert_eq!(room_view(&RoomState::default(), host).now_playing, None);
     }
 
     #[test]
