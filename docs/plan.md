@@ -170,16 +170,6 @@ Status on 2026-12-06: every PR through P12 is merged. Open boxes fall in two gro
 - [x] Live: a manual run produces the three files, and the AppImage starts on this machine.
 - [x] Perf: n/a.
 
-## P15: stage control bar
-
-- [x] Depends on: P11b.
-- [x] Files: `crates/mosh-core/src/controls.rs` (new), `app/src-tauri/src/view.rs`, `app/src/lib/{StageCard,StageBar}.svelte`, `ARCHITECTURE.md` (Stage controls).
-- [x] Change: `stage_controls(state, me)` derives what the stage offers this member (kind, role, entry, skip, volume). `RoomView.nowPlaying` carries it. A bar under the stage shows a Live or Queued badge, elapsed and total time of a queued track, a local volume and Skip, each only when allowed. No wire change.
-- [ ] Result: a friend sees what plays, how far in it is, turns it down for themselves and skips it.
-- [x] Unit: table tests per role and kind, and a property test that `skip` matches what the reducer accepts and `volume` matches `audible_to`. `npm run build` type-checks the bar.
-- [ ] Live: the owner runs the app in Queue mode with two queued files and a live share.
-- [x] Perf: n/a.
-
 ## P13: send-side effects
 
 Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
@@ -193,3 +183,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Unit: `update::blocker` (debug builds and Linux outside its AppImage never update), the channel, and the banner's transitions in `update.ts`. The manifest script, run on files signed with a throwaway key, refuses a wrong key, a tampered file, a missing or unversioned signature, and a missing platform.
 - [ ] Live: install vN, publish vN+1, and the banner updates and relaunches the app on Linux, Windows and macOS. The same for two AudioMosh Dev builds.
 - [x] Perf: n/a, one small request every 6 hours (every 30 minutes for dev).
+
+## P15: stage control bar
+
+- [x] Depends on: P11b.
+- [x] Files: `crates/mosh-core/src/controls.rs` (new), `app/src-tauri/src/view.rs`, `app/src/lib/{StageCard,StageBar}.svelte`, `ARCHITECTURE.md` (Stage controls).
+- [x] Change: `stage_controls(state, me)` derives what the stage offers this member (kind, role, entry, skip, volume). `RoomView.nowPlaying` carries it. A bar under the stage shows a Live or Queued badge, elapsed and total time of a queued track, a local volume and Skip, each only when allowed. No wire change.
+- [ ] Result: a friend sees what plays, how far in it is, turns it down for themselves and skips it.
+- [x] Unit: table tests per role and kind, and a property test that `skip` matches what the reducer accepts and `volume` matches `audible_to`. `npm run build` type-checks the bar.
+- [ ] Live: the owner runs the app in Queue mode with two queued files and a live share.
+- [x] Perf: n/a.

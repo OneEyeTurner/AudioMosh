@@ -35,7 +35,7 @@ pub struct StageControls {
     /// The queue entry on stage: the head, while the room is in Queue mode and the stage is its
     /// owner's queue source.
     pub entry: Option<u32>,
-    /// The host accepts `Intent::Skip` from this member, and it ends the entry on stage.
+    /// The host accepts `Intent::Skip(entry)` from this member, and it ends the entry on stage.
     pub skip: bool,
     /// This member hears the stream when it listens to the stage, so a local volume changes
     /// what it hears. A member never hears its own live share.
@@ -237,7 +237,7 @@ mod tests {
                 duration_ms: None
             }),
             (0u32..6).prop_map(Intent::RemoveQueued),
-            Just(Intent::Skip),
+            (0u32..6).prop_map(Intent::Skip),
             (0u32..6).prop_map(Intent::TrackEnded),
         ];
         let op = prop_oneof![
@@ -272,12 +272,18 @@ mod tests {
                     let Some(c) = c else { continue };
                     prop_assert_eq!(Some(c.key), s.stage);
                     prop_assert_eq!(c.volume, c.key.audible_to(me));
-                    // With a stream on stage, the bar offers Skip exactly when the host takes it.
+                    // With a stream on stage, the bar offers Skip exactly when a Skip of the head
+                    // from this member is accepted and ends it. A Skip naming a gone head is
+                    // accepted too but changes nothing, so acceptance alone is not enough.
+                    let head = s.queue.first().map(|e| e.id);
                     let mut after = s.clone();
-                    let skipped = apply(&mut after, me, Intent::Skip, now).is_ok();
+                    let skipped = head.is_some_and(|h| {
+                        apply(&mut after, me, Intent::Skip(h), now).is_ok()
+                            && after.queue.first().map(|e| e.id) != Some(h)
+                    });
                     prop_assert_eq!(c.skip, skipped, "Skip offered and accepted differ");
                     if c.skip {
-                        prop_assert!(c.entry.is_some());
+                        prop_assert_eq!(c.entry, head);
                         prop_assert!(after.queue.iter().all(|e| Some(e.id) != c.entry), "Skip left the entry");
                         prop_assert_eq!(after.queue.len() + 1, s.queue.len(), "Skip ended more than the entry");
                     }

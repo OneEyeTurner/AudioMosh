@@ -202,12 +202,12 @@ pub struct StageControls {
     pub kind: StageKind,      // Live (a share) or Queued (the queue source), by source id, not by claimed SourceKind
     pub role: Role,           // Owner of the stage stream, else Host, else Guest
     pub entry: Option<u32>,   // the head, when the room is in Queue mode and the stage is its owner's queue source
-    pub skip: bool,           // Intent::Skip passes for me and ends that entry
+    pub skip: bool,           // Intent::Skip(entry) passes for me and ends that entry
     pub volume: bool,         // I hear the stream (StreamKey::audible_to), so a local volume changes something
 }
 ```
 
-A property test drives random rooms through the reducer. Whenever a stream is on stage, it checks that `skip` is set exactly when `apply(Skip)` from that member succeeds, that such a Skip removes `entry` and nothing else, and that `volume` is set exactly when the stream is audible to the member. A change to the skip rules breaks that test until the derivation follows. A Skip with nothing on stage (the head's owner has not published its queue source yet) is the queue panel's to offer. `view.rs` sends the result as `RoomView.nowPlaying`, with the entry's full title (the queue source's label is cut to 64 characters) and length, and `can: { skip, volume }`.
+A property test drives random rooms through the reducer. Whenever a stream is on stage, it checks that `skip` is set exactly when `apply(Skip(head))` from that member succeeds and ends the head, that such a Skip removes `entry` and nothing else, and that `volume` is set exactly when the stream is audible to the member. A change to the skip rules breaks that test until the derivation follows. A Skip with nothing on stage (the head's owner has not published its queue source yet) is the queue panel's to offer. `view.rs` sends the result as `RoomView.nowPlaying`, with the entry's full title (the queue source's label is cut to 64 characters) and length, and `can: { skip, volume }`.
 
 The bar draws a Live or Queued badge, the elapsed and total time of a queued track, a local volume for the stage stream, and Skip, each only when `can` allows it. The volume is the per-stream gain of `Session::set_gain`, so it changes only what this member hears and nothing goes on the wire. The room carries no clock, so the elapsed time is local: the window notes when a new entry reaches the stage and counts from there. A window that first sees the room while a track plays shows its length only. The stage card's heading shows the entry title for a queued track and the source label for a share, with the owner below.
 

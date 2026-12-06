@@ -49,7 +49,7 @@
       <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${np.title}`} testid="stage-volume-slider" /></span>
     {/if}
     {#if np.can.skip}
-      <button class="btn btn-sm" data-testid="stage-skip" onclick={() => void store.intent({ kind: "skip" })}>
+      <button class="btn btn-sm" data-testid="stage-skip" onclick={() => np.entry !== null && void store.intent({ kind: "skip", id: np.entry })}>
         <Icon name="skip" size={14} />Skip<span class="sr-only"> <bdi>{np.title}</bdi></span>
       </button>
     {/if}
