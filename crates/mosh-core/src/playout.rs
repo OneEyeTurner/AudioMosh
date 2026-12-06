@@ -507,8 +507,16 @@ mod tests {
     /// Plays one stream for `seconds` the way `mosh-audio` does. It decodes ahead to the target plus one frame, plays
     /// 10 ms blocks at the controller's ratio, and when the queue runs dry it stops until the queue refills to the
     /// target. The sender's clock runs `drift` fast. The network drops 5% of packets at random and every packet sent
-    /// inside an `outages` window, and delays the rest by 20 to 80 ms.
-    fn simulate(drift: f64, seed: u64, seconds: f64, outages: &[(f64, f64)]) -> Run {
+    /// inside an `outages` window, and delays the rest by 20 to 80 ms. A `stalls` window holds the link: when it ends,
+    /// the link delivers its backlog in send order, one packet per 3 ms and each up to 10 ms late, so the backlog
+    /// arrives across several blocks and partly out of order. Packets sent meanwhile wait behind it.
+    fn simulate(
+        drift: f64,
+        seed: u64,
+        seconds: f64,
+        outages: &[(f64, f64)],
+        stalls: &[(f64, f64)],
+    ) -> Run {
         let mut rng = Rng(seed);
         let period = FRAME as f64 / (48_000.0 * (1.0 + drift));
         let first_seq = u32::MAX - 5_000; // the run crosses the wrap
@@ -520,8 +528,15 @@ mod tests {
             // Frame 0 arrives first, so the stream starts at `first_seq` and no earlier frame straggles in late.
             let delay = if k == 0 { 0.020 } else { delay };
             *lost = k > 0 && (random_loss || outages.iter().any(|&(a, b)| (a..b).contains(&sent)));
+            let mut arrival = sent + delay;
+            for &(a, b) in stalls {
+                let behind = b + (sent - a) / period * 0.003;
+                if sent >= a && behind > arrival {
+                    arrival = behind + rng.unit() * 0.01;
+                }
+            }
             if !*lost {
-                pkts.push((sent + delay, first_seq.wrapping_add(k as u32)));
+                pkts.push((arrival, first_seq.wrapping_add(k as u32)));
             }
         }
         pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -582,7 +597,7 @@ mod tests {
             ("no drift", 0.0, 2),
             ("sender slow -0.1%", -0.001, 3),
         ] {
-            let run = simulate(drift, seed, SECONDS, &[]);
+            let run = simulate(drift, seed, SECONDS, &[], &[]);
             // Jitter moves single blocks by tens of ms, so bound the peak and hold the mean to the target.
             let settled: Vec<f64> = run
                 .delays
@@ -629,7 +644,7 @@ mod tests {
             // The second drop starts while the first one's backlog could still be buffered.
             vec![(10.0, 10.6), (11.0, 11.6)],
         ] {
-            let run = simulate(0.0, 2, 30.0, &outages);
+            let run = simulate(0.0, 2, 30.0, &outages, &[]);
             let end = outages.last().unwrap().1;
             let after = run.delays.iter().filter(|d| d.0 >= end);
             let worst = after.map(|d| d.1).fold(0.0f64, f64::max);
@@ -646,6 +661,25 @@ mod tests {
                 run.drops,
                 "outages {outages:?}: {:?}",
                 run.stats
+            );
+        }
+    }
+
+    #[test]
+    fn delay_is_back_near_target_once_a_stall_backlog_has_arrived() {
+        // A short stall drains part of the queue. The longer ones run it dry, then refill it from their own backlog.
+        for stall in [(10.0, 10.15), (10.0, 10.6), (10.0, 11.2)] {
+            let run = simulate(0.0, 2, 30.0, &[], &[stall]);
+            // A 1.2 s backlog has drained 0.21 s after the stall.
+            let after = run.delays.iter().filter(|d| d.0 >= stall.1 + 0.25);
+            let worst = after.map(|d| d.1).fold(0.0f64, f64::max);
+            println!(
+                "stall {stall:?}: worst delay {worst:.0} ms after, underruns at {:?} s, {:?}",
+                run.underruns, run.stats
+            );
+            assert!(
+                worst <= TARGET_MS + 60.0,
+                "stall {stall:?}: delay {worst} ms"
             );
         }
     }

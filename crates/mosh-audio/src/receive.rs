@@ -381,8 +381,14 @@ mod tests {
     }
 
     /// Send-to-playout delays in ms of 100 ms 440 Hz bursts sent in silence at the frames in `bursts`,
-    /// with the packets in `lost` dropped. Also returns the underrun count.
-    fn burst_delays(bursts: &[usize], lost: std::ops::Range<usize>) -> (Vec<f64>, u64) {
+    /// with the packets in `lost` dropped. The link holds the packets in `stalled` until the last of them is sent,
+    /// then delivers its backlog one per 3 ms with each pair swapped, so it arrives over several blocks and out of
+    /// order. Packets sent meanwhile wait behind it. Also returns the underrun count.
+    fn burst_delays(
+        bursts: &[usize],
+        lost: std::ops::Range<usize>,
+        stalled: std::ops::Range<usize>,
+    ) -> (Vec<f64>, u64) {
         let frames = bursts.iter().max().unwrap() + 80;
         let mut sender = Sender::new(1000);
         let mut pkts = Vec::new();
@@ -390,12 +396,18 @@ mod tests {
             let on = bursts.iter().any(|&b| (b..b + 5).contains(&k));
             let amp = if on { 0.5 } else { 0.0 };
             let pcm = sine_stereo(440.0, 48_000.0, amp, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            let mut arrival = k as f64 * 20.0 + 20.0;
+            if k >= stalled.start {
+                arrival =
+                    arrival.max(stalled.end as f64 * 20.0 + ((k - stalled.start) ^ 1) as f64 * 3.0);
+            }
             sender.push(&pcm, |seq, p| {
                 if !lost.contains(&k) {
-                    pkts.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()));
+                    pkts.push((arrival, seq, p.to_vec()));
                 }
             });
         }
+        pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut mixer = keyed_mixer();
         // Stop before the last packet plays, so the end of the stream is not an underrun.
         let out = run(&mut mixer, &pkts, 2 * frames);
@@ -421,11 +433,11 @@ mod tests {
         // Each outage ends at frame END. One burst rides the first packet after it, another follows 1 s later.
         const END: usize = 120;
         let bursts = [END, END + 50];
-        let (base, underruns) = burst_delays(&bursts, 0..0);
+        let (base, underruns) = burst_delays(&bursts, 0..0, 0..0);
         assert_eq!((base.len(), underruns), (2, 0), "baseline {base:?}");
         // One lost packet, then 0.5 s, 1 s, and 1.28 s: the most the 64-slot jitter buffer holds as a gap.
         for lost in [1, 25, 50, 64] {
-            let (got, underruns) = burst_delays(&bursts, END - lost..END);
+            let (got, underruns) = burst_delays(&bursts, END - lost..END, 0..0);
             let worst = got
                 .iter()
                 .zip(&base)
@@ -437,6 +449,28 @@ mod tests {
             );
             // A single loss is concealed in place. A long outage drains the queue once.
             assert_eq!(underruns, u64::from(lost > 1), "{lost} lost packets");
+        }
+    }
+
+    #[test]
+    fn playout_delay_returns_near_baseline_after_a_stall_flush() {
+        // Each stall ends at frame END, and its backlog takes up to 170 ms to arrive. One burst follows it, another
+        // 1 s later.
+        const END: usize = 120;
+        let bursts = [END + 10, END + 60];
+        let (base, _) = burst_delays(&bursts, 0..0, 0..0);
+        // 0.2 s drains the queue. 0.6 s and 1 s run it dry, then refill it from their own backlog.
+        for held in [10, 30, 50] {
+            let (got, underruns) = burst_delays(&bursts, 0..0, END - held..END);
+            let worst = got
+                .iter()
+                .zip(&base)
+                .map(|(g, b)| g - b)
+                .fold(f64::MIN, f64::max);
+            assert!(
+                got.len() == base.len() && worst <= 60.0,
+                "{held} held packets: delays {got:?} ms, baseline {base:?} ms, underruns {underruns}"
+            );
         }
     }
 
