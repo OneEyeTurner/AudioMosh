@@ -5,8 +5,10 @@ use std::io::{ErrorKind, Write};
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail};
-use iroh::endpoint::{QuicTransportConfig, presets};
+use iroh::endpoint::{IdleTimeout, QuicTransportConfig, presets};
 use iroh::{Endpoint, RelayMode, SecretKey};
 use mosh_core::wire::{ALPN, MAX_CONTROL_FRAME};
 
@@ -20,6 +22,12 @@ const DATAGRAM_BUFFER: usize = 128 * 1024;
 /// Unacknowledged control data this endpoint keeps per connection: two full frames. The QUIC
 /// default of 10 MB would let a peer that withholds ACKs pin that much in its host.
 const SEND_WINDOW: u64 = 2 * MAX_CONTROL_FRAME as u64;
+/// A connection that hears nothing for this long is gone, so a member notices a vanished host
+/// within about 8 s and starts looking for the room.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Keeps an idle room's connections alive. QUIC restarts the idle timer when it sends after
+/// hearing nothing, so a dead peer is noticed up to one keep-alive after the idle timeout.
+const KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 /// Loads the endpoint secret key from `path`, or creates it (mode 0600 on unix) when missing.
 pub fn load_or_create_identity(path: &Path) -> Result<SecretKey> {
@@ -84,6 +92,10 @@ fn transport() -> QuicTransportConfig {
         .receive_window(STREAM_WINDOW.into())
         .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
         .send_window(SEND_WINDOW)
+        .max_idle_timeout(Some(
+            IdleTimeout::try_from(IDLE_TIMEOUT).expect("8 s fits a QUIC idle timeout"),
+        ))
+        .keep_alive_interval(KEEP_ALIVE)
         .build()
 }
 

@@ -14,7 +14,7 @@ use crate::invite::InviteToken;
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/3";
+pub const ALPN: &[u8] = b"audiomosh/4";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -77,6 +77,10 @@ pub enum GuestMsg {
     Intent(Intent),
     Subscribe(Vec<StreamKey>),
     Bye,
+    /// From a host that lost every guest, to a member it knew: is this endpoint hosting the room?
+    /// The first message of a connection, like `Hello`. It carries nothing: the receiver answers
+    /// only a key it knows, which the TLS handshake proved.
+    Probe,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +95,12 @@ pub enum HostMsg {
     /// The invite needs the host's approval: wait for `Welcome` or `Rejected`. Sent at most
     /// once, and only as the first message.
     Knocking,
+    /// The answer to a `Probe` from an endpoint that hosts the room, at `term`.
+    Claim {
+        term: u64,
+    },
+    /// The host ended the room for everyone. The last message, like `Kicked`.
+    Ended,
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -108,7 +118,7 @@ impl Message for GuestMsg {
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
             }
-            GuestMsg::Subscribe(_) | GuestMsg::Bye => Ok(()),
+            GuestMsg::Subscribe(_) | GuestMsg::Bye | GuestMsg::Probe => Ok(()),
         }
     }
 }
@@ -117,7 +127,14 @@ impl Message for HostMsg {
     fn validate(&self) -> Result<(), WireError> {
         match self {
             HostMsg::Welcome { state, .. } | HostMsg::State(state) => validate_state(state),
-            HostMsg::Rejected(_) | HostMsg::Kicked | HostMsg::Knocking => Ok(()),
+            HostMsg::Claim { term } if *term > MAX_COUNT => {
+                Err(WireError::Limit("counter too large"))
+            }
+            HostMsg::Rejected(_)
+            | HostMsg::Kicked
+            | HostMsg::Knocking
+            | HostMsg::Ended
+            | HostMsg::Claim { .. } => Ok(()),
         }
     }
 }
@@ -528,6 +545,7 @@ mod tests {
             GuestMsg::Intent(Intent::TrackEnded(3)),
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
+            GuestMsg::Probe,
         ]
     }
     fn host_msgs() -> Vec<HostMsg> {
@@ -540,10 +558,13 @@ mod tests {
             HostMsg::Rejected(Reject::BadHeir),
             HostMsg::Rejected(Reject::RoomFull),
             HostMsg::Rejected(Reject::UnknownStream(key(1, 2))),
+            HostMsg::Rejected(Reject::NotHosting),
             HostMsg::Kicked,
             HostMsg::Knocking,
             HostMsg::Rejected(Reject::InviteExpired),
             HostMsg::Rejected(Reject::TooManyKnocks),
+            HostMsg::Claim { term: MAX_COUNT },
+            HostMsg::Ended,
         ]
     }
 
@@ -715,6 +736,10 @@ mod tests {
             let direct = &mut s.members.get_mut(&MemberIdx(1)).unwrap().addr.direct;
             *direct = vec![direct[0]; MAX_DIRECT_ADDRS + 1];
         });
+        let claim = HostMsg::Claim {
+            term: MAX_COUNT + 1,
+        };
+        assert_eq!(claim.validate(), Err(WireError::Limit("counter too large")));
         // An away guest is fine; only the host must be connected.
         let mut s = sample_state();
         s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);

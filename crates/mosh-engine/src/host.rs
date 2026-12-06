@@ -12,19 +12,23 @@ use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
+use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::room::{
-    Intent, Reject, RoomState, apply, join, leave, move_host, move_target, tick,
+    Intent, Reject, RoomState, apply, away, expired, join, leave, move_host, move_target, tick,
 };
-use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, MAX_QUEUE, parse_datagram};
+use mosh_core::wire::{
+    ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, WireError, parse_datagram,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
-use crate::room::Shared;
+use crate::guest::{self, Connected};
+use crate::room::{ON_KEY, Shared};
 use crate::router::{Bucket, Out, Router, Sink};
-use crate::{RoomEvent, RoomTicket, now_ms_since};
+use crate::{RoomEvent, RoomTicket, addr, now_ms_since};
 
-/// A new connection must deliver its `Hello` within this time.
-const HELLO_DEADLINE: Duration = Duration::from_secs(4);
+/// A new connection must deliver its `Hello` or `Probe` within this time.
+pub(crate) const HELLO_DEADLINE: Duration = Duration::from_secs(4);
 /// Connections still owing a `Hello`. One more evicts the oldest, so a flood cannot lock out a
 /// guest that arrives in between.
 const MAX_PENDING: usize = 64;
@@ -32,17 +36,28 @@ const MAX_PENDING: usize = 64;
 /// connection itself.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(250);
-/// The token matches no invite, or the key is the host's own. No message comes with it.
+/// The token matches no invite, or the key is the host's own or not a member a searcher knows. No
+/// message comes with it.
 pub(crate) const CLOSE_UNKNOWN_INVITE: u32 = 1;
-const CLOSE_PROTOCOL: u32 = 2;
+pub(crate) const CLOSE_PROTOCOL: u32 = 2;
 pub(crate) const CLOSE_KICKED: u32 = 3;
-pub(crate) const CLOSE_ROOM_ENDED: u32 = 4;
+pub const CLOSE_ROOM_ENDED: u32 = 4;
 pub(crate) const CLOSE_REPLACED: u32 = 5;
 /// The host handed the room to another member. The reason bytes hold that member's index. A
 /// guest that is still joining or knocking has no state to follow, so it ends its join.
 pub const CLOSE_MOVED: u32 = 6;
+/// A guest that leaves closes with this after its `Bye`, so the host removes it even when the
+/// close overtakes the `Bye`.
+pub const CLOSE_LEFT: u32 = 7;
 /// How long a leaving host waits for its guests to read the hand-off and close.
 const MOVE_WAIT: Duration = Duration::from_secs(2);
+/// How long a host keeps a member whose connection dropped, and a promoted host the members that
+/// have not reconnected yet.
+pub(crate) const AWAY_GRACE: Duration = Duration::from_secs(20);
+/// How often a host with no connected guest probes the members it lost.
+const PROBE_EVERY: Duration = Duration::from_secs(3);
+/// How long a host remembers a member whose grace ran out, to probe it.
+const LOST_FOR: Duration = Duration::from_secs(5 * 60);
 // The burst holds more than a guest's largest share of the queue, MAX_QUEUE / 2, which the app
 // enqueues back to back. 20 a second outpaces clicks and queue playback.
 const INTENT_RATE: f64 = 20.0;
@@ -133,6 +148,12 @@ pub(crate) enum HostCmd {
         who: MemberIdx,
         session: u64,
     },
+    /// The connection dropped without a `Bye`: the member is away until it reconnects or its
+    /// grace runs out.
+    Lost {
+        who: MemberIdx,
+        session: u64,
+    },
     Kick(MemberIdx),
     Invite {
         policy: InvitePolicy,
@@ -152,6 +173,45 @@ pub(crate) enum HostCmd {
     Admit(KnockId),
     Deny(KnockId),
     SetKnown(Vec<PeerId>),
+}
+
+/// A member whose grace ran out, kept for probing.
+pub(crate) struct Gone {
+    peer: PeerId,
+    addr: PeerAddr,
+    at_ms: u64,
+}
+
+/// What a host with no connected guest learns from its probes.
+enum Probed {
+    /// The probed member hosts the room at `term`.
+    Claim {
+        peer: PeerId,
+        addr: PeerAddr,
+        term: u64,
+    },
+    /// The claimant welcomed this member as a guest of its room.
+    Joined(Box<Connected>),
+    /// Joining the claimant failed, or its Welcome did not match the claim.
+    Failed,
+}
+
+/// The handshakes still owing their first message. Dropping a sender cancels its handshake, and a
+/// handshake past its first message drops the receiver.
+#[derive(Default)]
+pub(crate) struct Slots(VecDeque<oneshot::Sender<()>>);
+
+impl Slots {
+    /// A slot for one more handshake, evicting the oldest when all are taken.
+    pub(crate) fn take(&mut self) -> oneshot::Receiver<()> {
+        self.0.retain(|p| !p.is_closed());
+        if self.0.len() >= MAX_PENDING {
+            self.0.pop_front();
+        }
+        let (evict, evicted) = oneshot::channel();
+        self.0.push_back(evict);
+        evicted
+    }
 }
 
 struct Ctx {
@@ -190,12 +250,20 @@ pub(crate) struct Actor {
     pub gate_dirty: bool,
     /// The members' keys in the last door list.
     pub door_members: Vec<PeerId>,
+    /// Connections greeted before this host started: the dial that promoted it.
+    pub first: Vec<Greeted>,
+    /// This member's name, for joining another room when it steps down.
+    pub name: String,
+    /// Members whose grace ran out in the last `LOST_FOR`, oldest first, at most `MAX_MEMBERS`.
+    pub lost: VecDeque<Gone>,
 }
 
 impl Actor {
     /// Runs until `stop` fires or its sender goes. Then the host hands the room to the next member
     /// in line, or ends it for everyone when the handle asked for that or nobody can take over.
-    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) {
+    /// Returns the room this host joined instead when it lost every guest and found a host that
+    /// outranks it.
+    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Option<Box<Connected>> {
         self.publish_gate();
         let ctx = Arc::new(Ctx {
             door: self.door.subscribe(),
@@ -204,49 +272,71 @@ impl Actor {
             router: self.router.clone(),
             cmd: self.cmd_tx.clone(),
         });
-        // Dropping a sender cancels its handshake. A handshake past `Hello` drops the receiver.
-        let mut pending: VecDeque<oneshot::Sender<()>> = VecDeque::new();
+        for greeted in std::mem::take(&mut self.first) {
+            tokio::spawn(enter(greeted, ctx.clone()));
+        }
+        let mut slots = Slots::default();
         let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
+        let mut prober =
+            tokio::time::interval_at(tokio::time::Instant::now() + PROBE_EVERY, PROBE_EVERY);
+        prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
+        let mut joining = false;
+        let joined = loop {
             let now_ms = now_ms_since(self.started);
             tokio::select! {
-                _ = &mut *stop => break,
+                _ = &mut *stop => break None,
                 _ = ticker.tick() => {
-                    tick(&mut self.state, now_ms);
+                    self.tick(now_ms);
                     self.tick_gate();
                 }
-                incoming = self.endpoint.accept() => {
-                    let Some(incoming) = incoming else { break };
-                    let Ok(accepting) = incoming.accept() else { continue };
-                    pending.retain(|p| !p.is_closed());
-                    if pending.len() >= MAX_PENDING {
-                        pending.pop_front();
+                _ = prober.tick() => self.probe(&probed_tx),
+                Some(probed) = probed_rx.recv() => match probed {
+                    Probed::Claim { peer, addr, term } => {
+                        if !joining && self.alone() && yields(&self.state, self.host, term, peer) {
+                            joining = true;
+                            tokio::spawn(self.join_claimant(peer, addr, term, probed_tx.clone()));
+                        }
                     }
-                    let (evict, evicted) = oneshot::channel();
-                    pending.push_back(evict);
-                    tokio::spawn(handshake(accepting, ctx.clone(), evicted));
+                    Probed::Joined(c) if self.alone() => break Some(c),
+                    Probed::Joined(c) => {
+                        joining = false;
+                        c.conn.close(0u32.into(), b"no longer alone");
+                    }
+                    Probed::Failed => joining = false,
+                },
+                incoming = self.endpoint.accept() => {
+                    let Some(incoming) = incoming else { break None };
+                    let Ok(accepting) = incoming.accept() else { continue };
+                    tokio::spawn(handshake(accepting, ctx.clone(), slots.take()));
                 }
                 cmd = self.cmd_rx.recv() => {
-                    let Some(cmd) = cmd else { break };
+                    let Some(cmd) = cmd else { break None };
                     self.handle(cmd, now_ms);
                 }
                 cmd = self.local_rx.recv() => {
-                    let Some(cmd) = cmd else { break };
+                    let Some(cmd) = cmd else { break None };
                     self.handle(cmd, now_ms);
                 }
             }
             self.publish();
             self.publish_gate();
-        }
-        let moved = match self.shared.ends_on_leave() {
-            true => None,
-            false => self.hand_off().await,
         };
+        let moved = match (&joined, self.shared.ends_on_leave()) {
+            (Some(_), _) | (None, true) => None,
+            (None, false) => self.hand_off().await,
+        };
+        if moved.is_none() && joined.is_none() {
+            self.end().await;
+        }
         // A guest that is knocking or still waiting for its Welcome has no state to follow, so
-        // it stops. The close code tells it why.
+        // it stops. The close code tells it why: the new host, a host that stepped down, or the
+        // end of the room.
+        let stepped_down = joined.is_some();
         let close = |c: &Connection| match moved {
             Some(to) => c.close(CLOSE_MOVED.into(), &[to.0]),
+            None if stepped_down => c.close(CLOSE_MOVED.into(), b""),
             None => c.close(CLOSE_ROOM_ENDED.into(), b"room ended"),
         };
         for (_, w) in self.waiting.drain() {
@@ -267,6 +357,129 @@ impl Actor {
         }
         // This member no longer hosts, so it has no invites or knocks to show.
         self.gate_view.send_replace(GateView::default());
+        joined
+    }
+
+    /// Whether no guest is connected: this host lost the room, or has not been found yet.
+    fn alone(&self) -> bool {
+        !self
+            .router
+            .sinks
+            .read()
+            .unwrap()
+            .values()
+            .any(|s| matches!(s.out, Out::Conn(_)))
+    }
+
+    /// Moves the members whose grace runs out now to the lost list, then ticks the room.
+    fn tick(&mut self, now_ms: u64) {
+        for who in expired(&self.state, now_ms) {
+            if let Some(m) = self.state.members.get(&who) {
+                self.lost.push_back(Gone {
+                    peer: m.peer,
+                    addr: m.addr.clone(),
+                    at_ms: now_ms,
+                });
+            }
+        }
+        let keep_from = now_ms.saturating_sub(LOST_FOR.as_millis() as u64);
+        self.lost.retain(|g| g.at_ms >= keep_from);
+        while self.lost.len() > MAX_MEMBERS {
+            self.lost.pop_front();
+        }
+        tick(&mut self.state, now_ms);
+    }
+
+    /// With no connected guest, asks every away and lost member whether it hosts the room. One
+    /// that does and outranks this host gets it: see `Probed`.
+    fn probe(&self, found: &mpsc::Sender<Probed>) {
+        if !self.alone() {
+            return;
+        }
+        let away = self
+            .state
+            .members
+            .iter()
+            .filter(|(i, m)| **i != self.me && m.is_away())
+            .map(|(_, m)| (m.peer, m.addr.clone()));
+        let lost = self
+            .lost
+            .iter()
+            .filter(|g| !self.state.members.values().any(|m| m.peer == g.peer))
+            .map(|g| (g.peer, g.addr.clone()));
+        for (peer, hint) in away.chain(lost) {
+            let Some(at) = addr::dial_addr(&self.endpoint, peer, &hint) else {
+                continue;
+            };
+            let (endpoint, found) = (self.endpoint.clone(), found.clone());
+            tokio::spawn(async move {
+                let term = tokio::time::timeout(PROBE_EVERY, probe(&endpoint, at)).await;
+                if let Ok(Some(term)) = term {
+                    let _ = found
+                        .send(Probed::Claim {
+                            peer,
+                            addr: hint,
+                            term,
+                        })
+                        .await;
+                }
+            });
+        }
+    }
+
+    /// Joins the room of a claimant this host yields to, on its key: the claimant vouched for the
+    /// host it took over from. Its Welcome must show it hosting at the claimed rank at least.
+    fn join_claimant(
+        &self,
+        peer: PeerId,
+        hint: PeerAddr,
+        term: u64,
+        found: mpsc::Sender<Probed>,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let (endpoint, name, me) = (self.endpoint.clone(), self.name.clone(), self.host);
+        async move {
+            let dialed = match addr::dial_addr(&endpoint, peer, &hint) {
+                Some(at) => guest::dial(&endpoint, at, ON_KEY, name, PROBE_EVERY, None)
+                    .await
+                    .ok(),
+                None => None,
+            };
+            let joined = match dialed {
+                Some(c) if accepts_claim(term, peer, me, c.me, &c.state) => {
+                    Probed::Joined(Box::new(c))
+                }
+                Some(c) => {
+                    c.conn.close(0u32.into(), b"not the room");
+                    Probed::Failed
+                }
+                None => Probed::Failed,
+            };
+            let _ = found.send(joined).await;
+        }
+    }
+
+    /// Ends the room for every connected guest. Each hears `Ended` on its control stream and
+    /// closes once it has read it, so a lost close cannot leave a guest searching for a room that
+    /// ended. A guest that has not closed after `MOVE_WAIT` is closed with `CLOSE_ROOM_ENDED`.
+    async fn end(&self) {
+        let guests: Vec<(Connection, Option<mpsc::Sender<HostMsg>>)> = self
+            .router
+            .sinks
+            .read()
+            .unwrap()
+            .values()
+            .filter_map(|s| match &s.out {
+                Out::Conn(c) => Some((c.clone(), s.ctrl.clone())),
+                Out::Local(_) => None,
+            })
+            .collect();
+        for ctrl in guests.iter().filter_map(|(_, ctrl)| ctrl.as_ref()) {
+            let _ = ctrl.try_send(HostMsg::Ended);
+        }
+        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
+        for (c, _) in &guests {
+            let _ = tokio::time::timeout_at(deadline, c.closed()).await;
+        }
     }
 
     /// Hands the room to the first connected member of the line. Every guest gets the snapshot
@@ -450,6 +663,21 @@ impl Actor {
             HostCmd::Leave { who, session } => {
                 if self.is_current(who, session) {
                     self.remove(who, CLOSE_ROOM_ENDED, b"left the room");
+                }
+            }
+            HostCmd::Lost { who, session } => {
+                if self.is_current(who, session) {
+                    let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
+                    away(&mut self.state, who, until);
+                    let sink = self.router.sinks.write().unwrap().remove(&who);
+                    self.router.forget_member(who);
+                    if let Some(Sink {
+                        out: Out::Conn(conn),
+                        ..
+                    }) = sink
+                    {
+                        conn.close(0u32.into(), b"lost");
+                    }
                 }
             }
             HostCmd::Kick(who) => {
@@ -690,26 +918,89 @@ fn replace_if_changed<T: PartialEq>(slot: &mut T, new: T) -> bool {
     changed
 }
 
-struct Greeted {
-    conn: Connection,
-    send: SendStream,
+/// A connection whose first message was a `Hello`.
+pub(crate) struct Greeted {
+    pub conn: Connection,
+    pub send: SendStream,
     recv: RecvStream,
     dec: FrameDecoder<GuestMsg>,
-    peer: PeerId,
+    pub peer: PeerId,
     name: String,
     addr: PeerAddr,
     invite: InviteToken,
 }
 
-/// Only the `Hello` and the door list run under the deadline and can be evicted. Once the
-/// arrival is queued the task always waits for the answer, so the actor never adds a member
-/// that has no reader or writer.
+/// The first message of a connection.
+pub(crate) enum First {
+    Hello(Box<Greeted>),
+    Probe { conn: Connection, send: SendStream },
+}
+
+/// Reads the first message of a new connection. `allowed` sees the key, which the TLS handshake
+/// proved, before anything is read, and a key it refuses is closed at once, without a word.
+pub(crate) async fn first(
+    accepting: Accepting,
+    allowed: impl FnOnce(PeerId) -> bool,
+) -> Result<First> {
+    let conn = accepting.await?;
+    let peer = PeerId(*conn.remote_id().as_bytes());
+    if !allowed(peer) {
+        conn.close(CLOSE_UNKNOWN_INVITE.into(), b"unknown invite");
+        bail!("key not allowed");
+    }
+    let (send, mut recv) = conn.accept_bi().await?;
+    let mut dec = FrameDecoder::<GuestMsg>::new();
+    match read_msg(&mut recv, &mut dec).await? {
+        Some(GuestMsg::Hello { invite, name, addr }) => Ok(First::Hello(Box::new(Greeted {
+            conn,
+            send,
+            recv,
+            dec,
+            peer,
+            name,
+            addr,
+            invite,
+        }))),
+        Some(GuestMsg::Probe) => Ok(First::Probe { conn, send }),
+        _ => {
+            conn.close(CLOSE_PROTOCOL.into(), b"expected hello");
+            bail!("first message was not Hello or Probe");
+        }
+    }
+}
+
+/// Sends `msg` as the only answer on a connection, then closes it. Bounded, so a peer that
+/// withholds stream credit cannot keep the task alive.
+pub(crate) async fn answer_once(conn: Connection, mut send: SendStream, msg: HostMsg, code: u32) {
+    let _ = tokio::time::timeout(CLOSE_GRACE, async {
+        let _ = write_msg(&mut send, &msg).await;
+        finish_flush(&mut send).await;
+    })
+    .await;
+    conn.close(code.into(), b"answered");
+}
+
+/// Only the first message and the door list run under the deadline and can be evicted. A probe
+/// gets this host's term and nothing else.
 async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiver<()>) {
     let greeted = tokio::select! {
         _ = evicted => return,
         hello = tokio::time::timeout(HELLO_DEADLINE, hello(accepting, &ctx)) => hello,
     };
-    let Ok(Ok(Greeted {
+    match greeted {
+        Ok(Ok(First::Hello(g))) => enter(*g, ctx).await,
+        Ok(Ok(First::Probe { conn, send })) => {
+            let term = ctx.router.state.borrow().term;
+            answer_once(conn, send, HostMsg::Claim { term }, 0).await;
+        }
+        _ => {}
+    }
+}
+
+/// Hands a greeted guest to the actor. Once the arrival is queued the task always waits for the
+/// answer, so the actor never adds a member that has no reader or writer.
+async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
+    let Greeted {
         conn,
         mut send,
         mut recv,
@@ -718,10 +1009,7 @@ async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiv
         name,
         addr,
         invite,
-    })) = greeted
-    else {
-        return;
-    };
+    } = greeted;
     let (ctrl, ctrl_rx) = mpsc::channel(8);
     let (reply, reply_rx) = oneshot::channel();
     let arrival = Arrival {
@@ -763,7 +1051,14 @@ async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiv
             return;
         }
     };
-    tokio::spawn(control_reader(recv, dec, idx, session, ctx.cmd.clone()));
+    tokio::spawn(control_reader(
+        conn.clone(),
+        recv,
+        dec,
+        idx,
+        session,
+        ctx.cmd.clone(),
+    ));
     tokio::spawn(datagram_reader(
         conn.clone(),
         idx,
@@ -824,50 +1119,63 @@ async fn refuse(conn: &Connection, send: &mut SendStream, reject: Reject) {
     conn.close(CLOSE_PROTOCOL.into(), b"join refused");
 }
 
-/// Reads the `Hello` and checks it against the door list, so a made-up token is closed here,
-/// still under the deadline and evictable, and never reaches the actor's queue.
-async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<Greeted> {
-    let conn = accepting.await?;
-    let peer = PeerId(*conn.remote_id().as_bytes());
-    let (mut send, mut recv) = conn.accept_bi().await?;
-    let mut dec = FrameDecoder::<GuestMsg>::new();
-    let Some(GuestMsg::Hello { invite, name, addr }) = read_msg(&mut recv, &mut dec).await? else {
-        conn.close(CLOSE_PROTOCOL.into(), b"expected hello");
-        bail!("first message was not Hello");
-    };
-    let checked = if peer == ctx.host {
-        Err(Refusal::Unknown)
-    } else {
-        let now = (ctx.clock)();
-        ctx.door.borrow().check(&invite, &peer, now)
-    };
-    if let Err(refusal) = checked {
-        match refusal.reject() {
-            Some(reject) => refuse(&conn, &mut send, reject).await,
-            None => conn.close(CLOSE_UNKNOWN_INVITE.into(), b"unknown invite"),
+/// Reads the first message and checks it against the door list, so a made-up token is closed
+/// here, still under the deadline and evictable, and never reaches the actor's queue. The host's
+/// own key is closed before anything is read. A probe is answered only for a key that may
+/// rejoin on its own: a member, the host this one took over from, or a member it lost.
+async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<First> {
+    let host = ctx.host;
+    let first = first(accepting, |peer| peer != host).await?;
+    let now = (ctx.clock)();
+    match first {
+        First::Hello(mut g) => {
+            let checked = ctx.door.borrow().check(&g.invite, &g.peer, now);
+            if let Err(refusal) = checked {
+                match refusal.reject() {
+                    Some(reject) => refuse(&g.conn, &mut g.send, reject).await,
+                    None => g.conn.close(CLOSE_UNKNOWN_INVITE.into(), b"unknown invite"),
+                }
+                bail!("turned away at the door: {refusal}");
+            }
+            Ok(First::Hello(g))
         }
-        bail!("turned away at the door: {refusal}");
+        First::Probe { conn, send } => {
+            let peer = PeerId(*conn.remote_id().as_bytes());
+            if !ctx.door.borrow().may_rejoin(&peer, now) {
+                conn.close(CLOSE_UNKNOWN_INVITE.into(), b"unknown invite");
+                bail!("a probe from a key that may not rejoin");
+            }
+            Ok(First::Probe { conn, send })
+        }
     }
-    Ok(Greeted {
-        conn,
-        send,
-        recv,
-        dec,
-        peer,
-        name,
-        addr,
-        invite,
-    })
+}
+
+/// Asks the endpoint at `addr` whether it hosts the room. `Some(term)` when it claims to.
+async fn probe(endpoint: &Endpoint, addr: iroh::EndpointAddr) -> Option<u64> {
+    let conn = endpoint.connect(addr, ALPN).await.ok()?;
+    let answer = async {
+        let (mut send, mut recv) = conn.open_bi().await.ok()?;
+        write_msg(&mut send, &GuestMsg::Probe).await.ok()?;
+        let mut dec = FrameDecoder::<HostMsg>::new();
+        match read_msg(&mut recv, &mut dec).await {
+            Ok(Some(HostMsg::Claim { term })) => Some(term),
+            _ => None,
+        }
+    }
+    .await;
+    conn.close(0u32.into(), b"probed");
+    answer
 }
 
 async fn control_reader(
+    conn: Connection,
     mut recv: RecvStream,
     mut dec: FrameDecoder<GuestMsg>,
     who: MemberIdx,
     session: u64,
     cmd: mpsc::Sender<HostCmd>,
 ) {
-    loop {
+    let end = loop {
         let msg = match read_msg(&mut recv, &mut dec).await {
             Ok(Some(GuestMsg::Intent(intent))) => HostCmd::Intent {
                 who,
@@ -875,14 +1183,28 @@ async fn control_reader(
                 intent,
             },
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
-            // Bye, a repeated Hello, a decode error or a closed stream all end the session.
-            _ => break,
+            // Bye leaves, and so does a broken protocol: a repeated Hello, a Probe, a bad frame.
+            Ok(Some(_)) => break HostCmd::Leave { who, session },
+            Err(e) if e.is::<WireError>() => break HostCmd::Leave { who, session },
+            // A guest that left can close before its Bye is read.
+            Ok(None) | Err(_) if left(&conn) => break HostCmd::Leave { who, session },
+            // The connection dropped: the guest is away and may come back.
+            Ok(None) | Err(_) => break HostCmd::Lost { who, session },
         };
         if cmd.send(msg).await.is_err() {
             return;
         }
-    }
-    let _ = cmd.send(HostCmd::Leave { who, session }).await;
+    };
+    let _ = cmd.send(end).await;
+}
+
+/// Whether the guest closed the connection because it left the room.
+fn left(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(c))
+            if c.error_code == CLOSE_LEFT.into()
+    )
 }
 
 async fn datagram_reader(conn: Connection, who: MemberIdx, session: u64, router: Arc<Router>) {
@@ -925,13 +1247,17 @@ async fn control_writer(
             },
             _ = conn.closed() => return,
         };
-        let kicked = msg == HostMsg::Kicked;
+        let last = match msg {
+            HostMsg::Kicked => Some((CLOSE_KICKED, &b"kicked"[..])),
+            HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
+            _ => None,
+        };
         if write_msg(send, &msg).await.is_err() {
             return;
         }
-        if kicked {
+        if let Some((code, reason)) = last {
             finish_flush(send).await;
-            conn.close(CLOSE_KICKED.into(), b"kicked");
+            conn.close(code.into(), reason);
             return;
         }
     }
@@ -943,7 +1269,6 @@ mod tests {
     use super::*;
     use crate::{Relays, bind};
     use iroh::SecretKey;
-    use mosh_core::wire::ALPN;
 
     /// A router whose state lists the host: a Welcome only parses when its state names a host
     /// that is in the room.
@@ -1207,6 +1532,9 @@ mod tests {
             gate_view,
             gate_dirty: true,
             door_members: Vec::new(),
+            first: Vec::new(),
+            name: "host".into(),
+            lost: VecDeque::new(),
         }
     }
 

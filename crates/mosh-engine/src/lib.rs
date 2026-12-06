@@ -12,11 +12,12 @@ mod invite_tests;
 mod net;
 mod room;
 mod router;
+mod search;
 mod session;
 mod ticket;
 mod wav;
 
-pub use host::{CLOSE_MOVED, GateView};
+pub use host::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED, GateView};
 pub use iroh::{Endpoint, SecretKey};
 pub use net::{Relays, bind, load_or_create_identity};
 pub use room::{AudioIn, Room, RoomEvent};

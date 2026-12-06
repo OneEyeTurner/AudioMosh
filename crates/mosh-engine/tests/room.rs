@@ -7,7 +7,7 @@ use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, ModeKind, Reject};
 use mosh_core::wire::GuestMsg;
-use mosh_engine::{Room, RoomEvent, RoomTicket};
+use mosh_engine::{CLOSE_LEFT, Room, RoomEvent, RoomTicket};
 
 async fn no_audio_within(room: &mut mosh_engine::Room, ms: u64) -> bool {
     tokio::time::timeout(Duration::from_millis(ms), room.recv_audio())
@@ -121,12 +121,64 @@ async fn audio_reaches_subscriber_but_not_sender() {
     assert!(no_audio_within(&mut a, 300).await);
 }
 
+/// A guest whose connection drops without `Bye` keeps its place while it may reconnect, and is
+/// removed once its 20 s grace runs out.
 #[tokio::test]
-async fn abrupt_disconnect_removes_member() {
+async fn abrupt_disconnect_keeps_the_member_away_then_removes_it() {
     let (host, ticket) = host().await;
     let raw = RawGuest::join(&ticket, "ann").await;
     wait_state(&host, |s| s.members.len() == 2).await;
     raw.conn.close(0u32.into(), b"gone");
+    let dropped = Instant::now();
+    wait_state(&host, |s| {
+        s.members.get(&raw.me).is_some_and(|m| m.is_away())
+    })
+    .await;
+    let mut rx = host.state();
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        rx.wait_for(|s| s.members.len() == 1),
+    )
+    .await
+    .expect("never removed")
+    .unwrap();
+    assert!(
+        dropped.elapsed() > Duration::from_secs(15),
+        "removed after {:?}",
+        dropped.elapsed()
+    );
+}
+
+/// A leaving guest's close can overtake its `Bye`. The close code alone says it left.
+#[tokio::test]
+async fn a_guest_that_closes_as_left_is_removed_at_once() {
+    let (host, ticket) = host().await;
+    let raw = RawGuest::join(&ticket, "ann").await;
+    wait_state(&host, |s| s.members.len() == 2).await;
+    raw.conn.close(CLOSE_LEFT.into(), b"left");
+    let mut rx = host.state();
+    let s = tokio::time::timeout(
+        Duration::from_secs(5),
+        rx.wait_for(|s| s.members.len() == 1),
+    )
+    .await
+    .expect("kept the member")
+    .unwrap()
+    .clone();
+    assert!(!s.members.contains_key(&raw.me));
+}
+
+#[tokio::test]
+async fn the_host_can_kick_a_member_that_is_away() {
+    let (host, ticket) = host().await;
+    let raw = RawGuest::join(&ticket, "ann").await;
+    wait_state(&host, |s| s.members.len() == 2).await;
+    raw.conn.close(0u32.into(), b"gone");
+    wait_state(&host, |s| {
+        s.members.get(&raw.me).is_some_and(|m| m.is_away())
+    })
+    .await;
+    host.kick(raw.me).unwrap();
     wait_state(&host, |s| s.members.len() == 1).await;
 }
 

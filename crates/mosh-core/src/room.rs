@@ -177,6 +177,9 @@ pub enum Reject {
     KnockTimeout,
     #[error("too many people are waiting to join. Try again in a minute")]
     TooManyKnocks,
+    /// A member that lost its host and is looking for the room, and will not host for this dial.
+    #[error("that member is not hosting")]
+    NotHosting,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -499,18 +502,38 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
     queue.len()
 }
 
+/// Marks a guest whose connection dropped as away until `until`, on the host's clock. It keeps its
+/// index, sources, votes and queue entries until then, and [`join`] from the same peer brings it
+/// back. The host is never away.
+pub fn away(state: &mut RoomState, who: MemberIdx, until: u64) {
+    if who == state.host {
+        return;
+    }
+    let _ = transact(state, |s| {
+        // The heir stays, so every member keeps the same line. A hand-off skips it while away.
+        if let Some(m) = s.members.get_mut(&who) {
+            m.away_until = Some(until);
+        }
+        Ok(())
+    });
+}
+
+/// The members whose time away runs out at `now_ms`: [`tick`] removes them.
+pub fn expired(state: &RoomState, now_ms: u64) -> Vec<MemberIdx> {
+    state
+        .members
+        .iter()
+        .filter(|&(&i, m)| i != state.host && m.away_until.is_some_and(|t| t <= now_ms))
+        .map(|(&i, _)| i)
+        .collect()
+}
+
 /// Advances round robin and removes members who stayed away past their `away_until`. Returns
 /// whether the state changed.
 pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
     let before = state.epoch;
     let _ = transact(state, |s| {
-        let gone: Vec<MemberIdx> = s
-            .members
-            .iter()
-            .filter(|&(&i, m)| i != s.host && m.away_until.is_some_and(|t| t <= now_ms))
-            .map(|(&i, _)| i)
-            .collect();
-        for who in gone {
+        for who in expired(s, now_ms) {
             remove(s, who);
         }
         if let Mode::RoundRobin {
@@ -1576,6 +1599,33 @@ mod tests {
             promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
             assert!(s.epoch >= epoch);
         }
+    }
+
+    #[test]
+    fn a_dropped_guest_is_away_and_keeps_everything_until_it_returns() {
+        let mut s = room(3);
+        publish(&mut s, 2, 0);
+        enqueue(&mut s, 2, "t");
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(2)))).unwrap();
+        let epoch = s.epoch;
+        away(&mut s, MemberIdx(2), 5_000);
+        assert_eq!(s.epoch, epoch + 1);
+        let m = &s.members[&MemberIdx(2)];
+        assert_eq!(m.away_until, Some(5_000));
+        assert!(s.is_published(key(2, 0)));
+        assert_eq!(s.queue.len(), 1);
+        assert_eq!(s.heir, Some(MemberIdx(2)), "the line stays the same");
+        assert_eq!(move_target(&s), Some(MemberIdx(1)), "a hand-off skips it");
+        away(&mut s, MemberIdx(0), 5_000);
+        assert_eq!(
+            s.members[&MemberIdx(0)].away_until,
+            None,
+            "the host is never away"
+        );
+        assert_eq!(expired(&s, 4_999), vec![]);
+        assert_eq!(expired(&s, 5_000), vec![MemberIdx(2)]);
+        join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
+        assert_eq!(expired(&s, 5_000), vec![]);
     }
 
     #[test]

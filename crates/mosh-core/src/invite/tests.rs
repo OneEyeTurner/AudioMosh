@@ -570,6 +570,20 @@ fn a_full_admitted_set_forgets_devices_that_can_no_longer_rejoin_first() {
 }
 
 #[test]
+fn only_members_vouched_devices_and_live_links_may_rejoin_on_a_key() {
+    let mut g = Gate::default();
+    g.vouch([peer(1)]);
+    let link = make(&mut g, 2, open_for(HOUR));
+    g.joined(peer(2), Some(link));
+    let list = g.door_list(&[peer(3)]);
+    assert!(list.may_rejoin(&peer(1), T0), "vouched for");
+    assert!(list.may_rejoin(&peer(2), T0), "its link is live");
+    assert!(!list.may_rejoin(&peer(2), T0 + HOUR), "its link expired");
+    assert!(list.may_rejoin(&peer(3), T0 + 9 * HOUR), "a member");
+    assert!(!list.may_rejoin(&peer(4), T0), "a stranger");
+}
+
+#[test]
 fn a_vouched_list_rejoins_on_its_keys_and_everyone_else_needs_a_live_invite() {
     let mut g = Gate::default();
     g.kicked(peer(3));
