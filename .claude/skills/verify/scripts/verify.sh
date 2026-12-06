@@ -78,7 +78,8 @@ doctor() {
 build() {
   say "build: frontend, mosh, app (log: target/verify/build.log)"
   {
-    [ -d "$ROOT/app/node_modules" ] || npm --prefix "$ROOT/app" ci
+    # Reinstall when the lock changed since the last install, so a stale package cannot fail the build.
+    [ "$ROOT/app/node_modules/.package-lock.json" -nt "$ROOT/app/package-lock.json" ] || npm --prefix "$ROOT/app" ci
     # The Tauri CLI, as in CI's build-app job: it builds the frontend, embeds app/dist, and fails
     # when an npm package and its Rust crate differ in minor version, which `cargo build` never checks.
     cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-cli &&

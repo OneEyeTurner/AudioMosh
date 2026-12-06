@@ -413,8 +413,11 @@ class RoomStore {
       return;
     }
     this.adding = true;
+    const room = this.ticket;
     try {
       const failed = await api.enqueueFiles(paths);
+      // After a Leave the rest come back as not added; that is no news in the lobby or a new room.
+      if (this.ticket !== room) return;
       for (const line of failed.slice(0, 2)) this.toast(line);
       if (failed.length > 2) this.toast(`${failed.length - 2} more files could not be added.`);
     } catch (e) {
