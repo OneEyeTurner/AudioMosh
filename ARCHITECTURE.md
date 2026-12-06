@@ -176,7 +176,7 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 
 | OS | File | Runner |
 |---|---|---|
-| Linux | AppImage | `ubuntu-24.04`. `ubuntu-22.04` would give an older glibc, but its PipeWire 0.3.48 headers fail to build `libspa` 0.10 (missing `spa_video_info_raw` fields, `modifier` is `i64`). 24.04 ships PipeWire 1.0.5. |
+| Linux | AppImage | `ubuntu-24.04`. `ubuntu-22.04` would give an older glibc, but its PipeWire 0.3.48 headers fail to build `libspa` 0.10 (missing `spa_video_info_raw` fields, `modifier` is `i64`). 24.04 ships PipeWire 1.0.5. The binary needs glibc 2.39 or newer. |
 | macOS | `.dmg`, Apple Silicon | `macos-latest`. `Info.plist` carries `NSAudioCaptureUsageDescription` and `NSMicrophoneUsageDescription`. The minimum system version is 11.0, so input-device capture runs on any Apple Silicon Mac. Process taps need 14.2 and report `Unsupported` before it. |
 | Windows | NSIS `.exe` | `windows-latest` |
 
