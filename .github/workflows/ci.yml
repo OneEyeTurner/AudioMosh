@@ -15,8 +15,8 @@ on:
 permissions:
   contents: read
 
-# A newer run on the same PR cancels the older one. Main and manual runs, the only macOS runs,
-# always finish, so a macOS break can be traced to its commit.
+# A newer run on the same PR cancels the older one. Main and manual runs are never cancelled, so a
+# break can be traced to its commit.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every OS on every PR: tests that failed only on macOS once merged because PRs skipped it.
+        # Every OS on every PR. While PRs skipped macOS, macOS-only test failures reached main (#11).
         os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4

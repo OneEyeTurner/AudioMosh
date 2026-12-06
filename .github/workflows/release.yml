@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       os:
-        description: Runner to build on. A single OS saves macOS minutes when checking one platform.
+        description: Runner to build on. A single OS checks one build quickly.
         type: choice
         options: [all, ubuntu-24.04, macos-latest, windows-latest]
         default: all
