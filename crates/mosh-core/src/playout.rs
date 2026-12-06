@@ -490,6 +490,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stray_packet_far_ahead_of_a_full_queue_skips_nothing() {
+        // The stream flows in order while the receiver's queue is full. Packet 20 arrives 8 early.
+        let mut jb = JitterBuffer::new(MAX);
+        for s in 0..40 {
+            jb.push(s, p(s));
+            if s == 12 {
+                jb.push(20, p(20));
+            }
+            assert_eq!(jb.pop(MAX), Next::Packet(p(s)), "packet {s}");
+        }
+    }
+
+    #[test]
+    fn a_full_queue_with_nothing_pending_neither_skips_nor_spins() {
+        let mut jb = JitterBuffer::new(MAX);
+        jb.push(0, p(0));
+        assert_eq!(jb.pop(0), Next::Packet(p(0)));
+        for _ in 0..100 {
+            assert_eq!(jb.pop(MAX + TRIM_SLACK + 4), Next::NotYet);
+        }
+        assert_eq!(jb.stats().lost, 0);
+    }
+
+    #[test]
     fn pop_skips_a_stall_backlog_and_the_gap_ahead_of_the_next_packet() {
         let mut jb = JitterBuffer::new(4);
         jb.push(0, p(0));

@@ -474,6 +474,26 @@ mod tests {
     }
 
     #[test]
+    fn a_render_catch_up_after_a_pause_skips_nothing() {
+        // The mix thread renders nothing for 100 ms at 3 s, then the blocks it owes at once, as `mix_loop` refills
+        // the device ring.
+        let pkts = packets(300, 0.0, 10.0, 3);
+        let mut mixer = keyed_mixer();
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        let mut next = 0;
+        for b in 0..500 {
+            let now = ((b + 1) as f64 * 10.0).max(if b >= 300 { 3_100.0 } else { 0.0 });
+            while next < pkts.len() && pkts[next].0 <= now {
+                mixer.push_packet(KEY, pkts[next].1, pkts[next].2.clone());
+                next += 1;
+            }
+            mixer.render(&mut block);
+        }
+        let stats = mixer.stats()[0].1;
+        assert_eq!((stats.jitter.late, stats.underruns), (0, 0), "{stats:?}");
+    }
+
+    #[test]
     fn gain_subscribe_and_clamp() {
         let mut mixer = keyed_mixer();
         let pkts = packets(60, 0.0, 0.0, 1);
