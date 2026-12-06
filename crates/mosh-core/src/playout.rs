@@ -79,14 +79,6 @@ impl JitterBuffer {
         self.stats
     }
 
-    /// DIAG
-    pub fn pending(&self) -> u32 {
-        if !self.started {
-            return 0;
-        }
-        (dist(self.newest, self.expected) + 1).max(0) as u32
-    }
-
     fn slot(seq: u32) -> usize {
         seq as usize % CAPACITY
     }
