@@ -121,9 +121,11 @@ Today a vanished host is noticed after QUIC's 30 s idle timeout. The endpoint ge
 
 A member that lost its host looks for the room for up to 60 s (`SEARCH`). Its candidates, from its trusted state, are the old host first, then the members ahead of it in the line: `migrate::candidates(trusted, me)`. The old host comes first because the commonest cause is the member's own network, and then the old host is still there.
 
-The member dials its candidates in order. A dial is a normal join: `Hello`, then the Welcome is checked as above. Each candidate gets a turn of up to 4 s (`DIAL`). A candidate that answers `Rejected(NotHosting)` is alive and searching too, so it is asked again every 250 ms until its turn is up. A candidate fails only when its whole turn passes without a Welcome. A guest that is still connected to its host refuses the connection outright, as guests do now.
+The member dials its candidates in order. A dial is a normal join: `Hello`, then the Welcome is checked as above. Each candidate gets a turn of 4 s (`DIAL`). A candidate that answers `Rejected(NotHosting)`, or that cannot be reached, is dialed again every 250 ms until its turn is up: it may be searching too, and about to host. A guest that is still connected to its host refuses the connection outright, as guests do now, and that ends its turn at once. A candidate fails when its turn ends without a Welcome. So a round costs 4 s per candidate that is gone or searching, and nothing for one that refuses.
 
 After a round in which no candidate ahead of it was hosting, the member also dials every member behind it, all at once, for one turn. Those answer only if they host: a member behind it never promotes on its dial (below). This finds a host that a stale heir hid from it. Then it starts the next round, until the search ends.
+
+The moment a member promotes or accepts a Welcome, it drops every dial still in flight.
 
 ### Promotion is lazy
 
@@ -131,11 +133,11 @@ A member that lost its host accepts connections while it searches. The key of a 
 
 - the dialer is behind it in its own line,
 - it has dialed every candidate ahead of it and each failed, and
-- its search has run for at least 5 s (`SETTLE`).
+- its search has run for at least 5 s (`SETTLE`), longer than the turn on the old host, so a blip at the host does not move the room.
 
-Otherwise it answers `NotHosting`. Nobody promotes alone, so a member whose own network dropped never starts a room of one at a higher term.
+Otherwise it answers `NotHosting`. When two members dial each other at once, which takes snapshots that disagree about the heir, each may see the other as behind it. Then only the one with the lower key may promote, and the other answers `NotHosting` and takes the Welcome its own dial gets. Nobody promotes alone, so a member whose own network dropped never starts a room of one at a higher term.
 
-The first member of the line has only the old host ahead of it. Every searcher behind it dials it second, so everyone who can reach it lands there. If it is gone, the next member in line becomes eligible once it has failed both, and the searchers behind it reach it next. A member promotes only for a dialer behind it, so two members that dial each other never both promote. Two can promote at once only when their snapshots disagree about the heir.
+The first member of the line has only the old host ahead of it. Every searcher behind it dials it second, so everyone who can reach it lands there. If it is gone, the next member in line becomes eligible once it has failed both, and the searchers behind it reach it next. A member promotes only for a dialer behind it, and of two members that dial each other only the lower key promotes, so two members never promote on each other's dials. Two can promote at once only when their snapshots disagree about the heir, and each is dialed by a third member.
 
 The old host dialing a searcher does not promote it. The searcher answers `NotHosting`, and keeps dialing the old host itself, which is its first candidate.
 
@@ -154,7 +156,7 @@ If the claim outranks the host's own state (a higher term, or the same term and 
 | Case | What happens |
 |---|---|
 | The host leaves on purpose | Graceful hand-off. Audio resumes when each guest has dialed the new host, typically under 2 s. |
-| The host crashes or loses its network | Guests notice within about 8 s. The successor fails the old host and is eligible 5 s into its search. The others fail the old host and reach the successor about then. About 13 to 15 s in all, with the dial and the spread in when members notice. |
+| The host crashes or loses its network | Guests notice within about 8 s. The successor's turn on the old host ends at 4 s, and it is eligible 5 s into its search. The others' turns on the old host end at 4 s too, and their turn on the successor runs from 4 s to 8 s, so they reach it once it is eligible. About 13 to 15 s in all, with the dial and the spread in when members notice. This holds while members notice within 3 s of each other, which the 2 s keep-alive gives. A member that noticed later falls through to the next round. |
 | The successor is gone too | Searchers spend 4 s more on it. The next in line has failed both by then and promotes on the first dial. About 4 s more per gone member. |
 | A guest missed the hand-off snapshot | The old host closes it with `CLOSE_MOVED` and the new host's index. |
 | The host hands off to a member that just crashed | Guests dial it for 4 s, then fail over from the hand-off state. About 10 s more. |
@@ -165,6 +167,7 @@ If the claim outranks the host's own state (a higher term, or the same term and 
 | A partition splits the room | The side with the host keeps it. The other side elects a host only if two of its members can reach each other for longer than about 13 s, say two friends whose shared link to the host's region fails while the relay still connects them. After the partition heals, a host left with no guests steps down. Two hosts that both have guests stay two rooms, and nothing merges them. Members can rejoin the other with an invite. |
 | Two members promote at once | Needs snapshots that disagree about the heir, so a `SetHeir` reached some members and not others just before the host died. A searcher joins whichever it reaches. If both hosts keep guests, two rooms remain. |
 | A stale heir hides the host | A member whose snapshot predates a `SetHeir` never dials the new heir as a candidate. After a round with no host ahead of it, it dials the members behind it and finds the heir hosting. |
+| A member joined just before the host died | Searchers whose snapshot lacks it close its connections. It reaches a member that knows it, or the old host's successor once that one hosts, since the successor's state is the newest. Failing that, its room ends after 60 s. |
 | The successor promotes and then crashes | Members who reached it search its state, where every other member is in the line, and their candidates are its host, then those ahead of them. Members still searching the old state go on down the old line. Both lines agree, so they meet at the next live member, and the term check lets them join it whatever its key. |
 | A kicked member tries to host | It is not in the state of anyone whose snapshot is newer than the kick, so they never dial it, close its connections before `Hello` and refuse its Welcome. A member whose snapshot predates the kick, and whose host dies in that moment, could accept it. |
 | A stranger answers at a member's address | The TLS handshake fails, because the stranger lacks the member's key. The searcher never sends the secret and tries the next candidate. |
@@ -202,7 +205,7 @@ The trust model does not change: holding the room secret admits a peer, and admi
 Residual risks, accepted:
 
 - Any admitted member can become host and then has the host's powers: kick, set the mode, see each guest's address. The host can steer this with **Make next host**.
-- A hostile member can refuse to drop a guest that dials it during a search, promote itself, and hand that guest a made-up room. Only guests behind it in line ever dial it, and only after they failed the old host.
+- A hostile member can claim to host and hand a searching member a made-up room at a higher term. Any member can do this to any searcher that has spent a round failing the old host and every member ahead of it, because the searcher then dials the members behind it too.
 - A kick removes a member from the state but not the secret it holds. It can join the room again with any ticket, as today. It can host only for members whose snapshot predates the kick, if the host dies in that moment.
 - In a room of two, the guest can drop its own connection, answer the lone host's probe with a higher term, and take the room.
 - A flood of connections can fill the 64 handshake slots of a new host or a searcher while members return, as it can for any host today. A slot is held through the TLS handshake, since only then is the key known. Evicting strangers before members is later work.
@@ -303,10 +306,22 @@ A second review, of the revised design in the PR, found:
 | R13 | Nice. The idle timeout and keep-alive settings. | Set in the transport config; iroh's per-path values stay. |
 | R15 | Nice. Say that the new messages are validated. | Stated in Security. |
 
+Its re-review approved the revision and found:
+
+| # | Finding | Resolution |
+|---|---|---|
+| R16 | Should fix. With the behind round, any member can capture any searcher with a made-up room. | The residual says so. A searcher reaches the behind round only after a full round with no host ahead. |
+| R17 | Should fix. Two members whose lines disagree can promote on each other's behind-round dials. | Of two members that dial each other, only the lower key promotes. A member drops its dials once it promotes or joins. The fail-over PR tests crossing dials. |
+| R18 | Should fix. The round length was unclear, and refusals could cost full turns. | A refusal ends the turn at once. An unreachable or searching candidate is retried for its 4 s turn. |
+| R19 | Nice. The hand-off PR's 15 s and step 5's 4 s disagreed. | The 15 s applies only until fail-over ships. |
+| R20 | Nice. A test that a lower term is never accepted. | `accepts_follows_the_term` checks every pair of terms. |
+| R21 | Nice. A member that joined after a searcher's snapshot. | Stated in the failure table. |
+| R22 | Nice. The 13 to 15 s bound assumes members notice within about 3 s of each other. | Stated. |
+
 ## What ships and what follows
 
 1. This design.
-2. `feat(engine): hand the room to a successor when the host leaves`. The state fields, `SetHeir`, `move_host`, `promote`, `accepts`, the driver with host and guest modes, restating sources, `CLOSE_MOVED`, the UI notice, the Leave text, **End room for everyone**, and the invite that follows the host. ALPN `audiomosh/2`. Until fail-over ships, a guest that cannot reach the new host within 15 s leaves the room.
+2. `feat(engine): hand the room to a successor when the host leaves`. The state fields, `SetHeir`, `move_host`, `promote`, `accepts`, the driver with host and guest modes, restating sources, `CLOSE_MOVED`, the UI notice, the Leave text, **End room for everyone**, and the invite that follows the host. ALPN `audiomosh/2`. This PR has no search yet, so a guest keeps dialing the new host for 15 s, then leaves the room.
 3. `feat(engine): fail over to the successor when the host vanishes`. The idle timeout, search, lazy promotion, away for dropped guests, probes, the lost list, rank and stepping down. ALPN `audiomosh/3`.
 
 Each PR adds its failing tests first: reducer and property tests for the line, terms and rank; engine tests on loopback with real iroh endpoints where the host leaves or is killed and guests end up in one room under the right host with state carried over within a bounded time; and an engine test where a stranger claims to be the host and is refused.
