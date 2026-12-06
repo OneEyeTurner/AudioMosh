@@ -195,8 +195,11 @@ fn amplitude_at_reads_a_tone_the_drift_correction_shifted() {
         let amp = tone(440.0 * ratio).amplitude_at(440.0);
         assert!(amp > 0.45, "a tone at {ratio} x 440 Hz reads {amp}");
     }
-    let other = tone(660.0).amplitude_at(440.0);
-    assert!(other < 0.01, "660 Hz reads {other} at 440 Hz");
+    // 660 Hz sits on a null of the 20-cycle block, so 480 Hz checks the skirt between nulls.
+    for hz in [480.0, 660.0] {
+        let other = tone(hz).amplitude_at(440.0);
+        assert!(other < 0.06, "{hz} Hz reads {other} at 440 Hz");
+    }
 }
 
 #[tokio::test]
