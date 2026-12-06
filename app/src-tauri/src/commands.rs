@@ -10,7 +10,7 @@ use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{Intent, SourceInfo, SourceKind};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::{
-    Listen, Output, Relays, Room, RoomEvent, RoomTicket, Session, SourceInput, bind,
+    Listen, NotListed, Output, Relays, Room, RoomEvent, RoomTicket, Session, SourceInput, bind,
     load_or_create_identity,
 };
 use serde::{Deserialize, Serialize};
@@ -553,12 +553,32 @@ fn local_file(path: &str) -> Res<PathBuf> {
 /// file that did not queue, so an empty list means all did. The paths stay on this machine.
 #[tauri::command]
 pub async fn enqueue_files(state: State<'_, AppState>, paths: Vec<String>) -> Res<Vec<String>> {
+    enqueue_paths(&state, paths).await
+}
+
+/// Stops once the user leaves the room or the host fails to list an entry, and reports each file
+/// left as not added. Otherwise a dead room would hold the batch for 5 s per file, and the old
+/// session would go on queuing in a room the user already left.
+async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>> {
     if paths.len() > MAX_QUEUE {
         return Err(format!("Add at most {MAX_QUEUE} files at a time."));
     }
-    let (session, _) = current(&state).await?;
+    let (session, _) = current(state).await?;
+    let not_added = |p: &str| format!("{}: not added", file_name(Path::new(p)));
     let mut failed = Vec::new();
-    for path in paths {
+    let mut rest = paths.into_iter();
+    for path in rest.by_ref() {
+        // Leave and a lost connection take this session out of the slot.
+        let here = state
+            .0
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(&a.session, &session));
+        if !here {
+            failed.push(not_added(&path));
+            break;
+        }
         let checked = blocking(move || local_file(&path)).await?;
         let outcome = match checked {
             Ok(p) => {
@@ -569,15 +589,19 @@ pub async fn enqueue_files(state: State<'_, AppState>, paths: Vec<String>) -> Re
                         .chain()
                         .nth(1)
                         .map_or_else(|| e.to_string(), ToString::to_string);
-                    format!("{name}: {why}")
+                    (format!("{name}: {why}"), e.is::<NotListed>())
                 })
             }
-            Err(msg) => Err(msg),
+            Err(msg) => Err((msg, false)),
         };
-        if let Err(line) = outcome {
+        if let Err((line, unlisted)) = outcome {
             failed.push(line);
+            if unlisted {
+                break;
+            }
         }
     }
+    failed.extend(rest.map(|p| not_added(&p)));
     Ok(failed)
 }
 
@@ -856,6 +880,100 @@ mod tests {
         for bad in ["", "song.wav", "a\0b", "/no/such/file.wav"] {
             assert!(local_file(bad).is_err(), "{bad:?}");
         }
+    }
+
+    struct Dir(PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A folder holding `n` paths to one 0.1 s WAV of silence.
+    fn wavs(test: &str, n: usize) -> (Dir, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!("mosh-app-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.wav");
+        let data = [0u8; 9600];
+        let mut wav = Vec::new();
+        for part in [
+            b"RIFF".as_slice(),
+            &(36 + data.len() as u32).to_le_bytes(),
+            b"WAVEfmt ",
+            &16u32.to_le_bytes(),
+            &1u16.to_le_bytes(), // PCM
+            &1u16.to_le_bytes(), // mono
+            &48_000u32.to_le_bytes(),
+            &96_000u32.to_le_bytes(),
+            &2u16.to_le_bytes(),
+            &16u16.to_le_bytes(),
+            b"data",
+            &(data.len() as u32).to_le_bytes(),
+            &data,
+        ] {
+            wav.extend_from_slice(part);
+        }
+        std::fs::write(&path, wav).unwrap();
+        (Dir(dir), vec![path.display().to_string(); n])
+    }
+
+    /// The host's room, and the app's slot holding a guest session in it. No audio device opens.
+    async fn guest_in_slot(dir: &Dir) -> (Room, AppState) {
+        let ep = |key: &str| {
+            bind(
+                load_or_create_identity(&dir.0.join(key)).unwrap(),
+                Relays::Disabled,
+            )
+        };
+        let (host, ticket) = Room::host(ep("host.key").await.unwrap(), "host".into())
+            .await
+            .unwrap();
+        let guest = Room::join(ep("guest.key").await.unwrap(), &ticket, "guest".into())
+            .await
+            .unwrap();
+        let state = AppState::default();
+        *state.0.lock().await = Some(Active {
+            session: Arc::new(Session::start(guest, Output::None).await.unwrap()),
+            ticket: String::new(),
+            share_lock: Arc::default(),
+            tasks: Vec::new(),
+        });
+        (host, state)
+    }
+
+    #[tokio::test]
+    async fn a_batch_stops_at_the_first_entry_the_host_never_lists() {
+        let (dir, paths) = wavs("unlisted", 3);
+        let (host, state) = guest_in_slot(&dir).await;
+        host.leave().await;
+        let start = std::time::Instant::now();
+        let failed = enqueue_paths(&state, paths).await.unwrap();
+        assert!(failed[0].contains("did not list"), "{failed:?}");
+        assert_eq!(failed[1..], ["song.wav: not added", "song.wav: not added"]);
+        // One 5 s wait, not one per file.
+        assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_batch_stops_once_the_user_leaves_the_room() {
+        let (dir, paths) = wavs("left", 50);
+        let (host, state) = guest_in_slot(&dir).await;
+        let leave = async {
+            let mut rx = host.state();
+            rx.wait_for(|s| !s.queue.is_empty()).await.unwrap();
+            // Leave takes the session out of the slot first, as `close_room` does.
+            drop(state.0.lock().await.take());
+        };
+        let (failed, ()) = tokio::join!(enqueue_paths(&state, paths), leave);
+        let failed = failed.unwrap();
+        let queued = host.state().borrow().queue.len();
+        assert!(
+            !failed.is_empty() && failed.iter().all(|l| l == "song.wav: not added"),
+            "{failed:?}"
+        );
+        assert_eq!(queued + failed.len(), 50);
+        host.leave().await;
     }
 
     #[test]
