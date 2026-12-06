@@ -366,7 +366,8 @@ mod tests {
     fn only_a_snowflake_counts_as_an_app_id() {
         assert!(is_app_id("1234567890123456789"));
         assert!(is_app_id("12345678901234567"));
-        assert!(!is_app_id(super::super::DISCORD_APP_ID));
+        assert!(is_app_id(super::super::DISCORD_APP_ID));
+        assert!(!is_app_id("PASTE_DISCORD_APPLICATION_ID"));
         for bad in [
             "",
             "0",
