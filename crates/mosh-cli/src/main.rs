@@ -170,6 +170,13 @@ async fn run(room: Room, c: Common) -> Result<()> {
         }
     }
 
+    for path in &c.queue {
+        if let Err(e) = session.enqueue(path).await {
+            session.close().await;
+            return Err(e);
+        }
+    }
+
     let mut state = session.room().state();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
     let line = describe(&state.borrow_and_update());

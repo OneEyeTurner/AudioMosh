@@ -68,6 +68,28 @@ async fn publish_refuses_a_bad_label_before_sending_it() {
 }
 
 #[tokio::test]
+async fn publish_and_unpublish_leave_the_queue_source_to_the_queue() {
+    let (room, _ticket) = host().await;
+    let s = Session::start(room, Output::None).await.unwrap();
+    let queue = key(s.room().me(), SourceId::QUEUE.0);
+    assert!(
+        s.publish(SourceId::QUEUE, label("tone"), TONE)
+            .await
+            .is_err()
+    );
+    tokio::time::sleep(SETTLE).await;
+    assert!(!s.room().state().borrow().is_published(queue));
+    // Stands in for the queue task's own Publish.
+    s.room()
+        .intent(Intent::Publish(SourceId::QUEUE, label("song")));
+    wait_state(s.room(), |st| st.is_published(queue)).await;
+    assert!(s.unpublish(SourceId::QUEUE).await.is_err());
+    tokio::time::sleep(SETTLE).await;
+    assert!(s.room().state().borrow().is_published(queue));
+    s.close().await;
+}
+
+#[tokio::test]
 async fn publish_fails_when_the_host_never_lists_the_source() {
     let (room, _ticket) = host().await;
     let s = Session::start(room, Output::None).await.unwrap();

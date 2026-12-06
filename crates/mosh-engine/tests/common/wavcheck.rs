@@ -91,3 +91,30 @@ impl Wav {
         blocks.map(magnitude).sum::<f64>() / n as f64
     }
 }
+
+pub fn write_tone(path: &std::path::Path, hz: f64, secs: f64) {
+    let (pcm, channels, bits) = (1u16, 1u16, 16u16);
+    let block = channels * bits / 8;
+    let frames = (RATE * secs) as usize;
+    let data: Vec<u8> = (0..frames)
+        .flat_map(|i| {
+            let s = (std::f64::consts::TAU * hz * i as f64 / RATE).sin() * 0.5;
+            ((s * 32767.0) as i16).to_le_bytes()
+        })
+        .collect();
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data.len() as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(pcm.to_le_bytes());
+    b.extend(channels.to_le_bytes());
+    b.extend((RATE as u32).to_le_bytes());
+    b.extend((RATE as u32 * u32::from(block)).to_le_bytes());
+    b.extend(block.to_le_bytes());
+    b.extend(bits.to_le_bytes());
+    b.extend(b"data");
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend(data);
+    std::fs::write(path, b).unwrap();
+}

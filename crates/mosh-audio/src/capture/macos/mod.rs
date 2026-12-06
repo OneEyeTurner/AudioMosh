@@ -177,8 +177,8 @@ mod live {
 
     /// macOS has no null sink, so the tone plays out loud.
     #[test]
-    #[ignore = "plays a tone out loud when MOSH_TEST_TONE is set, and needs macOS 14.2 and audio \
-                capture permission"]
+    #[ignore = "plays a tone out loud: stop any screen share with audio, then run with \
+                MOSH_TEST_TONE=1; needs macOS 14.2 and audio capture permission"]
     fn captures_the_tone_of_afplay() {
         if std::env::var_os("MOSH_TEST_TONE").is_none() {
             println!("skipped: set MOSH_TEST_TONE to play the test tone out loud");

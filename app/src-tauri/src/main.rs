@@ -33,13 +33,16 @@ macro_rules! handler {
             commands::room_intent,
             commands::kick,
             commands::stats,
+            commands::enqueue_files,
             $($extra),*
         ]
     };
 }
 
 fn main() {
-    let builder = tauri::Builder::default().manage(commands::AppState::default());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(commands::AppState::default());
     #[cfg(debug_assertions)]
     let builder = builder
         .on_page_load(e2e::on_page_load)

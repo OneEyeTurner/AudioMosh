@@ -1,8 +1,9 @@
-//! Resampler settings that playback and capture share.
+//! Resampler settings that playback, capture and file decoding share.
 
 use rubato::{SincInterpolationParameters, SincInterpolationType, WindowFunction};
 
-/// Device rates the resamplers are built for. Blocks are 10 ms, so the rate also bounds the block size.
+/// Device and file rates the resamplers are built for. Blocks are 10 ms, so the rate also bounds
+/// the block size.
 pub(crate) const RATE_RANGE: std::ops::RangeInclusive<u32> = 8_000..=384_000;
 
 pub(crate) const SINC: SincInterpolationParameters = SincInterpolationParameters {

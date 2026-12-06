@@ -173,6 +173,13 @@ select.input { padding-right: 8px; }
   color: var(--red-text); font-size: 13px; overflow-wrap: anywhere;
 }
 
+.inline-warning {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--amber); background: var(--amber-bg);
+  color: var(--amber-text); font-size: 13px; overflow-wrap: anywhere;
+}
+.inline-warning > svg { flex: none; margin-top: 2px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;

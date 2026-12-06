@@ -5,6 +5,8 @@
   import StageCard from "./StageCard.svelte";
   import ListenControl from "./ListenControl.svelte";
   import ModePanel from "./ModePanel.svelte";
+  import QueuePanel from "./QueuePanel.svelte";
+  import DropTarget from "./DropTarget.svelte";
   import YourAudio from "./YourAudio.svelte";
   import StatusBar from "./StatusBar.svelte";
   import Icon from "./Icon.svelte";
@@ -24,12 +26,14 @@
       <main class="main">
         <StageCard />
         <ListenControl />
-        <ModePanel />
+        {#if store.view?.mode.kind !== "queue"}<ModePanel />{/if}
+        <QueuePanel />
       </main>
       <aside class="audio" aria-label="Your audio"><YourAudio /></aside>
     </div>
   </div>
   <StatusBar />
+  {#if store.dragging}<DropTarget />{/if}
 </div>
 
 <style>

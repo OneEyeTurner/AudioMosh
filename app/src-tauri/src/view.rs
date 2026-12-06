@@ -3,12 +3,8 @@
 //! Every string here came from a peer. The UI draws each one isolated.
 
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::room::{Mode, ModeKind, Reject, RoomState, SourceKind};
+use mosh_core::room::{HOST_IDX, Mode, ModeKind, Reject, RoomState, SourceKind};
 use serde::{Deserialize, Serialize};
-
-/// The host joins an empty room first, so it always holds index 0 and keeps it: the room ends
-/// when the host leaves. A guest has no other way to learn it, because the wire carries no host field.
-pub const HOST_IDX: MemberIdx = MemberIdx(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyView {

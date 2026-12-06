@@ -25,9 +25,13 @@ use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, v
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
+pub use self::queue::NotListed;
+use self::queue::Queue;
 use crate::Room;
 use crate::router::DropStats;
 use crate::wav::WavWriter;
+
+mod queue;
 
 const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
@@ -51,10 +55,10 @@ pub enum Output {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listen {
-    /// The room's stage, unless it is my own stream.
+    /// The room's stage, unless it is one of my live sources.
     Stage,
     Solo(StreamKey),
-    /// Every published stream except my own.
+    /// Every published stream except my live sources.
     Mix,
 }
 
@@ -80,7 +84,8 @@ pub struct SourceStopped {
     pub reason: String,
 }
 
-/// The streams to subscribe to for `listen`, in `StreamKey` order. Never my own.
+/// The streams to subscribe to for `listen`, in `StreamKey` order. Of my own streams, only my
+/// queue source.
 pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Vec<StreamKey> {
     let mut keys: Vec<StreamKey> = match listen {
         Listen::Stage => state.stage.into_iter().collect(),
@@ -95,13 +100,24 @@ pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Ve
             })
             .collect(),
     };
-    keys.retain(|k| k.member != me && state.is_published(*k));
+    keys.retain(|k| k.audible_to(me) && state.is_published(*k));
     keys.truncate(MAX_SUBSCRIPTIONS);
     keys
 }
 
 fn tone_ok(hz: f32) -> bool {
     (1.0..=21_845.0).contains(&hz)
+}
+
+/// The queue task sends on the queue source. A second sender would interleave its sequence
+/// numbers, and its unpublish would cut the queue task's track.
+fn not_queue(source: SourceId) -> Result<()> {
+    ensure!(
+        source != SourceId::QUEUE,
+        "source {} is reserved for the queue",
+        source.0
+    );
+    Ok(())
 }
 
 /// Stops its thread and waits for it when dropped.
@@ -422,6 +438,7 @@ pub struct Session {
     sent: Arc<AtomicU64>,
     received: Arc<AtomicU64>,
     tasks: [AbortOnDrop; 2],
+    queue: Queue,
 }
 
 /// Joins a thread-backed value without holding up a tokio worker.
@@ -441,6 +458,8 @@ impl Session {
         let gains = Gains::default();
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let received = Arc::new(AtomicU64::new(0));
+        let sent = Arc::<AtomicU64>::default();
+        let queue = Queue::start(room.clone(), sent.clone());
         let follow = tokio::spawn(follow(
             room.clone(),
             listen_rx,
@@ -467,22 +486,24 @@ impl Session {
             sources: Default::default(),
             stopped_tx,
             stopped: stopped.into(),
-            sent: Arc::default(),
+            sent,
             received,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
+            queue,
         })
     }
 
     /// Announces the source and waits until the host lists it, so the first frames are not dropped
     /// as unpublished, then streams `input` from its own thread. Publishing a source that already
     /// runs replaces it. Fails, and unpublishes the source again, when the host has not listed it
-    /// within 3 s.
+    /// within 3 s. Refuses the queue source.
     pub async fn publish(
         &self,
         source: SourceId,
         info: SourceInfo,
         input: SourceInput,
     ) -> Result<()> {
+        not_queue(source)?;
         // A guest that sends a label the host cannot decode is dropped for breaking the protocol.
         ensure!(
             valid_label(&info.label),
@@ -545,10 +566,21 @@ impl Session {
         Ok(())
     }
 
-    pub async fn unpublish(&self, source: SourceId) {
+    /// Refuses the queue source.
+    pub async fn unpublish(&self, source: SourceId) -> Result<()> {
+        not_queue(source)?;
         let mut sources = self.sources.lock().await;
         retire(sources.remove(&source)).await;
         self.room.intent(Intent::Unpublish(source));
+        Ok(())
+    }
+
+    /// Queues a local file: opens it off the async threads, sends its title and length to the
+    /// room, and returns once the host lists the entry. The path never leaves this machine. In
+    /// Queue mode the file plays when the entry reaches the head of the queue. Fails with
+    /// [`NotListed`] when the host does not list the entry in time.
+    pub async fn enqueue(&self, path: impl Into<PathBuf>) -> Result<()> {
+        self.queue.enqueue(&self.room, path.into()).await
     }
 
     /// Resolves when a published source stops for good: its capture died and the source
@@ -621,8 +653,10 @@ impl Session {
             sink,
             sources,
             tasks,
+            queue,
             ..
         } = self;
+        queue.stop().await;
         for mut task in tasks {
             task.0.abort();
             let _ = (&mut task.0).await;
@@ -752,6 +786,29 @@ mod tests {
         apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Queue), 0).unwrap();
         s.stage = None;
         assert!(subscription_set(&Listen::Stage, &s, ME).is_empty());
+    }
+
+    #[test]
+    fn my_queue_source_is_the_one_stream_of_mine_i_hear() {
+        let mut s = room();
+        let info = SourceInfo {
+            label: "song".into(),
+            kind: SourceKind::File,
+        };
+        apply(&mut s, ME, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        let entry = Intent::Enqueue {
+            title: "song".into(),
+            duration_ms: None,
+        };
+        apply(&mut s, ME, entry, 0).unwrap();
+        let mine = key(0, SourceId::QUEUE.0);
+        assert_eq!(s.stage, Some(mine));
+        assert_eq!(subscription_set(&Listen::Stage, &s, ME), [mine]);
+        assert_eq!(
+            subscription_set(&Listen::Mix, &s, ME),
+            [mine, key(1, 0), key(1, 3), key(2, 1)]
+        );
     }
 
     #[test]

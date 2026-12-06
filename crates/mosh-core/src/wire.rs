@@ -137,6 +137,17 @@ pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     (1..=max).contains(&n) && !s.chars().any(|c| c.is_control() || breaks_text(c))
 }
 
+/// `s` without the characters `text_ok` refuses, trimmed and cut to `max` characters. Empty when
+/// nothing is left, so a caller picks its own fallback. Use it on text that comes from a file or
+/// another program before it goes into a title or label.
+pub fn clean_text(s: &str, max: usize) -> String {
+    let kept: String = s
+        .chars()
+        .filter(|c| !c.is_control() && !breaks_text(*c))
+        .collect();
+    kept.trim().chars().take(max).collect()
+}
+
 fn breaks_text(c: char) -> bool {
     matches!(
         c,
@@ -424,6 +435,16 @@ mod tests {
             source: SourceId(s),
         }
     }
+    #[test]
+    fn clean_text_keeps_only_what_text_ok_accepts() {
+        assert_eq!(clean_text("  a\u{0}b\n\u{202E}c\u{2066} ", 10), "abc");
+        assert_eq!(clean_text("\u{202E}\t ", 10), "", "nothing left");
+        assert_eq!(clean_text("שלום 🎵", 10), "שלום 🎵", "marks and emoji stay");
+        let long = clean_text(&"é".repeat(300), MAX_TITLE_CHARS);
+        assert_eq!(long.chars().count(), MAX_TITLE_CHARS);
+        assert!(text_ok(&long, MAX_TITLE_CHARS));
+    }
+
     fn sample_state() -> RoomState {
         let mut s = RoomState::default();
         join(&mut s, PeerId([1; 32]), "ann".into()).unwrap();
