@@ -278,8 +278,10 @@ async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
     h.close().await;
     let w = wavcheck::read(&wav);
     let (song, share) = (w.amplitude_at(440.0), w.amplitude_at(660.0));
+    // The 20-cycle blocks leak about 4% of the song into the 660 Hz reading. A share the owner
+    // heard would read about as loud as the song.
     assert!(
-        song > 0.05 && share < 0.005,
+        song > 0.05 && share < song / 10.0,
         "song {song:.4}, live share {share:.4}"
     );
 }
