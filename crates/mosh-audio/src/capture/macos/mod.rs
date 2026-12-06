@@ -33,7 +33,7 @@ impl Handle {
 
 fn check_os() -> Result<(), CaptureError> {
     let (major, minor) = hal::os_version();
-    if supports_process_tap(major, minor) {
+    if supports_process_tap(major, minor) && hal::tap_supported() {
         Ok(())
     } else {
         Err(CaptureError::Unsupported)
@@ -137,6 +137,15 @@ mod tests {
             Err(CaptureError::Backend(why)) => assert!(why.contains("audio processes"), "{why}"),
             Err(other) => panic!("{other}"),
         }
+    }
+
+    /// The tap calls are found by name at run time, so they must resolve exactly where the OS has
+    /// them: a lookup that failed on macOS 14.2 or later would turn every capture into
+    /// `Unsupported`.
+    #[test]
+    fn tap_calls_resolve_where_the_os_has_them() {
+        let (major, minor) = hal::os_version();
+        assert_eq!(supports_process_tap(major, minor), hal::tap_supported());
     }
 
     /// Builds a global tap and its aggregate device, then tries to start IO, on the CI runner.

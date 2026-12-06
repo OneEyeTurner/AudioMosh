@@ -6,12 +6,11 @@ use super::model::{Identity, Plan, status_text};
 use crate::capture::CaptureError;
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyClass, AnyObject};
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_audio::{
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
-    AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
-    AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
+    AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, CATapDescription, kAudioAggregateDeviceIsPrivateKey,
     kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceMainSubDeviceKey,
@@ -32,11 +31,11 @@ use objc2_foundation::{
     NSArray, NSDictionary, NSNumber, NSProcessInfo, NSString, NSUUID, ns_string,
 };
 use std::ffi::{CStr, c_void};
-use std::mem::{MaybeUninit, size_of};
+use std::mem::{MaybeUninit, size_of, transmute};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 pub type Object = AudioObjectID;
 
@@ -237,20 +236,63 @@ pub fn os_version() -> (isize, isize) {
     (v.majorVersion, v.minorVersion)
 }
 
+type CreateTap = unsafe extern "C-unwind" fn(Option<&CATapDescription>, *mut Object) -> i32;
+type DestroyTap = unsafe extern "C-unwind" fn(Object) -> i32;
+
+/// The two Core Audio calls that arrived in macOS 14.2. They are looked up by name when first
+/// needed, not linked: a binary that names them fails to start on an older macOS, before any
+/// version check could run.
+struct TapApi {
+    create: CreateTap,
+    destroy: DestroyTap,
+}
+
+fn tap_api() -> Result<&'static TapApi, CaptureError> {
+    static API: OnceLock<Option<TapApi>> = OnceLock::new();
+    API.get_or_init(|| {
+        let find = |name: &CStr| {
+            // SAFETY: `dlsym` reads the NUL-terminated name and searches the images already
+            // loaded, CoreAudio among them. A name it lacks gives null.
+            NonNull::new(unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) })
+        };
+        let create = find(c"AudioHardwareCreateProcessTap")?;
+        let destroy = find(c"AudioHardwareDestroyProcessTap")?;
+        // `CATapDescription` is looked up by name too: objc2 resolves a class when it is first
+        // used, and panics if the system lacks it.
+        AnyClass::get(c"CATapDescription")?;
+        // SAFETY: macOS 14.2 and later export these names with exactly these C signatures.
+        Some(unsafe {
+            TapApi {
+                create: transmute::<*mut c_void, CreateTap>(create.as_ptr()),
+                destroy: transmute::<*mut c_void, DestroyTap>(destroy.as_ptr()),
+            }
+        })
+    })
+    .as_ref()
+    .ok_or(CaptureError::Unsupported)
+}
+
+/// Whether this macOS has the process tap calls.
+pub fn tap_supported() -> bool {
+    tap_api().is_ok()
+}
+
 pub struct Tap {
     pub id: Object,
+    api: &'static TapApi,
 }
 
 impl Drop for Tap {
     fn drop(&mut self) {
-        // SAFETY: `id` came from `AudioHardwareCreateProcessTap` and is destroyed only here. A
-        // failure leaves nothing to do, so the status is dropped.
-        let _ = unsafe { AudioHardwareDestroyProcessTap(self.id) };
+        // SAFETY: `id` came from `api.create` and is destroyed only here. A failure leaves
+        // nothing to do, so the status is dropped.
+        let _ = unsafe { (self.api.destroy)(self.id) };
     }
 }
 
 /// A stereo mixdown of `plan`'s processes, or of all the others. Also returns the tap's UID.
 pub fn create_tap(plan: &Plan) -> Result<(Tap, Retained<NSString>), CaptureError> {
+    let api = tap_api()?;
     pooled(|| {
         let numbers: Vec<_> = plan.objects.iter().map(|&o| NSNumber::new_u32(o)).collect();
         let list = NSArray::from_retained_slice(&numbers);
@@ -272,7 +314,7 @@ pub fn create_tap(plan: &Plan) -> Result<(Tap, Retained<NSString>), CaptureError
         };
         let mut id: Object = 0;
         // SAFETY: `desc` is a valid description and `id` a live out slot.
-        let status = unsafe { AudioHardwareCreateProcessTap(Some(&desc), &mut id) };
+        let status = unsafe { (api.create)(Some(&desc), &mut id) };
         if status != 0 {
             return Err(CaptureError::Backend(format!(
                 "creating the process tap failed: {}. macOS may be refusing audio capture: check \
@@ -280,7 +322,7 @@ pub fn create_tap(plan: &Plan) -> Result<(Tap, Retained<NSString>), CaptureError
                 status_text(status)
             )));
         }
-        Ok((Tap { id }, uuid))
+        Ok((Tap { id, api }, uuid))
     })
 }
 
