@@ -110,7 +110,7 @@ P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parall
 
 - [ ] Depends on: P6, P7.
 - [ ] Files: `.claude/skills/verify/**`.
-- [ ] Change: a project skill that builds the app and the CLI, routes playback into a null sink, refuses to run while a Discord share is live, drives the app through the P7 debug hook against a `mosh` peer, records what the app hears, and screenshots the app window.
+- [ ] Change: a project skill that builds the app and the CLI, never plays sound (the app and the CLI record to WAV or play to no output at all, which is stricter than a null sink), refuses to run while a Discord share is live, drives the app through the P7 debug hook against a `mosh` peer, records what the app hears, and screenshots the app window.
 - [ ] Result: one documented run proves host, join, share and hear on this machine.
 - [ ] Unit: n/a.
 - [ ] Live: the skill's own run, with its report quoted in the PR.
