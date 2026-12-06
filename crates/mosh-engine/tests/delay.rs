@@ -23,7 +23,8 @@ async fn burst_delay_is_inside_the_playout_target() {
     let host = Session::start(host_room, Output::None).await.unwrap();
     let guest_room = guest(&ticket, "g").await;
     let path = std::env::temp_dir().join(format!("mosh-delay-{}.wav", std::process::id()));
-    // The WAV thread starts a few hundred microseconds after this instant.
+    // The WAV's clock starts when `Session::start` is called, right after this instant, however
+    // long the file and its writer thread take to start.
     let t0 = Instant::now();
     let guest = Session::start(guest_room, Output::Wav(path.clone()))
         .await

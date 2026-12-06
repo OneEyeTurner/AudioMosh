@@ -199,7 +199,10 @@ enum Sink {
 }
 
 impl Sink {
-    fn open(output: Output) -> Result<Sink> {
+    /// `requested` is when the output was asked for. A WAV's clock starts there, so the time the
+    /// file and its writer thread take to start is silence at the start of the file, not a shift
+    /// of every block after it.
+    fn open(output: Output, requested: Instant) -> Result<Sink> {
         match output {
             Output::None => Ok(Sink::None),
             Output::Device(device) => {
@@ -234,7 +237,7 @@ impl Sink {
                 let worker = {
                     let stats = stats.clone();
                     Worker::spawn("mosh-wav", move |stop| {
-                        wav_loop(mixer, rx, wav, &stats, stop, Instant::now())
+                        wav_loop(mixer, rx, wav, &stats, stop, requested)
                     })?
                 };
                 Ok(Sink::Wav {
@@ -456,8 +459,9 @@ impl Session {
     /// Must run inside a tokio runtime. Opens the output on a blocking thread. Listens to the
     /// stage until [`Session::listen`] says otherwise.
     pub async fn start(room: Room, output: Output) -> Result<Session> {
+        let requested = Instant::now();
         let room = Arc::new(room);
-        let sink = tokio::task::spawn_blocking(move || Sink::open(output))
+        let sink = tokio::task::spawn_blocking(move || Sink::open(output, requested))
             .await
             .context("the audio thread died")??;
         let (sink, sink_rx) = watch::channel(Arc::new(sink));
@@ -628,7 +632,8 @@ impl Session {
     /// Switches where received audio plays while the session runs. The new output opens on a
     /// blocking thread before the old one closes, so a failure leaves the old one playing.
     pub async fn set_output(&self, output: Output) -> Result<()> {
-        let sink = tokio::task::spawn_blocking(move || Sink::open(output))
+        let requested = Instant::now();
+        let sink = tokio::task::spawn_blocking(move || Sink::open(output, requested))
             .await
             .context("the audio thread died")??;
         // `follow` subscribes the new sink and sends it the gains.
@@ -852,10 +857,33 @@ mod tests {
         false
     }
 
+    /// Time spent creating the file and starting the writer must be silence at the start of the
+    /// WAV, not a shift of every block after it, or a test that times audio by the file misreads.
+    #[test]
+    fn a_wav_clock_starts_when_the_output_was_asked_for() {
+        let path = std::env::temp_dir().join(format!("mosh-clock-{}.wav", std::process::id()));
+        // As if creating the file had taken 2 s.
+        let requested = Instant::now() - Duration::from_secs(2);
+        let sink = Sink::open(Output::Wav(path.clone()), requested).unwrap();
+        let held_secs = || {
+            let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+            len.saturating_sub(44) as f64 / (4.0 * f64::from(SAMPLE_RATE))
+        };
+        // The writer renders the 2 s it missed at once. Started late, it would hold 1.5 s at most.
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while held_secs() < 2.0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let held = held_secs();
+        drop(sink);
+        std::fs::remove_file(&path).unwrap();
+        assert!(held >= 2.0, "the WAV held {held:.2} s after 1.5 s");
+    }
+
     #[test]
     fn a_packet_that_arrives_after_its_unsubscribe_makes_no_player() {
         let path = std::env::temp_dir().join(format!("mosh-late-{}.wav", std::process::id()));
-        let sink = Sink::open(Output::Wav(path.clone())).unwrap();
+        let sink = Sink::open(Output::Wav(path.clone()), Instant::now()).unwrap();
         let mut packets = Vec::new();
         Sender::new(0).push(&[0.1; 2 * FRAME_LEN], |seq, p| {
             packets.push((seq, p.to_vec()))
