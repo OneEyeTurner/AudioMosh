@@ -215,6 +215,27 @@ async fn a_guests_file_plays_to_the_host_and_the_path_stays_home() {
     g.close().await;
 }
 
+/// A full command queue drops a guest's `TrackEnded`. The owner must send it again, or the
+/// finished track holds the head until someone skips.
+#[tokio::test]
+async fn a_lost_track_end_is_sent_again() {
+    let dir = Dir::new("lost-end");
+    let (h, ticket) = host().await;
+    h.intent(Intent::SetMode(ModeKind::Queue));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("short.wav", 440.0, 0.3)).await.unwrap();
+    sent_over(&g, 0, "the file never played").await;
+    // The test runtime has one thread, so blocking it stops the guest's control task from
+    // draining the full queue while the playback thread, which runs on its own, ends the track.
+    // A slow runner can end the track after the block, which only makes the test pass weakly.
+    while g.room().subscribe(Vec::new()) {}
+    std::thread::sleep(Duration::from_millis(1500));
+    wait_state(&h, |st| st.queue.is_empty()).await;
+    g.close().await;
+}
+
 #[tokio::test]
 async fn a_file_that_cannot_play_is_refused_before_anything_is_sent() {
     let dir = Dir::new("bad");
