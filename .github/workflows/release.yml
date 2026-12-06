@@ -1,5 +1,7 @@
 name: release
 
+# AudioMosh: a vX.Y.Z tag builds every OS and attaches the files and latest.json to a draft
+# release. Installed apps see nothing until the owner publishes it. See docs/releasing.md.
 on:
   push:
     tags: ['v*']
@@ -11,100 +13,41 @@ on:
         options: [all, ubuntu-24.04, macos-latest, windows-latest]
         default: all
 
-# Build jobs only read the repo. The release job below is the one place that writes.
+# Building only reads the repo. The release job below is the one place that writes.
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  build:
-    name: build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    env:
-      # ubuntu-24.04 is the oldest runner whose PipeWire headers build the pipewire crate. 22.04 ships
-      # 0.3.48, and libspa 0.10 fails to compile against it.
-      BUNDLE: ${{ fromJSON('{"ubuntu-24.04":"appimage","macos-latest":"dmg","windows-latest":"nsis"}')[matrix.os] }}
-      EXT: ${{ fromJSON('{"ubuntu-24.04":"AppImage","macos-latest":"dmg","windows-latest":"exe"}')[matrix.os] }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # A manual run can pick one OS to check a single build quickly.
-        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest","windows-latest"]') }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check the tag matches the workspace version
-        # One failed build already blocks the release, and Windows checks Cargo.toml out with CRLF.
-        if: github.ref_type == 'tag' && runner.os == 'Linux'
-        shell: bash
-        run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml)
-          [ -n "$version" ] || { echo "::error::no workspace version in Cargo.toml"; exit 1; }
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match workspace version v$version"
-            exit 1
-          fi
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      # Keep this list in step with ci.yml.
-      - name: Install Linux system packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
-            libayatana-appindicator3-dev libpipewire-0.3-dev libspa-0.2-dev libopus-dev \
-            libasound2-dev pkg-config cmake clang libclang-dev
-      - name: Install cmake (macOS)
-        if: runner.os == 'macOS'
-        run: brew list cmake >/dev/null 2>&1 || brew install cmake
-      - name: Install cmake (Windows)
-        if: runner.os == 'Windows'
-        run: choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y --no-progress
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build ${{ env.BUNDLE }}
-        working-directory: app
-        run: |
-          npm ci
-          npm run tauri build -- --bundles ${{ env.BUNDLE }}
-      # linuxdeploy's built-in excludelist keeps libpipewire-0.3 and libasound out of the AppImage.
-      # PipeWire's client library and SPA plugins must come from the host, next to the daemon
-      # of the same version, so fail the build if a future linuxdeploy bundles them.
-      - name: Check the AppImage leaves PipeWire to the host
-        if: runner.os == 'Linux'
-        run: |
-          appimage=$(ls target/release/bundle/appimage/*.AppImage)
-          "$appimage" --appimage-extract >/dev/null
-          find squashfs-root -type f -o -type l | sort > appimage-files.txt
-          wc -l appimage-files.txt
-          ldd squashfs-root/usr/bin/audiomosh-app | grep -E 'pipewire|not found' || true
-          if grep -E 'libpipewire|libspa-|/spa-0\.2/' appimage-files.txt; then
-            echo "::error::the AppImage bundles PipeWire files"
-            exit 1
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AudioMosh-${{ env.BUNDLE }}
-          path: target/release/bundle/${{ env.BUNDLE }}/*.${{ env.EXT }}
-          if-no-files-found: error
+  bundle:
+    uses: ./.github/workflows/bundle.yml
+    with:
+      channel: prod
+      os: ${{ inputs.os || 'all' }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-  # A tag attaches the files to a draft release. A manual run stops after the artifacts above.
+  # A manual run stops at the artifacts above. The run's AudioMosh-prod artifact holds what a tag
+  # would attach, latest.json included.
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: bundle
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: AudioMosh-prod
           path: dist
-          merge-multiple: true
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "AudioMosh $GITHUB_REF_NAME"
+        run: |
+          ls -l dist
+          # A tag with a hyphen, such as v0.3.0-rc.1, makes a prerelease, which never becomes the
+          # latest release that installed apps read.
+          pre=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then pre=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${pre[@]}" \
+            --generate-notes --title "AudioMosh $GITHUB_REF_NAME"

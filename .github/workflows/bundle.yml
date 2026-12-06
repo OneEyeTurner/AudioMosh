@@ -1,0 +1,213 @@
+name: bundle
+
+# Builds, signs and verifies the installers and updater files of one channel. release.yml calls it
+# for a version tag (AudioMosh), dev.yml for each push to main (AudioMosh Dev). See
+# docs/releasing.md.
+#
+# The build jobs never see the release key. They run npm, Vite and every crate's build script, so
+# they sign with a throwaway key and drop its .sig files. The sign job, which runs none of that
+# code, signs the collected files with the release key and checks every signature.
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: prod or dev
+        type: string
+        required: true
+      os:
+        description: all, or the one runner to build on
+        type: string
+        default: all
+    secrets:
+      # Optional here, so the prepare job can explain a missing secret.
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+    outputs:
+      version:
+        description: The version the build carries
+        value: ${{ jobs.prepare.outputs.version }}
+      tag:
+        description: The release the files belong to (vX.Y.Z or dev)
+        value: ${{ jobs.prepare.outputs.tag }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Installed apps install only updates signed by the key whose public half is in tauri.conf.json.
+  # Stop before any build when the key is missing or the public key is still the placeholder.
+  prepare:
+    name: check the signing key and pick the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the signing secret and the public key
+        env:
+          SIGNING_KEY_SET: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          SIGNING_PASSWORD_SET: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+        run: .github/scripts/check-signing.sh
+      - name: Pick the version
+        id: version
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: .github/scripts/channel-version.sh | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.os }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    env:
+      # ubuntu-24.04 is the oldest runner whose PipeWire headers build the pipewire crate. 22.04 ships
+      # 0.3.48, and libspa 0.10 fails to compile against it. macOS builds the .app too, because the
+      # updater archive is made from it and a dmg-only build skips it.
+      BUNDLES: ${{ fromJSON('{"ubuntu-24.04":"appimage","macos-latest":"app,dmg","windows-latest":"nsis"}')[matrix.os] }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ inputs.os != 'all' && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest","windows-latest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # Keep this list in step with ci.yml.
+      - name: Install Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libpipewire-0.3-dev libspa-0.2-dev libopus-dev \
+            libasound2-dev pkg-config cmake clang libclang-dev
+      - name: Install cmake (macOS)
+        if: runner.os == 'macOS'
+        run: brew list cmake >/dev/null 2>&1 || brew install cmake
+      - name: Install cmake (Windows)
+        if: runner.os == 'Windows'
+        run: choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y --no-progress
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install npm packages
+        working-directory: app
+        run: npm ci
+      # The bundler refuses to write updater files without a key, and its .sig files are thrown
+      # away below. It only warns that this key does not match plugins.updater.pubkey, which the
+      # app keeps: the sign job signs with the matching key.
+      - name: Make a throwaway signing key
+        shell: bash
+        working-directory: app
+        run: |
+          npx tauri signer generate --ci -w "$RUNNER_TEMP/throwaway.key" > /dev/null
+          echo "TAURI_SIGNING_PRIVATE_KEY=$RUNNER_TEMP/throwaway.key" >> "$GITHUB_ENV"
+          echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
+      # The version goes in through a config file, which needs no quoting on any runner's shell.
+      # AudioMosh Dev adds tauri.dev.conf.json: its own name, identifier, data and endpoint.
+      - name: Build ${{ env.BUNDLES }}
+        shell: bash
+        working-directory: app
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          if [ "$CHANNEL" = dev ]; then
+            jq --arg v "$VERSION" '. + {version: $v}' src-tauri/tauri.dev.conf.json > src-tauri/build.conf.json
+          else
+            jq -n --arg v "$VERSION" '{version: $v}' > src-tauri/build.conf.json
+          fi
+          cat src-tauri/build.conf.json
+          npm run tauri build -- --bundles "$BUNDLES" --config src-tauri/build.conf.json
+      # linuxdeploy's built-in excludelist keeps libpipewire-0.3 and libasound out of the AppImage.
+      # PipeWire's client library and SPA plugins must come from the host, next to the daemon
+      # of the same version, so fail the build if a future linuxdeploy bundles them.
+      - name: Check the AppImage leaves PipeWire to the host
+        if: runner.os == 'Linux'
+        run: |
+          appimage=$(ls target/release/bundle/appimage/*.AppImage)
+          "$appimage" --appimage-extract >/dev/null
+          find squashfs-root -type f -o -type l | sort > appimage-files.txt
+          wc -l appimage-files.txt
+          ldd squashfs-root/usr/bin/audiomosh-app | grep -E 'pipewire|not found' || true
+          if grep -E 'libpipewire|libspa-|/spa-0\.2/' appimage-files.txt; then
+            echo "::error::the AppImage bundles PipeWire files"
+            exit 1
+          fi
+      # One flat folder per OS: what friends download, and the updater files. Apps update from the
+      # AppImage, the NSIS installer and the macOS .app archive. The throwaway .sig files stay behind.
+      - name: Collect the release files
+        shell: bash
+        run: |
+          b=target/release/bundle
+          mkdir release
+          case "$RUNNER_OS" in
+            Linux) cp "$b"/appimage/*.AppImage release/ ;;
+            Windows) cp "$b"/nsis/*-setup.exe release/ ;;
+            macOS)
+              cp "$b"/dmg/*.dmg release/
+              # Tauri names the archive after the app alone. Name it like the dmg, so every
+              # release file carries its version and architecture.
+              name=$(basename "$b"/dmg/*.dmg .dmg)
+              cp "$b"/macos/*.app.tar.gz "release/$name.app.tar.gz" ;;
+          esac
+          # Download URLs carry the file names, so "AudioMosh Dev_..." becomes "AudioMosh_Dev_...".
+          for f in release/*; do
+            case $f in *' '*) mv "$f" "${f// /_}" ;; esac
+          done
+          ls -l release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.os }}
+          path: release/*
+          if-no-files-found: error
+
+  sign:
+    name: sign and verify the updater files
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # Only the Tauri CLI runs beside the key: no package's install script, no build.
+      - name: Install the Tauri CLI
+        run: npm --prefix app ci --ignore-scripts
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unsigned-*
+          path: dist
+          merge-multiple: true
+      - name: Sign the updater files
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: .github/scripts/sign-updates.sh dist "$VERSION"
+      # Every signature must verify against plugins.updater.pubkey and name this version. A run
+      # that built all three platforms also writes latest.json.
+      - name: Verify the signatures and write latest.json
+        env:
+          PARTIAL: ${{ inputs.os != 'all' && '1' || '' }}
+        run: .github/scripts/updater-manifest.sh dist "$GITHUB_REPOSITORY" "$VERSION" "$TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioMosh-${{ inputs.channel }}
+          path: dist/*
+          if-no-files-found: error

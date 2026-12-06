@@ -1,14 +1,20 @@
 <script lang="ts">
   import { store } from "./store.svelte";
+  import { updater } from "./updater.svelte";
   import Wordmark from "./Wordmark.svelte";
 
   let ticket = $state("");
-  const busy = $derived(store.phase === "connecting");
+  // An installing update restarts the app in a moment, which would cut a new room short.
+  const installing = $derived(updater.state.phase.kind === "installing");
+  const busy = $derived(store.phase === "connecting" || installing);
 </script>
 
 <div class="lobby">
-  <form class="card panel" onsubmit={(e) => { e.preventDefault(); void store.join(ticket); }}>
-    <Wordmark large />
+  <form class="card panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>
+    <div class="brand">
+      <Wordmark large />
+      {#if updater.channel === "dev"}<span class="chip dev" data-testid="dev-badge" title="AudioMosh Dev follows main. It joins rooms only with other dev builds.">Dev</span>{/if}
+    </div>
     <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>
 
     <label class="field">
@@ -17,7 +23,7 @@
     </label>
 
     <button type="button" class="btn btn-primary big" data-testid="host-button" disabled={busy} onclick={() => void store.host()}>
-      {#if busy}<span class="spinner"></span> Connecting{:else}Host a room{/if}
+      {#if store.phase === "connecting"}<span class="spinner"></span> Connecting{:else}Host a room{/if}
     </button>
 
     <div class="or"><span>or join a friend</span></div>
@@ -39,6 +45,7 @@
 
     {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
     {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
+    {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
   </form>
 </div>
 
@@ -54,6 +61,9 @@
   .field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; font-size: 13px; }
   .big { min-height: 40px; }
   .mono { font-family: var(--mono); }
+  .version { font-size: 12px; text-align: center; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .dev { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 4px 0; }
   .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
   .notice {

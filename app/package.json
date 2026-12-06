@@ -6,11 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "svelte-check --tsconfig ./tsconfig.json && vite build",
+    "test": "node --test \"src/lib/*.test.ts\"",
     "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.12.0",
     "@tauri-apps/plugin-dialog": "~2.8.4",
+    "@tauri-apps/plugin-process": "~2.4.0",
+    "@tauri-apps/plugin-updater": "~2.14.1",
     "svelte": "^5.60.2"
   },
   "devDependencies": {

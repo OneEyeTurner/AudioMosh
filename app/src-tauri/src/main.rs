@@ -4,6 +4,7 @@
 mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
+mod update;
 mod view;
 
 use std::time::Duration;
@@ -34,6 +35,7 @@ macro_rules! handler {
             commands::kick,
             commands::stats,
             commands::enqueue_files,
+            update::update_info,
             $($extra),*
         ]
     };
@@ -42,7 +44,13 @@ macro_rules! handler {
 fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
         .manage(commands::AppState::default());
+    // An install that cannot update itself never loads the updater, so no call can reach it.
+    let builder = match update::current_blocker() {
+        None => builder.plugin(tauri_plugin_updater::Builder::new().build()),
+        Some(_) => builder,
+    };
     #[cfg(debug_assertions)]
     let builder = builder
         .on_page_load(e2e::on_page_load)

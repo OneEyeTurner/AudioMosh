@@ -12,12 +12,13 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "~2.8"
+tauri-plugin-process = "~2.4"
+tauri-plugin-updater = "~2.14"
 mosh-core.workspace = true
 mosh-audio.workspace = true
 mosh-engine.workspace = true
 serde.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
-
-[dev-dependencies]
+# `generate_context!` writes the `plugins` config from tauri.conf.json as serde_json values.
 serde_json = "1"
