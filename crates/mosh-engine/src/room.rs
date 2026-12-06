@@ -111,6 +111,7 @@ impl Room {
             events: events_tx,
             started: Instant::now(),
             next_session: LOCAL_SESSION,
+            intent_buckets: Default::default(),
         };
         let room = Room {
             me,
@@ -166,7 +167,9 @@ impl Room {
         self.state.clone()
     }
 
-    /// Fire and forget. A refusal arrives as [`RoomEvent::Rejected`].
+    /// Fire and forget. A guest drops the intent when its command queue is full, and the host drops
+    /// a guest's intents over their rate limit, both silently. A refusal arrives as
+    /// [`RoomEvent::Rejected`].
     pub fn intent(&self, intent: Intent) {
         match &self.backend {
             Backend::Host { cmd, .. } => {

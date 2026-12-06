@@ -118,6 +118,10 @@ impl Router {
         self.drops.malformed.fetch_add(1, Relaxed);
     }
 
+    pub fn count_intent_limited(&self) {
+        self.drops.intents_rate_limited.fetch_add(1, Relaxed);
+    }
+
     pub fn forget_member(&self, who: MemberIdx) {
         self.buckets.lock().unwrap().retain(|k, _| k.member != who);
     }

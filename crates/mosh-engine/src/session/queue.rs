@@ -241,8 +241,9 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
         }
         let mine = matches!(head, Head::Play(_));
         match head {
-            // A full command queue can drop the thread's `TrackEnded`. The reducer ignores an
-            // end for anything but my head, so a repeat is harmless.
+            // A full command queue or the host's intent limit can drop the thread's
+            // `TrackEnded`. The reducer ignores an end for anything but my head, so a repeat
+            // is harmless.
             Head::Play(t) if playing.as_ref().is_some_and(|(_, w)| w.finished()) => {
                 room.intent(Intent::TrackEnded(t.id));
             }

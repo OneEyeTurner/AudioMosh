@@ -1,6 +1,6 @@
 //! Host side: accept loop, handshake, and the actor that owns the room state.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,11 +9,11 @@ use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::room::{Intent, Reject, RoomState, apply, join, leave, tick};
-use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, RoomSecret, parse_datagram};
+use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, MAX_QUEUE, RoomSecret, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
-use crate::router::{Out, Router, Sink};
+use crate::router::{Bucket, Out, Router, Sink};
 use crate::{RoomEvent, now_ms_since};
 
 /// A new connection must deliver its `Hello` within this time.
@@ -30,6 +30,9 @@ const CLOSE_PROTOCOL: u32 = 2;
 pub(crate) const CLOSE_KICKED: u32 = 3;
 const CLOSE_ROOM_ENDED: u32 = 4;
 const CLOSE_REPLACED: u32 = 5;
+// The burst fits a MAX_QUEUE batch (~800/s on loopback); 20/s outpaces clicks and queue playback.
+const INTENT_RATE: f64 = 20.0;
+const INTENT_BURST: f64 = MAX_QUEUE as f64 + 50.0;
 
 /// The host's own member always uses session 0. Guests start at 1.
 pub(crate) const LOCAL_SESSION: u64 = 0;
@@ -83,6 +86,9 @@ pub(crate) struct Actor {
     pub events: mpsc::Sender<RoomEvent>,
     pub started: Instant,
     pub next_session: u64,
+    /// Guests' intent limits. A bucket outlives its member, so a guest that leaves and rejoins at
+    /// the same index cannot refill its burst.
+    pub intent_buckets: HashMap<MemberIdx, Bucket>,
 }
 
 impl Actor {
@@ -151,6 +157,17 @@ impl Actor {
                 intent,
             } => {
                 if !self.is_current(who, session) {
+                    return;
+                }
+                let now = Instant::now();
+                let allowed = who == self.me
+                    || self
+                        .intent_buckets
+                        .entry(who)
+                        .or_insert_with(|| Bucket::new(INTENT_RATE, INTENT_BURST, now))
+                        .take(now);
+                if !allowed {
+                    self.router.count_intent_limited();
                     return;
                 }
                 if let Err(reject) = apply(&mut self.state, who, intent, now_ms) {
