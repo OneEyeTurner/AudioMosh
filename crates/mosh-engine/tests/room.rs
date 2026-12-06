@@ -149,7 +149,7 @@ async fn refused_intent_comes_back_as_event() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ev, RoomEvent::Rejected(Reject::QueueEmpty));
+    assert_eq!(ev, RoomEvent::Rejected(Reject::WrongMode));
 }
 
 #[tokio::test]

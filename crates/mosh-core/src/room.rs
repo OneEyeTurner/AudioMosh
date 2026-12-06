@@ -16,6 +16,10 @@ use crate::wire::{
     name_key, text_ok, valid_label, valid_name,
 };
 
+/// The host joins an empty room first, so it always holds index 0 and keeps it: the room ends
+/// when the host leaves. A guest has no other way to learn it, because the wire carries no host field.
+pub const HOST_IDX: MemberIdx = MemberIdx(0);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceKind {
     Apps,
@@ -286,9 +290,17 @@ pub fn apply(
             }
             Intent::RemoveQueued(id) => {
                 let at = s.queue.iter().position(|e| e.id == id);
-                s.queue.remove(at.ok_or(Reject::UnknownQueueEntry(id))?);
+                let at = at.ok_or(Reject::UnknownQueueEntry(id))?;
+                if s.queue[at].owner != from && from != HOST_IDX {
+                    return Err(Reject::NotYours);
+                }
+                s.queue.remove(at);
             }
+            // Outside Queue mode nothing plays, so the head is only the next entry waiting.
             Intent::Skip => {
+                if s.mode != Mode::Queue {
+                    return Err(Reject::WrongMode);
+                }
                 if s.queue.is_empty() {
                     return Err(Reject::QueueEmpty);
                 }
