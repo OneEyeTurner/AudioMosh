@@ -11,7 +11,9 @@ jobs:
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick tesseract-ocr >/dev/null && tesseract --version | head -1
       - name: candidates and random rate
+        shell: bash
         run: |
+          set +e +o pipefail
           export OMP_THREAD_LIMIT=1
           T='mosh[1il|][a-z0-9]{16,}'
           one() { # one <body> <pt> <scheme> <file>
@@ -20,12 +22,12 @@ jobs:
             convert "$4" -resize 200% -colorspace gray png:- | tesseract - - --psm 11 2>/dev/null | grep -Eiq "$T"
           }
           export -f one; export T
-          cand() { b=$(printf 'audiomosh canary %s' "$1" | sha256sum | cut -c1-64 | xxd -r -p | base32 | tr -d '=' | tr 'A-Z' 'a-z' | cut -c1-44); n=0
+          cand() { b=$(python3 -c 'import base64,hashlib,sys; print(base64.b32encode(hashlib.sha256(b"audiomosh canary "+sys.argv[1].encode()).digest()).decode().lower()[:44])' "$1"); n=0
             for pt in 12 13 14; do for sc in dark light; do one "$b" $pt $sc "/tmp/c$1-$pt-$sc.png" && n=$((n+1)); done; done; echo "seed=$1 pass=$n/6 body=$b"; }
           export -f cand
           seq 0 59 | xargs -P 4 -I{} bash -c 'cand {}' | sort -t= -k2 -n > cand.txt
           cat cand.txt
           echo "all-6 seeds: $(grep -c 'pass=6/6' cand.txt)/60"
-          rnd() { b=$(head -c 30 /dev/urandom | base32 | tr -d '=' | tr 'A-Z' 'a-z' | head -c 44); pt=$((12 + $1 % 3)); sc=$([ $(( $1 % 2 )) = 0 ] && echo dark || echo light); one "$b" $pt $sc "/tmp/r$1.png" && echo ok || echo miss; }
+          rnd() { b=$(python3 -c 'import base64,os; print(base64.b32encode(os.urandom(30)).decode().lower()[:44])'); pt=$((12 + $1 % 3)); sc=$([ $(( $1 % 2 )) = 0 ] && echo dark || echo light); one "$b" $pt $sc "/tmp/r$1.png" && echo ok || echo miss; }
           export -f rnd
           echo "random single renderings read: $(seq 1 180 | xargs -P 4 -I{} bash -c 'rnd {}' | grep -c ok)/180"
