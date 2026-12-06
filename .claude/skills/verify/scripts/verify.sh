@@ -207,7 +207,7 @@ run_app_joins() {
   grep -q '^E2E MASKED type=password$' "$log"; check "B the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "B app joined the room" $?
   grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
-  grep -q '^E2E MODE_REFUSED toasts=.*Only the host can change the mode\..* mode=open$' "$log"
+  grep -q '^E2E MODE_REFUSED toasts=.*Only the host can do that\..* mode=open$' "$log"
   check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
   local st; st=$(grep '^E2E STATS' "$log")
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
