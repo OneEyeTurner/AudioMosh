@@ -6,6 +6,7 @@
   import AboutSettings from "./AboutSettings.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
+  import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
 
@@ -66,6 +67,14 @@
       <h3 id="settings-appearance" class="card-title">Appearance</h3>
       <AppearanceSettings />
     </section>
+
+    <!-- Hidden while the app id is the placeholder, since presence cannot run then. -->
+    {#if store.presenceAvailable}
+      <section aria-labelledby="settings-discord">
+        <h3 id="settings-discord" class="card-title">Discord</h3>
+        <PresenceSetting />
+      </section>
+    {/if}
   {:else}
     <p class="muted" role="status">Loading settings…</p>
   {/if}

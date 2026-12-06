@@ -400,6 +400,7 @@ dependencies = [
  "mosh-audio",
  "mosh-core",
  "mosh-engine",
+ "rand",
  "serde",
  "serde_json",
  "tauri",

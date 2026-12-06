@@ -6,6 +6,7 @@ mod commands;
 mod e2e;
 mod handoff;
 mod links;
+mod presence;
 mod settings;
 mod update;
 mod view;
@@ -15,6 +16,9 @@ use std::time::Duration;
 use tauri::{Manager, RunEvent};
 
 const EXIT_WAIT: Duration = Duration::from_secs(3);
+/// Discord clears the presence on its own once the app's connection closes, so the explicit clear
+/// gets less time than the room.
+const PRESENCE_WAIT: Duration = Duration::from_secs(1);
 
 /// `invoke_handler` replaces any earlier handler, so debug builds add their hooks to this one list.
 macro_rules! handler {
@@ -60,14 +64,16 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::AppState::default())
+        // Off until setup reads the user's setting, and without a task in a build that has no
+        // Discord application id. Managed here, before any command can ask for it.
+        .manage(presence::Presence::start())
         .setup(|app| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            app.manage(settings::SettingsStore::load(
-                settings::path(app.handle()),
-                now,
-            ));
+            let store = settings::SettingsStore::load(settings::path(app.handle()), now);
+            presence::show(app.handle(), store.get().discord_presence);
+            app.manage(store);
             handoff::setup(app.handle());
             Ok(())
         });
@@ -91,8 +97,15 @@ fn main() {
             // join that is still connecting holds the room slot for up to 25 s, so give up early.
             if let RunEvent::Exit = event {
                 let state = app.state::<commands::AppState>();
+                let presence = app.try_state::<presence::Presence>();
                 tauri::async_runtime::block_on(async {
-                    let _ = tokio::time::timeout(EXIT_WAIT, commands::close_room(&state)).await;
+                    let room = tokio::time::timeout(EXIT_WAIT, commands::close_room(&state));
+                    let discord = async {
+                        if let Some(p) = presence {
+                            let _ = tokio::time::timeout(PRESENCE_WAIT, p.close()).await;
+                        }
+                    };
+                    let _ = tokio::join!(room, discord);
                 });
             }
         });

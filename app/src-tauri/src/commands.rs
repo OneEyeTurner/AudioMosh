@@ -132,6 +132,8 @@ pub struct AppInfoView {
     discord_share: bool,
     /// What "When someone else takes the stage" can do on this system.
     handoff: SupportByKind,
+    /// Whether this build can show AudioMosh on a Discord profile.
+    discord_presence: bool,
 }
 
 #[tauri::command]
@@ -149,6 +151,7 @@ pub async fn app_info() -> Res<AppInfoView> {
         os: std::env::consts::OS,
         discord_share: blocking(capture::discord_share_active).await?,
         handoff: handoff::support(),
+        discord_presence: crate::presence::available(),
     })
 }
 
@@ -244,6 +247,7 @@ async fn enter(
     let (handoff, events) = handoff::start(app, &session);
     let mut tasks = forward(app, &session);
     tasks.push(handoff::forward(app, events));
+    tasks.push(crate::presence::follow(app, &session));
     *slot = Some(Active {
         session,
         ticket: ticket.clone(),

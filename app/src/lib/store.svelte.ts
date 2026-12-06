@@ -51,6 +51,8 @@ class RoomStore {
   drops = $state<Drops>(ZERO_DROPS);
   streamPps = $state<Record<string, number>>({});
   discord = $state(false);
+  /** This build can show AudioMosh on a Discord profile. */
+  presenceAvailable = $state(false);
 
   shares = $state<MyShare[]>([]);
   apps = $state<AppEntry[]>([]);
@@ -149,6 +151,7 @@ class RoomStore {
       (info) => {
         this.os = info.os;
         this.discord = info.discordShare;
+        this.presenceAvailable = info.discordPresence;
         this.handoffSupport = info.handoff;
         this.#defaultName = info.defaultName;
         if (!this.name) this.name = info.defaultName;

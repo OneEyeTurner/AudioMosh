@@ -50,6 +50,8 @@ export interface AppInfo {
   os: string;
   discordShare: boolean;
   handoff: { apps: HandoffSupport; everything: HandoffSupport };
+  /** This build can show AudioMosh on a Discord profile: it has a Discord application id. */
+  discordPresence: boolean;
 }
 export interface AppEntry { name: string; binary: string | null }
 export interface Joined { ticket: string; room: RoomView }
