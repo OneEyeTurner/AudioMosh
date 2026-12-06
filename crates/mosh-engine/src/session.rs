@@ -33,6 +33,9 @@ const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
 /// The WAV header and the stats refresh this often.
 const SYNC_EVERY_BLOCKS: u64 = 10;
+/// The longest a WAV writer behind its clock holds a command for its block. Older commands apply at once, so a writer
+/// slower than real time holds at most this much.
+const WAV_MAX_LAG: Duration = Duration::from_secs(5);
 const SUBSCRIBE_RETRY: Duration = Duration::from_millis(100);
 const PUBLISH_WAIT: Duration = Duration::from_secs(3);
 const TONE_AMPLITUDE: f32 = 0.5;
@@ -241,7 +244,7 @@ impl Sink {
 
 /// Renders 10 ms blocks on a monotonic clock from `start`, so the file has real time in it,
 /// silence included. Each block gets the commands that arrived by its time, so a thread that fell
-/// behind renders the blocks it missed as an on-time thread would have.
+/// behind renders the blocks it missed as an on-time thread would have, up to `WAV_MAX_LAG`.
 fn wav_loop(
     mut mixer: Mixer,
     rx: Receiver<(Instant, Cmd)>,
@@ -262,7 +265,10 @@ fn wav_loop(
         let due = start + MIX_BLOCK * n;
         thread::sleep(due.saturating_duration_since(Instant::now()));
         waiting.extend(rx.try_iter());
-        let ready = waiting.iter().take_while(|(at, _)| *at <= due).count();
+        let cutoff = Instant::now()
+            .checked_sub(WAV_MAX_LAG)
+            .map_or(due, |old| due.max(old));
+        let ready = waiting.iter().take_while(|(at, _)| *at <= cutoff).count();
         for (_, cmd) in waiting.drain(..ready) {
             match cmd {
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
@@ -675,9 +681,9 @@ mod tests {
 
     #[test]
     fn a_wav_thread_far_behind_its_clock_stops_holding_packets_back() {
-        // The burst is 6 s old when the thread starts, so it reaches the mixer with the packets around it and is
-        // skipped as a backlog.
-        let onset = late_wav_onset(Duration::from_secs(7));
+        // The burst is older than `WAV_MAX_LAG` when the thread starts, so it reaches the mixer with the packets
+        // around it and is skipped as a backlog.
+        let onset = late_wav_onset(WAV_MAX_LAG + Duration::from_secs(2));
         assert_eq!(onset, None, "the burst played at {onset:?} ms");
     }
 
