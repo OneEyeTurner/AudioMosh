@@ -685,4 +685,66 @@ mod tests {
             assert!((hz - 440.0).abs() <= 1.0 && amp > 0.05);
         }
     }
+
+    /// TEMPORARY, removed before the PR: fails with a report of what this runner's audio engine does.
+    #[test]
+    fn probe() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut r = String::new();
+            let mut info = OSVERSIONINFOW {
+                dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: `info` is valid with its size set.
+            let st = unsafe { RtlGetVersion(&mut info) };
+            r += &format!("build {} status_ok {}\n", info.dwBuildNumber, st.is_ok());
+            r += &format!(
+                "check_version {:?}\n",
+                check_version().map_err(|e| e.to_string())
+            );
+            r += &format!("list_apps {:?}\n", list_apps().map_err(|e| e.to_string()));
+            {
+                let _com = Com::init().unwrap();
+                for (name, mode) in [
+                    ("include", PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE),
+                    ("exclude", PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE),
+                ] {
+                    match Client::start(std::process::id(), mode) {
+                        Ok(mut c) => {
+                            std::thread::sleep(Duration::from_millis(300));
+                            let mut out = Vec::new();
+                            let d = c.drain(&mut out);
+                            r += &format!(
+                                "client {name}: started, drain {:?}, {} samples\n",
+                                d.map_err(|e| e.to_string()),
+                                out.len()
+                            );
+                        }
+                        Err(e) => r += &format!("client {name}: {e}\n"),
+                    }
+                }
+            }
+            let (p, rx2) = rtrb::RingBuffer::new(48_000);
+            let dropped = Arc::new(AtomicU64::new(0));
+            match open(CaptureTarget::EverythingExcept(vec![]), p, dropped) {
+                Ok(h) => {
+                    std::thread::sleep(Duration::from_millis(500));
+                    r += &format!(
+                        "open: running {}, ring {} samples\n",
+                        h.is_running(),
+                        rx2.slots()
+                    );
+                    drop(h);
+                    r += "open: dropped cleanly\n";
+                }
+                Err(e) => r += &format!("open: {e}\n"),
+            }
+            let _ = tx.send(r);
+        });
+        let r = rx
+            .recv_timeout(Duration::from_secs(90))
+            .unwrap_or_else(|_| "probe timed out".into());
+        panic!("PROBE REPORT\n{r}");
+    }
 }
