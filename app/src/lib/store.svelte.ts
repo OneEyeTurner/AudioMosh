@@ -3,6 +3,7 @@ import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Hel
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
+import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -11,6 +12,8 @@ export interface MyShare { id: number; label: string; kind: SourceKind; state: S
 /** A live share's "When someone else takes the stage" and what it holds. */
 export interface ShareHandoff { policy: HandoffPolicy; held: Held }
 
+/** Where the lobby kept the name and the output before settings had a file. Read once, to move
+ * them into settings. */
 const NAME_KEY = "audiomosh.name";
 const OUTPUT_KEY = "audiomosh.output";
 const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
@@ -25,8 +28,11 @@ class RoomStore {
   copied = $state(false);
   leaving = $state(false);
 
-  name = $state(localStorage.getItem(NAME_KEY) ?? "");
-  output = $state<string | null>(localStorage.getItem(OUTPUT_KEY) || null);
+  /** The lobby's name field. It starts as the name in settings. */
+  name = $state("");
+  /** As the Rust side last saved them. Defaults until `init` loads them. */
+  settings = $state<Settings>({ ...DEFAULT_SETTINGS });
+  settingsReady = $state(false);
   outputDevices = $state<string[]>([]);
   os = $state("");
   lobbyError = $state("");
@@ -89,7 +95,13 @@ class RoomStore {
     return (this.streamPps[keyOf(v.stage.member, v.stage.source)] ?? 0) > 0;
   });
 
+  get output() {
+    return this.settings.output;
+  }
+
   #timers: ReturnType<typeof setInterval>[] = [];
+  /** Counts saves, so only the newest one's answer lands. */
+  #saves = 0;
   #prev: { t: number; s: api.Stats } | null = null;
   #toastId = 0;
   /** Counts link fetches, so one that ends after a Leave or a cancel touches no newer state. */
@@ -97,6 +109,7 @@ class RoomStore {
   #cancelled = 0;
 
   async init(): Promise<() => void> {
+    await this.#loadSettings();
     const off = await api.subscribe({
       state: (v) => this.#onState(v),
       ended: (e) => {
@@ -152,6 +165,72 @@ class RoomStore {
     };
   }
 
+  async #loadSettings() {
+    try {
+      const { settings, notice } = await api.getSettings();
+      this.settings = settings;
+      if (notice) this.toast(notice);
+    } catch (e) {
+      this.toast(errText(e));
+    }
+    const old = { name: localStorage.getItem(NAME_KEY), output: localStorage.getItem(OUTPUT_KEY) || null };
+    const patch = migrate(this.settings, old);
+    if (!patch || (await this.saveSettings(patch, false)) === null) {
+      localStorage.removeItem(NAME_KEY);
+      localStorage.removeItem(OUTPUT_KEY);
+    }
+    this.name = this.settings.name;
+    this.turnSec = this.settings.turnSec;
+    this.settingsReady = true;
+  }
+
+  /** Saves `patch` over the current settings, which show it at once. Returns null when it
+   * saved, or the reason it did not, after the settings go back and, with `say`, a toast. */
+  async saveSettings(patch: Partial<Settings>, say = true): Promise<string | null> {
+    const prev = this.settings;
+    const n = ++this.#saves;
+    this.settings = { ...prev, ...patch };
+    try {
+      const saved = await api.saveSettings($state.snapshot(this.settings));
+      if (n === this.#saves) this.settings = saved;
+      return null;
+    } catch (e) {
+      if (n === this.#saves) this.settings = prev;
+      if (say) this.toast(errText(e));
+      return errText(e);
+    }
+  }
+
+  /** Saves the name the lobby offers. The lobby's field follows. */
+  async saveName(name: string): Promise<string | null> {
+    const err = await this.saveSettings({ name: name.trim() }, false);
+    // An empty name leaves the lobby's field as it is.
+    if (err === null && this.phase === "lobby" && this.settings.name) this.name = this.settings.name;
+    return err;
+  }
+
+  /** Puts every setting back to its default. A room's output follows. False when it failed,
+   * after a toast. */
+  async resetSettings(): Promise<boolean> {
+    const prevOutput = this.output;
+    try {
+      ++this.#saves;
+      this.settings = await api.resetSettings();
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
+    if (this.view?.mode.kind !== "roundRobin") this.turnSec = this.settings.turnSec;
+    if (this.phase === "room" && prevOutput !== this.output) {
+      try {
+        await api.setOutput(this.output);
+      } catch (e) {
+        this.#fail(e);
+      }
+    }
+    return true;
+  }
+
   toast(text: string, kind: Toast["kind"] = "error") {
     const id = ++this.#toastId;
     this.toasts = [...this.toasts.slice(-3), { id, text, kind }];
@@ -172,12 +251,13 @@ class RoomStore {
     if (this.output !== null && !this.outputDevices.includes(this.output)) this.#saveOutput(null);
   }
   #saveOutput(device: string | null) {
-    this.output = device;
-    localStorage.setItem(OUTPUT_KEY, device ?? "");
+    void this.saveSettings({ output: device });
   }
+  /** Saves the output, and plays to it now in a room. The lobby has nothing playing. */
   async chooseOutput(device: string | null) {
     const prev = this.output;
     this.#saveOutput(device);
+    if (this.phase !== "room") return;
     try {
       await api.setOutput(device);
     } catch (e) {
@@ -186,17 +266,17 @@ class RoomStore {
     }
   }
 
-  host = () => this.#enter((out) => api.hostRoom(this.name.trim(), out));
+  host = () => this.#enter((out) => api.hostRoom(this.name.trim(), out), true);
   join(ticket: string) {
     const t = ticket.trim();
     if (!t) {
       this.lobbyError = "Paste a ticket first.";
       return Promise.resolve();
     }
-    return this.#enter((out) => api.joinRoom(t, this.name.trim(), out));
+    return this.#enter((out) => api.joinRoom(t, this.name.trim(), out), false);
   }
 
-  async #enter(go: (output: string | null) => Promise<api.Joined>) {
+  async #enter(go: (output: string | null) => Promise<api.Joined>, hosting: boolean) {
     if (this.phase !== "lobby") return;
     if (!this.name.trim()) {
       this.lobbyError = "Enter a name first.";
@@ -207,12 +287,23 @@ class RoomStore {
     this.lobbyDetail = "";
     this.#reset();
     this.phase = "connecting";
-    localStorage.setItem(NAME_KEY, this.name.trim());
     try {
       await this.refreshOutputs();
-      const joined = await go(this.output);
+      const out = this.output;
+      const joined = await go(out);
       if (this.phase !== "connecting") return; // ended while connecting
       this.#openRoom(joined);
+      // Settings stays open while connecting, so the output may have changed since.
+      if (this.output !== out) void api.setOutput(this.output).catch(this.#fail);
+      // The room took the name, so it is valid: the lobby offers it next time.
+      const name = this.name.trim();
+      if (name !== this.settings.name) void this.saveSettings({ name }, false);
+      // Nobody has the ticket yet, so nobody sees the room open before it changes mode.
+      const mode = hosting ? hostIntent(this.settings) : null;
+      if (mode) {
+        this.turnSec = this.settings.turnSec;
+        void this.intent(mode);
+      }
     } catch (e) {
       if (this.phase === "connecting") {
         this.phase = "lobby";
@@ -371,12 +462,12 @@ class RoomStore {
     return this.intent(mode === "roundRobin" ? { kind: "setMode", mode, turnMs: this.turnSec * 1000 } : { kind: "setMode", mode });
   }
   commitTurn(value: number | null) {
-    if (value === null || !Number.isInteger(value) || value < 10 || value > 3600) {
-      this.toast("Turn length is 10 to 3600 seconds.");
-      this.turnSec = this.view?.mode.kind === "roundRobin" ? Math.round(this.view.mode.turnMs / 1000) : 60;
+    if (turnSec(value) === null) {
+      this.toast(TURN_RULE);
+      this.turnSec = this.view?.mode.kind === "roundRobin" ? Math.round(this.view.mode.turnMs / 1000) : this.settings.turnSec;
       return;
     }
-    this.turnSec = value;
+    this.turnSec = value as number;
     if (this.view?.mode.kind === "roundRobin") void this.setMode("roundRobin");
   }
   takeStage = (m: number, s: number) => this.intent({ kind: "takeStage", member: m, source: s });
@@ -414,7 +505,8 @@ class RoomStore {
     if (l.kind === "mix") return true;
     return l.kind === "solo" ? l.member === m && l.source === s : sameKey(v.stage, m, s);
   }
-  volume = (m: number, s: number) => this.volumes[keyOf(m, s)] ?? 1;
+  /** A stream's own volume, or the starting volume from settings. */
+  volume = (m: number, s: number) => this.volumes[keyOf(m, s)] ?? this.settings.volume / 100;
   async setVolume(m: number, s: number, gain: number) {
     this.volumes[keyOf(m, s)] = gain;
     try {

@@ -30,4 +30,6 @@ Testers can install **AudioMosh Dev** from the [`dev` prerelease](https://github
 
 A tagged build lands in a draft release. Once the owner publishes it, installed apps offer the update and new friends download the file for their OS from the Releases page. The steps are in `docs/releasing.md`.
 
+Open Settings with the gear to set the name the lobby offers, your output device, the volume streams start at, the mode for rooms you host, and the theme, accent color, motion and text size. Settings live in one file in the app's config folder, separate for AudioMosh and AudioMosh Dev.
+
 Status: early development. See `ARCHITECTURE.md` for the design and `docs/plan.md` for progress.

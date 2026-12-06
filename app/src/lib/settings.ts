@@ -1,0 +1,95 @@
+// The settings object and the pure rules around it. The Rust side owns the file and checks every
+// field (`app/src-tauri/src/settings.rs`). This module has no Svelte or Tauri imports, so
+// `node --test` runs `settings.test.ts`.
+
+import type { Intent, ModeKind } from "./api";
+
+export type Theme = "system" | "light" | "dark";
+export type Accent = "violet" | "blue" | "teal" | "rose";
+export type Motion = "system" | "reduce" | "full";
+export type TextSize = "normal" | "large";
+
+/** As `get_settings` returns it. The Rust `Settings` struct, in camelCase. */
+export interface Settings {
+  /** The name the lobby offers. Empty until chosen. */
+  name: string;
+  /** Null plays to the system default. */
+  output: string | null;
+  /** The volume each stream starts at, in percent. */
+  volume: number;
+  hostMode: ModeKind;
+  turnSec: number;
+  rememberShare: boolean;
+  lastApps: string[];
+  theme: Theme;
+  accent: Accent;
+  motion: Motion;
+  textSize: TextSize;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  name: "",
+  output: null,
+  volume: 100,
+  hostMode: "open",
+  turnSec: 60,
+  rememberShare: true,
+  lastApps: [],
+  theme: "system",
+  accent: "violet",
+  motion: "system",
+  textSize: "normal",
+};
+
+export const MAX_VOLUME = 200;
+/** `MIN_TURN_MS` and `MAX_TURN_MS` in `mosh-core`, in seconds. */
+export const MIN_TURN_SEC = 10;
+export const MAX_TURN_SEC = 3600;
+export const MAX_NAME_CHARS = 32;
+export const NAME_RULE = `Use up to ${MAX_NAME_CHARS} characters, with no control or text direction characters.`;
+export const TURN_RULE = `Turn length is ${MIN_TURN_SEC} to ${MAX_TURN_SEC} seconds.`;
+
+/** What `valid_name` refuses: control characters, line and paragraph separators, bidi
+ * embeddings, overrides and isolates, interlinear annotations, and direction marks. */
+const BAD_NAME_CHAR = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/u;
+
+/** A quick check before the Rust side has the last word: 1 to 32 characters, none of them
+ * control or text direction characters. */
+export function plausibleName(name: string): boolean {
+  const n = name.trim();
+  return n.length > 0 && [...n].length <= MAX_NAME_CHARS && !BAD_NAME_CHAR.test(n);
+}
+
+/** What localStorage kept before settings had a file. */
+export interface Remembered {
+  name: string | null;
+  output: string | null;
+}
+
+/** The fields to move from `old` into `s`: only into fields still at their default, and only
+ * values that could pass. Null when there is nothing to move. */
+export function migrate(s: Settings, old: Remembered): Partial<Settings> | null {
+  const patch: Partial<Settings> = {};
+  if (!s.name && old.name && plausibleName(old.name)) patch.name = old.name.trim();
+  if (s.output === null && old.output) patch.output = old.output;
+  return Object.keys(patch).length ? patch : null;
+}
+
+/** The intent that puts a room you just hosted in your default mode. A new room is open, so
+ * open needs none. */
+export function hostIntent(s: Settings): Intent | null {
+  switch (s.hostMode) {
+    case "open":
+      return null;
+    case "roundRobin":
+      return { kind: "setMode", mode: "roundRobin", turnMs: s.turnSec * 1000 };
+    default:
+      return { kind: "setMode", mode: s.hostMode };
+  }
+}
+
+/** A typed turn length, or null when it is not a whole number of seconds in range. */
+export function turnSec(value: number | null): number | null {
+  if (value === null || !Number.isInteger(value) || value < MIN_TURN_SEC || value > MAX_TURN_SEC) return null;
+  return value;
+}

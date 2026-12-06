@@ -5,6 +5,8 @@ mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
 mod handoff;
+mod links;
+mod settings;
 mod update;
 mod view;
 
@@ -41,6 +43,10 @@ macro_rules! handler {
             commands::enqueue_url,
             commands::cancel_url,
             commands::url_support,
+            settings::get_settings,
+            settings::set_settings,
+            settings::reset_settings,
+            links::open_page,
             $($extra),*
         ]
     };
@@ -52,8 +58,16 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(commands::AppState::default())
         .setup(|app| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            app.manage(settings::SettingsStore::load(
+                settings::path(app.handle()),
+                now,
+            ));
             handoff::setup(app.handle());
             Ok(())
         });

@@ -174,8 +174,8 @@ enum Cmd {
 }
 
 /// Local volume per stream. The mixer resets a stream to gain 1 when it subscribes, so the
-/// session sends these again after every subscribe and every output switch. Lock order: a
-/// guard on the sink watch first, then this.
+/// session sends these, or the default gain for a stream without one, again after every
+/// subscribe and every output switch. Lock order: a guard on the sink watch first, then this.
 type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 
 struct Arrived {
@@ -440,6 +440,8 @@ pub struct Session {
     room: Arc<Room>,
     sink: watch::Sender<Arc<Sink>>,
     gains: Gains,
+    /// The gain of a stream that has none in `gains`.
+    default_gain: watch::Sender<f32>,
     listen: watch::Sender<Listen>,
     /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
     sources: tokio::sync::Mutex<HashMap<SourceId, Worker>>,
@@ -467,6 +469,7 @@ impl Session {
             .context("the audio thread died")??;
         let (sink, sink_rx) = watch::channel(Arc::new(sink));
         let gains = Gains::default();
+        let (default_gain, default_rx) = watch::channel(1.0);
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let received = Arc::new(AtomicU64::new(0));
         let sent = Arc::<AtomicU64>::default();
@@ -476,6 +479,7 @@ impl Session {
             listen_rx,
             sink_rx.clone(),
             gains.clone(),
+            default_rx,
         ));
         let receive = tokio::spawn({
             let (room, sink, received) = (room.clone(), sink_rx, received.clone());
@@ -493,6 +497,7 @@ impl Session {
             room,
             sink,
             gains,
+            default_gain,
             listen,
             sources: Default::default(),
             stopped_tx,
@@ -653,6 +658,13 @@ impl Session {
         gains.iter().map(|(&k, &g)| (k, g)).collect()
     }
 
+    /// Sets the volume of every stream that has none of its own from [`Session::set_gain`], now
+    /// and when it is heard later. 1 until set. Set it right after [`Session::start`]: a stream
+    /// is heard only after the playout delay, so it never plays at the old default.
+    pub fn set_default_gain(&self, gain: f32) {
+        self.default_gain.send_replace(gain);
+    }
+
     /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
     /// across subscription changes and output switches until the stream is unpublished.
     pub fn set_gain(&self, stream: StreamKey, gain: f32) {
@@ -739,14 +751,17 @@ async fn follow(
     mut listen: watch::Receiver<Listen>,
     mut sink: watch::Receiver<Arc<Sink>>,
     gains: Gains,
+    mut default_gain: watch::Receiver<f32>,
 ) {
     let mut state = room.state();
     let mut applied = Vec::new();
     // A new sink knows no subscriptions yet.
     let mut new_sink = true;
+    let mut new_default = false;
     loop {
         let mut pending = false;
         {
+            let default = *default_gain.borrow_and_update();
             let sink = sink.borrow_and_update();
             let state = state.borrow_and_update();
             let want = if sink.plays() {
@@ -763,21 +778,28 @@ async fn follow(
                     let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
                     sink.subscribe(&want);
                     for k in &want {
-                        if let Some(&g) = gains.get(k) {
-                            sink.set_gain(*k, g);
-                        }
+                        sink.set_gain(*k, gains.get(k).copied().unwrap_or(default));
                     }
                     applied = want;
                     new_sink = false;
+                    new_default = false;
                 } else {
                     pending = true;
                 }
+            }
+            if new_default {
+                let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
+                for k in applied.iter().filter(|k| !gains.contains_key(k)) {
+                    sink.set_gain(*k, default);
+                }
+                new_default = false;
             }
         }
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
             r = sink.changed() => if r.is_err() { return } else { new_sink = true },
+            r = default_gain.changed() => if r.is_err() { return } else { new_default = true },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }

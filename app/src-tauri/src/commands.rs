@@ -26,8 +26,8 @@ use tokio::sync::{Mutex, oneshot};
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::view::{KeyView, ModeName, RoomView, reject_text, room_view};
 
-const MAX_TEXT: usize = 256;
-const MAX_APPS: usize = 64;
+pub(crate) const MAX_TEXT: usize = 256;
+pub(crate) const MAX_APPS: usize = 64;
 const MAX_GAIN: f32 = 2.0;
 
 pub(crate) type Res<T> = Result<T, String>;
@@ -63,6 +63,13 @@ async fn current(state: &AppState) -> Res<(Arc<Session>, Arc<Mutex<()>>)> {
     Ok((a.session.clone(), a.share_lock.clone()))
 }
 
+/// Gives the room's streams that the user has not set this volume.
+pub(crate) async fn set_default_gain(state: &AppState, gain: f32) {
+    if let Some(a) = state.0.lock().await.as_ref() {
+        a.session.set_default_gain(gain);
+    }
+}
+
 pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
     let g = state.0.lock().await;
     let a = g.as_ref().ok_or("You are not in a room.")?;
@@ -73,8 +80,13 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     spawn_blocking(f).await.map_err(err)
 }
 
+/// 1 to [`MAX_TEXT`] characters, none of them control characters.
+pub(crate) fn text_ok(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= MAX_TEXT && !s.chars().any(char::is_control)
+}
+
 fn text(what: &str, s: &str) -> Res<()> {
-    if s.is_empty() || s.chars().count() > MAX_TEXT || s.chars().any(char::is_control) {
+    if !text_ok(s) {
         return Err(format!("{what} must be 1 to {MAX_TEXT} characters"));
     }
     Ok(())
@@ -91,12 +103,16 @@ fn output(device: Option<String>) -> Res<Output> {
     Ok(Output::Device(device))
 }
 
+pub(crate) fn name_rule() -> String {
+    format!(
+        "Your name must be 1 to {MAX_NAME_CHARS} characters, with no control or text direction characters."
+    )
+}
+
 fn name(name: &str) -> Res<String> {
     let name = name.trim();
     if !valid_name(name) {
-        return Err(format!(
-            "Your name must be 1 to {MAX_NAME_CHARS} characters, with no control or text direction characters."
-        ));
+        return Err(name_rule());
     }
     Ok(name.to_owned())
 }
@@ -216,6 +232,7 @@ async fn enter(
     let out = output(device)?;
     let me = room.me();
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
+    session.set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
     let room = room_view(&session.room().state().borrow(), me);
     let (handoff, events) = handoff::start(app, &session);
     let mut tasks = forward(app, &session);

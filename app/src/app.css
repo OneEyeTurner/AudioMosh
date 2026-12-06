@@ -1,5 +1,9 @@
+/* Dark is the base theme. `App.svelte` sets `data-theme`, `data-accent` and `data-motion` on the
+   root from Settings, and `main.ts` sets the system's theme and motion before the first paint.
+   `appearance.test.ts` checks every theme and accent below for WCAG AA contrast. The lobby's
+   `--glow` is the same in both themes. */
 :root {
-  color-scheme: dark light;
+  color-scheme: dark;
   --bg: #0b0d12;
   --surface: #12151c;
   --surface-2: #181c25;
@@ -8,6 +12,7 @@
   --muted: #8b93a7;
   --accent: #8b5cf6;
   --accent-strong: #7c3aed;
+  --accent-deep: #5b3bd6;
   --accent-text: #a78bfa;
   --cyan: #22d3ee;
   --green: #22c55e;
@@ -19,6 +24,7 @@
   --red-text: #f87171;
   --live: linear-gradient(135deg, #8b5cf6, #22d3ee);
   --live-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(34, 211, 238, 0.12));
+  --glow: rgba(139, 92, 246, 0.16);
   --focus: #a78bfa;
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
   --radius: 14px;
@@ -26,31 +32,64 @@
   --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+:root[data-accent="blue"] {
+  --accent: #3b82f6; --accent-strong: #2563eb; --accent-deep: #1d4ed8; --accent-text: #60a5fa; --focus: #60a5fa;
+  --live: linear-gradient(135deg, #3b82f6, #22d3ee);
+  --live-soft: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(34, 211, 238, 0.12));
+  --glow: rgba(59, 130, 246, 0.16);
+}
+:root[data-accent="teal"] {
+  --accent: #14b8a6; --accent-strong: #0f766e; --accent-deep: #115e59; --accent-text: #2dd4bf; --focus: #2dd4bf;
+  --live: linear-gradient(135deg, #14b8a6, #22d3ee);
+  --live-soft: linear-gradient(135deg, rgba(20, 184, 166, 0.15), rgba(34, 211, 238, 0.12));
+  --glow: rgba(20, 184, 166, 0.16);
+}
+:root[data-accent="rose"] {
+  --accent: #f43f5e; --accent-strong: #e11d48; --accent-deep: #be123c; --accent-text: #fb7185; --focus: #fb7185;
+  --live: linear-gradient(135deg, #f43f5e, #22d3ee);
+  --live-soft: linear-gradient(135deg, rgba(244, 63, 94, 0.18), rgba(34, 211, 238, 0.12));
+  --glow: rgba(244, 63, 94, 0.16);
+}
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f4f5f9;
-    --surface: #ffffff;
-    --surface-2: #eef0f6;
-    --border: #d8dce6;
-    --text: #12151c;
-    --muted: #586178;
-    --accent: #7c3aed;
-    --accent-strong: #6d28d9;
-    --accent-text: #6d28d9;
-    --cyan: #0891b2;
-    --green: #16a34a;
-    --green-text: #15803d;
-    --amber: #d97706;
-    --amber-bg: rgba(217, 119, 6, 0.1);
-    --amber-text: #92400e;
-    --red: #dc2626;
-    --red-text: #b91c1c;
-    --live: linear-gradient(135deg, #7c3aed, #0891b2);
-    --live-soft: linear-gradient(135deg, rgba(124, 58, 237, 0.1), rgba(8, 145, 178, 0.08));
-    --focus: #6d28d9;
-    --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f9;
+  --surface: #ffffff;
+  --surface-2: #eef0f6;
+  --border: #d8dce6;
+  --text: #12151c;
+  --muted: #586178;
+  --accent: #7c3aed;
+  --accent-strong: #6d28d9;
+  --accent-deep: #5b3bd6;
+  --accent-text: #6d28d9;
+  --cyan: #0891b2;
+  --green: #16a34a;
+  --green-text: #15753a;
+  --amber: #d97706;
+  --amber-bg: rgba(217, 119, 6, 0.1);
+  --amber-text: #92400e;
+  --red: #dc2626;
+  --red-text: #b91c1c;
+  --live: linear-gradient(135deg, #7c3aed, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(124, 58, 237, 0.1), rgba(8, 145, 178, 0.08));
+  --focus: #6d28d9;
+  --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
+}
+:root[data-theme="light"][data-accent="blue"] {
+  --accent: #2563eb; --accent-strong: #1d4ed8; --accent-deep: #1e40af; --accent-text: #1d4ed8; --focus: #1d4ed8;
+  --live: linear-gradient(135deg, #2563eb, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(37, 99, 235, 0.1), rgba(8, 145, 178, 0.08));
+}
+:root[data-theme="light"][data-accent="teal"] {
+  --accent: #0d9488; --accent-strong: #0f766e; --accent-deep: #115e59; --accent-text: #0f766e; --focus: #0f766e;
+  --live: linear-gradient(135deg, #0d9488, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(13, 148, 136, 0.1), rgba(8, 145, 178, 0.08));
+}
+:root[data-theme="light"][data-accent="rose"] {
+  --accent: #e11d48; --accent-strong: #be123c; --accent-deep: #9f1239; --accent-text: #be123c; --focus: #be123c;
+  --live: linear-gradient(135deg, #e11d48, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(225, 29, 72, 0.1), rgba(8, 145, 178, 0.08));
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -103,7 +142,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 }
 .btn:hover:not(:disabled) { border-color: var(--muted); }
 .btn-primary {
-  background: linear-gradient(135deg, var(--accent-strong), #5b3bd6);
+  background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep));
   border-color: transparent;
   color: #fff;
 }
@@ -129,6 +168,20 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 .input::placeholder { color: var(--muted); }
 .input:hover:not(:disabled) { border-color: var(--muted); }
 select.input { padding-right: 8px; }
+
+/* A volume slider. `--fill` is how far the track is filled, set with the `vars` action. */
+.range { flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
+.range::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--border) var(--fill, 50%));
+}
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
+  background: var(--text); border: 2px solid var(--accent);
+}
+.range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--border); }
+.range::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+.range::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--text); border: 2px solid var(--accent); }
 
 .seg {
   display: inline-flex; padding: 3px; gap: 2px;
@@ -181,10 +234,15 @@ select.input { padding-right: 8px; }
 }
 .inline-warning > svg { flex: none; margin-top: 2px; }
 
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-  }
+/* One setting: its label, its control, then help and any error. */
+.setting { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.setting-label { font-weight: 500; }
+.help { font-size: 12px; color: var(--muted); }
+.field-error { font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
+
+/* Reduce motion in Settings, or System with the system asking for less motion. */
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
 }

@@ -262,6 +262,41 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
 }
 
 #[tokio::test]
+async fn the_default_gain_sets_streams_without_their_own() {
+    let path = wav_path("default-gain");
+    let (host, guest, stream) = tone_pair(Output::Wav(path.clone())).await;
+    guest.set_default_gain(0.0);
+    // A new subscription takes the default.
+    guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
+    tokio::time::sleep(SETTLE).await;
+    guest.listen(Listen::Mix);
+    tokio::time::sleep(SETTLE * 4).await;
+    // A new default reaches a stream that is already heard.
+    guest.set_default_gain(1.0);
+    tokio::time::sleep(SETTLE * 4).await;
+    // A stream's own gain wins over the default.
+    guest.set_gain(stream, 1.0);
+    guest.set_default_gain(0.0);
+    tokio::time::sleep(SETTLE * 4).await;
+    guest.close().await;
+    host.close().await;
+    let window = |from: u32| {
+        let mut w = wavcheck::read(&path);
+        w.samples.drain(..secs_to_samples(SETTLE * from));
+        w.samples.truncate(secs_to_samples(SETTLE * 2));
+        w.amplitude_at(440.0)
+    };
+    let (muted, raised, own) = (window(2), window(6), window(10));
+    std::fs::remove_file(&path).unwrap();
+    assert!(muted < 0.01, "default 0 still played: {muted}");
+    assert!(raised > 0.2, "default 1 did not reach the stream: {raised}");
+    assert!(
+        own > 0.2,
+        "the default replaced the stream's own gain: {own}"
+    );
+}
+
+#[tokio::test]
 async fn the_output_switches_while_the_session_runs() {
     let (first, second) = (wav_path("sw1"), wav_path("sw2"));
     let (host, guest, _) = tone_pair(Output::None).await;

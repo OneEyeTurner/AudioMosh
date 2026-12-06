@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { store } from "./store.svelte";
-  import { updater } from "./updater.svelte";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
+  import AboutSettings from "./AboutSettings.svelte";
+  import AppearanceSettings from "./AppearanceSettings.svelte";
+  import AudioSettings from "./AudioSettings.svelte";
+  import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
 
   let dlg: HTMLDialogElement;
@@ -46,7 +49,27 @@
   </header>
 
   <!-- One section per area: a <section> labelled by its <h3>, with its controls in a component
-       of their own when they need more than a few lines. -->
+       of their own when they need more than a few lines. The saved settings load with the app,
+       so the sections that show them wait for that. -->
+  {#if store.settingsReady}
+    <section aria-labelledby="settings-profile">
+      <h3 id="settings-profile" class="card-title">Profile</h3>
+      <ProfileSettings />
+    </section>
+
+    <section aria-labelledby="settings-audio">
+      <h3 id="settings-audio" class="card-title">Audio</h3>
+      <AudioSettings />
+    </section>
+
+    <section aria-labelledby="settings-appearance">
+      <h3 id="settings-appearance" class="card-title">Appearance</h3>
+      <AppearanceSettings />
+    </section>
+  {:else}
+    <p class="muted" role="status">Loading settings…</p>
+  {/if}
+
   <section aria-labelledby="settings-updates">
     <h3 id="settings-updates" class="card-title">Updates</h3>
     <UpdateSettings />
@@ -54,20 +77,7 @@
 
   <section aria-labelledby="settings-about">
     <h3 id="settings-about" class="card-title">About</h3>
-    <dl>
-      <dt>App</dt>
-      <dd data-testid="settings-app">{updater.name}</dd>
-      <dt>Version</dt>
-      <dd class="num" data-testid="settings-version">{updater.version || "Unknown"}</dd>
-      <dt>Channel</dt>
-      <dd data-testid="settings-channel">
-        {#if updater.channel === "dev"}
-          Dev <span class="muted">· follows every change merged to main, and joins rooms only with other dev builds</span>
-        {:else}
-          Release <span class="muted">· follows published releases</span>
-        {/if}
-      </dd>
-    </dl>
+    <AboutSettings />
   </section>
 
   <Toasts />
@@ -75,7 +85,7 @@
 
 <style>
   .settings {
-    width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 18px; margin: auto;
+    width: min(500px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 18px; margin: auto;
     display: flex; flex-direction: column; gap: 18px;
     color: var(--text); box-shadow: var(--shadow); overflow: auto;
   }
@@ -83,8 +93,5 @@
   .settings::backdrop { background: rgba(5, 6, 10, 0.6); backdrop-filter: blur(3px); }
   header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   h2 { margin: 0; font-size: 17px; }
-  section { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border); }
-  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 13px; }
-  dt { color: var(--muted); }
-  dd { margin: 0; overflow-wrap: anywhere; }
+  section { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 </style>

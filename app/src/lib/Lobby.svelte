@@ -55,7 +55,7 @@
   .lobby {
     height: 100%; display: grid; place-items: center; padding: 24px; overflow: auto;
     background:
-      radial-gradient(600px 400px at 15% 10%, rgba(139, 92, 246, 0.16), transparent 70%),
+      radial-gradient(600px 400px at 15% 10%, var(--glow), transparent 70%),
       radial-gradient(600px 400px at 90% 95%, rgba(34, 211, 238, 0.12), transparent 70%);
   }
   .panel { width: min(400px, 100%); padding: 28px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--shadow); }
