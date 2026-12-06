@@ -126,12 +126,22 @@ impl StreamPlayer {
     }
 
     /// Adds one 10 ms block (`2 * block_frames` interleaved samples) into `out`.
-    /// Adds nothing until the queue first reaches the target, and again after an underrun.
+    /// Adds nothing until the queue first reaches the target, and again after an underrun. Then starts at the target.
     pub fn render(&mut self, out: &mut [f32]) {
         assert_eq!(out.len(), self.block_frames * CHANNELS, "wrong block size");
         self.decode_ahead();
-        let queued = self.queue.len() / CHANNELS;
+        let mut queued = self.queue.len() / CHANNELS;
         if !self.playing {
+            if queued < TARGET_FRAMES {
+                return;
+            }
+            // Packets that came late and together leave more than the target buffered, and drift correction removes
+            // only 5 ms of it per second. Drop the oldest audio instead, which no one has heard.
+            let pending = self.jitter.pending() as usize * FRAME_SAMPLES;
+            let excess = (queued + pending - TARGET_FRAMES).min(queued);
+            self.queue.drain(..excess * CHANNELS);
+            self.decode_ahead();
+            queued = self.queue.len() / CHANNELS;
             if queued < TARGET_FRAMES {
                 return;
             }
