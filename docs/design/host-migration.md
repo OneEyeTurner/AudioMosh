@@ -20,7 +20,7 @@ Every member already holds the room secret, because each joined with the ticket,
 - When the host changes, a notice says "Ada left. Bo is hosting now.", or "Lost Ada. Bo is hosting now." after a fail-over. The new host reads "You are hosting now."
 - While a member looks for the room it shows "Reconnecting…". If it finds nothing within 60 s, the room ends for it with "Lost the connection to the room."
 - In a room of two, the guest of a host that vanished keeps looking for that host for 60 s, then the room ends for it. Graceful hand-off works in a room of two.
-- The invite shown in the room always points at the current host. An invite copied before a host change stops working: copy it again. Once the invite links of `invites.md` ship, links die with the host that made them, and the new host makes new ones.
+- The invite shown in the room always points at the current host. An invite copied before a host change stops working: copy it again. Once the invite links of `invites.md` ship, guests show no invite, links die with the host that made them, and the new host makes new ones.
 
 ## Terms
 
@@ -207,7 +207,7 @@ Residual risks, accepted:
 
 - Any admitted member can become host and then has the host's powers: kick, set the mode, see each guest's address. The host can steer this with **Make next host**.
 - A hostile member can claim to host and hand a searching member a made-up room at a higher term. Any member can do this to any searcher that has spent a round failing the old host and every member ahead of it, because the searcher then dials the members behind it too.
-- A kick removes a member from the state but not the secret it holds. It can join the room again with any ticket, as today. It can host only for members whose snapshot predates the kick, if the host dies in that moment.
+- Until invites ship, a kick removes a member from the state but not the secret it holds. It can join the room again with any ticket, as today. Either way it can host only for members whose snapshot predates the kick, if the host dies in that moment.
 - In a room of two, the guest can drop its own connection, answer the lone host's probe with a higher term, and take the room.
 - A flood of connections can fill the 64 handshake slots of a new host or a searcher while members return, as it can for any host today. A slot is held through the TLS handshake, since only then is the key known. Evicting strangers before members is later work.
 - A partition can leave two rooms.
@@ -247,7 +247,7 @@ Peers on different versions part at the TLS handshake, as now. Auto-update keeps
 - **`me` can change.** `Room::me()` reads an atomic, because a member that rejoins as new gets a new index. On `HostChanged` with a new index the session drops its queue's file table and per-stream gains, and publishes its sources and queue again.
 - **Commands during a search** are dropped. The handle replays the last subscription set and the member's sources to the next host.
 - **Leaving.** `Room::leave` hands off. `Room::end_on_leave(true)` makes it end the room for everyone instead.
-- **The invite follows the host.** The handle rebuilds the shown ticket from the host's key, its relay hint if that URL is in the endpoint's relay map, and the secret.
+- **The invite follows the host.** Until invites ship, the handle rebuilds the shown ticket from the host's key, its relay hint if that URL is in the endpoint's relay map, and the secret.
 
 Pure logic lives in `mosh-core`: `succession`, `move_target`, `move_host`, `promote` and away expiry in `tick` in `room`; `accepts`, `candidates`, promotion eligibility, `rank` and the claim rule in `migrate`. Time enters as `now_ms`.
 
@@ -256,12 +256,13 @@ Pure logic lives in `mosh-core`: `succession`, `move_target`, `move_host`, `prom
 `docs/design/invites.md` replaces the room secret with invite tokens that only the host checks, adds host approval, and keeps the gate (invites, knocks, and admitted, kicked and denied devices) on the host. It keeps "every invite dies with its host" and leaves persistent rooms for later. The two designs fit like this:
 
 1. **Members return on their key.** Invites decision 6 lets a member rejoin on its key alone, whatever token it brings, because the QUIC handshake proves the key. A new host does the same for every member in its state, and a searcher promotes only for a key in its trusted state. So migration needs no shared secret. Until invites ship, members also send the room secret, and every host checks it as today.
-2. **Invites die at a host change.** The gate is host-only, and every invite names the old host's address. The new host starts with an empty gate. Its members carry over as admitted devices the host vouched for, since a host let each of them in. Guests that were knocking at the old host are closed with `CLOSE_MOVED` like everyone else, and their app says "The host changed. Ask for a new link."
-3. **Only the host invites.** Until invites ship, the room shows every member the current host's ticket, built from the state, as every member holds the ticket today. Once invites ship, guests show none, and the new host makes new links from its invite panel.
-4. **Kicks do not carry over.** Kicked and denied devices are host-only. After a host change a kicked device needs a new invite from the new host, and with approval on by default it has to knock, so the new host sees it. A bounded kicked list in `RoomState` would close that, and is later work.
-5. **One ALPN sequence.** Both designs change the wire. Each PR that does takes the next ALPN number when it lands: if the hand-off lands first it takes `audiomosh/2`, and invites P18 takes `audiomosh/3`.
-6. **`Hello` carries both.** With both landed, `Hello { invite: InviteToken, name, addr: PeerAddr }`.
-7. **Probes need no secret once invites land.** `Probe` then carries nothing, and a host answers a probe only from a key that was a member in a state it trusted in this room. The old host returning is such a key.
+2. **Invites die at a host change, members do not.** The gate is host-only, and every invite names the old host's address, so the new host starts with no invites and no knocks. Before it accepts its first connection, it builds its gate's admitted devices, all vouched for, from: every member of the state it promoted from, the old host, and its own lost list. So members, a stepping-down old host and a member whose grace ran out all rejoin on their key without a link, as migration needs. The invites engine PR tests that a promoted host admits these keys without a link and asks anyone else for a live invite.
+3. **A joiner without a Welcome stops.** A guest knocking at the old host, or still waiting for its Welcome, has no room state to follow. When it gets `CLOSE_MOVED` it ends the join with "The host changed. Ask for a new link." The old host closes knocks with `CLOSE_MOVED` too. The invites engine PR tests this for a knock.
+4. **Only the host invites.** Until invites ship, the room shows every member the current host's ticket, built from the state, as every member holds the ticket today. Once invites ship, guests show none, and the new host makes new links from its invite panel.
+5. **Kicks do not carry over.** Kicked and denied devices are host-only. After a host change a kicked device needs a new invite from the new host, and with approval on by default it has to knock, so the new host sees it. A bounded kicked list in `RoomState` would close that, and is later work.
+6. **One ALPN sequence.** Migration changes the wire twice (hand-off, then fail-over) and invites once. Whichever of those PRs lands next takes the next free `audiomosh/N`, and the one that lands later edits its own doc's number (`invites.md` names `audiomosh/2` and the `mosh2` prefix today).
+7. **`Hello` carries both.** With both landed, `Hello { invite: InviteToken, name, addr: PeerAddr }`.
+8. **Probes need no secret once invites land.** `Probe` then carries nothing. A host answers one only from a key in its current state, its lost list, or the host it took over from, and a searcher answers `NotHosting` only to a key in its trusted state. Membership by key is then the only gate on everything in this design, as on a member's rejoin in `invites.md`.
 
 ## Adversarial review
 
@@ -319,6 +320,16 @@ Its re-review approved the revision and found:
 | R22 | Nice. The 13 to 15 s bound assumes members notice within about 3 s of each other. | Stated. |
 | R23 | Should fix. A refusal counted as a failure, so a member could promote beside a live host that a stale heir hid. | A refusal ends the turn but blocks promotion for that round, and the member goes on to the behind round. The fail-over PR tests it. |
 | R24 | Nice. Say what happens when the search runs out. | The room ends for the member. |
+
+After `invites.md` landed, a review of how the two fit found:
+
+| # | Finding | Resolution |
+|---|---|---|
+| I1 | Must fix. With invites, a stepping-down old host and lost-list members are not members of the new host's state, so they could not rejoin without a link. | A promoted host vouches for every member of the state it promoted from, the old host and its lost list, before it accepts. The invites engine PR tests it. |
+| I2 | Should fix. The ALPN sequence named two numbers for three wire PRs. | Whichever lands next takes the next free number, and the later doc edits its own. |
+| I3 | Should fix. A knocker or a joiner without a Welcome had no rule for `CLOSE_MOVED`. | It ends the join with "The host changed. Ask for a new link." Tested with knocks in the invites engine PR. |
+| I4 | Nice. The probe rule could answer kicked ex-members. | Narrowed to current members, the lost list and the host taken over from. |
+| I5 | Nice. Text that holds only while the secret exists. | Made conditional on invites not having shipped. |
 
 ## What ships and what follows
 
