@@ -25,6 +25,7 @@ use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, v
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
+pub use self::queue::NotListed;
 use self::queue::Queue;
 use crate::Room;
 use crate::router::DropStats;
@@ -576,7 +577,8 @@ impl Session {
 
     /// Queues a local file: opens it off the async threads, sends its title and length to the
     /// room, and returns once the host lists the entry. The path never leaves this machine. In
-    /// Queue mode the file plays when the entry reaches the head of the queue.
+    /// Queue mode the file plays when the entry reaches the head of the queue. Fails with
+    /// [`NotListed`] when the host does not list the entry in time.
     pub async fn enqueue(&self, path: impl Into<PathBuf>) -> Result<()> {
         self.queue.enqueue(&self.room, path.into()).await
     }

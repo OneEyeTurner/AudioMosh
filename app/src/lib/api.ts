@@ -85,6 +85,8 @@ export const setOutput = (device: string | null) => call<void>("set_output", { d
 export const roomIntent = (intent: Intent) => call<void>("room_intent", { intent });
 export const kick = (member: number) => call<void>("kick", { member });
 export const stats = () => call<Stats>("stats");
+/** One readable line per file that did not queue. An empty list means all did. */
+export const enqueueFiles = (paths: string[]) => call<string[]>("enqueue_files", { paths });
 
 export interface RoomEvents {
   state(view: RoomView): void;
