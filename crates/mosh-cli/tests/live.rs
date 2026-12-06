@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 
 const MOSH: &str = env!("CARGO_BIN_EXE_mosh");
 const DURATION: &str = "30";
+const TRACK_SECS: f64 = 3.0;
 
 /// `mosh` with its config dir, and so its default identity files, inside `dir`.
 fn mosh(dir: &Path) -> Command {
@@ -30,7 +31,6 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// A running `mosh host` and the ticket it printed.
 struct Host {
     proc: KillOnDrop,
     stdout: BufReader<std::process::ChildStdout>,
@@ -64,8 +64,7 @@ fn start_host(dir: &Path, relays: &str, extra: &[&str]) -> Host {
     }
 }
 
-/// A guest that records the room to `wav` for `secs`. The ticket goes through stdin, so the room
-/// secret stays out of the guest's argv.
+/// The ticket goes through stdin, so the room secret stays out of the guest's argv.
 fn run_guest(
     dir: &Path,
     host: &Host,
@@ -92,7 +91,6 @@ fn run_guest(
     guest
 }
 
-/// Stops the host with Ctrl-C and returns its stderr. It printed one stdout line only.
 fn stop_host(mut host: Host) -> String {
     Command::new("kill")
         .args(["-INT", &host.proc.0.id().to_string()])
@@ -185,15 +183,15 @@ fn too_many_sources_is_an_argument_error() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--publish"));
 }
 
-/// The P11 plan's commands: the host queues a 440 Hz and a 660 Hz file, the guest records both.
+/// The P11 plan's live commands, as a user on one machine runs them.
 #[test]
 #[ignore = "12 s, spawns two processes"]
 fn queued_files_play_in_order() {
     let dir = std::env::temp_dir().join(format!("mosh-queue-live-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
-    wavcheck::write_tone(&a, 440.0, 3.0);
-    wavcheck::write_tone(&b, 660.0, 3.0);
+    wavcheck::write_tone(&a, 440.0, TRACK_SECS);
+    wavcheck::write_tone(&b, 660.0, TRACK_SECS);
     let host = start_host(
         &dir,
         "disabled",
@@ -211,13 +209,13 @@ fn queued_files_play_in_order() {
     stop_host(host);
     let w = wavcheck::read(&wav);
     let first = w.first_sound(0.01).expect("the WAV holds no sound");
-    // Cut at the track length from the first sound, away from the edges, and measure each half.
+    let at = |secs: f64| first + (secs * wavcheck::RATE) as usize;
     let seg = |from: f64, to: f64| wavcheck::Wav {
-        samples: w.samples
-            [(first + (from * 48_000.0) as usize) * 2..(first + (to * 48_000.0) as usize) * 2]
-            .to_vec(),
+        samples: w.samples[at(from) * 2..at(to) * 2].to_vec(),
     };
-    let (one, two) = (seg(0.5, 2.5), seg(3.5, 5.5));
+    let edge = 0.5;
+    let one = seg(edge, TRACK_SECS - edge);
+    let two = seg(TRACK_SECS + edge, 2.0 * TRACK_SECS - edge);
     let (hz1, hz2) = (one.frequency(0), two.frequency(0));
     let gap = w.longest_zero_run_ms(first);
     println!(
@@ -231,9 +229,8 @@ fn queued_files_play_in_order() {
         one.amplitude_at(660.0) < 0.02 && two.amplitude_at(440.0) < 0.02,
         "tones overlap"
     );
-    let end = first + 6 * 48_000;
     assert!(
-        w.samples[(end + 48_000) * 2..]
+        w.samples[at(2.0 * TRACK_SECS + 1.0) * 2..]
             .iter()
             .all(|s| s.abs() < 0.001),
         "sound after both files ended"

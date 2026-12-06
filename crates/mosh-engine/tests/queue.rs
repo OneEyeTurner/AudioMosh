@@ -13,7 +13,6 @@ use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
 
-/// A scratch directory that goes away with the test.
 struct Dir(PathBuf);
 
 impl Dir {
@@ -53,7 +52,6 @@ async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
     let (s, _t) = queue_session().await;
     let me = s.room().me();
     let mut rx = s.room().state();
-    // Records every state the room passes through while the queue holds entries.
     let watcher = tokio::spawn(async move {
         let mut seen = Vec::new();
         loop {
@@ -78,7 +76,6 @@ async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
     wait_state(s.room(), |st| st.queue.is_empty() && st.next_queue_id == 2).await;
     wait_state(s.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
     let n = sent(&s).await;
-    // 1 s of audio in 20 ms frames, give or take the pacing at both ends.
     assert!((48..=52).contains(&n), "{n} packets for 1 s");
     s.close().await;
     let seen = watcher.await.unwrap();
@@ -181,7 +178,6 @@ async fn a_queue_outside_queue_mode_waits_and_plays_when_the_mode_changes() {
     wait_state(s.room(), |st| st.stage.is_some()).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(sent(&s).await > 3);
-    // Leaving Queue mode stops it again.
     s.room().intent(Intent::SetMode(ModeKind::Open));
     wait_state(s.room(), |st| st.stage.is_none()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -201,7 +197,6 @@ async fn a_guests_file_plays_to_the_host_and_the_path_stays_home() {
     let path = dir.tone("guest song.wav", 440.0, 0.6);
     g.enqueue(&path).await.unwrap();
     let st = wait_state(h.room(), |st| st.next_queue_id > 0).await;
-    // Nothing in the room state names the path.
     assert!(!format!("{st:?}").contains(path.to_str().unwrap()));
     wait_state(h.room(), |st| st.queue.is_empty() && st.next_queue_id == 1).await;
     assert!(h.stats().packets_received > 20, "the host heard nothing");

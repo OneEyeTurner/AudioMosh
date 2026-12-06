@@ -4,8 +4,6 @@ use std::fs::File;
 use std::path::Path;
 
 use mosh_core::wire::{CHANNELS, MAX_TITLE_CHARS, SAMPLE_RATE, clean_text};
-
-use crate::receive::RATE_RANGE;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::audio::GenericAudioBufferRef;
@@ -18,7 +16,8 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use thiserror::Error;
 
-/// Frames the resampler takes at a time.
+use crate::receive::RATE_RANGE;
+
 const RESAMPLE_CHUNK: usize = 1024;
 const TITLE_FALLBACK: &str = "untitled";
 
@@ -44,7 +43,6 @@ pub struct FileSource {
     resample: Option<Resample>,
     title: String,
     duration_ms: Option<u32>,
-    /// Output produced but not handed out yet.
     ready: Vec<f32>,
     scratch: Vec<f32>,
     stereo: Vec<f32>,
@@ -130,8 +128,8 @@ impl FileSource {
     }
 
     /// Appends the next decoded audio to `out`, interleaved stereo at 48 kHz, and returns how many
-    /// samples it appended. Returns 0 at the end. A read or decode error in the middle of the file
-    /// ends the track the same way.
+    /// samples it appended. Returns 0 at the end, after a read error, or after a decoder error other
+    /// than a bad packet. Bad packets are skipped.
     pub fn read(&mut self, out: &mut Vec<f32>) -> usize {
         while self.ready.is_empty() && !self.ended {
             if self.fill().is_err() {
@@ -143,7 +141,6 @@ impl FileSource {
         n
     }
 
-    /// Decodes packets until some output is ready or the file ends. Bad packets are skipped.
     fn fill(&mut self) -> Result<(), FileError> {
         while self.ready.is_empty() {
             let packet = match self.format.next_packet() {
@@ -208,7 +205,6 @@ impl FileSource {
     }
 }
 
-/// Interleaved stereo from any channel count: mono is doubled, extra channels are dropped.
 fn to_stereo(buf: &GenericAudioBufferRef, scratch: &mut Vec<f32>, stereo: &mut Vec<f32>) {
     buf.copy_to_vec_interleaved(scratch);
     stereo.clear();
@@ -221,10 +217,8 @@ fn to_stereo(buf: &GenericAudioBufferRef, scratch: &mut Vec<f32>, stereo: &mut V
 /// Fixed-ratio stereo resampler to 48 kHz that drops its own delay and keeps the exact length.
 struct Resample {
     fft: Fft<f32>,
-    /// Input frames not yet processed.
     pending: Vec<f32>,
     out_buf: Vec<f32>,
-    /// Output frames still to drop: the resampler's delay.
     skip: usize,
     in_frames: u64,
     out_frames: u64,
@@ -259,7 +253,6 @@ impl Resample {
         }
     }
 
-    /// Flushes the tail: zeros push the last real frames through the delay.
     fn finish(&mut self, out: &mut Vec<f32>) {
         let want = (self.in_frames * u64::from(SAMPLE_RATE)).div_ceil(u64::from(self.rate));
         let start = out.len();
@@ -268,7 +261,6 @@ impl Resample {
             self.pending.resize(RESAMPLE_CHUNK * CHANNELS, 0.0);
             self.chunk(out);
         }
-        // Whole chunks overshoot, so cut back to the exact length.
         let over = (self.out_frames - want) as usize;
         let keep = ((self.out_frames - before) as usize - over) * CHANNELS;
         out.truncate(start + keep);
@@ -302,7 +294,6 @@ mod tests {
     use super::*;
     use std::f64::consts::TAU;
 
-    /// A 16-bit PCM WAV of a sine at `hz`. `title` adds an ID3v2 TIT2 tag.
     pub(crate) fn wav_bytes(
         hz: f64,
         secs: f64,
@@ -362,7 +353,6 @@ mod tests {
         (f, out)
     }
 
-    /// Frequency of the left channel from rising zero crossings, away from the edges.
     fn left_hz(samples: &[f32]) -> f64 {
         let l: Vec<f32> = samples.iter().step_by(2).copied().collect();
         let (a, b) = (l.len() / 10, l.len() * 9 / 10);
@@ -464,8 +454,7 @@ mod tests {
         assert!(FileSource::open(Path::new("/nonexistent/x.wav")).is_err());
     }
 
-    /// A 440 Hz tone encoded by ffmpeg, or panics when ffmpeg is missing.
-    fn ffmpeg(name: &str, secs: u32, rate: u32, codec_args: &[&str]) -> std::path::PathBuf {
+    fn ffmpeg_tone(name: &str, secs: u32, rate: u32, codec_args: &[&str]) -> std::path::PathBuf {
         let path = write(name, b"");
         std::fs::remove_file(&path).unwrap();
         let status = std::process::Command::new("ffmpeg")
@@ -494,7 +483,7 @@ mod tests {
         ];
         for (name, args) in cases {
             for rate in [44_100, 48_000] {
-                let path = ffmpeg(name, 2, rate, args);
+                let path = ffmpeg_tone(name, 2, rate, args);
                 let (f, out) = decode_all(&path);
                 let secs = out.len() as f64 / 96_000.0;
                 assert!((1.9..2.2).contains(&secs), "{name}@{rate}: {secs} s");
@@ -515,7 +504,7 @@ mod tests {
     #[test]
     #[ignore = "needs ffmpeg, prints a timing"]
     fn decoding_an_mp3_runs_far_ahead_of_real_time() {
-        let path = ffmpeg(
+        let path = ffmpeg_tone(
             "long.mp3",
             120,
             44_100,

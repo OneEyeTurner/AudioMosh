@@ -83,8 +83,9 @@ impl Wav {
     }
 }
 
-/// Writes a mono 16-bit 48 kHz WAV of a sine at `hz`, half scale.
 pub fn write_tone(path: &std::path::Path, hz: f64, secs: f64) {
+    let (pcm, channels, bits) = (1u16, 1u16, 16u16);
+    let block = channels * bits / 8;
     let frames = (RATE * secs) as usize;
     let data: Vec<u8> = (0..frames)
         .flat_map(|i| {
@@ -97,12 +98,12 @@ pub fn write_tone(path: &std::path::Path, hz: f64, secs: f64) {
     b.extend((36 + data.len() as u32).to_le_bytes());
     b.extend(b"WAVEfmt ");
     b.extend(16u32.to_le_bytes());
-    b.extend(1u16.to_le_bytes()); // PCM
-    b.extend(1u16.to_le_bytes()); // mono
-    b.extend(48_000u32.to_le_bytes());
-    b.extend(96_000u32.to_le_bytes());
-    b.extend(2u16.to_le_bytes());
-    b.extend(16u16.to_le_bytes());
+    b.extend(pcm.to_le_bytes());
+    b.extend(channels.to_le_bytes());
+    b.extend((RATE as u32).to_le_bytes());
+    b.extend((RATE as u32 * u32::from(block)).to_le_bytes());
+    b.extend(block.to_le_bytes());
+    b.extend(bits.to_le_bytes());
     b.extend(b"data");
     b.extend((data.len() as u32).to_le_bytes());
     b.extend(data);
