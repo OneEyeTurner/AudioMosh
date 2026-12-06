@@ -147,7 +147,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
              Discord, and the room hears the call's voices"
         );
     }
-    let session = Session::start(room, c.output.clone().into())?;
+    let session = Session::start(room, c.output.clone().into()).await?;
     session.listen(c.listen.clone());
     for (i, p) in c.publish.iter().enumerate() {
         let input = match (p.target(), p) {
@@ -254,7 +254,8 @@ mod tests {
 
     #[test]
     fn a_peer_close_reason_cannot_drive_the_terminal() {
-        let e = anyhow::anyhow!("closed by peer: \x1b]0;pwned\x07\x1b[2J").context("disconnected");
+        let why = "closed by peer: \x1b]0;pwned\x07\x1b[2J";
+        let e = anyhow::anyhow!("disconnected: {why}");
         let out = report(&e);
         assert!(!out.contains(['\x1b', '\x07']), "{out:?}");
         assert!(

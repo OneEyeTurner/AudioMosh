@@ -13,7 +13,7 @@ use crate::codec::{FRAME_LEN, OpusDecoder};
 use crate::resample::{RATE_RANGE, SINC};
 
 /// Steady buffer: 200 ms at 48 kHz.
-const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
+pub const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
 
 #[derive(Debug, Error)]
@@ -71,9 +71,6 @@ impl StreamPlayer {
             FixedAsync::Output,
         )?;
         Ok(Self {
-            // `pop` skips whatever is pending past the target, so a stream resumes at the target after an outage.
-            // shortcut: a backlog flushed over several 10 ms blocks can stay pending on top of a full queue, up to
-            // 200 ms late, so trim against queue plus pending if real links flush that way.
             jitter: JitterBuffer::new(TARGET_PACKETS),
             decoder: OpusDecoder::new()?,
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
@@ -109,7 +106,8 @@ impl StreamPlayer {
     /// Decodes until the queue holds the target plus one frame, or the jitter buffer has nothing ready.
     fn decode_ahead(&mut self) {
         while self.queue.len() / CHANNELS < TARGET_FRAMES + FRAME_SAMPLES {
-            let decoded = match self.jitter.pop() {
+            let queued = (self.queue.len() / CHANNELS / FRAME_SAMPLES) as u32;
+            let decoded = match self.jitter.pop(queued) {
                 Next::NotYet => break,
                 Next::Packet(p) => self.decoder.decode(&p, &mut self.pcm),
                 Next::Lost => match self.jitter.next_payload() {
@@ -257,6 +255,7 @@ mod tests {
     use crate::codec::testutil::*;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
+    use mosh_core::playout::TRIM_AFTER;
 
     /// A mixer subscribed to `KEY`.
     fn keyed_mixer() -> Mixer {
@@ -370,8 +369,14 @@ mod tests {
     }
 
     /// Send-to-playout delays in ms of 100 ms 440 Hz bursts sent in silence at the frames in `bursts`,
-    /// with the packets in `lost` dropped. Also returns the underrun count.
-    fn burst_delays(bursts: &[usize], lost: std::ops::Range<usize>) -> (Vec<f64>, u64) {
+    /// with the packets in `lost` dropped. The link holds the packets in `stalled` until the last of them is sent,
+    /// then delivers its backlog one per 3 ms with each pair swapped, so it arrives over several blocks and out of
+    /// order. Packets sent meanwhile wait behind it. Also returns the underrun count.
+    fn burst_delays(
+        bursts: &[usize],
+        lost: std::ops::Range<usize>,
+        stalled: std::ops::Range<usize>,
+    ) -> (Vec<f64>, u64) {
         let frames = bursts.iter().max().unwrap() + 80;
         let mut sender = Sender::new(1000);
         let mut pkts = Vec::new();
@@ -379,12 +384,18 @@ mod tests {
             let on = bursts.iter().any(|&b| (b..b + 5).contains(&k));
             let amp = if on { 0.5 } else { 0.0 };
             let pcm = sine_stereo(440.0, 48_000.0, amp, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            let mut arrival = k as f64 * 20.0 + 20.0;
+            if k >= stalled.start {
+                arrival =
+                    arrival.max(stalled.end as f64 * 20.0 + ((k - stalled.start) ^ 1) as f64 * 3.0);
+            }
             sender.push(&pcm, |seq, p| {
                 if !lost.contains(&k) {
-                    pkts.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()));
+                    pkts.push((arrival, seq, p.to_vec()));
                 }
             });
         }
+        pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut mixer = keyed_mixer();
         // Stop before the last packet plays, so the end of the stream is not an underrun.
         let out = run(&mut mixer, &pkts, 2 * frames);
@@ -410,11 +421,11 @@ mod tests {
         // Each outage ends at frame END. One burst rides the first packet after it, another follows 1 s later.
         const END: usize = 120;
         let bursts = [END, END + 50];
-        let (base, underruns) = burst_delays(&bursts, 0..0);
+        let (base, underruns) = burst_delays(&bursts, 0..0, 0..0);
         assert_eq!((base.len(), underruns), (2, 0), "baseline {base:?}");
         // One lost packet, then 0.5 s, 1 s, and 1.28 s: the most the 64-slot jitter buffer holds as a gap.
         for lost in [1, 25, 50, 64] {
-            let (got, underruns) = burst_delays(&bursts, END - lost..END);
+            let (got, underruns) = burst_delays(&bursts, END - lost..END, 0..0);
             let worst = got
                 .iter()
                 .zip(&base)
@@ -427,6 +438,49 @@ mod tests {
             // A single loss is concealed in place. A long outage drains the queue once.
             assert_eq!(underruns, u64::from(lost > 1), "{lost} lost packets");
         }
+    }
+
+    #[test]
+    fn playout_delay_returns_near_baseline_after_a_stall_flush() {
+        const END: usize = 120;
+        let settled = END + 30 + TRIM_AFTER as usize;
+        let bursts = [settled, settled + TRIM_AFTER as usize];
+        let (base, _) = burst_delays(&bursts, 0..0, 0..0);
+        // 0.2 s drains the queue. 0.6 s and 1 s run it dry, then refill it from their own backlog.
+        for held in [10, 30, 50] {
+            let (got, underruns) = burst_delays(&bursts, 0..0, END - held..END);
+            let worst = got
+                .iter()
+                .zip(&base)
+                .map(|(g, b)| g - b)
+                .fold(f64::MIN, f64::max);
+            assert!(
+                got.len() == base.len() && worst <= 60.0,
+                "{held} held packets: delays {got:?} ms, baseline {base:?} ms, underruns {underruns}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_render_catch_up_after_a_pause_skips_nothing() {
+        let pkts = packets(300, 0.0, 10.0, 3);
+        let mut mixer = keyed_mixer();
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        let (mut next, owed) = (0, 300..310);
+        for b in 0..500 {
+            let now = if owed.contains(&b) {
+                3_100.0
+            } else {
+                (b + 1) as f64 * 10.0
+            };
+            while next < pkts.len() && pkts[next].0 <= now {
+                mixer.push_packet(KEY, pkts[next].1, pkts[next].2.clone());
+                next += 1;
+            }
+            mixer.render(&mut block);
+        }
+        let stats = mixer.stats()[0].1;
+        assert_eq!((stats.jitter.late, stats.underruns), (0, 0), "{stats:?}");
     }
 
     #[test]

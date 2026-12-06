@@ -1,0 +1,60 @@
+<script lang="ts">
+  import { store } from "./store.svelte";
+  import { hueOf, initials } from "./util";
+  import { vars } from "./actions";
+  import Icon from "./Icon.svelte";
+  import SourceRow from "./SourceRow.svelte";
+
+  const v = $derived(store.view!);
+  let confirming = $state<number | null>(null);
+</script>
+
+<section class="card list">
+  <h2 class="card-title">In the room <span class="num">{v.members.length}</span></h2>
+  <ul class="members">
+    {#each v.members as m (m.idx)}
+      <li class="member" data-testid={`member-${m.idx}`}>
+        <div class="head">
+          <span class="avatar" title={m.peerShort} use:vars={{ "--hue": String(hueOf(m.peerShort)) }}><bdi>{initials(m.name)}</bdi></span>
+          <span class="name trunc"><bdi>{m.name}</bdi></span>
+          {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
+          {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
+          {#if v.me === v.host && m.idx !== v.me}
+            <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => (confirming = m.idx)}><Icon name="kick" /></button>
+          {/if}
+        </div>
+        {#if confirming === m.idx}
+          <div class="confirm" role="group" aria-label={`Confirm kicking ${m.name}`}>
+            <span>Remove <bdi>{m.name}</bdi>?</span>
+            <button class="btn btn-sm btn-danger solid" data-testid={`kick-confirm-${m.idx}`} onclick={() => { confirming = null; void store.kick(m.idx); }}>Kick</button>
+            <button class="btn btn-sm" onclick={() => (confirming = null)}>Cancel</button>
+          </div>
+        {/if}
+        {#if m.sources.length}
+          <ul class="sources">
+            {#each m.sources as s (s.id)}<SourceRow member={m} source={s} />{/each}
+          </ul>
+        {:else}
+          <p class="empty muted">Not sharing</p>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+</section>
+
+<style>
+  .list { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .members { display: flex; flex-direction: column; gap: 6px; }
+  .member { padding: 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .head { display: flex; align-items: center; gap: 8px; }
+  .name { font-weight: 600; flex: 1; }
+  .avatar {
+    flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%;
+    font-size: 12px; font-weight: 700; color: #fff; letter-spacing: 0.02em;
+    background: linear-gradient(135deg, hsl(var(--hue) 62% 40%), hsl(calc(var(--hue) + 45) 62% 28%));
+  }
+  .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
+  .confirm span { flex: 1; min-width: 100px; }
+  .sources { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
+  .empty { padding: 4px 0 0 40px; font-size: 13px; }
+</style>
