@@ -19,3 +19,6 @@ anyhow = "1"
 data-encoding = "2"
 rand = "0.10"
 mosh-core = { path = "crates/mosh-core" }
+mosh-audio = { path = "crates/mosh-audio" }
+mosh-engine = { path = "crates/mosh-engine" }
+clap = { version = "4", features = ["derive"] }

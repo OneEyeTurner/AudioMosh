@@ -76,6 +76,8 @@ struct Graph {
     own_pid: u32,
     /// AudioMosh's own executable name, as libpipewire reports it in `application.process.binary`.
     own_binary: Option<String>,
+    /// Discord's screen share with audio makes one `discord_capture` node per output stream.
+    discord_capture: BTreeSet<u32>,
 }
 
 impl Graph {
@@ -86,6 +88,9 @@ impl Graph {
             ObjectType::Client => return true,
             ObjectType::Node => {
                 let node_name = props.get("node.name").unwrap_or_default().to_owned();
+                if node_name == "discord_capture" {
+                    self.discord_capture.insert(id);
+                }
                 match props.get("media.class") {
                     Some(APP_CLASS) => return true,
                     Some(SOURCE_CLASS) => {
@@ -200,6 +205,7 @@ impl Graph {
         self.clients.remove(&id);
         self.sources.remove(&id);
         self.ports.remove(&id);
+        self.discord_capture.remove(&id);
         if self.own == Some(id) {
             self.own = None;
         }
@@ -486,6 +492,10 @@ fn snapshot() -> Result<Graph, CaptureError> {
 
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
     Ok(snapshot()?.apps())
+}
+
+pub fn discord_share_active() -> Result<bool, CaptureError> {
+    Ok(!snapshot()?.discord_capture.is_empty())
 }
 
 pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
@@ -1005,10 +1015,8 @@ mod live {
     /// audio creates `discord_capture` nodes that link to each new stream, including test
     /// players on a null sink, so a test tone would reach the owner's Discord call.
     pub(crate) fn assert_no_foreign_capture() {
-        let dump = Command::new("pw-dump").output().expect("pw-dump");
-        let dump = String::from_utf8_lossy(&dump.stdout);
         assert!(
-            !dump.contains("\"discord_capture\""),
+            !crate::capture::discord_share_active(),
             "refusing to play test audio: a Discord screen share with audio is capturing every \
              output stream (discord_capture nodes exist). Stop the share and rerun."
         );

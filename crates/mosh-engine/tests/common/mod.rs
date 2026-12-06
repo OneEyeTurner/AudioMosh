@@ -1,6 +1,8 @@
 //! Shared helpers for the integration tests.
 #![allow(dead_code)]
 
+pub mod wavcheck;
+
 use std::net::Ipv4Addr;
 use std::time::Duration;
 

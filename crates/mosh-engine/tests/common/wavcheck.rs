@@ -1,0 +1,84 @@
+//! Reads the WAVs the engine writes and measures them.
+#![allow(dead_code)]
+
+pub struct Wav {
+    /// Interleaved stereo, scaled to -1..1.
+    pub samples: Vec<f32>,
+}
+
+pub const RATE: f64 = 48_000.0;
+
+pub fn read(path: &std::path::Path) -> Wav {
+    let b = std::fs::read(path).unwrap();
+    assert_eq!(&b[0..4], b"RIFF");
+    assert_eq!(&b[8..16], b"WAVEfmt ");
+    assert_eq!(u16::from_le_bytes([b[22], b[23]]), 2, "stereo");
+    assert_eq!(u32::from_le_bytes(b[24..28].try_into().unwrap()), 48_000);
+    assert_eq!(u16::from_le_bytes([b[34], b[35]]), 16);
+    assert_eq!(&b[36..40], b"data");
+    let len = u32::from_le_bytes(b[40..44].try_into().unwrap()) as usize;
+    assert_eq!(b.len(), 44 + len, "header length matches the file");
+    assert_eq!(
+        u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize,
+        36 + len
+    );
+    let samples = b[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| f32::from(i16::from_le_bytes(*c)) / 32768.0)
+        .collect();
+    Wav { samples }
+}
+
+impl Wav {
+    pub fn left(&self) -> Vec<f32> {
+        self.samples.iter().step_by(2).copied().collect()
+    }
+
+    /// Index of the first frame louder than `thresh`.
+    pub fn first_sound(&self, thresh: f32) -> Option<usize> {
+        self.left().iter().position(|s| s.abs() > thresh)
+    }
+
+    /// Frequency from rising zero crossings with linear interpolation, over `from..`.
+    pub fn frequency(&self, from: usize) -> f64 {
+        let l = self.left();
+        let mut crossings = Vec::new();
+        for i in from.max(1)..l.len() {
+            if l[i - 1] < 0.0 && l[i] >= 0.0 {
+                crossings.push(i as f64 - 1.0 + f64::from(-l[i - 1] / (l[i] - l[i - 1])));
+            }
+        }
+        assert!(crossings.len() > 10, "no tone found");
+        (crossings.len() - 1) as f64 * RATE / (crossings[crossings.len() - 1] - crossings[0])
+    }
+
+    /// Longest run of frames where both channels are exactly zero, from `from`, in ms.
+    pub fn longest_zero_run_ms(&self, from: usize) -> f64 {
+        let (mut best, mut run) = (0usize, 0usize);
+        for f in self.samples[from * 2..].as_chunks::<2>().0 {
+            run = if f[0] == 0.0 && f[1] == 0.0 {
+                run + 1
+            } else {
+                0
+            };
+            best = best.max(run);
+        }
+        best as f64 * 1000.0 / RATE
+    }
+}
+
+impl Wav {
+    /// Amplitude of the `hz` component of the left channel (Goertzel).
+    pub fn amplitude_at(&self, hz: f64) -> f64 {
+        let l = self.left();
+        let w = std::f64::consts::TAU * hz / RATE;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, s) in l.iter().enumerate() {
+            re += f64::from(*s) * (w * i as f64).cos();
+            im += f64::from(*s) * (w * i as f64).sin();
+        }
+        2.0 * (re * re + im * im).sqrt() / l.len() as f64
+    }
+}

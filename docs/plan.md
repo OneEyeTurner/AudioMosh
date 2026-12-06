@@ -84,15 +84,16 @@ P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parall
 - [ ] Live: a `pw-play` tone into a null sink, captured by app name, holds 440 Hz. Everything-except mode skips an excluded app.
 - [ ] Perf: n/a, the capture rate is set by PipeWire.
 
-## P6: CLI
+## P6: session glue and CLI
 
-- [ ] Depends on: P4, P5.
-- [ ] Files: `crates/mosh-cli/**`.
-- [ ] Change: `mosh host`, `mosh join <ticket>`, `--publish sine:<hz>|app:<name>|everything`, `--listen stage|<member>:<source>`, `--record <wav>`, `--name`.
-- [ ] Result: two processes on this machine share a sine tone through a room.
-- [ ] Unit: argument parsing.
-- [ ] Live: host publishes `sine:440`, guest records 30 s. The recording holds 440 Hz within 1 Hz, with no gap longer than 40 ms.
-- [ ] Perf: end-to-end delay from send to playout between 150 ms and 250 ms.
+- [ ] Depends on: P4, P5a, P5b. Branch `p6-session-cli` is P4 with P5a and P5b merged.
+- [ ] Files: `crates/mosh-engine/src/session.rs` (new) and small changes to `room.rs` there, `crates/mosh-cli/**` (new), `crates/mosh-core/src/room.rs` (Open-mode auto stage), `crates/mosh-audio/src/capture/**` (Discord share detection).
+- [ ] Change: a `Session` that joins a `Room` to audio. Published sources run capture or a test tone through `Sender` into `send_audio`. Received audio goes to a device, a WAV file or nowhere. Subscriptions follow the listen mode and the stage. The `mosh` CLI drives it. In Open mode an empty stage goes to the first published stream. `capture::discord_share_active()` reports a Discord screen share that captures every output stream. The UI will warn with it, and live tests refuse to play sound while it is true.
+- [ ] Result: two `mosh` processes on this machine share a tone through a room, and nothing is audible.
+- [ ] Unit: argument parsing. Listen mode to subscription set. Open-mode auto stage in the reducer.
+- [ ] Live: `mosh host --name host --publish tone:440 --output none` and `mosh join - --name guest --output wav:<file> --duration 30` with the ticket on stdin, with relays disabled and again with relays on. Both default to the name in `$USER`, and the room refuses a second member with a name already taken, so each gets its own `--name`. The recording holds 440 Hz within 1 Hz, with no gap longer than 40 ms after the prebuffer.
+- [ ] Live, guarded: with real playback into a null sink and `--publish everything`, AudioMosh's own playback is not captured. Runs only when `discord_share_active()` is false.
+- [ ] Perf: end-to-end delay from send to WAV output between 150 ms and 250 ms, measured with timed tone bursts.
 
 ## P7 to P13
 

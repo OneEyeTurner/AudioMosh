@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 mosh-core.workspace = true
+mosh-audio.workspace = true
 iroh.workspace = true
 tokio.workspace = true
 bytes.workspace = true

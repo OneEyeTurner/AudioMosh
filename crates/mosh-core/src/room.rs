@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::wire::{
-    MAX_LABEL_CHARS, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
-    MIN_TURN_MS, name_key, text_ok, valid_name,
+    MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS,
+    name_key, text_ok, valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +214,7 @@ pub fn apply(
         let member = s.members.get_mut(&from).ok_or(Reject::NotInRoom)?;
         match intent {
             Intent::Publish(id, info) => {
-                if !text_ok(&info.label, MAX_LABEL_CHARS) {
+                if !valid_label(&info.label) {
                     return Err(Reject::BadLabel);
                 }
                 if !member.sources.contains_key(&id)
@@ -335,10 +335,11 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// The one place that restores the stage invariants. Every mutation ends here.
 ///
 /// Votes for streams that no longer exist are cleared, then the stage is recomputed per mode:
-/// Open keeps a still-published stage. Elected takes the plurality winner; a tie keeps the stage
-/// only if it is one of the tied leaders (else the lowest leader wins), and no votes keeps a
-/// still-published stage. RoundRobin keeps a published non-queue stage, else picks the next
-/// publisher. Queue follows the head's queue source.
+/// Open keeps a still-published stage, else moves to the lowest published non-queue stream, so a
+/// friend who starts sharing in an empty room is heard. Elected takes the plurality winner; a tie
+/// keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
+/// votes keeps a still-published stage. RoundRobin keeps a published non-queue stage, else picks
+/// the next publisher. Queue follows the head's queue source.
 fn repair(s: &mut RoomState) {
     let stale: Vec<MemberIdx> = s
         .members
@@ -355,7 +356,7 @@ fn repair(s: &mut RoomState) {
     let pivot = s.stage.map(|k| k.member);
     let current = s.stage.filter(|k| s.is_published(*k));
     s.stage = match s.mode {
-        Mode::Open => current,
+        Mode::Open => current.or_else(|| rr_next(s, None)),
         Mode::Elected => elect(s, current),
         Mode::RoundRobin { .. } => current
             .filter(|k| k.source != SourceId::QUEUE)
@@ -623,7 +624,11 @@ mod tests {
         enqueue(&mut s, 2, "b");
         leave(&mut s, MemberIdx(1));
         assert!(!s.members.contains_key(&MemberIdx(1)));
-        assert_eq!(s.stage, None);
+        assert_eq!(
+            s.stage,
+            Some(key(2, 0)),
+            "Open moves to the remaining stream"
+        );
         assert!(s.members.values().all(|m| m.vote.is_none()));
         assert_eq!(
             s.queue.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(),
@@ -774,10 +779,10 @@ mod tests {
     #[test]
     fn elected_plurality_ties_and_no_votes() {
         let mut s = room(4);
+        mode(&mut s, ModeKind::Elected);
         publish(&mut s, 0, 0);
         publish(&mut s, 1, 0);
         publish(&mut s, 2, 0);
-        mode(&mut s, ModeKind::Elected);
         assert_eq!(s.stage, None, "no votes and nothing current");
         go(&mut s, 0, Intent::Vote(Some(key(1, 0)))).unwrap();
         assert_eq!(s.stage, Some(key(1, 0)));
@@ -791,6 +796,27 @@ mod tests {
         assert_eq!(s.stage, Some(key(1, 0)), "no votes keeps a valid stage");
         go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
         assert_eq!(s.stage, None, "no votes and invalid stage");
+    }
+
+    #[test]
+    fn open_stage_moves_to_lowest_published_stream_when_empty_or_stale() {
+        let mut s = room(3);
+        assert_eq!(s.stage, None);
+        publish(&mut s, 2, 4);
+        assert_eq!(
+            s.stage,
+            Some(key(2, 4)),
+            "first publisher takes the empty stage"
+        );
+        publish(&mut s, 1, 7);
+        publish(&mut s, 1, 5);
+        assert_eq!(s.stage, Some(key(2, 4)), "a published stage is kept");
+        go(&mut s, 2, Intent::Unpublish(SourceId(4))).unwrap();
+        assert_eq!(s.stage, Some(key(1, 5)), "lowest remaining stream");
+        leave(&mut s, MemberIdx(1));
+        assert_eq!(s.stage, None);
+        publish(&mut s, 0, SourceId::QUEUE.0);
+        assert_eq!(s.stage, None, "queue sources never take the stage");
     }
 
     #[test]
@@ -828,7 +854,7 @@ mod tests {
         publish(&mut s, 1, 255); // queue source only: never on the rotation
         publish(&mut s, 3, 1);
         apply(&mut s, MemberIdx(0), Intent::SetMode(rr()), 1_000).unwrap();
-        assert_eq!(s.stage, Some(key(0, 3)), "lowest source of first publisher");
+        assert_eq!(s.stage, Some(key(0, 7)), "the open stage is kept on switch");
         let epoch = s.epoch;
         assert!(!tick(&mut s, 10_999));
         assert_eq!(s.epoch, epoch);

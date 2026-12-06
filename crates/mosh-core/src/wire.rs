@@ -207,8 +207,13 @@ fn check_name(name: &str) -> Result<(), WireError> {
     }
 }
 
+/// A source label the host accepts. Exported so a sender can check a label before it publishes.
+pub fn valid_label(label: &str) -> bool {
+    text_ok(label, MAX_LABEL_CHARS)
+}
+
 fn check_label(label: &str) -> Result<(), WireError> {
-    if text_ok(label, MAX_LABEL_CHARS) {
+    if valid_label(label) {
         Ok(())
     } else {
         Err(WireError::Limit("bad label"))

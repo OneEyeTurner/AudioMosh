@@ -52,8 +52,9 @@ enum Backend {
 pub struct Room {
     me: MemberIdx,
     state: watch::Receiver<RoomState>,
-    audio: mpsc::Receiver<AudioIn>,
-    events: mpsc::Receiver<RoomEvent>,
+    // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
+    audio: tokio::sync::Mutex<mpsc::Receiver<AudioIn>>,
+    events: tokio::sync::Mutex<mpsc::Receiver<RoomEvent>>,
     backend: Backend,
     /// Dropping this stops the actor, so a dropped `Room` also tears down.
     stop: Option<oneshot::Sender<()>>,
@@ -112,8 +113,8 @@ impl Room {
         let room = Room {
             me,
             state: router.state.subscribe(),
-            audio,
-            events,
+            audio: audio.into(),
+            events: events.into(),
             backend: Backend::Host {
                 cmd: local_tx,
                 router,
@@ -147,8 +148,8 @@ impl Room {
         Ok(Room {
             me,
             state,
-            audio,
-            events,
+            audio: audio.into(),
+            events: events.into(),
             backend,
             stop: Some(stop),
             task: tokio::spawn(task.run(stop_rx)),
@@ -180,19 +181,18 @@ impl Room {
     }
 
     /// Replaces the set of streams the host forwards to us. Extra keys beyond the protocol limit are cut.
-    pub fn subscribe(&self, mut keys: Vec<StreamKey>) {
+    /// Returns false, with nothing queued, when the command queue is full or the room has closed.
+    pub fn subscribe(&self, mut keys: Vec<StreamKey>) -> bool {
         keys.truncate(MAX_SUBSCRIPTIONS);
         match &self.backend {
-            Backend::Host { cmd, .. } => {
-                let _ = cmd.send(HostCmd::Subscribe {
+            Backend::Host { cmd, .. } => cmd
+                .send(HostCmd::Subscribe {
                     who: self.me,
                     session: LOCAL_SESSION,
                     keys,
-                });
-            }
-            Backend::Guest { cmd, .. } => {
-                let _ = cmd.try_send(GuestMsg::Subscribe(keys));
-            }
+                })
+                .is_ok(),
+            Backend::Guest { cmd, .. } => cmd.try_send(GuestMsg::Subscribe(keys)).is_ok(),
         }
     }
 
@@ -218,12 +218,13 @@ impl Room {
         }
     }
 
-    pub async fn recv_audio(&mut self) -> Option<AudioIn> {
-        self.audio.recv().await
+    /// One receiver at a time: a second concurrent call waits for the first.
+    pub async fn recv_audio(&self) -> Option<AudioIn> {
+        self.audio.lock().await.recv().await
     }
 
-    pub async fn next_event(&mut self) -> Option<RoomEvent> {
-        self.events.recv().await
+    pub async fn next_event(&self) -> Option<RoomEvent> {
+        self.events.lock().await.recv().await
     }
 
     /// Host only: remove a member and close its connection.

@@ -1,0 +1,259 @@
+//! `mosh`: host or join a room from the terminal.
+//!
+//! stdout carries one line from `host` (`ticket: ...`) and nothing else. Logs and state changes
+//! go to stderr, and never show the ticket.
+
+mod args;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use args::{Cli, Cmd, Common};
+use mosh_audio::{capture, playback};
+use mosh_core::ids::SourceId;
+use mosh_core::room::{Intent, RoomState, SourceInfo};
+use mosh_engine::{
+    Room, RoomEvent, RoomTicket, Session, SourceInput, bind, load_or_create_identity,
+};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match cli().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {}", report(&e));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// A host's close reason ends up in the chain, so each message is escaped like a peer name.
+fn report(e: &anyhow::Error) -> String {
+    e.chain()
+        .map(|cause| cause.to_string().escape_debug().to_string())
+        .collect::<Vec<_>>()
+        .join("\n  caused by: ")
+}
+
+async fn cli() -> Result<()> {
+    match Cli::parse_checked().cmd {
+        Cmd::Apps => {
+            for a in capture::list_apps()? {
+                println!(
+                    "{}\t{}\t{}",
+                    a.name,
+                    a.binary.unwrap_or_default(),
+                    a.pid.map(|p| p.to_string()).unwrap_or_default()
+                );
+            }
+        }
+        Cmd::Devices => {
+            for d in capture::list_input_devices()? {
+                println!("input\t{d}");
+            }
+            for d in playback::list_output_devices()? {
+                println!("output\t{d}");
+            }
+        }
+        Cmd::Host { mode, common } => {
+            let endpoint = open_endpoint(&common, "identity.key").await?;
+            let (room, ticket) = Room::host(endpoint, name(&common)).await?;
+            println!("ticket: {ticket}");
+            if mode != mosh_core::room::ModeKind::Open {
+                room.intent(Intent::SetMode(mode));
+            }
+            run(room, common).await?;
+        }
+        Cmd::Join { mut ticket, common } => {
+            if ticket == "-" {
+                ticket.clear();
+                std::io::stdin()
+                    .read_line(&mut ticket)
+                    .context("reading the ticket from stdin")?;
+            }
+            // Parsed here, not by clap, so a typo never echoes the ticket into a terminal log.
+            let ticket: RoomTicket = ticket
+                .trim()
+                .parse()
+                .context("that is not a valid ticket")?;
+            let endpoint = open_endpoint(&common, "join.key").await?;
+            let room = Room::join(endpoint, &ticket, name(&common)).await?;
+            run(room, common).await?;
+        }
+    }
+    Ok(())
+}
+
+fn name(c: &Common) -> String {
+    c.name.clone().unwrap_or_else(|| {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "mosh".into())
+            .chars()
+            .take(mosh_core::wire::MAX_NAME_CHARS)
+            .collect()
+    })
+}
+
+fn config_dir() -> Result<PathBuf> {
+    // The XDG spec ignores a relative path, and an empty one would put the key in the working directory.
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let dir = if cfg!(target_os = "windows") {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
+    };
+    dir.context("no config directory: pass --identity")
+}
+
+/// `join` defaults to its own key file: iroh refuses to connect an endpoint to itself, so a host
+/// and a guest on one machine need distinct identities.
+async fn open_endpoint(c: &Common, default_key: &str) -> Result<mosh_engine::Endpoint> {
+    let path = match &c.identity {
+        Some(p) => p.clone(),
+        None => config_dir()?.join("audiomosh").join(default_key),
+    };
+    bind(load_or_create_identity(&path)?, c.relays.into()).await
+}
+
+/// Names come from peers, so they are escaped: a hostile host can send any state to a guest.
+fn describe(s: &RoomState) -> String {
+    let who = |k: mosh_core::ids::StreamKey| {
+        let name = s.members.get(&k.member).map_or("?", |m| m.name.as_str());
+        format!("{}:{}", name.escape_debug(), k.source.0)
+    };
+    let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
+    let stage = s.stage.map_or("none".into(), who);
+    format!("members {members:?}, mode {:?}, stage {stage}", s.mode)
+}
+
+async fn run(room: Room, c: Common) -> Result<()> {
+    if matches!(c.output, args::OutputSpec::Device(_)) && capture::discord_share_active() {
+        eprintln!(
+            "warning: a Discord screen share with audio may be capturing every output stream, \
+             so the call would hear this room"
+        );
+    }
+    let session = Session::start(room, c.output.clone().into())?;
+    session.listen(c.listen.clone());
+    for (i, p) in c.publish.iter().enumerate() {
+        let input = match (p.target(), p) {
+            (Some(t), _) => SourceInput::Capture(t),
+            (None, args::Publish::Tone(hz)) => SourceInput::Tone { hz: *hz },
+            (None, _) => unreachable!("only tones have no capture target"),
+        };
+        let info = SourceInfo {
+            label: p
+                .label()
+                .chars()
+                .take(mosh_core::wire::MAX_LABEL_CHARS)
+                .collect(),
+            kind: p.kind(),
+        };
+        if let Err(e) = session.publish(SourceId(i as u8), info, input).await {
+            // Leave with a Bye, so the host does not keep this member until the idle timeout.
+            session.close().await;
+            return Err(e);
+        }
+    }
+
+    let mut state = session.room().state();
+    // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
+    let line = describe(&state.borrow_and_update());
+    eprintln!("joined as member {}: {line}", session.room().me().0);
+    let mut sleep = std::pin::pin!(async {
+        match c.duration {
+            Some(d) => tokio::time::sleep(d).await,
+            None => std::future::pending().await,
+        }
+    });
+    let mut stop = std::pin::pin!(stop_signal());
+    let mut outcome = Ok(());
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            _ = &mut sleep => break,
+            ev = session.room().next_event() => match ev {
+                Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
+                Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
+                Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
+                None => break,
+            },
+            r = state.changed() => {
+                if r.is_err() { break }
+                let line = describe(&state.borrow_and_update());
+                eprintln!("{line}");
+            }
+        }
+    }
+    eprintln!("leaving: {:?}", session.stats());
+    session.close().await;
+    outcome
+}
+
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            return tokio::signal::ctrl_c().await.unwrap_or(());
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+    use mosh_core::room::Member;
+
+    #[test]
+    fn peer_names_cannot_drive_the_terminal() {
+        // Sets the terminal title, then clears the screen.
+        let name = "\x1b]0;pwned\x07\x1b[2J";
+        let s = RoomState {
+            members: [(
+                MemberIdx(0),
+                Member {
+                    peer: PeerId([0; 32]),
+                    name: name.into(),
+                    sources: Default::default(),
+                    vote: None,
+                },
+            )]
+            .into(),
+            stage: Some(StreamKey {
+                member: MemberIdx(0),
+                source: SourceId(0),
+            }),
+            ..Default::default()
+        };
+        let line = describe(&s);
+        assert!(!line.contains(['\x1b', '\x07']), "{line:?}");
+        assert!(line.contains("pwned"), "{line:?}");
+    }
+
+    #[test]
+    fn a_peer_close_reason_cannot_drive_the_terminal() {
+        let e = anyhow::anyhow!("closed by peer: \x1b]0;pwned\x07\x1b[2J").context("disconnected");
+        let out = report(&e);
+        assert!(!out.contains(['\x1b', '\x07']), "{out:?}");
+        assert!(
+            out.contains("disconnected") && out.contains("pwned"),
+            "{out:?}"
+        );
+    }
+}

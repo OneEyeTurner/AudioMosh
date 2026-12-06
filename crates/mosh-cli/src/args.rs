@@ -1,0 +1,383 @@
+//! Command line shape and the spec strings (`tone:440`, `wav:out.wav`, ...).
+
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
+use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::room::{ModeKind, SourceKind};
+use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
+use mosh_engine::{Listen, Output, Relays};
+
+#[derive(Parser, Debug)]
+#[command(name = "mosh", about = "Share live audio with friends, headless")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub cmd: Cmd,
+}
+
+impl Cli {
+    /// `Cli::parse` plus the checks clap cannot express, so they fail before anything opens.
+    pub fn parse_checked() -> Cli {
+        let cli = Cli::parse();
+        if let Cmd::Host { common, .. } | Cmd::Join { common, .. } = &cli.cmd
+            && common.publish.len() > MAX_SOURCES_PER_MEMBER
+        {
+            Cli::command()
+                .error(
+                    ErrorKind::TooManyValues,
+                    format!("--publish may be given at most {MAX_SOURCES_PER_MEMBER} times"),
+                )
+                .exit();
+        }
+        cli
+    }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Cmd {
+    /// Host a room and print its ticket on stdout.
+    Host {
+        #[arg(long, value_parser = parse_mode, default_value = "open")]
+        mode: ModeKind,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Join a room.
+    Join {
+        /// A `mosh1...` ticket, or `-` to read it from stdin. Other users can read the
+        /// arguments of a running process, and the ticket holds the room secret.
+        ticket: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List apps that can be captured.
+    Apps,
+    /// List input and output devices.
+    Devices,
+}
+
+#[derive(Args, Debug)]
+pub struct Common {
+    #[arg(long)]
+    pub name: Option<String>,
+    /// tone:<hz>, app:<name>, everything or device[:<name>]. Repeatable.
+    #[arg(long, value_parser = parse_publish)]
+    pub publish: Vec<Publish>,
+    /// stage, solo:<member>:<source> or mix.
+    #[arg(long, value_parser = parse_listen, default_value = "stage")]
+    pub listen: Listen,
+    /// device, device:<name>, wav:<path> or none.
+    #[arg(long, value_parser = parse_output, default_value = "device")]
+    pub output: OutputSpec,
+    /// Seconds to stay, default until Ctrl-C.
+    #[arg(long, value_parser = parse_duration)]
+    pub duration: Option<Duration>,
+    /// Secret key file, default <config dir>/audiomosh/identity.key, or join.key for `join`.
+    #[arg(long)]
+    pub identity: Option<PathBuf>,
+    #[arg(long, value_enum, default_value_t = RelayArg::Default)]
+    pub relays: RelayArg,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum RelayArg {
+    Default,
+    Disabled,
+}
+
+impl From<RelayArg> for Relays {
+    fn from(r: RelayArg) -> Relays {
+        match r {
+            RelayArg::Default => Relays::Default,
+            RelayArg::Disabled => Relays::Disabled,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Publish {
+    Tone(f32),
+    App(String),
+    Everything,
+    Device(Option<String>),
+}
+
+impl Publish {
+    pub fn label(&self) -> String {
+        match self {
+            Publish::Tone(hz) => format!("tone {hz} Hz"),
+            Publish::App(a) => a.clone(),
+            Publish::Everything => "everything".into(),
+            Publish::Device(d) => d.clone().unwrap_or_else(|| "input device".into()),
+        }
+    }
+
+    pub fn kind(&self) -> SourceKind {
+        match self {
+            Publish::Tone(_) | Publish::App(_) => SourceKind::Apps,
+            Publish::Everything => SourceKind::System,
+            Publish::Device(_) => SourceKind::Device,
+        }
+    }
+
+    pub fn target(&self) -> Option<CaptureTarget> {
+        Some(match self {
+            Publish::Tone(_) => return None,
+            Publish::App(a) => {
+                CaptureTarget::Apps(vec![AppMatch::Binary(a.clone()), AppMatch::Name(a.clone())])
+            }
+            Publish::Everything => CaptureTarget::EverythingExcept(default_exclusions()),
+            Publish::Device(d) => CaptureTarget::Device(d.clone()),
+        })
+    }
+}
+
+/// `--output` as parsed. `Output` itself has no `PartialEq`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutputSpec {
+    Device(Option<String>),
+    Wav(PathBuf),
+    None,
+}
+
+impl From<OutputSpec> for Output {
+    fn from(o: OutputSpec) -> Output {
+        match o {
+            OutputSpec::Device(d) => Output::Device(d),
+            OutputSpec::Wav(p) => Output::Wav(p),
+            OutputSpec::None => Output::None,
+        }
+    }
+}
+
+fn nonempty(what: &str, s: &str) -> Result<String> {
+    if s.is_empty() {
+        bail!("{what} is empty");
+    }
+    Ok(s.to_owned())
+}
+
+pub fn parse_mode(s: &str) -> Result<ModeKind> {
+    Ok(match s.split_once(':') {
+        None if s == "open" => ModeKind::Open,
+        None if s == "elected" => ModeKind::Elected,
+        None if s == "queue" => ModeKind::Queue,
+        Some(("rr", secs)) => {
+            let secs: u64 = secs.parse().context("rr:<secs> needs whole seconds")?;
+            let ms = secs.saturating_mul(1000);
+            if !(MIN_TURN_MS..=MAX_TURN_MS).contains(&ms) {
+                bail!(
+                    "turn length must be {} to {} seconds",
+                    MIN_TURN_MS / 1000,
+                    MAX_TURN_MS / 1000
+                );
+            }
+            ModeKind::RoundRobin { turn_ms: ms }
+        }
+        _ => bail!("mode is open, elected, queue or rr:<secs>"),
+    })
+}
+
+pub fn parse_publish(s: &str) -> Result<Publish> {
+    Ok(match s.split_once(':') {
+        None if s == "everything" => Publish::Everything,
+        None if s == "device" => Publish::Device(None),
+        Some(("device", n)) => Publish::Device(Some(nonempty("device name", n)?)),
+        Some(("app", n)) => Publish::App(nonempty("app name", n)?),
+        Some(("tone", hz)) => {
+            let hz = f32::from_str(hz).context("tone:<hz> needs a number")?;
+            if !(1.0..=21_845.0).contains(&hz) {
+                bail!("tone must be 1 to 21845 Hz");
+            }
+            Publish::Tone(hz)
+        }
+        _ => bail!("publish is tone:<hz>, app:<name>, everything or device[:<name>]"),
+    })
+}
+
+pub fn parse_duration(s: &str) -> Result<Duration> {
+    let secs = f64::from_str(s).context("duration is a number of seconds")?;
+    Duration::try_from_secs_f64(secs)
+        .map_err(|_| anyhow::anyhow!("duration must be 0 to 1.8e19 seconds"))
+}
+
+pub fn parse_listen(s: &str) -> Result<Listen> {
+    Ok(match s.split(':').collect::<Vec<_>>()[..] {
+        ["stage"] => Listen::Stage,
+        ["mix"] => Listen::Mix,
+        ["solo", member, source] => Listen::Solo(StreamKey {
+            member: MemberIdx(member.parse().context("solo member is a number 0 to 255")?),
+            source: SourceId(source.parse().context("solo source is a number 0 to 255")?),
+        }),
+        _ => bail!("listen is stage, solo:<member>:<source> or mix"),
+    })
+}
+
+pub fn parse_output(s: &str) -> Result<OutputSpec> {
+    Ok(match s.split_once(':') {
+        None if s == "device" => OutputSpec::Device(None),
+        None if s == "none" => OutputSpec::None,
+        Some(("device", n)) => OutputSpec::Device(Some(nonempty("device name", n)?)),
+        Some(("wav", p)) => OutputSpec::Wav(nonempty("wav path", p)?.into()),
+        _ => bail!("output is device, device:<name>, wav:<path> or none"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes() {
+        assert_eq!(parse_mode("open").unwrap(), ModeKind::Open);
+        assert_eq!(parse_mode("elected").unwrap(), ModeKind::Elected);
+        assert_eq!(parse_mode("queue").unwrap(), ModeKind::Queue);
+        assert_eq!(
+            parse_mode("rr:30").unwrap(),
+            ModeKind::RoundRobin { turn_ms: 30_000 }
+        );
+        for bad in [
+            "", "rr", "rr:", "rr:x", "rr:5", "rr:99999", "rr:-1", "fifo", "open:1",
+        ] {
+            assert!(parse_mode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn publishes() {
+        assert_eq!(parse_publish("tone:440").unwrap(), Publish::Tone(440.0));
+        assert_eq!(
+            parse_publish("app:Spotify").unwrap(),
+            Publish::App("Spotify".into())
+        );
+        assert_eq!(
+            parse_publish("app:a:b").unwrap(),
+            Publish::App("a:b".into())
+        );
+        assert_eq!(parse_publish("everything").unwrap(), Publish::Everything);
+        assert_eq!(parse_publish("device").unwrap(), Publish::Device(None));
+        assert_eq!(
+            parse_publish("device:mic").unwrap(),
+            Publish::Device(Some("mic".into()))
+        );
+        for bad in [
+            "",
+            "tone",
+            "tone:",
+            "tone:abc",
+            "tone:0",
+            "tone:99999",
+            "tone:NaN",
+            "app",
+            "app:",
+            "device:",
+            "all",
+            "everything:1",
+        ] {
+            assert!(parse_publish(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn publish_kinds() {
+        let kind = |s: &str| parse_publish(s).unwrap().kind();
+        assert_eq!(kind("tone:440"), SourceKind::Apps);
+        assert_eq!(kind("app:Spotify"), SourceKind::Apps);
+        assert_eq!(kind("everything"), SourceKind::System);
+        assert_eq!(kind("device"), SourceKind::Device);
+        assert_eq!(kind("device:mic"), SourceKind::Device);
+    }
+
+    #[test]
+    fn listens() {
+        let k = StreamKey {
+            member: MemberIdx(2),
+            source: SourceId(7),
+        };
+        assert_eq!(parse_listen("stage").unwrap(), Listen::Stage);
+        assert_eq!(parse_listen("mix").unwrap(), Listen::Mix);
+        assert_eq!(parse_listen("solo:2:7").unwrap(), Listen::Solo(k));
+        for bad in [
+            "",
+            "solo",
+            "solo:2",
+            "solo:2:",
+            "solo:x:1",
+            "solo:256:1",
+            "solo:1:2:3",
+            "mix:1",
+        ] {
+            assert!(parse_listen(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn outputs() {
+        assert_eq!(parse_output("device").unwrap(), OutputSpec::Device(None));
+        assert_eq!(parse_output("none").unwrap(), OutputSpec::None);
+        assert_eq!(
+            parse_output("device:x").unwrap(),
+            OutputSpec::Device(Some("x".into()))
+        );
+        assert_eq!(
+            parse_output("wav:/tmp/a:b.wav").unwrap(),
+            OutputSpec::Wav("/tmp/a:b.wav".into())
+        );
+        for bad in ["", "wav", "wav:", "device:", "none:1", "file:x"] {
+            assert!(parse_output(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn durations() {
+        let duration = |d: &str| Cli::try_parse_from(["mosh", "host", "--duration", d]);
+        for good in ["0", "2.5", "86400"] {
+            assert!(duration(good).is_ok(), "{good}");
+        }
+        for bad in ["inf", "-inf", "NaN", "1e30", "-1", "x", ""] {
+            assert!(duration(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn whole_command_lines() {
+        let c = Cli::try_parse_from([
+            "mosh",
+            "host",
+            "--mode",
+            "rr:20",
+            "--publish",
+            "tone:440",
+            "--publish",
+            "everything",
+            "--output",
+            "none",
+            "--relays",
+            "disabled",
+            "--duration",
+            "5",
+        ])
+        .unwrap();
+        let Cmd::Host { mode, common } = c.cmd else {
+            panic!()
+        };
+        assert_eq!(mode, ModeKind::RoundRobin { turn_ms: 20_000 });
+        assert_eq!(common.publish.len(), 2);
+        assert_eq!(common.listen, Listen::Stage);
+        assert_eq!(common.duration, Some(Duration::from_secs(5)));
+        let c = Cli::try_parse_from(["mosh", "join", "mosh1abc", "--listen", "mix"]).unwrap();
+        let Cmd::Join { ticket, common } = c.cmd else {
+            panic!()
+        };
+        assert_eq!(ticket, "mosh1abc");
+        assert_eq!(common.output, OutputSpec::Device(None));
+        assert!(Cli::try_parse_from(["mosh", "join"]).is_err());
+        assert!(Cli::try_parse_from(["mosh", "host", "--relays", "x"]).is_err());
+        assert!(Cli::try_parse_from(["mosh", "host", "--publish", "tone:x"]).is_err());
+    }
+}

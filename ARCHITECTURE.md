@@ -90,12 +90,12 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool;   // advances round rob
 
 Mode rules:
 
-- **Open.** Any member may `TakeStage` any published stream.
+- **Open.** Any member may `TakeStage` any published stream. When the stage is empty or its stream is no longer published, it moves to the lowest published non-queue stream (the pick round robin uses), so a friend who starts sharing in an empty room is heard.
 - **Elected.** Each member holds at most one vote. The stage is the plurality winner. A tie keeps the current stage if it is one of the tied leaders, else the lowest tied leader wins. With no votes, a still-published stage stays.
 - **RoundRobin.** The stage rotates through publishing members in `MemberIdx` order every `turn_ms`.
 - **Queue.** The stage follows the head of the queue. The entry's owner plays the file on its reserved queue source. The owner sends `TrackEnded` at the end. `Skip` pops the head. Entries of a member who leaves are dropped. Queue intents work in every mode. Only the stage following the queue needs `Queue` mode.
 
-Every mutation goes through `join`, `leave`, `apply` or `tick`, and each one that changes state increments `epoch`. Removing a source or member clears the stage and any votes that point at it.
+Every mutation goes through `join`, `leave`, `apply` or `tick`, and each one that changes state increments `epoch`. Removing a source or member clears any votes that point at it, and a stage that pointed at it is recomputed by the mode rules above: Open and RoundRobin move it to another published stream, Elected to the vote winner, Queue to the head's queue source. It clears when the mode finds no published stream.
 
 Solo and mix are local. A listener's subscription set decides what the host forwards to it: by default `[stage]`, in solo one chosen stream, in mix several. Per-stream volume is local too.
 
@@ -136,6 +136,8 @@ Fixed format on the wire: 48 kHz, stereo, 20 ms frames (960 samples per channel)
 
 The output callback never locks, allocates or blocks.
 
+**Session.** `mosh-engine::Session` joins a `Room` to this pipeline. A thread per published source (tone or capture) feeds a `Sender` into `Room::send_audio`. `Session::publish` waits up to 3 s for the host to list the source before that thread starts. If the host does not list it in time, `publish` fails and unpublishes the source again. `publish` refuses a label that fails `wire::valid_label` before it sends anything, because the host drops a guest whose label it cannot decode. A source whose capture stops for good unpublishes itself, so it cannot hold the stage in silence. One task hands received packets to the output (device, a clock-paced WAV writer, or nothing). Another task derives the subscription set from the listen mode (stage, solo, mix) and the room state, and calls `subscribe` when the set changes. If the command queue is full, `Room::subscribe` returns false, and the task tries the same set again every 100 ms. The output gets a set only after the room has queued it, and drops packets for streams outside it. `Room::recv_audio` and `next_event` take `&self`, so receiving and sending share one `Room`. `capture::discord_share_active()` reports a Discord screen share, which would also broadcast AudioMosh's playback.
+
 ## Capture
 
 ```rust
@@ -159,7 +161,7 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 ## Security
 
 - **Transport.** iroh QUIC uses TLS 1.3 with Ed25519 endpoint keys. Traffic is end-to-end encrypted. Relays forward ciphertext only.
-- **Identity.** Each install keeps one endpoint secret key in the app config directory, so a friend's `PeerId` stays stable across sessions.
+- **Identity.** Each install keeps one endpoint secret key in the app config directory, so a friend's `PeerId` stays stable across sessions. The `mosh` CLI keeps a second key, `join.key`, for `join`. iroh refuses to connect an endpoint to itself, so a host and a guest on one machine need distinct keys.
 - **Joining.** A ticket is the host's endpoint address plus a random 128-bit room secret, encoded as text with a `mosh1` prefix. A guest sends the secret in `Hello`. The host compares it in constant time and closes the connection on mismatch. Anyone holding the ticket can join, so share it only with the group. A join the room refuses, for example `RoomFull` or `NameTaken`, gets `Rejected` with the reason before the host closes the connection.
 - **Handshakes.** A new connection must send `Hello` within 4 s, which leaves room for two lost handshake flights. At most 64 connections can wait for their `Hello` at once. One more evicts the oldest instead of being refused, so idle connections cannot lock out a guest. Residual risk: a flood of more than 64 connections during one guest's handshake can still evict that guest. A slot is taken as soon as the host accepts a connection's first packet, so this costs an attacker one QUIC Initial with a valid TLS ClientHello per connection. One process on loopback made about 1,800 such connections per second, enough to evict every guest whose `Hello` took 100 ms. Anyone who has held a ticket knows the host's address, because it stays the same for each install.
 - **Removal.** The host can kick. A kicked member, or one who leaves or breaks the protocol, is removed from the room at once, and the host closes its connection 1 s later whether or not `Kicked` arrived. A kick closes with its own close code, so the guest learns it was kicked even when the close arrives first or `Kicked` could not be queued. The close ends every host task that serves the connection.

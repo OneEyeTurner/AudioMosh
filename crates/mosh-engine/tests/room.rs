@@ -43,7 +43,7 @@ async fn wrong_secret_fails_and_host_state_is_unchanged() {
 
 #[tokio::test]
 async fn forged_member_byte_is_restamped() {
-    let (mut host, ticket) = host().await;
+    let (host, ticket) = host().await;
     let mut raw = RawGuest::join(&ticket, "mallory").await;
     raw.send_msg(&GuestMsg::Intent(info())).await;
     let real = raw.me;
@@ -75,7 +75,7 @@ async fn unpublished_source_is_not_forwarded() {
 
 #[tokio::test]
 async fn burst_is_capped_by_the_token_bucket() {
-    let (mut host, ticket) = host().await;
+    let (host, ticket) = host().await;
     let g = guest(&ticket, "ann").await;
     g.intent(info());
     host.subscribe(vec![key(g.me(), 1)]);
@@ -106,7 +106,7 @@ async fn burst_is_capped_by_the_token_bucket() {
 async fn audio_reaches_subscriber_but_not_sender() {
     let (host, ticket) = host().await;
     let mut a = guest(&ticket, "a").await;
-    let mut b = guest(&ticket, "b").await;
+    let b = guest(&ticket, "b").await;
     a.intent(info());
     let k = key(a.me(), 1);
     a.subscribe(vec![k]);
@@ -143,7 +143,7 @@ async fn graceful_leave_removes_member() {
 #[tokio::test]
 async fn refused_intent_comes_back_as_event() {
     let (_host, ticket) = host().await;
-    let mut g = guest(&ticket, "ann").await;
+    let g = guest(&ticket, "ann").await;
     g.intent(Intent::Skip);
     let ev = tokio::time::timeout(WAIT, g.next_event())
         .await
@@ -155,7 +155,7 @@ async fn refused_intent_comes_back_as_event() {
 #[tokio::test]
 async fn kick_removes_and_notifies() {
     let (host, ticket) = host().await;
-    let mut g = guest(&ticket, "ann").await;
+    let g = guest(&ticket, "ann").await;
     wait_state(&host, |s| s.members.len() == 2).await;
     assert!(g.kick(MemberIdx(0)).is_err());
     assert!(host.kick(host.me()).is_err());
