@@ -293,9 +293,9 @@ type DestroyTap = unsafe extern "C-unwind" fn(Object) -> i32;
 
 /// The two Core Audio calls that arrived in macOS 14.2. This module looks them up by name when
 /// first needed instead of linking them, so a missing symbol gives `Unsupported`, not a crash.
-/// cpal, which plays the room, still names `AudioHardwareDestroyProcessTap` in a destructor, so the
-/// binary most likely imports that symbol. It is bound lazily and only called for cpal's loopback
-/// input, which AudioMosh never opens.
+/// cpal, which plays the room, still calls `AudioHardwareDestroyProcessTap` in a destructor, so the
+/// binary imports that symbol (`nm -um` on macOS CI). It is bound lazily and only called for cpal's
+/// loopback input, which AudioMosh never opens.
 struct TapApi {
     create: CreateTap,
     destroy: DestroyTap,

@@ -188,35 +188,6 @@ mod tests {
         );
     }
 
-    /// TEMPORARY diagnostic: does the binary import the 14.2-only tap calls, and how does it bind?
-    #[test]
-    fn diag_tap_imports() {
-        if std::env::var_os("CI").is_none() {
-            return;
-        }
-        let exe = std::env::current_exe().unwrap();
-        let run = |cmd: &str, args: &[&str]| {
-            std::process::Command::new(cmd)
-                .args(args)
-                .arg(&exe)
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default()
-        };
-        let nm = run("nm", &["-um"]);
-        let taps: Vec<&str> = nm.lines().filter(|l| l.contains("ProcessTap")).collect();
-        let otool = run("otool", &["-l"]);
-        let loads: Vec<&str> = otool
-            .lines()
-            .map(str::trim)
-            .filter(|l| l.starts_with("cmd LC_DYLD") || l.starts_with("minos"))
-            .collect();
-        let _ = writeln!(
-            std::io::stdout(),
-            "diag imports: {taps:?}\ndiag load commands: {loads:?}"
-        );
-    }
-
     /// Builds a global tap and its aggregate device, then tries to start IO, on the CI runner.
     /// There, `AudioDeviceCreateIOProcID` never returns: a sample of the stuck process showed it
     /// waiting on a Mach message to coreaudiod, most likely for the audio capture permission no
