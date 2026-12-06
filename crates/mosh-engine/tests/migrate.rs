@@ -437,3 +437,23 @@ async fn a_knock_at_a_host_that_hands_off_ends_and_says_why() {
         "{why}"
     );
 }
+
+#[tokio::test]
+async fn a_member_s_gate_watch_shows_the_gate_once_it_takes_over() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let ai = a.me();
+    let mut gate = a.gate_watch();
+    assert!(gate.borrow().invites.is_empty(), "a guest has no gate");
+    wait_state(&a, |s| s.members.len() == 2).await;
+    h.leave().await;
+    wait_within(&a, HANDOFF, |s| s.host == ai).await;
+    let (id, _) = a.invite(InvitePolicy::OPEN, None).await.unwrap();
+    tokio::time::timeout(
+        WAIT,
+        gate.wait_for(|g| g.invites.iter().any(|i| i.id == id)),
+    )
+    .await
+    .expect("the watch never showed the new host's invite")
+    .expect("the watch closed");
+}

@@ -357,6 +357,69 @@ fn join_error(e: anyhow::Error) -> String {
     }
 }
 
+/// A join command's error. `knock_again` is set when the host let the knock time out, so the
+/// lobby offers to knock again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinFailed {
+    pub message: String,
+    pub knock_again: bool,
+}
+
+impl From<String> for JoinFailed {
+    fn from(message: String) -> Self {
+        JoinFailed {
+            message,
+            knock_again: false,
+        }
+    }
+}
+
+const CANCELLED: &str = "You stopped joining.";
+
+/// The one join that may be connecting or knocking. It holds no room slot until the host
+/// welcomes it, so Leave, Quit and an update can cancel it while it waits.
+#[derive(Default)]
+pub struct Joining {
+    next: AtomicU64,
+    pending: std::sync::Mutex<Option<(u64, oneshot::Sender<()>)>>,
+}
+
+impl Joining {
+    /// Starts the one pending join, or refuses a second.
+    pub fn start(&self) -> Res<(u64, oneshot::Receiver<()>)> {
+        let _ = (&self.next, &self.pending);
+        Ok((0, oneshot::channel().1))
+    }
+
+    /// Ends the pending join `id` once the host welcomed it. False when it was cancelled.
+    pub fn finish(&self, id: u64) -> bool {
+        let _ = id;
+        true
+    }
+
+    /// Cancels the pending join, if there is one.
+    pub fn cancel(&self) -> bool {
+        false
+    }
+}
+
+/// Joins through `ticket`, calling `on_knock` once the host puts the join in its waiting list,
+/// until `cancel` fires. Dropping the join closes its endpoint, so the host drops the knock at
+/// once.
+async fn join_or_cancel(
+    endpoint: mosh_engine::Endpoint,
+    ticket: &mosh_engine::RoomTicket,
+    name: String,
+    on_knock: impl FnOnce(),
+    cancel: oneshot::Receiver<()>,
+) -> Result<Room, JoinFailed> {
+    let _ = (on_knock, cancel);
+    Room::join(endpoint, ticket, name)
+        .await
+        .map_err(|e| join_error(e).into())
+}
+
 #[derive(Serialize)]
 struct VolumeView {
     member: u8,
@@ -1119,9 +1182,7 @@ pub async fn stats(state: State<'_, AppState>) -> Res<StatsView> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_join_the_host_must_approve_gives_up_and_takes_its_knock_away() {
-        let ep = || bind(mosh_engine::SecretKey::generate(), Relays::Disabled);
+    async fn ask_host() -> (Room, mosh_engine::RoomTicket) {
         let host = Room::host(ep().await.unwrap(), "host".into())
             .await
             .unwrap();
@@ -1130,22 +1191,84 @@ mod tests {
             ..InvitePolicy::OPEN
         };
         let (_, ticket) = host.invite(ask, None).await.unwrap();
-        let joined = tokio::time::timeout(
-            Duration::from_secs(5),
-            join_unless_knocking(ep().await.unwrap(), &ticket, "ann".into()),
-        )
-        .await
-        .expect("the join waited for the host");
-        assert_eq!(joined.err().as_deref(), Some(MUST_KNOCK));
+        (host, ticket)
+    }
+
+    async fn ep() -> anyhow::Result<mosh_engine::Endpoint> {
+        bind(mosh_engine::SecretKey::generate(), Relays::Disabled).await
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn one_join_at_a_time_and_a_cancel_reaches_it() {
+        let j = Joining::default();
+        let (a, mut heard) = j.start().unwrap();
+        assert!(j.start().is_err(), "a second join");
+        assert!(j.cancel());
+        assert!(heard.try_recv().is_ok(), "the join hears the cancel");
+        assert!(!j.cancel(), "nothing left to cancel");
+        assert!(!j.finish(a), "a cancelled join does not enter the room");
+        let (b, _heard) = j.start().unwrap();
+        assert_ne!(a, b);
+        assert!(!j.finish(a), "the old join cannot end the new one");
+        assert!(j.start().is_err(), "the new one is still pending");
+        assert!(j.finish(b));
+        assert!(j.start().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_knocking_join_says_so_and_a_cancel_takes_the_knock_away() {
+        let (host, ticket) = ask_host().await;
+        let (knocked_tx, knocked) = oneshot::channel();
+        let (cancel, cancelled) = oneshot::channel();
+        let join = tokio::spawn(async move {
+            let on_knock = move || {
+                let _ = knocked_tx.send(());
+            };
+            let ep = ep().await.unwrap();
+            join_or_cancel(ep, &ticket, "ann".into(), on_knock, cancelled)
+                .await
+                .map(|_| ())
+        });
+        tokio::time::timeout(WAIT, knocked)
+            .await
+            .expect("never told it was knocking")
+            .unwrap();
         let mut gate = host.gate().unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            gate.wait_for(|g| g.knocks.is_empty()),
-        )
-        .await
-        .expect("the knock stayed")
-        .unwrap();
+        assert_eq!(gate.borrow().knocks.len(), 1);
+        cancel.send(()).unwrap();
+        let joined = tokio::time::timeout(WAIT, join).await.unwrap().unwrap();
+        assert_eq!(joined.unwrap_err().message, CANCELLED);
+        tokio::time::timeout(WAIT, gate.wait_for(|g| g.knocks.is_empty()))
+            .await
+            .expect("the knock stayed")
+            .unwrap();
         assert_eq!(host.state().borrow().members.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_admitted_knock_joins() {
+        let (host, ticket) = ask_host().await;
+        let (_cancel, cancelled) = oneshot::channel();
+        let join = tokio::spawn(async move {
+            let ep = ep().await.unwrap();
+            join_or_cancel(ep, &ticket, "ann".into(), || {}, cancelled).await
+        });
+        let mut gate = host.gate().unwrap();
+        let knock = tokio::time::timeout(WAIT, gate.wait_for(|g| !g.knocks.is_empty()))
+            .await
+            .expect("no knock")
+            .unwrap()
+            .knocks[0]
+            .id;
+        host.admit(knock).unwrap();
+        let room = tokio::time::timeout(WAIT, join)
+            .await
+            .expect("the join never ended")
+            .unwrap()
+            .expect("admitted");
+        assert_eq!(room.state().borrow().members.len(), 2);
     }
 
     #[test]

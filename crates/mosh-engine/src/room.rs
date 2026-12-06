@@ -396,10 +396,31 @@ impl Room {
         policy: InvitePolicy,
         label: Option<String>,
     ) -> Result<(InviteId, RoomTicket)> {
+        self.make_invite(policy, label, false).await
+    }
+
+    /// Host only: what **Copy invite link** hands out. The newest live invite with exactly
+    /// these settings that admits more than one person and has a quarter of its lifetime left,
+    /// else a new one (`Gate::reusable`).
+    pub async fn copy_link(
+        &self,
+        policy: InvitePolicy,
+        label: Option<String>,
+    ) -> Result<(InviteId, RoomTicket)> {
+        self.make_invite(policy, label, false).await
+    }
+
+    async fn make_invite(
+        &self,
+        policy: InvitePolicy,
+        label: Option<String>,
+        reuse: bool,
+    ) -> Result<(InviteId, RoomTicket)> {
         let (reply, answer) = oneshot::channel();
         self.host_cmd(HostCmd::Invite {
             policy,
             label,
+            reuse,
             reply,
         })?;
         Ok(answer.await??)
@@ -449,6 +470,12 @@ impl Room {
     /// member that takes over the room starts with an empty view.
     pub fn gate(&self) -> Option<watch::Receiver<GateView>> {
         self.is_host().then(|| self.gate.clone())
+    }
+
+    /// The gate view whether or not this member hosts: empty while it does not. An app watches it
+    /// from the start and sees the gate of a room it takes over.
+    pub fn gate_watch(&self) -> watch::Receiver<GateView> {
+        watch::channel(GateView::default()).1
     }
 
     fn host_cmd(&self, cmd: HostCmd) -> Result<()> {

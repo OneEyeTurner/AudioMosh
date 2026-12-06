@@ -6,6 +6,7 @@ mod commands;
 mod e2e;
 mod handoff;
 mod invite_link;
+mod invites;
 mod links;
 mod presence;
 mod settings;

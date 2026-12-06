@@ -137,6 +137,8 @@ pub(crate) enum HostCmd {
     Invite {
         policy: InvitePolicy,
         label: Option<String>,
+        /// Hand out the newest live invite with these settings when it has life left.
+        reuse: bool,
         reply: oneshot::Sender<Result<(InviteId, RoomTicket), InviteError>>,
     },
     InviteLink {
@@ -371,8 +373,19 @@ impl Actor {
             HostCmd::Invite {
                 policy,
                 label,
+                reuse,
                 reply,
             } => {
+                let now = (self.clock)();
+                let reused = reuse
+                    .then(|| self.gate.reusable(policy, label.as_deref(), now))
+                    .flatten()
+                    .and_then(|id| Some((id, self.gate.token(id, now)?)));
+                if let Some((id, token)) = reused {
+                    let _ =
+                        reply.send(Ok((id, RoomTicket::for_host(&self.endpoint.addr(), token))));
+                    return;
+                }
                 // Followers dial a new host with the all-zero token, so no invite ever has it.
                 let token = loop {
                     let t: [u8; 16] = rand::random();
