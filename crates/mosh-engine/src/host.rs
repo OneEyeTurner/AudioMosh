@@ -1,6 +1,6 @@
 //! Host side: accept loop, handshake, and the actor that owns the room state.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,11 +9,11 @@ use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::room::{Intent, Reject, RoomState, apply, join, leave, tick};
-use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, RoomSecret, parse_datagram};
+use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, MAX_QUEUE, RoomSecret, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
-use crate::router::{Out, Router, Sink};
+use crate::router::{Bucket, Out, Router, Sink};
 use crate::{RoomEvent, now_ms_since};
 
 /// A new connection must deliver its `Hello` within this time.
@@ -30,6 +30,10 @@ const CLOSE_PROTOCOL: u32 = 2;
 pub(crate) const CLOSE_KICKED: u32 = 3;
 const CLOSE_ROOM_ENDED: u32 = 4;
 const CLOSE_REPLACED: u32 = 5;
+// The burst holds more than a guest's largest share of the queue, MAX_QUEUE / 2, which the app
+// enqueues back to back. 20 a second outpaces clicks and queue playback.
+const INTENT_RATE: f64 = 20.0;
+const INTENT_BURST: f64 = MAX_QUEUE as f64 + 50.0;
 
 /// The host's own member always uses session 0. Guests start at 1.
 pub(crate) const LOCAL_SESSION: u64 = 0;
@@ -83,6 +87,8 @@ pub(crate) struct Actor {
     pub events: mpsc::Sender<RoomEvent>,
     pub started: Instant,
     pub next_session: u64,
+    /// Guests' intent limits, by index and the peer that holds it. See `take_intent_token`.
+    pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
 }
 
 impl Actor {
@@ -153,6 +159,10 @@ impl Actor {
                 if !self.is_current(who, session) {
                     return;
                 }
+                if who != self.me && !self.take_intent_token(who) {
+                    self.router.count_intent_limited();
+                    return;
+                }
                 if let Err(reject) = apply(&mut self.state, who, intent, now_ms) {
                     self.reject(who, reject);
                 }
@@ -186,6 +196,22 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// A bucket outlives its member, so the same peer leaving and rejoining at an index cannot
+    /// refill its burst. Another peer who gets the index starts with a full bucket instead of the
+    /// one its last holder drained.
+    fn take_intent_token(&mut self, who: MemberIdx) -> bool {
+        let Some(peer) = self.state.members.get(&who).map(|m| m.peer) else {
+            return true; // `apply` refuses a sender that is not in the room
+        };
+        let now = Instant::now();
+        let fresh = || (peer, Bucket::new(INTENT_RATE, INTENT_BURST, now));
+        let held = self.intent_buckets.entry(who).or_insert_with(fresh);
+        if held.0 != peer {
+            *held = fresh();
+        }
+        held.1.take(now)
     }
 
     fn is_current(&self, who: MemberIdx, session: u64) -> bool {

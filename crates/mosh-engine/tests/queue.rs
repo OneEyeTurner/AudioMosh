@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind};
-use mosh_core::wire::MAX_SOURCES_PER_MEMBER;
+use mosh_core::room::{Intent, ModeKind, Reject, SourceInfo, SourceKind};
+use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
@@ -212,6 +212,54 @@ async fn a_guests_file_plays_to_the_host_and_the_path_stays_home() {
     assert!(h.stats().packets_received > 20, "the host heard nothing");
     assert!(g.stats().packets_sent > 20);
     h.close().await;
+    g.close().await;
+}
+
+/// A full command queue drops a guest's `TrackEnded`. The owner must send it again, or the
+/// finished track holds the head until someone skips.
+#[tokio::test]
+async fn a_lost_track_end_is_sent_again() {
+    let dir = Dir::new("lost-end");
+    let (h, ticket) = host().await;
+    h.intent(Intent::SetMode(ModeKind::Queue));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("short.wav", 440.0, 0.3)).await.unwrap();
+    sent_over(&g, 0, "the file never played").await;
+    // The test runtime has one thread, so blocking it stops the guest's control task from
+    // draining the full queue while the playback thread, which runs on its own, ends the track.
+    // A slow runner can end the track after the block, which only makes the test pass weakly.
+    while g.room().subscribe(Vec::new()) {}
+    std::thread::sleep(Duration::from_millis(1500));
+    wait_state(&h, |st| st.queue.is_empty()).await;
+    g.close().await;
+}
+
+/// The app queues up to `MAX_QUEUE` files in one go, each once the host lists the one before, and
+/// stops at the first refusal. A guest alone with the host has the largest share of the queue,
+/// half of it. On loopback that pace is the fastest a batch goes, and the host's intent limit must
+/// pass the whole share.
+#[tokio::test]
+async fn a_full_share_of_files_gets_past_the_intent_limit() {
+    let dir = Dir::new("batch");
+    let (h, ticket) = host().await;
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let path = dir.tone("tiny.wav", 440.0, 0.05);
+    let share = MAX_QUEUE / 2;
+    for _ in 0..share {
+        g.enqueue(&path).await.unwrap();
+    }
+    let full = g.enqueue(&path).await.unwrap_err();
+    assert_eq!(
+        full.downcast_ref(),
+        Some(&Reject::QueueShareFull),
+        "{full:#}"
+    );
+    assert_eq!(h.state().borrow().queue.len(), share);
+    assert_eq!(h.drops().intents_rate_limited, 0);
     g.close().await;
 }
 

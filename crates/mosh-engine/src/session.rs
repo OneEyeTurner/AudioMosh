@@ -140,6 +140,12 @@ impl Worker {
             thread: Some(thread),
         })
     }
+
+    /// The thread has returned. Only a drop stops it, so a live `Worker` that is finished ran
+    /// its work to the end.
+    fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
 }
 
 impl Drop for Worker {
