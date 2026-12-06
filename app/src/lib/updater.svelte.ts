@@ -171,10 +171,7 @@ class Updater {
         this.state = u.wait(this.state);
         return;
       }
-      await update.install();
-      // The relaunch repeats this process's arguments, which may hold the link that opened it.
-      await api.beforeRelaunch().catch(() => {});
-      await relaunch();
+      await u.installAndRelaunch({ mark: api.beforeRelaunch, install: () => update.install(), relaunch });
     } catch (e) {
       console.warn("Update failed:", errText(e));
       this.state = u.failed(this.state, errText(e));

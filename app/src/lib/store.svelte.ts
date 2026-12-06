@@ -4,7 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
 import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
-import { EMPTY_INBOX, INVALID_LINK, linkMessage, tooSoon, type InboxView } from "./invite";
+import { EMPTY_INBOX, INVALID_LINK, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -334,13 +334,15 @@ class RoomStore {
   }
 
   #setInbox(v: InboxView) {
+    // A reply computed before a link arrived can land after the link's event.
+    if (!newer(v, this.inbox)) return;
     this.inbox = v;
     this.#inboxAt = Date.now();
     // Rust lapses an invite after 10 minutes. The card goes with it, so a later link never
     // takes over a card the user is still looking at.
     clearTimeout(this.#lapseTimer);
-    const lapse = Math.min(v.pending?.lapsesInMs ?? Infinity, v.offered?.lapsesInMs ?? Infinity);
-    if (Number.isFinite(lapse)) this.#lapseTimer = setTimeout(() => void this.#loadInbox(), lapse + 100);
+    const delay = lapseDelay(v);
+    if (delay !== null) this.#lapseTimer = setTimeout(() => void this.#loadInbox(), delay);
   }
   async #loadInbox() {
     try {
@@ -419,8 +421,9 @@ class RoomStore {
 
   #openRoom(joined: api.Joined) {
     this.#rooms++;
-    // Rust forgets pending invites once the app is in a room.
-    this.#setInbox(EMPTY_INBOX);
+    // Rust forgets pending invites once the app is in a room. Its next view is no older.
+    clearTimeout(this.#lapseTimer);
+    this.inbox = { ...EMPTY_INBOX, version: this.inbox.version };
     this.ticket = joined.ticket;
     this.phase = "room";
     this.#onState(joined.room);

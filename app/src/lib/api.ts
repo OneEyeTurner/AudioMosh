@@ -125,7 +125,7 @@ export const pendingInvite = () => call<InboxView>("pending_invite");
 export const chooseInvite = (id: number) => call<InboxView>("choose_invite", { id });
 export const forgetInvite = () => call<void>("forget_invite");
 /** Leaves a marker so the relaunched app ignores the link in the arguments it repeats. */
-export const beforeRelaunch = () => call<void>("before_relaunch");
+export const beforeRelaunch = (on: boolean) => call<void>("before_relaunch", { on });
 /** A host hands the room on unless `endForEveryone` is set. */
 export const leaveRoom = (endForEveryone = false) => call<void>("leave_room", { endForEveryone });
 /** `handoff` applies to app shares and "Everything" only. `null` picks the default. */

@@ -17,7 +17,9 @@ concurrency:
 
 jobs:
   deploy:
-    # Only main is reviewed. A dispatch from another branch does nothing.
+    # Only main is reviewed. A dispatch from another branch does nothing, but a dispatch runs the
+    # workflow file from its own branch, which could drop this line. The binding rule is the
+    # github-pages environment's deployment branch rule, which must allow main only.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

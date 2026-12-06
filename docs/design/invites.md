@@ -265,7 +265,8 @@ The app has one pending join at a time, connecting or knocking. While it is pend
 The page reads every token clicked while it is served, so whoever can change it can steal invites. That makes `site/` and its workflow part of the trusted base, like the updater's signing key:
 
 - The workflow pins every action by commit SHA and has only the permissions it needs: `contents: read`, `pages: write` and `id-token: write`.
-- `CODEOWNERS` names the owner for `site/` and `.github/workflows/pages.yml`. Branch protection that requires the owner's review would make that binding; that is a repo setting for the owner.
+- `CODEOWNERS` names the owner for `site/` and all of `.github/`. Branch protection that requires the owner's review would make that binding; that is a repo setting for the owner.
+- The workflow deploys only from `main`, but a manual run uses the workflow file from the branch it runs on, so a pushed branch could drop that check. The `github-pages` environment's deployment branch rule, set to `main` only, is the binding control, and the owner must confirm it.
 - The origin `oneeyeturner.github.io` is shared with every other Pages site on the account. A browser's "always allow this site to open AudioMosh" covers them all. A root user site, served from a repository named `oneeyeturner.github.io`, could install a service worker for the whole origin and serve its own page at `/AudioMosh/join/`. Other project sites cannot, because a service worker controls only the path it is served from. The account has no root site today, and the owner must not create one. The account name must not change either: links already in Discord history would then point at whoever claims it. A custom domain would end all three, later.
 
 ## Deep links on each OS
@@ -416,6 +417,7 @@ Host migration (`host-migration.md`, section Invites) also changes the wire, twi
 
 - **Enable GitHub Pages** once P19 merges: repo Settings, Pages, "Build and deployment", Source: **GitHub Actions**. The workflow publishes `site/` to `https://oneeyeturner.github.io/AudioMosh/`.
 - **Never create a root Pages site**, a repository named `oneeyeturner.github.io`: it could take over the invite page (see "The page").
+- **Limit the `github-pages` environment to `main`**: Settings, Environments, `github-pages`, Deployment branches and tags: Selected branches and tags, with only `main`. GitHub usually sets this up when Pages deploys from Actions; confirm it.
 - **Consider branch protection** on `main` that requires the code owner's review, so the `CODEOWNERS` entry for `site/` binds. Optional, and a repo setting.
 - **Try a link on each OS** once AudioMosh Dev has P19: click a Dev link from Discord with the app closed and again with it open, on Linux (AppImage), macOS (app in Applications) and Windows (installed). Each should open the app with the join form filled and wait for a click.
 

@@ -6,8 +6,9 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use mosh_core::ids::PeerId;
@@ -93,6 +94,8 @@ pub struct InboxView {
     pub pending: Option<InviteView>,
     /// A second link: the lobby asks whether to use it instead.
     pub offered: Option<InviteView>,
+    /// Grows with every change, so the UI drops a view that a newer one overtook.
+    pub version: u64,
 }
 
 /// What became of a link.
@@ -114,6 +117,7 @@ pub enum Arrived {
 #[derive(Default)]
 pub struct Inbox {
     next_id: u64,
+    version: u64,
     pending: Option<Invite>,
     offered: Option<Invite>,
     raised_ms: Option<u64>,
@@ -139,6 +143,7 @@ impl Inbox {
             at_ms: now_ms,
             wall_ms,
         };
+        self.version += 1;
         if self.pending.is_none() {
             self.pending = Some(invite);
             Arrived::Pending
@@ -156,6 +161,7 @@ impl Inbox {
             (Some(p), _) if p.id == id => self.offered = None,
             _ => return Err(LAPSED.into()),
         }
+        self.version += 1;
         Ok(())
     }
 
@@ -171,6 +177,9 @@ impl Inbox {
 
     /// Forgets every invite: the app entered a room, or the user dismissed it.
     pub fn clear(&mut self) {
+        if self.pending.is_some() || self.offered.is_some() {
+            self.version += 1;
+        }
         self.pending = None;
         self.offered = None;
     }
@@ -180,6 +189,7 @@ impl Inbox {
         InboxView {
             pending: self.pending.as_ref().map(|i| i.view(now_ms)),
             offered: self.offered.as_ref().map(|i| i.view(now_ms)),
+            version: self.version,
         }
     }
 
@@ -203,23 +213,47 @@ impl Inbox {
         }
         if self.offered.as_ref().is_some_and(old) {
             self.offered = None;
+            self.version += 1;
         }
     }
 }
 
-/// The app's inbox, managed by Tauri, and the start of its monotonic clock.
-pub struct Links(Mutex<Inbox>, Instant);
+/// The app's inbox, managed by Tauri, and its clock.
+pub struct Links {
+    inbox: Mutex<Inbox>,
+    start: Instant,
+    wall_start: u64,
+    /// The most the wall clock has run ahead of `start`, in milliseconds.
+    ahead: AtomicU64,
+}
 
 impl Default for Links {
     fn default() -> Self {
-        Links(Mutex::default(), Instant::now())
+        Links {
+            inbox: Mutex::default(),
+            start: Instant::now(),
+            wall_start: wall_ms(),
+            ahead: AtomicU64::new(0),
+        }
     }
+}
+
+/// The inbox's clock: monotonic time plus the most the wall clock ever ran ahead of it. On Linux
+/// and macOS `Instant` stops while the computer sleeps, and the wall clock does not, so a night
+/// asleep still counts. A wall clock set back changes nothing; one set forward lapses early.
+fn tick(mono_ms: u64, wall_ms: u64, ahead: &AtomicU64) -> u64 {
+    let now = wall_ms.saturating_sub(mono_ms);
+    mono_ms + ahead.fetch_max(now, Ordering::Relaxed).max(now)
 }
 
 impl Links {
     fn with<T>(&self, f: impl FnOnce(&mut Inbox, u64) -> T) -> T {
-        let now = self.1.elapsed().as_millis() as u64;
-        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()), now)
+        let mono = self.start.elapsed().as_millis() as u64;
+        let now = tick(mono, wall_ms().saturating_sub(self.wall_start), &self.ahead);
+        f(
+            &mut self.inbox.lock().unwrap_or_else(|e| e.into_inner()),
+            now,
+        )
     }
 
     pub fn clear(&self) {
@@ -242,26 +276,39 @@ fn relaunch_marker<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("relaunch"))
 }
 
-/// The updater is about to relaunch the app, which starts it again with the same arguments. The
-/// new process finds this marker and ignores a link in them, which was opened long before.
+/// How long a relaunch marker counts. On Windows it has to outlast the passive installer.
+const RELAUNCH_FRESH: Duration = Duration::from_secs(5 * 60);
+
+/// `on`: the updater is about to install, which relaunches the app with the same arguments (on
+/// Windows the installer does, after the app exits). The new process finds this marker and
+/// ignores a link in them, which was opened long before. Off: the install failed.
 #[tauri::command]
-pub fn before_relaunch<R: Runtime>(app: AppHandle<R>) {
+pub fn before_relaunch<R: Runtime>(app: AppHandle<R>, on: bool) {
     if let Some(p) = relaunch_marker(&app) {
-        let _ = std::fs::write(p, b"");
+        mark(&p, on);
     }
 }
 
-/// Whether this process is an update's relaunch: a marker under 2 minutes old. Removes it.
-fn relaunched<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let Some(p) = relaunch_marker(app) else {
-        return false;
+fn mark(p: &Path, on: bool) {
+    let _ = match on {
+        true => std::fs::write(p, b""),
+        false => std::fs::remove_file(p),
     };
-    let fresh = std::fs::metadata(&p)
+}
+
+/// Whether this process is an update's relaunch. Removes the marker.
+fn relaunched<R: Runtime>(app: &AppHandle<R>) -> bool {
+    relaunch_marker(app).is_some_and(|p| take_marker(&p))
+}
+
+/// Whether `p` is a marker younger than [`RELAUNCH_FRESH`]. Removes it either way.
+fn take_marker(p: &Path) -> bool {
+    let fresh = std::fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < Duration::from_secs(120));
-    let _ = std::fs::remove_file(&p);
+        .is_some_and(|age| age < RELAUNCH_FRESH);
+    let _ = std::fs::remove_file(p);
     fresh
 }
 
@@ -348,6 +395,85 @@ mod tests {
         format!("audiomosh://join/{ticket}")
     }
 
+    fn empty(v: &InboxView) -> bool {
+        v.pending.is_none() && v.offered.is_none()
+    }
+
+    #[test]
+    fn every_change_raises_the_version_and_nothing_else_does() {
+        let mut inbox = Inbox::default();
+        let mut last = inbox.view(0).version;
+        let mut changed = |inbox: &mut Inbox, yes: bool| {
+            let v = inbox.view(0).version;
+            assert_eq!(v > last, yes, "version {last} then {v}");
+            assert!(v >= last);
+            last = v;
+        };
+        assert_eq!(inbox.receive(&link(1), 0, 0), Arrived::Pending);
+        changed(&mut inbox, true);
+        assert_eq!(inbox.receive(&link(1), 0, 0), Arrived::Same);
+        assert_eq!(inbox.receive("audiomosh://join/x", 0, 0), Arrived::Invalid);
+        changed(&mut inbox, false);
+        assert_eq!(inbox.receive(&link(2), 0, 0), Arrived::Offered);
+        changed(&mut inbox, true);
+        let offered = inbox.view(0).offered.unwrap().id;
+        assert!(inbox.choose(offered + 7, 0).is_err());
+        changed(&mut inbox, false);
+        inbox.choose(offered, 0).unwrap();
+        changed(&mut inbox, true);
+        inbox.clear();
+        changed(&mut inbox, true);
+        inbox.clear();
+        changed(&mut inbox, false);
+        inbox.receive(&link(3), 0, 0);
+        changed(&mut inbox, true);
+        let v = inbox.view(LAPSE_MS);
+        assert!(empty(&v));
+        assert!(v.version > last, "a lapse is a change");
+    }
+
+    #[test]
+    fn the_clock_counts_sleep_and_never_runs_back() {
+        let ahead = AtomicU64::new(0);
+        assert_eq!(tick(1_000, 1_000, &ahead), 1_000);
+        // Asleep for an hour: `Instant` stood still, the wall clock did not.
+        let hour = 3_600_000;
+        assert_eq!(tick(2_000, 2_000 + hour, &ahead), 2_000 + hour);
+        // The wall clock set back a day changes nothing.
+        assert_eq!(tick(3_000, 0, &ahead), 3_000 + hour);
+        assert_eq!(tick(4_000, 4_000, &ahead), 4_000 + hour);
+    }
+
+    #[test]
+    fn a_fresh_relaunch_marker_counts_once_and_an_old_one_never() {
+        let dir = std::env::temp_dir().join(format!("mosh-relaunch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("relaunch");
+        assert!(!take_marker(&p), "no marker");
+        mark(&p, true);
+        assert!(take_marker(&p));
+        assert!(!p.exists(), "taking it removes it");
+        assert!(!take_marker(&p), "it counts once");
+        mark(&p, true);
+        mark(&p, false);
+        assert!(!take_marker(&p), "a failed install takes it back");
+        mark(&p, true);
+        let old = std::time::SystemTime::now() - RELAUNCH_FRESH - Duration::from_secs(1);
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(
+            !take_marker(&p),
+            "an old marker is left from a failed relaunch"
+        );
+        assert!(!p.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -421,7 +547,7 @@ mod tests {
         let p = inbox.view(61_000).pending.unwrap();
         assert_eq!(p.at_ms, 1_800_000_000_000);
         assert_eq!(p.lapses_in_ms, LAPSE_MS - 60_000);
-        assert_eq!(inbox.view(1_000 + LAPSE_MS), InboxView::default());
+        assert!(empty(&inbox.view(1_000 + LAPSE_MS)));
     }
 
     #[test]
@@ -494,7 +620,7 @@ mod tests {
         inbox.receive(&link(2), LAPSE_MS - 1, LAPSE_MS - 1);
         assert!(inbox.ticket(id, LAPSE_MS - 1).is_ok());
         assert!(inbox.ticket(id, LAPSE_MS).is_err());
-        assert_eq!(inbox.view(LAPSE_MS), InboxView::default());
+        assert!(empty(&inbox.view(LAPSE_MS)));
         assert_eq!(
             inbox.receive(&link(2), LAPSE_MS, LAPSE_MS),
             Arrived::Pending
@@ -508,7 +634,7 @@ mod tests {
         inbox.receive(&link(2), 0, 0);
         let id = inbox.view(0).pending.unwrap().id;
         inbox.clear();
-        assert_eq!(inbox.view(0), InboxView::default());
+        assert!(empty(&inbox.view(0)));
         assert!(inbox.ticket(id, 0).is_err());
     }
 
