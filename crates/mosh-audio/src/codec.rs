@@ -93,7 +93,7 @@ impl OpusDecoder {
     }
 }
 
-/// Tone measurement shared by the codec and receive tests.
+/// Tone helpers shared by the crate's tests.
 #[cfg(test)]
 pub(crate) mod testutil {
     use std::f64::consts::TAU;
@@ -136,6 +136,33 @@ pub(crate) mod testutil {
 
     pub fn left(interleaved: &[f32]) -> Vec<f32> {
         interleaved.iter().step_by(2).copied().collect()
+    }
+
+    /// A 16-bit PCM WAV file of interleaved stereo samples.
+    #[cfg(not(target_os = "linux"))]
+    pub fn wav(rate: u32, stereo: &[f32]) -> Vec<u8> {
+        const PCM: u16 = 1;
+        const CHANNELS: u16 = 2;
+        const BYTES_PER_FRAME: u16 = 4;
+        const BITS: u16 = 16;
+        let data_len = stereo.len() as u32 * 2;
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data_len).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend(PCM.to_le_bytes());
+        bytes.extend(CHANNELS.to_le_bytes());
+        bytes.extend(rate.to_le_bytes());
+        bytes.extend((rate * u32::from(BYTES_PER_FRAME)).to_le_bytes());
+        bytes.extend(BYTES_PER_FRAME.to_le_bytes());
+        bytes.extend(BITS.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data_len.to_le_bytes());
+        for &sample in stereo {
+            bytes.extend(((sample * 32_767.0) as i16).to_le_bytes());
+        }
+        bytes
     }
 }
 

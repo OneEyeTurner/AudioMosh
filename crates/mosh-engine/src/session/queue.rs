@@ -243,6 +243,8 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                 ));
                 label = Some(t.label.clone());
                 let listed = tokio::select! {
+                    biased;
+                    () = stop.notified() => break,
                     listed = tokio::time::timeout(
                         PUBLISH_WAIT,
                         state.wait_for(|s| {
@@ -252,7 +254,6 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                                 .is_some_and(|i| i.label == t.label)
                         }),
                     ) => listed,
-                    () = stop.notified() => break,
                 };
                 if listed.is_ok_and(|r| r.is_ok()) {
                     continue;
@@ -284,8 +285,9 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
             }
         }
         tokio::select! {
-            r = state.changed() => if r.is_err() { break },
+            biased;
             () = stop.notified() => break,
+            r = state.changed() => if r.is_err() { break },
         }
     }
     if let Some((_, worker)) = playing {
