@@ -1,7 +1,8 @@
 //! Queue playback: the local files behind this member's queue entries.
 //!
-//! The room only knows titles. `Files` maps this member's entries back to paths, and one task
-//! plays the file of the queue head on the reserved queue source when the head is mine.
+//! The room holds titles and lengths, never paths. `Files` maps this member's entries back to
+//! paths, and one task plays the file of the queue head on the reserved queue source when the
+//! head is mine.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -13,52 +14,50 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::file::FileSource;
+use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{Intent, Mode, RoomState, SourceInfo, SourceKind};
-use mosh_core::wire::{MAX_LABEL_CHARS, MAX_QUEUE};
+use mosh_core::wire::{MAX_LABEL_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
 
 use super::{AbortOnDrop, PUBLISH_WAIT, Worker};
 use crate::Room;
 
 const FRAME: Duration = Duration::from_millis(20);
-/// How long `enqueue` waits for the host to list the entry.
 const ENQUEUE_WAIT: Duration = Duration::from_secs(5);
-/// A track that hands the stage to another member waits this long after its last frame, so the
-/// listeners' jitter buffers (200 ms target) play it out before the stage moves.
-const TAIL: Duration = Duration::from_millis(250);
+/// A track not followed by one of mine waits this long after its last frame, so listeners play
+/// out their buffers before the stage moves: their jitter target plus 50 ms.
+const TAIL: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPLE_RATE as u64 + 50);
+/// Playback further behind its clock than this goes on from now. A burst of the missed frames
+/// would overrun the host's per-source rate limit and cut holes in the song.
+const MAX_LAG: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 struct Inner {
     next_ticket: u64,
-    /// Paths sent with an `Enqueue` the host has not listed yet, oldest first.
     pending: VecDeque<(u64, PathBuf)>,
-    /// My entries by id. `None` for an entry that got no path.
-    by_id: HashMap<u32, Option<PathBuf>>,
+    my_paths: HashMap<u32, Option<PathBuf>>,
 }
 
 impl Inner {
-    /// The host applies one member's intents in order, so my new entries, in queue order, are the
-    /// pending paths, oldest first. Entries that left the queue are forgotten. Returns whether an
-    /// entry got a path, and the entries that found no path to take.
-    fn sync(&mut self, state: &RoomState, me: MemberIdx) -> (bool, Vec<u32>) {
-        self.by_id
+    /// The host applies one member's intents in order, so my new entries, in queue order, take the
+    /// pending paths oldest first. Returns my new entries that found no path.
+    fn sync(&mut self, state: &RoomState, me: MemberIdx) -> Vec<u32> {
+        self.my_paths
             .retain(|id, _| state.queue.iter().any(|e| e.id == *id));
-        let (mut mapped, mut orphans) = (false, Vec::new());
+        let mut orphans = Vec::new();
         for e in &state.queue {
-            if e.owner != me || self.by_id.contains_key(&e.id) {
+            if e.owner != me || self.my_paths.contains_key(&e.id) {
                 continue;
             }
             let path = self.pending.pop_front().map(|(_, p)| p);
-            if path.is_some() {
-                mapped = true;
-            } else {
+            if path.is_none() {
                 orphans.push(e.id);
             }
-            self.by_id.insert(e.id, path);
+            self.my_paths.insert(e.id, path);
         }
-        (mapped, orphans)
+        orphans
     }
 }
 
@@ -74,14 +73,15 @@ impl Files {
     }
 
     fn sync(&self, state: &RoomState, me: MemberIdx) -> Vec<u32> {
-        let (mapped, orphans) = self.lock().sync(state, me);
-        if mapped {
+        let mut inner = self.lock();
+        let pending = inner.pending.len();
+        let orphans = inner.sync(state, me);
+        if inner.pending.len() < pending {
             self.mapped.notify_waiters();
         }
         orphans
     }
 
-    /// Resolves once the task has given `ticket`'s path to an entry.
     async fn wait_mapped(&self, ticket: u64) {
         loop {
             let notified = self.mapped.notified();
@@ -94,24 +94,35 @@ impl Files {
         }
     }
 
-    /// The head of the queue when it is mine, the room is in Queue mode, and its file is known.
-    fn head(&self, state: &RoomState, me: MemberIdx) -> Option<Track> {
-        let entry = state
+    fn head(&self, state: &RoomState, me: MemberIdx) -> Head {
+        let Some(entry) = state
             .queue
             .first()
-            .filter(|e| e.owner == me && state.mode == Mode::Queue)?;
-        let path = self.lock().by_id.get(&entry.id)?.clone()?;
-        Some(Track {
-            id: entry.id,
-            label: entry.title.chars().take(MAX_LABEL_CHARS).collect(),
-            path,
-        })
+            .filter(|e| e.owner == me && state.mode == Mode::Queue)
+        else {
+            return Head::NotMine;
+        };
+        match self.lock().my_paths.get(&entry.id) {
+            Some(Some(path)) => Head::Play(Track {
+                id: entry.id,
+                label: entry.title.chars().take(MAX_LABEL_CHARS).collect(),
+                path: path.clone(),
+            }),
+            _ => Head::Orphan,
+        }
     }
+}
+
+enum Head {
+    Play(Track),
+    /// My entry with no path, already being removed. The stage stays mine meanwhile.
+    Orphan,
+    /// Another member's entry, an empty queue, or a mode other than Queue.
+    NotMine,
 }
 
 struct Track {
     id: u32,
-    /// A title is up to 128 characters, a label 64.
     label: String,
     path: PathBuf,
 }
@@ -134,14 +145,11 @@ impl Queue {
         }
     }
 
-    /// Stops the task and its playback, and waits until they let go of the room.
     pub(super) async fn stop(mut self) {
         self.task.0.abort();
         let _ = (&mut self.task.0).await;
     }
 
-    /// Opens the file off the async threads, sends its title and length, and returns once the
-    /// host has listed the entry. The path stays here.
     pub(super) async fn enqueue(&self, room: &Room, path: PathBuf) -> Result<()> {
         let opened = {
             let path = path.clone();
@@ -169,20 +177,22 @@ impl Queue {
         let listed = tokio::time::timeout(ENQUEUE_WAIT, self.files.wait_mapped(ticket)).await;
         // shortcut: an Enqueue the host lists after this timeout takes the next pending path,
         // raise ENQUEUE_WAIT or add request ids if hosts that slow show up.
-        if listed.is_err() && self.files.lock().pending.iter().any(|p| p.0 == ticket) {
-            self.files.lock().pending.retain(|p| p.0 != ticket);
-            bail!(
-                "the host did not list the entry within {} s",
-                ENQUEUE_WAIT.as_secs()
-            );
+        if listed.is_err() {
+            let mut inner = self.files.lock();
+            if let Some(i) = inner.pending.iter().position(|p| p.0 == ticket) {
+                inner.pending.remove(i);
+                bail!(
+                    "the host did not list the entry within {} s",
+                    ENQUEUE_WAIT.as_secs()
+                );
+            }
         }
         Ok(())
     }
 }
 
-/// Follows the room state and plays the file of my queue head on the queue source. The source stays
-/// published from one of my tracks to the next, so the stage never leaves it between them, and only
-/// its label changes.
+/// The queue source stays published from one of my tracks to the next, so the stage never leaves
+/// it between them.
 async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>) {
     let me = room.me();
     let mut state = room.state();
@@ -190,63 +200,77 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>) {
     let mut playing: Option<(u32, Worker)> = None;
     let mut label: Option<String> = None;
     loop {
-        let (orphans, mine_head, want) = {
+        let (orphans, head, sources_full) = {
             let s = state.borrow_and_update();
-            let mine_head = s.mode == Mode::Queue && s.queue.first().is_some_and(|e| e.owner == me);
-            (files.sync(&s, me), mine_head, files.head(&s, me))
+            let sources_full = s.members.get(&me).is_some_and(|m| {
+                m.sources.len() >= MAX_SOURCES_PER_MEMBER
+                    && !m.sources.contains_key(&SourceId::QUEUE)
+            });
+            (files.sync(&s, me), files.head(&s, me), sources_full)
         };
         for id in orphans {
             room.intent(Intent::RemoveQueued(id));
         }
-        match want {
-            Some(t) if playing.as_ref().is_some_and(|p| p.0 == t.id) => {}
-            Some(t) => {
-                // A skip, a removal or the last track's end: stop at once.
-                playing = None;
-                if label.as_deref() != Some(&t.label) {
-                    room.intent(Intent::Publish(
-                        SourceId::QUEUE,
-                        SourceInfo {
-                            label: t.label.clone(),
-                            kind: SourceKind::File,
-                        },
-                    ));
-                    label = Some(t.label.clone());
-                    let listed = tokio::time::timeout(
-                        PUBLISH_WAIT,
-                        state.wait_for(|s| {
-                            s.members
-                                .get(&me)
-                                .and_then(|m| m.sources.get(&SourceId::QUEUE))
-                                .is_some_and(|i| i.label == t.label)
-                        }),
-                    )
-                    .await;
-                    if listed.is_ok_and(|r| r.is_ok()) {
-                        continue; // the head may have changed while waiting
-                    }
-                    eprintln!("mosh: the host did not list the queue source, skipping a track");
-                    room.intent(Intent::TrackEnded(t.id));
-                    label = None;
-                } else {
-                    let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
-                    let (id, path) = (t.id, t.path);
-                    match Worker::spawn("mosh-queue", move |stop| {
-                        play(&r, id, &path, &sender, &sent, stop)
-                    }) {
-                        Ok(w) => playing = Some((id, w)),
-                        Err(e) => {
-                            eprintln!("mosh: cannot start playback: {e}");
-                            room.intent(Intent::TrackEnded(id));
-                        }
+        if let Some((id, _)) = &playing
+            && !matches!(&head, Head::Play(t) if t.id == *id)
+        {
+            if let Some((_, worker)) = playing.take() {
+                worker.stop().await;
+            }
+            continue; // the room may have moved on while the thread stopped
+        }
+        match head {
+            Head::Play(_) if playing.is_some() => {}
+            Head::Play(t) if sources_full => {
+                eprintln!(
+                    "mosh: skipping a queued track: {MAX_SOURCES_PER_MEMBER} sources are published already, the most a member may have"
+                );
+                room.intent(Intent::TrackEnded(t.id));
+            }
+            Head::Play(t) if label.as_deref() != Some(&t.label) => {
+                room.intent(Intent::Publish(
+                    SourceId::QUEUE,
+                    SourceInfo {
+                        label: t.label.clone(),
+                        kind: SourceKind::File,
+                    },
+                ));
+                label = Some(t.label.clone());
+                let listed = tokio::time::timeout(
+                    PUBLISH_WAIT,
+                    state.wait_for(|s| {
+                        s.members
+                            .get(&me)
+                            .and_then(|m| m.sources.get(&SourceId::QUEUE))
+                            .is_some_and(|i| i.label == t.label)
+                    }),
+                )
+                .await;
+                if listed.is_ok_and(|r| r.is_ok()) {
+                    continue;
+                }
+                eprintln!("mosh: the host did not list the queue source, skipping a track");
+                // A host that lists it late must not keep a silent source on the stage.
+                room.intent(Intent::Unpublish(SourceId::QUEUE));
+                room.intent(Intent::TrackEnded(t.id));
+                label = None;
+            }
+            Head::Play(t) => {
+                let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
+                let (id, path) = (t.id, t.path);
+                match Worker::spawn("mosh-queue", move |stop| {
+                    play(&r, id, &path, &sender, &sent, stop)
+                }) {
+                    Ok(w) => playing = Some((id, w)),
+                    Err(e) => {
+                        eprintln!("mosh: cannot start playback: {e}");
+                        room.intent(Intent::TrackEnded(id));
                     }
                 }
             }
-            None => {
-                playing = None;
-                // A head of mine with no path is an orphan, already being removed. Anything else
-                // means the stage is not mine.
-                if !mine_head && label.take().is_some() {
+            Head::Orphan => {}
+            Head::NotMine => {
+                if label.take().is_some() {
                     room.intent(Intent::Unpublish(SourceId::QUEUE));
                 }
             }
@@ -257,19 +281,24 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>) {
     }
 }
 
-/// Sleeps until `deadline`. False when `stop` ended the wait.
-fn wait_until(deadline: Instant, stop: &AtomicBool) -> bool {
+fn stopped_before(deadline: Instant, stop: &AtomicBool) -> bool {
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         if stop.load(Ordering::Relaxed) {
-            return false;
+            return true;
         }
         thread::park_timeout(left); // `Worker`'s drop unparks it
     }
-    !stop.load(Ordering::Relaxed)
+    stop.load(Ordering::Relaxed)
 }
 
-/// Plays one file in 20 ms frames on the monotonic clock, then ends its entry. A stop ends the
-/// entry nowhere: the room already moved on.
+fn next_due(due: Instant, now: Instant) -> Instant {
+    let next = due + FRAME;
+    if now > next + MAX_LAG { now } else { next }
+}
+
+/// Plays one file in 20 ms frames on the monotonic clock, then ends its entry. A stop sends no
+/// `TrackEnded`: a mode change stops the track but leaves its entry at the head, to play again
+/// when Queue mode returns.
 fn play(
     room: &Room,
     id: u32,
@@ -290,21 +319,22 @@ fn play(
         room.send_audio(SourceId::QUEUE, seq, payload);
         sent.fetch_add(1, Ordering::Relaxed);
     };
-    let (start, mut pcm) = (Instant::now(), Vec::new());
-    for n in 0u32.. {
-        if !wait_until(start + FRAME * n, stop) {
+    let (mut due, mut pcm) = (Instant::now(), Vec::new());
+    loop {
+        if stopped_before(due, stop) {
             return;
         }
         while pcm.len() < FRAME_LEN && file.read(&mut pcm) > 0 {}
         if pcm.is_empty() {
             break;
         }
-        pcm.resize(pcm.len().max(FRAME_LEN), 0.0); // the last frame is padded with silence
+        pcm.resize(pcm.len().max(FRAME_LEN), 0.0);
         sender
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(&pcm[..FRAME_LEN], &mut emit);
         pcm.drain(..FRAME_LEN);
+        due = next_due(due, Instant::now());
     }
     let me = room.me();
     let next_is_mine = room
@@ -313,7 +343,7 @@ fn play(
         .queue
         .get(1)
         .is_some_and(|e| e.owner == me);
-    if next_is_mine || wait_until(Instant::now() + TAIL, stop) {
+    if next_is_mine || !stopped_before(Instant::now() + TAIL, stop) {
         room.intent(Intent::TrackEnded(id));
     }
 }
@@ -355,17 +385,16 @@ mod tests {
     #[test]
     fn my_new_entries_take_the_pending_paths_in_order() {
         let mut i = pending(&["a", "b", "c"]);
-        // Entries of other members take none, and mine map in queue order.
         let s = state(ModeKind::Queue, &[(4, 0), (5, 1), (6, 2), (7, 1)]);
-        assert_eq!(i.sync(&s, ME), (true, vec![]));
-        assert_eq!(i.by_id[&5].as_deref(), Some(Path::new("a")));
-        assert_eq!(i.by_id[&7].as_deref(), Some(Path::new("b")));
-        assert_eq!(i.by_id.len(), 2);
-        // The same state again changes nothing, and a later entry takes the next path.
-        assert_eq!(i.sync(&s, ME), (false, vec![]));
+        assert!(i.sync(&s, ME).is_empty());
+        assert_eq!(i.my_paths[&5].as_deref(), Some(Path::new("a")));
+        assert_eq!(i.my_paths[&7].as_deref(), Some(Path::new("b")));
+        assert_eq!(i.my_paths.len(), 2);
+        assert!(i.sync(&s, ME).is_empty());
+        assert_eq!(i.pending.len(), 1, "the same state again takes no path");
         let s = state(ModeKind::Queue, &[(5, 1), (7, 1), (9, 1)]);
-        assert_eq!(i.sync(&s, ME), (true, vec![]));
-        assert_eq!(i.by_id[&9].as_deref(), Some(Path::new("c")));
+        assert!(i.sync(&s, ME).is_empty());
+        assert_eq!(i.my_paths[&9].as_deref(), Some(Path::new("c")));
     }
 
     #[test]
@@ -373,17 +402,17 @@ mod tests {
         let mut i = pending(&["a", "b"]);
         i.sync(&state(ModeKind::Queue, &[(5, 1), (7, 1)]), ME);
         i.sync(&state(ModeKind::Queue, &[(7, 1)]), ME);
-        assert_eq!(i.by_id.keys().copied().collect::<Vec<_>>(), [7]);
+        assert_eq!(i.my_paths.keys().copied().collect::<Vec<_>>(), [7]);
         i.sync(&state(ModeKind::Queue, &[]), ME);
-        assert!(i.by_id.is_empty());
+        assert!(i.my_paths.is_empty());
     }
 
     #[test]
     fn an_entry_with_no_pending_path_is_an_orphan_reported_once() {
         let mut i = pending(&["a"]);
         let s = state(ModeKind::Queue, &[(5, 1), (6, 1)]);
-        assert_eq!(i.sync(&s, ME), (true, vec![6]));
-        assert_eq!(i.sync(&s, ME), (false, vec![]));
+        assert_eq!(i.sync(&s, ME), [6]);
+        assert!(i.sync(&s, ME).is_empty());
     }
 
     #[test]
@@ -392,16 +421,27 @@ mod tests {
         files.lock().pending.push_back((1, "a".into()));
         let s = state(ModeKind::Queue, &[(5, 1)]);
         files.sync(&s, ME);
-        let head = files.head(&s, ME).unwrap();
+        let Head::Play(head) = files.head(&s, ME) else {
+            panic!("my head does not play")
+        };
         assert_eq!(
             (head.id, head.label.as_str(), head.path.as_path()),
             (5, "t5", Path::new("a"))
         );
-        assert!(files.head(&s, MemberIdx(2)).is_none(), "not my entry");
+        assert!(matches!(files.head(&s, MemberIdx(2)), Head::NotMine));
         let behind = state(ModeKind::Queue, &[(4, 0), (5, 1)]);
-        assert!(files.head(&behind, ME).is_none(), "not the head");
+        assert!(
+            matches!(files.head(&behind, ME), Head::NotMine),
+            "not the head"
+        );
         let open = state(ModeKind::Open, &[(5, 1)]);
-        assert!(files.head(&open, ME).is_none(), "not Queue mode");
+        assert!(
+            matches!(files.head(&open, ME), Head::NotMine),
+            "not Queue mode"
+        );
+        let orphan = state(ModeKind::Queue, &[(6, 1)]);
+        files.sync(&orphan, ME);
+        assert!(matches!(files.head(&orphan, ME), Head::Orphan));
     }
 
     #[test]
@@ -411,7 +451,22 @@ mod tests {
         let mut s = state(ModeKind::Queue, &[(5, 1)]);
         s.queue[0].title = "é".repeat(128);
         files.sync(&s, ME);
-        let label = files.head(&s, ME).unwrap().label;
+        let Head::Play(Track { label, .. }) = files.head(&s, ME) else {
+            panic!("my head does not play")
+        };
         assert!(mosh_core::wire::valid_label(&label), "{label}");
+    }
+
+    #[test]
+    fn a_stall_moves_the_clock_instead_of_bursting() {
+        let t = Instant::now();
+        assert_eq!(next_due(t, t), t + FRAME, "on time");
+        assert_eq!(
+            next_due(t, t + MAX_LAG),
+            t + FRAME,
+            "a short delay catches up"
+        );
+        let stalled = t + FRAME + MAX_LAG + Duration::from_millis(1);
+        assert_eq!(next_due(t, stalled), stalled, "a stall plays on from now");
     }
 }

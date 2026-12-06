@@ -2,13 +2,14 @@
 mod common;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::wavcheck::write_tone;
 use common::*;
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, ModeKind, SourceKind};
-use mosh_engine::{Output, RoomTicket, Session};
+use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind};
+use mosh_core::wire::MAX_SOURCES_PER_MEMBER;
+use mosh_engine::{Output, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
 
@@ -221,5 +222,30 @@ async fn a_file_that_cannot_play_is_refused_before_anything_is_sent() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(s.room().state().borrow().queue.is_empty());
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_member_with_8_sources_skips_its_track_at_once() {
+    let dir = Dir::new("full");
+    let (s, _t) = queue_session().await;
+    for i in 0..MAX_SOURCES_PER_MEMBER as u8 {
+        let info = SourceInfo {
+            label: format!("tone {i}"),
+            kind: SourceKind::System,
+        };
+        s.publish(SourceId(i), info, SourceInput::Tone { hz: 440.0 })
+            .await
+            .unwrap();
+    }
+    let start = Instant::now();
+    s.enqueue(dir.tone("full.wav", 440.0, 30.0)).await.unwrap();
+    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "skipped after {:?}",
+        start.elapsed()
+    );
+    assert!(!st.members[&s.room().me()].sources.contains_key(&QUEUE));
     s.close().await;
 }

@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::codec::{FRAME_LEN, OpusDecoder};
 
 /// Steady buffer: 200 ms at 48 kHz.
-const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
+pub const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
 /// Device and file rates the resamplers are built for. Blocks are 10 ms, so the rate also bounds
 /// the block size.

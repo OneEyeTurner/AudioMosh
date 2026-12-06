@@ -118,6 +118,13 @@ impl Worker {
     }
 }
 
+impl Worker {
+    /// Stops the thread and waits for it on the blocking pool, so no async thread blocks.
+    async fn stop(self) {
+        let _ = tokio::task::spawn_blocking(move || drop(self)).await;
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
