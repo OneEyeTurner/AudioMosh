@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       os:
-        description: Runner to test on. A single OS saves macOS minutes when checking one platform.
+        description: Runner to test on. A single OS checks one platform quickly.
         type: choice
         options: [all, ubuntu-latest, macos-latest, windows-latest]
         default: all
@@ -31,8 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS minutes bill at 10x on private repos, so PRs skip it; main and manual runs include it.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # Every OS on every PR: tests that failed only on macOS once merged because PRs skipped it.
+        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
