@@ -156,7 +156,9 @@ class RoomStore {
     const off = await api.subscribe({
       state: (v) => this.#onState(v),
       ended: (e) => {
-        if (e.reason === "left" && this.phase === "lobby") return;
+        // "left" answers a Leave, or the leave after a Cancel lost its race. Only a room acts on it,
+        // so a late one never stops a Host or Join started since.
+        if (e.reason === "left" && this.phase !== "room") return;
         if (e.reason === "disconnected") this.#toLobby("Disconnected", e.detail);
         else this.#toLobby(e.reason === "kicked" ? "The host removed you from the room." : "You left the room.");
       },
@@ -456,7 +458,7 @@ class RoomStore {
       if (seq !== this.#joinSeq || this.phase !== "connecting") {
         // A Cancel that lost the race to the host's welcome: the room opened after the user went
         // back. No other join can be under way then, because Rust refuses one while in a room.
-        if (!hosting) void api.leaveRoom().catch(this.#fail);
+        void api.leaveRoom().catch(this.#fail);
         return;
       }
       this.#openRoom(joined);
@@ -631,10 +633,11 @@ class RoomStore {
     }
   }
 
+  /** Something above the cards moved them: a click in the next moment is not aimed at them. */
+  cardsMoved() {
+    this.#cardsAt = Date.now();
+  }
   #setGate(g: GateUi) {
-    // The header's warning about open links can wrap and move the cards under the pointer.
-    const open = (x: GateUi) => x.invites.filter((i) => !i.approval).length;
-    if ((open(g) > 0) !== (open(this.gate) > 0)) this.#cardsAt = Date.now();
     this.gate = g;
     this.#settleCards();
   }

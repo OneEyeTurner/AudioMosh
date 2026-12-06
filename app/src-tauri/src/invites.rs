@@ -312,9 +312,11 @@ fn load_known(path: &Path) -> Vec<PeerId> {
 }
 
 /// Writes through a temporary file, flushed to disk, and a rename, so a crash never leaves half
-/// a list.
+/// a list. One write at a time, so **Forget all** and a follower never share the temporary file.
 fn save_known(path: &Path, devices: &[PeerId]) -> std::io::Result<()> {
     use std::io::Write;
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -337,7 +339,7 @@ pub struct ForgetKnown(watch::Sender<u64>);
 /// What a follower touches besides the room: the known-devices file, the window and the page.
 trait Outside {
     fn load(&self) -> Vec<PeerId>;
-    fn save(&self, devices: &[PeerId]) -> std::io::Result<()>;
+    fn save(&self, devices: Vec<PeerId>) -> impl Future<Output = std::io::Result<()>> + Send;
     fn attention(&self);
     fn show(&self, ui: &GateUi);
 }
@@ -352,11 +354,14 @@ impl Outside for AppOutside {
         self.path.as_deref().map(load_known).unwrap_or_default()
     }
 
-    fn save(&self, devices: &[PeerId]) -> std::io::Result<()> {
-        match &self.path {
-            Some(p) => save_known(p, devices),
-            None => Ok(()),
-        }
+    /// The write blocks on the disk, so it runs off the async threads.
+    async fn save(&self, devices: Vec<PeerId>) -> std::io::Result<()> {
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
+        tauri::async_runtime::spawn_blocking(move || save_known(&path, &devices))
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     fn attention(&self) {
@@ -383,6 +388,18 @@ pub async fn follow(app: AppHandle, session: Arc<Session>) {
     follow_room(session.room(), &out, forget, SAVE_RETRY).await;
 }
 
+/// Writes the known devices if `known` says a write is owed, and notes whether it worked.
+async fn save_owed(known: &mut KnownSync, devices: &[PeerId], out: &impl Outside) {
+    let Some(save) = known.to_save(devices) else {
+        return;
+    };
+    let ok = out.save(save.clone()).await;
+    if let Err(e) = &ok {
+        eprintln!("known devices: could not save ({:?})", e.kind());
+    }
+    known.wrote(save, ok.is_ok());
+}
+
 async fn follow_room(
     room: &Room,
     out: &impl Outside,
@@ -396,12 +413,17 @@ async fn follow_room(
     let mut last: Option<GateUi> = None;
     forget.borrow_and_update();
     loop {
-        match (room.is_host(), known.is_some()) {
-            (true, false) => {
+        match (room.is_host(), known.as_mut()) {
+            (true, None) => {
                 known = Some(KnownSync::start(out.load()));
                 attention = Attention::default();
             }
-            (false, true) => known = None,
+            (false, Some(k)) => {
+                // A write still owed gets one last try with the gate's last list.
+                let last = gate.borrow().known.clone();
+                save_owed(k, &last, out).await;
+                known = None;
+            }
             _ => {}
         }
         if let Some(k) = known.as_mut()
@@ -413,13 +435,7 @@ async fn follow_room(
         let ui = match known.as_mut() {
             Some(k) => {
                 let view = gate.borrow_and_update().clone();
-                if let Some(save) = k.to_save(&view.known) {
-                    let ok = out.save(&save);
-                    if let Err(e) = &ok {
-                        eprintln!("known devices: could not save ({:?})", e.kind());
-                    }
-                    k.wrote(save, ok.is_ok());
-                }
+                save_owed(k, &view.known, out).await;
                 let ids: Vec<u32> = view.knocks.iter().map(|k| k.id.0).collect();
                 if attention.knocks(&ids, now_ms()) {
                     out.attention();
@@ -435,14 +451,24 @@ async fn follow_room(
             last = Some(ui);
         }
         let wake = known.as_ref().and_then(|k| k.wake(retry));
-        tokio::select! {
-            r = gate.changed() => if r.is_err() { return },
-            r = state.changed() => if r.is_err() { return },
-            r = forget.changed() => match r {
-                Ok(()) => if let Some(k) = known.as_mut() { k.forget() },
-                Err(_) => return,
-            },
-            () = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => {}
+        let closed = tokio::select! {
+            r = gate.changed() => r.is_err(),
+            r = state.changed() => r.is_err(),
+            r = forget.changed() => {
+                if let (Ok(()), Some(k)) = (&r, known.as_mut()) {
+                    k.forget();
+                }
+                r.is_err()
+            }
+            () = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => false,
+        };
+        if closed {
+            // The room closed: a write still owed gets one last try.
+            if let Some(k) = known.as_mut() {
+                let last = gate.borrow().known.clone();
+                save_owed(k, &last, out).await;
+            }
+            return;
         }
     }
 }
@@ -803,12 +829,12 @@ mod tests {
         fn load(&self) -> Vec<PeerId> {
             self.file.lock().unwrap().clone()
         }
-        fn save(&self, devices: &[PeerId]) -> std::io::Result<()> {
-            self.writes.lock().unwrap().push(devices.to_vec());
+        async fn save(&self, devices: Vec<PeerId>) -> std::io::Result<()> {
+            self.writes.lock().unwrap().push(devices.clone());
             if self.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
-            *self.file.lock().unwrap() = devices.to_vec();
+            *self.file.lock().unwrap() = devices;
             Ok(())
         }
         fn attention(&self) {}
@@ -861,6 +887,40 @@ mod tests {
             () = follow_room(&host, &out, heard, Duration::from_millis(50)) => panic!("the follower stopped"),
             () = test => {}
         }
+    }
+
+    #[tokio::test]
+    async fn a_write_still_owed_when_the_follower_stops_gets_one_last_try() {
+        let host = Room::host(ep().await, "host".into()).await.unwrap();
+        let out = Fake::default();
+        *out.file.lock().unwrap() = vec![peer(1)];
+        let (forget, heard) = watch::channel(0u64);
+        let gate = host.gate_watch();
+        let follower = follow_room(&host, &out, heard, Duration::from_secs(3600));
+        let test = async {
+            until("the gate holds the saved device", || {
+                gate.borrow().known == vec![peer(1)]
+            })
+            .await;
+            out.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+            forget.send_modify(|n| *n += 1);
+            until("the first write fails", || {
+                out.writes.lock().unwrap().len() == 1
+            })
+            .await;
+            // A closed watch stops the follower the same way a room that ends does.
+            drop(forget);
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            () = follower => {}
+            () = test => unreachable!(),
+        }
+        assert!(
+            out.file.lock().unwrap().is_empty(),
+            "the last try wrote the empty list"
+        );
+        assert_eq!(out.writes.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

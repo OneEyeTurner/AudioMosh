@@ -25,6 +25,12 @@
     return () => clearInterval(t);
   });
   const openLinks = $derived(liveInvites(store.gate, now).filter((i) => !i.approval).length);
+  // The warning can wrap the header and move the knock cards under the pointer.
+  const warns = $derived(openLinks > 0);
+  $effect(() => {
+    void warns;
+    store.cardsMoved();
+  });
   function closeMenu(focusButton: boolean) {
     menu = false;
     if (focusButton) menuButton?.focus();

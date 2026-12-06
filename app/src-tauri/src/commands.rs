@@ -351,19 +351,18 @@ async fn join(
         let _ = app.emit("room://knocking", Knocking { device });
     };
     let room = join_or_cancel(endpoint, ticket, name, on_knock, cancelled).await?;
+    // The slot stays locked while a room the user gave up on closes, so Quit, which takes the
+    // lock next, waits for its goodbye.
     let mut slot = state.0.lock().await;
     // A cancel that crossed the host's welcome wins: the user has already gone back.
     if !joining.is(id) || slot.is_some() {
-        drop(slot);
         room.leave().await;
         return Err(String::from(CANCELLED).into());
     }
     match open_pending(joining, id, enter(app, &mut slot, room, output)).await? {
         Some(joined) => Ok(joined),
         None => {
-            let opened = slot.take();
-            drop(slot);
-            if let Some(a) = opened {
+            if let Some(a) = slot.take() {
                 close_active(a).await;
             }
             Err(String::from(CANCELLED).into())

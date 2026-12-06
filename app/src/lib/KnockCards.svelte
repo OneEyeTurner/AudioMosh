@@ -10,27 +10,33 @@
   $effect(() => {
     const fresh = store.gate.knocks.filter((k) => !heard.has(k.id));
     heard = new Set(store.gate.knocks.map((k) => k.id));
-    if (fresh.length) said = fresh.map((k) => `${k.name} wants to join.`).join(" ");
+    // A trailing no-break space alternates, so the same words twice still count as a change.
+    if (fresh.length) said = fresh.map((k) => `${k.name} wants to join.`).join(" ") + (said.endsWith("\u00a0") ? "" : "\u00a0");
   });
-  // A card that goes takes the focus with it, so the focus moves to the next card's Admit.
-  let hadFocus = false;
+  // A card that goes takes the focus with it, so the focus moves to the next card's Admit, or the
+  // one before when it was the last.
+  let focused: number | null = null;
   $effect.pre(() => {
     void store.cards;
-    hadFocus = !!box?.contains(document.activeElement);
+    const card = document.activeElement?.closest<HTMLElement>("[data-card]");
+    focused = card && box?.contains(card) ? Number(card.dataset.card) : null;
   });
   $effect(() => {
-    void store.cards;
+    const cards = store.cards;
     const at = document.activeElement;
-    if (!hadFocus || (at && at !== document.body && !at.closest("[inert]"))) return;
-    const next = box?.querySelector<HTMLElement>('[data-testid^="knock-admit-"]') ?? document.querySelector<HTMLElement>('[data-testid="copy-invite"]');
-    next?.focus();
+    if (focused === null || (at && at !== document.body && !at.closest("[inert]"))) return;
+    const i = cards.findIndex((c) => c.id === focused);
+    const live = (c: (typeof cards)[number]) => c.knock !== null;
+    const next = cards.slice(i + 1).find(live) ?? cards.slice(0, Math.max(i, 0)).reverse().find(live);
+    const button = next ? box?.querySelector<HTMLElement>(`[data-testid="knock-admit-${next.id}"]`) : null;
+    (button ?? document.querySelector<HTMLElement>('[data-testid="copy-invite"]'))?.focus();
   });
 </script>
 
 <p class="sr-only" role="status" aria-live="polite" data-testid="knock-said">{said}</p>
 
 {#snippet card(k: KnockUi, live: boolean)}
-  <div class="knock card" class:gone={!live} role={live ? "group" : undefined} aria-label={live ? `${k.name} wants to join` : undefined} aria-hidden={live ? undefined : "true"} inert={!live} data-testid={live ? `knock-${k.id}` : undefined}>
+  <div class="knock card" data-card={k.id} class:gone={!live} role={live ? "group" : undefined} aria-label={live ? `${k.name} wants to join` : undefined} aria-hidden={live ? undefined : "true"} inert={!live} data-testid={live ? `knock-${k.id}` : undefined}>
     <p><b><bdi>{k.name}</bdi></b> wants to join · device <code class="mono" data-testid={live ? `knock-device-${k.id}` : undefined}>{k.device}</code> · <bdi>{linkName(k.inviteLabel, k.inviteCreatedMs, clock)}</bdi></p>
     {#if k.kickedBefore || k.sameName}
       <p class="flags">
