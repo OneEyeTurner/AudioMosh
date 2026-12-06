@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::ids::{MemberIdx, SourceId, StreamKey};
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
-pub const ALPN: &[u8] = b"audiomosh/0";
+pub const ALPN: &[u8] = b"audiomosh/1";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;

@@ -7,7 +7,7 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Host a room and share audio | [host-and-share.md](host-and-share.md) | yes, run A |
 | Join a room and hear it | [join-and-hear.md](join-and-hear.md) | yes, run B |
 | Queue local files from the app | covered in SKILL.md | yes, run C (not the dialog or drop) |
-| Modes, vote, skip | not mapped yet | no |
+| Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
 | Per-stream volume, listen modes solo and mix | not mapped yet | no |
 | App capture (`app:<name>`, everything) | not mapped yet | no, needs a real app playing into PipeWire |

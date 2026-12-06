@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::room::{Intent, Mode, RoomState, SourceInfo, SourceKind};
-use mosh_core::wire::{MAX_LABEL_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
+use mosh_core::room::{Intent, Mode, RoomState, SourceInfo, SourceKind, may_enqueue};
+use mosh_core::wire::{MAX_LABEL_CHARS, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
 
 use super::{AbortOnDrop, PUBLISH_WAIT, Worker, retire};
@@ -184,10 +184,7 @@ impl Queue {
             .await?
             .with_context(|| format!("cannot queue {}", path.display()))?;
         let _one = self.one_at_a_time.lock().await;
-        ensure!(
-            room.state().borrow().queue.len() < MAX_QUEUE,
-            "the queue is full"
-        );
+        may_enqueue(&room.state().borrow(), room.me())?;
         let ticket = {
             let mut inner = self.files.lock();
             inner.next_ticket += 1;

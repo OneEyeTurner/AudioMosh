@@ -143,6 +143,7 @@ select.input { padding-right: 8px; }
 }
 .seg button:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--text); }
 .seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
+.seg button[aria-pressed="true"]:disabled { opacity: 1; }
 
 .chip {
   display: inline-flex; align-items: center; gap: 4px;

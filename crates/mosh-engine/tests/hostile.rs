@@ -168,9 +168,13 @@ async fn host_commands_get_through_a_guest_intent_flood() {
     for name in ["mallory", "trudy", "eve"] {
         flooders.push(RawGuest::join(&ticket, name).await);
     }
-    // A long queue makes every change cost the actor more than it costs a reader.
-    for i in 0..200 {
-        flooders[0].send_msg(&GuestMsg::Intent(enqueue(i))).await;
+    // A full queue makes every change cost the actor more than it costs a reader. Each of the four
+    // members may hold a quarter of it.
+    for i in 0..50 {
+        host.intent(enqueue(i));
+        for raw in &mut flooders {
+            raw.send_msg(&GuestMsg::Intent(enqueue(i))).await;
+        }
     }
     wait_state(&host, |s| s.queue.len() == 200).await;
     let on = encode_frame(&GuestMsg::Intent(publish(1)));

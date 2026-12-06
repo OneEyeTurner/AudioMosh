@@ -6,7 +6,7 @@ use common::*;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{Intent, ModeKind, Reject};
 use mosh_core::wire::{GuestMsg, RoomSecret};
-use mosh_engine::{RoomEvent, RoomTicket};
+use mosh_engine::{Room, RoomEvent, RoomTicket};
 
 async fn no_audio_within(room: &mut mosh_engine::Room, ms: u64) -> bool {
     tokio::time::timeout(Duration::from_millis(ms), room.recv_audio())
@@ -173,6 +173,45 @@ async fn host_intents_use_the_same_reducer() {
     let (host, _ticket) = host().await;
     host.intent(Intent::SetMode(ModeKind::Elected));
     wait_state(&host, |s| s.epoch > 1).await;
+}
+
+/// v0.1.0 spoke `audiomosh/0`. Peers on two versions part at the TLS handshake, before any frame:
+/// the guest says why, and the host goes on serving its own version.
+#[tokio::test]
+async fn peers_on_another_version_part_at_the_handshake() {
+    const V0: &[u8] = b"audiomosh/0";
+    let old_host = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(vec![V0.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let old_ticket = RoomTicket {
+        addr: old_host.addr(),
+        secret: RoomSecret([1; 16]),
+    };
+    tokio::spawn(async move {
+        while let Some(incoming) = old_host.accept().await {
+            if let Ok(connecting) = incoming.accept() {
+                let _ = connecting.await;
+            }
+        }
+    });
+    let refused = Room::join(endpoint().await, &old_ticket, "ann".into()).await;
+    let why = format!(
+        "{:#}",
+        refused.err().expect("joined a host on another version")
+    );
+    assert!(why.contains("another version of AudioMosh"), "{why}");
+
+    let (host, ticket) = host().await;
+    let old_guest = endpoint().await.connect(ticket.addr.clone(), V0).await;
+    assert!(old_guest.is_err(), "a v0 guest connected");
+    let _g = guest(&ticket, "bo").await;
+    wait_state(&host, |s| s.members.len() == 2).await;
 }
 
 #[test]

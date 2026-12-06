@@ -132,8 +132,6 @@ pub enum Reject {
     BadTitle,
     #[error("queue is full")]
     QueueFull,
-    #[error("queue is empty")]
-    QueueEmpty,
     #[error("no queue entry {0}")]
     UnknownQueueEntry(u32),
     #[error("another member already uses that name")]
@@ -245,6 +243,9 @@ pub fn apply(
                     }))?;
             }
             Intent::SetMode(kind) => {
+                if from != HOST_IDX {
+                    return Err(Reject::NotHost);
+                }
                 s.mode = match kind {
                     ModeKind::Open => Mode::Open,
                     ModeKind::Elected => Mode::Elected,
@@ -281,17 +282,16 @@ pub fn apply(
                 if !text_ok(&title, MAX_TITLE_CHARS) {
                     return Err(Reject::BadTitle);
                 }
-                if s.queue.len() >= MAX_QUEUE {
-                    return Err(Reject::QueueFull);
-                }
+                may_enqueue(s, from)?;
                 let id = s.next_queue_id;
                 s.next_queue_id = id.wrapping_add(1);
-                s.queue.push(QueueEntry {
+                let entry = QueueEntry {
                     id,
                     owner: from,
                     title,
                     duration_ms,
-                });
+                };
+                s.queue.insert(fair_slot(&s.queue, from), entry);
             }
             Intent::RemoveQueued(id) => {
                 let at = s.queue.iter().position(|e| e.id == id);
@@ -301,15 +301,15 @@ pub fn apply(
                 }
                 s.queue.remove(at);
             }
-            // Outside Queue mode nothing plays, so the head is only the next entry waiting.
-            Intent::Skip(_) => {
+            // Outside Queue mode nothing plays, so the head is only the next entry waiting. A
+            // Skip that crossed a TrackEnded or another Skip names a gone head, so it is a no-op.
+            Intent::Skip(id) => {
                 if s.mode != Mode::Queue {
                     return Err(Reject::WrongMode);
                 }
-                if s.queue.is_empty() {
-                    return Err(Reject::QueueEmpty);
+                if s.queue.first().is_some_and(|e| e.id == id) {
+                    s.queue.remove(0);
                 }
-                s.queue.remove(0);
             }
             // Stale ends arrive after skips, so anything but the owner's own head is a no-op.
             Intent::TrackEnded(id) => {
@@ -324,6 +324,40 @@ pub fn apply(
         repair(s);
         Ok(())
     })
+}
+
+/// Whether `who` may queue one more entry: the queue has room, and `who` holds fewer entries than
+/// an equal share of it. Exported so a sender can check before it enqueues.
+pub fn may_enqueue(s: &RoomState, who: MemberIdx) -> Result<(), Reject> {
+    if s.queue.len() >= MAX_QUEUE {
+        return Err(Reject::QueueFull);
+    }
+    let share = (MAX_QUEUE / s.members.len().max(1)).max(1);
+    if s.queue.iter().filter(|e| e.owner == who).count() >= share {
+        return Err(Reject::QueueShareFull);
+    }
+    Ok(())
+}
+
+/// Where a new entry of `owner` goes so that owners take turns. The head never moves. After it the
+/// queue runs in rounds: an entry's round is how many entries its owner has after the head, up to
+/// and including it. The new entry goes after `owner`'s own entries, before the first entry of a
+/// later round than its own.
+fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
+    let head = queue.len().min(1);
+    let mut mine_left = queue[head..].iter().filter(|e| e.owner == owner).count();
+    let round = mine_left + 1;
+    let mut seen = BTreeMap::<MemberIdx, usize>::new();
+    for (i, e) in queue.iter().enumerate().skip(head) {
+        let n = seen.entry(e.owner).or_default();
+        *n += 1;
+        if e.owner == owner {
+            mine_left -= 1;
+        } else if mine_left == 0 && *n > round {
+            return i;
+        }
+    }
+    queue.len()
 }
 
 /// Advances round robin. Returns whether the state changed.
@@ -1027,7 +1061,7 @@ mod tests {
         assert_eq!(ids(&s), [h, y[0], x[0], y[1], x[1], y[2], x[2], y[3], y[4]]);
         go(&mut s, 1, Intent::RemoveQueued(x[0])).unwrap();
         go(&mut s, 1, Intent::RemoveQueued(x[1])).unwrap();
-        // x[2] now opens its owner's turns while y[2] sits in a third round before it.
+        // y[2] is in a later round yet ahead of x[2], and x's new entry still follows x[2].
         let x3 = enqueue(&mut s, 1, "x");
         assert_eq!(ids(&s), [h, y[0], y[1], y[2], x[2], x3, y[3], y[4]]);
     }

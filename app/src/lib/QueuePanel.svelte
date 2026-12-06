@@ -39,7 +39,7 @@
           </span>
           {#if current}<span class="chip chip-you" data-testid="queue-current">On stage</span>{/if}
           <span class="num muted dur">{fmtDuration(q.durationMs)}</span>
-          {#if q.owner === v.me}
+          {#if q.owner === v.me || v.me === v.host}
             <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
           {:else}
             <span class="icon-btn spacer" aria-hidden="true"></span>

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::Endpoint;
-use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, TransportErrorCode};
 use mosh_core::ids::{MemberIdx, StreamKey};
 use mosh_core::room::RoomState;
 use mosh_core::wire::{DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
@@ -18,6 +18,8 @@ use mosh_core::wire::ALPN;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
 const BYE_TIMEOUT: Duration = Duration::from_secs(1);
+/// TLS alert 120, `no_application_protocol`: the host speaks another ALPN, so another version.
+const OTHER_VERSION: u8 = 120;
 
 pub(crate) struct Connected {
     pub conn: Connection,
@@ -33,10 +35,15 @@ pub(crate) async fn connect(
     ticket: &RoomTicket,
     name: String,
 ) -> Result<Connected> {
-    let conn = tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(ticket.addr.clone(), ALPN))
+    let connecting = endpoint.connect(ticket.addr.clone(), ALPN);
+    let conn = match tokio::time::timeout(CONNECT_TIMEOUT, connecting)
         .await
         .context("timed out connecting to the host")?
-        .context("could not connect to the host")?;
+    {
+        Ok(conn) => conn,
+        Err(e) if other_version(&e) => bail!("the host runs another version of AudioMosh"),
+        Err(e) => return Err(anyhow::Error::new(e).context("could not connect to the host")),
+    };
     let welcome = tokio::time::timeout(WELCOME_TIMEOUT, async {
         let (mut send, mut recv) = conn.open_bi().await?;
         write_msg(
@@ -72,6 +79,16 @@ pub(crate) async fn connect(
         Ok(Err(e)) => Err(e),
         Err(_) => Err(anyhow!("timed out waiting for the host to welcome us")),
     }
+}
+
+fn other_version(e: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        matches!(
+            e.downcast_ref::<ConnectionError>(),
+            Some(ConnectionError::ConnectionClosed(c))
+                if c.error_code == TransportErrorCode::crypto(OTHER_VERSION)
+        )
+    })
 }
 
 /// Forwards host datagrams to `audio` until the connection closes. Drops when the consumer lags.
