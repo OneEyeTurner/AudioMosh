@@ -46,6 +46,18 @@ async fn sent(s: &Session) -> u64 {
     s.stats().packets_sent
 }
 
+/// Waits until the session has sent more than `n` packets. A slow runner can take hundreds of
+/// milliseconds to open a file and send its first frames, so a positive check never uses a fixed sleep.
+async fn sent_over(s: &Session, n: u64, what: &str) {
+    tokio::time::timeout(WAIT, async {
+        while sent(s).await <= n {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect(what);
+}
+
 #[tokio::test]
 async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
     let dir = Dir::new("order");
@@ -113,13 +125,7 @@ async fn a_skip_stops_playback_at_once() {
     let dir = Dir::new("skip");
     let (s, _t) = queue_session().await;
     s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
-    tokio::time::timeout(WAIT, async {
-        while sent(&s).await < 10 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the file never played");
+    sent_over(&s, 9, "the file never played").await;
     s.room().intent(Intent::Skip);
     wait_state(s.room(), |st| st.queue.is_empty()).await;
     // A frame already on its way may still count.
@@ -156,8 +162,7 @@ async fn removing_the_playing_entry_plays_my_next_one() {
     })
     .await;
     let before = sent(&s).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(sent(&s).await > before + 5, "the second file never played");
+    sent_over(&s, before + 5, "the second file never played").await;
     s.close().await;
 }
 
@@ -176,8 +181,7 @@ async fn a_queue_outside_queue_mode_waits_and_plays_when_the_mode_changes() {
     );
     s.room().intent(Intent::SetMode(ModeKind::Queue));
     wait_state(s.room(), |st| st.stage.is_some()).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(sent(&s).await > 3);
+    sent_over(&s, 3, "never played in Queue mode").await;
     s.room().intent(Intent::SetMode(ModeKind::Open));
     wait_state(s.room(), |st| st.stage.is_none()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
