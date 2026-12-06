@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod device;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -20,6 +21,10 @@ use windows as sys;
 
 /// 500 ms of interleaved stereo at 48 kHz.
 const RING_SAMPLES: usize = 48_000;
+
+/// Linux captures input devices in its own module. The other OSes' modules capture apps only, so
+/// their input devices go through `cpal` in `device`.
+const DEVICES_VIA_CPAL: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -112,13 +117,22 @@ pub fn discord_share_active() -> bool {
 }
 
 pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
-    sys::list_input_devices()
+    if DEVICES_VIA_CPAL {
+        device::list_input_devices()
+    } else {
+        sys::list_input_devices()
+    }
 }
 
 pub fn open(target: CaptureTarget) -> Result<Capture, CaptureError> {
     let (producer, rx) = rtrb::RingBuffer::new(RING_SAMPLES);
     let dropped = Arc::new(AtomicU64::new(0));
-    let handle = sys::open(target, producer, dropped.clone())?;
+    let handle = match &target {
+        CaptureTarget::Device(name) if DEVICES_VIA_CPAL => {
+            Handle::Device(device::open(name.as_deref(), producer, dropped.clone())?)
+        }
+        _ => Handle::Sys(sys::open(target, producer, dropped.clone())?),
+    };
     Ok(Capture {
         rx,
         dropped,
@@ -126,11 +140,39 @@ pub fn open(target: CaptureTarget) -> Result<Capture, CaptureError> {
     })
 }
 
+/// Keeps a capture alive: the OS module's, or an input device's `cpal` stream.
+enum Handle {
+    Sys(sys::Handle),
+    Device(device::Handle),
+}
+
+impl Handle {
+    fn is_running(&self) -> bool {
+        match self {
+            Handle::Sys(h) => h.is_running(),
+            Handle::Device(h) => h.is_running(),
+        }
+    }
+}
+
+/// Writes `samples`, whole stereo frames, to the ring. What does not fit is counted in `dropped`
+/// and discarded, newest first. Real-time safe: no locks, allocation or blocking.
+fn write_ring(ring: &mut rtrb::Producer<f32>, dropped: &AtomicU64, samples: &[f32]) {
+    debug_assert!(samples.len().is_multiple_of(2), "whole stereo frames");
+    let n = ring.slots().min(samples.len()) & !1;
+    if let Ok(chunk) = ring.write_chunk_uninit(n) {
+        chunk.fill_from_iter(samples[..n].iter().copied());
+    }
+    if samples.len() > n {
+        dropped.fetch_add((samples.len() - n) as u64, Ordering::Relaxed);
+    }
+}
+
 /// A running capture. Dropping it stops the capture and removes every link it made.
 pub struct Capture {
     rx: rtrb::Consumer<f32>,
     dropped: Arc<AtomicU64>,
-    handle: sys::Handle,
+    handle: Handle,
 }
 
 impl Capture {
