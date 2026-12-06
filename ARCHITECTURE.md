@@ -187,6 +187,10 @@ Departures from Linux. `open(Apps)` captures the apps that match at that moment 
 
 **One converter.** `convert.rs` turns what a capture delivers into 48 kHz stereo, for the `cpal` input devices on macOS and Windows and for the macOS tap. `Convert::push` takes interleaved frames: mono feeds both channels, and past two channels only the first two count. `Convert::push_frames` takes left and right pairs, which the macOS IO proc makes from a planar block, repeating the left channel when the right is missing. A rate other than 48 kHz goes through a `rubato` resampler with the settings in `resample.rs`, for any rate from 8 to 384 kHz. Its buffers are sized once, so neither the `cpal` callback nor the IO proc locks, allocates or blocks. A full ring drops the newest samples, and a failed resample drops its chunk. Both count in `dropped`. Windows process loopback asks for 48 kHz stereo `f32`, so it skips `Convert` and writes its mix through the same `write_ring`.
 
+## Stage hand-off
+
+While another stream holds the stage, AudioMosh can pause the player of the app a member shares, or mute that app, and bring it back when the share is heard again. `docs/design/stage-handoff.md` has the design, the per-OS feasibility and the safety rules. `mosh_core::handoff` holds the decision logic as a pure state machine per share: `Stage::of(state.stage, share)` is `Mine`, `Other` (a stream AudioMosh plays to this member, including the member's own queued track) or `Empty`. It silences once per off-stage period after the stage has been elsewhere for 1 s, restores 250 ms after the share is back on stage or 3 s after the stage empties, undoes only what it holds, lets a user's own resume or unmute win, and restores at once when the share ends or the user picks *Do nothing*. A failed resume gets three tries, a failed unmute as many as it takes. No wire change: each client acts on the room state it already gets.
+
 ## Security
 
 - **Transport.** iroh QUIC uses TLS 1.3 with Ed25519 endpoint keys. Traffic is end-to-end encrypted. Relays forward ciphertext only.
