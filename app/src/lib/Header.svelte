@@ -4,6 +4,7 @@
   import { maskTicket } from "./util";
   import Wordmark from "./Wordmark.svelte";
   import Icon from "./Icon.svelte";
+  import SettingsButton from "./SettingsButton.svelte";
 
   const MODES: { kind: ModeKind; label: string }[] = [
     { kind: "open", label: "Open" },
@@ -60,6 +61,7 @@
     </select>
   </label>
   <button class="btn btn-danger" data-testid="leave-button" disabled={store.leaving} onclick={() => void store.leave()}><Icon name="leave" />{store.leaving ? "Leaving…" : "Leave"}</button>
+  <SettingsButton />
   </div>
 </header>
 

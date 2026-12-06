@@ -1,5 +1,6 @@
-// The update banner as pure state transitions. `updater.svelte.ts` does the I/O and keeps this
-// free of Svelte and Tauri imports, so `node --test` runs the tests in `update.test.ts`.
+// The update banner and the Updates section of Settings as pure state transitions.
+// `updater.svelte.ts` does the I/O and keeps this free of Svelte and Tauri imports, so
+// `node --test` runs the tests in `update.test.ts`. Time is an argument.
 
 /** "prod" follows the newest published release. "dev" is AudioMosh Dev, which follows the
  * rolling `dev` prerelease that each push to `main` replaces. */
@@ -31,9 +32,26 @@ export type UpdatePhase =
 
 export interface UpdateState {
   phase: UpdatePhase;
-  /** The version the user put off with Later. It stays hidden until a newer one appears. */
+  /** The version the user put off with Later. It stays hidden until a newer one appears, or
+   * until the user checks for updates. */
   dismissed: string | null;
+  /** Whether this install may update itself, as `update_info` says. */
+  allowed: Allowed;
+  /** A check runs now. Only one runs at a time, timed or manual. */
+  checking: boolean;
+  /** How the last check ended, for Settings. Null before the first one ends. */
+  last: LastCheck | null;
 }
+
+/** Unknown until `update_info` answers. `why` is its `blocker`. */
+export type Allowed = { kind: "unknown" } | { kind: "yes" } | { kind: "no"; why: string };
+
+/** `at` is when the check ended, in ms since the epoch. `reason` is already in plain words. */
+export type LastCheck = { at: number } & (
+  | { kind: "upToDate" }
+  | { kind: "found"; version: string }
+  | { kind: "failed"; reason: string }
+);
 
 /** The plugin's download events, as `@tauri-apps/plugin-updater` reports them. */
 export type DownloadEvent =
@@ -44,7 +62,18 @@ export type DownloadEvent =
 /** Where the user is, as `store.phase` says. */
 export type Place = "lobby" | "connecting" | "room";
 
-export const initial: UpdateState = { phase: { kind: "none" }, dismissed: null };
+export const initial: UpdateState = {
+  phase: { kind: "none" },
+  dismissed: null,
+  allowed: { kind: "unknown" },
+  checking: false,
+  last: null,
+};
+
+/** `update_info` answered. A blocker means this install never checks. */
+export function allow(s: UpdateState, blocker: string | null): UpdateState {
+  return { ...s, allowed: blocker ? { kind: "no", why: blocker } : { kind: "yes" } };
+}
 
 /** Whether a check may run now: never during a download or an install. Nor while a downloaded
  * update waits, because its restart checks again and finds anything newer. */
@@ -53,25 +82,70 @@ export function mayCheck(s: UpdateState): boolean {
   return p.kind === "none" || (p.kind === "ready" && !p.downloaded);
 }
 
+/** Whether a check may start now: updates are allowed, no check runs, and `mayCheck` holds. The
+ * Check for updates button is enabled exactly when this is true. */
+export function canCheck(s: UpdateState): boolean {
+  return s.allowed.kind === "yes" && !s.checking && mayCheck(s);
+}
+
+/** A check starts. Returns `s` itself when it may not, so a manual check never doubles up with a
+ * timed one. A manual check also brings back a version put off with Later, because the user
+ * asked. */
+export function begin(s: UpdateState, manual: boolean): UpdateState {
+  if (!canCheck(s)) return s;
+  return { ...s, checking: true, dismissed: manual ? null : s.dismissed };
+}
+
+/** The check, and any background download it started, is over. */
+export function done(s: UpdateState): UpdateState {
+  return s.checking ? { ...s, checking: false } : s;
+}
+
 /** A check found `version`, newer than the running app. With `background`, the app downloads it
- * before it shows anything. */
-export function found(s: UpdateState, version: string, background = false): UpdateState {
-  if (!mayCheck(s) || version === s.dismissed) return s;
-  if (s.phase.kind === "ready" && s.phase.version === version) return s;
+ * before it shows anything. A download or an install under way keeps its update, so then the
+ * result is dropped. */
+export function found(s: UpdateState, version: string, background: boolean, now: number): UpdateState {
+  if (!mayCheck(s)) return s;
+  const t = { ...s, last: { kind: "found", version, at: now } as const };
+  if (version === s.dismissed) return t;
+  if (s.phase.kind === "ready" && s.phase.version === version) return t;
   if (background) {
-    return { ...s, phase: { kind: "downloading", version, background, received: 0, total: null } };
+    return { ...t, phase: { kind: "downloading", version, background, received: 0, total: null } };
   }
-  return { ...s, phase: { kind: "ready", version, downloaded: false, error: "" } };
+  return { ...t, phase: { kind: "ready", version, downloaded: false, error: "" } };
 }
 
 /** A check succeeded and found nothing newer, so a release that was withdrawn stops showing. */
-export function upToDate(s: UpdateState): UpdateState {
-  return s.phase.kind === "ready" && !s.phase.downloaded ? { ...s, phase: { kind: "none" } } : s;
+export function upToDate(s: UpdateState, now: number): UpdateState {
+  if (!mayCheck(s)) return s;
+  const t = { ...s, last: { kind: "upToDate", at: now } as const };
+  return s.phase.kind === "ready" && !s.phase.downloaded ? { ...t, phase: { kind: "none" } } : t;
+}
+
+/** The check, or the background download it started, failed. `reason` is in plain words: see
+ * `plainError`. The banner stays as it was, and only Settings shows this. */
+export function checkFailed(s: UpdateState, reason: string, now: number): UpdateState {
+  return { ...s, last: { kind: "failed", reason, at: now } };
+}
+
+/** Network failures as the updater plugin words them: reqwest's "error sending request", DNS,
+ * refused connections and timeouts. */
+const UNREACHABLE = /error sending request|connect|dns|resolve|timed? ?out|network|offline/i;
+
+/** A check's or a download's error, as the plugin gives it, in plain words. */
+export function plainError(raw: string, step: "check" | "download"): string {
+  const why = raw.trim().replace(/\.$/, "") || "unknown error";
+  if (UNREACHABLE.test(why)) return "Couldn't reach GitHub. Check your connection and try again.";
+  // GitHub answered, but not with a manifest: a 404 while a release is being replaced, say.
+  if (step === "check" && /valid release JSON/i.test(why)) {
+    return "GitHub has no update information right now. Try again in a few minutes.";
+  }
+  return step === "check" ? `The check failed: ${why}.` : `The download failed: ${why}.`;
 }
 
 /** The user chose Later. */
 export function later(s: UpdateState): UpdateState {
-  return s.phase.kind === "ready" ? { phase: { kind: "none" }, dismissed: s.phase.version } : s;
+  return s.phase.kind === "ready" ? { ...s, phase: { kind: "none" }, dismissed: s.phase.version } : s;
 }
 
 /** The user chose to update: download it with progress, or install it if it is downloaded. */
@@ -163,4 +237,49 @@ export function announcement(p: UpdatePhase, inRoom: boolean, name = "AudioMosh"
     default:
       return "";
   }
+}
+
+/** The Updates section's status line, and how it reads: an error, good news, an update to act
+ * on, or neutral. The first that applies wins: a blocker, an install or a download under way, a
+ * running check, a waiting update, then how the last check ended. */
+export function checkStatus(
+  s: UpdateState,
+  running: string,
+  name = "AudioMosh",
+): { text: string; tone: "muted" | "ok" | "accent" | "error" } {
+  const p = s.phase;
+  const last = s.last;
+  if (s.allowed.kind === "unknown") return { text: "", tone: "muted" };
+  if (s.allowed.kind === "no") return { text: `This copy can't update itself: ${s.allowed.why}.`, tone: "muted" };
+  if (p.kind === "installing") return { text: `Installing version ${p.version}. ${name} restarts in a moment.`, tone: "accent" };
+  if (p.kind === "downloading") return { text: `Downloading version ${p.version}…`, tone: "accent" };
+  if (s.checking) return { text: "Checking…", tone: "muted" };
+  if (p.kind === "ready") return p.error ? { text: p.error, tone: "error" } : { text: `Version ${p.version} is ready.`, tone: "accent" };
+  if (!last) return { text: "", tone: "muted" };
+  switch (last.kind) {
+    case "failed":
+      return { text: last.reason, tone: "error" };
+    case "found":
+      // Only a version put off with Later gets here: any other found version is in `phase`.
+      return { text: `You chose Later for version ${last.version}. Check again to get it.`, tone: "muted" };
+    case "upToDate":
+      return { text: running ? `You're up to date (${running}).` : "You're up to date.", tone: "ok" };
+  }
+}
+
+/** How long ago `at` was, for "Last checked …". */
+export function ago(at: number, now: number): string {
+  const min = Math.floor((now - at) / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return min === 1 ? "1 minute ago" : `${min} minutes ago`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return h === 1 ? "1 hour ago" : `${h} hours ago`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "1 day ago" : `${d} days ago`;
+}
+
+/** How often the channel checks on its own, for the Updates section. */
+export function everyText(c: Channel): string {
+  const min = CHECK_EVERY_MS[c] / 60_000;
+  return min % 60 === 0 ? `every ${min / 60} hours` : `every ${min} minutes`;
 }

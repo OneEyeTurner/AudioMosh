@@ -4,6 +4,7 @@
   import { updater } from "./lib/updater.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
+  import Settings from "./lib/Settings.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
 
@@ -22,6 +23,7 @@
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>
 <Toasts />
+{#if store.settingsOpen}<Settings />{/if}
 
 <style>
   .shell { height: 100%; display: flex; flex-direction: column; }
