@@ -611,17 +611,20 @@ mod tests {
         assert!(gone && streams.is_empty(), "the late packet made a player");
     }
 
-    #[test]
-    fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
-        // The clock started 2 s ago, so the thread renders its first 200 blocks at once. Packets
-        // arrived one per 20 ms over those 2 s, with a 440 Hz burst in the one at 1 s.
-        let path = std::env::temp_dir().join(format!("mosh-lag-{}.wav", std::process::id()));
-        let start = Instant::now() - Duration::from_secs(2);
+    /// Runs `wav_loop` on a clock that started `lag` ago, with one packet per 20 ms stamped over that time and a
+    /// 440 Hz burst in the one at 1 s. Returns where the burst starts in the file, in ms.
+    fn late_wav_onset(lag: Duration) -> Option<f64> {
+        let path = std::env::temp_dir().join(format!(
+            "mosh-lag-{}-{}.wav",
+            std::process::id(),
+            lag.as_millis()
+        ));
+        let start = Instant::now() - lag;
         let stream = key(1, 0);
         let (tx, rx) = mpsc::channel();
         tx.send((start, Cmd::Subscribe(vec![stream]))).unwrap();
         let mut sender = Sender::new(0);
-        for k in 0..100u32 {
+        for k in 0..lag.as_millis() as u32 / 20 {
             let at = start + Duration::from_millis(20) * k;
             let pcm: Vec<f32> = (0..FRAME_SAMPLES)
                 .flat_map(|i| {
@@ -651,17 +654,31 @@ mod tests {
         drop(worker);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let onset = bytes[44..]
+        bytes[44..]
             .as_chunks::<4>()
             .0
             .iter()
             .position(|f| i16::from_le_bytes([f[0], f[1]]).unsigned_abs() > 5_000)
-            .map(|i| i as f64 * 1000.0 / f64::from(SAMPLE_RATE));
+            .map(|i| i as f64 * 1000.0 / f64::from(SAMPLE_RATE))
+    }
+
+    #[test]
+    fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
+        // The clock started 2 s ago, so the thread renders its first 200 blocks at once.
+        let onset = late_wav_onset(Duration::from_secs(2));
         // On time, the burst plays after the 200 ms prebuffer.
         assert!(
             onset.is_some_and(|ms| (1_150.0..=1_250.0).contains(&ms)),
             "burst sent at 1000 ms played at {onset:?} ms"
         );
+    }
+
+    #[test]
+    fn a_wav_thread_far_behind_its_clock_stops_holding_packets_back() {
+        // The burst is 6 s old when the thread starts, so it reaches the mixer with the packets around it and is
+        // skipped as a backlog.
+        let onset = late_wav_onset(Duration::from_secs(7));
+        assert_eq!(onset, None, "the burst played at {onset:?} ms");
     }
 
     #[test]
