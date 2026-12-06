@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-const APP_CLASS: &str = "Stream/Output/Audio";
+pub(crate) const APP_CLASS: &str = "Stream/Output/Audio";
 const SOURCE_CLASS: &str = "Audio/Source";
 
 impl From<pw::Error> for CaptureError {
@@ -66,7 +66,7 @@ struct Proc {
 
 /// Mirror of the registry objects capture cares about.
 #[derive(Default)]
-struct Graph {
+pub(crate) struct Graph {
     streams: BTreeMap<u32, Stream>,
     clients: HashMap<u32, Proc>,
     sources: BTreeMap<u32, String>,
@@ -184,7 +184,7 @@ impl Graph {
     /// App streams whose node info and client info have both arrived, AudioMosh's own left out.
     /// Until both arrive a stream is no app, so AudioMosh's own playback never passes for a
     /// foreign app while its pids are unknown.
-    fn apps(&self) -> Vec<AppInfo> {
+    pub(crate) fn apps(&self) -> Vec<AppInfo> {
         self.streams
             .iter()
             .filter_map(|(&node, s)| {
@@ -303,15 +303,15 @@ fn connection_lost(id: u32, res: i32) -> bool {
 
 /// A connection to the PipeWire server. When the connection drops it marks itself dead and
 /// quits its loop, so nothing waits on it forever.
-struct Conn {
+pub(crate) struct Conn {
     _on_error: pw::core::Listener,
-    core: pw::core::CoreRc,
+    pub(crate) core: pw::core::CoreRc,
     mainloop: pw::main_loop::MainLoopRc,
     dead: Rc<Cell<bool>>,
 }
 
 impl Conn {
-    fn new() -> Result<Self, pw::Error> {
+    pub(crate) fn new() -> Result<Self, pw::Error> {
         pw::init();
         let mainloop = pw::main_loop::MainLoopRc::new(None)?;
         let context = pw::context::ContextRc::new(&mainloop, None)?;
@@ -339,8 +339,18 @@ impl Conn {
     }
 
     /// Waits until the server has answered everything sent so far.
-    fn roundtrip(&self) -> Result<(), CaptureError> {
+    pub(crate) fn roundtrip(&self) -> Result<(), CaptureError> {
+        self.sync(None)
+    }
+
+    /// As [`roundtrip`](Self::roundtrip), but gives up after `limit`.
+    pub(crate) fn roundtrip_within(&self, limit: std::time::Duration) -> Result<(), CaptureError> {
+        self.sync(Some(limit))
+    }
+
+    fn sync(&self, limit: Option<std::time::Duration>) -> Result<(), CaptureError> {
         let done = Rc::new(Cell::new(false));
+        let late = Rc::new(Cell::new(false));
         let pending = self.core.sync(0)?;
         let _listener = self
             .core
@@ -355,7 +365,17 @@ impl Conn {
                 }
             })
             .register();
-        while !done.get() && !self.dead.get() {
+        let timer = self.mainloop.loop_().add_timer({
+            let (late, mainloop) = (late.clone(), self.mainloop.clone());
+            move |_| {
+                late.set(true);
+                mainloop.quit();
+            }
+        });
+        if limit.is_some() {
+            let _ = timer.update_timer(limit, None);
+        }
+        while !done.get() && !self.dead.get() && !late.get() {
             self.mainloop.run();
         }
         if self.dead.get() {
@@ -363,12 +383,17 @@ impl Conn {
                 "the PipeWire server went away".into(),
             ));
         }
+        if !done.get() {
+            return Err(CaptureError::Backend(
+                "the PipeWire server did not answer in time".into(),
+            ));
+        }
         Ok(())
     }
 }
 
 /// What a registry watch feeds: the graph, and a hook run after each change.
-trait Mirror {
+pub(crate) trait Mirror {
     fn graph(&mut self) -> &mut Graph;
     fn changed(&mut self) {}
 }
@@ -407,7 +432,7 @@ fn on_info<S: Mirror + 'static>(
 
 /// Feeds every registry global and removal into `state`, binds the objects whose info props
 /// it needs and feeds those too. Dropping the result stops every update.
-fn watch<S: Mirror + 'static>(
+pub(crate) fn watch<S: Mirror + 'static>(
     core: &pw::core::CoreRc,
     state: &Rc<RefCell<S>>,
 ) -> Result<(pw::registry::Listener, pw::registry::RegistryRc), pw::Error> {
@@ -476,18 +501,33 @@ fn own_binary() -> Option<String> {
     name.to_str().ok().map(str::to_owned)
 }
 
-fn snapshot() -> Result<Graph, CaptureError> {
-    let conn = Conn::new()?;
-    let graph = Rc::new(RefCell::new(Graph {
+/// An empty graph that knows AudioMosh's own pid and binary, for [`watch`] to fill.
+pub(crate) fn fresh_graph() -> Rc<RefCell<Graph>> {
+    Rc::new(RefCell::new(Graph {
         own_pid: std::process::id(),
         own_binary: own_binary(),
         ..Graph::default()
-    }));
+    }))
+}
+
+fn snapshot() -> Result<Graph, CaptureError> {
+    snapshot_within(None)
+}
+
+/// `None` waits for the server as long as it takes.
+fn snapshot_within(limit: Option<std::time::Duration>) -> Result<Graph, CaptureError> {
+    let conn = Conn::new()?;
+    let graph = fresh_graph();
     let _watch = watch(&conn.core, &graph)?;
     // The first roundtrip lists the globals, the second brings the info of those it bound.
-    conn.roundtrip()?;
-    conn.roundtrip()?;
+    conn.sync(limit)?;
+    conn.sync(limit)?;
     Ok(graph.take())
+}
+
+/// The apps, as `list_apps` gives them, from a server that answers within `limit`.
+pub(crate) fn apps_within(limit: std::time::Duration) -> Result<Vec<AppInfo>, CaptureError> {
+    Ok(snapshot_within(Some(limit))?.apps())
 }
 
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {

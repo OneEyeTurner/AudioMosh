@@ -1,0 +1,140 @@
+//! Pausing or muting the app a member shares, for the stage hand-off.
+//!
+//! `mosh_core::handoff` decides when. This module only does it, where the OS allows: on Linux,
+//! players pause through MPRIS and apps mute through their PipeWire streams. macOS and Windows
+//! support nothing yet, and `support` says so. Every call blocks, for up to a second or so per
+//! player that does not answer, so callers on an async runtime run them on a blocking thread.
+//! Nothing here touches AudioMosh's own playback: its own streams and players are always left out.
+
+use serde::{Deserialize, Serialize};
+
+pub use mosh_core::handoff::Support;
+
+use crate::capture::{AppMatch, CaptureTarget};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(target_os = "linux", test))]
+mod players;
+#[cfg(not(target_os = "linux"))]
+mod unsupported;
+#[cfg(target_os = "linux")]
+use linux as sys;
+#[cfg(not(target_os = "linux"))]
+use unsupported as sys;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ControlError {
+    #[error("pausing and muting apps is not supported on this system")]
+    Unsupported,
+    #[error("{0}")]
+    Backend(String),
+}
+
+/// What a share captures, as the hand-off sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    Apps(Vec<AppMatch>),
+    /// Everything but these apps. It cannot be muted without muting the whole system.
+    Everything {
+        except: Vec<AppMatch>,
+    },
+}
+
+impl Target {
+    /// `None` for an input device: there is no app to pause or mute.
+    pub fn of(capture: &CaptureTarget) -> Option<Target> {
+        match capture {
+            CaptureTarget::Apps(m) => Some(Target::Apps(m.clone())),
+            CaptureTarget::EverythingExcept(m) => Some(Target::Everything { except: m.clone() }),
+            CaptureTarget::Device(_) => None,
+        }
+    }
+}
+
+/// A media player AudioMosh paused: its bus name, and the connection that owned the name then,
+/// so a player that quit and started again is never resumed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerRef {
+    pub name: String,
+    pub owner: String,
+}
+
+/// The players one pause stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Paused {
+    pub players: Vec<PlayerRef>,
+}
+
+/// One mute of an app: the app, the streams AudioMosh muted, and those the user had muted
+/// already, which an unmute leaves alone. Stream ids are the audio server's and are reused once
+/// a stream closes, so after a restart only `apps` is reliable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Muted {
+    pub apps: Vec<AppMatch>,
+    pub ours: Vec<u32>,
+    pub theirs: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeResult {
+    /// Each player left to resume plays again.
+    Resumed,
+    /// None was left: the user resumed, stopped or quit each one.
+    Nothing,
+    /// These players are still paused, and did not answer or would not play. The others were
+    /// resumed or let go. Try these again.
+    Failed(Paused),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PauseResult {
+    Paused(Paused),
+    /// A player of the app was found, and none of them was playing.
+    NotPlaying,
+    /// No player of the app was found, or one plays and cannot be paused.
+    Unable,
+}
+
+pub fn support(target: &Target) -> Support {
+    sys::support(target)
+}
+
+/// Pauses the target's players that are playing.
+pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
+    sys::pause(target)
+}
+
+/// Plays the players of `paused` that are still paused and still the same process.
+pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {
+    sys::resume(paused)
+}
+
+/// Forgets the players of `paused` that the user resumed, stopped or quit. Returns false when
+/// none is left.
+pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
+    sys::check_paused(paused)
+}
+
+/// Mutes the target app's streams. Refuses a share of everything. Before anything changes,
+/// `record` gets the mute about to happen: the streams it mutes and those the user had muted
+/// already. When `record` returns false, nothing is muted.
+pub fn mute(
+    target: &Target,
+    record: &mut dyn FnMut(&Muted) -> bool,
+) -> Result<Muted, ControlError> {
+    sys::mute(target, record)
+}
+
+/// Mutes the streams the app opened since. Returns false when the user unmuted one that
+/// AudioMosh had muted.
+pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
+    sys::check_muted(muted)
+}
+
+/// Unmutes what `muted` muted, and any new stream of the app that came up muted. Returns how many
+/// streams the app has now: with none, the audio server may still hold the mute for the app's
+/// next stream.
+pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
+    sys::unmute(muted)
+}

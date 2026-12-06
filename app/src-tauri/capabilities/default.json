@@ -28,6 +28,7 @@
     "allow-stats",
     "allow-enqueue-files",
     "allow-update-info",
+    "allow-set-handoff",
     "dialog:allow-open",
     "updater:default",
     "process:allow-restart",

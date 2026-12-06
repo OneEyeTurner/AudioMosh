@@ -4,6 +4,7 @@
 mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
+mod handoff;
 mod update;
 mod view;
 
@@ -36,6 +37,7 @@ macro_rules! handler {
             commands::stats,
             commands::enqueue_files,
             update::update_info,
+            handoff::set_handoff,
             $($extra),*
         ]
     };
@@ -45,7 +47,11 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
-        .manage(commands::AppState::default());
+        .manage(commands::AppState::default())
+        .setup(|app| {
+            handoff::setup(app.handle());
+            Ok(())
+        });
     // An install that cannot update itself never loads the updater, so no call can reach it.
     let builder = match update::current_blocker() {
         None => builder.plugin(tauri_plugin_updater::Builder::new().build()),

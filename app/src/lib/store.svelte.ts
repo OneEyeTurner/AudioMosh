@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SourceKind } from "./api";
+import type { AppEntry, Drops, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -8,9 +8,12 @@ export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
 export type ShareState = "live" | "stopped" | "ended";
 export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
+/** A live share's "When someone else takes the stage" and what it holds. */
+export interface ShareHandoff { policy: HandoffPolicy; held: Held }
 
 const NAME_KEY = "audiomosh.name";
 const OUTPUT_KEY = "audiomosh.output";
+const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
 const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -49,6 +52,15 @@ class RoomStore {
   appsLoading = $state(false);
   inputDevices = $state<string[]>([]);
 
+  /** What pausing and muting can do here, by share kind. Null until the app answers. */
+  handoffSupport = $state<{ apps: HandoffSupport; everything: HandoffSupport } | null>(null);
+  /** By source id, for live app and "Everything" shares. */
+  handoff = $state<Record<number, ShareHandoff>>({});
+  /** The one-time explanation was read. */
+  handoffExplained = $state(localStorage.getItem(HANDOFF_EXPLAINED_KEY) === "1");
+  /** The hand-off acted for the first time and the explanation shows. */
+  handoffExplain = $state(false);
+
   toasts = $state<Toast[]>([]);
 
   /** Files are being dragged over the window. */
@@ -78,6 +90,12 @@ class RoomStore {
       },
       rejected: (m) => this.toast(m),
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
+      handoff: (e) => {
+        const h = this.handoff[e.source];
+        if (!h) return; // a share that already stopped
+        h.held = e.held;
+        if (e.held !== "nothing" && !this.handoffExplained) this.handoffExplain = true;
+      },
     });
     // A drag only counts in a room, and only when it carries files: text dragged in has no paths.
     const offDrop = await getCurrentWebview().onDragDropEvent((e) => {
@@ -93,6 +111,7 @@ class RoomStore {
       (info) => {
         this.os = info.os;
         this.discord = info.discordShare;
+        this.handoffSupport = info.handoff;
         if (!this.name) this.name = info.defaultName;
       },
       (e) => this.toast(errText(e)),
@@ -103,6 +122,7 @@ class RoomStore {
       this.listen = r.listen;
       if (r.listen.kind === "solo") this.soloPick = { member: r.listen.member, source: r.listen.source };
       this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
+      this.handoff = Object.fromEntries(r.handoff.map((h) => [h.source, { policy: h.policy, held: h.held }]));
       this.#openRoom(r);
     }, this.#fail);
     return () => {
@@ -219,6 +239,8 @@ class RoomStore {
     this.soloPick = null;
     this.volumes = {};
     this.shares = [];
+    this.handoff = {};
+    this.handoffExplain = false;
     this.inPps = this.outPps = this.underruns = 0;
     this.drops = ZERO_DROPS;
     this.streamPps = {};
@@ -251,6 +273,7 @@ class RoomStore {
       if (mine.some((s) => s.id === r.id)) continue;
       if (r.state === "live") r.reason ||= "Ended";
       r.state = "ended";
+      delete this.handoff[r.id];
     }
   }
   #record(id: number): MyShare {
@@ -262,6 +285,7 @@ class RoomStore {
   #settle(r: MyShare, reason: string) {
     if (r.state === "live") r.state = findMember(this.view, this.view?.me ?? -1)?.sources.some((s) => s.id === r.id) ? "stopped" : "ended";
     r.reason = reason;
+    delete this.handoff[r.id];
   }
 
   async #pollStats() {
@@ -426,7 +450,36 @@ class RoomStore {
       this.adding = false;
     }
   }
-  startShare = (spec: ShareSpec, label: string) => api.share(spec, label);
+  /** What the hand-off allows for a share spec, or null for one with no app to pause or mute. */
+  handoffFor(kind: ShareSpec["kind"] | SourceKind): HandoffSupport | null {
+    const s = this.handoffSupport;
+    if (!s) return null;
+    if (kind === "apps") return s.apps;
+    if (kind === "everything" || kind === "system") return s.everything;
+    return null;
+  }
+  async startShare(spec: ShareSpec, label: string, policy: HandoffPolicy | null) {
+    const id = await api.share(spec, label, policy);
+    const support = this.handoffFor(spec.kind);
+    if (support) this.handoff[id] = { policy: policy ?? support.default, held: "nothing" };
+  }
+  async setHandoff(id: number, policy: HandoffPolicy) {
+    const h = this.handoff[id];
+    if (!h) return;
+    const prev = h.policy;
+    h.policy = policy;
+    try {
+      await api.setHandoff(id, policy);
+    } catch (e) {
+      h.policy = prev;
+      this.#fail(e);
+    }
+  }
+  dismissHandoffExplain() {
+    this.handoffExplain = false;
+    this.handoffExplained = true;
+    localStorage.setItem(HANDOFF_EXPLAINED_KEY, "1");
+  }
   async stopShare(id: number) {
     try {
       await api.stopShare(id);

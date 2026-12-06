@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { ShareSpec } from "./api";
+  import type { HandoffPolicy, ShareSpec } from "./api";
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
 
@@ -23,6 +23,8 @@
   let touched = false;
   let error = $state("");
   let busy = $state(false);
+  /** The user's pick, kept across tabs. Null follows the default. */
+  let picked = $state<HandoffPolicy | null>(null);
 
   const picks = $derived(store.apps.filter((a) => checked.includes(a.name)).map((a) => ({ name: a.name, binary: a.binary })));
 
@@ -44,6 +46,28 @@
     : Number.isFinite(hz) && hz >= 20 && hz <= 20000 ? { kind: "tone", hz } : null,
   );
 
+  const support = $derived(store.handoffFor(tab));
+  const canSilence = $derived(!!support && (support.pause || support.mute));
+  /** The pick, or the default where the pick is not possible for this tab. */
+  const handoff = $derived.by<HandoffPolicy>(() => {
+    if (!support) return "off";
+    if (picked === "off" || (picked === "pause" && support.pause) || (picked === "mute" && support.mute)) return picked;
+    return support.default;
+  });
+  const HANDOFF_OPTIONS = $derived([
+    {
+      value: "pause" as const,
+      label: tab === "everything" ? "Pause my players" : "Pause my player",
+      reason: support?.pause ? "" : "Not available on this system",
+    },
+    {
+      value: "mute" as const,
+      label: "Mute this app",
+      reason: support?.mute ? "" : tab === "everything" ? "Everything cannot be muted" : "Not available on this system",
+    },
+    { value: "off" as const, label: "Do nothing", reason: "" },
+  ]);
+
   onMount(() => {
     dlg.showModal();
     void store.loadApps();
@@ -56,7 +80,7 @@
     busy = true;
     error = "";
     try {
-      await store.startShare(spec, label.trim() || defaultLabel);
+      await store.startShare(spec, label.trim() || defaultLabel, support ? handoff : null);
       onclose();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -123,6 +147,24 @@
       {/if}
     </div>
 
+    {#if support}
+      <fieldset class="handoff" data-testid="handoff-choice" aria-describedby="handoff-help">
+        <legend>When someone else takes the stage</legend>
+        {#if canSilence}
+          {#each HANDOFF_OPTIONS as o (o.value)}
+            <label class:off={!!o.reason}>
+              <input type="radio" name="handoff" value={o.value} data-testid={`handoff-${o.value}`} checked={handoff === o.value} disabled={!!o.reason} onchange={() => (picked = o.value)} />
+              <span>{o.label}</span>
+              {#if o.reason}<span class="muted reason">{o.reason}</span>{/if}
+            </label>
+          {/each}
+          <p class="muted help" id="handoff-help">Your app comes back when your share is on stage again, and when you stop sharing or leave. Friends who listen to this share in Mix or Solo hear the silence too.</p>
+        {:else}
+          <p class="muted help" id="handoff-help">Pausing or muting the shared app while someone else is on stage is not available on this system yet.</p>
+        {/if}
+      </fieldset>
+    {/if}
+
     <label class="field"><span>Label</span>
       <input class="input" data-testid="share-label" maxlength="64" bind:value={label} oninput={() => (touched = true)} />
     </label>
@@ -157,4 +199,11 @@
   .apps input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 0; flex: none; }
   .bin { font-size: 12px; margin-left: auto; max-width: 45%; }
   .field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; font-size: 13px; }
+  .handoff { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .handoff legend { padding: 0 4px; font-weight: 500; font-size: 13px; }
+  .handoff label { display: flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; }
+  .handoff label.off { cursor: not-allowed; color: var(--muted); }
+  .handoff input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 0; flex: none; }
+  .handoff .reason { font-size: 12px; margin-left: auto; text-align: right; }
+  .handoff .help { font-size: 12px; margin-top: 2px; }
 </style>

@@ -10,7 +10,7 @@ mod convert;
 #[cfg(not(target_os = "linux"))]
 mod device;
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(any(target_os = "windows", test))]
 mod loopback;
 #[cfg(target_os = "linux")]
@@ -56,7 +56,7 @@ pub struct AppInfo {
 }
 
 /// Case-insensitive. `Name` matches `application.name` or the node name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AppMatch {
     Binary(String),
     Name(String),
