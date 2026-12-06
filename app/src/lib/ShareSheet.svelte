@@ -107,7 +107,7 @@
       {:else if tab === "everything"}
         <p>Shares all system audio. AudioMosh and Discord are skipped, so the room does not echo back into itself or into your call.</p>
         {#if store.os === "windows"}<p class="inline-warning" data-testid="windows-everything-warning" role="note"><Icon name="warning" size={14} /><span>On Windows this also shares Discord. Only AudioMosh can be skipped, so your friends' voices would play back into the room. Share individual apps instead, or mute Discord's voice output.</span></p>
-        {:else if store.os === "macos"}<p class="muted">On macOS, open Discord and join your call before you share everything. If Discord restarts, share again.</p>{/if}
+        {:else if store.os === "macos"}<p class="inline-warning" data-testid="macos-everything-warning" role="note"><Icon name="warning" size={14} /><span>AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio. Before you share everything, stop any screen share with audio and join your Discord call. If Discord restarts, share again.</span></p>{/if}
       {:else if tab === "device"}
         <label class="field"><span>Input device</span>
           <select class="input" data-testid="device-select" bind:value={device}>

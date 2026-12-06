@@ -69,9 +69,9 @@ pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
         .collect())
 }
 
-/// There is no way to tell on macOS.
+/// There is no way to tell on macOS, so `capture::discord_share_active` counts a share as live.
 pub fn discord_share_active() -> Result<bool, CaptureError> {
-    Ok(false)
+    Err(CaptureError::Unsupported)
 }
 
 /// The apps are those that have a process object when this runs: a tap holds a fixed list. An app
@@ -130,7 +130,6 @@ mod tests {
         }
     }
 
-    /// macOS cannot see a Discord screen share, so the guard must assume one may be live.
     #[test]
     fn an_unknowable_discord_share_counts_as_a_share() {
         assert!(crate::capture::discord_share_active());
