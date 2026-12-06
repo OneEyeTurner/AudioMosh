@@ -3,7 +3,9 @@ import type { AppEntry, Drops, Intent, KeyView, ListenMode, ModeKind, RoomView, 
 import { findMember, keyOf, sameKey } from "./util";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
-export interface MyShare { id: number; label: string; kind: SourceKind; live: boolean; reason: string; gone: boolean }
+// stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
+export type ShareState = "live" | "stopped" | "ended";
+export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
 
 const NAME_KEY = "audiomosh.name";
 const OUTPUT_KEY = "audiomosh.output";
@@ -23,11 +25,13 @@ class RoomStore {
   os = $state("");
   lobbyError = $state("");
   lobbyNotice = $state("");
+  lobbyDetail = $state("");
 
   listen = $state<ListenMode>({ kind: "stage" });
   soloPick = $state<KeyView | null>(null);
   volumes = $state<Record<string, number>>({});
   turnSec = $state(60);
+  editingTurn = false;
 
   inPps = $state(0);
   outPps = $state(0);
@@ -56,24 +60,16 @@ class RoomStore {
   #prev: { t: number; s: api.Stats } | null = null;
   #toastId = 0;
 
-  /** Subscribes to backend events once; returns the unsubscribe function. */
   async init(): Promise<() => void> {
     const off = await api.subscribe({
       state: (v) => this.#onState(v),
       ended: (e) => {
         if (e.reason === "left" && this.phase === "lobby") return;
-        const text =
-          e.reason === "kicked" ? "The host removed you from the room."
-          : e.reason === "disconnected" ? `Disconnected${e.detail ? `: ${e.detail}` : "."}`
-          : "You left the room.";
-        this.#toLobby(text);
+        if (e.reason === "disconnected") this.#toLobby("Disconnected", e.detail);
+        else this.#toLobby(e.reason === "kicked" ? "The host removed you from the room." : "You left the room.");
       },
       rejected: (m) => this.toast(m),
-      shareStopped: (e) => {
-        const r = this.#record(e.source);
-        r.live = false;
-        r.reason = e.reason;
-      },
+      shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
     });
     api.appInfo().then(
       (info) => {
@@ -84,6 +80,13 @@ class RoomStore {
       (e) => this.toast(errText(e)),
     );
     void this.refreshOutputs();
+    api.currentRoom().then((r) => {
+      if (!r || this.phase !== "lobby") return;
+      this.listen = r.listen;
+      if (r.listen.kind === "solo") this.soloPick = { member: r.listen.member, source: r.listen.source };
+      this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
+      this.#openRoom(r);
+    }, this.#fail);
     return off;
   }
 
@@ -139,6 +142,7 @@ class RoomStore {
     }
     this.lobbyError = "";
     this.lobbyNotice = "";
+    this.lobbyDetail = "";
     this.#reset();
     this.phase = "connecting";
     localStorage.setItem(NAME_KEY, this.name.trim());
@@ -146,17 +150,21 @@ class RoomStore {
       await this.refreshOutputs();
       const joined = await go(this.output);
       if (this.phase !== "connecting") return; // ended while connecting
-      this.ticket = joined.ticket;
-      this.#onState(joined.room);
-      this.phase = "room";
-      this.#timers = [setInterval(() => void this.#pollStats(), 1000), setInterval(() => void this.#pollDiscord(), 5000)];
-      void this.refreshOutputs();
+      this.#openRoom(joined);
     } catch (e) {
       if (this.phase === "connecting") {
         this.phase = "lobby";
         this.lobbyError = errText(e);
       }
     }
+  }
+
+  #openRoom(joined: api.Joined) {
+    this.ticket = joined.ticket;
+    this.phase = "room";
+    this.#onState(joined.room);
+    this.#timers = [setInterval(() => void this.#pollStats(), 1000), setInterval(() => void this.#pollDiscord(), 5000)];
+    void this.refreshOutputs();
   }
 
   async leave() {
@@ -168,10 +176,11 @@ class RoomStore {
     this.#toLobby("");
   }
 
-  #toLobby(notice: string) {
+  #toLobby(notice: string, detail = "") {
     this.#reset();
     this.phase = "lobby";
     this.lobbyNotice = notice;
+    this.lobbyDetail = detail;
   }
 
   #reset() {
@@ -193,8 +202,10 @@ class RoomStore {
   #onState(v: RoomView) {
     if (this.phase === "lobby" || (this.view && v.epoch < this.view.epoch)) return;
     this.view = v;
-    if (v.mode.kind === "roundRobin") this.turnSec = Math.round(v.mode.turnMs / 1000);
+    if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
     const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
+    // The engine forgets a volume when its stream is unpublished.
+    for (const k of Object.keys(this.volumes)) if (!v.members.some((m) => m.sources.some((s) => keyOf(m.idx, s.id) === k))) delete this.volumes[k];
     if (this.soloPick && !has(this.soloPick)) this.soloPick = null;
     if (this.listen.kind === "solo" && !has(this.listen)) {
       this.toast("The solo source ended. Back to the stage.", "info");
@@ -203,28 +214,29 @@ class RoomStore {
     this.#syncShares(v);
   }
 
-  // The room view is the truth for my sources. The local record keeps the ones that vanished, with a reason.
   #syncShares(v: RoomView) {
     const mine = findMember(v, v.me)?.sources ?? [];
     for (const s of mine) {
       const r = this.shares.find((x) => x.id === s.id);
-      if (!r) this.shares.push({ id: s.id, label: s.label, kind: s.kind, live: true, reason: "", gone: false });
-      else if (!r.live && r.gone) Object.assign(r, { label: s.label, kind: s.kind, live: true, reason: "", gone: false }); // id reused
-      else if (r.live) Object.assign(r, { label: s.label, kind: s.kind });
+      if (!r) this.shares.push({ id: s.id, label: s.label, kind: s.kind, state: "live", reason: "" });
+      else if (r.state !== "live") Object.assign(r, { label: s.label, kind: s.kind, state: "live", reason: "" });
+      else Object.assign(r, { label: s.label, kind: s.kind });
     }
     for (const r of this.shares) {
       if (mine.some((s) => s.id === r.id)) continue;
-      if (r.live) {
-        r.live = false;
-        r.reason ||= "Ended";
-      }
-      r.gone = true;
+      if (r.state === "live") r.reason ||= "Ended";
+      r.state = "ended";
     }
   }
   #record(id: number): MyShare {
-    if (!this.shares.some((x) => x.id === id))
-      this.shares.push({ id, label: `Source ${id}`, kind: "device", live: true, reason: "", gone: false });
-    return this.shares.find((x) => x.id === id)!;
+    let r = this.shares.find((x) => x.id === id);
+    if (!r) this.shares.push((r = { id, label: `Source ${id}`, kind: "device", state: "live", reason: "" }));
+    return r;
+  }
+  /** A share the user or the engine stopped. The room view tells whether it is still listed. */
+  #settle(r: MyShare, reason: string) {
+    if (r.state === "live") r.state = findMember(this.view, this.view?.me ?? -1)?.sources.some((s) => s.id === r.id) ? "stopped" : "ended";
+    r.reason = reason;
   }
 
   async #pollStats() {
@@ -275,6 +287,9 @@ class RoomStore {
     }
   }
   setMode(mode: ModeKind) {
+    const cur = this.view?.mode;
+    // Setting the current mode again would restart the turn for everyone.
+    if (cur?.kind === mode && (cur.kind !== "roundRobin" || cur.turnMs === this.turnSec * 1000)) return Promise.resolve();
     return this.intent(mode === "roundRobin" ? { kind: "setMode", mode, turnMs: this.turnSec * 1000 } : { kind: "setMode", mode });
   }
   commitTurn(value: number | null) {
@@ -314,7 +329,6 @@ class RoomStore {
     const on = this.listen.kind === "solo" && this.listen.member === m && this.listen.source === s;
     return this.chooseListen(on ? { kind: "stage" } : { kind: "solo", member: m, source: s });
   }
-  /** True when the stream plays to me: never my own, and only the ones the listen mode picks. */
   heard(m: number, s: number): boolean {
     const v = this.view;
     if (!v || m === v.me) return false;
@@ -361,10 +375,7 @@ class RoomStore {
       this.#fail(e);
       return;
     }
-    const r = this.#record(id);
-    r.live = false;
-    r.gone = false;
-    r.reason = "by you";
+    this.#settle(this.#record(id), "by you");
   }
 }
 

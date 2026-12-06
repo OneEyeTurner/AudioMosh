@@ -6,7 +6,7 @@ export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
-export interface MemberView { idx: number; name: string; peer: string; sources: SourceView[]; vote: KeyView | null }
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
@@ -26,9 +26,15 @@ export interface RoomView {
 export interface AppInfo { defaultName: string; os: string; discordShare: boolean }
 export interface AppEntry { name: string; binary: string | null }
 export interface Joined { ticket: string; room: RoomView }
+export interface Resumed extends Joined {
+  listen: ListenMode;
+  volumes: { member: number; source: number; gain: number }[];
+}
+
+export interface AppPick { name: string; binary: string | null }
 
 export type ShareSpec =
-  | { kind: "apps"; apps: string[] }
+  | { kind: "apps"; apps: AppPick[] }
   | { kind: "everything" }
   | { kind: "device"; device: string | null }
   | { kind: "tone"; hz: number };
@@ -65,6 +71,7 @@ export const discordShare = () => call<boolean>("discord_share");
 export const listApps = () => call<AppEntry[]>("list_apps");
 export const listInputDevices = () => call<string[]>("list_input_devices");
 export const listOutputDevices = () => call<string[]>("list_output_devices");
+export const currentRoom = () => call<Resumed | null>("current_room");
 export const hostRoom = (name: string, output: string | null) => call<Joined>("host_room", { name, output });
 export const joinRoom = (ticket: string, name: string, output: string | null) =>
   call<Joined>("join_room", { ticket, name, output });
@@ -86,7 +93,6 @@ export interface RoomEvents {
   shareStopped(e: ShareStoppedEvent): void;
 }
 
-/** Subscribes once; resolves to an unsubscribe function. */
 export async function subscribe(h: RoomEvents): Promise<() => void> {
   const offs = await Promise.all([
     listen<RoomView>("room://state", (e) => h.state(e.payload)),

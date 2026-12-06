@@ -7,7 +7,7 @@
   {#each store.toasts as t (t.id)}
     <div class="toast card" class:error={t.kind === "error"} data-testid="toast" role={t.kind === "error" ? "alert" : "status"}>
       <Icon name={t.kind === "error" ? "warning" : "check"} />
-      <span class="text">{t.text}</span>
+      <span class="text"><bdi>{t.text}</bdi></span>
       <button class="icon-btn" aria-label="Dismiss" onclick={() => store.dismissToast(t.id)}><Icon name="close" size={14} /></button>
     </div>
   {/each}

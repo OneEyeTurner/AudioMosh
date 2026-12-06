@@ -24,8 +24,10 @@
   let error = $state("");
   let busy = $state(false);
 
+  const picks = $derived(store.apps.filter((a) => checked.includes(a.name)).map((a) => ({ name: a.name, binary: a.binary })));
+
   const defaultLabel = $derived.by(() => {
-    if (tab === "apps") return checked.length > 2 ? `${checked[0]} +${checked.length - 1}` : checked.join(" + ") || "Apps";
+    if (tab === "apps") return picks.length > 2 ? `${picks[0].name} +${picks.length - 1}` : picks.map((p) => p.name).join(" + ") || "Apps";
     if (tab === "everything") return "Everything";
     if (tab === "device") return device || "Input device";
     return `Test tone ${hz} Hz`;
@@ -36,7 +38,7 @@
   });
 
   const spec = $derived<ShareSpec | null>(
-    tab === "apps" ? (checked.length ? { kind: "apps", apps: checked } : null)
+    tab === "apps" ? (picks.length ? { kind: "apps", apps: picks } : null)
     : tab === "everything" ? { kind: "everything" }
     : tab === "device" ? { kind: "device", device: device || null }
     : Number.isFinite(hz) && hz >= 20 && hz <= 20000 ? { kind: "tone", hz } : null,

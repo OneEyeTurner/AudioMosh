@@ -34,6 +34,8 @@
         data-testid="turn-input"
         aria-label="Turn length in seconds"
         bind:value={store.turnSec}
+        onfocus={() => (store.editingTurn = true)}
+        onblur={() => (store.editingTurn = false)}
         onchange={(e) => store.commitTurn(e.currentTarget.valueAsNumber)}
       />
       <span class="muted">s</span>
@@ -42,7 +44,7 @@
   </div>
   <div class="group right">
   <div class="invite">
-    <button class="btn" data-testid="invite-button" data-ticket={store.ticket} onclick={() => void store.copyTicket()}>
+    <button class="btn" data-testid="invite-button" onclick={() => void store.copyTicket()}>
       <Icon name={store.copied ? "check" : "copy"} />{store.copied ? "Copied" : "Invite"}
     </button>
     <code class="masked" data-testid="ticket-masked" title="Invite ticket (hidden)">{maskTicket(store.ticket)}</code>

@@ -4,7 +4,7 @@
   import ShareSheet from "./ShareSheet.svelte";
 
   let sheet = $state(false);
-  const ordered = $derived([...store.shares].sort((a, b) => Number(b.live) - Number(a.live) || a.id - b.id));
+  const ordered = $derived([...store.shares].sort((a, b) => Number(b.state === "live") - Number(a.state === "live") || a.id - b.id));
 </script>
 
 <section class="card audio">
@@ -15,17 +15,17 @@
   {#if ordered.length}
     <ul class="shares">
       {#each ordered as s (s.id)}
-        <li class="share" data-testid={`my-share-${s.id}`} data-state={s.live ? "live" : "stopped"}>
+        <li class="share" data-testid={`my-share-${s.id}`} data-state={s.state}>
           <span class="kind"><Icon name={s.kind} /></span>
           <div class="info">
             <span class="label trunc"><bdi>{s.label}</bdi></span>
-            {#if s.live}
+            {#if s.state === "live"}
               <span class="state live"><i class="dot live"></i>Live</span>
             {:else}
               <span class="state muted"><i class="dot"></i>Stopped: {s.reason || "ended"}</span>
             {/if}
           </div>
-          {#if s.live}
+          {#if s.state === "live"}
             <button class="btn btn-sm btn-danger" data-testid={`stop-share-${s.id}`} aria-label={`Stop sharing ${s.label}`} onclick={() => void store.stopShare(s.id)}><Icon name="stop" size={12} />Stop</button>
           {/if}
         </li>

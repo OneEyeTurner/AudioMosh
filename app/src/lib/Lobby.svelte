@@ -37,8 +37,8 @@
     </label>
     <button class="btn big" data-testid="join-button" disabled={busy || !ticket.trim()}>Join a room</button>
 
-    {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error">{store.lobbyError}</p>{/if}
-    {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}</p>{/if}
+    {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
+    {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
   </form>
 </div>
 

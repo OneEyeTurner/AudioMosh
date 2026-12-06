@@ -5,7 +5,6 @@ export const sameKey = (a: KeyView | null | undefined, m: number, s: number) =>
 
 export const keyOf = (m: number, s: number) => `${m}:${s}`;
 
-/** Avatar hue from the first 8 hex chars of the PeerId. */
 export function hueOf(peer: string): number {
   const n = parseInt(peer.slice(0, 8), 16);
   return Number.isFinite(n) ? n % 360 : 0;

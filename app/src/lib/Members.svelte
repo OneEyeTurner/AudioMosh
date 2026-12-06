@@ -15,7 +15,7 @@
     {#each v.members as m (m.idx)}
       <li class="member" data-testid={`member-${m.idx}`}>
         <div class="head">
-          <span class="avatar" title={m.peer} use:vars={{ "--hue": String(hueOf(m.peer)) }}><bdi>{initials(m.name)}</bdi></span>
+          <span class="avatar" title={m.peerShort} use:vars={{ "--hue": String(hueOf(m.peerShort)) }}><bdi>{initials(m.name)}</bdi></span>
           <span class="name trunc"><bdi>{m.name}</bdi></span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
