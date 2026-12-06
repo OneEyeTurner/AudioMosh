@@ -162,7 +162,7 @@ mod tests {
 #[cfg(test)]
 mod live {
     use super::super::{AppMatch, CaptureTarget, list_apps, open};
-    use crate::codec::testutil::{left, peak};
+    use crate::codec::testutil::{left, peak, sine_stereo, wav};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -175,34 +175,6 @@ mod live {
         }
     }
 
-    fn wav(seconds: u32) -> Vec<u8> {
-        const RATE: u32 = 44_100;
-        const PCM: u16 = 1;
-        const CHANNELS: u16 = 1;
-        const BYTES_PER_FRAME: u16 = 2;
-        const BITS: u16 = 16;
-        let frames = RATE * seconds;
-        let data_len = frames * u32::from(BYTES_PER_FRAME);
-        let mut bytes = Vec::new();
-        bytes.extend(b"RIFF");
-        bytes.extend((36 + data_len).to_le_bytes());
-        bytes.extend(b"WAVEfmt ");
-        bytes.extend(16u32.to_le_bytes());
-        bytes.extend(PCM.to_le_bytes());
-        bytes.extend(CHANNELS.to_le_bytes());
-        bytes.extend(RATE.to_le_bytes());
-        bytes.extend((RATE * u32::from(BYTES_PER_FRAME)).to_le_bytes());
-        bytes.extend(BYTES_PER_FRAME.to_le_bytes());
-        bytes.extend(BITS.to_le_bytes());
-        bytes.extend(b"data");
-        bytes.extend(data_len.to_le_bytes());
-        for i in 0..frames {
-            let sample = (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.2;
-            bytes.extend(((sample * 32767.0) as i16).to_le_bytes());
-        }
-        bytes
-    }
-
     /// macOS has no null sink, so the tone plays out loud.
     #[test]
     #[ignore = "plays a tone out loud when MOSH_TEST_TONE is set, and needs macOS 14.2 and audio \
@@ -213,7 +185,8 @@ mod live {
             return;
         }
         let path = std::env::temp_dir().join("audiomosh-p9-440hz.wav");
-        std::fs::write(&path, wav(8)).unwrap();
+        let tone = sine_stereo(440.0, 44_100.0, 0.2, 0, 44_100 * 8);
+        std::fs::write(&path, wav(44_100, &tone)).unwrap();
         let _player = Player(
             Command::new("afplay")
                 .arg(&path)

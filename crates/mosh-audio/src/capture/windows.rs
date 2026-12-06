@@ -659,33 +659,9 @@ mod tests {
     mod live {
         use super::super::super::{AppMatch, CaptureTarget, open};
         use super::super::list_apps;
-        use crate::codec::testutil::{left, peak};
+        use crate::codec::testutil::{left, peak, sine_stereo, wav};
         use std::process::{Child, Command};
         use std::time::{Duration, Instant};
-
-        fn tone_wav(hz: f64) -> Vec<u8> {
-            let frames = 48_000u32 * 10;
-            let data_len = frames * 4;
-            let mut wav = Vec::new();
-            wav.extend(b"RIFF");
-            wav.extend((36 + data_len).to_le_bytes());
-            wav.extend(b"WAVEfmt ");
-            wav.extend(16u32.to_le_bytes());
-            wav.extend([1, 0, 2, 0]); // PCM, stereo
-            wav.extend(48_000u32.to_le_bytes());
-            wav.extend((48_000u32 * 4).to_le_bytes());
-            wav.extend([4, 0, 16, 0]);
-            wav.extend(b"data");
-            wav.extend(data_len.to_le_bytes());
-            for i in 0..frames {
-                let s = ((f64::from(i) * hz * std::f64::consts::TAU / 48_000.0).sin()
-                    * 0.5
-                    * 32_767.0) as i16;
-                wav.extend(s.to_le_bytes());
-                wav.extend(s.to_le_bytes());
-            }
-            wav
-        }
 
         fn quoted(s: &str) -> String {
             format!("'{}'", s.replace('\'', "''"))
@@ -700,7 +676,8 @@ mod tests {
         /// A PowerShell script that plays `hz` for 10 s.
         fn player(hz: f64) -> String {
             let path = std::env::temp_dir().join(format!("audiomosh-p10-{hz}.wav"));
-            std::fs::write(&path, tone_wav(hz)).unwrap();
+            let tone = sine_stereo(hz, 48_000.0, 0.5, 0, 48_000 * 10);
+            std::fs::write(&path, wav(48_000, &tone)).unwrap();
             format!(
                 "(New-Object System.Media.SoundPlayer {}).PlaySync()",
                 quoted(&path.display().to_string())
