@@ -141,7 +141,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
              so the call would hear this room"
         );
     }
-    let session = Session::start(room, c.output.clone().into())?;
+    let session = Session::start(room, c.output.clone().into()).await?;
     session.listen(c.listen.clone());
     for (i, p) in c.publish.iter().enumerate() {
         let input = match (p.target(), p) {

@@ -22,7 +22,7 @@ use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::room::{Intent, RoomState, SourceInfo};
 use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label};
-use tokio::sync::watch;
+use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
 use crate::Room;
@@ -42,6 +42,7 @@ pub enum Output {
     Device(Option<String>),
     /// 16-bit stereo 48 kHz, rendered on a 10 ms clock, silence included.
     Wav(PathBuf),
+    /// Plays nothing and subscribes to nothing, so the host forwards this member no audio.
     None,
 }
 
@@ -67,6 +68,13 @@ pub struct SessionStats {
     pub packets_received: u64,
     /// Host router drops. All zero on a guest.
     pub drops: DropStats,
+}
+
+/// A published source that stopped for good: its capture died and it unpublished itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceStopped {
+    pub source: SourceId,
+    pub reason: String,
 }
 
 /// The streams to subscribe to for `listen`, in `StreamKey` order. Never my own.
@@ -136,7 +144,12 @@ impl Drop for AbortOnDrop {
 enum Cmd {
     Packet(StreamKey, u32, Vec<u8>),
     Subscribe(Vec<StreamKey>),
+    Gain(StreamKey, f32),
 }
+
+/// Local volume per stream. The mixer resets a stream to gain 1 when it subscribes, so the
+/// session sends these again after every subscribe and every output switch.
+type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
 
@@ -202,6 +215,21 @@ impl Sink {
         }
     }
 
+    /// False when nothing would play the audio.
+    fn plays(&self) -> bool {
+        !matches!(self, Sink::None)
+    }
+
+    fn set_gain(&self, stream: StreamKey, gain: f32) {
+        match self {
+            Sink::None => {}
+            Sink::Device { handle, .. } => handle.set_gain(stream, gain),
+            Sink::Wav { tx, .. } => {
+                let _ = tx.send(Cmd::Gain(stream, gain));
+            }
+        }
+    }
+
     fn packet(&self, stream: StreamKey, seq: u32, payload: Vec<u8>) {
         match self {
             Sink::None => {}
@@ -260,6 +288,7 @@ fn wav_loop(
             match cmd {
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
+                Cmd::Gain(k, g) => mixer.set_gain(k, g),
             }
         }
         mixer.render(&mut block);
@@ -273,12 +302,34 @@ fn wav_loop(
     finish(&mut wav);
 }
 
-enum Running {
-    Tone(f32),
-    Capture(Capture),
+/// What a capture thread reads. A trait so tests can stop one without an audio device.
+trait Feed: Send {
+    fn read(&mut self, out: &mut Vec<f32>);
+    fn is_running(&self) -> bool;
 }
 
-fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, stop: &AtomicBool) {
+impl Feed for Capture {
+    fn read(&mut self, out: &mut Vec<f32>) {
+        Capture::read(self, out);
+    }
+    fn is_running(&self) -> bool {
+        Capture::is_running(self)
+    }
+}
+
+enum Running {
+    Tone(f32),
+    Feed(Box<dyn Feed>),
+}
+
+fn run_source(
+    room: &Room,
+    source: SourceId,
+    input: Running,
+    sent: &AtomicU64,
+    stopped: &tmpsc::UnboundedSender<SourceStopped>,
+    stop: &AtomicBool,
+) {
     let mut sender = Sender::new(rand::random());
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(source, seq, payload);
@@ -307,7 +358,7 @@ fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, s
                 sender.push(&frame, &mut emit);
             }
         }
-        Running::Capture(mut cap) => {
+        Running::Feed(mut cap) => {
             let mut samples = Vec::new();
             cap.read(&mut samples); // audio from before the stream was listed is stale
             samples.clear();
@@ -319,6 +370,10 @@ fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, s
                 if !cap.is_running() {
                     // It reads nothing more, and a listed source would hold the stage in silence.
                     room.intent(Intent::Unpublish(source));
+                    let _ = stopped.send(SourceStopped {
+                        source,
+                        reason: "the capture stopped".into(),
+                    });
                     return;
                 }
                 cap.read(&mut samples);
@@ -331,39 +386,62 @@ fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, s
 
 pub struct Session {
     room: Arc<Room>,
-    sink: Arc<Sink>,
+    /// The tasks read the current sink through receivers, so [`Session::set_output`] swaps it live.
+    sink: watch::Sender<Arc<Sink>>,
+    gains: Gains,
     listen: watch::Sender<Listen>,
     /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
     sources: tokio::sync::Mutex<HashMap<SourceId, Worker>>,
+    stopped_tx: tmpsc::UnboundedSender<SourceStopped>,
+    stopped: tokio::sync::Mutex<tmpsc::UnboundedReceiver<SourceStopped>>,
     sent: Arc<AtomicU64>,
     received: Arc<AtomicU64>,
     tasks: [AbortOnDrop; 2],
 }
 
+/// Joins a thread-backed value without holding up a tokio worker.
+async fn retire<T: Send + 'static>(v: T) {
+    let _ = tokio::task::spawn_blocking(move || drop(v)).await;
+}
+
 impl Session {
-    /// Must run inside a tokio runtime. Listens to the stage until [`Session::listen`] says otherwise.
-    pub fn start(room: Room, output: Output) -> Result<Session> {
+    /// Must run inside a tokio runtime. Opens the output on a blocking thread. Listens to the
+    /// stage until [`Session::listen`] says otherwise.
+    pub async fn start(room: Room, output: Output) -> Result<Session> {
         let room = Arc::new(room);
-        let sink = Arc::new(Sink::open(output)?);
+        let sink = tokio::task::spawn_blocking(move || Sink::open(output))
+            .await
+            .context("the audio thread died")??;
+        let (sink, sink_rx) = watch::channel(Arc::new(sink));
+        let gains = Gains::default();
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let received = Arc::new(AtomicU64::new(0));
-        let follow = tokio::spawn(follow(room.clone(), listen_rx, sink.clone()));
+        let follow = tokio::spawn(follow(
+            room.clone(),
+            listen_rx,
+            sink_rx.clone(),
+            gains.clone(),
+        ));
         let receive = tokio::spawn({
-            let (room, sink, received) = (room.clone(), sink.clone(), received.clone());
+            let (room, sink, received) = (room.clone(), sink_rx, received.clone());
             async move {
                 while let Some(a) = room.recv_audio().await {
                     received.fetch_add(1, Ordering::Relaxed);
                     // The sink takes packets and subscriptions in one ordered queue, so a packet
                     // that outlives its subscription makes no player.
-                    sink.packet(a.stream, a.seq, a.payload.to_vec());
+                    sink.borrow().packet(a.stream, a.seq, a.payload.to_vec());
                 }
             }
         });
+        let (stopped_tx, stopped) = tmpsc::unbounded_channel();
         Ok(Session {
             room,
             sink,
+            gains,
             listen,
             sources: Default::default(),
+            stopped_tx,
+            stopped: stopped.into(),
             sent: Arc::default(),
             received,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
@@ -393,14 +471,28 @@ impl Session {
                 );
                 Running::Tone(hz)
             }
-            SourceInput::Capture(target) => Running::Capture(capture::open(target)?),
+            SourceInput::Capture(target) => {
+                let cap = tokio::task::spawn_blocking(move || capture::open(target))
+                    .await
+                    .context("the capture thread died")??;
+                Running::Feed(Box::new(cap))
+            }
         };
+        self.publish_running(source, info, running).await
+    }
+
+    async fn publish_running(
+        &self,
+        source: SourceId,
+        info: SourceInfo,
+        running: Running,
+    ) -> Result<()> {
         let key = StreamKey {
             member: self.room.me(),
             source,
         };
         let mut sources = self.sources.lock().await;
-        sources.remove(&source);
+        retire(sources.remove(&source)).await;
         self.room.intent(Intent::Publish(source, info));
         let mut state = self.room.state();
         let listed = tokio::time::timeout(PUBLISH_WAIT, state.wait_for(|s| s.is_published(key)));
@@ -409,15 +501,20 @@ impl Session {
         } else {
             // A host that lists it late must not keep a source that never sends.
             self.room.intent(Intent::Unpublish(source));
+            retire(running).await;
             bail!(
                 "the host did not list source {} within {} s",
                 source.0,
                 PUBLISH_WAIT.as_secs()
             );
         }
-        let (room, sent) = (self.room.clone(), self.sent.clone());
+        let (room, sent, stopped) = (
+            self.room.clone(),
+            self.sent.clone(),
+            self.stopped_tx.clone(),
+        );
         let worker = Worker::spawn("mosh-source", move |stop| {
-            run_source(&room, source, running, &sent, stop)
+            run_source(&room, source, running, &sent, &stopped, stop)
         })?;
         sources.insert(source, worker);
         Ok(())
@@ -425,12 +522,38 @@ impl Session {
 
     pub async fn unpublish(&self, source: SourceId) {
         let mut sources = self.sources.lock().await;
-        drop(sources.remove(&source));
+        retire(sources.remove(&source)).await;
         self.room.intent(Intent::Unpublish(source));
+    }
+
+    /// Resolves when a published source stops for good: its capture died and the source
+    /// unpublished itself. `None` once the session has closed. One caller at a time.
+    pub async fn next_stopped(&self) -> Option<SourceStopped> {
+        self.stopped.lock().await.recv().await
     }
 
     pub fn listen(&self, listen: Listen) {
         self.listen.send_replace(listen);
+    }
+
+    /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
+    /// across subscription changes and output switches.
+    pub fn set_gain(&self, stream: StreamKey, gain: f32) {
+        let mut gains = self.gains.lock().unwrap_or_else(|e| e.into_inner());
+        gains.insert(stream, gain);
+        self.sink.borrow().set_gain(stream, gain);
+    }
+
+    /// Switches where received audio plays while the session runs. The new output opens on a
+    /// blocking thread before the old one closes, so a failure leaves the old one playing.
+    pub async fn set_output(&self, output: Output) -> Result<()> {
+        let sink = tokio::task::spawn_blocking(move || Sink::open(output))
+            .await
+            .context("the audio thread died")??;
+        // `follow` subscribes the new sink and sends it the gains.
+        let old = self.sink.send_replace(Arc::new(sink));
+        retire(old).await;
+        Ok(())
     }
 
     pub fn room(&self) -> &Room {
@@ -438,9 +561,10 @@ impl Session {
     }
 
     pub fn stats(&self) -> SessionStats {
+        let sink = self.sink.borrow();
         SessionStats {
-            streams: self.sink.streams(),
-            device_underruns: self.sink.device_underruns(),
+            streams: sink.streams(),
+            device_underruns: sink.device_underruns(),
             packets_sent: self.sent.load(Ordering::Relaxed),
             packets_received: self.received.load(Ordering::Relaxed),
             drops: self.room.drops(),
@@ -456,12 +580,11 @@ impl Session {
             tasks,
             ..
         } = self;
-        drop(sources);
         for mut task in tasks {
             task.0.abort();
             let _ = (&mut task.0).await;
         }
-        drop(sink);
+        retire((sources, sink)).await;
         // The tasks and source threads held the other `Arc`s. If one lingers, dropping the
         // last handle still tears the room down.
         if let Ok(room) = Arc::try_unwrap(room) {
@@ -470,28 +593,51 @@ impl Session {
     }
 }
 
-/// Subscribes to `subscription_set` whenever the listen mode or the room state changes it.
-async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<Sink>) {
+/// Subscribes to `subscription_set` whenever the listen mode, the room state or the output changes it.
+async fn follow(
+    room: Arc<Room>,
+    mut listen: watch::Receiver<Listen>,
+    mut sink: watch::Receiver<Arc<Sink>>,
+    gains: Gains,
+) {
     let mut state = room.state();
     let mut applied = Vec::new();
+    // A new sink knows no subscriptions yet.
+    let mut fresh = true;
     loop {
-        let want = subscription_set(
-            &listen.borrow_and_update(),
-            &state.borrow_and_update(),
-            room.me(),
-        );
         let mut pending = false;
-        if want != applied {
-            if room.subscribe(want.clone()) {
-                sink.subscribe(&want);
-                applied = want;
+        {
+            let sink = sink.borrow_and_update();
+            let state = state.borrow_and_update();
+            let want = if sink.plays() {
+                subscription_set(&listen.borrow_and_update(), &state, room.me())
             } else {
-                pending = true;
+                Vec::new()
+            };
+            gains
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|k, _| state.is_published(*k));
+            if want != applied || fresh {
+                if room.subscribe(want.clone()) {
+                    let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
+                    sink.subscribe(&want);
+                    for k in &want {
+                        if let Some(&g) = gains.get(k) {
+                            sink.set_gain(*k, g);
+                        }
+                    }
+                    applied = want;
+                    fresh = false;
+                } else {
+                    pending = true;
+                }
             }
         }
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
+            r = sink.changed() => if r.is_err() { return } else { fresh = true },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }
@@ -602,6 +748,55 @@ mod tests {
         drop(sink);
         std::fs::remove_file(&path).unwrap();
         assert!(gone && streams.is_empty(), "the late packet made a player");
+    }
+
+    /// Reads silence until it has been read `reads` times, then reports itself stopped.
+    struct DyingFeed {
+        reads: u32,
+    }
+
+    impl Feed for DyingFeed {
+        fn read(&mut self, out: &mut Vec<f32>) {
+            self.reads = self.reads.saturating_sub(1);
+            out.extend_from_slice(&[0.0; 2 * 480]);
+        }
+        fn is_running(&self) -> bool {
+            self.reads > 0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_source_whose_capture_dies_unpublishes_and_says_so() {
+        let endpoint = crate::bind(iroh::SecretKey::generate(), crate::Relays::Disabled)
+            .await
+            .unwrap();
+        let (room, _ticket) = Room::host(endpoint, "host".into()).await.unwrap();
+        let s = Session::start(room, Output::None).await.unwrap();
+        let info = SourceInfo {
+            label: "app".into(),
+            kind: SourceKind::Apps,
+        };
+        let running = Running::Feed(Box::new(DyingFeed { reads: 5 }));
+        s.publish_running(SourceId(2), info, running).await.unwrap();
+        let stopped = tokio::time::timeout(Duration::from_secs(2), s.next_stopped())
+            .await
+            .expect("no stop signal")
+            .unwrap();
+        assert_eq!(stopped.source, SourceId(2));
+        assert!(!stopped.reason.is_empty());
+        let key = StreamKey {
+            member: s.room().me(),
+            source: SourceId(2),
+        };
+        let mut state = s.room().state();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            state.wait_for(|st| !st.is_published(key)),
+        )
+        .await
+        .expect("the dead source stayed listed")
+        .unwrap();
+        s.close().await;
     }
 
     #[test]
