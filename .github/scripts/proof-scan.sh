@@ -8,8 +8,9 @@
 set -uo pipefail
 
 dir=${1:?usage: proof-scan.sh <dir>}
-# OCR reads the 1 of mosh1 as 1, l, i or |. The header's masked ticket reads as moshle*eeee and stays clear.
-TICKET='mosh[1il|][a-z0-9]{16,}'
+# Tickets start mosh2, and 0.2 wrote mosh1. OCR reads the 1 as 1, l, i or | and the 2 as 2 or z. The
+# header's masked ticket reads as mosh2eeeeeeee, eight letters, and stays clear.
+TICKET='mosh[0-9il|z][a-z0-9]{16,}'
 PATHS='/home/|/Users/|/root/|/tmp/|runner/work|[A-Za-z]:\\Users'
 tmp=$(mktemp -d) && mkdir "$tmp/canaries" "$tmp/frames" || { echo "FAIL no temp directory for the scan"; exit 1; }
 trap 'rm -r -f -- "$tmp"' EXIT
@@ -36,10 +37,10 @@ ocr_all() { xargs -P "$JOBS" -I{} bash -c 'verdict "$1" "$2"' _ {} "$TICKET" <"$
 # Fake ticket bodies, fixed so that a run never fails on an unlucky string. The OCR splits about one
 # random ticket in five into words, which TICKET rightly does not match, so a random canary failed
 # about one run in five. Each is the first 44 characters of base32(sha256("audiomosh canary <n>")),
-# for n = 0, 4 and 6: the first such strings that tesseract 5.3 and 5.5 read in all six renderings
-# below. Together they hold every base32 character. Each is drawn as the UI draws text (DejaVu Sans
-# Mono at 12, 13 and 14 px, dark on light and light on dark), and the OCR must read all 18 images.
-# Bodies only, so the repo holds no mosh1 string.
+# for n = 0, 4 and 6: strings that tesseract 5.3 and 5.5 read in all six renderings below, after
+# the mosh2 prefix that tickets carry. Together they hold every base32 character. Each is drawn as
+# the UI draws text (DejaVu Sans Mono at 12, 13 and 14 px, dark on light and light on dark), and the
+# OCR must read all 18 images. Bodies only, so the repo holds no ticket-shaped string.
 CANARIES=(aqwzzrrgmaaxynod7bkrz46kgjbx7derpnsyaxopng3s oifnbi62zzl34hqzpsgreedh7ezhubkhcc7gfzrnki2a
   ntas7oh5ryvee3yf72qgu7agllttovmym2mdzqi74lox)
 want=$((${#CANARIES[@]} * 6))
@@ -50,7 +51,7 @@ for i in "${!CANARIES[@]}"; do
       read -r name bg fg <<<"$scheme"
       f=$tmp/canaries/canary-$i-$pt-$name.png
       convert -size 1100x200 xc:"$bg" -font DejaVu-Sans-Mono -pointsize "$pt" -fill "$fg" \
-        -annotate +380+100 "mosh1${CANARIES[$i]}" "$f"
+        -annotate +380+100 "mosh2${CANARIES[$i]}" "$f"
       echo "$f" >>"$tmp/canaries.list"
     done
   done

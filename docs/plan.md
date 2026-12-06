@@ -25,8 +25,8 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | open |
 | P15 | `feat(app): stage control bar` | P11b | `main` | |
 | P16 | `feat(queue): queue a pasted link` | P15 | `main` after P15 | |
-| P17 | `feat(core): invite gate` | design | `main` | |
-| P18 | `feat(engine): invites with knock and revoke on audiomosh/2` | P17 | `main` after P17 | |
+| P17 | `feat(core): invite gate` | design | `main` | #47 |
+| P18 | `feat(engine): invites with knock and revoke on audiomosh/3` | P17 | `main` after P17 | |
 | P19 | `feat(app): open invite links from Discord` | P18 | `main` after P18 | |
 | P20 | `feat(app): invite panel, knocks and admit` | P19 | `main` after P19 | |
 
@@ -211,23 +211,23 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 
 ## P17: invite gate
 
-- [ ] Depends on: the design in `docs/design/invites.md`.
-- [ ] Files: `crates/mosh-core/src/{lib,invite}.rs`.
-- [ ] Change: a pure `Gate` holds the host's invites (random tokens with expiry, use limit, approval and label), knocks, and the admitted, known, kicked and denied devices. It answers each arrival with join, knock or a refusal. No wire change.
+- [x] Depends on: the design in `docs/design/invites.md`.
+- [x] Files: `crates/mosh-core/src/{lib,invite}.rs`, `crates/mosh-core/src/invite/tests.rs`, `ARCHITECTURE.md` (Invites).
+- [x] Change: a pure `Gate` holds the host's invites (random tokens with expiry, use limit, approval and label), knocks, and the admitted, known, kicked and denied devices. It answers each arrival with join, knock or a refusal, and gives the handshake a `DoorList` that runs the same checks. `Gate::vouch` lets a host that took over a room admit its members on their keys (`host-migration.md`). No wire change.
 - [ ] Result: the engine can enforce expiry, revocation, use limits and approval with no rule of its own.
-- [ ] Unit: the cases in the design's plan, and a property test against a model.
-- [ ] Live: n/a.
-- [ ] Perf: n/a, at most 64 records and 8 knocks.
+- [x] Unit: 49 tests, one per rule in the design's plan, and a property test against a model over random operations, with the clock stepping back, floods that reach the table's caps and pruning, and the door list checked both ways. 20,000 cases pass locally.
+- [x] Live: n/a.
+- [x] Perf: n/a, at most 64 records, 8 knocks and 256 devices per set, each scanned linearly.
 
 ## P18: invites on the wire
 
-- [ ] Depends on: P17.
-- [ ] Files: `crates/mosh-core/src/{wire,ids}.rs`, `crates/mosh-engine/src/{host,guest,room,ticket}.rs`, `crates/mosh-cli/src/*`, `app/src-tauri/src/commands.rs`, `ARCHITECTURE.md` (Wire protocol, Security).
-- [ ] Change: ALPN `audiomosh/2`. `Hello` carries an invite token, `Knocking` and the new refusals join the protocol, and tickets become `mosh2` with a bounded address. One parser takes a bare ticket, a deep link or a page link.
+- [x] Depends on: P17.
+- [x] Files: `crates/mosh-core/src/{wire,room,invite}.rs`, `crates/mosh-engine/src/{host,guest,room,ticket,invite_tests}.rs`, `crates/mosh-engine/tests/*`, `crates/mosh-cli/src/*`, `app/src-tauri/src/commands.rs`, `app/src/lib/{util.ts,Lobby.svelte}`, `ARCHITECTURE.md` (Wire protocol, Security, Invites, App shell), the verify skill's leak check.
+- [x] Change: ALPN `audiomosh/3`. `Hello` carries an invite token, `Knocking` and the new refusals join the protocol, and tickets become `mosh2` with a bounded address. One parser takes a bare ticket, a deep link or a page link. The host actor owns the gate, the handshake checks the door list, and knocks wait for Admit or Deny. A member that takes over the room vouches for the old host and every member, so they follow on their keys, the old host closes its knocks with `CLOSE_MOVED`, and only the host invites. The CLI and the app host with one invite without approval.
 - [ ] Result: a host makes links that expire, can be turned off, and can ask before letting someone in.
-- [ ] Unit: engine tests over real connections for each refusal, the knock and its races, and the parser.
-- [ ] Live: a `mosh` host and guest join with a `mosh2` ticket.
-- [ ] Perf: n/a.
+- [x] Unit: engine tests over real connections for each refusal, the knock and its races, rejoins on a key, a new host that lets its room back in on their keys and no one else, a knock at a host that hands off, the door turning tokens away before the actor, the guest's close-code messages, and the parser.
+- [x] Live: a `mosh` host and guest join with a `mosh2` ticket over loopback, without audio.
+- [x] Perf: n/a.
 
 ## P19: open invite links from Discord
 

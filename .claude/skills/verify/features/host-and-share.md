@@ -22,5 +22,5 @@ Open the app, type a name, press Host. In the room press Share, pick the Tone ta
 - The host is member 0, the first guest is member 1.
 - The peer uses `--listen solo:0:0`, which picks the app's source directly. Stage listening was not tried.
 - `host.js` stays until `member-1` disappears (at most 30 s), so the app keeps sending while the peer records.
-- The ticket is a room secret. Never log it.
+- The ticket carries an invite token. Never log it.
 - Stop-and-re-share is not in this run (older P7 scripts did it).

@@ -3473,6 +3473,7 @@ dependencies = [
  "mosh-core",
  "percent-encoding",
  "postcard",
+ "proptest",
  "rand",
  "reqwest",
  "rustix",

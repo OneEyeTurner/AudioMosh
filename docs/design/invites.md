@@ -79,7 +79,7 @@ Why a table of random tokens and not tokens derived from the room secret, such a
 
 Today's guarantee is kept: an attacker must guess 128 random bits, and the comparison leaks no timing about the token's bytes.
 
-The table is bounded: at most 32 live invites, and at most 64 records in all. A live invite is never evicted: with 32 live, making another fails, and the app says "32 links are live. Turn one off first." When the table is full, the oldest record that no longer admits anyone goes. A pruned token is unknown, so its holder gets the generic refusal instead of "expired" or "turned off". Nothing else depends on old records: a member, or a device the host vouched for, rejoins on its key alone, and a pruned record counts as a dead invite (decision 6).
+The table is bounded: at most 32 live invites, and at most 64 records in all. A live invite is never evicted: with 32 live, making another fails, and the app says "32 links are live. Turn one off first." When the table is full, the oldest record that no longer admits anyone and has no guest waiting on it goes. A pruned token is unknown, so its holder gets the generic refusal instead of "expired" or "turned off". Nothing else depends on old records: a member, or a device the host vouched for, rejoins on its key alone, and a pruned record counts as a dead invite (decision 6).
 
 ### 2. Expiry
 
@@ -181,7 +181,7 @@ Scheme and host compare case-insensitively. Anything else, including any other h
 
 ### Wire
 
-ALPN becomes `audiomosh/2`. A host and a guest on different versions never exchange a frame, and the guest reports that the host runs another version, as today.
+ALPN becomes `audiomosh/3`, after host migration took `audiomosh/2`. A host and a guest on different versions never exchange a frame, and the guest reports that the host runs another version, as today.
 
 ```rust
 pub struct InviteToken(pub [u8; 16]);   // replaces RoomSecret; Debug prints InviteToken(..)
@@ -372,7 +372,7 @@ A second review, by a different model family, read the revised design against th
 | 7 | SHOULD-FIX | The knock card shows only what the guest chose. | The guest's waiting screen shows its device code, so the host can check it by voice. |
 | 8 | SHOULD-FIX | Each merge ships to AudioMosh Dev, with no interim behaviour stated. | Stated under "Implementation plan": one open invite until P20. |
 | 9 | SHOULD-FIX | The verify skill reads the ticket from the webview, which P20 removes. | P20 adds a debug-only command that returns the link. |
-| 10 | NIT | Throwaway keys could push friends out of the admitted set. | A full set forgets unvouched devices first. |
+| 10 | NIT | Throwaway keys could push friends out of the admitted set. | A full set forgets devices that can no longer rejoin first, then unvouched ones. |
 | 11 | NIT | The known-devices file had no cap. | 256, the oldest forgotten first. |
 | 12 | NIT | "One click" overstated the steps. | Goal 1 names them. |
 | 13 | NIT | The address bounds could exceed the length cap, some addresses were not refused, and the page and parser disagreed on case. | The cap applies first and the host fills to fit. Unspecified, multicast and port-0 addresses are refused. Both accept either case. |
@@ -401,7 +401,7 @@ A re-review of the fixes found no MUST-FIX, 3 SHOULD-FIX and 3 NIT, all from the
 |---|---|---|---|
 | this PR | `docs(design): invite links with expiry, revocation and host approval` | none | n/a |
 | P17 | `feat(core): invite gate` | this PR | Expiry at and around the boundary, a clock stepped back, revoke one and all and the devices they forget, use limits, tampered and unknown tokens, knock, admit, deny and its cooldown, timeout, both knock caps, members, vouched, unvouched, known and kicked devices, the friend of a used-up one-person link rejoining, changing approval both ways, labels, the door list never refusing someone the gate admits, or for another reason. A property test against a model over random operations and times. |
-| P18 | `feat(engine): invites with knock and revoke on audiomosh/2` | P17 | An expired, a revoked and a used-up invite are refused over a real connection, with the right reason. A made-up token is closed in the handshake. A knock is admitted, denied, or cancelled by the guest, including the races in "The host". An admitted device rejoins after its invite is revoked, and one that left before the revoke does not. A device that came in through an open link and left needs a new link once that link expires. `parse_invite` refuses junk and over-bound addresses, with a property test that it never panics. `mosh1` gets its message. |
+| P18 | `feat(engine): invites with knock and revoke on audiomosh/3` | P17 | An expired, a revoked and a used-up invite are refused over a real connection, with the right reason. A made-up token is closed in the handshake. A knock is admitted, denied, or cancelled by the guest, including the races in "The host". An admitted device rejoins after its invite is revoked, and one that left before the revoke does not. A device that came in through an open link and left needs a new link once that link expires. `parse_invite` refuses junk and over-bound addresses, with a property test that it never panics. `mosh1` gets its message. |
 | P19 | `feat(app): open invite links from Discord` | P18 | The link handler refuses junk, other schemes and extra arguments. The pending invite lapses and is never replaced silently. The Linux desktop entry escapes its path. Updates still relaunch with single-instance on Windows and Linux. The page's fragment check refuses junk (`node --test`). |
 | P20 | `feat(app): invite panel, knocks and admit` | P19 | The pending join refuses a second join and is cancelled by Leave. The known-devices file round-trips and a kick forgets. Store tests for the invite list and the knock cards. The verify skill hosts with an invite and reads its link from a debug-only command in `e2e.rs`, because the webview no longer sees it. |
 

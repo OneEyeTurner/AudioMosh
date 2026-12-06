@@ -7,12 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use common::*;
-use iroh::Endpoint;
 use iroh::endpoint::ConnectionError;
+use iroh::{Endpoint, SecretKey};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId};
+use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, Member, RoomState};
 use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, encode_frame};
-use mosh_engine::{CLOSE_MOVED, Room, RoomEvent};
+use mosh_engine::{CLOSE_MOVED, Relays, Room, RoomEvent, RoomTicket, bind};
+use tokio::sync::oneshot;
 
 /// A graceful hand-off on loopback must be done within this, audio included.
 const HANDOFF: Duration = Duration::from_secs(5);
@@ -127,13 +129,16 @@ async fn the_oldest_guest_takes_over_when_the_host_leaves() {
     hears(&a, &b, SourceId(1)).await;
     assert!(started.elapsed() < HANDOFF, "took {:?}", started.elapsed());
 
-    // Bo's intents reach the new host, and the invite it shows points there.
+    // Bo's intents reach the new host. Only the new host invites, and its invites point at it.
     b.intent(Intent::Enqueue {
         title: "next".into(),
         duration_ms: None,
     });
     wait_state(&a, |s| s.queue.len() == 2).await;
-    assert_eq!(b.ticket().addr.id.as_bytes(), &sa.members[&ai].peer.0);
+    let (_, invite) = a.invite(InvitePolicy::OPEN, None).await.unwrap();
+    assert_eq!(invite.addr.id.as_bytes(), &sa.members[&ai].peer.0);
+    assert!(b.invite(InvitePolicy::OPEN, None).await.is_err());
+    assert!(b.gate().is_none());
     assert_eq!(host_changed(&b).await, "host");
     assert_eq!(host_changed(&a).await, "host");
 }
@@ -176,7 +181,8 @@ async fn a_room_of_two_hands_off_and_admits_new_guests() {
     h.leave().await;
     wait_within(&a, HANDOFF, |s| s.host == ai && s.members.len() == 1).await;
     // The new host's own invite admits a newcomer.
-    let c = guest(&a.ticket(), "cy").await;
+    let (_, invite) = a.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let c = guest(&invite, "cy").await;
     let s = wait_state(&a, |s| s.members.len() == 2).await;
     assert_eq!(s.members[&c.me()].name, "cy");
 }
@@ -205,9 +211,9 @@ async fn a_guest_that_does_not_read_the_hand_off_is_told_where_to_go() {
 }
 
 /// A member's address is only a hint: a guest dials the new host's key, so an endpoint at that
-/// address with another key never gets the guest's `Hello` or the room secret.
+/// address with another key never gets the guest's `Hello`.
 #[tokio::test]
-async fn a_stranger_at_the_new_host_s_address_never_gets_the_secret() {
+async fn a_stranger_at_the_new_host_s_address_never_gets_the_hello() {
     let stranger = endpoint().await;
     let at = *stranger.addr().ip_addrs().next().unwrap();
     let dials = Arc::new(AtomicUsize::new(0));
@@ -244,7 +250,7 @@ async fn a_stranger_at_the_new_host_s_address_never_gets_the_secret() {
     h.leave().await;
     wait_within(&a, HANDOFF, |s| s.host == raw.me).await;
     // Ann dials bo's key at the hinted address until it gives up. The TLS handshake fails every
-    // time, so the stranger never sees a stream, let alone the secret.
+    // time, so the stranger never sees a stream, let alone a `Hello`.
     let ev = next_without_host_change(&a, GIVE_UP).await;
     assert_eq!(ev, RoomEvent::Disconnected(LOST.into()));
     assert!(dials.load(Relaxed) > 1, "ann did not keep trying");
@@ -360,7 +366,8 @@ async fn the_member_index_is_never_host_by_default() {
     wait_state(&a, |s| s.members.len() == 2).await;
     h.leave().await;
     wait_within(&a, HANDOFF, |s| s.host == ai && s.members.len() == 1).await;
-    let c = guest(&a.ticket(), "cy").await;
+    let (_, invite) = a.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let c = guest(&invite, "cy").await;
     assert_eq!(c.me(), MemberIdx(0));
     c.intent(Intent::SetMode(mosh_core::room::ModeKind::Elected));
     let ev = tokio::time::timeout(WAIT, c.next_event()).await.unwrap();
@@ -370,5 +377,63 @@ async fn the_member_index_is_never_host_by_default() {
             Some(RoomEvent::Rejected(mosh_core::room::Reject::NotHost))
         ),
         "got {ev:?}"
+    );
+}
+
+/// Invites die with the host that made them. The new host lets the old host and every member
+/// back in on their keys, with no link, and refuses anyone else.
+#[tokio::test]
+async fn a_new_host_lets_its_room_back_in_on_their_keys_and_no_one_else() {
+    let old = SecretKey::generate();
+    let ep = bind(old.clone(), Relays::Disabled).await.unwrap();
+    let h = Room::host(ep, "host".into()).await.unwrap();
+    let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let a = guest(&ticket, "ann").await;
+    let ai = a.me();
+    wait_state(&a, |s| s.members.len() == 2).await;
+    h.leave().await;
+    wait_within(&a, HANDOFF, |s| s.host == ai && s.members.len() == 1).await;
+    assert!(a.gate().unwrap().borrow().invites.is_empty());
+    // The old link's token, pointed at the new host.
+    let ask = InvitePolicy {
+        approval: true,
+        ..InvitePolicy::OPEN
+    };
+    let (_, fresh) = a.invite(ask, None).await.unwrap();
+    let moved = RoomTicket {
+        addr: fresh.addr,
+        invite: ticket.invite,
+    };
+    let stranger = Room::join(endpoint().await, &moved, "eve".into()).await;
+    let why = format!("{:#}", stranger.err().expect("a stranger got in"));
+    assert!(why.contains("did not accept this invite"), "{why}");
+    let ep = bind(old, Relays::Disabled).await.unwrap();
+    let back = Room::join(ep, &moved, "host".into()).await.unwrap();
+    wait_state(&a, |s| s.members.contains_key(&back.me())).await;
+}
+
+/// A guest knocking at a host that hands off has no state to follow, so its join ends and says
+/// why.
+#[tokio::test]
+async fn a_knock_at_a_host_that_hands_off_ends_and_says_why() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    wait_state(&a, |s| s.members.len() == 2).await;
+    let ask = InvitePolicy {
+        approval: true,
+        ..InvitePolicy::OPEN
+    };
+    let (_, link) = h.invite(ask, None).await.unwrap();
+    let (tx, rx) = oneshot::channel();
+    let ep = endpoint().await;
+    let knock =
+        tokio::spawn(async move { Room::join_knocking(ep, &link, "cy".into(), Some(tx)).await });
+    tokio::time::timeout(WAIT, rx).await.unwrap().unwrap();
+    h.leave().await;
+    let joined = tokio::time::timeout(WAIT, knock).await.unwrap().unwrap();
+    let why = format!("{:#}", joined.err().expect("the knock got in"));
+    assert!(
+        why.contains("The host changed. Ask for a new link."),
+        "{why}"
     );
 }

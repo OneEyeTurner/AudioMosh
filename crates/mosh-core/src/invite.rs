@@ -1,0 +1,873 @@
+//! The host's door: invites, knocks, and the devices it let in, kicked or turned away.
+//!
+//! An invite is a random 128-bit token that only the host can check. The host keeps one record
+//! per invite (policy, label, creation time, uses, revoked) and compares a guest's token against
+//! every record in constant time. A guest who arrives through an invite that needs approval
+//! knocks and waits until the host admits or denies it. See `docs/design/invites.md`.
+//!
+//! Pure like the rest of the core: the caller passes the time as `now_ms` (Unix milliseconds in
+//! the engine) and draws each token itself. The gate never lets its clock run backwards, so one
+//! time far in the future would expire every invite for good: the caller's clock must not jump
+//! forward.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::ids::PeerId;
+use crate::room::Reject;
+use crate::wire::valid_name;
+
+/// Invites that still admit new people. Making one more fails with [`InviteError::TooMany`].
+pub const MAX_LIVE_INVITES: usize = 32;
+/// Records kept in all, live or not. The oldest record that no longer admits anyone goes first.
+pub const MAX_INVITE_RECORDS: usize = 64;
+/// Guests waiting for the host at once.
+pub const MAX_KNOCKS: usize = 8;
+/// Guests waiting through any one invite, so a leaked link cannot take every slot.
+pub const MAX_KNOCKS_PER_INVITE: usize = 4;
+// A full table always holds a dead record with no guest waiting, which `Gate::create` prunes.
+const _: () = assert!(MAX_INVITE_RECORDS - MAX_LIVE_INVITES > MAX_KNOCKS);
+/// How long a knock waits for the host's answer.
+pub const KNOCK_TIMEOUT_MS: u64 = 120_000;
+/// How long a device the host denied is turned away before it may knock again.
+pub const DENY_COOLDOWN_MS: u64 = 600_000;
+pub const MIN_INVITE_TTL_MS: u64 = 60_000;
+pub const MAX_INVITE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// A room holds at most 16 members, so more uses than that mean nothing.
+pub const MAX_INVITE_USES: u16 = 16;
+/// The longest label the host can give an invite, in characters.
+pub const MAX_LABEL_CHARS: usize = 40;
+/// Devices remembered in each set (admitted, kicked, denied, known). The oldest goes first.
+pub const MAX_DEVICES: usize = 256;
+
+/// A random 128-bit invite token. It is the secret in a ticket, so it never prints.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct InviteToken(pub [u8; 16]);
+
+impl InviteToken {
+    /// Constant-time comparison: always inspects every byte.
+    pub fn ct_eq(&self, other: &InviteToken) -> bool {
+        let diff = self
+            .0
+            .iter()
+            .zip(&other.0)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        // `black_box` asks the compiler not to turn the fold into an early exit. It is a hint,
+        // not a guarantee, which is enough without a constant-time crate.
+        std::hint::black_box(diff) == 0
+    }
+}
+
+impl std::fmt::Debug for InviteToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InviteToken(..)")
+    }
+}
+
+impl PartialEq for InviteToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.ct_eq(other)
+    }
+}
+impl Eq for InviteToken {}
+
+/// The 64-bit fingerprint the host's UI shows for a device, as four groups of hex:
+/// `3fa2 c1d0 9b7e 44a1`. Only for people to read: every rule compares the full key.
+pub fn fingerprint(peer: &PeerId) -> String {
+    let hex: Vec<String> = peer.0[..8]
+        .chunks(2)
+        .map(|c| format!("{:02x}{:02x}", c[0], c[1]))
+        .collect();
+    hex.join(" ")
+}
+
+/// The host's handle for one invite. Never on the wire: the token identifies the invite there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InviteId(pub u32);
+
+/// The host's handle for one waiting guest. A knock that replaces another gets a new id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KnockId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvitePolicy {
+    /// How long the invite admits new people after it is made. `None`: until the room closes.
+    pub ttl_ms: Option<u64>,
+    /// How many people may join through it. `None`: no limit.
+    pub max_uses: Option<u16>,
+    /// A guest waits until the host admits it, unless its device is known.
+    pub approval: bool,
+}
+
+impl InvitePolicy {
+    /// No expiry, no limit, no approval: what today's tickets give. The CLI hosts with it.
+    pub const OPEN: InvitePolicy = InvitePolicy {
+        ttl_ms: None,
+        max_uses: None,
+        approval: false,
+    };
+}
+
+/// Whether an invite still admits new people, and if not, why. The first that applies wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InviteStatus {
+    Live,
+    Revoked,
+    UsedUp,
+    Expired,
+}
+
+/// What the host's UI shows about one invite. No token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteInfo {
+    pub id: InviteId,
+    pub label: Option<String>,
+    pub created_ms: u64,
+    pub expires_ms: Option<u64>,
+    pub max_uses: Option<u16>,
+    pub uses: u16,
+    pub approval: bool,
+    pub status: InviteStatus,
+}
+
+/// A guest waiting for the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Knock {
+    pub id: KnockId,
+    pub peer: PeerId,
+    pub name: String,
+    pub invite: InviteId,
+    pub since_ms: u64,
+    pub deadline_ms: u64,
+    /// The host kicked this device earlier in the room.
+    pub kicked_before: bool,
+}
+
+/// How a guest gets in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    /// A device this room admitted before. It gets in on its key alone, whatever token it
+    /// brings, and uses nothing. Call [`Gate::joined`] with `None` once `room::join` succeeds.
+    Rejoin,
+    /// Join now through this invite. Call [`Gate::joined`] once `room::join` succeeds.
+    Join(InviteId),
+    /// Knock through this invite and wait for the host.
+    Knock(InviteId),
+}
+
+/// Why a guest does not get in. `Unknown` gets no message on the wire; the rest do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum Refusal {
+    #[error("no invite matches this token")]
+    Unknown,
+    #[error("the host revoked this invite")]
+    Revoked,
+    #[error("this invite was used as many times as it allows")]
+    UsedUp,
+    #[error("this invite expired")]
+    Expired,
+    #[error("too many guests are waiting for the host")]
+    TooManyKnocks,
+    #[error("the host denied this device a moment ago")]
+    NotAdmitted,
+    #[error("that name is not allowed")]
+    BadName,
+}
+
+impl Refusal {
+    /// What the host sends for it. `None` for [`Refusal::Unknown`], which gets no message: the
+    /// host closes the connection, so a stranger learns nothing about the room.
+    pub fn reject(self) -> Option<Reject> {
+        match self {
+            Refusal::Unknown => None,
+            Refusal::Revoked => Some(Reject::InviteRevoked),
+            Refusal::UsedUp => Some(Reject::InviteUsedUp),
+            Refusal::Expired => Some(Reject::InviteExpired),
+            Refusal::TooManyKnocks => Some(Reject::TooManyKnocks),
+            Refusal::NotAdmitted => Some(Reject::NotAdmitted),
+            Refusal::BadName => Some(Reject::BadName),
+        }
+    }
+
+    fn of(status: InviteStatus) -> Option<Refusal> {
+        match status {
+            InviteStatus::Live => None,
+            InviteStatus::Revoked => Some(Refusal::Revoked),
+            InviteStatus::UsedUp => Some(Refusal::UsedUp),
+            InviteStatus::Expired => Some(Refusal::Expired),
+        }
+    }
+}
+
+/// Why the host could not make an invite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InviteError {
+    #[error("at most 32 invites can be live at once; turn one off first")]
+    TooMany,
+    #[error("an invite lasts 1 minute to 7 days, or until the room closes")]
+    BadTtl,
+    #[error("an invite allows 1 to 16 people, or any number")]
+    BadUses,
+    #[error("a label is 1 to 40 characters, with no control characters")]
+    BadLabel,
+    #[error("that token is already in use")]
+    Duplicate,
+}
+
+/// What the handshake task checks before it hands a connection to the host actor: every token
+/// the table holds with its invite's state, the devices denied a moment ago, and the members and
+/// admitted devices. The actor publishes a fresh one whenever the gate or the members change.
+/// It only turns away people the gate would turn away, for the same reason: the actor asks
+/// [`Gate::enter`] again for everyone it lets through.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DoorList {
+    invites: Vec<DoorEntry>,
+    /// Devices that may rejoin on their key, each until its invite expires, or for good.
+    devices: Vec<(PeerId, Option<u64>)>,
+    denied: Vec<(PeerId, u64)>,
+    clock: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DoorEntry {
+    token: InviteToken,
+    revoked: bool,
+    used_up: bool,
+    expires_ms: Option<u64>,
+}
+
+impl DoorList {
+    /// `Err(Unknown)`: close the connection without a word. Another `Err`: send that refusal.
+    /// `Ok`: hand the connection to the actor. Compares against every token in constant time,
+    /// with no early exit.
+    pub fn check(&self, token: &InviteToken, peer: &PeerId, now_ms: u64) -> Result<(), Refusal> {
+        let now = now_ms.max(self.clock);
+        let mut found = None;
+        for e in &self.invites {
+            if e.token.ct_eq(token) {
+                found = Some(e);
+            }
+        }
+        if self
+            .devices
+            .iter()
+            .any(|(d, until)| d == peer && until.is_none_or(|u| now < u))
+        {
+            return Ok(());
+        }
+        let e = found.ok_or(Refusal::Unknown)?;
+        if e.revoked {
+            Err(Refusal::Revoked)
+        } else if e.used_up {
+            Err(Refusal::UsedUp)
+        } else if e.expires_ms.is_some_and(|x| now >= x) {
+            Err(Refusal::Expired)
+        } else if self
+            .denied
+            .iter()
+            .any(|(d, until)| d == peer && now < *until)
+        {
+            Err(Refusal::NotAdmitted)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Record {
+    id: InviteId,
+    token: InviteToken,
+    policy: InvitePolicy,
+    label: Option<String>,
+    created_ms: u64,
+    uses: u16,
+    revoked: bool,
+}
+
+impl Record {
+    fn expires_ms(&self) -> Option<u64> {
+        self.policy
+            .ttl_ms
+            .map(|t| self.created_ms.saturating_add(t))
+    }
+
+    fn status(&self, now_ms: u64) -> InviteStatus {
+        if self.revoked {
+            InviteStatus::Revoked
+        } else if self.policy.max_uses.is_some_and(|m| self.uses >= m) {
+            InviteStatus::UsedUp
+        } else if self.expires_ms().is_some_and(|e| now_ms >= e) {
+            InviteStatus::Expired
+        } else {
+            InviteStatus::Live
+        }
+    }
+
+    fn info(&self, now_ms: u64) -> InviteInfo {
+        InviteInfo {
+            id: self.id,
+            label: self.label.clone(),
+            created_ms: self.created_ms,
+            expires_ms: self.expires_ms(),
+            max_uses: self.policy.max_uses,
+            uses: self.uses,
+            approval: self.policy.approval,
+            status: self.status(now_ms),
+        }
+    }
+}
+
+/// At most [`MAX_DEVICES`] devices, each with a value, newest last. A full set forgets the
+/// oldest.
+#[derive(Debug, Clone)]
+struct Devices<T>(VecDeque<(PeerId, T)>);
+
+impl<T> Default for Devices<T> {
+    fn default() -> Self {
+        Devices(VecDeque::new())
+    }
+}
+
+impl<T> Devices<T> {
+    fn get(&self, peer: &PeerId) -> Option<&T> {
+        self.0.iter().find(|(p, _)| p == peer).map(|(_, v)| v)
+    }
+    fn contains(&self, peer: &PeerId) -> bool {
+        self.get(peer).is_some()
+    }
+    /// Adds `peer` as the newest, replacing any entry it had.
+    fn insert(&mut self, peer: PeerId, value: T) {
+        self.remove(&peer);
+        if self.0.len() >= MAX_DEVICES {
+            self.0.pop_front();
+        }
+        self.0.push_back((peer, value));
+    }
+    fn remove(&mut self, peer: &PeerId) -> Option<T> {
+        let i = self.0.iter().position(|(p, _)| p == peer)?;
+        self.0.remove(i).map(|(_, v)| v)
+    }
+    fn retain(&mut self, mut keep: impl FnMut(&PeerId, &T) -> bool) {
+        self.0.retain(|(p, v)| keep(p, v));
+    }
+    fn peers(&self) -> impl Iterator<Item = PeerId> + '_ {
+        self.0.iter().map(|(p, _)| *p)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Admitted {
+    /// The invite that let it in. `None` for a device vouched for with [`Gate::vouch`].
+    via: Option<InviteId>,
+    /// The host admitted it by hand, now or in an earlier room: it was known when it joined.
+    vouched: bool,
+}
+
+/// The host's invites, the guests waiting, and the devices it admitted, kicked, denied or knows.
+#[derive(Debug, Clone, Default)]
+pub struct Gate {
+    records: Vec<Record>,
+    knocks: Vec<Knock>,
+    /// Devices this room let in, each with the invite that did and whether the host vouched.
+    admitted: Devices<Admitted>,
+    kicked: Devices<()>,
+    /// Devices the host denied, each with the time it may knock again.
+    denied: Devices<u64>,
+    /// Devices the host admitted by hand, in this room or an earlier one. They skip the knock
+    /// through a live invite. The host's app keeps them between rooms.
+    known: Devices<()>,
+    /// The highest `now_ms` seen.
+    clock: u64,
+    next_invite: u32,
+    next_knock: u32,
+}
+
+impl Gate {
+    /// Makes an invite. The caller draws `token` from a secure random source.
+    pub fn create(
+        &mut self,
+        token: InviteToken,
+        policy: InvitePolicy,
+        label: Option<String>,
+        now_ms: u64,
+    ) -> Result<InviteId, InviteError> {
+        let now = self.advance(now_ms);
+        if policy
+            .ttl_ms
+            .is_some_and(|t| !(MIN_INVITE_TTL_MS..=MAX_INVITE_TTL_MS).contains(&t))
+        {
+            return Err(InviteError::BadTtl);
+        }
+        if policy
+            .max_uses
+            .is_some_and(|u| !(1..=MAX_INVITE_USES).contains(&u))
+        {
+            return Err(InviteError::BadUses);
+        }
+        if label.as_deref().is_some_and(|l| {
+            l.is_empty() || l.chars().count() > MAX_LABEL_CHARS || l.chars().any(char::is_control)
+        }) {
+            return Err(InviteError::BadLabel);
+        }
+        if self.find(&token).is_some() {
+            return Err(InviteError::Duplicate);
+        }
+        let live = self
+            .records
+            .iter()
+            .filter(|r| r.status(now) == InviteStatus::Live)
+            .count();
+        if live >= MAX_LIVE_INVITES {
+            return Err(InviteError::TooMany);
+        }
+        if self.records.len() >= MAX_INVITE_RECORDS {
+            // Fewer than MAX_LIVE_INVITES are live, so more than MAX_INVITE_RECORDS -
+            // MAX_LIVE_INVITES are dead, and at most MAX_KNOCKS of those have a guest waiting.
+            // Records stay in creation order, so the first dead one without a knock is the
+            // oldest. A record with a knock stays, so the knock's card never names a missing
+            // invite.
+            let dead = self
+                .records
+                .iter()
+                .position(|r| {
+                    r.status(now) != InviteStatus::Live
+                        && !self.knocks.iter().any(|k| k.invite == r.id)
+                })
+                .expect("a full table holds a dead record without a knock");
+            self.records.remove(dead);
+        }
+        let id = InviteId(self.next_invite);
+        self.next_invite = self.next_invite.wrapping_add(1);
+        self.records.push(Record {
+            id,
+            token,
+            policy,
+            label,
+            created_ms: now,
+            uses: 0,
+            revoked: false,
+        });
+        Ok(id)
+    }
+
+    /// Stops `id` from admitting anyone new, and drops its knocks, which it returns so the
+    /// caller can answer them. The devices it admitted that are not among `members` are
+    /// forgotten, so they cannot come back on their keys. Members stay.
+    pub fn revoke(&mut self, id: InviteId, members: &[PeerId]) -> Vec<Knock> {
+        let Some(r) = self.records.iter_mut().find(|r| r.id == id) else {
+            return Vec::new();
+        };
+        r.revoked = true;
+        self.admitted
+            .retain(|p, a| a.via != Some(id) || members.contains(p));
+        self.take_knocks(|k| k.invite == id)
+    }
+
+    /// [`Gate::revoke`] for every invite. Every admitted device not among `members` is
+    /// forgotten.
+    pub fn revoke_all(&mut self, members: &[PeerId]) -> Vec<Knock> {
+        self.records.iter_mut().for_each(|r| r.revoked = true);
+        self.admitted.retain(|p, _| members.contains(p));
+        std::mem::take(&mut self.knocks)
+    }
+
+    /// Turns approval on or off for an invite already made. Turning it on forgets the devices
+    /// the invite let in without the host's say that are not among `members`, so they knock
+    /// too. Knocks already waiting stay until the host answers them. Returns whether the invite
+    /// exists.
+    pub fn set_approval(&mut self, id: InviteId, approval: bool, members: &[PeerId]) -> bool {
+        let Some(r) = self.records.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        r.policy.approval = approval;
+        if approval {
+            self.admitted
+                .retain(|p, a| a.via != Some(id) || a.vouched || members.contains(p));
+        }
+        true
+    }
+
+    /// Decides how `peer`, presenting `token`, gets in, checked in this order:
+    ///
+    /// 1. A member rejoins, and so does an admitted device the host vouched for, or whose
+    ///    invite has not expired, been revoked or been pruned, whatever token it brings. A
+    ///    used-up invite still counts, so the friend of a one-person link gets back in.
+    /// 2. The token must be known, and its invite live.
+    /// 3. A device denied in the last 10 minutes is turned away.
+    /// 4. A kicked device knocks, and so does a device the host does not know, through an
+    ///    invite with approval.
+    ///
+    /// `members` are the room's members' keys; the caller never lets its own key this far.
+    /// Changes nothing but the clock: a knock is added by [`Gate::knock`] and a use counted by
+    /// [`Gate::joined`]. `token` is compared against every record in constant time, with no
+    /// early exit.
+    pub fn enter(
+        &mut self,
+        token: &InviteToken,
+        peer: PeerId,
+        members: &[PeerId],
+        now_ms: u64,
+    ) -> Result<Door, Refusal> {
+        let now = self.advance(now_ms);
+        let found = self.find(token);
+        if members.contains(&peer) || self.rejoins(&peer, now) {
+            return Ok(Door::Rejoin);
+        }
+        let r = &self.records[found.ok_or(Refusal::Unknown)?];
+        if let Some(refusal) = Refusal::of(r.status(now)) {
+            return Err(refusal);
+        }
+        if self.is_denied(&peer, now) {
+            return Err(Refusal::NotAdmitted);
+        }
+        if self.kicked.contains(&peer) || (r.policy.approval && !self.known.contains(&peer)) {
+            Ok(Door::Knock(r.id))
+        } else {
+            Ok(Door::Join(r.id))
+        }
+    }
+
+    /// Adds a knock for `peer` through `invite`, checked in this order: the invite is live,
+    /// the name is valid, the device was not denied a moment ago, and the caps hold. Only a
+    /// bad name is refused here: a taken name or a full room waits for the host's Admit, so a
+    /// stranger with a leaked link learns nothing about who is in the room. A knock the same
+    /// device had waiting is replaced and returned, so the caller can close it. The caps count
+    /// every other knock.
+    pub fn knock(
+        &mut self,
+        peer: PeerId,
+        name: String,
+        invite: InviteId,
+        now_ms: u64,
+    ) -> Result<(KnockId, Option<Knock>), Refusal> {
+        let now = self.advance(now_ms);
+        let r = self
+            .records
+            .iter()
+            .find(|r| r.id == invite)
+            .ok_or(Refusal::Unknown)?;
+        if let Some(refusal) = Refusal::of(r.status(now)) {
+            return Err(refusal);
+        }
+        if !valid_name(&name) {
+            return Err(Refusal::BadName);
+        }
+        // `room::join` stores the trimmed name too, so the card shows what Admit will use.
+        let name = name.trim().to_owned();
+        if self.is_denied(&peer, now) {
+            return Err(Refusal::NotAdmitted);
+        }
+        let others = || self.knocks.iter().filter(|k| k.peer != peer);
+        if others().count() >= MAX_KNOCKS
+            || others().filter(|k| k.invite == invite).count() >= MAX_KNOCKS_PER_INVITE
+        {
+            return Err(Refusal::TooManyKnocks);
+        }
+        let replaced = self
+            .knocks
+            .iter()
+            .position(|k| k.peer == peer)
+            .map(|i| self.knocks.remove(i));
+        let id = KnockId(self.next_knock);
+        self.next_knock = self.next_knock.wrapping_add(1);
+        self.knocks.push(Knock {
+            id,
+            peer,
+            name,
+            invite,
+            since_ms: now,
+            deadline_ms: now.saturating_add(KNOCK_TIMEOUT_MS),
+            kicked_before: self.kicked.contains(&peer),
+        });
+        Ok((id, replaced))
+    }
+
+    /// Takes a knock out so the caller can join it, and remembers its device as known. Call
+    /// [`Gate::joined`] once `room::join` succeeds. The device stays known even if `room::join`
+    /// then fails, because the host vouched for it. A knock past its deadline that the next
+    /// [`Gate::tick`] has not taken out yet can still be admitted: the host clicked in time.
+    pub fn admit(&mut self, id: KnockId) -> Option<Knock> {
+        let knock = self.take_knock(id)?;
+        self.known.insert(knock.peer, ());
+        Some(knock)
+    }
+
+    /// Takes a knock out because the host said no. Its device is turned away for
+    /// [`DENY_COOLDOWN_MS`].
+    pub fn deny(&mut self, id: KnockId, now_ms: u64) -> Option<Knock> {
+        let now = self.advance(now_ms);
+        let knock = self.take_knock(id)?;
+        self.denied
+            .insert(knock.peer, now.saturating_add(DENY_COOLDOWN_MS));
+        Some(knock)
+    }
+
+    /// Takes a knock out because its guest gave up or its connection closed.
+    pub fn cancel(&mut self, id: KnockId) -> Option<Knock> {
+        self.take_knock(id)
+    }
+
+    /// Moves the clock on: takes out the knocks whose deadline has passed and forgets denials
+    /// that are over. The host calls it on every tick.
+    pub fn tick(&mut self, now_ms: u64) -> Vec<Knock> {
+        let now = self.advance(now_ms);
+        self.denied.retain(|_, until| now < *until);
+        self.take_knocks(|k| now >= k.deadline_ms)
+    }
+
+    /// Records that `peer` joined the room: `via` is the invite of a [`Door::Join`], `None` for
+    /// a [`Door::Rejoin`]. The device is admitted from now on and loses any kicked mark. A use
+    /// of `via` is counted unless the device was already admitted through it.
+    ///
+    /// Returns the knocks the caller must close: first the device's own, if it was knocking
+    /// through another invite, then, when this took the invite's last use, its other knocks.
+    pub fn joined(&mut self, peer: PeerId, via: Option<InviteId>) -> Vec<Knock> {
+        let mut gone = self.take_knocks(|k| k.peer == peer);
+        self.kicked.remove(&peer);
+        let vouched = self.known.contains(&peer);
+        let before = self.admitted.remove(&peer);
+        let fresh = match (before, via) {
+            (Some(a), Some(id)) if a.via != Some(id) => Some(id),
+            (None, Some(id)) => Some(id),
+            _ => None,
+        };
+        let entry = match (before, fresh) {
+            (Some(a), None) => Admitted {
+                via: a.via,
+                vouched: a.vouched || vouched,
+            },
+            (before, Some(id)) => Admitted {
+                via: Some(id),
+                vouched: before.is_some_and(|a| a.vouched) || vouched,
+            },
+            (None, None) => return gone,
+        };
+        if self.admitted.0.len() >= MAX_DEVICES {
+            self.evict_admitted();
+        }
+        self.admitted.insert(peer, entry);
+        let Some(id) = fresh else {
+            return gone;
+        };
+        let Some(r) = self.records.iter_mut().find(|r| r.id == id) else {
+            return gone;
+        };
+        r.uses = r.uses.saturating_add(1);
+        if r.policy.max_uses.is_some_and(|m| r.uses >= m) {
+            gone.extend(self.take_knocks(|k| k.invite == id));
+        }
+        gone
+    }
+
+    /// Records that the host kicked `peer`: it is no longer admitted or known, and it must
+    /// knock to come back, even through an invite without approval.
+    pub fn kicked(&mut self, peer: PeerId) {
+        self.admitted.remove(&peer);
+        self.known.remove(&peer);
+        self.kicked.insert(peer, ());
+    }
+
+    /// Admits `devices` as if the host had vouched for each, through no invite: they rejoin on
+    /// their keys alone, with any token, until a kick or [`Gate::revoke_all`] forgets them. A
+    /// host that took over a room calls it before it accepts anyone, with the members of the
+    /// state it took over, the host it took over from and the members it lost
+    /// (`docs/design/host-migration.md`). Unlike [`Gate::admit`] it does not make them known,
+    /// so the app does not save them. A device this gate has kicked is skipped. The set holds
+    /// [`MAX_DEVICES`], so past that the oldest are forgotten, far more than a room seats.
+    pub fn vouch(&mut self, devices: impl IntoIterator<Item = PeerId>) {
+        for peer in devices {
+            if self.kicked.contains(&peer) {
+                continue;
+            }
+            let entry = Admitted {
+                via: None,
+                vouched: true,
+            };
+            self.admitted.remove(&peer);
+            if self.admitted.0.len() >= MAX_DEVICES {
+                self.evict_admitted();
+            }
+            self.admitted.insert(peer, entry);
+        }
+    }
+
+    /// Replaces the known devices, as the host's app loaded them. Keeps the last
+    /// [`MAX_DEVICES`]. Devices already admitted in this room keep their vouched mark, so
+    /// forgetting a device here does not lock out a friend who is in the room or just left.
+    pub fn set_known(&mut self, devices: impl IntoIterator<Item = PeerId>) {
+        self.known = Devices::default();
+        for peer in devices {
+            self.known.insert(peer, ());
+        }
+    }
+
+    /// The known devices, oldest first, for the host's app to save.
+    pub fn known(&self) -> Vec<PeerId> {
+        self.known.peers().collect()
+    }
+
+    pub fn is_admitted(&self, peer: &PeerId) -> bool {
+        self.admitted.contains(peer)
+    }
+
+    /// What the handshake task checks before the actor sees a connection. `members` are the
+    /// room's members' keys.
+    pub fn door_list(&self, members: &[PeerId]) -> DoorList {
+        let now = self.clock;
+        DoorList {
+            invites: self
+                .records
+                .iter()
+                .map(|r| DoorEntry {
+                    token: r.token,
+                    revoked: r.revoked,
+                    used_up: r.policy.max_uses.is_some_and(|m| r.uses >= m),
+                    expires_ms: r.expires_ms(),
+                })
+                .collect(),
+            devices: members
+                .iter()
+                .map(|p| (*p, None))
+                .chain(
+                    self.admitted
+                        .0
+                        .iter()
+                        .filter_map(|(p, a)| self.rejoins_until(a).map(|until| (*p, until))),
+                )
+                .collect(),
+            denied: self
+                .denied
+                .0
+                .iter()
+                .filter(|(_, until)| now < *until)
+                .copied()
+                .collect(),
+            clock: now,
+        }
+    }
+
+    /// Every record, oldest first, as the host's UI shows it.
+    pub fn invites(&self, now_ms: u64) -> Vec<InviteInfo> {
+        let now = now_ms.max(self.clock);
+        self.records.iter().map(|r| r.info(now)).collect()
+    }
+
+    /// The waiting guests, oldest first.
+    pub fn knocks(&self) -> &[Knock] {
+        &self.knocks
+    }
+
+    /// The token of a live invite, so the host can copy its link again. `None` for an invite
+    /// that no longer admits anyone, or that does not exist.
+    pub fn token(&self, id: InviteId, now_ms: u64) -> Option<InviteToken> {
+        let now = now_ms.max(self.clock);
+        self.records
+            .iter()
+            .find(|r| r.id == id && r.status(now) == InviteStatus::Live)
+            .map(|r| r.token)
+    }
+
+    /// The invite that **Copy invite link** may hand out again for `policy` and `label`: the
+    /// newest live one with exactly those settings that admits more than one person and has at
+    /// least a quarter of its lifetime left. `None` means make a new one.
+    pub fn reusable(
+        &self,
+        policy: InvitePolicy,
+        label: Option<&str>,
+        now_ms: u64,
+    ) -> Option<InviteId> {
+        let now = now_ms.max(self.clock);
+        if policy.max_uses == Some(1) {
+            return None;
+        }
+        self.records
+            .iter()
+            .rev()
+            .find(|r| {
+                r.policy == policy
+                    && r.label.as_deref() == label
+                    && r.status(now) == InviteStatus::Live
+                    && r.expires_ms().is_none_or(|e| {
+                        let ttl = r.policy.ttl_ms.unwrap_or(0);
+                        e.saturating_sub(now) >= ttl / 4
+                    })
+            })
+            .map(|r| r.id)
+    }
+
+    /// Forgets one admitted device to make room: the oldest that can no longer rejoin, else
+    /// the oldest the host did not vouch for, else the oldest.
+    fn evict_admitted(&mut self) {
+        let clock = self.clock;
+        let devices = &self.admitted.0;
+        let lapsed = devices.iter().position(|(_, a)| {
+            self.rejoins_until(a)
+                .is_none_or(|until| until.is_some_and(|u| clock >= u))
+        });
+        let unvouched = || devices.iter().position(|(_, a)| !a.vouched);
+        let i = lapsed.or_else(unvouched).unwrap_or(0);
+        self.admitted.0.remove(i);
+    }
+
+    fn advance(&mut self, now_ms: u64) -> u64 {
+        self.clock = self.clock.max(now_ms);
+        self.clock
+    }
+
+    /// Whether an admitted device gets back in on its key at `now`.
+    fn rejoins(&self, peer: &PeerId, now: u64) -> bool {
+        self.admitted
+            .get(peer)
+            .and_then(|a| self.rejoins_until(a))
+            .is_some_and(|until| until.is_none_or(|u| now < u))
+    }
+
+    /// Until when an admitted device gets back in on its key: `Some(None)` for good when the
+    /// host vouched for it, else until its invite expires. `None` once its invite was revoked
+    /// or pruned.
+    fn rejoins_until(&self, a: &Admitted) -> Option<Option<u64>> {
+        if a.vouched {
+            return Some(None);
+        }
+        self.records
+            .iter()
+            .find(|r| Some(r.id) == a.via && !r.revoked)
+            .map(Record::expires_ms)
+    }
+
+    fn is_denied(&self, peer: &PeerId, now: u64) -> bool {
+        self.denied.get(peer).is_some_and(|until| now < *until)
+    }
+
+    /// The index of the record whose token matches. Compares against every record, so the
+    /// time taken does not depend on which one matches or how many bytes of a wrong token are
+    /// right.
+    fn find(&self, token: &InviteToken) -> Option<usize> {
+        let mut found = None;
+        for (i, r) in self.records.iter().enumerate() {
+            if r.token.ct_eq(token) {
+                found = Some(i);
+            }
+        }
+        found
+    }
+
+    fn take_knock(&mut self, id: KnockId) -> Option<Knock> {
+        let i = self.knocks.iter().position(|k| k.id == id)?;
+        Some(self.knocks.remove(i))
+    }
+
+    fn take_knocks(&mut self, pred: impl Fn(&Knock) -> bool) -> Vec<Knock> {
+        let (taken, kept) = std::mem::take(&mut self.knocks)
+            .into_iter()
+            .partition(|k| pred(k));
+        self.knocks = kept;
+        taken
+    }
+}
+
+#[cfg(test)]
+mod tests;

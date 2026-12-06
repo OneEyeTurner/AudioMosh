@@ -1,0 +1,528 @@
+//! Invites over real loopback connections: each refusal, the knock and its races, rejoins on a
+//! key, and a host that vouches for a room it took over. The gate's clock is a test clock, so
+//! expiry and knock timeouts need no waiting.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::Result;
+use iroh::{Endpoint, SecretKey};
+use mosh_core::ids::PeerId;
+use mosh_core::invite::{
+    InviteId, InvitePolicy, InviteStatus, InviteToken, KNOCK_TIMEOUT_MS, KnockId,
+};
+use mosh_core::room::{Reject, RoomState};
+use tokio::sync::oneshot;
+
+use crate::host::{Clock, GateView};
+use crate::{Relays, Room, RoomEvent, RoomTicket, bind};
+
+const WAIT: Duration = Duration::from_secs(5);
+const T0: u64 = 1_800_000_000_000;
+const MINUTE: u64 = 60_000;
+
+const ASK: InvitePolicy = InvitePolicy {
+    ttl_ms: None,
+    max_uses: None,
+    approval: true,
+};
+
+struct TestClock(Arc<AtomicU64>);
+
+impl TestClock {
+    fn new() -> (TestClock, Clock) {
+        let t = Arc::new(AtomicU64::new(T0));
+        let read = t.clone();
+        (TestClock(t), Arc::new(move || read.load(Ordering::Relaxed)))
+    }
+    fn advance(&self, ms: u64) {
+        self.0.fetch_add(ms, Ordering::Relaxed);
+    }
+}
+
+async fn endpoint(key: &SecretKey) -> Endpoint {
+    bind(key.clone(), Relays::Disabled).await.unwrap()
+}
+
+async fn host_at(clock: Clock, vouched: Vec<PeerId>) -> Room {
+    let ep = endpoint(&SecretKey::generate()).await;
+    Room::start_host(ep, "host".into(), vouched, clock)
+        .await
+        .unwrap()
+}
+
+async fn invite(host: &Room, policy: InvitePolicy) -> (InviteId, RoomTicket) {
+    host.invite(policy, None).await.unwrap()
+}
+
+async fn join(key: &SecretKey, ticket: &RoomTicket, name: &str) -> Result<Room> {
+    Room::join(endpoint(key).await, ticket, name.into()).await
+}
+
+/// The host's refusal behind a failed join.
+fn refusal(joined: Result<Room>) -> Reject {
+    let e = joined.err().expect("the join succeeded");
+    e.downcast_ref::<Reject>()
+        .cloned()
+        .unwrap_or_else(|| panic!("not a refusal: {e:#}"))
+}
+
+fn message(joined: Result<Room>) -> String {
+    format!("{:#}", joined.err().expect("the join succeeded"))
+}
+
+fn peer(key: &SecretKey) -> PeerId {
+    PeerId(*key.public().as_bytes())
+}
+
+async fn wait_state(room: &Room, pred: impl Fn(&RoomState) -> bool) -> RoomState {
+    let mut rx = room.state();
+    tokio::time::timeout(WAIT, rx.wait_for(|s| pred(s)))
+        .await
+        .expect("the state never matched")
+        .unwrap()
+        .clone()
+}
+
+async fn wait_gate(host: &Room, pred: impl Fn(&GateView) -> bool) -> GateView {
+    let mut rx = host.gate().unwrap();
+    tokio::time::timeout(WAIT, rx.wait_for(|g| pred(g)))
+        .await
+        .expect("the gate never matched")
+        .unwrap()
+        .clone()
+}
+
+/// A guest knocking in the background, and the id of its knock once the host lists it.
+struct Knocker {
+    joined: tokio::task::JoinHandle<Result<Room>>,
+    knock: KnockId,
+}
+
+async fn knock(host: &Room, key: &SecretKey, ticket: &RoomTicket, name: &str) -> Knocker {
+    let me = peer(key);
+    // A device that knocks again is listed twice for a moment, so look for a new card.
+    let seen: Vec<KnockId> = host
+        .gate()
+        .unwrap()
+        .borrow()
+        .knocks
+        .iter()
+        .map(|k| k.id)
+        .collect();
+    let fresh = |k: &&mosh_core::invite::Knock| k.peer == me && !seen.contains(&k.id);
+    let (tx, rx) = oneshot::channel();
+    let ep = endpoint(key).await;
+    let (ticket, name) = (ticket.clone(), name.to_string());
+    let joined =
+        tokio::spawn(async move { Room::join_knocking(ep, &ticket, name, Some(tx)).await });
+    tokio::time::timeout(WAIT, rx)
+        .await
+        .expect("the guest never heard it is knocking")
+        .unwrap();
+    let gate = wait_gate(host, |g| g.knocks.iter().any(|k| fresh(&k))).await;
+    let knock = gate.knocks.iter().find(fresh).unwrap().id;
+    Knocker { joined, knock }
+}
+
+async fn finish(k: Knocker) -> Result<Room> {
+    tokio::time::timeout(WAIT, k.joined)
+        .await
+        .expect("the knock never ended")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_expired_invite_is_refused_with_its_reason_and_changes_nothing() {
+    let (clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let policy = InvitePolicy {
+        ttl_ms: Some(MINUTE),
+        ..InvitePolicy::OPEN
+    };
+    let (_, ticket) = invite(&host, policy).await;
+    clock.advance(MINUTE);
+    let before = host.state().borrow().clone();
+    let joined = join(&SecretKey::generate(), &ticket, "ann").await;
+    assert_eq!(refusal(joined), Reject::InviteExpired);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*host.state().borrow(), before);
+}
+
+#[tokio::test]
+async fn a_revoked_invite_is_refused_and_its_members_stay() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (id, ticket) = invite(&host, InvitePolicy::OPEN).await;
+    let ann = join(&SecretKey::generate(), &ticket, "ann").await.unwrap();
+    host.revoke_invite(id).unwrap();
+    wait_gate(&host, |g| g.invites[0].status != InviteStatus::Live).await;
+    let joined = join(&SecretKey::generate(), &ticket, "bo").await;
+    assert_eq!(refusal(joined), Reject::InviteRevoked);
+    let s = wait_state(&host, |s| s.members.len() == 2).await;
+    assert!(s.members.contains_key(&ann.me()));
+    assert!(
+        host.invite_link(id).await.unwrap().is_none(),
+        "a dead invite has no link"
+    );
+}
+
+#[tokio::test]
+async fn a_used_up_invite_refuses_the_next_person_but_lets_its_friend_back_in() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let one = InvitePolicy {
+        max_uses: Some(1),
+        ..InvitePolicy::OPEN
+    };
+    let (_, ticket) = invite(&host, one).await;
+    let friend = SecretKey::generate();
+    let ann = join(&friend, &ticket, "ann").await.unwrap();
+    let joined = join(&SecretKey::generate(), &ticket, "bo").await;
+    assert_eq!(refusal(joined), Reject::InviteUsedUp);
+    ann.leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let back = join(&friend, &ticket, "ann").await;
+    assert!(back.is_ok(), "the friend of a used-up link was locked out");
+}
+
+#[tokio::test]
+async fn a_made_up_invite_gets_the_generic_refusal() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, InvitePolicy::OPEN).await;
+    let forged = RoomTicket {
+        addr: ticket.addr.clone(),
+        invite: InviteToken([7; 16]),
+    };
+    let why = message(join(&SecretKey::generate(), &forged, "eve").await);
+    assert!(why.contains("did not accept this invite"), "{why}");
+    assert_eq!(host.state().borrow().members.len(), 1);
+}
+
+#[tokio::test]
+async fn a_knock_admitted_joins_and_its_device_is_known() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let key = SecretKey::generate();
+    let k = knock(&host, &key, &ticket, "ann").await;
+    let gate = host.gate().unwrap().borrow().clone();
+    assert_eq!(gate.knocks[0].name, "ann");
+    assert_eq!(
+        host.state().borrow().members.len(),
+        1,
+        "a knock is not a member"
+    );
+    host.admit(k.knock).unwrap();
+    let ann = finish(k).await.unwrap();
+    wait_state(&host, |s| s.members.contains_key(&ann.me())).await;
+    let gate = wait_gate(&host, |g| g.knocks.is_empty()).await;
+    assert_eq!(gate.known, [peer(&key)]);
+    assert_eq!(gate.invites[0].uses, 1);
+}
+
+#[tokio::test]
+async fn a_knock_denied_is_refused_and_cannot_knock_again_at_once() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let key = SecretKey::generate();
+    let k = knock(&host, &key, &ticket, "ann").await;
+    host.deny(k.knock).unwrap();
+    assert_eq!(refusal(finish(k).await), Reject::NotAdmitted);
+    // Turned away at the door, without a knock.
+    assert_eq!(
+        refusal(join(&key, &ticket, "ann").await),
+        Reject::NotAdmitted
+    );
+    assert!(host.gate().unwrap().borrow().knocks.is_empty());
+    assert_eq!(host.state().borrow().members.len(), 1);
+}
+
+#[tokio::test]
+async fn a_knock_times_out_on_the_hosts_clock() {
+    let (clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let k = knock(&host, &SecretKey::generate(), &ticket, "ann").await;
+    clock.advance(KNOCK_TIMEOUT_MS);
+    assert_eq!(refusal(finish(k).await), Reject::KnockTimeout);
+    wait_gate(&host, |g| g.knocks.is_empty()).await;
+}
+
+#[tokio::test]
+async fn revoking_an_invite_refuses_its_knocks() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (id, ticket) = invite(&host, ASK).await;
+    let k = knock(&host, &SecretKey::generate(), &ticket, "ann").await;
+    host.revoke_invite(id).unwrap();
+    // An Admit the host clicked just after turning the link off finds no knock.
+    host.admit(k.knock).unwrap();
+    assert_eq!(refusal(finish(k).await), Reject::InviteRevoked);
+    // The invite's reply comes after every earlier host command, so the Admit was handled.
+    invite(&host, ASK).await;
+    assert_eq!(host.state().borrow().members.len(), 1);
+    let gate = host.gate().unwrap().borrow().clone();
+    assert!(gate.knocks.is_empty() && gate.known.is_empty());
+}
+
+#[tokio::test]
+async fn a_guest_that_gives_up_takes_its_knock_away() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let k = knock(&host, &SecretKey::generate(), &ticket, "ann").await;
+    k.joined.abort();
+    wait_gate(&host, |g| g.knocks.is_empty()).await;
+    // An Admit that arrives after the guest left adds no one.
+    host.admit(k.knock).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(host.state().borrow().members.len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_knock_from_the_same_device_replaces_the_first() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let key = SecretKey::generate();
+    let first = knock(&host, &key, &ticket, "ann").await;
+    let second = knock(&host, &key, &ticket, "ann").await;
+    assert_ne!(first.knock, second.knock);
+    let old = first.knock;
+    let why = message(finish(first).await);
+    assert!(why.contains("Another join from this device"), "{why}");
+    // An Admit aimed at the old card does nothing; the new one gets in.
+    host.admit(old).unwrap();
+    host.admit(second.knock).unwrap();
+    let ann = finish(second).await.unwrap();
+    let s = wait_state(&host, |s| s.members.len() == 2).await;
+    assert!(s.members.contains_key(&ann.me()));
+}
+
+#[tokio::test]
+async fn a_knocking_device_that_joins_another_way_loses_its_knock() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ask) = invite(&host, ASK).await;
+    let (_, open) = invite(&host, InvitePolicy::OPEN).await;
+    let key = SecretKey::generate();
+    let k = knock(&host, &key, &ask, "ann").await;
+    let ann = join(&key, &open, "ann").await.unwrap();
+    let why = message(finish(k).await);
+    assert!(why.contains("Another join from this device"), "{why}");
+    let gate = wait_gate(&host, |g| g.knocks.is_empty()).await;
+    let uses: Vec<_> = gate.invites.iter().map(|i| i.uses).collect();
+    assert_eq!(uses, [0, 1]);
+    wait_state(&host, |s| s.members.contains_key(&ann.me())).await;
+}
+
+#[tokio::test]
+async fn an_admit_the_room_cannot_take_tells_both_sides() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let a = knock(&host, &SecretKey::generate(), &ticket, "ann").await;
+    let b = knock(&host, &SecretKey::generate(), &ticket, "Ann").await;
+    host.admit(a.knock).unwrap();
+    finish(a).await.unwrap();
+    host.admit(b.knock).unwrap();
+    assert_eq!(refusal(finish(b).await), Reject::NameTaken);
+    let event = tokio::time::timeout(WAIT, host.next_event()).await.unwrap();
+    assert_eq!(
+        event,
+        Some(RoomEvent::AdmitFailed {
+            name: "Ann".into(),
+            reason: Reject::NameTaken
+        })
+    );
+}
+
+/// The guest leaves at the moment the host admits it. Whichever wins, no member stays in the
+/// room without a connection.
+#[tokio::test]
+async fn admit_racing_a_guest_that_leaves_leaves_no_ghost() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    for i in 0..8u64 {
+        let k = knock(&host, &SecretKey::generate(), &ticket, "ann").await;
+        let joined = k.joined;
+        let id = k.knock;
+        tokio::time::sleep(Duration::from_micros(i * 300)).await;
+        host.admit(id).unwrap();
+        joined.abort();
+        // The invite's reply comes after the Admit, so the Admit was handled by then.
+        invite(&host, ASK).await;
+        wait_gate(&host, |g| g.knocks.is_empty()).await;
+        wait_state(&host, |s| s.members.len() == 1).await;
+    }
+}
+
+/// Turning off a leaked link never locks out a friend the host let in who is in the room: its
+/// connection drops later, and it gets back in on its key.
+#[tokio::test]
+async fn an_admitted_member_rejoins_after_its_invite_is_turned_off() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (id, ticket) = invite(&host, ASK).await;
+    let key = SecretKey::generate();
+    let k = knock(&host, &key, &ticket, "ann").await;
+    host.admit(k.knock).unwrap();
+    let ann = finish(k).await.unwrap();
+    wait_state(&host, |s| s.members.len() == 2).await;
+    host.revoke_invite(id).unwrap();
+    wait_gate(&host, |g| g.invites[0].status != InviteStatus::Live).await;
+    ann.leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let back = join(&key, &ticket, "ann").await;
+    assert!(back.is_ok(), "the host's friend was locked out");
+    // A device that was not in the room when its link went off needs a new one.
+    let (id, ticket) = invite(&host, ASK).await;
+    let bo = SecretKey::generate();
+    let k = knock(&host, &bo, &ticket, "bo").await;
+    host.admit(k.knock).unwrap();
+    finish(k).await.unwrap().leave().await;
+    wait_state(&host, |s| s.members.len() == 2).await;
+    host.revoke_invite(id).unwrap();
+    wait_gate(&host, |g| g.invites[1].status != InviteStatus::Live).await;
+    assert_eq!(
+        refusal(join(&bo, &ticket, "bo").await),
+        Reject::InviteRevoked
+    );
+}
+
+#[tokio::test]
+async fn a_device_the_host_never_vouched_for_rejoins_only_until_its_link_expires() {
+    let (clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let policy = InvitePolicy {
+        ttl_ms: Some(10 * MINUTE),
+        ..InvitePolicy::OPEN
+    };
+    let (_, ticket) = invite(&host, policy).await;
+    let key = SecretKey::generate();
+    join(&key, &ticket, "ann").await.unwrap().leave().await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+    clock.advance(10 * MINUTE);
+    assert_eq!(
+        refusal(join(&key, &ticket, "ann").await),
+        Reject::InviteExpired
+    );
+}
+
+#[tokio::test]
+async fn a_kicked_device_must_knock_even_through_an_open_invite() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, InvitePolicy::OPEN).await;
+    let key = SecretKey::generate();
+    let ann = join(&key, &ticket, "ann").await.unwrap();
+    host.kick(ann.me()).unwrap();
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let k = knock(&host, &key, &ticket, "ann").await;
+    assert!(host.gate().unwrap().borrow().knocks[0].kicked_before);
+    host.deny(k.knock).unwrap();
+    assert_eq!(refusal(finish(k).await), Reject::NotAdmitted);
+}
+
+/// Host migration: a host that took over vouches for the members it took over, so they get in
+/// on their keys without a link, and everyone else needs a live invite.
+#[tokio::test]
+async fn a_host_that_took_over_lets_its_members_in_on_their_keys() {
+    let (_clock, c) = TestClock::new();
+    let member = SecretKey::generate();
+    let host = host_at(c, vec![peer(&member)]).await;
+    let ticket = RoomTicket {
+        addr: host_addr(&host).await,
+        invite: InviteToken([3; 16]),
+    };
+    let back = join(&member, &ticket, "ann").await;
+    assert!(back.is_ok(), "a member of the old room was locked out");
+    let why = message(join(&SecretKey::generate(), &ticket, "eve").await);
+    assert!(why.contains("did not accept this invite"), "{why}");
+    let (_, ask) = invite(&host, ASK).await;
+    let k = knock(&host, &SecretKey::generate(), &ask, "bo").await;
+    host.deny(k.knock).unwrap();
+    assert!(
+        host.gate().unwrap().borrow().known.is_empty(),
+        "vouching saves no one"
+    );
+}
+
+/// The address of a host, read from a link it makes, then turned off again.
+async fn host_addr(host: &Room) -> iroh::EndpointAddr {
+    let (id, ticket) = invite(host, InvitePolicy::OPEN).await;
+    host.revoke_invite(id).unwrap();
+    ticket.addr
+}
+
+#[tokio::test]
+async fn closing_the_room_ends_a_knock_with_a_clear_message() {
+    let (_clock, c) = TestClock::new();
+    let host = host_at(c, vec![]).await;
+    let (_, ticket) = invite(&host, ASK).await;
+    let k = knock(&host, &SecretKey::generate(), &ticket, "ann").await;
+    host.leave().await;
+    let why = message(finish(k).await);
+    assert!(why.contains("The room closed"), "{why}");
+}
+
+/// A fake host that reads the `Hello`, sends `msgs`, then closes with `code`. Returns why the
+/// guest's join ended.
+async fn against_a_fake_host(msgs: Vec<mosh_core::wire::HostMsg>, code: u32) -> String {
+    use crate::ctl::{read_msg, write_msg};
+    use mosh_core::wire::{FrameDecoder, GuestMsg};
+    let fake = endpoint(&SecretKey::generate()).await;
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        invite: InviteToken([1; 16]),
+    };
+    let served = tokio::spawn(async move {
+        let conn = fake
+            .accept()
+            .await
+            .unwrap()
+            .accept()
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut dec = FrameDecoder::<GuestMsg>::new();
+        let hello = read_msg(&mut recv, &mut dec).await.unwrap();
+        assert!(
+            matches!(hello, Some(GuestMsg::Hello { invite, .. }) if invite == InviteToken([1; 16]))
+        );
+        for m in &msgs {
+            write_msg(&mut send, m).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        conn.close(code.into(), b"bye");
+        (fake, conn)
+    });
+    let joined = tokio::time::timeout(WAIT, join(&SecretKey::generate(), &ticket, "ann"))
+        .await
+        .expect("the join never ended");
+    let _held = served.await.unwrap();
+    message(joined)
+}
+
+#[tokio::test]
+async fn a_knock_ended_by_a_host_change_says_so() {
+    use mosh_core::wire::HostMsg;
+    let why = against_a_fake_host(vec![HostMsg::Knocking], crate::host::CLOSE_MOVED).await;
+    assert!(
+        why.contains("The host changed. Ask for a new link."),
+        "{why}"
+    );
+}
+
+#[tokio::test]
+async fn a_second_knocking_is_a_protocol_error() {
+    use mosh_core::wire::HostMsg;
+    let why = against_a_fake_host(vec![HostMsg::Knocking, HostMsg::Knocking], 2).await;
+    assert!(why.contains("unexpected message"), "{why}");
+}

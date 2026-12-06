@@ -6,13 +6,15 @@ use std::time::Duration;
 use common::*;
 use iroh::SecretKey;
 use mosh_core::ids::SourceId;
+use mosh_core::invite::InvitePolicy;
 use mosh_engine::{Relays, Room, bind};
 
 #[tokio::test]
 #[ignore = "needs the internet and the n0 relays"]
 async fn audio_flows_between_guests_through_the_n0_relays() {
     let ep = |_| async { bind(SecretKey::generate(), Relays::Default).await.unwrap() };
-    let (host, ticket) = Room::host(ep(0).await, "host".into()).await.unwrap();
+    let host = Room::host(ep(0).await, "host".into()).await.unwrap();
+    let (_, ticket) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
     assert!(
         ticket.addr.relay_urls().next().is_some(),
         "host has no home relay"

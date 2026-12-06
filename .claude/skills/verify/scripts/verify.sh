@@ -5,7 +5,7 @@
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`.
 # Run it from the worktree you changed: ROOT is the current directory's repo and must be this script's repo.
-# The room secret never reaches a log: `strip` moves every ticket line into $SECRET.
+# No invite reaches a log: `strip` moves every ticket line into $SECRET.
 # VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
 # requires the null sink as the default sink, and records each journey from the Xvfb display. Every
 # other guard runs as before. Unset, the script behaves as it always has.
@@ -207,7 +207,7 @@ run_app_joins() {
   grep -q '^E2E MASKED type=password$' "$log"; check "B the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "B app joined the room" $?
   grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
-  grep -q '^E2E MODE_REFUSED toasts=.*Only the host can change the mode\..* mode=open$' "$log"
+  grep -q '^E2E MODE_REFUSED toasts=.*Only the host can do that\..* mode=open$' "$log"
   check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
   local st; st=$(grep '^E2E STATS' "$log")
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
@@ -295,7 +295,7 @@ cleanup
 rm -f -- "$OUT"/*.fifo "$OUT"/*.shot.err
 # -a: a NUL byte must not hide a ticket in a stderr file. Audio, images and recordings cannot hold the
 # text; ci.sh reads those with OCR before anything is published.
-if leaked=$(grep -raEl --exclude='*.wav' --exclude='*.png' --exclude='*.mkv' 'mosh1[a-z0-9]{30,}' "$OUT" 2>/dev/null) && [ -n "$leaked" ]; then
+if leaked=$(grep -raEil --exclude='*.wav' --exclude='*.png' --exclude='*.mkv' 'mosh[0-9][a-z0-9]{30,}' "$OUT" 2>/dev/null) && [ -n "$leaked" ]; then
   check "no ticket in outputs" 1 "$leaked"
 else
   check "no ticket in outputs" 0

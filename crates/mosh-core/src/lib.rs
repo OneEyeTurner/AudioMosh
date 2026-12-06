@@ -4,6 +4,7 @@
 pub mod controls;
 pub mod handoff;
 pub mod ids;
+pub mod invite;
 pub mod migrate;
 pub mod playout;
 pub mod room;

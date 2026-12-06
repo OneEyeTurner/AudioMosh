@@ -7,6 +7,8 @@ pub mod fetch;
 mod guest;
 pub mod handoff;
 mod host;
+#[cfg(test)]
+mod invite_tests;
 mod net;
 mod room;
 mod router;
@@ -14,15 +16,17 @@ mod session;
 mod ticket;
 mod wav;
 
-pub use host::CLOSE_MOVED;
-pub use iroh::Endpoint;
+pub use host::{CLOSE_MOVED, GateView};
+pub use iroh::{Endpoint, SecretKey};
 pub use net::{Relays, bind, load_or_create_identity};
 pub use room::{AudioIn, Room, RoomEvent};
 pub use router::DropStats;
 pub use session::{
     Listen, NotListed, Output, Session, SessionStats, SourceInput, subscription_set,
 };
-pub use ticket::RoomTicket;
+pub use ticket::{
+    DEV_SCHEME, InviteParseError, JOIN_PAGE, MAX_TICKET_CHARS, RoomTicket, SCHEME, parse_invite,
+};
 
 use std::time::Instant;
 

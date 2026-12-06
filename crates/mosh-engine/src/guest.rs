@@ -5,19 +5,26 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, TransportErrorCode};
 use iroh::{Endpoint, EndpointAddr};
-use mosh_core::ids::{MemberIdx, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::room::RoomState;
-use mosh_core::wire::{
-    ALPN, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, RoomSecret, parse_datagram,
-};
+use mosh_core::wire::{ALPN, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
-use crate::host::{CLOSE_KICKED, CLOSE_MOVED};
+use crate::host::{
+    CLOSE_KICKED, CLOSE_MOVED, CLOSE_REPLACED, CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE,
+};
 use crate::{AudioIn, RoomEvent, RoomTicket};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a knocking guest waits for the host: the host's own knock timeout, and a margin so
+/// that the host's `KnockTimeout` arrives first.
+pub(crate) const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS + 10_000);
+/// How long a guest whose control stream ended waits to learn the host's close code.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const BYE_TIMEOUT: Duration = Duration::from_secs(1);
 /// TLS alert 120, `no_application_protocol`: the host speaks another ALPN, so another version.
 const OTHER_VERSION: u8 = 120;
@@ -31,29 +38,35 @@ pub(crate) struct Connected {
     pub state: RoomState,
 }
 
+/// Joins the room a ticket names. If the host puts us in its waiting list, `knocking` hears of
+/// it, and the wait grows to [`KNOCK_WAIT`].
 pub(crate) async fn connect(
     endpoint: &Endpoint,
     ticket: &RoomTicket,
     name: String,
+    knocking: Option<oneshot::Sender<()>>,
 ) -> Result<Connected> {
+    let addr = ticket.addr.clone();
     dial(
         endpoint,
-        ticket.addr.clone(),
-        ticket.secret,
+        addr,
+        ticket.invite,
         name,
         CONNECT_TIMEOUT,
+        knocking,
     )
     .await
 }
 
 /// Joins the host at `addr`: connect within `connect_timeout`, send `Hello`, and wait for the
-/// first answer. The caller checks a Welcome from a new host against its trusted state.
+/// host's answer. The caller checks a Welcome from a new host against its trusted state.
 pub(crate) async fn dial(
     endpoint: &Endpoint,
     addr: EndpointAddr,
-    secret: RoomSecret,
+    invite: InviteToken,
     name: String,
     connect_timeout: Duration,
+    mut knocking: Option<oneshot::Sender<()>>,
 ) -> Result<Connected> {
     let connecting = endpoint.connect(addr, ALPN);
     let conn = match tokio::time::timeout(connect_timeout, connecting)
@@ -66,48 +79,87 @@ pub(crate) async fn dial(
     };
     // Taken once the connection is up, so a freshly bound endpoint has found its home relay.
     let hint = crate::addr::own_hint(endpoint);
-    let welcome = tokio::time::timeout(WELCOME_TIMEOUT, async {
-        let (mut send, mut recv) = conn.open_bi().await?;
-        write_msg(
-            &mut send,
-            &GuestMsg::Hello {
-                secret,
-                name,
-                addr: hint,
-            },
-        )
-        .await?;
-        let mut dec = FrameDecoder::<HostMsg>::new();
-        match read_msg(&mut recv, &mut dec).await? {
-            Some(HostMsg::Welcome { you, state }) if state.members.contains_key(&you) => {
-                Ok(Connected {
-                    conn: conn.clone(),
+    let mut deadline = Instant::now() + WELCOME_TIMEOUT;
+    let opened = tokio::time::timeout_at(deadline, async {
+        let (mut send, recv) = conn.open_bi().await?;
+        let hello = GuestMsg::Hello {
+            invite,
+            name,
+            addr: hint,
+        };
+        write_msg(&mut send, &hello).await?;
+        anyhow::Ok((send, recv))
+    })
+    .await;
+    let (send, mut recv) = match opened {
+        Ok(Ok(streams)) => streams,
+        Ok(Err(e)) => return Err(why_closed(&conn).await.unwrap_or(e)),
+        Err(_) => bail!("timed out waiting for the host to welcome us"),
+    };
+    let mut dec = FrameDecoder::<HostMsg>::new();
+    let mut knocked = false;
+    loop {
+        let Ok(msg) = tokio::time::timeout_at(deadline, read_msg(&mut recv, &mut dec)).await else {
+            if knocked {
+                bail!("The host did not answer. Try again.");
+            }
+            bail!("timed out waiting for the host to welcome us");
+        };
+        match msg {
+            Ok(Some(HostMsg::Welcome { you, state })) if state.members.contains_key(&you) => {
+                return Ok(Connected {
+                    conn,
                     me: you,
                     send,
                     recv,
                     dec,
                     state,
-                })
+                });
             }
-            Some(HostMsg::Rejected(r)) => {
-                Err(anyhow::Error::new(r).context("host refused the join"))
+            Ok(Some(HostMsg::Rejected(r))) => {
+                return Err(anyhow::Error::new(r).context("host refused the join"));
             }
-            Some(_) => bail!("host sent an unexpected first message"),
-            None if moved_to(&conn).is_some() => bail!(MOVED_BEFORE_WELCOME),
-            None => bail!("host closed the connection"),
+            Ok(Some(HostMsg::Knocking)) if !knocked => {
+                knocked = true;
+                deadline = Instant::now() + KNOCK_WAIT;
+                if let Some(tx) = knocking.take() {
+                    let _ = tx.send(());
+                }
+            }
+            Ok(Some(_)) => bail!("host sent an unexpected message while we joined"),
+            Ok(None) => {
+                return Err(why_closed(&conn)
+                    .await
+                    .unwrap_or_else(|| anyhow!("host closed the connection")));
+            }
+            Err(e) => return Err(why_closed(&conn).await.unwrap_or(e)),
         }
-    })
-    .await;
-    match welcome {
-        Ok(Ok(c)) => Ok(c),
-        // A joiner with no room state has nowhere to follow the host to.
-        Ok(Err(_)) if moved_to(&conn).is_some() => Err(anyhow!(MOVED_BEFORE_WELCOME)),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err(anyhow!("timed out waiting for the host to welcome us")),
     }
 }
 
-const MOVED_BEFORE_WELCOME: &str = "the host changed, so ask for a new ticket";
+/// What a join that the host closed tells the person, from the host's close code. A joiner
+/// with no room state has nowhere to follow a host that handed off.
+async fn why_closed(conn: &Connection) -> Option<anyhow::Error> {
+    let _ = tokio::time::timeout(CLOSE_WAIT, conn.closed()).await;
+    let Some(ConnectionError::ApplicationClosed(c)) = conn.close_reason() else {
+        return None;
+    };
+    let code = c.error_code;
+    let text = if code == CLOSE_UNKNOWN_INVITE.into() {
+        "The host did not accept this invite. The room may have closed, or the link was cut short. Ask for a new link."
+    } else if code == CLOSE_MOVED.into() {
+        MOVED_BEFORE_WELCOME
+    } else if code == CLOSE_ROOM_ENDED.into() {
+        "The room closed."
+    } else if code == CLOSE_REPLACED.into() {
+        "Another join from this device took over."
+    } else {
+        return None;
+    };
+    Some(anyhow!(text))
+}
+
+pub(crate) const MOVED_BEFORE_WELCOME: &str = "The host changed. Ask for a new link.";
 
 /// The member a host that handed off named in its close, if it closed with `CLOSE_MOVED`.
 fn moved_to(conn: &Connection) -> Option<MemberIdx> {
@@ -154,12 +206,13 @@ pub(crate) async fn datagram_reader(conn: Connection, audio: mpsc::Sender<AudioI
 pub(crate) enum GuestEnd {
     /// Left, kicked or lost. The task already sent the event.
     Done,
-    /// The host handed the room to `to`. `trusted` is the last state it sent, and `from` its
-    /// name.
+    /// The host handed the room to `to`. `trusted` is the last state it sent, `from` its name,
+    /// and `old_host` its key, which a hand-off removes from the state.
     Moved {
         trusted: RoomState,
         to: MemberIdx,
         from: String,
+        old_host: Option<PeerId>,
     },
 }
 
@@ -214,19 +267,21 @@ impl Task<'_> {
                     Ok(Some(HostMsg::State(s))) => {
                         let moved = {
                             let old = state_tx.borrow();
-                            (s.term != old.term || s.host != old.host).then(|| host_name(&old))
+                            (s.term != old.term || s.host != old.host)
+                                .then(|| (host_name(&old), host_key(&old)))
                         };
                         let to = s.host;
                         state_tx.send_replace(s.clone());
-                        if let Some(from) = moved {
+                        if let Some((from, old_host)) = moved {
                             // Closing tells the old host that the hand-off was read.
                             conn.close(0u32.into(), b"moved");
-                            return GuestEnd::Moved { trusted: s, to, from };
+                            return GuestEnd::Moved { trusted: s, to, from, old_host };
                         }
                     }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     Ok(Some(HostMsg::Kicked)) => break Some(Lost::Event(RoomEvent::Kicked)),
                     Ok(Some(HostMsg::Welcome { .. })) => break Some(Lost::Event(RoomEvent::Disconnected("host sent a second Welcome".into()))),
+                    Ok(Some(HostMsg::Knocking)) => break Some(Lost::Event(RoomEvent::Disconnected("host sent Knocking after its Welcome".into()))),
                     Ok(None) => break Some(lost(&conn, state_tx, "host ended the room")),
                     Err(e) => break Some(lost(&conn, state_tx, e)),
                 },
@@ -256,6 +311,10 @@ fn host_name(s: &RoomState) -> String {
         .unwrap_or_default()
 }
 
+fn host_key(s: &RoomState) -> Option<PeerId> {
+    s.members.get(&s.host).map(|m| m.peer)
+}
+
 /// What a failed connection means. A host that handed off closes with `CLOSE_MOVED` and the new
 /// host's index, so a guest that missed the snapshot still follows. The host closes a removed
 /// guest after a grace period, and on a slow link that close can arrive before `Kicked` does, so
@@ -265,7 +324,13 @@ fn lost(conn: &Connection, state: &watch::Sender<RoomState>, e: impl std::fmt::D
         let trusted = state.borrow().clone();
         if to != trusted.host && trusted.members.contains_key(&to) {
             let from = host_name(&trusted);
-            return Lost::Moved(GuestEnd::Moved { trusted, to, from });
+            let old_host = host_key(&trusted);
+            return Lost::Moved(GuestEnd::Moved {
+                trusted,
+                to,
+                from,
+                old_host,
+            });
         }
     }
     Lost::Event(kicked_or(conn, e))
