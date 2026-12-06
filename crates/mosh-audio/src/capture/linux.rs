@@ -1,0 +1,1590 @@
+//! PipeWire capture.
+//!
+//! Apps: one AudioMosh capture stream that is never autoconnected, plus a link from each
+//! selected app's output ports to its input ports, matched by channel. PipeWire mixes several
+//! apps on the shared input port, and each app keeps playing to its own sink. The link set
+//! follows the registry as apps start and stop. Devices: a plain autoconnected capture stream.
+
+use super::{AppInfo, CaptureError, CaptureTarget, selected};
+use pipewire as pw;
+use pw::client::ClientChangeMask;
+use pw::link::Link;
+use pw::node::NodeChangeMask;
+use pw::properties::properties;
+use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
+use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
+use pw::spa::utils::dict::DictRef;
+use pw::stream::StreamState;
+use pw::types::ObjectType;
+use rtrb::Producer;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+
+const APP_CLASS: &str = "Stream/Output/Audio";
+const SOURCE_CLASS: &str = "Audio/Source";
+
+impl From<pw::Error> for CaptureError {
+    fn from(e: pw::Error) -> Self {
+        CaptureError::Backend(e.to_string())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Chan {
+    Fl,
+    Fr,
+    Mono,
+    Other,
+}
+
+#[derive(Debug)]
+struct Port {
+    node: u32,
+    out: bool,
+    chan: Chan,
+}
+
+/// An app output stream, as its node info describes it.
+struct Stream {
+    client: Option<u32>,
+    name: String,
+    node_name: String,
+}
+
+/// The process behind a PipeWire client.
+struct Proc {
+    pid: Option<u32>,
+    binary: Option<String>,
+    /// AudioMosh's own client, so none of its streams is an app.
+    own: bool,
+}
+
+/// Mirror of the registry objects capture cares about.
+#[derive(Default)]
+struct Graph {
+    streams: BTreeMap<u32, Stream>,
+    clients: HashMap<u32, Proc>,
+    sources: BTreeMap<u32, String>,
+    ports: HashMap<u32, Port>,
+    own_name: String,
+    own: Option<u32>,
+    own_pid: u32,
+    /// AudioMosh's own executable name, as libpipewire reports it in `application.process.binary`.
+    own_binary: Option<String>,
+}
+
+impl Graph {
+    /// Records a registry global. Returns true when the object's info props are needed too: no
+    /// global carries a process id, a binary or a link group, only client and node info do.
+    fn add(&mut self, id: u32, ty: &ObjectType, props: &DictRef) -> bool {
+        match ty {
+            ObjectType::Client => return true,
+            ObjectType::Node => {
+                let node_name = props.get("node.name").unwrap_or_default().to_owned();
+                match props.get("media.class") {
+                    Some(APP_CLASS) => return true,
+                    Some(SOURCE_CLASS) => {
+                        self.sources.insert(id, node_name);
+                    }
+                    _ if !self.own_name.is_empty() && node_name == self.own_name => {
+                        self.own = Some(id)
+                    }
+                    _ => {}
+                }
+            }
+            ObjectType::Port => {
+                let (Some(node), Some(dir)) = (
+                    props.get("node.id").and_then(|n| n.parse().ok()),
+                    props.get("port.direction"),
+                ) else {
+                    return false;
+                };
+                let chan = match props.get("audio.channel") {
+                    Some("FL") => Chan::Fl,
+                    Some("FR") => Chan::Fr,
+                    Some("MONO") => Chan::Mono,
+                    _ => Chan::Other,
+                };
+                self.ports.insert(
+                    id,
+                    Port {
+                        node,
+                        out: dir == "out",
+                        chan,
+                    },
+                );
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Records a client's info props. A native client's pid is its socket pid, which the server
+    /// reads from the socket. pipewire-pulse connects on behalf of its own clients, so their
+    /// socket pid is pipewire-pulse's, and the pid the pulse client reports is the only one there
+    /// is. Every other prop, `client.api` included, is what the client says about itself: a
+    /// native client can claim to be a pulse client and report any pid. That is a courtesy, not a
+    /// security boundary.
+    ///
+    /// The client is AudioMosh's own when its socket pid is `own_pid`, or when it reports both
+    /// `own_pid` and AudioMosh's binary. Inside a pid namespace the server reads AudioMosh's host
+    /// pid from the socket, and only the reported pid is the one AudioMosh knows. A Proton or
+    /// Flatpak app can report the same small namespace pid, so the binary must match too. A
+    /// foreign client that reports both, by spoofing, is hidden.
+    fn client_info(&mut self, id: u32, props: &DictRef) {
+        let pid = |key| -> Option<u32> { props.get(key)?.parse().ok() };
+        let (socket, reported) = (pid("pipewire.sec.pid"), pid("application.process.id"));
+        let pulse = props.get("client.api") == Some("pipewire-pulse");
+        self.clients.insert(
+            id,
+            Proc {
+                pid: if pulse { reported } else { socket },
+                binary: props.get("application.process.binary").map(str::to_owned),
+                own: socket == Some(self.own_pid)
+                    || (reported == Some(self.own_pid)
+                        && self.own_binary.is_some()
+                        && props.get("application.process.binary") == self.own_binary.as_deref()),
+            },
+        );
+    }
+
+    /// Records an app stream's info props. A stream in a link group plays out what its sink half
+    /// receives (loopback, filter-chain, echo-cancel, combine-stream). It is no app: capturing
+    /// it would capture every app routed to that sink a second time.
+    fn node_info(&mut self, id: u32, props: &DictRef) {
+        if props.get("node.link-group").is_some() {
+            return;
+        }
+        let node_name = props.get("node.name").unwrap_or_default().to_owned();
+        let name = props
+            .get("application.name")
+            .unwrap_or(&node_name)
+            .to_owned();
+        let client = props.get("client.id").and_then(|c| c.parse().ok());
+        self.streams.insert(
+            id,
+            Stream {
+                client,
+                name,
+                node_name,
+            },
+        );
+    }
+
+    /// App streams whose node info and client info have both arrived, AudioMosh's own left out.
+    /// Until both arrive a stream is no app, so AudioMosh's own playback never passes for a
+    /// foreign app while its pids are unknown.
+    fn apps(&self) -> Vec<AppInfo> {
+        self.streams
+            .iter()
+            .filter_map(|(&node, s)| {
+                let p = self.clients.get(&s.client?).filter(|p| !p.own)?;
+                Some(AppInfo {
+                    node,
+                    name: s.name.clone(),
+                    node_name: s.node_name.clone(),
+                    binary: p.binary.clone(),
+                    pid: p.pid,
+                })
+            })
+            .collect()
+    }
+
+    fn remove(&mut self, id: u32) {
+        self.streams.remove(&id);
+        self.clients.remove(&id);
+        self.sources.remove(&id);
+        self.ports.remove(&id);
+        if self.own == Some(id) {
+            self.own = None;
+        }
+    }
+}
+
+/// Output ports of `selected` nodes paired with `own`'s input ports: FL to FL, FR to FR, and a
+/// mono port to both. Other channels (surround) are not captured.
+// shortcut: stereo only, upgrade when a surround app must be downmixed rather than skipped.
+fn wanted_links(g: &Graph, selected: &[u32], own: u32) -> BTreeSet<(u32, u32)> {
+    let input = |chan| {
+        g.ports
+            .iter()
+            .find(|(_, p)| p.node == own && !p.out && p.chan == chan)
+            .map(|(id, _)| *id)
+    };
+    let (fl, fr) = (input(Chan::Fl), input(Chan::Fr));
+    let mut want = BTreeSet::new();
+    for (&id, p) in g
+        .ports
+        .iter()
+        .filter(|(_, p)| p.out && selected.contains(&p.node))
+    {
+        let dests: &[Option<u32>] = match p.chan {
+            Chan::Fl => &[fl],
+            Chan::Fr => &[fr],
+            Chan::Mono => &[fl, fr],
+            Chan::Other => &[],
+        };
+        want.extend(dests.iter().flatten().map(|&d| (id, d)));
+    }
+    want
+}
+
+struct State {
+    graph: Graph,
+    // Declared before `core`: proxies go before the connection they belong to.
+    links: HashMap<(u32, u32), Link>,
+    core: pw::core::CoreRc,
+    target: CaptureTarget,
+}
+
+impl State {
+    /// Brings the live links in line with the registry. Errors are ignored: the next registry
+    /// event retries.
+    fn sync(&mut self) {
+        let Some(own) = self.graph.own else { return };
+        let apps = self.graph.apps();
+        let want = wanted_links(
+            &self.graph,
+            &selected(&apps, &self.target, self.graph.own_pid),
+            own,
+        );
+        let stale: Vec<_> = self
+            .links
+            .keys()
+            .filter(|k| !want.contains(k))
+            .copied()
+            .collect();
+        for key in stale {
+            let link = self.links.remove(&key).expect("key came from links");
+            // A link whose port vanished is already gone on the server.
+            if self.graph.ports.contains_key(&key.0) && self.graph.ports.contains_key(&key.1) {
+                let _ = self.core.destroy_object(link);
+            }
+        }
+        for key in want {
+            if self.links.contains_key(&key) {
+                continue;
+            }
+            let props = properties! {
+                "link.output.port" => key.0.to_string(),
+                "link.input.port" => key.1.to_string(),
+            };
+            if let Ok(link) = self.core.create_object::<Link>("link-factory", &props) {
+                self.links.insert(key, link);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        for (_, link) in self.links.drain() {
+            let _ = self.core.destroy_object(link);
+        }
+    }
+}
+
+/// True for the core errors libpipewire raises when it drops the connection: a hangup, a reset,
+/// a message it cannot parse, or no memory to read one. The server sends core errors too, such
+/// as ENOENT for an unknown resource, and those leave the connection up.
+fn connection_lost(id: u32, res: i32) -> bool {
+    id == pw::core::PW_ID_CORE
+        && [libc::EPIPE, libc::ECONNRESET, libc::EPROTO, libc::ENOMEM].contains(&-res)
+}
+
+/// A connection to the PipeWire server. When the connection drops it marks itself dead and
+/// quits its loop, so nothing waits on it forever.
+struct Conn {
+    _on_error: pw::core::Listener,
+    core: pw::core::CoreRc,
+    mainloop: pw::main_loop::MainLoopRc,
+    dead: Rc<Cell<bool>>,
+}
+
+impl Conn {
+    fn new() -> Result<Self, pw::Error> {
+        pw::init();
+        let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+        let context = pw::context::ContextRc::new(&mainloop, None)?;
+        let core = context.connect_rc(None)?;
+        let dead = Rc::new(Cell::new(false));
+        let on_error = core
+            .add_listener_local()
+            .error({
+                let (dead, mainloop) = (dead.clone(), mainloop.clone());
+                move |id, _, res, _| {
+                    // No reply or event will come again.
+                    if connection_lost(id, res) {
+                        dead.set(true);
+                        mainloop.quit();
+                    }
+                }
+            })
+            .register();
+        Ok(Conn {
+            _on_error: on_error,
+            core,
+            mainloop,
+            dead,
+        })
+    }
+
+    /// Waits until the server has answered everything sent so far.
+    fn roundtrip(&self) -> Result<(), CaptureError> {
+        let done = Rc::new(Cell::new(false));
+        let pending = self.core.sync(0)?;
+        let _listener = self
+            .core
+            .add_listener_local()
+            .done({
+                let (done, mainloop) = (done.clone(), self.mainloop.clone());
+                move |id, seq| {
+                    if id == pw::core::PW_ID_CORE && seq == pending {
+                        done.set(true);
+                        mainloop.quit();
+                    }
+                }
+            })
+            .register();
+        while !done.get() && !self.dead.get() {
+            self.mainloop.run();
+        }
+        if self.dead.get() {
+            return Err(CaptureError::Backend(
+                "the PipeWire server went away".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What a registry watch feeds: the graph, and a hook run after each change.
+trait Mirror {
+    fn graph(&mut self) -> &mut Graph;
+    fn changed(&mut self) {}
+}
+
+impl Mirror for Graph {
+    fn graph(&mut self) -> &mut Graph {
+        self
+    }
+}
+
+impl Mirror for State {
+    fn graph(&mut self) -> &mut Graph {
+        &mut self.graph
+    }
+    fn changed(&mut self) {
+        self.sync();
+    }
+}
+
+/// An info callback that feeds the props to `f`, then runs the change hook. Callers pass `None`
+/// when the event did not change the props: its dict is then empty, not the object's props.
+fn on_info<S: Mirror + 'static>(
+    state: &Rc<RefCell<S>>,
+    id: u32,
+    f: fn(&mut Graph, u32, &DictRef),
+) -> impl Fn(Option<&DictRef>) + 'static {
+    let state = state.clone();
+    move |props| {
+        if let Some(props) = props {
+            let mut s = state.borrow_mut();
+            f(s.graph(), id, props);
+            s.changed();
+        }
+    }
+}
+
+/// Feeds every registry global and removal into `state`, binds the objects whose info props
+/// it needs and feeds those too. Dropping the result stops every update.
+fn watch<S: Mirror + 'static>(
+    core: &pw::core::CoreRc,
+    state: &Rc<RefCell<S>>,
+) -> Result<(pw::registry::Listener, pw::registry::RegistryRc), pw::Error> {
+    let registry = core.get_registry_rc()?;
+    // Each bound proxy with its listener, kept until its global goes.
+    let bound: Rc<RefCell<HashMap<u32, Box<dyn Any>>>> = Rc::default();
+    let listener = registry
+        .add_listener_local()
+        .global({
+            let (state, bound, registry) = (state.clone(), bound.clone(), registry.clone());
+            move |g| {
+                let Some(props) = g.props else { return };
+                if !state.borrow_mut().graph().add(g.id, &g.type_, props) {
+                    state.borrow_mut().changed();
+                    return;
+                }
+                let kept: Option<Box<dyn Any>> = if g.type_ == ObjectType::Client {
+                    registry.bind::<pw::client::Client, _>(g).ok().map(|c| {
+                        let feed = on_info(&state, g.id, Graph::client_info);
+                        let l = c.add_listener_local().info(move |i| {
+                            let changed = i.change_mask().contains(ClientChangeMask::PROPS);
+                            feed(i.props().filter(|_| changed))
+                        });
+                        Box::new((l.register(), c)) as _
+                    })
+                } else {
+                    registry.bind::<pw::node::Node, _>(g).ok().map(|n| {
+                        let feed = on_info(&state, g.id, Graph::node_info);
+                        let l = n.add_listener_local().info(move |i| {
+                            let changed = i.change_mask().contains(NodeChangeMask::PROPS);
+                            feed(i.props().filter(|_| changed))
+                        });
+                        Box::new((l.register(), n)) as _
+                    })
+                };
+                if let Some(kept) = kept {
+                    bound.borrow_mut().insert(g.id, kept);
+                }
+            }
+        })
+        .global_remove({
+            let state = state.clone();
+            move |id| {
+                bound.borrow_mut().remove(&id);
+                let mut s = state.borrow_mut();
+                s.graph().remove(id);
+                s.changed();
+            }
+        })
+        .register();
+    Ok((listener, registry))
+}
+
+/// The name libpipewire reports as `application.process.binary` for every client this process
+/// opens. It is read from libpipewire's own cache, so it still matches after the executable is
+/// replaced on disk, when `/proc/self/exe` would say "(deleted)".
+fn own_binary() -> Option<String> {
+    // SAFETY: pw_get_prgname returns null or a pointer to libpipewire's static, NUL-terminated
+    // program name, which lives for the whole process.
+    let name = unsafe { pw::sys::pw_get_prgname() };
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: non-null, NUL-terminated and static, as above.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) };
+    name.to_str().ok().map(str::to_owned)
+}
+
+fn snapshot() -> Result<Graph, CaptureError> {
+    let conn = Conn::new()?;
+    let graph = Rc::new(RefCell::new(Graph {
+        own_pid: std::process::id(),
+        own_binary: own_binary(),
+        ..Graph::default()
+    }));
+    let _watch = watch(&conn.core, &graph)?;
+    // The first roundtrip lists the globals, the second brings the info of those it bound.
+    conn.roundtrip()?;
+    conn.roundtrip()?;
+    Ok(graph.take())
+}
+
+pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
+    Ok(snapshot()?.apps())
+}
+
+pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
+    let mut names: Vec<_> = snapshot()?.sources.into_values().collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+fn format_pod() -> Vec<u8> {
+    let mut info = AudioInfoRaw::new();
+    info.set_format(AudioFormat::F32LE);
+    info.set_rate(48_000);
+    info.set_channels(2);
+    let mut position = [0; pw::spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
+    position[0] = pw::spa::sys::SPA_AUDIO_CHANNEL_FL;
+    position[1] = pw::spa::sys::SPA_AUDIO_CHANNEL_FR;
+    info.set_position(position);
+    let obj = Object {
+        type_: pw::spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: pw::spa::param::ParamType::EnumFormat.as_raw(),
+        properties: info.into(),
+    };
+    PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
+        .expect("serializing into a Vec cannot fail")
+        .0
+        .into_inner()
+}
+
+struct Ring {
+    producer: Producer<f32>,
+    dropped: Arc<AtomicU64>,
+}
+
+/// Real-time callback: no locks, no allocation. When the ring is full the newest samples are
+/// dropped, always in whole stereo frames.
+fn on_process(stream: &pw::stream::Stream, ring: &mut Ring) {
+    let Some(mut buffer) = stream.dequeue_buffer() else {
+        return;
+    };
+    let Some(data) = buffer.datas_mut().first_mut() else {
+        return;
+    };
+    let (offset, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
+    let Some(bytes) = data.data() else { return };
+    let end = (offset + size).min(bytes.len());
+    let bytes = &bytes[offset.min(end)..end];
+    let total = (bytes.len() / 4) & !1;
+    let n = ring.producer.slots().min(total) & !1;
+    if let Ok(chunk) = ring.producer.write_chunk_uninit(n) {
+        chunk.fill_from_iter(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b)),
+        );
+    }
+    if total > n {
+        ring.dropped
+            .fetch_add((total - n) as u64, Ordering::Relaxed);
+    }
+}
+
+fn run(
+    target: CaptureTarget,
+    producer: Producer<f32>,
+    dropped: Arc<AtomicU64>,
+    quit: pw::channel::Receiver<()>,
+    ready: &mpsc::Sender<Result<(), CaptureError>>,
+) -> Result<(), CaptureError> {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let own_pid = std::process::id();
+    let own_name = format!(
+        "audiomosh-capture-{own_pid}-{}",
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+
+    let conn = Conn::new()?;
+    let core = &conn.core;
+    let _quit = quit.attach(conn.mainloop.loop_(), {
+        let mainloop = conn.mainloop.clone();
+        move |()| mainloop.quit()
+    });
+
+    let mut props = properties! {
+        "media.type" => "Audio",
+        "media.category" => "Capture",
+        "media.role" => "Music",
+        "node.name" => own_name.as_str(),
+    };
+    let device = match &target {
+        CaptureTarget::Device(d) => {
+            if let Some(name) = d {
+                props.insert("target.object", name.as_str());
+            }
+            true
+        }
+        _ => false,
+    };
+    let stream = pw::stream::StreamBox::new(core, "audiomosh-capture", props)?;
+    let _listener = stream
+        .add_local_listener_with_user_data(Ring { producer, dropped })
+        .process(on_process)
+        .register()?;
+    // Its own listener, so the real-time callback's data is never shared with this one.
+    let _state = stream
+        .add_local_listener::<()>()
+        .state_changed({
+            let mainloop = conn.mainloop.clone();
+            move |_, _, _, new| {
+                // A failed or unconnected stream has lost its node: no buffer will come again.
+                if matches!(new, StreamState::Error(_) | StreamState::Unconnected) {
+                    mainloop.quit();
+                }
+            }
+        })
+        .register()?;
+    let pod = format_pod();
+    let mut params = [Pod::from_bytes(&pod).expect("format_pod builds a valid pod")];
+    let mut flags = pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS;
+    if device {
+        flags |= pw::stream::StreamFlags::AUTOCONNECT;
+    }
+    stream.connect(pw::spa::utils::Direction::Input, None, flags, &mut params)?;
+
+    let graph = Graph {
+        own_name,
+        own_pid,
+        own_binary: own_binary(),
+        ..Graph::default()
+    };
+    let state = Rc::new(RefCell::new(State {
+        graph,
+        links: HashMap::new(),
+        core: core.clone(),
+        target,
+    }));
+    let registry = if device {
+        None
+    } else {
+        Some(watch(core, &state)?)
+    };
+
+    let _ = ready.send(Ok(()));
+    // Runs until `Handle::drop`, until the server goes away, or until the stream loses its node.
+    conn.mainloop.run();
+
+    // Stop following the registry first, or the removal of each link below re-syncs and makes
+    // it again. Links must be gone on the server before `Capture::drop` returns.
+    drop(registry);
+    state.borrow_mut().clear();
+    conn.roundtrip()
+}
+
+pub struct Handle {
+    quit: pw::channel::Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    /// False once the capture thread has ended, as it does when the server goes away or the
+    /// capture stream loses its node.
+    pub fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        let _ = self.quit.send(());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+pub fn open(
+    target: CaptureTarget,
+    producer: Producer<f32>,
+    dropped: Arc<AtomicU64>,
+) -> Result<Handle, CaptureError> {
+    if let CaptureTarget::Device(Some(name)) = &target
+        && !list_input_devices()?.contains(name)
+    {
+        return Err(CaptureError::DeviceNotFound(name.clone()));
+    }
+    let (quit, quit_rx) = pw::channel::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("mosh-capture".into())
+        .spawn(move || {
+            if let Err(e) = run(target, producer, dropped, quit_rx, &ready_tx) {
+                let _ = ready_tx.send(Err(e));
+            }
+        })
+        .map_err(|e| CaptureError::Backend(e.to_string()))?;
+    let handle = Handle {
+        quit,
+        thread: Some(thread),
+    };
+    ready_rx
+        .recv()
+        .map_err(|_| CaptureError::Backend("capture thread exited".into()))??;
+    Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph(ports: &[(u32, u32, bool, Chan)]) -> Graph {
+        let ports = ports
+            .iter()
+            .map(|&(id, node, out, chan)| (id, Port { node, out, chan }))
+            .collect();
+        Graph {
+            ports,
+            ..Graph::default()
+        }
+    }
+
+    #[test]
+    fn only_a_dropped_connection_is_lost() {
+        for e in [libc::EPIPE, libc::ECONNRESET, libc::EPROTO, libc::ENOMEM] {
+            assert!(connection_lost(pw::core::PW_ID_CORE, -e), "{e}");
+            assert!(!connection_lost(5, -e), "{e} on another object");
+        }
+        assert!(!connection_lost(pw::core::PW_ID_CORE, -libc::ENOENT));
+    }
+
+    #[test]
+    fn links_match_channels_and_mono_feeds_both() {
+        // own node 9 has inputs 90 (FL) and 91 (FR); app 1 is stereo, app 2 is mono, app 3 unselected.
+        let g = graph(&[
+            (90, 9, false, Chan::Fl),
+            (91, 9, false, Chan::Fr),
+            (10, 1, true, Chan::Fl),
+            (11, 1, true, Chan::Fr),
+            (20, 2, true, Chan::Mono),
+            (30, 3, true, Chan::Fl),
+            (12, 1, true, Chan::Other),
+        ]);
+        let want = wanted_links(&g, &[1, 2], 9);
+        assert_eq!(
+            want,
+            BTreeSet::from([(10, 90), (11, 91), (20, 90), (20, 91)])
+        );
+    }
+
+    fn props(kv: &[(&str, &str)]) -> pw::properties::PropertiesBox {
+        let mut p = pw::properties::PropertiesBox::new();
+        for &(k, v) in kv {
+            p.insert(k, v);
+        }
+        p
+    }
+
+    // Props below are trimmed from `pw-dump` on a PipeWire 1.6 desktop.
+    fn discord_voice(g: &mut Graph) {
+        let node = props(&[
+            ("client.id", "166"),
+            ("client.api", "pipewire-pulse"),
+            ("application.name", "WEBRTC VoiceEngine"),
+            ("node.name", "WEBRTC VoiceEngine"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        let client = props(&[
+            ("pipewire.sec.pid", "3710"),
+            ("application.name", "WEBRTC VoiceEngine"),
+        ]);
+        let client_info = props(&[
+            ("application.name", "WEBRTC VoiceEngine"),
+            ("application.process.binary", "Discord"),
+            ("application.process.id", "194622"),
+            ("client.api", "pipewire-pulse"),
+            ("pipewire.sec.pid", "3710"),
+        ]);
+        assert!(g.add(166, &ObjectType::Client, client.dict()));
+        assert!(g.add(146, &ObjectType::Node, node.dict()));
+        g.node_info(146, node.dict());
+        g.client_info(166, client_info.dict());
+    }
+
+    /// A native client, here a Proton game, that reports a pid other than its socket's.
+    fn game(g: &mut Graph) {
+        let node = props(&[
+            ("client.id", "200"),
+            ("application.name", "Halo Infinite"),
+            ("node.name", "Halo Infinite"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        let client_info = props(&[
+            ("application.name", "Halo Infinite"),
+            ("application.process.binary", "wine64-preloader"),
+            ("application.process.id", "1"),
+            ("pipewire.sec.pid", "552158"),
+        ]);
+        g.add(202, &ObjectType::Node, node.dict());
+        g.node_info(202, node.dict());
+        g.client_info(200, client_info.dict());
+    }
+
+    fn app(g: &Graph, node: u32) -> AppInfo {
+        g.apps().into_iter().find(|a| a.node == node).unwrap()
+    }
+
+    #[test]
+    fn pulse_stream_takes_pid_and_binary_from_its_client() {
+        let mut g = Graph::default();
+        discord_voice(&mut g);
+        let a = app(&g, 146);
+        assert_eq!(
+            (a.pid, a.binary.as_deref()),
+            (Some(194622), Some("Discord"))
+        );
+    }
+
+    #[test]
+    fn native_stream_takes_its_client_socket_pid() {
+        let mut g = Graph::default();
+        game(&mut g);
+        let a = app(&g, 202);
+        assert_eq!(
+            (a.pid, a.binary.as_deref()),
+            (Some(552158), Some("wine64-preloader"))
+        );
+    }
+
+    /// AudioMosh in a pid namespace: the server reads its host pid, it knows its namespace pid.
+    #[test]
+    fn own_client_is_known_by_either_pid() {
+        let mut g = Graph {
+            own_pid: 3,
+            own_binary: Some("mosh".into()),
+            ..Graph::default()
+        };
+        game(&mut g);
+        let node = props(&[
+            ("client.id", "300"),
+            ("node.name", "AudioMosh"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(301, &ObjectType::Node, node.dict());
+        g.node_info(301, node.dict());
+        let client = props(&[
+            ("pipewire.sec.pid", "9000"),
+            ("application.process.id", "3"),
+            ("application.process.binary", "mosh"),
+        ]);
+        g.client_info(300, client.dict());
+        let nodes: Vec<_> = g.apps().iter().map(|a| a.node).collect();
+        assert_eq!(nodes, [202]);
+    }
+
+    /// A native app under Proton can report a small namespace pid that equals AudioMosh's own.
+    /// Only the socket pid, or the reported pid together with AudioMosh's binary, marks a client
+    /// as own.
+    #[test]
+    fn a_foreign_client_that_reports_our_pid_is_still_an_app() {
+        let mut g = Graph {
+            own_pid: 3,
+            own_binary: Some("mosh".into()),
+            ..Graph::default()
+        };
+        let node = props(&[
+            ("client.id", "300"),
+            ("node.name", "Some Game"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(301, &ObjectType::Node, node.dict());
+        g.node_info(301, node.dict());
+        let client = props(&[
+            ("pipewire.sec.pid", "9000"),
+            ("application.process.id", "3"),
+            ("application.process.binary", "wine64-preloader"),
+        ]);
+        g.client_info(300, client.dict());
+        let nodes: Vec<_> = g.apps().iter().map(|a| a.node).collect();
+        assert_eq!(nodes, [301]);
+    }
+
+    /// One stream from client 300 and its client info, then the listed app nodes.
+    fn apps_with_client(own_binary: Option<&str>, client: &[(&str, &str)]) -> Vec<u32> {
+        let mut g = Graph {
+            own_pid: 3,
+            own_binary: own_binary.map(str::to_owned),
+            ..Graph::default()
+        };
+        let node = props(&[
+            ("client.id", "300"),
+            ("node.name", "Some Stream"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(301, &ObjectType::Node, node.dict());
+        g.node_info(301, node.dict());
+        g.client_info(300, props(client).dict());
+        g.apps().iter().map(|a| a.node).collect()
+    }
+
+    #[test]
+    fn own_client_is_known_by_its_socket_pid_alone() {
+        let client = [
+            ("pipewire.sec.pid", "3"),
+            ("application.process.id", "77"),
+            ("application.process.binary", "other"),
+        ];
+        assert_eq!(apps_with_client(Some("mosh"), &client), [] as [u32; 0]);
+    }
+
+    #[test]
+    fn a_reported_pid_is_not_own_when_our_binary_is_unknown() {
+        let client = [
+            ("pipewire.sec.pid", "9000"),
+            ("application.process.id", "3"),
+            ("application.process.binary", "mosh"),
+        ];
+        assert_eq!(apps_with_client(None, &client), [301]);
+    }
+
+    #[test]
+    fn stream_waits_for_its_client_info() {
+        let mut g = Graph::default();
+        let node = props(&[
+            ("client.id", "200"),
+            ("node.name", "Halo Infinite"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(202, &ObjectType::Node, node.dict());
+        g.node_info(202, node.dict());
+        assert!(g.apps().is_empty());
+    }
+
+    /// The playback half of a module-loopback virtual sink, owned by the PipeWire daemon.
+    fn loopback(g: &mut Graph) {
+        let node = props(&[
+            ("client.id", "37"),
+            ("node.description", "Headphones (Out 3-4)"),
+            ("node.name", "air_headphones.playback"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        let node_info = props(&[
+            ("client.id", "37"),
+            ("node.name", "air_headphones.playback"),
+            ("media.class", "Stream/Output/Audio"),
+            ("node.virtual", "true"),
+            ("node.passive", "true"),
+            ("node.group", "loopback-2329-30"),
+            ("node.link-group", "loopback-2329-30"),
+            ("audio.position", "[ AUX2 AUX3 ]"),
+        ]);
+        let client_info = props(&[
+            ("application.name", "pipewire"),
+            ("application.process.binary", "pipewire"),
+            ("application.process.id", "2329"),
+            ("pipewire.sec.pid", "2329"),
+            ("core.daemon", "true"),
+        ]);
+        assert!(g.add(40, &ObjectType::Node, node.dict()));
+        g.node_info(40, node_info.dict());
+        g.client_info(37, client_info.dict());
+    }
+
+    #[test]
+    fn loopback_playback_is_not_an_app() {
+        let mut g = Graph::default();
+        loopback(&mut g);
+        game(&mut g);
+        let t = CaptureTarget::EverythingExcept(vec![]);
+        assert_eq!(selected(&g.apps(), &t, 100), [202]);
+    }
+
+    #[test]
+    fn stream_waits_for_its_node_info() {
+        let mut g = Graph::default();
+        let node = props(&[
+            ("client.id", "37"),
+            ("node.name", "air_headphones.playback"),
+            ("media.class", "Stream/Output/Audio"),
+        ]);
+        g.add(40, &ObjectType::Node, node.dict());
+        g.client_info(37, props(&[("pipewire.sec.pid", "2329")]).dict());
+        assert!(g.apps().is_empty());
+    }
+
+    #[test]
+    fn default_exclusions_skip_discord_voice() {
+        let mut g = Graph::default();
+        discord_voice(&mut g);
+        game(&mut g);
+        let t = CaptureTarget::EverythingExcept(super::super::default_exclusions());
+        assert_eq!(selected(&g.apps(), &t, 100), [202]);
+    }
+}
+
+/// Live tests need a running PipeWire and WirePlumber. They load a null sink and play into it,
+/// so nothing reaches the speakers, and they touch no stream or link they did not create.
+#[cfg(test)]
+mod live {
+    use super::super::{AppMatch, Capture, open};
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const SINK: &str = "mosh_test_p5b";
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// Null sink and tone players, torn down on drop even when a test fails.
+    struct Rig {
+        module: String,
+        players: Vec<Child>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// Panics when another app captures every new output stream. Discord's screen share with
+    /// audio creates `discord_capture` nodes that link to each new stream, including test
+    /// players on a null sink, so a test tone would reach the owner's Discord call.
+    pub(crate) fn assert_no_foreign_capture() {
+        let dump = Command::new("pw-dump").output().expect("pw-dump");
+        let dump = String::from_utf8_lossy(&dump.stdout);
+        assert!(
+            !dump.contains("\"discord_capture\""),
+            "refusing to play test audio: a Discord screen share with audio is capturing every \
+             output stream (discord_capture nodes exist). Stop the share and rerun."
+        );
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            assert_no_foreign_capture();
+            let out = Command::new("pactl")
+                .args([
+                    "load-module",
+                    "module-null-sink",
+                    &format!("sink_name={SINK}"),
+                ])
+                .output()
+                .expect("pactl");
+            assert!(
+                out.status.success(),
+                "null sink: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let module = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            Rig {
+                module,
+                players: vec![],
+                _lock: lock,
+            }
+        }
+
+        fn play(&mut self, app: &str, hz: f32) {
+            let wav = std::env::temp_dir().join(format!("{app}-{hz}.wav"));
+            let mut bytes = Vec::new();
+            let frames = 48_000u32 * 30;
+            let data_len = frames * 4;
+            bytes.extend(b"RIFF");
+            bytes.extend((36 + data_len).to_le_bytes());
+            bytes.extend(b"WAVEfmt ");
+            bytes.extend(16u32.to_le_bytes());
+            bytes.extend([1, 0, 2, 0]); // PCM, stereo
+            bytes.extend(48_000u32.to_le_bytes());
+            bytes.extend((48_000u32 * 4).to_le_bytes());
+            bytes.extend([4, 0, 16, 0]);
+            bytes.extend(b"data");
+            bytes.extend(data_len.to_le_bytes());
+            for i in 0..frames {
+                let s = ((i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5 * 32767.0)
+                    as i16;
+                bytes.extend(s.to_le_bytes());
+                bytes.extend(s.to_le_bytes());
+            }
+            std::fs::write(&wav, bytes).unwrap();
+            let child = Command::new("pw-play")
+                .args([
+                    "--target",
+                    SINK,
+                    "-P",
+                    &format!("{{ application.name = \"{app}\" }}"),
+                ])
+                .arg(&wav)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("pw-play");
+            self.players.push(child);
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            for p in &mut self.players {
+                let _ = p.kill();
+                let _ = p.wait();
+            }
+            let _ = Command::new("pactl")
+                .args(["unload-module", &self.module])
+                .status();
+        }
+    }
+
+    /// Amplitude of the `hz` component, by the Goertzel recurrence.
+    fn tone(samples: &[f32], hz: f32) -> f32 {
+        let w = std::f32::consts::TAU * hz / 48_000.0;
+        let c = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        for &x in samples {
+            let s = x + c * s1 - s2;
+            s2 = s1;
+            s1 = s;
+        }
+        2.0 * (s1 * s1 + s2 * s2 - c * s1 * s2).max(0.0).sqrt() / samples.len() as f32
+    }
+
+    /// Left channel of two seconds of capture, after a short settle.
+    fn record(cap: &mut Capture) -> Vec<f32> {
+        let mut all = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        while all.len() < 48_000 * 2 * 3 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            cap.read(&mut all);
+        }
+        assert!(all.len() >= 48_000 * 2 * 3, "only {} samples", all.len());
+        all.iter().skip(48_000 * 2).step_by(2).copied().collect()
+    }
+
+    fn wait_for_app(name: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !list_apps().unwrap().iter().any(|a| a.name == name) {
+            assert!(Instant::now() < end, "{name} never appeared");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_app_by_name_holds_its_tone() {
+        let mut rig = Rig::new();
+        rig.play("mosh-test-a", 440.0);
+        wait_for_app("mosh-test-a");
+        let mut cap = open(CaptureTarget::Apps(vec![AppMatch::Name(
+            "mosh-test-a".into(),
+        )]))
+        .unwrap();
+        let left = record(&mut cap);
+        let (peak_hz, peak) = (800..960)
+            .map(|i| i as f32 / 2.0)
+            .map(|hz| (hz, tone(&left, hz)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        println!("peak {peak_hz} Hz at {peak:.3}, dropped {}", cap.dropped());
+        assert!((peak_hz - 440.0).abs() <= 2.0 && peak > 0.2);
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_everything_except_skips_excluded_app() {
+        let mut rig = Rig::new();
+        rig.play("mosh-test-a", 440.0);
+        rig.play("mosh-test-b", 660.0);
+        wait_for_app("mosh-test-a");
+        wait_for_app("mosh-test-b");
+        let mut cap = open(CaptureTarget::EverythingExcept(vec![AppMatch::Name(
+            "mosh-test-a".into(),
+        )]))
+        .unwrap();
+        let left = record(&mut cap);
+        let (a, b) = (tone(&left, 440.0), tone(&left, 660.0));
+        println!(
+            "440 Hz {a:.5}, 660 Hz {b:.5}, ratio {:.1} dB",
+            20.0 * (b / a).log10()
+        );
+        assert!(b > 0.2 && a < b / 31.6);
+    }
+
+    fn linked_into(node_name: &str) -> bool {
+        let out = Command::new("pw-link").arg("-l").output().expect("pw-link");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l.starts_with(node_name) && lines.peek().is_some_and(|n| n.contains("|<-")) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_drop_removes_its_links() {
+        let mut rig = Rig::new();
+        rig.play("mosh-test-a", 440.0);
+        wait_for_app("mosh-test-a");
+        let prefix = format!("audiomosh-capture-{}", std::process::id());
+        let cap = open(CaptureTarget::Apps(vec![AppMatch::Name(
+            "mosh-test-a".into(),
+        )]))
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !linked_into(&prefix) {
+            assert!(Instant::now() < end, "no link appeared");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(cap);
+        let listing = Command::new("pw-link").arg("-l").output().unwrap().stdout;
+        assert!(
+            !String::from_utf8_lossy(&listing).contains(&prefix),
+            "capture ports or links remain"
+        );
+    }
+
+    /// Read-only: lists the session's app streams and creates nothing, so it is safe while
+    /// another app captures every stream.
+    #[test]
+    #[ignore]
+    fn session_apps_have_pids_and_no_virtual_streams() {
+        let apps = super::super::list_apps().unwrap();
+        let picked = selected(
+            &apps,
+            &CaptureTarget::EverythingExcept(super::super::default_exclusions()),
+            std::process::id(),
+        );
+        for a in &apps {
+            println!("{a:?} picked={}", picked.contains(&a.node));
+        }
+        for a in &apps {
+            let pid = a.pid.unwrap_or_else(|| panic!("no pid: {a:?}"));
+            assert!(
+                std::path::Path::new(&format!("/proc/{pid}")).exists(),
+                "pid of a dead process: {a:?}"
+            );
+            // Loopback, filter-chain, echo-cancel and combine-stream outputs re-emit a sink's mix.
+            let info = Command::new("pw-cli")
+                .args(["info", &a.node.to_string()])
+                .output()
+                .expect("pw-cli");
+            assert!(
+                !String::from_utf8_lossy(&info.stdout).contains("node.link-group"),
+                "virtual stream listed: {a:?}"
+            );
+        }
+    }
+}
+
+/// Tests against a private PipeWire daemon with no session manager and no devices, listening in
+/// a temporary runtime dir. Each test reruns itself in a child process whose PipeWire env names
+/// only that dir, so nothing it does can reach the session's graph or play a sound.
+#[cfg(test)]
+mod private {
+    use super::super::{AppMatch, Capture, CaptureTarget, open};
+    use std::io::Write;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    const DIR_VAR: &str = "MOSH_PRIVATE_PIPEWIRE";
+    const CONF: &str = "
+        context.properties = { core.daemon = true core.name = pipewire-0 support.dbus = false }
+        context.spa-libs = {
+            audio.convert.* = audioconvert/libspa-audioconvert
+            support.* = support/libspa-support
+        }
+        context.modules = [
+            { name = libpipewire-module-protocol-native }
+            { name = libpipewire-module-access }
+            { name = libpipewire-module-metadata }
+            { name = libpipewire-module-client-node }
+            { name = libpipewire-module-adapter }
+            { name = libpipewire-module-link-factory }
+        ]";
+
+    /// The private daemon and its runtime dir. Kills the daemon on drop.
+    struct Daemon {
+        child: Child,
+        dir: PathBuf,
+    }
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Arguments that make the test binary run `test` alone.
+    fn only(test: &str) -> [String; 4] {
+        [
+            format!("capture::linux::private::{test}"),
+            "--exact".into(),
+            "--ignored".into(),
+            "--nocapture".into(),
+        ]
+    }
+
+    /// In the test process: reruns `test` in a child pointed at a fresh runtime dir, asserts it
+    /// passed, and returns `None`. In that child: returns the dir.
+    fn private_dir(test: &str) -> Option<PathBuf> {
+        let Some(dir) = std::env::var_os(DIR_VAR).map(PathBuf::from) else {
+            let dir = std::env::temp_dir().join(format!("mosh-pw-{}-{test}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(only(test))
+                .env(DIR_VAR, &dir)
+                .env("XDG_RUNTIME_DIR", &dir)
+                .env("PIPEWIRE_RUNTIME_DIR", &dir)
+                .env("PIPEWIRE_REMOTE", "pipewire-0")
+                .env_remove("PIPEWIRE_CORE")
+                .env_remove("PIPEWIRE_CONFIG_DIR")
+                .status()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(
+                status.success(),
+                "{test} failed against its private PipeWire"
+            );
+            return None;
+        };
+        assert_eq!(
+            std::env::var_os("PIPEWIRE_RUNTIME_DIR"),
+            Some(dir.clone().into())
+        );
+        Some(dir)
+    }
+
+    /// Like `private_dir`, and in the child starts the daemon in the dir and returns it.
+    fn private_daemon(test: &str) -> Option<Daemon> {
+        let dir = private_dir(test)?;
+        let conf = dir.join("private.conf");
+        std::fs::write(&conf, CONF).unwrap();
+        let child = Command::new("pipewire")
+            .arg("-c")
+            .arg(&conf)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("pipewire");
+        let daemon = Daemon { child, dir };
+        until("the private daemon listens", || {
+            UnixStream::connect(daemon.dir.join("pipewire-0")).is_ok()
+        });
+        Some(daemon)
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < end, "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Asserts that `cap` stops on its own within 5 s and that dropping it then returns. The wait
+    /// and the drop run on another thread, so a capture that hangs fails the test, not stalls it.
+    fn stops_on_its_own(cap: Capture) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(5);
+            while cap.is_running() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = tx.send(cap.is_running());
+            drop(cap);
+            let _ = tx.send(false);
+        });
+        assert!(!rx.recv().unwrap(), "the capture still reports it runs");
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "dropping the stopped capture hangs"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn drop_returns_after_server_dies() {
+        let Some(mut daemon) = private_daemon("drop_returns_after_server_dies") else {
+            return;
+        };
+        let cap = open(CaptureTarget::Apps(vec![])).unwrap();
+        assert!(cap.is_running());
+        daemon.child.kill().unwrap();
+        daemon.child.wait().unwrap();
+        stops_on_its_own(cap);
+    }
+
+    /// The server destroys the capture's node, as `pw-cli destroy` or a session manager can.
+    #[test]
+    #[ignore]
+    fn destroyed_node_stops_the_capture() {
+        let Some(_daemon) = private_daemon("destroyed_node_stops_the_capture") else {
+            return;
+        };
+        let cap = open(CaptureTarget::Apps(vec![])).unwrap();
+        let own = format!("audiomosh-capture-{}-0", std::process::id());
+        until("the capture node exists", || node_exists(&own));
+        Command::new("pw-cli")
+            .args(["destroy", &own])
+            .output()
+            .unwrap();
+        until("the capture node is gone", || !node_exists(&own));
+        stops_on_its_own(cap);
+    }
+
+    /// A server whose first message announces more fds than libpipewire takes. libpipewire then
+    /// drops the connection with EPROTO, not EPIPE, and keeps the socket open.
+    #[test]
+    #[ignore]
+    fn malformed_message_stops_the_capture() {
+        let Some(dir) = private_dir("malformed_message_stops_the_capture") else {
+            return;
+        };
+        let server = UnixListener::bind(dir.join("pipewire-0")).unwrap();
+        std::thread::spawn(move || {
+            let (mut sock, _) = server.accept().unwrap();
+            // Header words: object id, opcode and size, seq, fd count. libpipewire takes 1024 fds.
+            let header: Vec<u8> = [0u32, 0, 0, 2000]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            sock.write_all(&header).unwrap();
+            let _ = std::io::copy(&mut sock, &mut std::io::sink());
+        });
+        stops_on_its_own(open(CaptureTarget::Apps(vec![])).unwrap());
+    }
+
+    /// A null sink whose monitor ports put out FL and FR: an app that plays silence. The pw-cli
+    /// child owns it and keeps it while its stdin is open.
+    fn silent_app(name: &str) -> Child {
+        let mut app = Command::new("pw-cli")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        writeln!(
+            app.stdin.as_mut().unwrap(),
+            "create-node adapter {{ factory.name=support.null-audio-sink node.name={name} \
+             media.class=Stream/Output/Audio audio.position=[FL FR] \
+             adapter.auto-port-config={{ mode=dsp monitor=true control=false position=preserve }} }}"
+        )
+        .unwrap();
+        app
+    }
+
+    /// An app stream on a connection of this process, as AudioMosh's own playback makes one. It
+    /// lives as long as the result.
+    fn own_stream(name: &str) -> (pipewire::node::Node, super::Conn) {
+        let conn = super::Conn::new().unwrap();
+        let node = conn
+            .core
+            .create_object::<pipewire::node::Node>(
+                "adapter",
+                &pipewire::properties::properties! {
+                    "factory.name" => "support.null-audio-sink",
+                    "node.name" => name,
+                    "media.class" => "Stream/Output/Audio",
+                    "audio.position" => "[FL FR]",
+                },
+            )
+            .unwrap();
+        conn.roundtrip().unwrap();
+        (node, conn)
+    }
+
+    fn node_exists(name: &str) -> bool {
+        let out = Command::new("pw-cli")
+            .args(["ls", "Node"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("node.name = \"{name}\""))
+    }
+
+    const IN_PID_NAMESPACE: &str = "MOSH_IN_PID_NAMESPACE";
+
+    /// AudioMosh in a pid namespace (firejail, Flatpak, a container) against a daemon outside it.
+    /// The server sees AudioMosh's host pid, while `std::process::id()` is its namespace pid.
+    #[test]
+    #[ignore]
+    fn own_stream_in_a_pid_namespace_is_no_app() {
+        const TEST: &str = "own_stream_in_a_pid_namespace_is_no_app";
+        if std::env::var_os(IN_PID_NAMESPACE).is_none() {
+            let Some(_daemon) = private_daemon(TEST) else {
+                return;
+            };
+            let status = Command::new("unshare")
+                .arg("-Urpf")
+                .arg(std::env::current_exe().unwrap())
+                .args(only(TEST))
+                .env(IN_PID_NAMESPACE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{TEST} failed in its pid namespace");
+            return;
+        }
+        let _own = own_stream("mosh-own");
+        let mut other = silent_app("mosh-other");
+        until("the other app exists", || node_exists("mosh-other"));
+        assert!(node_exists("mosh-own"));
+        let listed: Vec<_> = super::super::list_apps()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        let apps = super::list_apps().unwrap();
+        let picked = super::super::selected(
+            &apps,
+            &CaptureTarget::EverythingExcept(vec![]),
+            std::process::id(),
+        );
+        let picked: Vec<_> = apps
+            .iter()
+            .filter(|a| picked.contains(&a.node))
+            .map(|a| a.name.as_str())
+            .collect();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert_eq!(listed, ["mosh-other"], "apps listed");
+        assert_eq!(picked, ["mosh-other"], "apps everything-except links");
+    }
+
+    fn link_count() -> usize {
+        let out = Command::new("pw-cli")
+            .args(["ls", "Link"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .matches("type PipeWire:Interface:Link")
+            .count()
+    }
+
+    /// Links a silent app into the capture, drops the capture, and counts every link the server
+    /// ever announced. Each link must be made once.
+    // shortcut: catches a relink in about half the runs, upgrade if the shutdown order changes
+    // again. With the watch dropped after the clear, as before 3201ff9, it failed in 17 of 32
+    // runs: the capture asks for both links again every time, but the server makes them only
+    // when it reads the request before the capture hangs up.
+    #[test]
+    #[ignore]
+    fn drop_does_not_relink() {
+        let Some(daemon) = private_daemon("drop_does_not_relink") else {
+            return;
+        };
+        let log = daemon.dir.join("pw-mon.log");
+        let mut mon = Command::new("pw-mon")
+            .arg("-N")
+            .stdout(std::fs::File::create(&log).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut app = silent_app("mosh-silent");
+        until("the app is listed", || {
+            super::list_apps()
+                .unwrap()
+                .iter()
+                .any(|a| a.name == "mosh-silent")
+        });
+        let cap = open(CaptureTarget::Apps(vec![AppMatch::Name(
+            "mosh-silent".into(),
+        )]))
+        .unwrap();
+        // Without a session manager no one gives the capture stream ports, so do it here.
+        let own = format!("audiomosh-capture-{}-0", std::process::id());
+        let config = r#"{ "direction": "Input", "mode": "dsp", "format": { "mediaType": "audio",
+            "mediaSubtype": "raw", "format": "F32P", "rate": 48000, "channels": 2,
+            "position": [ "FL", "FR" ] } }"#;
+        until("the capture has ports", || {
+            let _ = Command::new("pw-cli")
+                .args(["set-param", &own, "PortConfig", config])
+                .output();
+            let inputs = Command::new("pw-link").arg("-i").output().unwrap().stdout;
+            String::from_utf8_lossy(&inputs).contains(&own)
+        });
+        until("both channels are linked", || link_count() == 2);
+        drop(cap);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(link_count(), 0, "links outlive the capture");
+        Command::new("kill")
+            .args(["-INT", &mon.id().to_string()])
+            .status()
+            .unwrap();
+        mon.wait().unwrap();
+        let _ = app.kill();
+        let _ = app.wait();
+        let mut made = 0;
+        let mut added = false;
+        for line in std::fs::read_to_string(&log).unwrap().lines() {
+            if !line.starts_with(char::is_whitespace) {
+                added = line == "added:";
+            } else if added
+                && line
+                    .trim_start()
+                    .starts_with("type: PipeWire:Interface:Link")
+            {
+                made += 1;
+            }
+        }
+        assert_eq!(made, 2, "links made over the test");
+    }
+}
