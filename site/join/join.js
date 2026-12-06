@@ -12,9 +12,8 @@ var DEV_RELEASES = "https://github.com/OneEyeTurner/AudioMosh/releases/tag/dev";
 /** The ticket in a fragment, with or without its "#", lowercased, or null. */
 function ticketFrom(hash) {
   if (typeof hash !== "string") return null;
-  // Stub: anything in the fragment.
   var t = hash.charAt(0) === "#" ? hash.slice(1) : hash;
-  return t ? t.toLowerCase() : null;
+  return TICKET.test(t) ? t.toLowerCase() : null;
 }
 
 /** The deep link that opens AudioMosh, or AudioMosh Dev, with `ticket`. */

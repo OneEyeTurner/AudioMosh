@@ -39,9 +39,10 @@ pub fn schemes(plugins: &serde_json::Value) -> Vec<String> {
 /// The link in a process's arguments. Only the program followed by exactly one URL with one of
 /// `schemes` counts; anything else is not a link and is ignored.
 pub fn link_in_args<'a>(args: &'a [String], schemes: &[String]) -> Option<&'a str> {
-    // Stub: the last argument, whatever it is.
-    let _ = schemes;
-    args.last().map(String::as_str)
+    match args {
+        [_program, link] if has_scheme(link, schemes) => Some(link),
+        _ => None,
+    }
 }
 
 /// Whether `s` is a URL with one of `schemes`, in either case.
@@ -128,9 +129,13 @@ impl Inbox {
             ticket,
             at_ms: now_ms,
         };
-        // Stub: every link replaces the pending invite.
-        self.pending = Some(invite);
-        Arrived::Pending
+        if self.pending.is_none() {
+            self.pending = Some(invite);
+            Arrived::Pending
+        } else {
+            self.offered = Some(invite);
+            Arrived::Offered
+        }
     }
 
     /// Keeps the invite `id` names, the pending one or the one offered, and drops the other.
@@ -170,16 +175,25 @@ impl Inbox {
 
     /// Whether to bring the window to the front now.
     pub fn raise(&mut self, now_ms: u64) -> bool {
-        // Stub: always.
-        self.raised_ms = Some(now_ms);
-        true
+        let ok = self
+            .raised_ms
+            .is_none_or(|t| now_ms.saturating_sub(t) >= RAISE_GAP_MS);
+        if ok {
+            self.raised_ms = Some(now_ms);
+        }
+        ok
     }
 
     /// The pending invite lapses after [`LAPSE_MS`], and an offer with it: a link nobody chose
     /// never becomes the invite on its own.
     fn lapse(&mut self, now_ms: u64) {
-        // Stub: nothing lapses.
-        let _ = now_ms;
+        let old = |i: &Invite| now_ms.saturating_sub(i.at_ms) >= LAPSE_MS;
+        if self.pending.as_ref().is_some_and(old) {
+            self.clear();
+        }
+        if self.offered.as_ref().is_some_and(old) {
+            self.offered = None;
+        }
     }
 }
 

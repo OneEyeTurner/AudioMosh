@@ -13,10 +13,9 @@ export const INVALID_LINK = "That invite link is not valid.";
 
 /** What to tell the user about a link that arrived, given where the app is. */
 export function linkMessage(arrived: Arrived, phase: "lobby" | "connecting" | "room"): { text: string; kind: "error" | "info" } | null {
-  // Stub: says nothing.
-  void arrived;
-  void phase;
-  return null;
+  if (arrived === "invalid") return { text: INVALID_LINK, kind: "error" };
+  if (arrived === "same" || phase === "lobby") return null;
+  return { text: "You opened an invite link. Leave this room to use it.", kind: "info" };
 }
 
 /** "21:04" in the user's locale. */
@@ -26,8 +25,5 @@ export function clock(ms: number): string {
 
 /** Whether a click lands too soon after the invites changed. */
 export function tooSoon(changedAt: number, now: number): boolean {
-  // Stub: never.
-  void changedAt;
-  void now;
-  return false;
+  return now - changedAt < CLICK_GUARD_MS;
 }

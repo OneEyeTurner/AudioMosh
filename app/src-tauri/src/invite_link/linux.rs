@@ -11,8 +11,24 @@ use std::process::{Command, Stdio};
 /// is written as four and `"`, `` ` `` and `$` as two backslashes and the character. A `%` is
 /// doubled, so it is not a field code.
 pub fn exec_arg(path: &str) -> Option<String> {
-    // Stub: quoted, not escaped.
-    Some(format!("\"{path}\""))
+    if !path.starts_with('/') || path.chars().any(char::is_control) {
+        return None;
+    }
+    let mut q = String::with_capacity(path.len() + 2);
+    q.push('"');
+    for c in path.chars() {
+        match c {
+            '"' | '`' | '$' => {
+                q.push_str(r"\\");
+                q.push(c);
+            }
+            '\\' => q.push_str(r"\\\\"),
+            '%' => q.push_str("%%"),
+            c => q.push(c),
+        }
+    }
+    q.push('"');
+    Some(q)
 }
 
 /// The desktop entry's file name. It carries the identifier, so AudioMosh and AudioMosh Dev each
