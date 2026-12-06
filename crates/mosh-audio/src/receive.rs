@@ -266,6 +266,7 @@ mod tests {
     use crate::codec::testutil::*;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
+    use mosh_core::playout::TRIM_AFTER;
 
     /// A mixer subscribed to `KEY`.
     fn keyed_mixer() -> Mixer {
@@ -452,10 +453,9 @@ mod tests {
 
     #[test]
     fn playout_delay_returns_near_baseline_after_a_stall_flush() {
-        // Each stall ends at frame END. The longest backlog takes about 170 ms to arrive and `pop` trims what is left
-        // a second later, so the first burst comes 1.6 s after the stall and another 1 s after that.
         const END: usize = 120;
-        let bursts = [END + 80, END + 130];
+        let settled = END + 30 + TRIM_AFTER as usize;
+        let bursts = [settled, settled + TRIM_AFTER as usize];
         let (base, _) = burst_delays(&bursts, 0..0, 0..0);
         // 0.2 s drains the queue. 0.6 s and 1 s run it dry, then refill it from their own backlog.
         for held in [10, 30, 50] {
@@ -474,14 +474,16 @@ mod tests {
 
     #[test]
     fn a_render_catch_up_after_a_pause_skips_nothing() {
-        // The mix thread renders nothing for 100 ms at 3 s, then the blocks it owes at once, as `mix_loop` refills
-        // the device ring.
         let pkts = packets(300, 0.0, 10.0, 3);
         let mut mixer = keyed_mixer();
         let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
-        let mut next = 0;
+        let (mut next, owed) = (0, 300..310);
         for b in 0..500 {
-            let now = ((b + 1) as f64 * 10.0).max(if b >= 300 { 3_100.0 } else { 0.0 });
+            let now = if owed.contains(&b) {
+                3_100.0
+            } else {
+                (b + 1) as f64 * 10.0
+            };
             while next < pkts.len() && pkts[next].0 <= now {
                 mixer.push_packet(KEY, pkts[next].1, pkts[next].2.clone());
                 next += 1;

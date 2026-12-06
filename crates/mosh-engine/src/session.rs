@@ -33,8 +33,6 @@ const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
 /// The WAV header and the stats refresh this often.
 const SYNC_EVERY_BLOCKS: u64 = 10;
-/// The longest a WAV writer behind its clock holds a command for its block. Older commands apply at once, so a writer
-/// slower than real time holds at most this much.
 const WAV_MAX_LAG: Duration = Duration::from_secs(5);
 const SUBSCRIBE_RETRY: Duration = Duration::from_millis(100);
 const PUBLISH_WAIT: Duration = Duration::from_secs(3);
@@ -628,8 +626,8 @@ mod tests {
         assert!(gone && streams.is_empty(), "the late packet made a player");
     }
 
-    /// Runs `wav_loop` on a clock that started `lag` ago, with one packet per 20 ms stamped over that time and a
-    /// 440 Hz burst in the one at 1 s. Returns where the burst starts in the file, in ms.
+    const BURST_AT_MS: u32 = 1_000;
+
     fn late_wav_onset(lag: Duration) -> Option<f64> {
         let path = std::env::temp_dir().join(format!(
             "mosh-lag-{}-{}.wav",
@@ -644,10 +642,11 @@ mod tests {
         let mut sender = Sender::new(0);
         for k in 0..lag.as_millis() as u32 / 20 {
             let at = start + Duration::from_millis(20) * k;
+            let gain = if k * 20 == BURST_AT_MS { 0.5 } else { 0.0 };
             let pcm: Vec<f32> = (0..FRAME_SAMPLES)
                 .flat_map(|i| {
                     let phase = i as f32 * 440.0 / SAMPLE_RATE as f32 * std::f32::consts::TAU;
-                    [if k == 50 { phase.sin() * 0.5 } else { 0.0 }; CHANNELS]
+                    [phase.sin() * gain; CHANNELS]
                 })
                 .collect();
             sender.push(&pcm, |seq, p| {
@@ -685,19 +684,21 @@ mod tests {
     fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
         // The clock started 2 s ago, so the thread renders its first 200 blocks at once.
         let onset = late_wav_onset(Duration::from_secs(2));
-        let on_time = 1_000.0 + TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
+        let on_time =
+            f64::from(BURST_AT_MS) + TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
         assert!(
             onset.is_some_and(|ms| (ms - on_time).abs() <= 50.0),
-            "burst sent at 1000 ms played at {onset:?} ms"
+            "burst sent at {BURST_AT_MS} ms played at {onset:?} ms"
         );
     }
 
     #[test]
     fn a_wav_thread_far_behind_its_clock_stops_holding_packets_back() {
-        // The burst is older than `WAV_MAX_LAG` when the thread starts, so it reaches the mixer with the packets
-        // around it and is skipped as a backlog.
         let onset = late_wav_onset(WAV_MAX_LAG + Duration::from_secs(2));
-        assert_eq!(onset, None, "the burst played at {onset:?} ms");
+        assert_eq!(
+            onset, None,
+            "the writer held back a burst older than WAV_MAX_LAG until {onset:?} ms"
+        );
     }
 
     #[test]
