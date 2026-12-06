@@ -37,6 +37,7 @@
     "allow-set-settings",
     "allow-reset-settings",
     "allow-open-page",
+    "allow-set-discord-presence",
     "dialog:allow-open",
     "updater:default",
     "process:allow-restart",

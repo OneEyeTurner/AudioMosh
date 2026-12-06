@@ -7,6 +7,7 @@ mod e2e;
 mod handoff;
 mod links;
 mod settings;
+mod presence;
 mod update;
 mod view;
 
@@ -15,6 +16,9 @@ use std::time::Duration;
 use tauri::{Manager, RunEvent};
 
 const EXIT_WAIT: Duration = Duration::from_secs(3);
+/// Discord clears the presence on its own once the app's connection closes, so the explicit clear
+/// gets less time than the room.
+const PRESENCE_WAIT: Duration = Duration::from_secs(1);
 
 /// `invoke_handler` replaces any earlier handler, so debug builds add their hooks to this one list.
 macro_rules! handler {
@@ -47,6 +51,7 @@ macro_rules! handler {
             settings::set_settings,
             settings::reset_settings,
             links::open_page,
+            presence::set_discord_presence,
             $($extra),*
         ]
     };
@@ -69,6 +74,9 @@ fn main() {
                 now,
             ));
             handoff::setup(app.handle());
+            // Off until the UI sends the user's setting, and without a task in a build that has
+            // no Discord application id.
+            app.manage(presence::Presence::start());
             Ok(())
         });
     // An install that cannot update itself never loads the updater, so no call can reach it.
@@ -91,8 +99,15 @@ fn main() {
             // join that is still connecting holds the room slot for up to 25 s, so give up early.
             if let RunEvent::Exit = event {
                 let state = app.state::<commands::AppState>();
+                let presence = app.try_state::<presence::Presence>();
                 tauri::async_runtime::block_on(async {
-                    let _ = tokio::time::timeout(EXIT_WAIT, commands::close_room(&state)).await;
+                    let room = tokio::time::timeout(EXIT_WAIT, commands::close_room(&state));
+                    let discord = async {
+                        if let Some(p) = presence {
+                            let _ = tokio::time::timeout(PRESENCE_WAIT, p.close()).await;
+                        }
+                    };
+                    let _ = tokio::join!(room, discord);
                 });
             }
         });

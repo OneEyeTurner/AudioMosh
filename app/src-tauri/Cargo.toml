@@ -20,7 +20,9 @@ mosh-core.workspace = true
 mosh-audio.workspace = true
 mosh-engine.workspace = true
 serde.workspace = true
-tokio.workspace = true
+# `net` and `io-util` for the Discord presence socket. iroh enables both already.
+tokio = { workspace = true, features = ["net", "io-util"] }
+rand.workspace = true
 anyhow.workspace = true
 # `generate_context!` writes the `plugins` config from tauri.conf.json as serde_json values.
 serde_json = "1"

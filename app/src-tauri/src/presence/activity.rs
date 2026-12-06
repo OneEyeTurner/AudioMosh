@@ -1,0 +1,351 @@
+//! What AudioMosh shows on a Discord profile, decided from the room alone. No I/O and no clock:
+//! the caller passes the time the member joined and the random party id.
+//!
+//! The payload holds fixed text, numbers and a party id that is random per room session. No
+//! ticket, room secret, peer id, name, source label or track title has a field to go into.
+
+use mosh_core::ids::MemberIdx;
+use mosh_core::room::{HOST_IDX, Mode, RoomState};
+use mosh_core::wire::MAX_MEMBERS;
+use serde::Serialize;
+
+pub const DETAILS: &str = "Moshing with friends";
+/// The name of the art asset in the Discord Developer Portal (`docs/discord.md`).
+pub const LOGO_ASSET: &str = "logo";
+pub const LOGO_TEXT: &str = "AudioMosh";
+pub const BUTTON_LABEL: &str = "Get AudioMosh";
+pub const BUTTON_URL: &str = "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
+
+/// What the room plays: live shares (Open, Elected, Round robin) or the shared queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plays {
+    Live,
+    Queue,
+}
+
+/// The room as presence sees it: a role, a mode and a head count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InRoom {
+    party: u128,
+    joined_ms: u64,
+    hosting: bool,
+    plays: Plays,
+    members: usize,
+}
+
+impl InRoom {
+    /// `party` is a fresh random value for this room session, never derived from the ticket.
+    /// `joined_ms` is when this member entered the room, in Unix milliseconds.
+    pub fn new(party: u128, joined_ms: u64, me: MemberIdx, room: &RoomState) -> Self {
+        let mut r = Self {
+            party,
+            joined_ms,
+            hosting: me == HOST_IDX,
+            plays: Plays::Live,
+            members: 1,
+        };
+        r.follow(room);
+        r
+    }
+
+    /// Takes the head count and the mode from a new snapshot. True when either changed.
+    pub fn follow(&mut self, room: &RoomState) -> bool {
+        let plays = match room.mode {
+            Mode::Queue => Plays::Queue,
+            Mode::Open | Mode::Elected | Mode::RoundRobin { .. } => Plays::Live,
+        };
+        // This member counts itself, and the wire format caps a room at MAX_MEMBERS.
+        let members = room.members.len().clamp(1, MAX_MEMBERS);
+        let changed = (plays, members) != (self.plays, self.members);
+        self.plays = plays;
+        self.members = members;
+        changed
+    }
+
+    pub fn party(&self) -> u128 {
+        self.party
+    }
+}
+
+/// Discord's activity object, as `SET_ACTIVITY` takes it. Every string is a constant except the
+/// party id, which is 32 hex digits of a random number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Activity {
+    details: &'static str,
+    state: &'static str,
+    timestamps: Timestamps,
+    assets: Assets,
+    party: Party,
+    buttons: [Button; 1],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Timestamps {
+    /// Unix milliseconds. Discord counts the elapsed time up from it.
+    start: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Assets {
+    large_image: &'static str,
+    large_text: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Party {
+    id: String,
+    /// Members in the room, and the most it can hold. Discord shows "(3 of 16)".
+    size: [usize; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Button {
+    label: &'static str,
+    url: &'static str,
+}
+
+fn state_text(hosting: bool, plays: Plays) -> &'static str {
+    match (hosting, plays) {
+        (true, Plays::Live) => "Hosting · Live",
+        (true, Plays::Queue) => "Hosting · Queue",
+        (false, Plays::Live) => "Listening · Live",
+        (false, Plays::Queue) => "Listening · Queue",
+    }
+}
+
+/// The activity to show, or `None` to show nothing: the setting is off, or there is no room.
+pub fn activity(enabled: bool, room: Option<&InRoom>) -> Option<Activity> {
+    let room = room.filter(|_| enabled)?;
+    Some(Activity {
+        details: DETAILS,
+        state: state_text(room.hosting, room.plays),
+        timestamps: Timestamps {
+            start: room.joined_ms,
+        },
+        assets: Assets {
+            large_image: LOGO_ASSET,
+            large_text: LOGO_TEXT,
+        },
+        party: Party {
+            id: format!("{:032x}", room.party),
+            size: [room.members, MAX_MEMBERS],
+        },
+        buttons: [Button {
+            label: BUTTON_LABEL,
+            url: BUTTON_URL,
+        }],
+    })
+}
+
+/// True for a Discord application id: a snowflake of 17 to 20 digits. The placeholder is not one,
+/// so a build without a real id never talks to Discord.
+pub fn is_app_id(id: &str) -> bool {
+    (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mosh_core::ids::{PeerId, SourceId};
+    use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join};
+
+    const PARTY: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+    const JOINED: u64 = 1_765_000_000_000;
+
+    /// A room whose every peer string is distinctive, so a leak would show in the payload.
+    fn room() -> (RoomState, MemberIdx) {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([0xab; 32]), "HostNameAda".into()).unwrap();
+        let guest = join(&mut s, PeerId([0xcd; 32]), "GuestNameBo".into()).unwrap();
+        let info = SourceInfo {
+            label: "LabelSpotify".into(),
+            kind: SourceKind::Apps,
+        };
+        apply(&mut s, guest, Intent::Publish(SourceId(0), info), 0).unwrap();
+        let song = Intent::Enqueue {
+            title: "TitleSecretSong".into(),
+            duration_ms: Some(1000),
+        };
+        apply(&mut s, guest, song, 0).unwrap();
+        assert_eq!(host, HOST_IDX);
+        (s, guest)
+    }
+
+    fn json(a: &Activity) -> serde_json::Value {
+        serde_json::to_value(a).unwrap()
+    }
+
+    fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(o) => {
+                // Keys are fixed by the struct, but check them too.
+                for (k, v) in o {
+                    out.push(k.clone());
+                    strings(v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn nothing_shows_while_the_setting_is_off_or_outside_a_room() {
+        let (s, me) = room();
+        let r = InRoom::new(PARTY, JOINED, me, &s);
+        assert_eq!(activity(false, Some(&r)), None);
+        assert_eq!(activity(true, None), None);
+        assert_eq!(activity(false, None), None);
+        assert!(activity(true, Some(&r)).is_some());
+    }
+
+    #[test]
+    fn the_payload_has_the_documented_shape() {
+        let (s, _) = room();
+        let r = InRoom::new(PARTY, JOINED, HOST_IDX, &s);
+        let v = json(&activity(true, Some(&r)).unwrap());
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "details": "Moshing with friends",
+                "state": "Hosting · Live",
+                "timestamps": { "start": JOINED },
+                "assets": { "large_image": "logo", "large_text": "AudioMosh" },
+                "party": { "id": "0123456789abcdeffedcba9876543210", "size": [2, 16] },
+                "buttons": [{
+                    "label": "Get AudioMosh",
+                    "url": "https://github.com/OneEyeTurner/AudioMosh/releases/latest"
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn the_state_names_the_role_and_what_plays() {
+        let (mut s, guest) = room();
+        let mut r = InRoom::new(PARTY, JOINED, guest, &s);
+        let state = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["state"].clone();
+        assert_eq!(state(&r), "Listening · Live");
+        apply(&mut s, HOST_IDX, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        assert!(r.follow(&s));
+        assert_eq!(state(&r), "Listening · Queue");
+        let host = InRoom::new(PARTY, JOINED, HOST_IDX, &s);
+        assert_eq!(state(&host), "Hosting · Queue");
+        // Elected and round robin play live shares too.
+        apply(&mut s, HOST_IDX, Intent::SetMode(ModeKind::Elected), 0).unwrap();
+        assert!(r.follow(&s));
+        assert_eq!(state(&r), "Listening · Live");
+        let rr = ModeKind::RoundRobin { turn_ms: 60_000 };
+        apply(&mut s, HOST_IDX, Intent::SetMode(rr), 0).unwrap();
+        assert!(!r.follow(&s), "round robin is still live");
+    }
+
+    #[test]
+    fn the_party_size_follows_the_head_count() {
+        let (mut s, guest) = room();
+        let mut r = InRoom::new(PARTY, JOINED, guest, &s);
+        let size = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["party"]["size"].clone();
+        assert_eq!(size(&r), serde_json::json!([2, 16]));
+        join(&mut s, PeerId([0x11; 32]), "third".into()).unwrap();
+        assert!(r.follow(&s));
+        assert_eq!(size(&r), serde_json::json!([3, 16]));
+        // A snapshot that changes only names, labels or the queue changes nothing shown.
+        let song = Intent::Enqueue {
+            title: "another".into(),
+            duration_ms: None,
+        };
+        apply(&mut s, guest, song, 0).unwrap();
+        assert!(!r.follow(&s));
+    }
+
+    #[test]
+    fn no_peer_string_or_id_reaches_the_payload() {
+        let (s, guest) = room();
+        let ticketish = "mosh1abcdefghijklmnop";
+        for me in [HOST_IDX, guest] {
+            let r = InRoom::new(PARTY, JOINED, me, &s);
+            let a = activity(true, Some(&r)).unwrap();
+            let text = serde_json::to_string(&a).unwrap();
+            let mut leaks = vec![ticketish.to_owned(), "mosh1".into()];
+            for m in s.members.values() {
+                leaks.push(m.name.clone());
+                leaks.push(m.peer.0.iter().map(|b| format!("{b:02x}")).collect());
+                leaks.push(m.peer.0[..4].iter().map(|b| format!("{b:02x}")).collect());
+                leaks.extend(m.sources.values().map(|i| i.label.clone()));
+            }
+            leaks.extend(s.queue.iter().map(|e| e.title.clone()));
+            for leak in &leaks {
+                assert!(!text.contains(leak.as_str()), "{leak} leaked into {text}");
+            }
+            // Stronger: every string is a known constant or the party id.
+            let party = format!("{PARTY:032x}");
+            let allowed = [
+                DETAILS,
+                "Hosting · Live",
+                "Listening · Live",
+                LOGO_ASSET,
+                LOGO_TEXT,
+                BUTTON_LABEL,
+                BUTTON_URL,
+                party.as_str(),
+            ];
+            let keys = [
+                "details",
+                "state",
+                "timestamps",
+                "start",
+                "assets",
+                "large_image",
+                "large_text",
+                "party",
+                "id",
+                "size",
+                "buttons",
+                "label",
+                "url",
+            ];
+            let mut all = Vec::new();
+            strings(&json(&a), &mut all);
+            for s in all {
+                assert!(
+                    allowed.contains(&s.as_str()) || keys.contains(&s.as_str()),
+                    "unexpected string {s:?} in {text}"
+                );
+            }
+            // No join secret, match secret or instance flag: nothing that lets anyone in.
+            assert!(
+                !text.contains("secret") && !text.contains("instance"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_party_id_is_the_random_value_alone() {
+        let (s, guest) = room();
+        let a = InRoom::new(1, JOINED, guest, &s);
+        let b = InRoom::new(2, JOINED, guest, &s);
+        let id = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["party"]["id"].clone();
+        assert_eq!(id(&a), "00000000000000000000000000000001");
+        assert_ne!(id(&a), id(&b));
+        assert_eq!(a.party(), 1);
+    }
+
+    #[test]
+    fn only_a_snowflake_counts_as_an_app_id() {
+        assert!(is_app_id("1234567890123456789"));
+        assert!(is_app_id("12345678901234567"));
+        assert!(!is_app_id(super::super::DISCORD_APP_ID));
+        for bad in [
+            "",
+            "0",
+            "1234",
+            "12345678901234567890123",
+            "12345678901234567a",
+            " 1234567890123456789",
+        ] {
+            assert!(!is_app_id(bad), "{bad:?}");
+        }
+    }
+}

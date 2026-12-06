@@ -50,6 +50,8 @@ export interface AppInfo {
   os: string;
   discordShare: boolean;
   handoff: { apps: HandoffSupport; everything: HandoffSupport };
+  /** This build can show AudioMosh on a Discord profile: it has a Discord application id. */
+  discordPresence: boolean;
 }
 export interface AppEntry { name: string; binary: string | null }
 export interface Joined { ticket: string; room: RoomView }
@@ -109,6 +111,8 @@ export const leaveRoom = () => call<void>("leave_room");
 export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | null) =>
   call<number>("share", { spec, label, handoff });
 export const setHandoff = (source: number, policy: HandoffPolicy) => call<void>("set_handoff", { source, policy });
+/** "Show AudioMosh on my Discord profile". The backend starts with it off. */
+export const setDiscordPresence = (enabled: boolean) => call<void>("set_discord_presence", { enabled });
 export const stopShare = (source: number) => call<void>("stop_share", { source });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>
