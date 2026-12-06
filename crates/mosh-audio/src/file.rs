@@ -40,9 +40,7 @@ pub struct FileSource {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track: u32,
-    /// Native rate and channel count, from the first decoded buffer.
-    rate: u32,
-    channels: usize,
+    native: Option<(u32, usize)>,
     resample: Option<Resample>,
     title: String,
     duration_ms: Option<u32>,
@@ -79,7 +77,9 @@ impl FileSource {
             .sample_rate
             .filter(|&r| r > 0)
             .zip(track.num_frames)
-            .and_then(|(rate, frames)| u32::try_from(frames * 1000 / u64::from(rate)).ok());
+            .and_then(|(rate, frames)| {
+                u32::try_from(frames.checked_mul(1000)? / u64::from(rate)).ok()
+            });
         let track = track.id;
         let tagged = format
             .metadata()
@@ -103,8 +103,7 @@ impl FileSource {
             format,
             decoder,
             track,
-            rate: 0,
-            channels: 0,
+            native: None,
             resample: None,
             title,
             duration_ms,
@@ -172,15 +171,21 @@ impl FileSource {
             if buf.frames() == 0 {
                 continue;
             }
-            let (rate, channels) = (buf.spec().rate(), buf.spec().channels().count());
-            if self.channels == 0 {
-                (self.rate, self.channels) = (rate, channels);
-                if rate != SAMPLE_RATE {
-                    self.resample = Some(Resample::new(rate)?);
+            let spec = (buf.spec().rate(), buf.spec().channels().count());
+            let native = match self.native {
+                Some(native) => native,
+                None => {
+                    let rate = spec.0;
+                    if !RATE_RANGE.contains(&rate) {
+                        return Err(FileError::Rate(rate));
+                    }
+                    if rate != SAMPLE_RATE {
+                        self.resample = Some(Resample::new(rate)?);
+                    }
+                    *self.native.insert(spec)
                 }
-            }
-            if (rate, channels) != (self.rate, self.channels) || channels == 0 {
-                // A file that changes format mid-stream ends here.
+            };
+            if spec != native || spec.1 == 0 {
                 self.finish();
                 return Err(DecodeError::Unsupported("the format changes mid-stream").into());
             }
