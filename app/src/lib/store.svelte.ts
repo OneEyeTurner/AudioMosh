@@ -248,9 +248,11 @@ class RoomStore {
     });
     if (!ok) return false;
     if (this.phase === "lobby") this.name = this.#defaultName;
-    if (this.phase === "room" && prevOutput !== this.output) {
+    // What Rust saved: a save queued after the reset may still show on screen.
+    const output = this.#saved.output;
+    if (this.phase === "room" && prevOutput !== output) {
       try {
-        await api.setOutput(this.output);
+        await api.setOutput(output);
       } catch (e) {
         this.#fail(e);
       }

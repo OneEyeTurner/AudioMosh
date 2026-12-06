@@ -40,7 +40,11 @@
     aria-invalid={error ? "true" : undefined}
     aria-describedby={error ? "settings-name-error settings-name-help" : "settings-name-help"}
     onfocus={() => (typing = true)}
-    onblur={() => (typing = false)}
+    onblur={() => {
+      // A save that failed while the field had focus leaves the saved name to show.
+      typing = false;
+      if (!error) draft = store.settings.name;
+    }}
     onchange={commit}
   />
   {#if error}<p class="field-error" id="settings-name-error" role="alert" data-testid="settings-name-error"><bdi>{error}</bdi></p>{/if}

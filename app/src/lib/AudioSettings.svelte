@@ -115,7 +115,11 @@
           aria-describedby={turnError ? "settings-turn-error" : undefined}
           bind:value={turn}
           onfocus={() => (typingTurn = true)}
-          onblur={() => (typingTurn = false)}
+          onblur={() => {
+            // A save that failed while the field had focus leaves the saved length to show.
+            typingTurn = false;
+            if (!turnError) turn = store.settings.turnSec;
+          }}
           onchange={saveTurn}
         />
         <span class="muted">s</span>
