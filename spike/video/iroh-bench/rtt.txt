@@ -1,0 +1,7 @@
+max_datagram_size on loopback: Some(1162)
+stream rtt 1100 B: n=400 mean=0.14ms p50=0.13ms p90=0.16ms p99=0.20ms max=6.15ms
+stream rtt 10000 B: n=400 mean=0.20ms p50=0.19ms p90=0.24ms p99=0.29ms max=0.57ms
+stream rtt 40000 B: n=400 mean=0.26ms p50=0.26ms p90=0.30ms p99=0.36ms max=1.05ms
+stream rtt 150000 B: n=400 mean=0.56ms p50=0.56ms p90=0.64ms p99=0.72ms max=0.87ms
+stream rtt 500000 B: n=400 mean=1.55ms p50=1.53ms p90=1.73ms p99=2.10ms max=17.32ms
+datagram rtt 1100 B: n=1000 mean=0.11ms p50=0.10ms p90=0.13ms p99=0.19ms max=1.73ms

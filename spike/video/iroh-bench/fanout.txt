@@ -1,0 +1,12 @@
+fanout trace=movie720.trace viewers=7 frames=600 in_kbps=2377 host_out_mbps=16.6 delivered=4200/4200 host_cpu=2.8% of one core over 20.5s
+  all frames sender->viewer: n=4200 mean=0.77ms p50=0.73ms p90=0.96ms p99=2.11ms max=7.87ms
+  frames > 31341 B (keyframes): n=70 mean=1.23ms p50=1.22ms p90=1.61ms p99=1.81ms max=1.85ms
+fanout trace=movie720.trace viewers=15 frames=600 in_kbps=2377 host_out_mbps=35.7 delivered=9000/9000 host_cpu=4.1% of one core over 20.5s
+  all frames sender->viewer: n=9000 mean=0.93ms p50=0.88ms p90=1.16ms p99=2.03ms max=13.07ms
+  frames > 31341 B (keyframes): n=150 mean=1.67ms p50=1.54ms p90=2.53ms p99=3.12ms max=3.23ms
+fanout trace=movie1080.trace viewers=7 frames=600 in_kbps=4281 host_out_mbps=30.0 delivered=4200/4200 host_cpu=3.3% of one core over 20.5s
+  all frames sender->viewer: n=4200 mean=0.87ms p50=0.83ms p90=1.10ms p99=2.37ms max=4.25ms
+  frames > 57141 B (keyframes): n=63 mean=1.75ms p50=1.63ms p90=2.46ms p99=2.78ms max=2.81ms
+fanout trace=movie1080.trace viewers=15 frames=600 in_kbps=4281 host_out_mbps=64.2 delivered=9000/9000 host_cpu=4.5% of one core over 20.5s
+  all frames sender->viewer: n=9000 mean=1.00ms p50=0.98ms p90=1.30ms p99=2.37ms max=4.85ms
+  frames > 57141 B (keyframes): n=135 mean=2.47ms p50=2.31ms p90=4.15ms p99=4.76ms max=4.85ms

@@ -1,0 +1,9 @@
+source,res,usage,threads,result,psnr_y
+screen,1280x720,screen,1,frames=300 enc_fps=160.8 kbps=741,38.753452
+screen,1280x720,screen,4,frames=300 enc_fps=167.1 kbps=741,38.753452
+screen,1920x1080,screen,1,frames=300 enc_fps=66.9 kbps=1426,39.938689
+screen,1920x1080,screen,4,frames=300 enc_fps=60.5 kbps=1426,39.938689
+movie,1280x720,camera,1,frames=300 enc_fps=165.7 kbps=1979,41.674898
+movie,1280x720,camera,4,frames=300 enc_fps=137.2 kbps=1979,41.674898
+movie,1920x1080,camera,1,frames=300 enc_fps=70.4 kbps=3554,41.825928
+movie,1920x1080,camera,4,frames=300 enc_fps=61.3 kbps=3554,41.825928

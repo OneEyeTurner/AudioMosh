@@ -1,0 +1,11 @@
+[package]
+name = "oh264bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so the AudioMosh workspace never builds it.
+[workspace]
+
+[dependencies]
+openh264 = "=0.9.10"

@@ -1,0 +1,21 @@
+libEGL warning: DRI3 error: Could not get DRI3 device
+libEGL warning: Ensure your X server supports DRI3 to get accelerated rendering
+{"k": "features", "v": [{"id": "DetachableMediaSource", "default": false, "status": "developer", "now": false}, {"id": "ManagedMediaSource", "default": true, "status": "mature", "now": true}, {"id": "MediaSource", "default": true, "status": "embedder", "now": true}, {"id": "MediaStreamTrackProcessing", "default": false, "status": "mature", "now": false}, {"id": "WebCodecsAV1", "default": true, "status": "preview", "now": true}, {"id": "WebCodecsAudio", "default": true, "status": "stable", "now": true}, {"id": "WebCodecsHEVC", "default": true, "status": "mature", "now": true}, {"id": "WebCodecsVideo", "default": true, "status": "mature", "now": true}, {"id": "WebRTCAudioLatencyAdaptation", "default": true, "status": "internal", "now": true}, {"id": "WebRTCMediaPipelineAdditionalLogging", "default": false, "status": "internal", "now": false}], "variant": "tauri"}
+{"k": "env", "v": {"ua": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15", "origin": "tauri://localhost", "href": "tauri://localhost/index.html", "secure": true, "VideoDecoder": "function", "VideoEncoder": "function", "AudioDecoder": "function", "MediaSource": "function", "ManagedMediaSource": "function", "RTCPeerConnection": "undefined"}, "variant": "tauri"}
+{"k": "decoder_supported", "v": {"avc1.42E01E": true, "avc1.640028": true, "vp8": true, "vp09.00.10.08": true, "av01.0.04M.08": true, "hvc1.1.6.L93.B0": true}, "variant": "tauri"}
+{"k": "encoder_supported", "v": {"avc1.42E01E": true, "avc1.640028": true, "vp8": true, "vp09.00.10.08": true, "av01.0.04M.08": true, "hvc1.1.6.L93.B0": true}, "variant": "tauri"}
+{"k": "mse", "v": {"h264": true, "vp9webm": true}, "variant": "tauri"}
+{"k": "decode_h264", "v": {"codec": "avc1.42E01E", "frames": 30, "of": 30, "ms": 18, "err": null}, "variant": "tauri"}
+{"k": "decode_vp8", "v": {"codec": "vp8", "frames": 30, "of": 30, "ms": 21, "err": null}, "variant": "tauri"}
+{"k": "encode_h264", "v": {"codec": "avc1.42E01F", "chunks": 30, "bytes": 163233, "ms": 513, "err": null}, "variant": "tauri"}
+[OpenH264] this = 0x0x7fb644049200, Error:CWelsH264SVCEncoder::EncodeFrame(), cmInitParaError.
+{"k": "encode_vp8", "v": {"codec": "vp8", "chunks": 30, "bytes": 68376, "ms": 513, "err": null}, "variant": "tauri"}
+{"k": "yt", "v": "api ready", "variant": "tauri"}
+
+** (WebKitWebProcess:12570): WARNING **: 22:53:45.019: Unable to get session D-Bus address: Failed to execute child process “dbus-launch” (No such file or directory)
+{"k": "yt", "v": "player ready", "variant": "tauri"}
+{"k": "yt_error", "v": 153, "variant": "tauri"}
+{"k": "yt_rates", "v": [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2], "variant": "tauri"}
+{"k": "yt_rate_after_1.05", "v": 1.05, "variant": "tauri"}
+{"k": "yt_time", "v": {"t": 0, "state": -1}, "variant": "tauri"}
+{"k": "yt_after_seek", "v": {"t": 0, "state": -1}, "variant": "tauri"}
