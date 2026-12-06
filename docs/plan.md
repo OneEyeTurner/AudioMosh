@@ -25,6 +25,10 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | open |
 | P15 | `feat(app): stage control bar` | P11b | `main` | |
 | P16 | `feat(queue): queue a pasted link` | P15 | `main` after P15 | |
+| P17 | `feat(core): invite gate` | none | `main` | |
+| P18 | `feat(engine): invites with knock and revoke on audiomosh/2` | P17 | `main` after P17 | |
+| P19 | `feat(app): open invite links from Discord` | P18 | `main` after P18 | |
+| P20 | `feat(app): invite panel, knocks and admit` | P19 | `main` after P19 | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
@@ -205,3 +209,42 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [ ] Live: the owner pastes a direct MP3 link and a YouTube link with `yt-dlp` installed, in Queue mode.
 - [x] Perf: n/a.
 
+## P17: invite gate
+
+- [ ] Depends on: the design in `docs/design/invites.md`.
+- [ ] Files: `crates/mosh-core/src/{lib,invite}.rs`.
+- [ ] Change: a pure `Gate` holds the host's invites (random tokens with expiry, use limit, approval and label), knocks, and the admitted, known, kicked and denied devices. It answers each arrival with join, knock or a refusal. No wire change.
+- [ ] Result: the engine can enforce expiry, revocation, use limits and approval with no rule of its own.
+- [ ] Unit: the cases in the design's plan, and a property test against a model.
+- [ ] Live: n/a.
+- [ ] Perf: n/a, at most 64 records and 8 knocks.
+
+## P18: invites on the wire
+
+- [ ] Depends on: P17.
+- [ ] Files: `crates/mosh-core/src/{wire,ids}.rs`, `crates/mosh-engine/src/{host,guest,room,ticket}.rs`, `crates/mosh-cli/src/*`, `app/src-tauri/src/commands.rs`, `ARCHITECTURE.md` (Wire protocol, Security).
+- [ ] Change: ALPN `audiomosh/2`. `Hello` carries an invite token, `Knocking` and the new refusals join the protocol, and tickets become `mosh2` with a bounded address. One parser takes a bare ticket, a deep link or a page link.
+- [ ] Result: a host makes links that expire, can be turned off, and can ask before letting someone in.
+- [ ] Unit: engine tests over real connections for each refusal, the knock and its races, and the parser.
+- [ ] Live: a `mosh` host and guest join with a `mosh2` ticket.
+- [ ] Perf: n/a.
+
+## P19: open invite links from Discord
+
+- [ ] Depends on: P18.
+- [ ] Files: `site/` (new), `.github/workflows/pages.yml` (new), `.github/CODEOWNERS` (new), `app/src-tauri/{Cargo.toml,tauri.conf.json,tauri.dev.conf.json,src/*}`, `app/src/lib/Lobby.svelte`, `ARCHITECTURE.md` (App shell, Distribution).
+- [ ] Change: a static page on GitHub Pages opens `audiomosh://join/...` from the link's fragment and offers downloads. The app registers the scheme on each OS, keeps the invite in Rust, and fills the join form without joining.
+- [ ] Result: a friend clicks a link in Discord and presses Join.
+- [ ] Unit: link handling refuses junk and never replaces a pending invite silently. The page's fragment check (`node --test`).
+- [ ] Live: the owner clicks a Dev link on each OS with the app closed and open.
+- [ ] Perf: n/a.
+
+## P20: invite panel, knocks and admit
+
+- [ ] Depends on: P19.
+- [ ] Files: `app/src-tauri/src/*`, `app/src/lib/*`, `.claude/skills/verify/*`, `ARCHITECTURE.md` (App shell).
+- [ ] Change: the host copies links from Rust, sets expiry, approval and one-person links, turns links off, and admits or denies knocks. A guest waits with Cancel. Tickets no longer reach the UI.
+- [ ] Result: a host shares a link in Discord and lets friends in with one click each, once per device.
+- [ ] Unit: store tests for invites and knock cards, the known-devices file, the pending join.
+- [ ] Live: the verify skill hosts with an invite and a `mosh` guest joins.
+- [ ] Perf: n/a.
