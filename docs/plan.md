@@ -29,6 +29,9 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P18 | `feat(engine): invites with knock and revoke on audiomosh/3` | P17 | `main` after P17 | |
 | P19 | `feat(app): open invite links from Discord` | P18 | `main` after P18 | |
 | P20 | `feat(app): invite panel, knocks and admit` | P19 | `main` after P19 | |
+| P21 | `feat(room): carry what each share plays` | design | `main` | |
+| P22 | `feat(share): read what's playing from the shared player` | P21 | `main` after P21 | |
+| P23 | `feat(app): show what's playing` | P22 | `main` after P22 | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
@@ -247,4 +250,34 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [ ] Result: a host shares a link in Discord and lets friends in with one click each, once per device.
 - [ ] Unit: store tests for invites and knock cards, the known-devices file, the pending join.
 - [ ] Live: the verify skill hosts with an invite and a `mosh` guest joins.
+- [ ] Perf: n/a.
+
+## P21: carry what each share plays
+
+- [x] Depends on: the design in `docs/design/now-playing.md`.
+- [x] Files: `crates/mosh-core/src/{lib,playing,wire}.rs`, `crates/mosh-engine/src/{host,guest,room,router}.rs`, `crates/mosh-engine/tests/playing.rs`, `ARCHITECTURE.md` (Core types, Wire protocol, What's playing, Security), `docs/design/now-playing.md`.
+- [x] Change: ALPN `audiomosh/4`. `GuestMsg::Playing` and `HostMsg::Playing` carry a share's song (title, artist, a JPEG of at most 128 × 128 and 24 KiB), checked at decode on both sides. The host's `Board` takes songs only from a share's owner for a listed live share, at most one change per share every 2 s with the last one landing, and each writer sends only what changed, after the state that lists the share. `Room::set_playing` and `Room::playing`, restated to every new host.
+- [ ] Result: once the readers and the UI land, every member sees the song on a share.
+- [x] Unit: the limits and the JPEG check, URLs, paths and other formats refused, the board's rate limit, both messages round-trip and refuse over-limit songs, and loopback tests for forwarding, the limit, clears, late joiners, refusals and a host change.
+- [x] Live: n/a, no reader yet.
+- [x] Perf: n/a, one frame of at most about 25 KiB per change per listener.
+
+## P22: read what's playing from the shared player
+
+- [ ] Depends on: P21.
+- [ ] Files: `crates/mosh-audio/src/playing/` (new), `crates/mosh-engine/src/playing/` (new), `crates/mosh-cli/src/*`, `ARCHITECTURE.md`.
+- [ ] Change: MPRIS on Linux, SMTC on Windows and AppleScript for Spotify and Music on macOS, matched to the shared app; the art scaled and re-encoded on the sharer; one watcher per share.
+- [ ] Result: `mosh host --share-app spotify --show-playing` puts Spotify's song in the room.
+- [ ] Unit: matching players to shares, parsing each OS's answers, the art pipeline, a fake MPRIS player on a private bus.
+- [ ] Live: the owner shares Spotify on Linux and macOS, and a friend on Windows.
+- [ ] Perf: n/a.
+
+## P23: show what's playing
+
+- [ ] Depends on: P22.
+- [ ] Files: `app/src-tauri/src/*`, `app/src/lib/*`, `ARCHITECTURE.md` (App shell).
+- [ ] Change: the stage card and the control bar show the song, and each app or everything share has a "Show what's playing" switch, on by default only for known music players.
+- [ ] Result: every member sees the song on the stage and it changes with the track.
+- [ ] Unit: the view, the defaults, art re-encoded before the webview.
+- [ ] Live: the e2e hook shares a fake MPRIS player and screenshots the stage card.
 - [ ] Perf: n/a.

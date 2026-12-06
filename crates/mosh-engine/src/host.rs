@@ -7,11 +7,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
-use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
+use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::room::{
     Intent, Reject, RoomState, apply, join, leave, move_host, move_target, tick,
 };
@@ -129,6 +130,12 @@ pub(crate) enum HostCmd {
         session: u64,
         keys: Vec<StreamKey>,
     },
+    Playing {
+        who: MemberIdx,
+        session: u64,
+        source: SourceId,
+        playing: Option<Playing>,
+    },
     Leave {
         who: MemberIdx,
         session: u64,
@@ -190,6 +197,8 @@ pub(crate) struct Actor {
     pub gate_dirty: bool,
     /// The members' keys in the last door list.
     pub door_members: Vec<PeerId>,
+    /// What each share plays, at most one change per share every 2 s.
+    pub board: Board,
 }
 
 impl Actor {
@@ -215,6 +224,7 @@ impl Actor {
                 _ = ticker.tick() => {
                     tick(&mut self.state, now_ms);
                     self.tick_gate();
+                    self.board.tick(now_ms);
                 }
                 incoming = self.endpoint.accept() => {
                     let Some(incoming) = incoming else { break };
@@ -236,7 +246,9 @@ impl Actor {
                     self.handle(cmd, now_ms);
                 }
             }
+            self.board.retain(&self.state);
             self.publish();
+            self.publish_playing();
             self.publish_gate();
         }
         let moved = match self.shared.ends_on_leave() {
@@ -310,6 +322,14 @@ impl Actor {
             }
             changed
         });
+    }
+
+    /// After `publish`, so a writer that sees a share's entry can already see the state that
+    /// lists it.
+    pub(crate) fn publish_playing(&self) {
+        self.router
+            .playing
+            .send_if_modified(|s| replace_if_changed(s, self.board.shown().clone()));
     }
 
     /// Publishes the door list and the gate's view when they may have changed.
@@ -445,6 +465,24 @@ impl Actor {
                     && s.session == session
                 {
                     s.subs = keys.into_iter().collect();
+                }
+            }
+            HostCmd::Playing {
+                who,
+                session,
+                source,
+                playing,
+            } => {
+                let key = StreamKey {
+                    member: who,
+                    source,
+                };
+                // Only the share's owner, for a live share the room lists.
+                if self.is_current(who, session)
+                    && playing::may_carry(source)
+                    && self.state.is_published(key)
+                {
+                    self.board.offer(key, playing, now_ms);
                 }
             }
             HostCmd::Leave { who, session } => {
@@ -770,7 +808,11 @@ async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiv
         session,
         ctx.router.clone(),
     ));
-    control_writer(conn, &mut send, idx, ctx.router.state.subscribe(), ctrl_rx).await;
+    let watches = Watches {
+        state: ctx.router.state.subscribe(),
+        playing: ctx.router.playing.subscribe(),
+    };
+    control_writer(conn, &mut send, idx, watches, ctrl_rx).await;
 }
 
 /// Tells the guest it is knocking, then waits for the host's answer while watching the guest:
@@ -875,6 +917,12 @@ async fn control_reader(
                 intent,
             },
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
+            Ok(Some(GuestMsg::Playing(source, playing))) => HostCmd::Playing {
+                who,
+                session,
+                source,
+                playing,
+            },
             // Bye, a repeated Hello, a decode error or a closed stream all end the session.
             _ => break,
         };
@@ -895,15 +943,46 @@ async fn datagram_reader(conn: Connection, who: MemberIdx, session: u64, router:
     }
 }
 
-/// Writes the welcome, then the latest snapshot after each change. A slow guest skips snapshots
-/// instead of queueing them.
+/// What a guest's writer follows.
+struct Watches {
+    state: watch::Receiver<RoomState>,
+    playing: watch::Receiver<Shown>,
+}
+
+/// The `Playing` messages that bring a guest that was sent `sent` up to `now`, and `sent`
+/// updated to match. Entries are told apart by their allocation: the board makes a new one for
+/// every change.
+fn playing_changes(sent: &mut HashMap<StreamKey, Arc<Playing>>, now: &Shown) -> Vec<HostMsg> {
+    let mut out: Vec<HostMsg> = sent
+        .keys()
+        .filter(|k| !now.contains_key(k))
+        .map(|k| HostMsg::Playing(*k, None))
+        .collect();
+    sent.retain(|k, _| now.contains_key(k));
+    for (k, p) in now {
+        if sent.get(k).is_none_or(|old| !Arc::ptr_eq(old, p)) {
+            sent.insert(*k, p.clone());
+            out.push(HostMsg::Playing(*k, Some((**p).clone())));
+        }
+    }
+    out
+}
+
+/// Writes the welcome, then the latest snapshot after each change, and what each share plays
+/// whenever that changes. A slow guest skips snapshots and songs instead of queueing them. A
+/// snapshot always goes before a song, so a guest never hears of a song before the state that
+/// lists its share.
 async fn control_writer(
     conn: Connection,
     send: &mut SendStream,
     you: MemberIdx,
-    mut state_rx: watch::Receiver<RoomState>,
+    w: Watches,
     mut ctrl_rx: mpsc::Receiver<HostMsg>,
 ) {
+    let Watches {
+        state: mut state_rx,
+        playing: mut playing_rx,
+    } = w;
     let welcome = HostMsg::Welcome {
         you,
         state: state_rx.borrow_and_update().clone(),
@@ -911,28 +990,45 @@ async fn control_writer(
     if write_msg(send, &welcome).await.is_err() {
         return;
     }
+    // Every song that shows now follows the welcome.
+    playing_rx.mark_changed();
+    let mut sent = HashMap::new();
     loop {
-        let msg = tokio::select! {
+        let msgs = tokio::select! {
+            biased;
             changed = state_rx.changed() => {
                 if changed.is_err() { break }
-                HostMsg::State(state_rx.borrow_and_update().clone())
+                vec![HostMsg::State(state_rx.borrow_and_update().clone())]
             }
             m = ctrl_rx.recv() => match m {
-                Some(m) => m,
+                Some(m) => vec![m],
                 // The sink was removed. Whoever removed it closes the connection with the right
                 // code: `Actor::remove` after its grace period, or the replacing join at once.
                 None => return,
             },
+            changed = playing_rx.changed() => {
+                if changed.is_err() { break }
+                // The state may have changed after the poll above: it still goes first.
+                let mut msgs = Vec::new();
+                if state_rx.has_changed().unwrap_or(false) {
+                    msgs.push(HostMsg::State(state_rx.borrow_and_update().clone()));
+                }
+                let now = playing_rx.borrow_and_update().clone();
+                msgs.extend(playing_changes(&mut sent, &now));
+                msgs
+            }
             _ = conn.closed() => return,
         };
-        let kicked = msg == HostMsg::Kicked;
-        if write_msg(send, &msg).await.is_err() {
-            return;
-        }
-        if kicked {
-            finish_flush(send).await;
-            conn.close(CLOSE_KICKED.into(), b"kicked");
-            return;
+        for msg in msgs {
+            let kicked = msg == HostMsg::Kicked;
+            if write_msg(send, &msg).await.is_err() {
+                return;
+            }
+            if kicked {
+                finish_flush(send).await;
+                conn.close(CLOSE_KICKED.into(), b"kicked");
+                return;
+            }
         }
     }
     conn.close(CLOSE_ROOM_ENDED.into(), b"left the room");
@@ -950,7 +1046,43 @@ mod tests {
     fn router(host: PeerId) -> Arc<Router> {
         let mut state = RoomState::default();
         join(&mut state, host, "host".into(), PeerAddr::default()).unwrap();
-        Arc::new(Router::new(watch::channel(state).0))
+        Arc::new(Router::new(
+            watch::channel(state).0,
+            watch::channel(Shown::new()).0,
+        ))
+    }
+
+    #[test]
+    fn a_writer_sends_only_the_songs_that_changed() {
+        let song = |t: &str| {
+            Arc::new(Playing {
+                title: t.into(),
+                artist: String::new(),
+                art: None,
+            })
+        };
+        let k = |s: u8| StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(s),
+        };
+        let mut sent = HashMap::new();
+        let one = song("one");
+        let mut now = Shown::from([(k(0), one.clone())]);
+        assert_eq!(
+            playing_changes(&mut sent, &now),
+            [HostMsg::Playing(k(0), Some((*one).clone()))]
+        );
+        assert_eq!(playing_changes(&mut sent, &now), [], "nothing changed");
+        // An equal song in a new allocation is a change the board made, so it goes out again.
+        now.insert(k(0), song("one"));
+        now.insert(k(1), song("two"));
+        assert_eq!(playing_changes(&mut sent, &now).len(), 2);
+        now.remove(&k(0));
+        assert_eq!(
+            playing_changes(&mut sent, &now),
+            [HostMsg::Playing(k(0), None)]
+        );
+        assert_eq!(sent.len(), 1);
     }
 
     /// The actor may answer a queued join late. The handshake must still be waiting for the
@@ -1188,7 +1320,10 @@ mod tests {
         let (gate_view, _) = watch::channel(GateView::default());
         Actor {
             endpoint,
-            router: Arc::new(Router::new(watch::channel(state.clone()).0)),
+            router: Arc::new(Router::new(
+                watch::channel(state.clone()).0,
+                watch::channel(Shown::new()).0,
+            )),
             host,
             me,
             state,
@@ -1207,6 +1342,7 @@ mod tests {
             gate_view,
             gate_dirty: true,
             door_members: Vec::new(),
+            board: Board::default(),
         }
     }
 

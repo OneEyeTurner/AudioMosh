@@ -1,0 +1,127 @@
+# What's playing: show the song on a share
+
+Status: proposed for v0.3.0. The wire, the host and the guest are built (`feat(room)`). The readers and the UI follow (see the end).
+
+## The problem
+
+A member shares Spotify, Apple Music or Cider, and the room hears it. Nobody can see what it is. The owner asked that everyone in the room see the song on that member's share: title and artist, with album art where it fits, updated when the track changes.
+
+- Read the song only on the sharer's machine, from the player it shares.
+- Never report a player the member is not sharing.
+- The room sees nothing until the sharer allows it.
+
+## What the user sees
+
+- The stage card shows the song of the share on stage: small art, the title in place of the share's label, and the artist beside the owner. The stage control bar names the song too. With no song, both look as they do today.
+- The share sheet has a switch, **Show what's playing**, for an app share and for "Everything". It is on by default for an app share whose apps are all known music players (Spotify, Music, iTunes, Cider), and off by default for everything else, a whole-output share included: a browser or a video player shows whatever its tab or file is called. Input devices and the test tone have no player and show no switch.
+- Each live share in "Your audio" keeps the switch, so it can change while sharing. Turning it off clears the song for the room at once (within the 2 s limit below).
+- Nothing goes to Discord. The Rich Presence strings stay constant, as #41 decided.
+
+## The wire
+
+A song is not part of `RoomState`. Snapshots go to every member after every intent, and the largest valid one already fills most of a 256 KiB frame. Art for every share would need 16 × 8 × 24 KiB, 3 MiB. So a song travels in a message of its own, one per share, and the host sends each guest only the songs that changed.
+
+```rust
+pub struct Playing { pub title: String, pub artist: String, pub art: Option<Art> }
+pub struct Art(pub Vec<u8>);   // a small JPEG
+
+GuestMsg::Playing(SourceId, Option<Playing>)    // what one of my live shares plays, or None
+HostMsg::Playing(StreamKey, Option<Playing>)    // what a share plays, or None
+```
+
+It adds a variant to both enums. A peer on the old protocol cannot decode it and would drop the connection, so the ALPN moves from `audiomosh/3` to `audiomosh/4`. Nothing after `audiomosh/1` has shipped in a release (v0.2.0 speaks `audiomosh/1`), so the version bumps for invites, fail-over and this can land in any order: whichever merges later takes the next number.
+
+**Limits, checked when a frame is decoded, by the host and by every guest** (`mosh_core::playing::check`):
+
+| Field | Rule |
+|---|---|
+| `title` | 1 to 128 characters that pass `text_ok`, as a queue title |
+| `artist` | empty, or 1 to 128 characters that pass `text_ok` |
+| `art` | at most 24 KiB, and a JPEG of at most 128 × 128 pixels: SOI first; a baseline (SOF0) or progressive (SOF2) frame with 8-bit samples and 1 or 3 components, before the first scan; EOI last |
+
+A frame that breaks a limit is a protocol error, like any other. There is no URL or path field, and the art check refuses anything that is not a JPEG, so a URL, a path, a `data:` URL or another image format cannot pass. `Room::set_playing` runs the same check before it sends, because the host would drop a sender over it.
+
+**Art at the receiver.** The JPEG check reads structure, not the compressed data. Before the art reaches the webview, the app decodes it with a pure Rust decoder (`image`, through `zune-jpeg`) and encodes it again, so the platform's image decoder only ever reads JPEGs that AudioMosh wrote. Art that does not decode is dropped and the song shows without it.
+
+**No peer ever makes a member fetch anything.** A song carries no URL, and the receiving side never resolves one. The only fetch is the sharer's own, below.
+
+## The host
+
+The host keeps a `Board` (`mosh_core::playing`, pure, time as `now_ms`):
+
+- It takes a song only from the share's owner: the key is the sender's index from its connection and the source it names. The room must list that source, and it must be a live share, not the queue source, whose title is its queue entry already.
+- **Rate limit.** A share changes what it shows at most once per 2 s (`MIN_GAP_MS`). A song that comes sooner waits, and a newer one replaces it, so the last one always lands, at most 2 s late. A clear waits like any change, and a share that cleared waits before it shows again. An update equal to what shows changes nothing.
+- A share the room stops listing, or a member who leaves, takes its song along at once.
+
+The board publishes `BTreeMap<StreamKey, Arc<Playing>>` on a watch, beside the state. Each guest's writer sends `Welcome`, then every song that shows, then each change. It tells changes apart by allocation, since the board makes a new `Arc` for each. A slow guest skips songs it had no time for, as it skips snapshots, and only the newest goes out. The writer always sends a pending snapshot before a song, so a guest never hears of a song before the state that lists its share.
+
+**Cost.** One change costs each listener one frame of at most about 25 KiB, and with the limit a share sends at most one every 2 s. A track changes every few minutes, so an honest room costs nearly nothing. A hostile member with 8 shares that change every 2 s costs each listener about 100 KiB/s, which the host's per-connection send window (512 KiB) caps for a listener that falls behind.
+
+## The guest
+
+The guest keeps the songs it hears in the same watch (`Room::playing`). It keeps a song only for a live share its latest state lists, and drops it when a snapshot no longer lists the share. That bounds what a hostile host can make it keep to the state's own limits. Each new host starts an empty board, so on a host change the songs vanish for a moment and come back as members restate them: each member remembers what its own shares play and sends it to every new host after its sources, as it does with its sources.
+
+## The sharer: reading the player
+
+`mosh_audio::playing` reads the song on the sharer's machine, behind `cfg(target_os)`. Each call blocks for up to about 2 s, so the engine runs it on a blocking thread.
+
+**Which player.** Only a player that is playing counts. A paused or stopped player is silent, so the share shows nothing.
+
+- An app share takes only the players of the shared apps, matched as the stage hand-off matches them (`control::players` on Linux, below for the others).
+- A share of everything takes the first playing player, in a fixed order, that is not AudioMosh's own and not an excluded app's (Discord, Vesktop).
+- An input device or the test tone has no player.
+
+| OS | Source | Matching | Art |
+|---|---|---|---|
+| Linux | MPRIS `Metadata` on the session bus: `xesam:title`, `xesam:artist` (a list, or a string from players that bend the spec), `mpris:artUrl`. zbus, the blocking connection of `control`, 1 s per call | `control::players`: the pid of the process that owns the bus name or an ancestor that runs the same program, then by name | `file://`: the sharer reads the file the player wrote (browsers write one). `https://`: the sharer fetches it, as below. Anything else: no art |
+| Windows 10 1809+ | `GlobalSystemMediaTransportControlsSessionManager`: each session's `PlaybackStatus`, then `TryGetMediaPropertiesAsync` for title, artist and `Thumbnail` | the session's `SourceAppUserModelId`: an executable name (`Spotify.exe`) against the app's binary, a bare id (`Chrome`, `MSEdge`) against the binary, a packaged id (`SpotifyAB.SpotifyMusic_…!Spotify`) against `GetApplicationUserModelId` of the app's processes | the thumbnail stream, read up to 8 MiB |
+| macOS | AppleScript through `/usr/bin/osascript`, for Spotify (`com.spotify.client`) and Music (`com.apple.Music`; iTunes, `com.apple.iTunes`, before 10.15). The script checks `running` first, so it never launches a player | the app's bundle id, which the capture code reads (`node_name`) | Spotify: `artwork url of current track`, an `https` URL the sharer fetches. Music: `raw data of artwork 1 of current track`, which `osascript` prints as hex |
+
+The private MediaRemote framework refuses apps outside Apple since macOS 15.4, so macOS has no general now-playing source. The first read makes macOS ask once per player whether AudioMosh may control it (Automation), so the app's `Info.plist` gains `NSAppleEventsUsageDescription`. Only a share whose switch is on ever asks.
+
+**Cider.** On Linux it is an MPRIS player (`cider`, from its main process) and works like any other. On macOS it has no AppleScript dictionary. Its local REST API (port 10767) needs an app token the user makes in Cider, as the hand-off design found; its docs site could not be reached on 2026-12-06 to check again. So on macOS Cider shows nothing, and on Windows it shows a song only if it reports an SMTC session. Reading its API with a token the user pastes would be an opt-in for later.
+
+**Art the sharer fetches.** A Linux player such as Spotify names its art by an `https` URL, and so does Spotify's AppleScript. That URL comes from the sharer's own player, never from a peer, and only while the switch is on. The sharer fetches it with the client the queue's links use (`rustls` with the platform's verifier): `https` only, redirects only to `https`, at most 5, 10 s in all, at most 2 MiB. A `file://` path must name a regular file of at most 8 MiB. The engine decodes whatever it got (JPEG or PNG), scales it to fit 128 × 128, and encodes a baseline JPEG at quality 85, stepping down to 40 until it fits 24 KiB. Art that does not fit or decode is left out. Each art reference is fetched and encoded once and kept while it stays the same.
+
+**Text.** Title and artist go through `wire::clean_text` to 128 characters. A player with no title shows nothing. Several artists join with ", ".
+
+## The engine: one watcher per share
+
+`mosh_engine::playing::Watcher` runs one task per tracked share beside the `Session`, as the hand-off does. The app tracks an app or everything share after `publish` and untracks it on stop, leave and exit. Each task reads the player every 2 s on a blocking thread, gives up on a read after 5 s, and sends through `Room::set_playing` only when the song changed. With the switch off it reads nothing and clears the song once. A read that fails counts as no song.
+
+## Matching, in detail
+
+The rule that matters is the last one in the problem: never report a player the member is not sharing.
+
+- App shares never fall back to "whatever plays". If the shared app has no player, or its player is paused, the share shows nothing even when another player plays.
+- A share of everything already sends the room every app's sound but the excluded ones, so a playing player that is not excluded is one the member shares.
+- Linux name matching (rule 3 of the hand-off) only runs when no player matches by pid, and only against the share's own apps.
+
+## Privacy
+
+- Nothing leaves the sharer's machine while its switch is off, and the default is off unless the share is only known music players.
+- The sharer's machine fetches art only from its own player's URL. Members never fetch.
+- Titles are peer text: the UI draws them isolated, as every peer string.
+- Nothing about the song goes to Discord.
+
+## Tests
+
+- `mosh_core::playing`: the limits, the JPEG check (sizes, frame types, truncation, bad lengths, a scan before the frame), URLs, paths and other formats refused, and the board's rate limit, held updates, clears and pruning.
+- `mosh_core::wire`: both messages round-trip, and every over-limit song is refused both ways.
+- `mosh-engine` on loopback (`tests/playing.rs`): a song reaches every member with its art and clears, the host's own song reaches guests, one change per 2 s with the last one landing, unpublishing and leaving clear at once, a late joiner gets every song, songs for unlisted or queue shares are dropped, an over-limit song ends the sender's session, and a new host hears every song again.
+- The readers: matching players to shares and parsing what each OS returns, against fakes on every OS. The Linux reader against a fake MPRIS player on a private D-Bus daemon. Live tests against real players are `#[ignore]` and play no sound.
+
+## What ships and what follows
+
+1. `feat(room)`: this document, `mosh_core::playing`, the wire messages and `audiomosh/4`, the host's board and the guest's record, `Room::set_playing` and `Room::playing`.
+2. `feat(share)`: the readers, the art pipeline and the per-share watcher, and `mosh host --show-playing` to check it from a terminal.
+3. `feat(app)`: the stage card, the control bar and the switch.
+
+## What the owner tests by hand
+
+1. Linux, Spotify (deb or Flatpak) shared as an app: the song and its art show on every member's stage within about 2 s, and change when the track changes. Pause: the song goes away. Play: it comes back.
+2. Turn the switch off while sharing: the song goes away for everyone. On again: it comes back.
+3. Share Firefox with the switch on, while Spotify plays too: only Firefox's tab shows, never Spotify's song.
+4. Share everything with the switch on: the playing player shows; Discord's never does.
+5. macOS, Spotify and Music: the Automation prompt appears once, then the song and art show.
+6. Windows, Spotify: the song and art show.

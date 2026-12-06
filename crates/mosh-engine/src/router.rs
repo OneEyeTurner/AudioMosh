@@ -9,6 +9,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::playing::Shown;
 use mosh_core::room::RoomState;
 use mosh_core::wire::{AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, encode_datagram};
 use tokio::sync::{mpsc, watch};
@@ -87,17 +88,20 @@ struct Counters {
 
 pub(crate) struct Router {
     pub state: watch::Sender<RoomState>,
+    /// What each share plays, as the host's board shows it.
+    pub playing: watch::Sender<Shown>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
     buckets: Mutex<HashMap<StreamKey, Bucket>>,
     drops: Counters,
 }
 
 impl Router {
-    /// `state` is the room handle's own watch, so every host the handle runs publishes to the
-    /// same receivers.
-    pub fn new(state: watch::Sender<RoomState>) -> Self {
+    /// `state` and `playing` are the room handle's own watches, so every host the handle runs
+    /// publishes to the same receivers.
+    pub fn new(state: watch::Sender<RoomState>, playing: watch::Sender<Shown>) -> Self {
         Self {
             state,
+            playing,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
             drops: Counters::default(),
