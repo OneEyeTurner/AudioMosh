@@ -484,7 +484,10 @@ mod tests {
             pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut mixer = keyed_mixer();
             let out = run(&mut mixer, &pkts, 600);
-            let start_ms = out.iter().position(|&s| s != 0.0).map(|i| i * 1000 / RATE as usize);
+            let start_ms = out
+                .iter()
+                .position(|&s| s != 0.0)
+                .map(|i| i * 1000 / RATE as usize);
             let underruns = mixer.stats()[0].1.underruns;
             assert!(
                 start_ms.is_some_and(|ms| ms <= 300) && underruns == 0,
