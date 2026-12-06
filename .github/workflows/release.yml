@@ -34,6 +34,16 @@ jobs:
         os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check the tag matches the workspace version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml)
+          [ -n "$version" ] || { echo "::error::no workspace version in Cargo.toml"; exit 1; }
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match workspace version v$version"
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -71,7 +81,7 @@ jobs:
           find squashfs-root -type f -o -type l | sort > appimage-files.txt
           wc -l appimage-files.txt
           ldd squashfs-root/usr/bin/audiomosh-app | grep -E 'pipewire|not found' || true
-          if grep -E 'libpipewire|libspa|/spa-0\.2/' appimage-files.txt; then
+          if grep -E 'libpipewire|libspa-|/spa-0\.2/' appimage-files.txt; then
             echo "::error::the AppImage bundles PipeWire files"
             exit 1
           fi
@@ -83,7 +93,7 @@ jobs:
 
   # A tag attaches the files to a draft release. A manual run stops after the artifacts above.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:

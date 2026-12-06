@@ -180,7 +180,7 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 | macOS | `.dmg`, Apple Silicon | `macos-latest`. `Info.plist` carries `NSAudioCaptureUsageDescription` and `NSMicrophoneUsageDescription`. The minimum system version is 11.0, so input-device capture runs on any Apple Silicon Mac. Process taps need 14.2 and report `Unsupported` before it. |
 | Windows | NSIS `.exe` | `windows-latest` |
 
-The macOS build is unsigned, so the first launch needs right-click, Open. macOS also asks once for audio capture permission (`NSAudioCaptureUsageDescription`). Windows SmartScreen may warn about the unsigned installer.
+The macOS bundle is signed ad hoc (`signingIdentity: "-"`, hardened runtime off, since nothing is notarized), so it carries a `_CodeSignature` and Apple Silicon does not call a downloaded copy damaged. Gatekeeper still blocks the first launch: open the app once, then System Settings, Privacy & Security, Open Anyway. Fallback: `xattr -dr com.apple.quarantine /Applications/AudioMosh.app`. Since macOS 15, right-click Open no longer bypasses Gatekeeper. macOS also asks once for audio capture permission (`NSAudioCaptureUsageDescription`). Windows SmartScreen may warn about the unsigned installer.
 
 The AppImage takes PipeWire from the host, where the daemon of the same version lives. Tauri's bundler runs linuxdeploy, which bundles every library `ldd` reports for the binary except those on its built-in excludelist, and `libpipewire-0.3.so.0` and `libasound.so.2` are on it. SPA plugins are loaded with `dlopen` from the host, so linuxdeploy never sees them. The release workflow lists the extracted AppImage and fails if it holds `libpipewire`, `libspa` or an `spa-0.2` directory.
 
