@@ -82,3 +82,29 @@ impl Wav {
         2.0 * (re * re + im * im).sqrt() / l.len() as f64
     }
 }
+
+/// Writes a mono 16-bit 48 kHz WAV of a sine at `hz`, half scale.
+pub fn write_tone(path: &std::path::Path, hz: f64, secs: f64) {
+    let frames = (RATE * secs) as usize;
+    let data: Vec<u8> = (0..frames)
+        .flat_map(|i| {
+            let s = (std::f64::consts::TAU * hz * i as f64 / RATE).sin() * 0.5;
+            ((s * 32767.0) as i16).to_le_bytes()
+        })
+        .collect();
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data.len() as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes()); // PCM
+    b.extend(1u16.to_le_bytes()); // mono
+    b.extend(48_000u32.to_le_bytes());
+    b.extend(96_000u32.to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend(data);
+    std::fs::write(path, b).unwrap();
+}

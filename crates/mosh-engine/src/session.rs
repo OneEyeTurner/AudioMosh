@@ -25,9 +25,12 @@ use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, v
 use tokio::sync::watch;
 use tokio::task::JoinHandle as TaskHandle;
 
+use self::queue::Queue;
 use crate::Room;
 use crate::router::DropStats;
 use crate::wav::WavWriter;
+
+mod queue;
 
 const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
@@ -338,6 +341,7 @@ pub struct Session {
     sent: Arc<AtomicU64>,
     received: Arc<AtomicU64>,
     tasks: [AbortOnDrop; 2],
+    queue: Queue,
 }
 
 impl Session {
@@ -347,6 +351,8 @@ impl Session {
         let sink = Arc::new(Sink::open(output)?);
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let received = Arc::new(AtomicU64::new(0));
+        let sent = Arc::<AtomicU64>::default();
+        let queue = Queue::start(room.clone(), sent.clone());
         let follow = tokio::spawn(follow(room.clone(), listen_rx, sink.clone()));
         let receive = tokio::spawn({
             let (room, sink, received) = (room.clone(), sink.clone(), received.clone());
@@ -364,9 +370,10 @@ impl Session {
             sink,
             listen,
             sources: Default::default(),
-            sent: Arc::default(),
+            sent,
             received,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
+            queue,
         })
     }
 
@@ -429,6 +436,13 @@ impl Session {
         self.room.intent(Intent::Unpublish(source));
     }
 
+    /// Queues a local file: opens it off the async threads, sends its title and length to the
+    /// room, and returns once the host lists the entry. The path never leaves this machine. In
+    /// Queue mode the file plays when the entry reaches the head of the queue.
+    pub async fn enqueue(&self, path: impl Into<PathBuf>) -> Result<()> {
+        self.queue.enqueue(&self.room, path.into()).await
+    }
+
     pub fn listen(&self, listen: Listen) {
         self.listen.send_replace(listen);
     }
@@ -454,9 +468,11 @@ impl Session {
             sink,
             sources,
             tasks,
+            queue,
             ..
         } = self;
         drop(sources);
+        queue.stop().await;
         for mut task in tasks {
             task.0.abort();
             let _ = (&mut task.0).await;
