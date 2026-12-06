@@ -3,6 +3,7 @@
   import { updater } from "./updater.svelte";
   import Wordmark from "./Wordmark.svelte";
   import SettingsButton from "./SettingsButton.svelte";
+  import { clock } from "./invite";
 
   let ticket = $state("");
   // An installing update restarts the app in a moment, which would cut a new room short.
@@ -29,6 +30,27 @@
     </button>
 
     <div class="or"><span>or join a friend</span></div>
+
+    {#if store.inbox.pending}
+      {@const p = store.inbox.pending}
+      {@const o = store.inbox.offered}
+      <div class="invite-link" data-testid="invite-link" role="status">
+        <p>Invite link opened at {clock(p.atMs)} · host device <code class="mono" data-testid="invite-host">{p.host}</code></p>
+        {#if o}
+          <p class="ask" data-testid="invite-offered">You opened another invite link. Use it instead?</p>
+          <p class="muted small">The new one, opened at {clock(o.atMs)}: host device <code class="mono">{o.host}</code></p>
+          <div class="row">
+            <button type="button" class="btn" data-testid="invite-use-new" disabled={busy} onclick={() => void store.chooseInvite(o.id)}>Use the new one</button>
+            <button type="button" class="btn" data-testid="invite-keep" disabled={busy} onclick={() => void store.chooseInvite(p.id)}>Keep the first</button>
+          </div>
+        {:else}
+          <div class="row">
+            <button type="button" class="btn btn-primary" data-testid="invite-join" disabled={busy} onclick={() => void store.joinInvite()}>Join this room</button>
+            <button type="button" class="btn" data-testid="invite-forget" disabled={busy} onclick={() => void store.forgetInvite()}>Not now</button>
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <label class="field">
       <span>Ticket</span>
@@ -69,6 +91,12 @@
   .dev { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 4px 0; }
   .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  .invite-link { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--accent); font-size: 13px; }
+  .invite-link p { margin: 0; }
+  .invite-link .ask { font-weight: 600; }
+  .invite-link code { white-space: nowrap; }
+  .small { font-size: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
   .notice {
     padding: 8px 12px; border-radius: var(--radius-sm); font-size: 13px;
     border: 1px solid var(--amber); background: var(--amber-bg); color: var(--amber-text);

@@ -5,6 +5,7 @@ mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
 mod handoff;
+mod invite_link;
 mod links;
 mod presence;
 mod settings;
@@ -33,6 +34,11 @@ macro_rules! handler {
             commands::current_room,
             commands::host_room,
             commands::join_room,
+            commands::join_invite,
+            invite_link::pending_invite,
+            invite_link::choose_invite,
+            invite_link::forget_invite,
+            invite_link::before_relaunch,
             commands::leave_room,
             commands::share,
             commands::stop_share,
@@ -65,7 +71,21 @@ macro_rules! handler {
 fn main() {
     // Downloads of pasted links that a crash or a kill left behind.
     std::thread::spawn(mosh_engine::fetch::sweep_stale_downloads);
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First, so a second instance hands its link to this one and exits before anything else runs.
+    // On macOS, Launch Services keeps one instance and sends links as `RunEvent::Opened`. A
+    // second instance with its own `MOSH_IDENTITY` is a test peer and runs on its own. A debug
+    // build shares the release app's identifier, so it stays out: it would swallow the release
+    // app's launches, or take its links.
+    #[cfg(all(not(debug_assertions), any(target_os = "windows", target_os = "linux")))]
+    let builder = match std::env::var_os("MOSH_IDENTITY") {
+        None => builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            invite_link::from_args(app, &args);
+        })),
+        Some(_) => builder,
+    };
+    let builder = builder
+        .manage(invite_link::Links::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
@@ -82,6 +102,23 @@ fn main() {
             app.manage(store);
             app.manage(tools::ManagedTools::open(app.handle()));
             handoff::setup(app.handle());
+            // A link that launched the app. An argument that is not valid Unicode is no link.
+            let args: Vec<String> = std::env::args_os()
+                .map(|a| a.into_string().unwrap_or_default())
+                .collect();
+            invite_link::from_launch(app.handle(), &args);
+            #[cfg(target_os = "linux")]
+            {
+                let config = app.config();
+                let plugins = serde_json::to_value(&config.plugins).unwrap_or_default();
+                let schemes = invite_link::schemes(&plugins);
+                let identifier = config.identifier.clone();
+                let name = config.product_name.clone().unwrap_or_default();
+                // Spawns xdg-mime, so off the main thread. A failure only leaves links unregistered.
+                std::thread::spawn(move || {
+                    let _ = invite_link::linux::register(&identifier, &name, &schemes);
+                });
+            }
             Ok(())
         });
     // An install that cannot update itself never loads the updater, so no call can reach it.
@@ -100,6 +137,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building AudioMosh")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Opened { urls } = &event {
+                for url in urls {
+                    invite_link::from_url(app, url.as_str());
+                }
+            }
             // Say goodbye to the room, so the host does not wait for an idle timeout. A host or
             // join that is still connecting holds the room slot for up to 25 s, so give up early.
             if let RunEvent::Exit = event {

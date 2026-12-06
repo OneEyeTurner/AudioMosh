@@ -297,3 +297,26 @@ export function everyText(c: Channel): string {
   const min = CHECK_EVERY_MS[c] / 60_000;
   return min % 60 === 0 ? `every ${min / 60} hours` : `every ${min} minutes`;
 }
+
+/** What installing does, in order. */
+export interface InstallSteps {
+  /** Leaves or takes back the marker that tells the relaunched app to ignore a link in its
+   * arguments. */
+  mark(on: boolean): Promise<void>;
+  install(): Promise<void>;
+  relaunch(): Promise<void>;
+}
+
+/** Installs and restarts. The restart repeats this process's arguments, which may hold the link
+ * that opened it, and on Windows `install` itself exits the app and the installer restarts it, so
+ * the marker goes down before `install`. It comes back up if either step fails. */
+export async function installAndRelaunch(steps: InstallSteps): Promise<void> {
+  await steps.mark(true).catch(() => {});
+  try {
+    await steps.install();
+    await steps.relaunch();
+  } catch (e) {
+    await steps.mark(false).catch(() => {});
+    throw e;
+  }
+}
