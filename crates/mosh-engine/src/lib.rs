@@ -3,6 +3,7 @@
 
 mod ctl;
 mod guest;
+pub mod handoff;
 mod host;
 mod net;
 mod room;

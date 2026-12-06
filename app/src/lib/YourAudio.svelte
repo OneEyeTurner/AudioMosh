@@ -1,10 +1,36 @@
 <script lang="ts">
-  import { store } from "./store.svelte";
+  import type { HandoffPolicy } from "./api";
+  import { store, type MyShare } from "./store.svelte";
+  import { QUEUE_SOURCE, findMember } from "./util";
   import Icon from "./Icon.svelte";
   import ShareSheet from "./ShareSheet.svelte";
 
   let sheet = $state(false);
   const ordered = $derived([...store.shares].sort((a, b) => Number(b.state === "live") - Number(a.state === "live") || a.id - b.id));
+
+  /** Who holds the stage, as the held note names it: a member's name, or the member's own queue. */
+  const holder = $derived.by<{ name: string } | "queue" | null>(() => {
+    const v = store.view;
+    if (!v?.stage) return null;
+    if (v.stage.member === v.me) return v.stage.source === QUEUE_SOURCE ? "queue" : null;
+    const m = findMember(v, v.stage.member);
+    return m ? { name: m.name } : null;
+  });
+
+  function options(s: MyShare): { value: HandoffPolicy; label: string; disabled: boolean }[] {
+    const sup = store.handoffFor(s.kind);
+    const everything = s.kind === "system";
+    return [
+      { value: "pause", label: everything ? "Pause my players" : "Pause my player", disabled: !sup?.pause },
+      { value: "mute", label: everything ? "Mute (not for Everything)" : "Mute this app", disabled: !sup?.mute },
+      { value: "off", label: "Do nothing", disabled: false },
+    ];
+  }
+
+  function canSilence(s: MyShare): boolean {
+    const sup = store.handoffFor(s.kind);
+    return !!sup && (sup.pause || sup.mute) && !!store.handoff[s.id];
+  }
 </script>
 
 <section class="card audio">
@@ -12,21 +38,53 @@
     <h2 class="card-title">Your audio</h2>
     <button class="btn btn-primary btn-sm" data-testid="share-button" onclick={() => (sheet = true)}><Icon name="upload" size={14} />Share</button>
   </div>
+  {#if store.handoffExplain}
+    <div class="explain" role="note" data-testid="handoff-explain">
+      <p>
+        While someone else is on stage, AudioMosh pauses the player of the app you share, or mutes the app, so its sound does not clash with
+        the stage. It comes back when your share is on stage again, and when you stop sharing or leave. Change this for each share below.
+      </p>
+      <button class="btn btn-sm" data-testid="handoff-explain-ok" onclick={() => store.dismissHandoffExplain()}>Got it</button>
+    </div>
+  {/if}
   {#if ordered.length}
     <ul class="shares">
       {#each ordered as s (s.id)}
+        {@const h = store.handoff[s.id]}
         <li class="share" data-testid={`my-share-${s.id}`} data-state={s.state}>
-          <span class="kind"><Icon name={s.kind} /></span>
-          <div class="info">
-            <span class="label trunc"><bdi>{s.label}</bdi></span>
+          <div class="row">
+            <span class="kind"><Icon name={s.kind} /></span>
+            <div class="info">
+              <span class="label trunc"><bdi>{s.label}</bdi></span>
+              {#if s.state === "live"}
+                <span class="state live"><i class="dot live"></i>Live</span>
+              {:else}
+                <span class="state muted"><i class="dot"></i>Stopped: {s.reason || "ended"}</span>
+              {/if}
+            </div>
             {#if s.state === "live"}
-              <span class="state live"><i class="dot live"></i>Live</span>
-            {:else}
-              <span class="state muted"><i class="dot"></i>Stopped: {s.reason || "ended"}</span>
+              <button class="btn btn-sm btn-danger" data-testid={`stop-share-${s.id}`} aria-label={`Stop sharing ${s.label}`} onclick={() => void store.stopShare(s.id)}><Icon name="stop" size={12} />Stop</button>
             {/if}
           </div>
-          {#if s.state === "live"}
-            <button class="btn btn-sm btn-danger" data-testid={`stop-share-${s.id}`} aria-label={`Stop sharing ${s.label}`} onclick={() => void store.stopShare(s.id)}><Icon name="stop" size={12} />Stop</button>
+          {#if s.state === "live" && h && canSilence(s)}
+            <label class="handoff">
+              <span>When someone else takes the stage</span>
+              <select
+                class="input"
+                data-testid={`handoff-select-${s.id}`}
+                value={h.policy}
+                onchange={(e) => void store.setHandoff(s.id, e.currentTarget.value as HandoffPolicy)}
+              >
+                {#each options(s) as o (o.value)}<option value={o.value} disabled={o.disabled}>{o.label}</option>{/each}
+              </select>
+            </label>
+            <!-- Always in the page, so a screen reader announces the note when it fills in. -->
+            <p class="held" class:filled={h.held !== "nothing"} role="status" data-testid={`handoff-note-${s.id}`}>
+              {#if h.held !== "nothing"}
+                {@const verb = h.held === "paused" ? "paused" : "muted"}
+                {#if s.kind === "system"}{`Your players ${verb}`}{:else}<bdi>{s.label}</bdi>{` ${verb}`}{/if}{#if holder === "queue"}{" while your queued track plays"}{:else if holder}{" while "}<bdi>{holder.name}</bdi>{" is on stage"}{/if}
+              {/if}
+            </p>
           {/if}
         </li>
       {/each}
@@ -42,11 +100,21 @@
   .audio { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .top { display: flex; align-items: center; justify-content: space-between; }
   .shares { display: flex; flex-direction: column; gap: 6px; }
-  .share { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .share { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .share[data-state="live"] { background: var(--live-soft); }
+  .row { display: flex; align-items: center; gap: 10px; }
   .kind { color: var(--muted); flex: none; display: inline-grid; }
   .info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .label { font-weight: 600; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
   .state.live { color: var(--green-text); }
+  .handoff { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .handoff select { min-height: 30px; font-size: 13px; color: var(--text); }
+  /* Empty, it takes no room: the gap before it would show. */
+  .held { margin-top: -6px; font-size: 12px; color: var(--amber-text); overflow-wrap: anywhere; }
+  .held.filled { margin-top: 0; }
+  .explain {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px;
+    border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--live-soft); font-size: 13px;
+  }
 </style>

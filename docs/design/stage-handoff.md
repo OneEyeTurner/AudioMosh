@@ -1,6 +1,6 @@
 # Stage hand-off: silence the shared app while someone else is on stage
 
-Status: proposed for v0.2.0. This change adds the design and the decision logic. The Linux paths follow in the next PR. Windows and macOS are follow-ups (see the end).
+Status: proposed for v0.2.0. Linux is built. Windows and macOS are follow-ups (see the end).
 
 ## The problem
 
@@ -81,7 +81,7 @@ A property test drives random stages, settings, outcomes and ends against a mode
 
 `Handoff` runs one task per tracked share beside the `Session`, not inside it, so the session code does not change. The app tracks a share after `publish` succeeds and untracks it on stop. Each task feeds room snapshots and the setting into the state machine and runs its actions through the `Control` trait on a blocking thread. A share the room no longer lists, such as one whose capture died, ends its task on its own.
 
-- **Pause and mute run to the end**, however long they take. One that finished after the engine gave up on it would leave a player paused with no record, or a stream muted outside the journal. Each D-Bus call has a 1 s timeout. Connecting to the bus and a PipeWire roundtrip have none, but nothing changes before they return.
+- **Pause and mute run to the end**, however long they take. One that finished after the engine gave up on it would leave a player paused with no record, or a stream muted outside the journal. Each D-Bus call has a 1 s timeout and connecting to the bus gives up after 2 s, before anything changes. A PipeWire roundtrip gives up after 2 s: one that lists streams changes nothing, and a mute sent but not confirmed counts as failed and goes to repair.
 - **Resume, unmute and check time out after 5 s** and count as failed. Each is safe to run again.
 - **An unmute that finds no stream** of the app keeps its journal entry for repair, because WirePlumber may give the app's next stream the mute (below).
 
@@ -127,7 +127,7 @@ Yes: works with no setup. Partial: works for some installs or with a caveat. No:
 | macOS 14.2+ | browsers | no | partial | AppleScript in Safari or Chrome needs a developer setting. MediaRemote is closed. |
 | macOS 14.2+ | Everything | partial | no | AppleScript to Spotify and Music only. |
 
-The Linux column is built in the next PR and tested there with fakes and a private D-Bus daemon, not against real players. "Partial" on macOS and Windows means designed here and not built.
+The Linux column is built and tested with fakes and a private D-Bus daemon, not against real players. "Partial" on macOS and Windows means designed here and not built.
 
 ## Linux
 

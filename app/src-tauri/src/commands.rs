@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
+use mosh_audio::control::Target;
 use mosh_audio::playback;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
+use mosh_engine::handoff::Handoff;
 use mosh_engine::{
     Listen, NotListed, Output, Relays, Room, RoomEvent, RoomTicket, Session, SourceInput, bind,
     load_or_create_identity,
@@ -18,13 +20,14 @@ use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 
+use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::view::{KeyView, ModeName, RoomView, reject_text, room_view};
 
 const MAX_TEXT: usize = 256;
 const MAX_APPS: usize = 64;
 const MAX_GAIN: f32 = 2.0;
 
-type Res<T> = Result<T, String>;
+pub(crate) type Res<T> = Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
@@ -36,6 +39,8 @@ pub struct Active {
     ticket: String,
     /// Serializes `share` and `stop_share`, so two shares never pick the same source id.
     share_lock: Arc<Mutex<()>>,
+    /// Pauses or mutes each shared app while someone else holds the stage.
+    handoff: Arc<Handoff>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -46,6 +51,12 @@ async fn current(state: &AppState) -> Res<(Arc<Session>, Arc<Mutex<()>>)> {
     let g = state.0.lock().await;
     let a = g.as_ref().ok_or("You are not in a room.")?;
     Ok((a.session.clone(), a.share_lock.clone()))
+}
+
+pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
+    let g = state.0.lock().await;
+    let a = g.as_ref().ok_or("You are not in a room.")?;
+    Ok(a.handoff.clone())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res<T> {
@@ -86,6 +97,8 @@ pub struct AppInfoView {
     default_name: String,
     os: &'static str,
     discord_share: bool,
+    /// What "When someone else takes the stage" can do on this system.
+    handoff: SupportByKind,
 }
 
 #[tauri::command]
@@ -102,6 +115,7 @@ pub async fn app_info() -> Res<AppInfoView> {
         },
         os: std::env::consts::OS,
         discord_share: blocking(capture::discord_share_active).await?,
+        handoff: handoff::support(),
     })
 }
 
@@ -193,11 +207,14 @@ async fn enter(
     let me = room.me();
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
     let room = room_view(&session.room().state().borrow(), me);
-    let tasks = forward(app, &session);
+    let (handoff, events) = handoff::start(app, &session);
+    let mut tasks = forward(app, &session);
+    tasks.push(handoff::forward(app, events));
     *slot = Some(Active {
         session,
         ticket: ticket.clone(),
         share_lock: Arc::default(),
+        handoff,
         tasks,
     });
     Ok(Joined { ticket, room })
@@ -257,6 +274,7 @@ pub struct Resumed {
     joined: Joined,
     listen: ListenSpec,
     volumes: Vec<VolumeView>,
+    handoff: Vec<HandoffView>,
 }
 
 #[tauri::command]
@@ -281,6 +299,7 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
                 gain,
             })
             .collect(),
+        handoff: handoff::status(&a.handoff),
     }))
 }
 
@@ -291,7 +310,8 @@ async fn close_active(a: Active) {
     for t in a.tasks {
         let _ = t.await;
     }
-    Session::close_shared(a.session).await;
+    // Together, so the app's exit budget covers both: the restores take milliseconds.
+    tokio::join!(a.handoff.close(), Session::close_shared(a.session));
 }
 
 pub async fn close_room(state: &AppState) {
@@ -481,8 +501,15 @@ impl ShareSpec {
     }
 }
 
+/// `handoff` is "When someone else takes the stage" for an app share or a share of everything.
+/// `None` picks the default.
 #[tauri::command]
-pub async fn share(state: State<'_, AppState>, spec: ShareSpec, label: String) -> Res<u8> {
+pub async fn share(
+    state: State<'_, AppState>,
+    spec: ShareSpec,
+    label: String,
+    handoff: Option<PolicyName>,
+) -> Res<u8> {
     let label = label.trim().to_owned();
     if !valid_label(&label) {
         return Err(
@@ -492,6 +519,15 @@ pub async fn share(state: State<'_, AppState>, spec: ShareSpec, label: String) -
     }
     let (input, kind) = spec.input()?;
     let (session, lock) = current(&state).await?;
+    let hand = current_handoff(&state).await?;
+    let target = match &input {
+        SourceInput::Capture(c) => Target::of(c),
+        SourceInput::Tone { .. } => None,
+    };
+    let policy = match &target {
+        Some(t) => Some(handoff::policy_for(hand.support(t), handoff)?),
+        None => None,
+    };
     let _one_at_a_time = lock.lock().await;
     let me = session.room().me();
     let id = {
@@ -506,6 +542,9 @@ pub async fn share(state: State<'_, AppState>, spec: ShareSpec, label: String) -
         .publish(SourceId(id), SourceInfo { label, kind }, input)
         .await
         .map_err(err)?;
+    if let (Some(target), Some(policy)) = (target, policy) {
+        hand.track(SourceId(id), target, policy);
+    }
     Ok(id)
 }
 
@@ -515,8 +554,12 @@ pub async fn stop_share(state: State<'_, AppState>, source: u8) -> Res<()> {
         return Err("No such source.".into());
     }
     let (session, lock) = current(&state).await?;
+    let hand = current_handoff(&state).await?;
     let _one_at_a_time = lock.lock().await;
-    session.unpublish(SourceId(source)).await.map_err(err)
+    let stopped = session.unpublish(SourceId(source)).await.map_err(err);
+    // After the share stops, so the room never hears the app come back.
+    hand.untrack(SourceId(source)).await;
+    stopped
 }
 
 const MAX_PATH_CHARS: usize = 4096;
@@ -943,10 +986,19 @@ mod tests {
             .await
             .unwrap();
         let state = AppState::default();
+        let session = Session::start(guest, Output::None).await.unwrap();
+        // Nothing is shared, so the hand-off never acts.
+        let (handoff, _) = mosh_engine::handoff::Handoff::start(
+            session.room().me(),
+            session.room().state(),
+            Arc::new(mosh_engine::handoff::System),
+            mosh_engine::handoff::Journal::in_memory(),
+        );
         *state.0.lock().await = Some(Active {
-            session: Arc::new(Session::start(guest, Output::None).await.unwrap()),
+            session: Arc::new(session),
             ticket: String::new(),
             share_lock: Arc::default(),
+            handoff: Arc::new(handoff),
             tasks: Vec::new(),
         });
         (host, state)

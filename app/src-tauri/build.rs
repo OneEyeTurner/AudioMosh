@@ -20,6 +20,7 @@ const COMMANDS: &[&str] = &[
     "stats",
     "enqueue_files",
     "update_info",
+    "set_handoff",
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.
     "e2e_report",

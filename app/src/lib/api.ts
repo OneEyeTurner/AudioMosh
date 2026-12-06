@@ -23,12 +23,25 @@ export interface RoomView {
   queue: QueueView[];
 }
 
-export interface AppInfo { defaultName: string; os: string; discordShare: boolean }
+/** "When someone else takes the stage", for one share. */
+export type HandoffPolicy = "pause" | "mute" | "off";
+/** What AudioMosh paused or muted for a share, and still has to undo. */
+export type Held = "nothing" | "paused" | "muted";
+export interface HandoffSupport { pause: boolean; mute: boolean; default: HandoffPolicy }
+export interface HandoffView { source: number; policy: HandoffPolicy; held: Held }
+
+export interface AppInfo {
+  defaultName: string;
+  os: string;
+  discordShare: boolean;
+  handoff: { apps: HandoffSupport; everything: HandoffSupport };
+}
 export interface AppEntry { name: string; binary: string | null }
 export interface Joined { ticket: string; room: RoomView }
 export interface Resumed extends Joined {
   listen: ListenMode;
   volumes: { member: number; source: number; gain: number }[];
+  handoff: HandoffView[];
 }
 
 export interface AppPick { name: string; binary: string | null }
@@ -56,6 +69,7 @@ export interface Stats { packetsSent: number; packetsReceived: number; underruns
 
 export interface EndedEvent { reason: "left" | "kicked" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
+export interface HandoffEvent { source: number; held: Held }
 
 /** Tauri rejects with a bare string; callers always get an Error. */
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -76,7 +90,10 @@ export const hostRoom = (name: string, output: string | null) => call<Joined>("h
 export const joinRoom = (ticket: string, name: string, output: string | null) =>
   call<Joined>("join_room", { ticket, name, output });
 export const leaveRoom = () => call<void>("leave_room");
-export const share = (spec: ShareSpec, label: string) => call<number>("share", { spec, label });
+/** `handoff` applies to app shares and "Everything" only. `null` picks the default. */
+export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | null) =>
+  call<number>("share", { spec, label, handoff });
+export const setHandoff = (source: number, policy: HandoffPolicy) => call<void>("set_handoff", { source, policy });
 export const stopShare = (source: number) => call<void>("stop_share", { source });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>
@@ -93,6 +110,7 @@ export interface RoomEvents {
   ended(e: EndedEvent): void;
   rejected(message: string): void;
   shareStopped(e: ShareStoppedEvent): void;
+  handoff(e: HandoffEvent): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -101,6 +119,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<EndedEvent>("room://ended", (e) => h.ended(e.payload)),
     listen<{ message: string }>("room://rejected", (e) => h.rejected(e.payload.message)),
     listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
+    listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
   ]);
   return () => offs.forEach((off) => off());
 }

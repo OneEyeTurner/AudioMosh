@@ -1,0 +1,538 @@
+//! Pausing and resuming MPRIS players on the D-Bus session bus.
+//!
+//! The rules run against the small [`Bus`] trait, so tests use a fake. [`ZBus`] is the real bus.
+//! Every call has a 1 s timeout, so a player that hangs cannot hold the hand-off, and connecting
+//! gives up after 2 s.
+
+use std::time::Duration;
+
+use zbus::blocking::fdo::DBusProxy;
+use zbus::blocking::{Connection, Proxy, connection, proxy};
+use zbus::names::BusName;
+use zbus::proxy::CacheProperties;
+
+use super::super::players::{PREFIX, PlayerInfo};
+use super::super::{ControlError, PauseResult, Paused, PlayerRef};
+
+const PATH: &str = "/org/mpris/MediaPlayer2";
+const ROOT: &str = "org.mpris.MediaPlayer2";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+const TIMEOUT: Duration = Duration::from_secs(1);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+/// What the hand-off needs from the session bus.
+pub trait Bus {
+    fn players(&self) -> Result<Vec<PlayerInfo>, ControlError>;
+    /// The unique name of the connection that owns `name` now. `None` when no one owns it or the
+    /// bus did not answer.
+    fn owner(&self, name: &str) -> Option<String>;
+    /// `None` when the player did not answer or sent something else.
+    fn status(&self, name: &str) -> Option<Status>;
+    /// A boolean player property such as `CanPause`. False when the player did not answer.
+    fn can(&self, name: &str, property: &str) -> bool;
+    /// Calls a player method such as `Pause`.
+    fn call(&self, name: &str, method: &str) -> Result<(), ControlError>;
+}
+
+fn still_owned(bus: &impl Bus, name: &str, owner: &str) -> bool {
+    bus.owner(name).as_deref() == Some(owner)
+}
+
+/// Pauses each of `players` that plays. A player that plays but cannot be paused, or did not say
+/// whether it plays, makes the result `Unable` unless another one paused, so a mute can follow.
+pub fn pause(bus: &impl Bus, players: &[&PlayerInfo]) -> PauseResult {
+    let mut paused = Vec::new();
+    let mut unable = players.is_empty();
+    for p in players {
+        if !still_owned(bus, &p.name, &p.owner) {
+            continue;
+        }
+        match bus.status(&p.name) {
+            Some(Status::Playing) => {
+                if bus.can(&p.name, "CanPause") && bus.call(&p.name, "Pause").is_ok() {
+                    paused.push(PlayerRef {
+                        name: p.name.clone(),
+                        owner: p.owner.clone(),
+                    });
+                } else {
+                    unable = true;
+                }
+            }
+            Some(Status::Paused | Status::Stopped) => {}
+            None => unable = true,
+        }
+    }
+    if !paused.is_empty() {
+        PauseResult::Paused(Paused { players: paused })
+    } else if unable {
+        PauseResult::Unable
+    } else {
+        PauseResult::NotPlaying
+    }
+}
+
+/// Plays each player of `paused` that is still the same connection and still paused. A player
+/// the user resumed, stopped or quit is left alone. Returns how many it resumed.
+pub fn resume(bus: &impl Bus, paused: &Paused) -> usize {
+    paused
+        .players
+        .iter()
+        .filter(|r| {
+            still_owned(bus, &r.name, &r.owner)
+                && bus.status(&r.name) == Some(Status::Paused)
+                && bus.can(&r.name, "CanPlay")
+                && bus.call(&r.name, "Play").is_ok()
+        })
+        .count()
+}
+
+/// Forgets each player of `paused` that the user resumed or stopped, or that quit. A player that
+/// did not answer stays. Returns false when none is left.
+pub fn check(bus: &impl Bus, paused: &mut Paused) -> bool {
+    paused.players.retain(|r| {
+        still_owned(bus, &r.name, &r.owner)
+            && !matches!(bus.status(&r.name), Some(Status::Playing | Status::Stopped))
+    });
+    !paused.players.is_empty()
+}
+
+fn backend(e: impl std::fmt::Display) -> ControlError {
+    ControlError::Backend(format!("D-Bus: {e}"))
+}
+
+/// A connection to a D-Bus bus.
+pub struct ZBus {
+    conn: Connection,
+    dbus: DBusProxy<'static>,
+}
+
+impl ZBus {
+    /// The user's session bus.
+    pub fn session() -> Result<ZBus, ControlError> {
+        ZBus::connect(connection::Builder::session)
+    }
+
+    /// The bus at `address`, for tests on a private bus.
+    #[cfg(test)]
+    pub fn at(address: &str) -> Result<ZBus, ControlError> {
+        let address = address.to_owned();
+        ZBus::connect(move || connection::Builder::address(address.as_str()))
+    }
+
+    /// Connecting has no timeout of its own, so it runs on a thread of its own, given up on after
+    /// 2 s. Nothing has changed by then. A thread given up on ends when the connection does.
+    fn connect(
+        builder: impl FnOnce() -> zbus::Result<connection::Builder<'static>> + Send + 'static,
+    ) -> Result<ZBus, ControlError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("mosh-dbus-connect".into())
+            .spawn(move || {
+                let _ = tx.send(builder().and_then(|b| b.method_timeout(TIMEOUT).build()));
+            })
+            .map_err(backend)?;
+        let conn = rx
+            .recv_timeout(CONNECT_TIMEOUT)
+            .map_err(|_| backend("the session bus did not answer"))?
+            .map_err(backend)?;
+        let dbus = DBusProxy::new(&conn).map_err(backend)?;
+        Ok(ZBus { conn, dbus })
+    }
+
+    fn proxy(&self, name: &str, interface: &'static str) -> Option<Proxy<'static>> {
+        proxy::Builder::<Proxy<'static>>::new(&self.conn)
+            .destination(name.to_owned())
+            .ok()?
+            .path(PATH)
+            .ok()?
+            .interface(interface)
+            .ok()?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .ok()
+    }
+}
+
+impl Bus for ZBus {
+    fn players(&self) -> Result<Vec<PlayerInfo>, ControlError> {
+        let names = self.dbus.list_names().map_err(backend)?;
+        Ok(names
+            .iter()
+            .map(|n| n.as_str())
+            .filter(|n| n.starts_with(PREFIX))
+            .filter_map(|name| {
+                let bus_name = BusName::try_from(name).ok()?;
+                let owner = self.owner(name)?;
+                let pid = self.dbus.get_connection_unix_process_id(bus_name).ok();
+                let root = self.proxy(name, ROOT);
+                let text = |p: &str| root.as_ref()?.get_property::<String>(p).ok();
+                Some(PlayerInfo {
+                    name: name.to_owned(),
+                    owner,
+                    pid,
+                    identity: text("Identity"),
+                    desktop_entry: text("DesktopEntry"),
+                })
+            })
+            .collect())
+    }
+
+    fn owner(&self, name: &str) -> Option<String> {
+        let bus_name = BusName::try_from(name).ok()?;
+        let owner = self.dbus.get_name_owner(bus_name).ok()?;
+        Some(owner.to_string())
+    }
+
+    fn status(&self, name: &str) -> Option<Status> {
+        let status = self
+            .proxy(name, PLAYER)?
+            .get_property::<String>("PlaybackStatus")
+            .ok()?;
+        match status.as_str() {
+            "Playing" => Some(Status::Playing),
+            "Paused" => Some(Status::Paused),
+            "Stopped" => Some(Status::Stopped),
+            _ => None,
+        }
+    }
+
+    fn can(&self, name: &str, property: &str) -> bool {
+        self.proxy(name, PLAYER)
+            .and_then(|p| p.get_property::<bool>(property).ok())
+            .unwrap_or(false)
+    }
+
+    fn call(&self, name: &str, method: &str) -> Result<(), ControlError> {
+        let proxy = self
+            .proxy(name, PLAYER)
+            .ok_or_else(|| ControlError::Backend(format!("no player {name}")))?;
+        proxy.call_method(method, &()).map(drop).map_err(backend)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// A player's owner, status, CanPause and CanPlay.
+    type FakePlayer = (String, Option<Status>, bool, bool);
+
+    /// Players by name. Records every call.
+    #[derive(Default)]
+    struct Fake {
+        players: RefCell<HashMap<String, FakePlayer>>,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn with(players: &[(&str, Option<Status>, bool)]) -> Fake {
+            let f = Fake::default();
+            for &(name, status, can) in players {
+                f.players
+                    .borrow_mut()
+                    .insert(name.into(), (format!(":{name}"), status, can, can));
+            }
+            f
+        }
+        fn set(&self, name: &str, status: Status) {
+            self.players.borrow_mut().get_mut(name).unwrap().1 = Some(status);
+        }
+        fn info(&self, name: &str) -> PlayerInfo {
+            PlayerInfo {
+                name: name.into(),
+                owner: format!(":{name}"),
+                pid: None,
+                identity: None,
+                desktop_entry: None,
+            }
+        }
+    }
+
+    impl Bus for Fake {
+        fn players(&self) -> Result<Vec<PlayerInfo>, ControlError> {
+            Ok(self.players.borrow().keys().map(|n| self.info(n)).collect())
+        }
+        fn owner(&self, name: &str) -> Option<String> {
+            self.players.borrow().get(name).map(|p| p.0.clone())
+        }
+        fn status(&self, name: &str) -> Option<Status> {
+            self.players.borrow().get(name)?.1
+        }
+        fn can(&self, name: &str, property: &str) -> bool {
+            let players = self.players.borrow();
+            let Some(p) = players.get(name) else {
+                return false;
+            };
+            if property == "CanPause" { p.2 } else { p.3 }
+        }
+        fn call(&self, name: &str, method: &str) -> Result<(), ControlError> {
+            self.calls.borrow_mut().push(format!("{method} {name}"));
+            let next = if method == "Pause" {
+                Status::Paused
+            } else {
+                Status::Playing
+            };
+            self.set(name, next);
+            Ok(())
+        }
+    }
+
+    fn refs(bus: &Fake, names: &[&str]) -> Vec<PlayerInfo> {
+        names.iter().map(|n| bus.info(n)).collect()
+    }
+
+    #[test]
+    fn pauses_only_what_plays_and_resumes_only_what_it_paused() {
+        let bus = Fake::with(&[
+            ("a", Some(Status::Playing), true),
+            ("b", Some(Status::Paused), true),
+        ]);
+        let infos = refs(&bus, &["a", "b"]);
+        let matched: Vec<&PlayerInfo> = infos.iter().collect();
+        let PauseResult::Paused(paused) = pause(&bus, &matched) else {
+            panic!("nothing paused");
+        };
+        assert_eq!(paused.players.len(), 1);
+        assert_eq!(paused.players[0].name, "a");
+        assert_eq!(resume(&bus, &paused), 1);
+        assert_eq!(*bus.calls.borrow(), ["Pause a", "Play a"]);
+        assert_eq!(
+            bus.status("b"),
+            Some(Status::Paused),
+            "b was paused by hand"
+        );
+    }
+
+    #[test]
+    fn nothing_playing_is_not_a_failure() {
+        let bus = Fake::with(&[("a", Some(Status::Stopped), true)]);
+        let infos = refs(&bus, &["a"]);
+        assert_eq!(pause(&bus, &[&infos[0]]), PauseResult::NotPlaying);
+    }
+
+    #[test]
+    fn no_player_or_one_that_cannot_pause_is_unable() {
+        let bus = Fake::with(&[("a", Some(Status::Playing), false), ("b", None, true)]);
+        assert_eq!(pause(&bus, &[]), PauseResult::Unable);
+        let infos = refs(&bus, &["a", "b"]);
+        assert_eq!(pause(&bus, &[&infos[0]]), PauseResult::Unable);
+        assert_eq!(pause(&bus, &[&infos[1]]), PauseResult::Unable);
+        assert!(bus.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_player_resumed_or_restarted_by_the_user_is_forgotten() {
+        let bus = Fake::with(&[
+            ("a", Some(Status::Playing), true),
+            ("b", Some(Status::Playing), true),
+            ("c", Some(Status::Playing), true),
+        ]);
+        let infos = refs(&bus, &["a", "b", "c"]);
+        let matched: Vec<&PlayerInfo> = infos.iter().collect();
+        let PauseResult::Paused(mut paused) = pause(&bus, &matched) else {
+            panic!("nothing paused");
+        };
+        assert!(check(&bus, &mut paused));
+        bus.set("a", Status::Playing);
+        // c quit and came back as a new connection.
+        bus.players.borrow_mut().get_mut("c").unwrap().0 = ":new".into();
+        assert!(check(&bus, &mut paused));
+        assert_eq!(paused.players.len(), 1);
+        assert_eq!(resume(&bus, &paused), 1);
+        bus.set("b", Status::Stopped);
+        assert!(!check(&bus, &mut paused));
+    }
+
+    #[test]
+    fn resume_leaves_a_player_that_plays_again_alone() {
+        let bus = Fake::with(&[("a", Some(Status::Playing), true)]);
+        let infos = refs(&bus, &["a"]);
+        let PauseResult::Paused(paused) = pause(&bus, &[&infos[0]]) else {
+            panic!("nothing paused");
+        };
+        bus.set("a", Status::Playing);
+        assert_eq!(resume(&bus, &paused), 0);
+        assert_eq!(*bus.calls.borrow(), ["Pause a"]);
+    }
+
+    /// A fake MPRIS player, served on a private bus.
+    mod private_bus {
+        use super::super::*;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+        use std::sync::{Arc, Mutex};
+
+        const NAME: &str = "org.mpris.MediaPlayer2.mosh_test";
+
+        struct Root;
+
+        #[zbus::interface(name = "org.mpris.MediaPlayer2")]
+        impl Root {
+            #[zbus(property)]
+            fn identity(&self) -> String {
+                "Mosh Test Player".into()
+            }
+            #[zbus(property)]
+            fn desktop_entry(&self) -> String {
+                "mosh-test".into()
+            }
+        }
+
+        struct Player(Arc<Mutex<&'static str>>);
+
+        #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+        impl Player {
+            fn pause(&self) {
+                *self.0.lock().unwrap() = "Paused";
+            }
+            fn play(&self) {
+                *self.0.lock().unwrap() = "Playing";
+            }
+            #[zbus(property)]
+            fn playback_status(&self) -> String {
+                (*self.0.lock().unwrap()).into()
+            }
+            #[zbus(property)]
+            fn can_pause(&self) -> bool {
+                true
+            }
+            #[zbus(property)]
+            fn can_play(&self) -> bool {
+                true
+            }
+        }
+
+        /// A bus daemon of its own, listening in a temporary dir. Killed on drop.
+        struct Daemon {
+            child: Child,
+            address: String,
+            dir: std::path::PathBuf,
+        }
+
+        impl Drop for Daemon {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        /// `None` where no `dbus-daemon` is installed, except on CI, which must have one.
+        fn daemon() -> Option<Daemon> {
+            let dir = std::env::temp_dir().join(format!("mosh-dbus-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let conf = dir.join("bus.conf");
+            std::fs::write(
+                &conf,
+                format!(
+                    r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={}/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>"#,
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            let spawned = Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", conf.display()))
+                .args(["--nofork", "--print-address=1"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+            let mut child = match spawned {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    assert!(
+                        std::env::var_os("CI").is_none(),
+                        "no dbus-daemon on CI: {e}"
+                    );
+                    eprintln!("skipped: no dbus-daemon ({e})");
+                    return None;
+                }
+            };
+            let mut address = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut address)
+                .unwrap();
+            Some(Daemon {
+                child,
+                address: address.trim().to_owned(),
+                dir,
+            })
+        }
+
+        /// zbus waits without a timeout while it connects, so the test runs on a thread and fails
+        /// instead of hanging when the daemon misbehaves.
+        #[test]
+        fn pauses_and_resumes_a_player_on_a_private_bus() {
+            let Some(daemon) = daemon() else {
+                return;
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let address = daemon.address.clone();
+            std::thread::spawn(move || {
+                round_trip(&address);
+                let _ = tx.send(());
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("timed out"),
+                Err(_) => panic!("the test thread failed"),
+            }
+        }
+
+        fn round_trip(address: &str) {
+            let status = Arc::new(Mutex::new("Playing"));
+            let _player = zbus::blocking::connection::Builder::address(address)
+                .unwrap()
+                .name(NAME)
+                .unwrap()
+                .serve_at(PATH, Root)
+                .unwrap()
+                .serve_at(PATH, Player(status.clone()))
+                .unwrap()
+                .build()
+                .unwrap();
+            let bus = ZBus::at(address).unwrap();
+            let players = bus.players().unwrap();
+            let [found] = players.as_slice() else {
+                panic!("players: {players:?}");
+            };
+            assert_eq!(found.name, NAME);
+            assert_eq!(found.pid, Some(std::process::id()));
+            assert_eq!(found.identity.as_deref(), Some("Mosh Test Player"));
+            assert_eq!(found.desktop_entry.as_deref(), Some("mosh-test"));
+            assert_eq!(bus.status(NAME), Some(Status::Playing));
+
+            let PauseResult::Paused(mut paused) = pause(&bus, &[found]) else {
+                panic!("not paused");
+            };
+            assert_eq!(*status.lock().unwrap(), "Paused");
+            assert!(check(&bus, &mut paused));
+            assert_eq!(resume(&bus, &paused), 1);
+            assert_eq!(*status.lock().unwrap(), "Playing");
+            // Resumed: a check now finds it playing and lets it go.
+            assert!(!check(&bus, &mut paused));
+            assert_eq!(bus.status("org.mpris.MediaPlayer2.nobody"), None);
+            assert_eq!(bus.owner("org.mpris.MediaPlayer2.nobody"), None);
+        }
+    }
+}
