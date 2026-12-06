@@ -1,6 +1,6 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { QUEUE_SOURCE, findMember } from "./util";
+  import { findMember } from "./util";
   import Icon from "./Icon.svelte";
   import StageBar from "./StageBar.svelte";
 
@@ -10,10 +10,23 @@
   const playing = $derived(store.stagePlaying);
   const mineOnStage = $derived(np?.role === "owner");
   const away = $derived(store.listen.kind === "solo");
+
+  // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
+  // any teardown runs, so note the focus before the page changes and give it to the heading after.
+  let heading: HTMLHeadingElement;
+  let skipHadFocus = false;
+  $effect.pre(() => {
+    void np;
+    skipHadFocus = document.activeElement?.closest("[data-testid='stage-skip']") != null;
+  });
+  $effect(() => {
+    void np;
+    if (skipHadFocus && (document.activeElement === null || document.activeElement === document.body)) heading.focus();
+  });
 </script>
 
 <section class="card stage" data-testid="stage-card" data-state={playing ? "playing" : "idle"} aria-labelledby="stage-title">
-  <h2 class="card-title" id="stage-title" tabindex="-1">Stage</h2>
+  <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
   <div class="row">
     <div class="eq" class:on={playing} aria-hidden="true">
       <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
@@ -32,8 +45,8 @@
     </span>
   </div>
   {#if np && owner}<StageBar {np} ownerName={owner.name} />{/if}
-  {#if mineOnStage && np?.key.source === QUEUE_SOURCE && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
-  {:else if mineOnStage && np?.key.source !== QUEUE_SOURCE}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
+  {#if mineOnStage && np?.kind === "queued" && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
+  {:else if mineOnStage && np?.kind === "live"}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
   {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
 </section>
 

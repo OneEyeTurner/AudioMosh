@@ -250,8 +250,9 @@ mod tests {
     }
 
     proptest! {
-        /// The bar offers Skip exactly when the host would take it and it would end the entry
-        /// on stage, and a volume exactly when the member hears the stream.
+        /// With a stream on stage, the bar offers Skip exactly when the host would take it, and
+        /// that Skip ends the entry on stage and nothing else. It offers a volume exactly when
+        /// the member hears the stream.
         #[test]
         fn controls_match_what_the_room_accepts(ops in proptest::collection::vec(arb_op(), 1..80)) {
             let mut s = RoomState::default();
@@ -271,15 +272,14 @@ mod tests {
                     let Some(c) = c else { continue };
                     prop_assert_eq!(Some(c.key), s.stage);
                     prop_assert_eq!(c.volume, c.key.audible_to(me));
+                    // With a stream on stage, the bar offers Skip exactly when the host takes it.
                     let mut after = s.clone();
                     let skipped = apply(&mut after, me, Intent::Skip, now).is_ok();
+                    prop_assert_eq!(c.skip, skipped, "Skip offered and accepted differ");
                     if c.skip {
-                        prop_assert!(skipped, "Skip offered but refused");
-                        let gone = s.queue.first().map(|e| e.id);
-                        prop_assert_eq!(c.entry, gone, "Skip would end another entry");
-                    }
-                    if c.entry.is_some() {
-                        prop_assert_eq!(c.skip, skipped, "Skip allowed but not offered");
+                        prop_assert!(c.entry.is_some());
+                        prop_assert!(after.queue.iter().all(|e| Some(e.id) != c.entry), "Skip left the entry");
+                        prop_assert_eq!(after.queue.len() + 1, s.queue.len(), "Skip ended more than the entry");
                     }
                     if c.kind == StageKind::Live {
                         prop_assert!(c.entry.is_none() && !c.skip);

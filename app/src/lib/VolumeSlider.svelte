@@ -2,18 +2,18 @@
   import { store } from "./store.svelte";
   import { vars } from "./actions";
 
-  let { member, source, label }: { member: number; source: number; label: string } = $props();
+  let { member, source, label, testid }: { member: number; source: number; label: string; testid?: string } = $props();
   const pct = $derived(Math.round(store.volume(member, source) * 100));
 </script>
 
 <label class="vol">
-  <span class="sr-only">Volume for {label}</span>
+  <span class="sr-only">Volume for <bdi>{label}</bdi></span>
   <input
     type="range"
     min="0"
     max="200"
     step="1"
-    data-testid={`volume-${member}-${source}`}
+    data-testid={testid ?? `volume-${member}-${source}`}
     value={pct}
     use:vars={{ "--fill": `${pct / 2}%` }}
     oninput={(e) => void store.setVolume(member, source, e.currentTarget.valueAsNumber / 100)}

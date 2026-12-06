@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { NowPlayingView } from "./api";
   import { store } from "./store.svelte";
-  import { vars, refocus } from "./actions";
-  import { fmtDuration, fmtElapsed } from "./util";
+  import { vars } from "./actions";
+  import { fmtElapsed } from "./util";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
@@ -16,7 +16,8 @@
     np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
   );
   const since = $derived(store.stageTrack?.entry === np.entry ? (store.stageTrack?.since ?? null) : null);
-  const total = $derived(np.entry === null ? null : np.durationMs);
+  // Only a queued track has a length (`view.rs` sends none for a share).
+  const total = $derived(np.durationMs);
 
   let now = $state(performance.now());
   $effect(() => {
@@ -34,21 +35,21 @@
     {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
     {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
   </span>
-  {#if np.entry !== null && (elapsed !== null || total !== null)}
+  {#if elapsed !== null || total !== null}
     <span class="time num muted" data-testid="stage-time">
       {#if elapsed !== null}
         <span><span class="sr-only">Played </span>{fmtElapsed(elapsed)}</span>
         {#if total}<span class="track" aria-hidden="true"><i use:vars={{ "--done": done }}></i></span>{/if}
       {/if}
-      {#if total !== null}<span><span class="sr-only">{elapsed === null ? "Length " : " of "}</span>{fmtDuration(total)}</span>{/if}
+      {#if total !== null}<span><span class="sr-only">{elapsed === null ? "Length " : " of "}</span>{fmtElapsed(total)}</span>{/if}
     </span>
   {/if}
   <span class="end">
     {#if hearing}
-      <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${np.title}`} /></span>
+      <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${np.title}`} testid="stage-volume-slider" /></span>
     {/if}
     {#if np.can.skip}
-      <button class="btn btn-sm" data-testid="stage-skip" use:refocus={"stage-title"} onclick={() => void store.intent({ kind: "skip" })}>
+      <button class="btn btn-sm" data-testid="stage-skip" onclick={() => void store.intent({ kind: "skip" })}>
         <Icon name="skip" size={14} />Skip<span class="sr-only"> <bdi>{np.title}</bdi></span>
       </button>
     {/if}
@@ -56,9 +57,10 @@
 </div>
 
 <style>
+  /* 12px padding plus a 28px small button and its border, so the bar keeps its height with no Skip. */
   .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); min-height: 41px; }
   .kind { flex: none; }
-  .kind.live { color: var(--green-text); border-color: rgba(34, 197, 94, 0.45); }
+  .kind.live { color: var(--green-text); border-color: var(--green); }
   .kind .dot { width: 6px; height: 6px; }
   .time { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; flex: 1 1 160px; min-width: 0; }
   .track { flex: 1; min-width: 40px; max-width: 280px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
