@@ -210,6 +210,8 @@ pub fn known_json(devices: &[PeerId]) -> String {
 pub struct KnownSync {
     /// A list for the gate that it has not taken yet.
     hand: Option<Vec<PeerId>>,
+    /// The gate's list in the last view a live host published since it took the list handed.
+    shown: Option<Vec<PeerId>>,
     /// What the file holds, as far as this host knows. `None` when it must be written again.
     saved: Option<Vec<PeerId>>,
 }
@@ -219,6 +221,7 @@ impl KnownSync {
     pub fn start(loaded: Vec<PeerId>) -> Self {
         KnownSync {
             hand: Some(loaded.clone()),
+            shown: None,
             saved: Some(loaded),
         }
     }
@@ -235,17 +238,24 @@ impl KnownSync {
         self.hand.clone()
     }
 
-    /// The gate took the list, and its view shows it.
+    /// The gate took the list. What it showed before no longer counts.
     pub fn handed(&mut self) {
         self.hand = None;
+        self.shown = None;
     }
 
-    /// What to write, given the gate's known devices now.
-    pub fn to_save(&self, known: &[PeerId]) -> Option<Vec<PeerId>> {
-        if self.hand.is_some() || self.saved.as_deref() == Some(known) {
-            return None;
+    /// Notes the gate's list from `view`. A view no live host published, such as the empty one
+    /// left when hosting ends, says nothing about the list.
+    pub fn saw(&mut self, view: &GateView) {
+        if view.hosting && self.hand.is_none() {
+            self.shown = Some(view.known.clone());
         }
-        Some(known.to_vec())
+    }
+
+    /// What to write: the list the gate last showed, when the file does not hold it.
+    pub fn to_save(&self) -> Option<Vec<PeerId>> {
+        let shown = self.shown.as_ref()?;
+        (self.saved.as_ref() != Some(shown)).then(|| shown.clone())
     }
 
     /// The write of `devices` worked or failed. A failed one is tried again.
@@ -259,7 +269,7 @@ impl KnownSync {
     pub fn wake(&self, retry: Duration) -> Option<Duration> {
         if self.hand.is_some() {
             Some(Duration::from_millis(100))
-        } else if self.saved.is_none() {
+        } else if self.to_save().is_some() {
             Some(retry)
         } else {
             None
@@ -389,8 +399,8 @@ pub async fn follow(app: AppHandle, session: Arc<Session>) {
 }
 
 /// Writes the known devices if `known` says a write is owed, and notes whether it worked.
-async fn save_owed(known: &mut KnownSync, devices: &[PeerId], out: &impl Outside) {
-    let Some(save) = known.to_save(devices) else {
+async fn save_owed(known: &mut KnownSync, out: &impl Outside) {
+    let Some(save) = known.to_save() else {
         return;
     };
     let ok = out.save(save.clone()).await;
@@ -419,9 +429,8 @@ async fn follow_room(
                 attention = Attention::default();
             }
             (false, Some(k)) => {
-                // A write still owed gets one last try with the gate's last list.
-                let last = gate.borrow().known.clone();
-                save_owed(k, &last, out).await;
+                // A write still owed gets one last try with the list a live host last showed.
+                save_owed(k, out).await;
                 known = None;
             }
             _ => {}
@@ -435,7 +444,8 @@ async fn follow_room(
         let ui = match known.as_mut() {
             Some(k) => {
                 let view = gate.borrow_and_update().clone();
-                save_owed(k, &view.known, out).await;
+                k.saw(&view);
+                save_owed(k, out).await;
                 let ids: Vec<u32> = view.knocks.iter().map(|k| k.id.0).collect();
                 if attention.knocks(&ids, now_ms()) {
                     out.attention();
@@ -465,8 +475,7 @@ async fn follow_room(
         if closed {
             // The room closed: a write still owed gets one last try.
             if let Some(k) = known.as_mut() {
-                let last = gate.borrow().known.clone();
-                save_owed(k, &last, out).await;
+                save_owed(k, out).await;
             }
             return;
         }
@@ -615,12 +624,17 @@ pub async fn deny_knock(state: State<'_, AppState>, id: u32) -> Res<()> {
 /// **Forget all** known devices: in the room this member hosts, whose follower empties the gate
 /// and then the file, and in the file now, for the next room.
 #[tauri::command]
-pub fn forget_known(app: AppHandle, forget: State<'_, ForgetKnown>) -> Res<()> {
+pub async fn forget_known(app: AppHandle, forget: State<'_, ForgetKnown>) -> Res<()> {
     forget.0.send_modify(|n| *n = n.wrapping_add(1));
-    match known_path(&app) {
-        Some(p) => save_known(&p, &[]).map_err(|_| "Could not forget the devices.".to_string()),
-        None => Ok(()),
-    }
+    let Some(path) = known_path(&app) else {
+        return Ok(());
+    };
+    // The write waits on other writes and on the disk, so it runs off the async threads.
+    tauri::async_runtime::spawn_blocking(move || save_known(&path, &[]))
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|r| r)
+        .map_err(|_| "Could not forget the devices.".to_string())
 }
 
 /// The gate now, for a page that reloaded.
@@ -740,6 +754,7 @@ mod tests {
                 knock(8, "Host", 3, false),
             ],
             known: vec![peer(1), peer(2)],
+            hosting: true,
         };
         let ui = gate_ui(&view, &["Host", "Bo"]);
         let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
@@ -781,33 +796,64 @@ mod tests {
         assert_eq!(kept.last(), many.last());
     }
 
+    fn hosting(known: &[PeerId]) -> GateView {
+        GateView {
+            known: known.to_vec(),
+            hosting: true,
+            ..GateView::default()
+        }
+    }
+
     #[test]
     fn known_devices_are_saved_once_the_gate_took_its_list_and_a_failed_write_is_retried() {
         const RETRY: Duration = Duration::from_secs(5);
         let loaded = vec![peer(1), peer(2)];
         let mut k = KnownSync::start(loaded.clone());
         assert_eq!(k.to_hand(), Some(loaded.clone()));
-        assert_eq!(k.to_save(&[]), None, "the gate has not taken the list yet");
+        k.saw(&hosting(&[]));
+        assert_eq!(k.to_save(), None, "the gate has not taken the list yet");
         assert_eq!(k.wake(RETRY), Some(Duration::from_millis(100)));
         k.handed();
         assert_eq!(k.to_hand(), None);
-        assert_eq!(k.to_save(&loaded), None, "the file holds it already");
+        k.saw(&hosting(&loaded));
+        assert_eq!(k.to_save(), None, "the file holds it already");
         assert_eq!(k.wake(RETRY), None);
         let more = vec![peer(1), peer(2), peer(3)];
-        assert_eq!(k.to_save(&more), Some(more.clone()), "an admit");
+        k.saw(&hosting(&more));
+        assert_eq!(k.to_save(), Some(more.clone()), "an admit");
         k.wrote(more.clone(), false);
         assert_eq!(k.wake(RETRY), Some(RETRY), "a failed write is owed");
-        assert_eq!(k.to_save(&more), Some(more.clone()), "and tried again");
+        assert_eq!(k.to_save(), Some(more.clone()), "and tried again");
         k.wrote(more.clone(), true);
-        assert_eq!(k.to_save(&more), None);
-        assert_eq!(k.to_save(&[peer(1)]), Some(vec![peer(1)]), "a kick");
+        assert_eq!(k.to_save(), None);
+        assert_eq!(k.wake(RETRY), None);
+        k.saw(&hosting(&[peer(1)]));
+        assert_eq!(k.to_save(), Some(vec![peer(1)]), "a kick");
         // Forget all before the gate took the saved list: the empty list wins.
         let mut k = KnownSync::start(loaded.clone());
         k.forget();
         assert_eq!(k.to_hand(), Some(vec![]));
-        assert_eq!(k.to_save(&loaded), None);
+        k.saw(&hosting(&loaded));
+        assert_eq!(k.to_save(), None);
         k.handed();
-        assert_eq!(k.to_save(&[]), Some(vec![]), "the file is written again");
+        assert_eq!(k.to_save(), None, "nothing shown since the gate took it");
+        k.saw(&hosting(&[]));
+        assert_eq!(k.to_save(), Some(vec![]), "the file is written again");
+    }
+
+    #[test]
+    fn the_empty_view_left_when_hosting_ends_is_never_saved() {
+        let loaded = vec![peer(1), peer(2)];
+        let mut k = KnownSync::start(loaded.clone());
+        k.handed();
+        k.saw(&hosting(&loaded));
+        k.saw(&GateView::default());
+        assert_eq!(k.to_save(), None, "the file keeps its list");
+        // A write still owed keeps the list a live host last showed.
+        k.saw(&hosting(&[peer(1)]));
+        k.wrote(vec![peer(1)], false);
+        k.saw(&GateView::default());
+        assert_eq!(k.to_save(), Some(vec![peer(1)]));
     }
 
     #[test]

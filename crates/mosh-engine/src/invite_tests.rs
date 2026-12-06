@@ -569,3 +569,16 @@ async fn set_known_returns_once_the_gate_view_shows_the_list() {
     host.set_known(Vec::new()).await.unwrap();
     assert!(gate.borrow().known.is_empty());
 }
+
+#[tokio::test]
+async fn the_view_left_when_hosting_ends_is_marked_as_no_host() {
+    let (_clock, read) = TestClock::new();
+    let host = host_at(read, vec![]).await;
+    let gate = host.gate().unwrap();
+    host.set_known(vec![PeerId([7; 32])]).await.unwrap();
+    assert!(gate.borrow().hosting);
+    host.leave().await;
+    let view = gate.borrow().clone();
+    assert!(!view.hosting, "the app must not save this view");
+    assert!(view.known.is_empty());
+}

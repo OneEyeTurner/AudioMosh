@@ -75,6 +75,9 @@ pub struct GateView {
     /// The devices the host admitted by hand, in this room or an earlier one, for the app to
     /// save.
     pub known: Vec<PeerId>,
+    /// Set in every view a live host publishes. The empty view left when hosting ends has it
+    /// unset, so the app never saves that view's empty `known` as the host's list.
+    pub hosting: bool,
 }
 
 /// A connection whose `Hello` passed the door list, handed to the actor.
@@ -330,6 +333,7 @@ impl Actor {
             invites: self.gate.invites((self.clock)()),
             knocks: self.gate.knocks().to_vec(),
             known: self.gate.known(),
+            hosting: true,
         };
         self.gate_view
             .send_if_modified(|v| replace_if_changed(v, view));

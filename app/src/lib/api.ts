@@ -93,7 +93,7 @@ export interface StreamStats {
 export interface Drops { malformed: number; unpublished: number; rateLimited: number; sendFailed: number; localFull: number; intentsRateLimited: number }
 export interface Stats { packetsSent: number; packetsReceived: number; underruns: number; streams: StreamStats[]; drops: Drops }
 
-export interface EndedEvent { reason: "left" | "kicked" | "disconnected"; detail: string }
+export interface EndedEvent { reason: "kicked" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
 /** The host left and `to` took over. `toMe` when this member hosts now. No invite comes with it:
  * the new host copies one. */

@@ -155,12 +155,10 @@ class RoomStore {
     await this.#loadSettings();
     const off = await api.subscribe({
       state: (v) => this.#onState(v),
+      // A Leave sends no event: `leave` goes to the lobby itself.
       ended: (e) => {
-        // "left" answers a Leave, or the leave after a Cancel lost its race. Only a room acts on it,
-        // so a late one never stops a Host or Join started since.
-        if (e.reason === "left" && this.phase !== "room") return;
         if (e.reason === "disconnected") this.#toLobby("Disconnected", e.detail);
-        else this.#toLobby(e.reason === "kicked" ? "The host removed you from the room." : "You left the room.");
+        else this.#toLobby("The host removed you from the room.");
       },
       rejected: (m) => this.toast(m),
       hostChanged: (e) => {

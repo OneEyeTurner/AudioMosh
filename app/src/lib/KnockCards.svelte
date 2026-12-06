@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { store } from "./store.svelte";
   import { linkName, type KnockUi } from "./invites";
   import { clock } from "./invite";
@@ -11,10 +12,12 @@
     const fresh = store.gate.knocks.filter((k) => !heard.has(k.id));
     heard = new Set(store.gate.knocks.map((k) => k.id));
     // A trailing no-break space alternates, so the same words twice still count as a change.
-    if (fresh.length) said = fresh.map((k) => `${k.name} wants to join.`).join(" ") + (said.endsWith("\u00a0") ? "" : "\u00a0");
+    if (!fresh.length) return;
+    const was = untrack(() => said);
+    said = fresh.map((k) => `${k.name} wants to join.`).join(" ") + (was.endsWith("\u00a0") ? "" : "\u00a0");
   });
   // A card that goes takes the focus with it, so the focus moves to the next card's Admit, or the
-  // one before when it was the last.
+  // one before when it was the last. A card that left no place behind sends it to Copy invite.
   let focused: number | null = null;
   $effect.pre(() => {
     void store.cards;
@@ -27,7 +30,7 @@
     if (focused === null || (at && at !== document.body && !at.closest("[inert]"))) return;
     const i = cards.findIndex((c) => c.id === focused);
     const live = (c: (typeof cards)[number]) => c.knock !== null;
-    const next = cards.slice(i + 1).find(live) ?? cards.slice(0, Math.max(i, 0)).reverse().find(live);
+    const next = i < 0 ? undefined : (cards.slice(i + 1).find(live) ?? cards.slice(0, i).reverse().find(live));
     const button = next ? box?.querySelector<HTMLElement>(`[data-testid="knock-admit-${next.id}"]`) : null;
     (button ?? document.querySelector<HTMLElement>('[data-testid="copy-invite"]'))?.focus();
   });

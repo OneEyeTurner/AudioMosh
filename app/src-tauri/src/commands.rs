@@ -340,11 +340,12 @@ async fn join(
     name: String,
     output: Option<String>,
 ) -> Result<Joined, JoinFailed> {
-    if state.0.lock().await.is_some() {
+    let (id, mut cancelled) = joining.start()?;
+    let _unregister = Unregister(joining, id);
+    // A room the user gave up on holds the slot while it closes. Cancel still wins meanwhile.
+    if or_cancel(state.0.lock(), &mut cancelled).await?.is_some() {
         return Err(String::from("You are already in a room.").into());
     }
-    let (id, cancelled) = joining.start()?;
-    let _unregister = Unregister(joining, id);
     let endpoint = endpoint(app).await?;
     let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
     let on_knock = move || {
@@ -367,6 +368,18 @@ async fn join(
             }
             Err(String::from(CANCELLED).into())
         }
+    }
+}
+
+/// Waits for `wait` unless the join is cancelled first.
+async fn or_cancel<T>(
+    wait: impl std::future::Future<Output = T>,
+    cancelled: &mut oneshot::Receiver<()>,
+) -> Res<T> {
+    tokio::select! {
+        biased;
+        _ = cancelled => Err(CANCELLED.into()),
+        v = wait => Ok(v),
     }
 }
 
@@ -589,14 +602,9 @@ pub async fn leave_room(
     {
         a.session.room().end_on_leave(true);
     }
+    // The page goes to the lobby itself once this returns. An event here could arrive after the
+    // page had entered a newer room, and send that room to the lobby.
     close_room(&state).await;
-    let _ = app.emit(
-        "room://ended",
-        Ended {
-            reason: "left",
-            detail: String::new(),
-        },
-    );
     Ok(())
 }
 
@@ -1293,6 +1301,25 @@ mod tests {
             j.is(id),
             "the caller's guard ends a join that failed to open"
         );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_last_room_still_closes_wins() {
+        let j = Joining::default();
+        let slot = tokio::sync::Mutex::new(());
+        let (_, mut cancelled) = j.start().unwrap();
+        // A room the user gave up on holds the slot while it says goodbye.
+        let closing = slot.lock().await;
+        let waited = async { or_cancel(slot.lock(), &mut cancelled).await.map(drop) };
+        let cancel = async {
+            tokio::task::yield_now().await;
+            assert!(j.cancel(), "the join is pending while it waits");
+        };
+        let (waited, ()) = tokio::join!(waited, cancel);
+        assert_eq!(waited, Err(CANCELLED.to_string()));
+        drop(closing);
+        let (_, mut cancelled) = j.start().unwrap();
+        assert!(or_cancel(slot.lock(), &mut cancelled).await.is_ok());
     }
 
     #[tokio::test]
