@@ -295,7 +295,7 @@ cleanup
 rm -f -- "$OUT"/*.fifo "$OUT"/*.shot.err
 # -a: a NUL byte must not hide a ticket in a stderr file. Audio, images and recordings cannot hold the
 # text; ci.sh reads those with OCR before anything is published.
-if leaked=$(grep -raEl --exclude='*.wav' --exclude='*.png' --exclude='*.mkv' 'mosh[0-9][a-z0-9]{30,}' "$OUT" 2>/dev/null) && [ -n "$leaked" ]; then
+if leaked=$(grep -raEil --exclude='*.wav' --exclude='*.png' --exclude='*.mkv' 'mosh[0-9][a-z0-9]{30,}' "$OUT" 2>/dev/null) && [ -n "$leaked" ]; then
   check "no ticket in outputs" 1 "$leaked"
 else
   check "no ticket in outputs" 0

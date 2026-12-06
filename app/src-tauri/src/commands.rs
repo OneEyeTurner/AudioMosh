@@ -10,7 +10,7 @@ use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::invite::InvitePolicy;
+use mosh_core::invite::{InvitePolicy, InviteStatus};
 use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, fetch, find_ytdlp};
@@ -295,7 +295,8 @@ pub async fn join_room(
         return Err("You are already in a room.".into());
     }
     let room = join_unless_knocking(endpoint(&app).await?, &parsed, name).await?;
-    enter(&app, &mut slot, room, parsed.to_string(), output).await
+    // Only the host invites, so a guest keeps no ticket and shows no invite button.
+    enter(&app, &mut slot, room, String::new(), output).await
 }
 
 /// Until the invite panel lands, no AudioMosh host can let anyone in by hand.
@@ -452,6 +453,25 @@ struct HostChanged {
     ticket: String,
 }
 
+/// The host's newest live open invite, or a new one. Two host changes in a row both reach this
+/// member as host, and the second must not leave the first one's invite behind.
+async fn open_invite(room: &Room) -> Option<String> {
+    let live = room.gate().and_then(|g| {
+        let v = g.borrow();
+        let i = v.invites.iter().rev();
+        i.filter(|i| i.status == InviteStatus::Live && !i.approval && i.expires_ms.is_none())
+            .find(|i| i.max_uses.is_none())
+            .map(|i| i.id)
+    });
+    if let Some(id) = live
+        && let Ok(Some(ticket)) = room.invite_link(id).await
+    {
+        return Some(ticket.to_string());
+    }
+    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.ok()?;
+    Some(ticket.to_string())
+}
+
 /// Tells the UI who hosts now. Invites die with the host that made them, so only a member
 /// that took over has one: until the invite panel lands, it makes one as `host_room` does.
 async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: String) {
@@ -463,10 +483,9 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: String) {
         (to.unwrap_or_default(), s.host == room.me())
     };
     let ticket = match to_me {
-        true => room.invite(InvitePolicy::OPEN, None).await.ok(),
-        false => None,
+        true => open_invite(room).await.unwrap_or_default(),
+        false => String::new(),
     };
-    let ticket = ticket.map(|(_, t)| t.to_string()).unwrap_or_default();
     let state = app.state::<AppState>();
     if let Some(a) = state.0.lock().await.as_mut()
         && Arc::ptr_eq(&a.session, session)

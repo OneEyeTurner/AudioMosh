@@ -56,7 +56,7 @@ fn start_host(dir: &Path, relays: &str, extra: &[&str]) -> Host {
         .strip_prefix("ticket: ")
         .expect("ticket line")
         .to_owned();
-    assert!(ticket.starts_with("mosh1"));
+    assert!(ticket.starts_with("mosh2"));
     Host {
         proc,
         stdout,
@@ -125,7 +125,7 @@ fn two_processes(relays: &str) {
         &String::from_utf8_lossy(&guest.stderr).into_owned(),
     ] {
         assert!(
-            !log.contains(&ticket) && !log.contains("mosh1"),
+            !log.contains(&ticket) && !log.contains("mosh2"),
             "ticket in logs"
         );
     }

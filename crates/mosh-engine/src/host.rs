@@ -373,7 +373,13 @@ impl Actor {
                 label,
                 reply,
             } => {
-                let token = InviteToken(rand::random());
+                // Followers dial a new host with the all-zero token, so no invite ever has it.
+                let token = loop {
+                    let t: [u8; 16] = rand::random();
+                    if t != [0; 16] {
+                        break InviteToken(t);
+                    }
+                };
                 let made = self
                     .gate
                     .create(token, policy, label, (self.clock)())
@@ -450,6 +456,13 @@ impl Actor {
                 if who == self.me {
                     return;
                 }
+                // A member away after a host change has no sink yet. It goes too, and its device
+                // loses the vouch that would let it back in.
+                let Some(peer) = self.state.members.get(&who).map(|m| m.peer) else {
+                    return;
+                };
+                self.gate.kicked(peer);
+                self.gate_dirty = true;
                 let ctrl = self
                     .router
                     .sinks
@@ -458,13 +471,9 @@ impl Actor {
                     .get(&who)
                     .and_then(|s| s.ctrl.clone());
                 if let Some(ctrl) = ctrl {
-                    if let Some(m) = self.state.members.get(&who) {
-                        self.gate.kicked(m.peer);
-                        self.gate_dirty = true;
-                    }
                     let _ = ctrl.try_send(HostMsg::Kicked);
-                    self.remove(who, CLOSE_KICKED, b"kicked");
                 }
+                self.remove(who, CLOSE_KICKED, b"kicked");
             }
         }
     }
@@ -1287,6 +1296,22 @@ mod tests {
         actor.arrive(a);
         assert!(matches!(answer.await, Ok(Answer::Unknown)));
         assert_eq!(actor.state.members.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn kicking_a_member_who_is_away_removes_it_and_takes_its_vouch() {
+        let mut actor = actor().await;
+        let peer = PeerId([9; 32]);
+        let who = join(&mut actor.state, peer, "away".into(), PeerAddr::default()).unwrap();
+        actor.state.members.get_mut(&who).unwrap().away_until = Some(20_000);
+        actor.gate.vouch([peer]);
+        let zero = InviteToken([0; 16]);
+        let members = actor.member_keys();
+        assert_eq!(actor.gate.enter(&zero, peer, &members, 0), Ok(Door::Rejoin));
+        actor.handle(HostCmd::Kick(who), 0);
+        assert!(!actor.state.members.contains_key(&who));
+        let members = actor.member_keys();
+        assert!(actor.gate.enter(&zero, peer, &members, 0).is_err());
     }
 
     #[tokio::test]

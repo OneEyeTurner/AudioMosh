@@ -258,6 +258,13 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 Some(RoomEvent::HostChanged { from }) => {
                     let host = host_name(&state.borrow());
                     eprintln!("{:?} left. {host:?} is hosting now.", from);
+                    // The old host's invites ended with it, so a new host makes one, as the app does.
+                    if session.room().is_host() {
+                        match session.room().invite(InvitePolicy::OPEN, None).await {
+                            Ok((_, ticket)) => println!("ticket: {ticket}"),
+                            Err(e) => eprintln!("could not make an invite: {e:#}"),
+                        }
+                    }
                 }
                 Some(RoomEvent::AdmitFailed { name, reason }) => {
                     eprintln!("could not admit {}: {reason}", name.escape_debug());
