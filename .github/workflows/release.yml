@@ -9,7 +9,7 @@ on:
       os:
         description: Runner to build on. A single OS saves macOS minutes when checking one platform.
         type: choice
-        options: [all, ubuntu-22.04, macos-latest, windows-latest]
+        options: [all, ubuntu-24.04, macos-latest, windows-latest]
         default: all
 
 # Build jobs only read the repo. The release job below is the one place that writes.
@@ -24,14 +24,15 @@ jobs:
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
-      # Ubuntu 22.04 has the oldest glibc a runner offers, so the AppImage runs on more distributions.
-      BUNDLE: ${{ fromJSON('{"ubuntu-22.04":"appimage","macos-latest":"dmg","windows-latest":"nsis"}')[matrix.os] }}
-      EXT: ${{ fromJSON('{"ubuntu-22.04":"AppImage","macos-latest":"dmg","windows-latest":"exe"}')[matrix.os] }}
+      # ubuntu-24.04 is the oldest runner whose PipeWire headers build the pipewire crate. 22.04 ships
+      # 0.3.48, and libspa 0.10 fails to compile against it.
+      BUNDLE: ${{ fromJSON('{"ubuntu-24.04":"appimage","macos-latest":"dmg","windows-latest":"nsis"}')[matrix.os] }}
+      EXT: ${{ fromJSON('{"ubuntu-24.04":"AppImage","macos-latest":"dmg","windows-latest":"exe"}')[matrix.os] }}
     strategy:
       fail-fast: false
       matrix:
         # macOS minutes bill at 10x on private repos, so a manual run can pick one OS.
-        os: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && fromJSON('["ubuntu-22.04","windows-latest"]') || (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-22.04","macos-latest","windows-latest"]') }}
+        os: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && fromJSON('["ubuntu-24.04"]') || (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
