@@ -1,0 +1,374 @@
+//! The pure half of the macOS capture: what a Core Audio process is called, which process objects
+//! a target taps, how an IO cycle's buffers reach the converter, and how an error code reads. No
+//! Core Audio calls, so all of it tests anywhere.
+
+use crate::capture::convert::Convert;
+use crate::capture::{AppInfo, CaptureError, CaptureTarget, selected};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub object: u32,
+    pub pid: u32,
+    pub bundle_id: Option<String>,
+    pub running_output: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Identity {
+    pub exe_path: Option<String>,
+    pub localized_name: Option<String>,
+}
+
+fn outer_bundle(path: &str) -> Option<&str> {
+    path.split('/')
+        .find_map(|part| part.strip_suffix(".app").filter(|name| !name.is_empty()))
+}
+
+fn file_name(path: &str) -> Option<&str> {
+    path.rsplit('/').next().filter(|name| !name.is_empty())
+}
+
+/// Chromium and Electron apps play from helper executables inside their bundle ("Discord Helper"),
+/// so `binary` is the outermost `.app` and the default "Discord" exclusion reaches them.
+pub fn app_info(process: &Process, identity: &Identity) -> AppInfo {
+    let path = identity.exe_path.as_deref();
+    let exe = path.and_then(file_name);
+    let binary = path.and_then(outer_bundle).or(exe);
+    let name = identity
+        .localized_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .or(binary)
+        .or(process.bundle_id.as_deref())
+        .map_or_else(|| format!("pid {}", process.pid), str::to_owned);
+    let node_name = process
+        .bundle_id
+        .as_deref()
+        .or(exe)
+        .map_or_else(|| name.clone(), str::to_owned);
+    AppInfo {
+        node: process.object,
+        name,
+        node_name,
+        binary: binary.map(str::to_owned),
+        pid: Some(process.pid),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    Only(Vec<u32>),
+    AllBut(Vec<u32>),
+}
+
+impl Plan {
+    pub fn exclude_own(&mut self, object: u32) -> bool {
+        match self {
+            Plan::AllBut(objects) if !objects.contains(&object) => {
+                objects.push(object);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A tap built from a paused player picks it up when it starts, so `all_processes` includes the
+/// silent ones.
+pub fn plan(
+    target: &CaptureTarget,
+    all_processes: &[AppInfo],
+    own_pid: u32,
+) -> Result<Plan, CaptureError> {
+    let keep = selected(all_processes, target, own_pid);
+    match target {
+        CaptureTarget::Device(_) => Err(CaptureError::Unsupported),
+        CaptureTarget::Apps(_) if keep.is_empty() => Err(CaptureError::Backend(
+            "none of the chosen apps is using audio".into(),
+        )),
+        CaptureTarget::Apps(_) => Ok(Plan::Only(keep)),
+        CaptureTarget::EverythingExcept(_) => Ok(Plan::AllBut(
+            all_processes
+                .iter()
+                .map(|app| app.node)
+                .filter(|node| !keep.contains(node))
+                .collect(),
+        )),
+    }
+}
+
+pub fn supports_process_tap(major: isize, minor: isize) -> bool {
+    (major, minor) >= (14, 2)
+}
+
+pub fn tap_rate(rate: f64, is_float: bool, bits: u32) -> Result<f64, CaptureError> {
+    if is_float && bits == 32 {
+        Ok(rate)
+    } else {
+        Err(CaptureError::Backend(format!(
+            "the tap delivers {bits}-bit {} samples, not 32-bit float",
+            if is_float { "float" } else { "integer" }
+        )))
+    }
+}
+
+/// One IO cycle of input, in whichever layout Core Audio chose.
+#[derive(Debug, Clone, Copy)]
+pub enum Block<'a> {
+    Interleaved {
+        data: &'a [f32],
+        channels: usize,
+    },
+    /// A missing right channel repeats the left.
+    Planar {
+        left: &'a [f32],
+        right: Option<&'a [f32]>,
+    },
+}
+
+impl Block<'_> {
+    pub fn push_into(self, convert: &mut Convert) {
+        match self {
+            Block::Interleaved { data, channels } => convert.push(data, channels),
+            Block::Planar { left, right } => convert.push_frames(
+                left.iter()
+                    .copied()
+                    .zip(right.unwrap_or(left).iter().copied()),
+            ),
+        }
+    }
+}
+
+/// Core Audio's `OSStatus` values are mostly four characters: `'nope'`.
+pub fn status_text(status: i32) -> String {
+    let bytes = status.to_be_bytes();
+    if bytes.iter().all(|b| (0x20..0x7f).contains(b)) {
+        format!("'{}' ({status})", String::from_utf8_lossy(&bytes))
+    } else {
+        status.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{AppMatch, default_exclusions};
+    use std::sync::Arc;
+
+    fn process(object: u32, pid: u32, bundle: Option<&str>) -> Process {
+        Process {
+            object,
+            pid,
+            bundle_id: bundle.map(Into::into),
+            running_output: true,
+        }
+    }
+
+    fn identity(path: Option<&str>, name: Option<&str>) -> Identity {
+        Identity {
+            exe_path: path.map(Into::into),
+            localized_name: name.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn app_executable_names_the_app() {
+        let app = app_info(
+            &process(7, 311, Some("com.spotify.client")),
+            &identity(
+                Some("/Applications/Spotify.app/Contents/MacOS/Spotify"),
+                Some("Spotify"),
+            ),
+        );
+        assert_eq!(
+            app,
+            AppInfo {
+                node: 7,
+                name: "Spotify".into(),
+                node_name: "com.spotify.client".into(),
+                binary: Some("Spotify".into()),
+                pid: Some(311),
+            }
+        );
+    }
+
+    #[test]
+    fn helper_inside_an_app_takes_the_apps_binary() {
+        let app = app_info(
+            &process(8, 12, Some("com.hnc.Discord.helper")),
+            &identity(
+                Some(
+                    "/Applications/Discord.app/Contents/Frameworks/Discord Helper.app/Contents/MacOS/Discord Helper",
+                ),
+                None,
+            ),
+        );
+        assert_eq!(app.binary.as_deref(), Some("Discord"));
+        assert_eq!(app.name, "Discord");
+        assert_eq!(app.node_name, "com.hnc.Discord.helper");
+        let exclusions = default_exclusions();
+        assert!(exclusions.iter().any(|m| m.matches(&app)));
+    }
+
+    #[test]
+    fn plain_tool_keeps_its_executable_name() {
+        let app = app_info(
+            &process(9, 55, None),
+            &identity(Some("/usr/bin/afplay"), None),
+        );
+        assert_eq!(app.binary.as_deref(), Some("afplay"));
+        assert_eq!(app.name, "afplay");
+        assert_eq!(app.node_name, "afplay");
+    }
+
+    #[test]
+    fn name_falls_back_to_bundle_id_then_pid() {
+        let named = app_info(
+            &process(1, 2, Some("com.example.daemon")),
+            &identity(None, None),
+        );
+        assert_eq!(
+            (named.name.as_str(), named.binary),
+            ("com.example.daemon", None)
+        );
+        let bare = app_info(&process(1, 2, None), &identity(None, Some("")));
+        assert_eq!(bare.name, "pid 2");
+        assert_eq!(bare.node_name, "pid 2");
+    }
+
+    fn apps() -> Vec<AppInfo> {
+        let make =
+            |object, pid, path| app_info(&process(object, pid, None), &identity(Some(path), None));
+        vec![
+            make(1, 11, "/Applications/Spotify.app/Contents/MacOS/Spotify"),
+            make(2, 12, "/Applications/Discord.app/Contents/MacOS/Discord"),
+            make(3, 13, "/usr/bin/afplay"),
+            make(
+                4,
+                100,
+                "/Applications/AudioMosh.app/Contents/MacOS/audiomosh",
+            ),
+        ]
+    }
+
+    #[test]
+    fn apps_tap_only_the_chosen_ones() {
+        let target = CaptureTarget::Apps(vec![
+            AppMatch::Binary("spotify".into()),
+            AppMatch::Binary("afplay".into()),
+        ]);
+        assert_eq!(plan(&target, &apps(), 100).unwrap(), Plan::Only(vec![1, 3]));
+    }
+
+    #[test]
+    fn apps_never_tap_audiomosh_itself() {
+        let target = CaptureTarget::Apps(vec![AppMatch::Binary("AudioMosh".into())]);
+        assert!(plan(&target, &apps(), 100).is_err());
+    }
+
+    #[test]
+    fn apps_that_match_nothing_are_an_error() {
+        let target = CaptureTarget::Apps(vec![AppMatch::Name("Nope".into())]);
+        assert!(matches!(
+            plan(&target, &apps(), 100),
+            Err(CaptureError::Backend(_))
+        ));
+    }
+
+    #[test]
+    fn everything_except_leaves_out_exclusions_and_audiomosh() {
+        let target = CaptureTarget::EverythingExcept(default_exclusions());
+        assert_eq!(
+            plan(&target, &apps(), 100).unwrap(),
+            Plan::AllBut(vec![2, 4])
+        );
+    }
+
+    #[test]
+    fn own_object_joins_the_exclusions_once() {
+        let target = CaptureTarget::EverythingExcept(vec![]);
+        let mut global = plan(&target, &apps(), 999).unwrap();
+        assert_eq!(global, Plan::AllBut(vec![]));
+        assert!(global.exclude_own(40));
+        assert!(!global.exclude_own(40));
+        assert_eq!(global, Plan::AllBut(vec![40]));
+        let mut only = Plan::Only(vec![1]);
+        assert!(!only.exclude_own(40));
+        assert_eq!(only, Plan::Only(vec![1]));
+    }
+
+    #[test]
+    fn devices_are_not_taps() {
+        assert!(matches!(
+            plan(&CaptureTarget::Device(None), &apps(), 100),
+            Err(CaptureError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn process_taps_need_macos_14_2() {
+        assert!(!supports_process_tap(13, 6));
+        assert!(!supports_process_tap(14, 1));
+        assert!(supports_process_tap(14, 2));
+        assert!(supports_process_tap(15, 0));
+        assert!(supports_process_tap(26, 0));
+    }
+
+    #[test]
+    fn only_32_bit_float_taps_are_read() {
+        assert_eq!(tap_rate(44_100.0, true, 32).unwrap(), 44_100.0);
+        assert!(tap_rate(48_000.0, true, 64).is_err());
+        assert!(tap_rate(48_000.0, false, 32).is_err());
+    }
+
+    #[test]
+    fn status_codes_read_as_text_when_they_can() {
+        assert_eq!(
+            status_text(i32::from_be_bytes(*b"nope")),
+            "'nope' (1852797029)"
+        );
+        assert_eq!(status_text(-50), "-50");
+    }
+
+    #[test]
+    fn every_block_layout_becomes_stereo() {
+        let (tx, mut rx) = rtrb::RingBuffer::new(64);
+        let mut convert = Convert::new(48_000, tx, Arc::default()).unwrap();
+        for block in [
+            Block::Planar {
+                left: &[1.0, 2.0],
+                right: Some(&[3.0, 4.0]),
+            },
+            Block::Planar {
+                left: &[5.0],
+                right: None,
+            },
+            Block::Planar {
+                left: &[6.0, 7.0, 8.0],
+                right: Some(&[9.0]),
+            },
+            Block::Interleaved {
+                data: &[],
+                channels: 2,
+            },
+            Block::Interleaved {
+                data: &[10.0, 11.0],
+                channels: 1,
+            },
+            Block::Interleaved {
+                data: &[12.0, 13.0, 14.0, 15.0, 16.0, 17.0],
+                channels: 3,
+            },
+        ] {
+            block.push_into(&mut convert);
+        }
+        let out: Vec<f32> = std::iter::from_fn(|| rx.pop().ok()).collect();
+        assert_eq!(
+            out,
+            [
+                1.0, 3.0, 2.0, 4.0, 5.0, 5.0, 6.0, 9.0, 10.0, 10.0, 11.0, 11.0, 12.0, 13.0, 15.0,
+                16.0
+            ]
+        );
+    }
+}

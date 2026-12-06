@@ -106,7 +106,8 @@
         {/if}
       {:else if tab === "everything"}
         <p>Shares all system audio. AudioMosh and Discord are skipped, so the room does not echo back into itself or into your call.</p>
-        {#if store.os === "windows"}<p class="muted">On Windows only AudioMosh can be skipped. Mute Discord's voice output if friends hear themselves.</p>{/if}
+        {#if store.os === "windows"}<p class="muted">On Windows only AudioMosh can be skipped. Mute Discord's voice output if friends hear themselves.</p>
+        {:else if store.os === "macos"}<p class="muted">On macOS Discord is skipped only if it is running when you start sharing. If Discord restarts, share again.</p>{/if}
       {:else if tab === "device"}
         <label class="field"><span>Input device</span>
           <select class="input" data-testid="device-select" bind:value={device}>

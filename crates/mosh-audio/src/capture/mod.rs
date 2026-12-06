@@ -17,6 +17,10 @@ mod loopback;
 use linux as sys;
 #[cfg(target_os = "macos")]
 mod macos;
+// Pure, so tests on every OS build it and Linux CI runs its tests.
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/model.rs"]
+mod macos_model;
 #[cfg(target_os = "macos")]
 use macos as sys;
 #[cfg(target_os = "windows")]
