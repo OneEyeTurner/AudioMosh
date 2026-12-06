@@ -81,8 +81,9 @@ async fn burst_delay_is_inside_the_playout_target() {
             .expect("burst missing from the WAV");
         delays.push(((from + at) as f64 / wavcheck::RATE - (sent - t0).as_secs_f64()) * 1000.0);
     }
-    // The end of the stream is one underrun. Late packets on loopback mean the receiver skipped a backlog.
-    println!("delay per burst (ms): {delays:.1?}, underruns {underruns}, late packets {late}");
+    println!(
+        "delay per burst (ms): {delays:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
+    );
     std::fs::remove_file(path).unwrap();
     assert_eq!(delays.len() as u64, BURSTS);
     for d in &delays {

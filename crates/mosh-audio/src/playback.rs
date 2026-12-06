@@ -326,7 +326,7 @@ mod tests {
         let (mut mix, mut ring) = RingBuffer::<f32>::new(ring_capacity(frames));
         let depth = ring_depth(Some(2048), frames).unwrap();
         let (mut block, mut period) = (vec![0.0; frames * CHANNELS], vec![0.0f32; 2048 * CHANNELS]);
-        // The mix thread tops the ring up between callbacks. The ring holds `depth` samples, so that bounds the blocks.
+        // The mix thread tops the ring up between callbacks.
         for _ in 0..10 {
             let mut blocks = 0;
             while mix_block(&mut mixer, &mut mix, &mut block, depth) {

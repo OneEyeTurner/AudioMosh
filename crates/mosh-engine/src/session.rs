@@ -141,6 +141,11 @@ enum Cmd {
     Subscribe(Vec<StreamKey>),
 }
 
+struct Arrived {
+    at: Instant,
+    cmd: Cmd,
+}
+
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
 
 /// Where received packets go.
@@ -151,8 +156,7 @@ enum Sink {
         _worker: Worker,
     },
     Wav {
-        /// Each command carries the time it arrived.
-        tx: mpsc::Sender<(Instant, Cmd)>,
+        tx: mpsc::Sender<Arrived>,
         stats: SharedStats,
         _worker: Worker,
     },
@@ -211,7 +215,10 @@ impl Sink {
             Sink::None => {}
             Sink::Device { handle, .. } => handle.push_packet(stream, seq, payload),
             Sink::Wav { tx, .. } => {
-                let _ = tx.send((Instant::now(), Cmd::Packet(stream, seq, payload)));
+                let _ = tx.send(Arrived {
+                    at: Instant::now(),
+                    cmd: Cmd::Packet(stream, seq, payload),
+                });
             }
         }
     }
@@ -221,7 +228,10 @@ impl Sink {
             Sink::None => {}
             Sink::Device { handle, .. } => handle.subscribe(keep),
             Sink::Wav { tx, .. } => {
-                let _ = tx.send((Instant::now(), Cmd::Subscribe(keep.to_vec())));
+                let _ = tx.send(Arrived {
+                    at: Instant::now(),
+                    cmd: Cmd::Subscribe(keep.to_vec()),
+                });
             }
         }
     }
@@ -247,7 +257,7 @@ impl Sink {
 /// behind renders the blocks it missed as an on-time thread would have, up to `WAV_MAX_LAG`.
 fn wav_loop(
     mut mixer: Mixer,
-    rx: Receiver<(Instant, Cmd)>,
+    rx: Receiver<Arrived>,
     mut wav: WavWriter,
     stats: &SharedStats,
     stop: &AtomicBool,
@@ -268,8 +278,8 @@ fn wav_loop(
         let cutoff = Instant::now()
             .checked_sub(WAV_MAX_LAG)
             .map_or(due, |old| due.max(old));
-        let ready = waiting.iter().take_while(|(at, _)| *at <= cutoff).count();
-        for (_, cmd) in waiting.drain(..ready) {
+        let ready = waiting.iter().take_while(|a| a.at <= cutoff).count();
+        for Arrived { cmd, .. } in waiting.drain(..ready) {
             match cmd {
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
@@ -513,6 +523,7 @@ async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mosh_audio::receive::TARGET_FRAMES;
     use mosh_core::ids::PeerId;
     use mosh_core::room::{ModeKind, SourceKind, apply, join};
 
@@ -628,7 +639,8 @@ mod tests {
         let start = Instant::now() - lag;
         let stream = key(1, 0);
         let (tx, rx) = mpsc::channel();
-        tx.send((start, Cmd::Subscribe(vec![stream]))).unwrap();
+        let cmd = Cmd::Subscribe(vec![stream]);
+        tx.send(Arrived { at: start, cmd }).unwrap();
         let mut sender = Sender::new(0);
         for k in 0..lag.as_millis() as u32 / 20 {
             let at = start + Duration::from_millis(20) * k;
@@ -639,7 +651,8 @@ mod tests {
                 })
                 .collect();
             sender.push(&pcm, |seq, p| {
-                tx.send((at, Cmd::Packet(stream, seq, p.to_vec()))).unwrap()
+                let cmd = Cmd::Packet(stream, seq, p.to_vec());
+                tx.send(Arrived { at, cmd }).unwrap()
             });
         }
         let (wav, mixer) = (
@@ -672,9 +685,9 @@ mod tests {
     fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
         // The clock started 2 s ago, so the thread renders its first 200 blocks at once.
         let onset = late_wav_onset(Duration::from_secs(2));
-        // On time, the burst plays after the 200 ms prebuffer.
+        let on_time = 1_000.0 + TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
         assert!(
-            onset.is_some_and(|ms| (1_150.0..=1_250.0).contains(&ms)),
+            onset.is_some_and(|ms| (ms - on_time).abs() <= 50.0),
             "burst sent at 1000 ms played at {onset:?} ms"
         );
     }
