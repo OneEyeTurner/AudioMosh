@@ -4,6 +4,8 @@
 pub const REORDER_WINDOW: u32 = 3;
 /// Most packets held at once. A confirmed jump further than this resyncs.
 pub const CAPACITY: usize = 64;
+/// Frames past the target delay that `pop` allows before it skips a backlog: 60 ms of network jitter.
+pub const TRIM_SLACK: u32 = 3;
 
 /// Serial-number distance `a - b`, correct across `u32` wraparound.
 fn dist(a: u32, b: u32) -> i32 {
@@ -47,8 +49,8 @@ pub struct JitterBuffer {
 }
 
 impl JitterBuffer {
-    /// `pop` plays at most the newest `max_delay` sequence numbers. After a stall it skips older ones, so the delay
-    /// returns to the receiver's target instead of growing by the stall. Pass the target delay in frames.
+    /// `max_delay` is the receiver's target delay in frames. After a stall `pop` skips the backlog past it, so the
+    /// delay returns to the target instead of growing by the stall.
     pub fn new(max_delay: u32) -> Self {
         assert!(
             (REORDER_WINDOW + 1..=CAPACITY as u32).contains(&max_delay),
@@ -128,14 +130,18 @@ impl JitterBuffer {
         self.expected = self.expected.wrapping_add(1);
     }
 
-    /// Next frame decision. Advances the expected sequence on `Packet` and `Lost`.
-    /// When more than `max_delay` sequence numbers are pending, it first skips the older ones and the gap after them.
-    pub fn pop(&mut self) -> Next {
+    /// Next frame decision. Advances the expected sequence on `Packet` and `Lost`. `queued` is the frames the receiver
+    /// has decoded and not played yet. When they and the pending sequence numbers, held or awaited, exceed `max_delay`
+    /// by more than `TRIM_SLACK`, it first skips the older pending ones and the gap after them, down to `max_delay` in
+    /// all. It never skips the newest.
+    pub fn pop(&mut self, queued: u32) -> Next {
         if !self.started {
             return Next::NotYet;
         }
-        if dist(self.newest, self.expected) >= self.max_delay as i32 {
-            let head = self.newest.wrapping_add(1).wrapping_sub(self.max_delay);
+        let pending = (dist(self.newest, self.expected) + 1).max(0) as u32;
+        if queued.saturating_add(pending) > self.max_delay + TRIM_SLACK {
+            let keep = self.max_delay.saturating_sub(queued);
+            let head = self.newest.wrapping_add(1).wrapping_sub(keep);
             while self.expected != self.newest
                 && (dist(head, self.expected) > 0
                     || self.slots[Self::slot(self.expected)].is_none())
@@ -229,7 +235,7 @@ mod tests {
     fn pop_all(jb: &mut JitterBuffer) -> Vec<Next> {
         let mut out = Vec::new();
         loop {
-            match jb.pop() {
+            match jb.pop(0) {
                 Next::NotYet => return out,
                 n => out.push(n),
             }
@@ -239,7 +245,7 @@ mod tests {
     #[test]
     fn in_order() {
         let mut jb = JitterBuffer::new(MAX);
-        assert_eq!(jb.pop(), Next::NotYet);
+        assert_eq!(jb.pop(0), Next::NotYet);
         for s in 10..13 {
             jb.push(s, p(s));
         }
@@ -273,12 +279,12 @@ mod tests {
         jb.push(0, p(0));
         jb.push(2, p(2));
         jb.push(3, p(3));
-        assert_eq!(jb.pop(), Next::Packet(p(0)));
-        assert_eq!(jb.pop(), Next::NotYet);
+        assert_eq!(jb.pop(0), Next::Packet(p(0)));
+        assert_eq!(jb.pop(0), Next::NotYet);
         jb.push(4, p(4));
-        assert_eq!(jb.pop(), Next::Lost);
+        assert_eq!(jb.pop(0), Next::Lost);
         assert_eq!(jb.next_payload(), Some(&p(2)[..]));
-        assert_eq!(jb.pop(), Next::Packet(p(2)));
+        assert_eq!(jb.pop(0), Next::Packet(p(2)));
         assert_eq!(jb.stats().lost, 1);
     }
 
@@ -289,7 +295,7 @@ mod tests {
         for s in 5..8 {
             jb.push(s, p(s));
         }
-        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        assert_eq!(jb.pop(0), Next::Packet(p(0)));
         let got = pop_all(&mut jb);
         assert_eq!(got[..4], [Next::Lost, Next::Lost, Next::Lost, Next::Lost]);
         assert_eq!(
@@ -328,7 +334,7 @@ mod tests {
         );
         jb.push(1, p(1));
         jb.push(4, p(4));
-        assert_eq!(jb.pop(), Next::NotYet);
+        assert_eq!(jb.pop(0), Next::NotYet);
         assert_eq!(jb.stats().late, 2);
     }
 
@@ -358,7 +364,7 @@ mod tests {
     fn overflow_skips_expected_forward() {
         let mut jb = JitterBuffer::new(CAPACITY as u32);
         jb.push(0, p(0));
-        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        assert_eq!(jb.pop(0), Next::Packet(p(0)));
         // Packet 1 never arrives. The window fills, and the last push forces a skip past 1.
         for s in 2..=(CAPACITY as u32 + 1) {
             jb.push(s, p(s));
@@ -375,7 +381,7 @@ mod tests {
         for jump in [1_000_000u32, 0u32.wrapping_sub(1_000_000)] {
             let mut jb = JitterBuffer::new(MAX);
             jb.push(100, p(100));
-            assert_eq!(jb.pop(), Next::Packet(p(100)));
+            assert_eq!(jb.pop(0), Next::Packet(p(100)));
             let new = 100u32.wrapping_add(jump);
             jb.push(new, p(new));
             jb.push(new + 1, p(new + 1));
@@ -394,7 +400,7 @@ mod tests {
             for s in 1000..1003 {
                 jb.push(s, p(s));
             }
-            assert_eq!(jb.pop(), Next::Packet(p(1000)));
+            assert_eq!(jb.pop(0), Next::Packet(p(1000)));
             jb.push(stray, p(stray));
             jb.push(1003, p(1003));
             assert_eq!(
@@ -413,7 +419,7 @@ mod tests {
     fn a_resync_counts_the_buffered_packets_it_drops() {
         let mut jb = JitterBuffer::new(MAX);
         jb.push(0, p(0));
-        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        assert_eq!(jb.pop(0), Next::Packet(p(0)));
         // 50 packets wait while the receiver's queue is full. Then 51 to 65 never arrive.
         for s in 1..=50 {
             jb.push(s, p(s));
@@ -434,7 +440,7 @@ mod tests {
             jb.push(s, p(s));
         }
         assert_eq!((jb.stats().late, jb.stats().lost), (1, 0));
-        assert_eq!(jb.pop(), Next::Packet(p(1)));
+        assert_eq!(jb.pop(0), Next::Packet(p(1)));
     }
 
     #[test]
@@ -443,7 +449,7 @@ mod tests {
         let mut jb = JitterBuffer::new(MAX);
         for s in 0..1000 {
             jb.push(s, p(s));
-            assert_eq!(jb.pop(), Next::Packet(p(s)));
+            assert_eq!(jb.pop(0), Next::Packet(p(s)));
         }
         assert_eq!(jb.newest, 999);
     }
@@ -452,7 +458,7 @@ mod tests {
     fn pop_skips_a_stall_backlog_and_the_gap_ahead_of_the_next_packet() {
         let mut jb = JitterBuffer::new(4);
         jb.push(0, p(0));
-        assert_eq!(jb.pop(), Next::Packet(p(0)));
+        assert_eq!(jb.pop(0), Next::Packet(p(0)));
         // 1 to 4 and 7 never arrive.
         for s in [5, 6, 8, 9] {
             jb.push(s, p(s));
@@ -555,7 +561,7 @@ mod tests {
                 next_pkt += 1;
             }
             while queue < TARGET + FRAME {
-                match jb.pop() {
+                match jb.pop((queue / FRAME) as u32) {
                     Next::Packet(_) | Next::Lost => queue += FRAME,
                     Next::NotYet => break,
                 }

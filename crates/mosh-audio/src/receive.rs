@@ -82,9 +82,7 @@ impl StreamPlayer {
             FixedAsync::Output,
         )?;
         Ok(Self {
-            // `pop` skips whatever is pending past the target, so a stream resumes at the target after an outage.
-            // shortcut: a backlog flushed over several 10 ms blocks can stay pending on top of a full queue, up to
-            // 200 ms late, so trim against queue plus pending if real links flush that way.
+            // `pop` skips a backlog past the target, so a stream resumes at the target after a stall.
             jitter: JitterBuffer::new(TARGET_PACKETS),
             decoder: OpusDecoder::new()?,
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
@@ -120,7 +118,8 @@ impl StreamPlayer {
     /// Decodes until the queue holds the target plus one frame, or the jitter buffer has nothing ready.
     fn decode_ahead(&mut self) {
         while self.queue.len() / CHANNELS < TARGET_FRAMES + FRAME_SAMPLES {
-            let decoded = match self.jitter.pop() {
+            let queued = (self.queue.len() / CHANNELS / FRAME_SAMPLES) as u32;
+            let decoded = match self.jitter.pop(queued) {
                 Next::NotYet => break,
                 Next::Packet(p) => self.decoder.decode(&p, &mut self.pcm),
                 Next::Lost => match self.jitter.next_payload() {
