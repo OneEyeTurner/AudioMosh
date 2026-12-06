@@ -3,7 +3,6 @@ name: release
 on:
   push:
     tags: ['v*']
-    branches: [p12-release]
   workflow_dispatch:
     inputs:
       os:
@@ -32,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS minutes bill at 10x on private repos, so a manual run can pick one OS.
-        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest"]') }}
+        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Check the tag matches the workspace version
