@@ -4,8 +4,12 @@
 pub const REORDER_WINDOW: u32 = 3;
 /// Most packets held at once. A confirmed jump further than this resyncs.
 pub const CAPACITY: usize = 64;
-/// Frames past the target delay that `pop` allows before it skips a backlog: 60 ms of network jitter.
-pub const TRIM_SLACK: u32 = 3;
+/// Frames past the target delay that `pop` lets the queue and the pending sequences reach before it counts them as
+/// excess.
+pub const TRIM_SLACK: u32 = 2;
+/// Calls in a row that must find excess before `pop` skips it: one second of 20 ms frames. Jitter, a stray packet or a
+/// render catch-up clears sooner. A stall backlog or a shorter network path does not.
+pub const TRIM_AFTER: u32 = 50;
 
 /// Serial-number distance `a - b`, correct across `u32` wraparound.
 fn dist(a: u32, b: u32) -> i32 {
@@ -45,6 +49,9 @@ pub struct JitterBuffer {
     max_delay: u32,
     /// A packet too far from `expected` to store, kept until the next sequence number confirms the jump.
     probation: Option<(u32, Vec<u8>)>,
+    /// `pop` calls in a row that found excess, and the lowest queued plus pending among them.
+    excess_run: u32,
+    excess_low: u32,
     stats: JitterStats,
 }
 
@@ -63,6 +70,8 @@ impl JitterBuffer {
             newest: 0,
             max_delay,
             probation: None,
+            excess_run: 0,
+            excess_low: 0,
             stats: JitterStats::default(),
         }
     }
@@ -131,23 +140,41 @@ impl JitterBuffer {
     }
 
     /// Next frame decision. Advances the expected sequence on `Packet` and `Lost`. `queued` is the frames the receiver
-    /// has decoded and not played yet. When they and the pending sequence numbers, held or awaited, exceed `max_delay`
-    /// by more than `TRIM_SLACK`, it first skips the older pending ones and the gap after them, down to `max_delay` in
-    /// all. It never skips the newest.
+    /// has decoded and not played yet. Pending counts every sequence number from the expected one to the newest, held
+    /// or awaited. Two rules cap the delay, and neither skips the newest:
+    /// - More than `max_delay` pending: skip the older ones and the gap before the next held packet at once.
+    /// - Queued plus pending above `max_delay + TRIM_SLACK` on `TRIM_AFTER` calls in a row since the last skip: skip
+    ///   the oldest pending ones by as much as the lowest of those totals exceeded `max_delay`.
     pub fn pop(&mut self, queued: u32) -> Next {
         if !self.started {
             return Next::NotYet;
         }
         let pending = (dist(self.newest, self.expected) + 1).max(0) as u32;
-        if queued.saturating_add(pending) > self.max_delay + TRIM_SLACK {
-            let keep = self.max_delay.saturating_sub(queued);
-            let head = self.newest.wrapping_add(1).wrapping_sub(keep);
+        let total = queued.saturating_add(pending);
+        if pending > self.max_delay {
+            let head = self.newest.wrapping_add(1).wrapping_sub(self.max_delay);
             while self.expected != self.newest
                 && (dist(head, self.expected) > 0
                     || self.slots[Self::slot(self.expected)].is_none())
             {
                 self.skip();
             }
+            self.excess_run = 0;
+        } else if total > self.max_delay + TRIM_SLACK {
+            self.excess_low = if self.excess_run == 0 {
+                total
+            } else {
+                self.excess_low.min(total)
+            };
+            self.excess_run += 1;
+            if self.excess_run == TRIM_AFTER {
+                for _ in 0..(self.excess_low - self.max_delay).min(pending.saturating_sub(1)) {
+                    self.skip();
+                }
+                self.excess_run = 0;
+            }
+        } else {
+            self.excess_run = 0;
         }
         if let Some(p) = self.slots[Self::slot(self.expected)].take() {
             self.expected = self.expected.wrapping_add(1);
@@ -462,30 +489,32 @@ mod tests {
     }
 
     #[test]
-    fn a_backlog_is_trimmed_only_past_the_target_plus_slack() {
-        // The receiver may run up to MAX + TRIM_SLACK frames behind, counting what it has queued. Past that, it
-        // skips back to MAX frames in all.
-        for queued in [0, 4] {
-            let limit = MAX + TRIM_SLACK - queued;
-            for backlog in [limit, limit + 1] {
-                let mut jb = JitterBuffer::new(MAX);
-                jb.push(0, p(0));
-                assert_eq!(jb.pop(queued), Next::Packet(p(0)));
-                for s in 1..=backlog {
-                    jb.push(s, p(s));
+    fn a_backlog_that_lasts_is_trimmed_by_its_smallest_excess() {
+        // The queue is full, and a packet arrives for each frame played, so `held` packets stay pending. With `late`,
+        // the packets due in frames 20 to 22 arrive in frame 23, which lowers the backlog for 3 frames.
+        for (held, late, skipped) in [
+            (TRIM_SLACK, false, 0),
+            (TRIM_SLACK + 1, false, TRIM_SLACK),
+            (8, false, 7),
+            (8, true, 5),
+        ] {
+            let mut jb = JitterBuffer::new(MAX);
+            let mut arrived = 0;
+            for k in 0..TRIM_AFTER {
+                if !(late && (20..23).contains(&k)) {
+                    for s in arrived..held + k {
+                        jb.push(s, p(s));
+                    }
+                    arrived = held + k;
                 }
-                let kept = if backlog > limit {
-                    MAX - queued
-                } else {
-                    backlog
-                };
-                let first = backlog - kept + 1;
+                let first = if k + 1 == TRIM_AFTER { k + skipped } else { k };
                 assert_eq!(
-                    (jb.pop(queued), jb.stats().late),
-                    (Next::Packet(p(first)), u64::from(backlog - kept)),
-                    "{queued} queued, {backlog} pending"
+                    jb.pop(MAX),
+                    Next::Packet(p(first)),
+                    "{held} held, frame {k}"
                 );
             }
+            assert_eq!(jb.stats().late, u64::from(skipped), "{held} held");
         }
     }
 
@@ -555,6 +584,9 @@ mod tests {
 
     const TARGET: usize = 9_600; // 200 ms at 48 kHz
     const TARGET_MS: f64 = 200.0;
+    /// The longest a settled delay runs. A trim lands the lowest delay of its second at the target, so jitter keeps
+    /// the delay up to 60 ms and one frame above it.
+    const SETTLED_MS: f64 = TARGET_MS + 80.0;
     const FRAME: usize = 960;
     const BLOCK: f64 = 480.0;
 
@@ -569,19 +601,23 @@ mod tests {
         drops: u64,
     }
 
+    /// What the simulated network does besides delaying packets by 20 to 80 ms and dropping 5% at random.
+    #[derive(Default)]
+    struct Link {
+        /// Windows in which every packet sent is dropped.
+        outages: Vec<(f64, f64)>,
+        /// Windows in which the link holds packets. When one ends, the link delivers its backlog in send order, one
+        /// packet per 3 ms and each up to 10 ms late, so the backlog arrives across several blocks and partly out of
+        /// order. Packets sent meanwhile wait behind it.
+        stalls: Vec<(f64, f64)>,
+        /// `(t, extra)`: packets sent before `t` take `extra` seconds longer, as on a relay until a direct path opens.
+        slower_until: (f64, f64),
+    }
+
     /// Plays one stream for `seconds` the way `mosh-audio` does. It decodes ahead to the target plus one frame, plays
     /// 10 ms blocks at the controller's ratio, and when the queue runs dry it stops until the queue refills to the
-    /// target. The sender's clock runs `drift` fast. The network drops 5% of packets at random and every packet sent
-    /// inside an `outages` window, and delays the rest by 20 to 80 ms. A `stalls` window holds the link: when it ends,
-    /// the link delivers its backlog in send order, one packet per 3 ms and each up to 10 ms late, so the backlog
-    /// arrives across several blocks and partly out of order. Packets sent meanwhile wait behind it.
-    fn simulate(
-        drift: f64,
-        seed: u64,
-        seconds: f64,
-        outages: &[(f64, f64)],
-        stalls: &[(f64, f64)],
-    ) -> Run {
+    /// target. The sender's clock runs `drift` fast.
+    fn simulate(drift: f64, seed: u64, seconds: f64, link: &Link) -> Run {
         let mut rng = Rng(seed);
         let period = FRAME as f64 / (48_000.0 * (1.0 + drift));
         let first_seq = u32::MAX - 5_000; // the run crosses the wrap
@@ -592,9 +628,11 @@ mod tests {
             let (random_loss, delay) = (rng.unit() < 0.05, 0.020 + rng.unit() * 0.060);
             // Frame 0 arrives first, so the stream starts at `first_seq` and no earlier frame straggles in late.
             let delay = if k == 0 { 0.020 } else { delay };
-            *lost = k > 0 && (random_loss || outages.iter().any(|&(a, b)| (a..b).contains(&sent)));
-            let mut arrival = sent + delay;
-            for &(a, b) in stalls {
+            *lost =
+                k > 0 && (random_loss || link.outages.iter().any(|&(a, b)| (a..b).contains(&sent)));
+            let (until, extra) = link.slower_until;
+            let mut arrival = sent + delay + if sent < until { extra } else { 0.0 };
+            for &(a, b) in &link.stalls {
                 let behind = b + (sent - a) / period * 0.003;
                 if sent >= a && behind > arrival {
                     arrival = behind + rng.unit() * 0.01;
@@ -662,7 +700,7 @@ mod tests {
             ("no drift", 0.0, 2),
             ("sender slow -0.1%", -0.001, 3),
         ] {
-            let run = simulate(drift, seed, SECONDS, &[], &[]);
+            let run = simulate(drift, seed, SECONDS, &Link::default());
             // Jitter moves single blocks by tens of ms, so bound the peak and hold the mean to the target.
             let settled: Vec<f64> = run
                 .delays
@@ -709,7 +747,11 @@ mod tests {
             // The second drop starts while the first one's backlog could still be buffered.
             vec![(10.0, 10.6), (11.0, 11.6)],
         ] {
-            let run = simulate(0.0, 2, 30.0, &outages, &[]);
+            let link = Link {
+                outages: outages.clone(),
+                ..Link::default()
+            };
+            let run = simulate(0.0, 2, 30.0, &link);
             let end = outages.last().unwrap().1;
             let after = run.delays.iter().filter(|d| d.0 >= end);
             let worst = after.map(|d| d.1).fold(0.0f64, f64::max);
@@ -731,20 +773,43 @@ mod tests {
     }
 
     #[test]
-    fn delay_is_back_near_target_once_a_stall_backlog_has_arrived() {
+    fn delay_is_back_near_target_soon_after_a_stall_backlog_has_arrived() {
         // A short stall drains part of the queue. The longer ones run it dry, then refill it from their own backlog.
         for stall in [(10.0, 10.15), (10.0, 10.6), (10.0, 11.2)] {
-            let run = simulate(0.0, 2, 30.0, &[], &[stall]);
-            // A 1.2 s backlog has drained 0.21 s after the stall.
-            let after = run.delays.iter().filter(|d| d.0 >= stall.1 + 0.25);
+            let link = Link {
+                stalls: vec![stall],
+                ..Link::default()
+            };
+            let run = simulate(0.0, 2, 30.0, &link);
+            // A 1.2 s backlog has arrived 0.21 s after the stall, and `pop` trims what is left 1 s later.
+            let after = run.delays.iter().filter(|d| d.0 >= stall.1 + 1.5);
             let worst = after.map(|d| d.1).fold(0.0f64, f64::max);
             println!(
                 "stall {stall:?}: worst delay {worst:.0} ms after, underruns at {:?} s, {:?}",
                 run.underruns, run.stats
             );
+            assert!(worst <= SETTLED_MS, "stall {stall:?}: delay {worst} ms");
+        }
+    }
+
+    #[test]
+    fn delay_is_back_near_target_soon_after_the_path_gets_faster() {
+        for faster in [0.08, 0.1, 0.15] {
+            let link = Link {
+                slower_until: (10.0, faster),
+                ..Link::default()
+            };
+            let run = simulate(0.0, 2, 30.0, &link);
+            let after = run.delays.iter().filter(|d| d.0 >= 11.5);
+            let worst = after.map(|d| d.1).fold(0.0f64, f64::max);
+            println!(
+                "{faster} s faster: worst delay {worst:.0} ms after, underruns at {:?} s, {:?}",
+                run.underruns, run.stats
+            );
             assert!(
-                worst <= TARGET_MS + 60.0,
-                "stall {stall:?}: delay {worst} ms"
+                run.underruns.is_empty() && worst <= SETTLED_MS,
+                "{faster} s faster: delay {worst} ms, underruns at {:?} s",
+                run.underruns
             );
         }
     }

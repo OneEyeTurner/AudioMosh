@@ -82,7 +82,6 @@ impl StreamPlayer {
             FixedAsync::Output,
         )?;
         Ok(Self {
-            // `pop` skips a backlog past the target, so a stream resumes at the target after a stall.
             jitter: JitterBuffer::new(TARGET_PACKETS),
             decoder: OpusDecoder::new()?,
             queue: VecDeque::with_capacity((TARGET_FRAMES + 2 * FRAME_SAMPLES) * CHANNELS),
@@ -453,10 +452,10 @@ mod tests {
 
     #[test]
     fn playout_delay_returns_near_baseline_after_a_stall_flush() {
-        // Each stall ends at frame END, and its backlog takes up to 170 ms to arrive. One burst follows it, another
-        // 1 s later.
+        // Each stall ends at frame END. The longest backlog takes about 170 ms to arrive and `pop` trims what is left
+        // a second later, so the first burst comes 1.6 s after the stall and another 1 s after that.
         const END: usize = 120;
-        let bursts = [END + 10, END + 60];
+        let bursts = [END + 80, END + 130];
         let (base, _) = burst_delays(&bursts, 0..0, 0..0);
         // 0.2 s drains the queue. 0.6 s and 1 s run it dry, then refill it from their own backlog.
         for held in [10, 30, 50] {
