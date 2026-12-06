@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { store } from "./room.svelte";
+  import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
 </script>
 

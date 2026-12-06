@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { store } from "./room.svelte";
+  import { store } from "./store.svelte";
   import Header from "./Header.svelte";
   import Members from "./Members.svelte";
   import StageCard from "./StageCard.svelte";

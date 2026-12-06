@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { MemberView, SourceView } from "./api";
-  import { store } from "./room.svelte";
+  import { store } from "./store.svelte";
   import { sameKey } from "./util";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";

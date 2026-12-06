@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { store } from "./room.svelte";
+  import { store } from "./store.svelte";
 
   const hosting = $derived(store.view?.me === store.view?.host);
   const d = $derived(store.drops);

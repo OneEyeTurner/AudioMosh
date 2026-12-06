@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { store } from "./room.svelte";
+  import { store } from "./store.svelte";
   import { findMember, fmtDuration, fmtTurn, sameKey } from "./util";
   import { vars } from "./actions";
   import Icon from "./Icon.svelte";

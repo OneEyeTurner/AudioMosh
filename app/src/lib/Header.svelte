@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ModeKind } from "./api";
-  import { store } from "./room.svelte";
+  import { store } from "./store.svelte";
   import { maskTicket } from "./util";
   import Wordmark from "./Wordmark.svelte";
   import Icon from "./Icon.svelte";

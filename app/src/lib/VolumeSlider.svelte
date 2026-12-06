@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { store } from "./room.svelte";
+  import { store } from "./store.svelte";
   import { vars } from "./actions";
 
   let { member, source, label }: { member: number; source: number; label: string } = $props();
