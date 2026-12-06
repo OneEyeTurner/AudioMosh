@@ -36,6 +36,8 @@ const SYNC_EVERY_BLOCKS: u64 = 10;
 const SUBSCRIBE_RETRY: Duration = Duration::from_millis(100);
 const PUBLISH_WAIT: Duration = Duration::from_secs(3);
 const TONE_AMPLITUDE: f32 = 0.5;
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const CLOSE_POLL: Duration = Duration::from_millis(25);
 
 pub enum Output {
     /// An ID from `mosh_audio::playback::list_output_devices`, or the default device.
@@ -148,7 +150,8 @@ enum Cmd {
 }
 
 /// Local volume per stream. The mixer resets a stream to gain 1 when it subscribes, so the
-/// session sends these again after every subscribe and every output switch.
+/// session sends these again after every subscribe and every output switch. Lock order: a
+/// guard on the sink watch first, then this.
 type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
@@ -215,7 +218,6 @@ impl Sink {
         }
     }
 
-    /// False when nothing would play the audio.
     fn plays(&self) -> bool {
         !matches!(self, Sink::None)
     }
@@ -302,7 +304,7 @@ fn wav_loop(
     finish(&mut wav);
 }
 
-/// What a capture thread reads. A trait so tests can stop one without an audio device.
+/// What a capture thread reads. A trait so tests can stop a capture without an audio device.
 trait Feed: Send {
     fn read(&mut self, out: &mut Vec<f32>);
     fn is_running(&self) -> bool;
@@ -386,7 +388,6 @@ fn run_source(
 
 pub struct Session {
     room: Arc<Room>,
-    /// The tasks read the current sink through receivers, so [`Session::set_output`] swaps it live.
     sink: watch::Sender<Arc<Sink>>,
     gains: Gains,
     listen: watch::Sender<Listen>,
@@ -527,9 +528,15 @@ impl Session {
     }
 
     /// Resolves when a published source stops for good: its capture died and the source
-    /// unpublished itself. `None` once the session has closed. One caller at a time.
-    pub async fn next_stopped(&self) -> Option<SourceStopped> {
-        self.stopped.lock().await.recv().await
+    /// unpublished itself. One caller at a time.
+    pub async fn next_stopped(&self) -> SourceStopped {
+        // `stopped_tx` lives as long as the session, so the channel never closes.
+        self.stopped
+            .lock()
+            .await
+            .recv()
+            .await
+            .expect("the session holds a sender")
     }
 
     pub fn listen(&self, listen: Listen) {
@@ -537,10 +544,12 @@ impl Session {
     }
 
     /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
-    /// across subscription changes and output switches.
+    /// across subscription changes and output switches until the stream is unpublished.
     pub fn set_gain(&self, stream: StreamKey, gain: f32) {
-        let mut gains = self.gains.lock().unwrap_or_else(|e| e.into_inner());
-        gains.insert(stream, gain);
+        self.gains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(stream, gain);
         self.sink.borrow().set_gain(stream, gain);
     }
 
@@ -591,9 +600,26 @@ impl Session {
             room.leave().await;
         }
     }
+
+    /// [`Session::close`] for a session that calls may still hold, such as a `publish` that waits
+    /// for the host. Nothing takes a new handle once the owner passes this one in, so the others
+    /// only let go. Waits up to 5 s for that, then drops the handle, and the last holder to
+    /// finish tears the session down without a clean goodbye.
+    pub async fn close_shared(mut session: Arc<Session>) {
+        let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+        loop {
+            match Arc::try_unwrap(session) {
+                Ok(s) => return s.close().await,
+                Err(shared) => session = shared,
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(CLOSE_POLL).await;
+        }
+    }
 }
 
-/// Subscribes to `subscription_set` whenever the listen mode, the room state or the output changes it.
 async fn follow(
     room: Arc<Room>,
     mut listen: watch::Receiver<Listen>,
@@ -603,7 +629,7 @@ async fn follow(
     let mut state = room.state();
     let mut applied = Vec::new();
     // A new sink knows no subscriptions yet.
-    let mut fresh = true;
+    let mut new_sink = true;
     loop {
         let mut pending = false;
         {
@@ -618,7 +644,7 @@ async fn follow(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|k, _| state.is_published(*k));
-            if want != applied || fresh {
+            if want != applied || new_sink {
                 if room.subscribe(want.clone()) {
                     let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
                     sink.subscribe(&want);
@@ -628,7 +654,7 @@ async fn follow(
                         }
                     }
                     applied = want;
-                    fresh = false;
+                    new_sink = false;
                 } else {
                     pending = true;
                 }
@@ -637,7 +663,7 @@ async fn follow(
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
-            r = sink.changed() => if r.is_err() { return } else { fresh = true },
+            r = sink.changed() => if r.is_err() { return } else { new_sink = true },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }
@@ -750,7 +776,6 @@ mod tests {
         assert!(gone && streams.is_empty(), "the late packet made a player");
     }
 
-    /// Reads silence until it has been read `reads` times, then reports itself stopped.
     struct DyingFeed {
         reads: u32,
     }
@@ -780,8 +805,7 @@ mod tests {
         s.publish_running(SourceId(2), info, running).await.unwrap();
         let stopped = tokio::time::timeout(Duration::from_secs(2), s.next_stopped())
             .await
-            .expect("no stop signal")
-            .unwrap();
+            .expect("no stop signal");
         assert_eq!(stopped.source, SourceId(2));
         assert!(!stopped.reason.is_empty());
         let key = StreamKey {

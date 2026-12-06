@@ -1,6 +1,8 @@
 //! `Session` against real rooms on loopback. Nothing here opens an audio device.
 mod common;
 
+use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use common::*;
@@ -151,7 +153,6 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// A host that publishes a 440 Hz tone, and a guest whose output starts as `output`.
 async fn tone_pair(output: Output) -> (Session, Session, StreamKey) {
     let (host_room, ticket) = host().await;
     let host = Session::start(host_room, Output::None).await.unwrap();
@@ -169,10 +170,13 @@ fn wav_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("mosh-{name}-{}.wav", std::process::id()))
 }
 
-/// The WAV from `from` seconds on, measured at 440 Hz.
-fn tone_amplitude(path: &std::path::Path, from: f64) -> f64 {
+fn secs_to_samples(d: Duration) -> usize {
+    (d.as_secs_f64() * wavcheck::RATE) as usize * 2
+}
+
+fn tone_amplitude(path: &std::path::Path, from: Duration) -> f64 {
     let mut wav = wavcheck::read(path);
-    wav.samples.drain(..(from * wavcheck::RATE) as usize * 2);
+    wav.samples.drain(..secs_to_samples(from));
     wav.amplitude_at(440.0)
 }
 
@@ -180,8 +184,6 @@ fn tone_amplitude(path: &std::path::Path, from: f64) -> f64 {
 async fn output_none_subscribes_to_nothing() {
     let (host, guest, _) = tone_pair(Output::None).await;
     tokio::time::sleep(SETTLE * 3).await;
-    // The host router forwards only what a member subscribed to, and a session without an
-    // output subscribes to nothing.
     assert_eq!(guest.stats().packets_received, 0);
     assert!(guest.stats().streams.is_empty());
     guest.close().await;
@@ -202,14 +204,14 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
     tokio::time::sleep(SETTLE * 4).await;
     guest.close().await;
     host.close().await;
-    // 0.4 to 1.2 s is muted, and gain 1 returns at about 1.5 s.
+    // 2 to 4 SETTLEs is muted, and gain 1 returns at 5 SETTLEs.
     let muted = {
         let mut w = wavcheck::read(&path);
-        w.samples.drain(..(0.4 * wavcheck::RATE) as usize * 2);
-        w.samples.truncate((0.8 * wavcheck::RATE) as usize * 2);
+        w.samples.drain(..secs_to_samples(SETTLE * 2));
+        w.samples.truncate(secs_to_samples(SETTLE * 2));
         w.amplitude_at(440.0)
     };
-    let loud = tone_amplitude(&path, 2.0);
+    let loud = tone_amplitude(&path, SETTLE * 7);
     std::fs::remove_file(&path).unwrap();
     assert!(muted < 0.01, "gain 0 still played: {muted}");
     assert!(loud > 0.2, "gain 1 is silent: {loud}");
@@ -229,7 +231,7 @@ async fn the_output_switches_while_the_session_runs() {
         "no audio after the switch"
     );
 
-    // A device that cannot open fails the switch and leaves the old output playing.
+    // An output that cannot open fails the switch.
     let bad = std::path::PathBuf::from("/nonexistent-dir/x.wav");
     assert!(guest.set_output(Output::Wav(bad)).await.is_err());
     guest.set_output(Output::Wav(second.clone())).await.unwrap();
@@ -247,8 +249,107 @@ async fn the_output_switches_while_the_session_runs() {
     guest.close().await;
     host.close().await;
     for (path, name) in [(&first, "first"), (&second, "second")] {
-        let amp = tone_amplitude(path, 0.5);
+        let amp = tone_amplitude(path, SETTLE * 2);
         std::fs::remove_file(path).unwrap();
         assert!(amp > 0.2, "the {name} output holds no tone: {amp}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn volume_and_output_changes_do_not_deadlock() {
+    let (host, guest, stream) = tone_pair(Output::None).await;
+    let guest = Arc::new(guest);
+    // A deadlock blocks tokio workers too, so only another thread can report it.
+    let (done, watchdog) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Err(RecvTimeoutError::Timeout) = watchdog.recv_timeout(WAIT * 2) {
+            eprintln!("set_gain, follow and set_output deadlocked");
+            std::process::exit(1);
+        }
+    });
+    let gains = {
+        let guest = guest.clone();
+        std::thread::spawn(move || {
+            for i in 0..20_000 {
+                guest.set_gain(stream, (i % 3) as f32 / 2.0);
+            }
+        })
+    };
+    for i in 0..300 {
+        guest.listen(if i % 2 == 0 {
+            Listen::Mix
+        } else {
+            Listen::Stage
+        });
+        guest.set_output(Output::None).await.unwrap();
+    }
+    gains.join().unwrap();
+    drop(done);
+    Session::close_shared(guest).await;
+    host.close().await;
+}
+
+#[tokio::test]
+async fn leaving_while_a_publish_waits_still_says_goodbye() {
+    // The host lists nothing, so the guest's `publish` waits out its 3 s.
+    let fake = endpoint().await;
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        secret: RoomSecret([1; 16]),
+    };
+    let (publishing_tx, publishing_rx) = tokio::sync::oneshot::channel::<()>();
+    let fake_host = tokio::spawn(async move {
+        let conn = fake
+            .accept()
+            .await
+            .unwrap()
+            .accept()
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut state = RoomState::default();
+        join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
+        let you = join(&mut state, PeerId(*conn.remote_id().as_bytes()), "g".into()).unwrap();
+        send.write_all(&encode_frame(&HostMsg::Welcome { you, state }))
+            .await
+            .unwrap();
+        let mut publishing = Some(publishing_tx);
+        let mut dec = FrameDecoder::<GuestMsg>::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            while let Some(msg) = dec.next_msg().unwrap() {
+                match msg {
+                    GuestMsg::Intent(Intent::Publish(..)) => {
+                        if let Some(tx) = publishing.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                    GuestMsg::Bye => return (fake, conn, send),
+                    _ => {}
+                }
+            }
+            let n = recv
+                .read(&mut buf)
+                .await
+                .unwrap()
+                .expect("the guest closed without saying goodbye");
+            dec.push(&buf[..n]);
+        }
+    });
+    let room = Room::join(endpoint().await, &ticket, "g".into())
+        .await
+        .unwrap();
+    let session = Arc::new(Session::start(room, Output::None).await.unwrap());
+    let publish = tokio::spawn({
+        let session = session.clone();
+        async move { session.publish(SourceId(1), label("tone"), TONE).await }
+    });
+    publishing_rx.await.unwrap();
+    Session::close_shared(session).await;
+    assert!(publish.await.unwrap().is_err());
+    tokio::time::timeout(WAIT, fake_host)
+        .await
+        .expect("the host never heard a goodbye")
+        .unwrap();
 }
