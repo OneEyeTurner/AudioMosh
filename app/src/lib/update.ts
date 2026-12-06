@@ -9,7 +9,7 @@ export type Channel = "prod" | "dev";
 /** The first check waits this long after launch, so it never competes with startup. */
 export const FIRST_CHECK_MS = 10_000;
 /** Then the app checks this often while it stays open. Dev builds land many times a day. */
-export const CHECK_EVERY_MS: Record<Channel, number> = { prod: 6 * 60 * 60 * 1000, dev: 30 * 60 * 1000 };
+export const CHECK_EVERY_MS: Record<Channel, number> = { prod: 6 * 60 * 60 * 1000, dev: 5 * 60 * 1000 };
 /** How long a check may take before it counts as failed. */
 export const CHECK_TIMEOUT_MS = 30_000;
 /** How long a download may take. An AppImage is about 100 MB, so this allows about 60 KB/s. */

@@ -182,8 +182,8 @@ test("announcements say what changed, not every percent", () => {
   assert.match(announcement(failed(dl, "offline").phase, false), /failed: offline/);
 });
 
-test("dev checks every 30 minutes under its own name", () => {
-  assert.equal(CHECK_EVERY_MS.dev, 30 * 60 * 1000);
+test("dev checks every 5 minutes under its own name", () => {
+  assert.equal(CHECK_EVERY_MS.dev, 5 * 60 * 1000);
   assert.equal(CHECK_EVERY_MS.prod, 6 * 60 * 60 * 1000);
   assert.equal(productName("dev"), "AudioMosh Dev");
   assert.equal(productName("prod"), "AudioMosh");
@@ -347,6 +347,6 @@ test("last checked reads in plain time", () => {
 });
 
 test("each channel says how often it checks", () => {
-  assert.equal(everyText("dev"), "every 30 minutes");
+  assert.equal(everyText("dev"), "every 5 minutes");
   assert.equal(everyText("prod"), "every 6 hours");
 });
