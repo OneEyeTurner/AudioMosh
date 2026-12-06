@@ -9,9 +9,9 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P0 | skeleton: docs, workspace, `mosh-core` stubs | none | initial commit on `main` | initial commit |
 | P1 | `chore(app): scaffold Tauri app and CI` | P0 | `main` | #1 |
 | P2 | `feat(core): room reducer and wire format` | P0 | `main` | #2 |
-| P3 | `feat(core): jitter buffer and drift controller` | P0 | `main` | #3 |
+| P3 | `feat(core): jitter buffer and drift controller` | P0 | `main` | #3, #8 |
 | P4 | `feat(engine): iroh host router and guest client` | P2 | `main` after P2 | #4 |
-| P5a | `feat(audio): opus codec, receive pipeline, playback` | P2, P3 | `p5-audio-base` | #5 |
+| P5a | `feat(audio): opus codec, receive pipeline, playback` | P2, P3 | `p5-audio-base` | #5, #7 |
 | P5b | `feat(audio): Linux PipeWire capture` | P2 | `p5-audio-base` | #6, #7 |
 | P6 | `feat(cli): host, join, publish and record` | P4, P5a, P5b | `main` after P5 | #8 |
 | P7 | `feat(app): room UI on the engine` | P1, P6 | `main` after P6 | #11 |
@@ -25,7 +25,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
-Status on 2026-12-06: every PR through P12 is merged. The boxes left open need what this machine cannot give. P9 and P10 need their ignored live tests run on a Mac and on a Windows PC. P12 needs a tagged release that friends download and run. Its manual run on main (Actions run 47657968751) built the AppImage, dmg and exe, and the AppImage opens the lobby on this machine. The guarded P6 self-capture test plays sound through a real device, so it runs only by hand. Follow-up work is tracked in issues #20 to #23.
+Status on 2026-12-06: every PR through P12 is merged. Open boxes fall in two groups. P9 and P10 need their ignored live tests run on a Mac and on a Windows PC. P12 needs a tagged release that friends download and run; its manual run on main (Actions run 47657968751) built the AppImage, dmg and exe, and the AppImage opens the lobby on this machine. The rest can run on this machine but have not. P5a's null-sink playback and P6's guarded self-capture test play sound into a null sink, so they wait for a run by hand with no Discord screen share live. P7's share of a real app between two app windows and P11b's file drop need a person at the window. Known follow-ups include issues #20 to #23, #25 and #26.
 
 ## P1: Tauri app and CI
 
@@ -74,7 +74,7 @@ Status on 2026-12-06: every PR through P12 is merged. The boxes left open need w
 - [x] Change: Opus encode and decode at 48 kHz stereo 20 ms with FEC. Per-stream receive pipeline (jitter buffer, decode with FEC and PLC, drift-corrected resample, mix). `cpal` playback fed through an SPSC ring. Send framing into 960-sample Opus frames.
 - [x] Result: packets in, continuous audio out at the device rate.
 - [x] Unit: a sine survives encode and decode at its frequency. The receive pipeline, fed packets with loss and jitter, renders without gaps.
-- [x] Live: playback into a null sink, recorded back with `pw-record`, holds the tone. Nothing plays on the owner's speakers.
+- [ ] Live: playback into a null sink, recorded back with `pw-record`, holds the tone. Nothing plays on the owner's speakers.
 - [x] Perf: encode plus decode per 20 ms frame under 1 ms on this machine.
 
 ## P5b: Linux PipeWire capture
@@ -103,7 +103,7 @@ Status on 2026-12-06: every PR through P12 is merged. The boxes left open need w
 - [x] Depends on: P1, P6.
 - [x] Files: `app/**`, `crates/mosh-engine/src/session.rs` and its tests, `ARCHITECTURE.md` (Session, App shell).
 - [x] Change: Tauri commands over `Session` for hosting, joining, leaving, publishing, unpublishing, the listen mode, per-stream volume, the output device, room intents (mode, take stage, vote, skip, remove queued), kicking, app and device lists, stats and the Discord share check. Room state and room events reach the UI as Tauri events. The Svelte UI has a lobby (name, host, join) and a room view (members and their sources, the stage, the listen mode, mode controls, the queue, your shares, the invite, status). `Session` gains per-stream gain, output switching and a signal when a source stops, and runs its blocking calls off the async worker threads. `Output::None` subscribes to nothing. The capability list holds only what the UI uses. A hook that exists only in debug builds runs a JavaScript file in the webview and prints what it reports, for P8.
-- [x] Result: two friends on Linux host and join from the app and hear each other's shared apps.
+- [ ] Result: two friends on Linux host and join from the app and hear each other's shared apps.
 - [x] Unit: session tests for gain, output switching, a stopped source, and `Output::None` subscribing to nothing. `npm run build` type-checks the frontend.
 - [x] Live: the app hosts and shares a test tone, and `mosh join` records it to WAV at 440 Hz within 1 Hz. The app joins a `mosh host --publish tone:440` room with its output in a null sink, and its stats show packets played with no underruns. Screenshots of the lobby and the room. Runs only while `discord_share_active()` is false.
 - [x] Perf: n/a, the UI adds no audio path.
@@ -153,7 +153,7 @@ Status on 2026-12-06: every PR through P12 is merged. The boxes left open need w
 - [x] Depends on: P7, P11.
 - [x] Files: `app/**`, `ARCHITECTURE.md` (App shell).
 - [x] Change: add files to the queue from a file dialog or by dropping them on the window. The queue panel shows each entry's owner, title and duration, and lets the owner remove it.
-- [x] Result: a friend drops songs on the window and the room hears them in turn.
+- [ ] Result: a friend drops songs on the window and the room hears them in turn.
 - [x] Unit: `npm run build`.
 - [x] Live: through the P8 skill, the app queues a WAV file in Queue mode and a `mosh` guest records it.
 - [x] Perf: n/a.
@@ -165,7 +165,7 @@ Status on 2026-12-06: every PR through P12 is merged. The boxes left open need w
 - [x] Change: on a `v*` tag, build an AppImage on Ubuntu 24.04, a `.dmg` for Apple Silicon, and an NSIS `.exe`, and attach them to a draft release. A manual run uploads them as workflow artifacts only. The AppImage uses the host's PipeWire client library instead of bundling one.
 - [ ] Result: each friend downloads one file for their OS and runs it.
 - [x] Unit: n/a.
-- [x ] Live: a manual run produces the three files, and the AppImage starts on this machine.
+- [x] Live: a manual run produces the three files, and the AppImage starts on this machine.
 - [x] Perf: n/a.
 
 ## P13: send-side effects
