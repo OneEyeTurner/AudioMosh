@@ -144,7 +144,7 @@ The output callback never locks, allocates or blocks.
 pub enum CaptureTarget { Apps(Vec<AppRef>), EverythingExcept(Vec<AppRef>), Device(DeviceRef) }
 ```
 
-Apps are matched by `application.process.binary`, then `application.name`. Some nodes (Proton games, `pw-play`) carry no process id or binary.
+Apps are matched by `application.process.binary`, then `application.name`. On Linux no node carries a process id or binary on its registry global, so both come from the info of the stream's PipeWire client. A native client's pid is its socket pid, which the server reads from the socket. A pipewire-pulse client's socket pid is pipewire-pulse's own, so its pid is the one the pulse client reports. Everything else a client says about itself, `client.api` included, is a courtesy, not a security boundary: a native client can claim to be a pulse client and report any pid. A client is AudioMosh's own when its socket pid is AudioMosh's pid, or when it reports both AudioMosh's pid and AudioMosh's binary: inside a pid namespace (firejail, Flatpak, a container) the server reads AudioMosh's host pid from the socket, while AudioMosh knows only its namespace pid. The binary must match too, because a native app under Proton can report the same small namespace pid. A foreign client that spoofs both is hidden from capture. A pipewire-pulse app's pid is the one it reports, and `selected` also drops any app whose pid is AudioMosh's, so while AudioMosh itself runs in a pid namespace, a pulse app reporting the same namespace pid cannot be captured. A stream counts as an app only once its client's info has arrived, so AudioMosh's own playback never passes for a foreign app.
 
 On Linux, a prototype on 2026-12-05 recorded a 440 Hz tone at full level from an app that played into a silent null sink, through a capture stream targeting the app's node serial.
 
@@ -154,7 +154,7 @@ Capturing "everything" would also capture AudioMosh's own playback, which loops 
 
 | OS | Apps | Everything except |
 |---|---|---|
-| Linux | PipeWire: one AudioMosh capture stream, not autoconnected, plus a link from each chosen app's output ports to its input ports (FL to FL, FR to FR, mono to both). PipeWire mixes the apps, and each app keeps playing to its own output | Same, linking every `Stream/Output/Audio` node except excluded ones and AudioMosh's own pid. Links follow the registry as apps start and stop |
+| Linux | PipeWire: one AudioMosh capture stream, not autoconnected, plus a link from each chosen app's output ports to its input ports (FL to FL, FR to FR, mono to both). PipeWire mixes the apps, and each app keeps playing to its own output | Same, linking every `Stream/Output/Audio` node except excluded ones and AudioMosh's own pid. A stream in a `node.link-group` is no app: it is the playback half of a loopback, filter-chain, echo-cancel or combine-stream sink, and carries apps that are captured already. Links follow the registry as apps start and stop |
 | macOS 14.2+ | `CATapDescription` mixdown of chosen processes | Global tap with an exclude list |
 | Windows 10 20348+ | WASAPI process loopback per app (include tree), mixed | Process loopback excluding AudioMosh only. Discord cannot also be excluded, so the UI warns |
 
