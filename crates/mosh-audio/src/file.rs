@@ -1,0 +1,512 @@
+//! A local audio file as a source: decoded with `symphonia`, 48 kHz interleaved stereo out.
+
+use std::fs::File;
+use std::path::Path;
+
+use mosh_core::wire::{CHANNELS, MAX_TITLE_CHARS, SAMPLE_RATE, clean_text};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler};
+use symphonia::core::audio::GenericAudioBufferRef;
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::errors::Error as DecodeError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::{MetadataOptions, StandardTag};
+use thiserror::Error;
+
+/// Frames the resampler takes at a time.
+const RESAMPLE_CHUNK: usize = 1024;
+const TITLE_FALLBACK: &str = "untitled";
+
+#[derive(Debug, Error)]
+pub enum FileError {
+    #[error("cannot read the file: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("not a supported audio file: {0}")]
+    Format(#[from] DecodeError),
+    #[error("the file holds no audio")]
+    NoAudio,
+    #[error("resampler: {0}")]
+    Resampler(#[from] rubato::ResamplerConstructionError),
+}
+
+pub struct FileSource {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track: u32,
+    /// Native rate and channel count, from the first decoded buffer.
+    rate: u32,
+    channels: usize,
+    resample: Option<Resample>,
+    title: String,
+    duration_ms: Option<u32>,
+    /// Output produced but not handed out yet.
+    ready: Vec<f32>,
+    scratch: Vec<f32>,
+    stereo: Vec<f32>,
+    ended: bool,
+}
+
+impl FileSource {
+    /// Opens `path` and decodes up to the first audio, so a file that cannot play fails here.
+    pub fn open(path: &Path) -> Result<Self, FileError> {
+        let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+        let mut format = symphonia::default::get_probe().probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )?;
+        let track = format
+            .default_track(TrackType::Audio)
+            .ok_or(FileError::NoAudio)?;
+        let Some(CodecParameters::Audio(params)) = &track.codec_params else {
+            return Err(FileError::NoAudio);
+        };
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let duration_ms = params
+            .sample_rate
+            .filter(|&r| r > 0)
+            .zip(track.num_frames)
+            .and_then(|(rate, frames)| u32::try_from(frames * 1000 / u64::from(rate)).ok());
+        let track = track.id;
+        let tagged = format
+            .metadata()
+            .skip_to_latest()
+            .and_then(|m| {
+                m.media.tags.iter().find_map(|t| match &t.std {
+                    Some(StandardTag::TrackTitle(title)) => {
+                        Some(clean_text(title, MAX_TITLE_CHARS))
+                    }
+                    _ => None,
+                })
+            })
+            .filter(|t| !t.is_empty());
+        let title = tagged.unwrap_or_else(|| {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            Some(clean_text(&stem, MAX_TITLE_CHARS))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| TITLE_FALLBACK.into())
+        });
+        let mut file = Self {
+            format,
+            decoder,
+            track,
+            rate: 0,
+            channels: 0,
+            resample: None,
+            title,
+            duration_ms,
+            ready: Vec::new(),
+            scratch: Vec::new(),
+            stereo: Vec::new(),
+            ended: false,
+        };
+        file.fill()?;
+        if file.ready.is_empty() {
+            return Err(FileError::NoAudio);
+        }
+        Ok(file)
+    }
+
+    /// The `TrackTitle` tag, else the file name without its extension. Always a valid wire title.
+    pub fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    /// The length the container declares. `None` when it declares none, as some MP3s do not.
+    pub fn duration_ms(&self) -> Option<u32> {
+        self.duration_ms
+    }
+
+    /// Appends the next decoded audio to `out`, interleaved stereo at 48 kHz, and returns how many
+    /// samples it appended. Returns 0 at the end. A read or decode error in the middle of the file
+    /// ends the track the same way.
+    pub fn read(&mut self, out: &mut Vec<f32>) -> usize {
+        while self.ready.is_empty() && !self.ended {
+            if self.fill().is_err() {
+                self.ended = true;
+            }
+        }
+        let n = self.ready.len();
+        out.append(&mut self.ready);
+        n
+    }
+
+    /// Decodes packets until some output is ready or the file ends. Bad packets are skipped.
+    fn fill(&mut self) -> Result<(), FileError> {
+        while self.ready.is_empty() {
+            let packet = match self.format.next_packet() {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    self.finish();
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.finish();
+                    return Err(e.into());
+                }
+            };
+            if packet.track_id != self.track {
+                continue;
+            }
+            let buf = match self.decoder.decode(&packet) {
+                Ok(b) => b,
+                Err(DecodeError::DecodeError(_) | DecodeError::IoError(_)) => continue,
+                Err(e) => {
+                    self.finish();
+                    return Err(e.into());
+                }
+            };
+            if buf.frames() == 0 {
+                continue;
+            }
+            let (rate, channels) = (buf.spec().rate(), buf.spec().channels().count());
+            if self.channels == 0 {
+                (self.rate, self.channels) = (rate, channels);
+                if rate != SAMPLE_RATE {
+                    self.resample = Some(Resample::new(rate)?);
+                }
+            }
+            if (rate, channels) != (self.rate, self.channels) || channels == 0 {
+                // A file that changes format mid-stream ends here.
+                self.finish();
+                return Err(DecodeError::Unsupported("the format changes mid-stream").into());
+            }
+            to_stereo(&buf, &mut self.scratch, &mut self.stereo);
+            match &mut self.resample {
+                Some(r) => r.push(&self.stereo, &mut self.ready),
+                None => self.ready.append(&mut self.stereo),
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) {
+        if !self.ended {
+            self.ended = true;
+            if let Some(r) = &mut self.resample {
+                r.finish(&mut self.ready);
+            }
+        }
+    }
+}
+
+/// Interleaved stereo from any channel count: mono is doubled, extra channels are dropped.
+fn to_stereo(buf: &GenericAudioBufferRef, scratch: &mut Vec<f32>, stereo: &mut Vec<f32>) {
+    buf.copy_to_vec_interleaved(scratch);
+    stereo.clear();
+    match buf.spec().channels().count() {
+        1 => stereo.extend(scratch.iter().flat_map(|&s| [s, s])),
+        n => stereo.extend(scratch.chunks_exact(n).flat_map(|f| [f[0], f[1]])),
+    }
+}
+
+/// Fixed-ratio stereo resampler to 48 kHz that drops its own delay and keeps the exact length.
+struct Resample {
+    fft: Fft<f32>,
+    /// Input frames not yet processed.
+    pending: Vec<f32>,
+    out_buf: Vec<f32>,
+    /// Output frames still to drop: the resampler's delay.
+    skip: usize,
+    in_frames: u64,
+    out_frames: u64,
+    rate: u32,
+}
+
+impl Resample {
+    fn new(rate: u32) -> Result<Self, FileError> {
+        let fft = Fft::<f32>::new(
+            rate as usize,
+            SAMPLE_RATE as usize,
+            RESAMPLE_CHUNK,
+            CHANNELS,
+            FixedSync::Input,
+        )?;
+        Ok(Self {
+            out_buf: vec![0.0; fft.output_frames_max() * CHANNELS],
+            skip: fft.output_delay(),
+            fft,
+            pending: Vec::new(),
+            in_frames: 0,
+            out_frames: 0,
+            rate,
+        })
+    }
+
+    fn push(&mut self, stereo: &[f32], out: &mut Vec<f32>) {
+        self.pending.extend_from_slice(stereo);
+        self.in_frames += (stereo.len() / CHANNELS) as u64;
+        while self.pending.len() >= RESAMPLE_CHUNK * CHANNELS {
+            self.chunk(out);
+        }
+    }
+
+    /// Flushes the tail: zeros push the last real frames through the delay.
+    fn finish(&mut self, out: &mut Vec<f32>) {
+        let want = (self.in_frames * u64::from(SAMPLE_RATE)).div_ceil(u64::from(self.rate));
+        let start = out.len();
+        let before = self.out_frames;
+        while self.out_frames < want {
+            self.pending.resize(RESAMPLE_CHUNK * CHANNELS, 0.0);
+            self.chunk(out);
+        }
+        // Whole chunks overshoot, so cut back to the exact length.
+        let over = (self.out_frames - want) as usize;
+        let keep = ((self.out_frames - before) as usize - over) * CHANNELS;
+        out.truncate(start + keep);
+        self.pending.clear();
+    }
+
+    fn chunk(&mut self, out: &mut Vec<f32>) {
+        let input = InterleavedSlice::new(
+            &self.pending[..RESAMPLE_CHUNK * CHANNELS],
+            CHANNELS,
+            RESAMPLE_CHUNK,
+        )
+        .expect("the slice holds one chunk");
+        let out_cap = self.out_buf.len() / CHANNELS;
+        let mut output = InterleavedSlice::new_mut(&mut self.out_buf, CHANNELS, out_cap)
+            .expect("the buffer holds the largest output");
+        let (_, written) = self
+            .fft
+            .process_into_buffer(&input, &mut output, None)
+            .expect("buffers sized by the resampler");
+        self.pending.drain(..RESAMPLE_CHUNK * CHANNELS);
+        let skipped = self.skip.min(written);
+        self.skip -= skipped;
+        out.extend_from_slice(&self.out_buf[skipped * CHANNELS..written * CHANNELS]);
+        self.out_frames += (written - skipped) as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    /// A 16-bit PCM WAV of a sine at `hz`. `title` adds an ID3v2 TIT2 tag.
+    pub(crate) fn wav_bytes(
+        hz: f64,
+        secs: f64,
+        rate: u32,
+        channels: u16,
+        title: Option<&str>,
+    ) -> Vec<u8> {
+        let frames = (f64::from(rate) * secs) as usize;
+        let mut data = Vec::new();
+        for i in 0..frames {
+            let s = ((TAU * hz * i as f64 / f64::from(rate)).sin() * 0.5 * 32767.0) as i16;
+            for _ in 0..channels {
+                data.extend(s.to_le_bytes());
+            }
+        }
+        // An ID3v2.3 tag in front of the RIFF header: symphonia 0.6 drops WAV INFO chunks.
+        let mut b = Vec::new();
+        if let Some(t) = title {
+            let frame_len = 1 + t.len() as u32;
+            let body = 10 + frame_len;
+            b.extend(b"ID3\x03\x00\x00");
+            b.extend([
+                (body >> 21) as u8 & 0x7f,
+                (body >> 14) as u8 & 0x7f,
+                (body >> 7) as u8 & 0x7f,
+                body as u8 & 0x7f,
+            ]);
+            b.extend(b"TIT2");
+            b.extend(frame_len.to_be_bytes());
+            b.extend([0, 0, 0]);
+            b.extend(t.as_bytes());
+        }
+        let block = channels * 2;
+        b.extend(b"RIFF");
+        b.extend((4 + 24 + 8 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(channels.to_le_bytes());
+        b.extend(rate.to_le_bytes());
+        b.extend((rate * u32::from(block)).to_le_bytes());
+        b.extend(block.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        b
+    }
+
+    fn write(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mosh-file-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn decode_all(path: &Path) -> (FileSource, Vec<f32>) {
+        let mut f = FileSource::open(path).unwrap();
+        let mut out = Vec::new();
+        while f.read(&mut out) > 0 {}
+        (f, out)
+    }
+
+    /// Frequency of the left channel from rising zero crossings, away from the edges.
+    fn left_hz(samples: &[f32]) -> f64 {
+        let l: Vec<f32> = samples.iter().step_by(2).copied().collect();
+        let (a, b) = (l.len() / 10, l.len() * 9 / 10);
+        let mut crossings = Vec::new();
+        for i in a.max(1)..b {
+            if l[i - 1] < 0.0 && l[i] >= 0.0 {
+                crossings.push(i as f64 - 1.0 + f64::from(-l[i - 1] / (l[i] - l[i - 1])));
+            }
+        }
+        (crossings.len() - 1) as f64 * f64::from(SAMPLE_RATE)
+            / (crossings[crossings.len() - 1] - crossings[0])
+    }
+
+    #[test]
+    fn a_48k_stereo_wav_decodes_to_440_hz() {
+        let path = write("tone48.wav", &wav_bytes(440.0, 1.0, 48_000, 2, None));
+        let (f, out) = decode_all(&path);
+        assert_eq!(out.len(), 2 * 48_000);
+        assert!((left_hz(&out) - 440.0).abs() < 0.5, "{}", left_hz(&out));
+        assert_eq!(f.duration_ms(), Some(1000));
+        assert_eq!(out[0], out[1], "both channels carry the tone");
+    }
+
+    #[test]
+    fn mono_and_other_rates_come_out_48k_stereo_with_the_same_length() {
+        for (rate, channels) in [(44_100, 1), (22_050, 2), (96_000, 1), (8_000, 2)] {
+            let path = write(
+                &format!("tone{rate}x{channels}.wav"),
+                &wav_bytes(440.0, 2.0, rate, channels, None),
+            );
+            let (_, out) = decode_all(&path);
+            assert_eq!(out.len(), 2 * 96_000, "{rate} Hz x{channels}");
+            assert!(
+                (left_hz(&out) - 440.0).abs() < 0.5,
+                "{rate}: {}",
+                left_hz(&out)
+            );
+            let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!((0.45..0.55).contains(&peak), "{rate}: peak {peak}");
+        }
+    }
+
+    #[test]
+    fn the_title_is_the_tag_else_the_file_name() {
+        let tagged = write(
+            "tagged-name.wav",
+            &wav_bytes(440.0, 0.1, 48_000, 2, Some("My Song")),
+        );
+        assert_eq!(FileSource::open(&tagged).unwrap().title(), "My Song");
+        let plain = write("Plain Name.v2.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
+        assert_eq!(FileSource::open(&plain).unwrap().title(), "Plain Name.v2");
+    }
+
+    #[test]
+    fn a_title_holds_nothing_the_wire_refuses_and_is_cut_to_128() {
+        let long = "x".repeat(200);
+        let path = write(
+            &format!("{long}.wav"),
+            &wav_bytes(440.0, 0.1, 48_000, 2, None),
+        );
+        let title = FileSource::open(&path).unwrap().title();
+        assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
+        let rtl = write(
+            "a\u{202E}b\u{7}c.wav",
+            &wav_bytes(440.0, 0.1, 48_000, 2, None),
+        );
+        assert_eq!(FileSource::open(&rtl).unwrap().title(), "abc");
+        let blank = write("\u{202E}.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
+        assert_eq!(FileSource::open(&blank).unwrap().title(), TITLE_FALLBACK);
+    }
+
+    #[test]
+    fn a_file_cut_short_ends_the_track_and_garbage_is_refused() {
+        let mut bytes = wav_bytes(440.0, 1.0, 48_000, 2, None);
+        bytes.truncate(bytes.len() / 2);
+        let (_, out) = decode_all(&write("cut.wav", &bytes));
+        assert!(!out.is_empty() && out.len() < 2 * 48_000, "{}", out.len());
+        for junk in [&b""[..], &b"not audio at all, just text"[..]] {
+            assert!(FileSource::open(&write("junk.wav", junk)).is_err());
+        }
+        assert!(FileSource::open(Path::new("/nonexistent/x.wav")).is_err());
+    }
+
+    /// A 440 Hz tone encoded by ffmpeg, or panics when ffmpeg is missing.
+    fn ffmpeg(name: &str, secs: u32, rate: u32, codec_args: &[&str]) -> std::path::PathBuf {
+        let path = write(name, b"");
+        std::fs::remove_file(&path).unwrap();
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg(format!(
+                "sine=frequency=440:sample_rate={rate}:duration={secs}"
+            ))
+            .args(["-ac", "2"])
+            .args(codec_args)
+            .arg(&path)
+            .status()
+            .expect("ffmpeg");
+        assert!(status.success());
+        path
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg"]
+    fn every_listed_format_decodes_to_440_hz() {
+        let cases: [(&str, &[&str]); 5] = [
+            ("t.mp3", &["-c:a", "libmp3lame"]),
+            ("t.flac", &["-c:a", "flac"]),
+            ("t.ogg", &["-c:a", "libvorbis"]),
+            ("t.m4a", &["-c:a", "aac"]),
+            ("t.wav", &["-c:a", "pcm_s24le"]),
+        ];
+        for (name, args) in cases {
+            for rate in [44_100, 48_000] {
+                let path = ffmpeg(name, 2, rate, args);
+                let (f, out) = decode_all(&path);
+                let secs = out.len() as f64 / 96_000.0;
+                assert!((1.9..2.2).contains(&secs), "{name}@{rate}: {secs} s");
+                assert!(
+                    (left_hz(&out) - 440.0).abs() < 1.0,
+                    "{name}@{rate}: {}",
+                    left_hz(&out)
+                );
+                println!(
+                    "{name}@{rate}: {secs:.3} s, duration {:?}, title {:?}",
+                    f.duration_ms(),
+                    f.title()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg, prints a timing"]
+    fn decoding_an_mp3_runs_far_ahead_of_real_time() {
+        let path = ffmpeg(
+            "long.mp3",
+            120,
+            44_100,
+            &["-c:a", "libmp3lame", "-b:a", "192k"],
+        );
+        let start = std::time::Instant::now();
+        let (_, out) = decode_all(&path);
+        let took = start.elapsed().as_secs_f64();
+        let audio = out.len() as f64 / 96_000.0;
+        println!(
+            "decoded {audio:.1} s in {took:.3} s: {:.0}x real time",
+            audio / took
+        );
+        assert!(audio / took > 20.0);
+    }
+}
