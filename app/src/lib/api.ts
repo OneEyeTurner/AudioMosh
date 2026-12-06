@@ -112,7 +112,6 @@ export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | n
   call<number>("share", { spec, label, handoff });
 export const setHandoff = (source: number, policy: HandoffPolicy) => call<void>("set_handoff", { source, policy });
 /** "Show AudioMosh on my Discord profile". The backend starts with it off. */
-export const setDiscordPresence = (enabled: boolean) => call<void>("set_discord_presence", { enabled });
 export const stopShare = (source: number) => call<void>("stop_share", { source });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>

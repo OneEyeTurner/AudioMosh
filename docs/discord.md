@@ -33,7 +33,7 @@ The app needs nothing else: no secret, no OAuth, no redirect URL. Leave **Rich P
 
 Do this on each OS with the Discord desktop app running and signed in. A second Discord account, or a friend, sees what others see. The web version of Discord has no local socket, so presence needs the desktop app.
 
-1. Open AudioMosh, then **Settings**, and turn on **Show AudioMosh on my Discord profile**.
+1. Open AudioMosh, then **Settings**, and under **Discord** turn on **Show AudioMosh on my Discord profile**.
 2. Host a room. Within a few seconds your profile shows "Moshing with friends", "Hosting · Live (1 of 16)", the logo and a timer counting up from 0:00.
 3. Have a friend join. Within about 15 s the count reads 2 of 16, and on the friend's profile (with the setting on) "Listening · Live (2 of 16)".
 4. Switch the room to Queue mode. Within about 15 s the state reads "Hosting · Queue".

@@ -80,6 +80,8 @@ pub struct Settings {
     pub accent: Accent,
     pub motion: Motion,
     pub text_size: TextSize,
+    /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
+    pub discord_presence: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +98,7 @@ impl Default for Settings {
             accent: Accent::default(),
             motion: Motion::default(),
             text_size: TextSize::default(),
+            discord_presence: false,
         }
     }
 }
@@ -194,6 +197,8 @@ pub fn parse(text: &str) -> Option<Settings> {
         accent: field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent),
         motion: field(&obj, "motion", |_: &Motion| true).unwrap_or(d.motion),
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
+        discord_presence: field(&obj, "discordPresence", |_: &bool| true)
+            .unwrap_or(d.discord_presence),
     })
 }
 
@@ -368,7 +373,8 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> SettingsView {
     }
 }
 
-/// Saves `settings`, and gives streams the user has not set the new default volume.
+/// Saves `settings`, gives streams the user has not set the new default volume, and shows or
+/// hides the Discord presence.
 #[tauri::command]
 pub async fn set_settings(
     app: AppHandle,
@@ -377,6 +383,7 @@ pub async fn set_settings(
 ) -> Res<Settings> {
     let saved = store.set(settings)?;
     crate::commands::apply_default_gain(&app);
+    crate::presence::show(&app, saved.discord_presence);
     Ok(saved)
 }
 
@@ -384,6 +391,7 @@ pub async fn set_settings(
 pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> Res<Settings> {
     let saved = store.set(Settings::default())?;
     crate::commands::apply_default_gain(&app);
+    crate::presence::show(&app, saved.discord_presence);
     Ok(saved)
 }
 
@@ -417,6 +425,7 @@ mod tests {
             accent: Accent::Teal,
             motion: Motion::Reduce,
             text_size: TextSize::Large,
+            discord_presence: true,
         }
     }
 
@@ -455,7 +464,8 @@ mod tests {
             "theme": "sepia",
             "accent": 7,
             "motion": null,
-            "textSize": "huge"
+            "textSize": "huge",
+            "discordPresence": "on"
         }"#;
         let mut s = parse(bad).unwrap();
         // rememberShare fell back to true, so lastApps is read, and it is missing.

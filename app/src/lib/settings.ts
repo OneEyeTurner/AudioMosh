@@ -25,6 +25,8 @@ export interface Settings {
   accent: Accent;
   motion: Motion;
   textSize: TextSize;
+  /** Show AudioMosh on my Discord profile. Off by default. */
+  discordPresence: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -39,6 +41,7 @@ export const DEFAULT_SETTINGS: Settings = {
   accent: "violet",
   motion: "system",
   textSize: "normal",
+  discordPresence: false,
 };
 
 export const MAX_VOLUME = 200;

@@ -64,5 +64,6 @@ test("the defaults match the Rust defaults", () => {
     accent: "violet",
     motion: "system",
     textSize: "normal",
+    discordPresence: false,
   });
 });

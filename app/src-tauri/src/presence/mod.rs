@@ -18,7 +18,7 @@ use mosh_core::ids::MemberIdx;
 use mosh_core::room::RoomState;
 use mosh_engine::Session;
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -162,10 +162,11 @@ pub fn follow(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
     })
 }
 
-/// "Show AudioMosh on my Discord profile". The UI keeps the choice and sends it at every start.
-#[tauri::command]
-pub fn set_discord_presence(presence: State<'_, Presence>, enabled: bool) {
-    presence.set_enabled(enabled);
+/// "Show AudioMosh on my Discord profile", from the settings file: at start and on every save.
+pub fn show(app: &AppHandle, enabled: bool) {
+    if let Some(p) = app.try_state::<Presence>() {
+        p.set_enabled(enabled);
+    }
 }
 
 /// Prints why Discord did not take an update, in debug builds only. Nothing printed here comes

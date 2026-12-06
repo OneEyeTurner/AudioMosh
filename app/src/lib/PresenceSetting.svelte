@@ -3,23 +3,21 @@
 </script>
 
 <!-- The body of the Discord section in Settings.svelte. -->
-<div class="presence">
-  <label class="toggle">
-    <input
-      type="checkbox"
-      data-testid="presence-toggle"
-      aria-describedby="presence-hint"
-      checked={store.presence}
-      onchange={(e) => void store.setPresence(e.currentTarget.checked)}
-    />
-    <span>Show AudioMosh on my Discord profile</span>
-  </label>
-  <p class="muted hint" id="presence-hint">Friends see that you are in a room and how many people are in it, never the invite, names or songs.</p>
-</div>
+<label class="check">
+  <input
+    type="checkbox"
+    data-testid="presence-toggle"
+    checked={store.settings.discordPresence}
+    onchange={(e) => void store.saveSettings({ discordPresence: e.currentTarget.checked })}
+  />
+  <span>
+    <span class="setting-label">Show AudioMosh on my Discord profile</span>
+    <span class="help">Friends see that you are in a room and how many people are in it, never the invite, names or songs.</span>
+  </span>
+</label>
 
 <style>
-  .presence { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
-  .toggle { display: flex; align-items: center; gap: 10px; font-weight: 500; cursor: pointer; }
-  .toggle input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 0; flex: none; }
-  .hint { margin: 0 0 0 26px; font-size: 12px; }
+  .check { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
+  .check > span { display: flex; flex-direction: column; gap: 2px; }
 </style>

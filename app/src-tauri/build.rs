@@ -28,7 +28,6 @@ const COMMANDS: &[&str] = &[
     "set_settings",
     "reset_settings",
     "open_page",
-    "set_discord_presence",
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.
     "e2e_report",

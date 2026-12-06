@@ -17,7 +17,6 @@ export interface ShareHandoff { policy: HandoffPolicy; held: Held }
 const NAME_KEY = "audiomosh.name";
 const OUTPUT_KEY = "audiomosh.output";
 const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
-const PRESENCE_KEY = "audiomosh.discordPresence";
 const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -54,8 +53,6 @@ class RoomStore {
   discord = $state(false);
   /** This build can show AudioMosh on a Discord profile. */
   presenceAvailable = $state(false);
-  /** "Show AudioMosh on my Discord profile". Off unless the user turned it on. */
-  presence = $state(localStorage.getItem(PRESENCE_KEY) === "1");
 
   shares = $state<MyShare[]>([]);
   apps = $state<AppEntry[]>([]);
@@ -150,8 +147,6 @@ class RoomStore {
         else this.toast("Drop audio files from your file manager to queue them.");
       }
     });
-    // The backend starts with presence off, so it learns the saved setting at every start.
-    api.setDiscordPresence(this.presence).catch(this.#fail);
     api.appInfo().then(
       (info) => {
         this.os = info.os;
@@ -289,20 +284,6 @@ class RoomStore {
   }
   #saveOutput(device: string | null) {
     void this.saveSettings({ output: device });
-  }
-  #savePresence(on: boolean) {
-    this.presence = on;
-    localStorage.setItem(PRESENCE_KEY, on ? "1" : "0");
-  }
-  async setPresence(on: boolean) {
-    const prev = this.presence;
-    this.#savePresence(on);
-    try {
-      await api.setDiscordPresence(on);
-    } catch (e) {
-      this.#savePresence(prev);
-      this.#fail(e);
-    }
   }
   /** Saves the output, and plays to it now in a room. The lobby has nothing playing. */
   async chooseOutput(device: string | null) {

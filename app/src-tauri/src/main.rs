@@ -6,8 +6,8 @@ mod commands;
 mod e2e;
 mod handoff;
 mod links;
-mod settings;
 mod presence;
+mod settings;
 mod update;
 mod view;
 
@@ -51,7 +51,6 @@ macro_rules! handler {
             settings::set_settings,
             settings::reset_settings,
             links::open_page,
-            presence::set_discord_presence,
             $($extra),*
         ]
     };
@@ -65,17 +64,16 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::AppState::default())
-        // Off until the UI sends the user's setting, and without a task in a build that has no
+        // Off until setup reads the user's setting, and without a task in a build that has no
         // Discord application id. Managed here, before any command can ask for it.
         .manage(presence::Presence::start())
         .setup(|app| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            app.manage(settings::SettingsStore::load(
-                settings::path(app.handle()),
-                now,
-            ));
+            let store = settings::SettingsStore::load(settings::path(app.handle()), now);
+            presence::show(app.handle(), store.get().discord_presence);
+            app.manage(store);
             handoff::setup(app.handle());
             Ok(())
         });
