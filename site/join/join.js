@@ -1,0 +1,71 @@
+// The invite page. It reads the ticket from the link's fragment, which browsers never send to a
+// server, checks its shape, and offers a button that opens AudioMosh with it. It never decodes,
+// stores or sends the ticket, never opens the app on its own, and loads nothing.
+"use strict";
+
+// MAX_TICKET_CHARS in crates/mosh-engine/src/ticket.rs: "mosh2" and at most 1019 base32 letters,
+// in either case. ASCII only: lowercasing first would turn the Kelvin sign into a k.
+var TICKET = /^[Mm][Oo][Ss][Hh]2[A-Za-z2-7]{60,1019}$/;
+var RELEASES = "https://github.com/OneEyeTurner/AudioMosh/releases/latest";
+var DEV_RELEASES = "https://github.com/OneEyeTurner/AudioMosh/releases/tag/dev";
+
+/** The ticket in a fragment, with or without its "#", lowercased, or null. */
+function ticketFrom(hash) {
+  if (typeof hash !== "string") return null;
+  // Stub: anything in the fragment.
+  var t = hash.charAt(0) === "#" ? hash.slice(1) : hash;
+  return t ? t.toLowerCase() : null;
+}
+
+/** The deep link that opens AudioMosh, or AudioMosh Dev, with `ticket`. */
+function appLink(ticket, dev) {
+  return (dev ? "audiomosh-dev" : "audiomosh") + "://join/" + ticket;
+}
+
+/** "windows", "macos", "linux" or null, from navigator.userAgentData.platform when the browser
+ * has it, else from the user agent. Phones and tablets get null: AudioMosh is a desktop app. */
+function osOf(platform, ua) {
+  var p = String(platform || "").toLowerCase();
+  if (p) return p === "windows" ? "windows" : p === "macos" ? "macos" : p === "linux" ? "linux" : null;
+  var u = String(ua || "").toLowerCase();
+  if (/iphone|ipad|ipod|android|cros/.test(u)) return null;
+  if (u.indexOf("windows") >= 0) return "windows";
+  if (u.indexOf("macintosh") >= 0 || u.indexOf("mac os x") >= 0) return "macos";
+  if (u.indexOf("linux") >= 0) return "linux";
+  return null;
+}
+
+function main() {
+  // A meta CSP cannot forbid framing, so a framed copy does nothing and offers only downloads.
+  if (window.top !== window.self) return;
+  var dev = new URLSearchParams(location.search).has("dev");
+  var ticket = ticketFrom(location.hash);
+  if (location.hash) {
+    // The token leaves the address bar. The browser may have recorded the link already.
+    try {
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch (e) {
+      // A page opened from a file cannot rewrite its address. Nothing else depends on it.
+    }
+  }
+  var list = document.getElementById("list");
+  var links = list.querySelectorAll("a");
+  for (var i = 0; i < links.length; i++) links[i].href = dev ? DEV_RELEASES : RELEASES;
+  var os = osOf(navigator.userAgentData && navigator.userAgentData.platform, navigator.userAgent);
+  var mine = os && list.querySelector('[data-os="' + os + '"]');
+  if (mine) {
+    list.insertBefore(mine, list.firstChild);
+    mine.className = "mine";
+  }
+  if (!ticket) return;
+  document.getElementById("open").href = appLink(ticket, dev);
+  document.getElementById("none").hidden = true;
+  document.getElementById("invite").hidden = false;
+  document.getElementById("get").textContent = "No AudioMosh yet?";
+}
+
+if (typeof module === "object" && module.exports) {
+  module.exports = { ticketFrom: ticketFrom, appLink: appLink, osOf: osOf };
+} else {
+  main();
+}

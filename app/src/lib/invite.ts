@@ -1,0 +1,33 @@
+/** Invite links the OS handed the app. The ticket stays in Rust: the UI sees the host device's
+ * fingerprint and when the link arrived, and joins with the invite's id. */
+
+export interface InviteView { id: number; host: string; atMs: number }
+export interface InboxView { pending: InviteView | null; offered: InviteView | null }
+export type Arrived = "pending" | "offered" | "same" | "invalid";
+export interface LinkEvent { arrived: Arrived; inbox: InboxView }
+
+export const EMPTY_INBOX: InboxView = { pending: null, offered: null };
+/** Choices ignore clicks this long after the invites change, so nothing swaps under the pointer. */
+export const CLICK_GUARD_MS = 400;
+export const INVALID_LINK = "That invite link is not valid.";
+
+/** What to tell the user about a link that arrived, given where the app is. */
+export function linkMessage(arrived: Arrived, phase: "lobby" | "connecting" | "room"): { text: string; kind: "error" | "info" } | null {
+  // Stub: says nothing.
+  void arrived;
+  void phase;
+  return null;
+}
+
+/** "21:04" in the user's locale. */
+export function clock(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/** Whether a click lands too soon after the invites changed. */
+export function tooSoon(changedAt: number, now: number): boolean {
+  // Stub: never.
+  void changedAt;
+  void now;
+  return false;
+}

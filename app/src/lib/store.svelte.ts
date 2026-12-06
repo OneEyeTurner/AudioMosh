@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
 import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
+import { EMPTY_INBOX, INVALID_LINK, linkMessage, tooSoon, type InboxView } from "./invite";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -33,6 +34,9 @@ class RoomStore {
   phase = $state<"lobby" | "connecting" | "room">("lobby");
   view = $state<RoomView | null>(null);
   ticket = $state("");
+  /** Invite links the OS handed the app, without their tickets. */
+  inbox = $state<InboxView>(EMPTY_INBOX);
+  #inboxAt = 0;
   copied = $state(false);
   leaving = $state(false);
 
@@ -151,7 +155,17 @@ class RoomStore {
       fetchProgress: (p) => {
         if (this.fetching) this.fetching = p;
       },
+      link: (e) => {
+        this.#setInbox(e.inbox);
+        const m = linkMessage(e.arrived, this.phase);
+        if (this.phase !== "lobby") {
+          if (m) this.toast(m.text, m.kind);
+        } else if (m) this.lobbyError = m.text;
+        else if (this.lobbyError === INVALID_LINK) this.lobbyError = "";
+      },
     });
+    // A link that launched the app arrived before this page listened.
+    void this.#loadInbox();
     // A drag only counts in a room, and only when it carries files: text dragged in has no paths.
     const offDrop = await getCurrentWebview().onDragDropEvent((e) => {
       const p = e.payload;
@@ -313,6 +327,42 @@ class RoomStore {
     }
   }
 
+  #setInbox(v: InboxView) {
+    this.inbox = v;
+    this.#inboxAt = Date.now();
+  }
+  async #loadInbox() {
+    try {
+      this.#setInbox(await api.pendingInvite());
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
+  /** Joins with the pending invite a link brought. Never called without a click. */
+  joinInvite() {
+    const p = this.inbox.pending;
+    if (!p || tooSoon(this.#inboxAt, Date.now())) return Promise.resolve();
+    return this.#enter((out) => api.joinInvite(p.id, this.name.trim(), out), false);
+  }
+  /** Keeps the pending invite or the one a second link offered. */
+  async chooseInvite(id: number) {
+    if (tooSoon(this.#inboxAt, Date.now())) return;
+    try {
+      this.#setInbox(await api.chooseInvite(id));
+    } catch (e) {
+      this.#fail(e);
+      await this.#loadInbox();
+    }
+  }
+  async forgetInvite() {
+    try {
+      await api.forgetInvite();
+    } catch (e) {
+      this.#fail(e);
+    }
+    await this.#loadInbox();
+  }
+
   host = () => this.#enter((out) => api.hostRoom(this.name.trim(), out), true);
   join(ticket: string) {
     const t = ticket.trim();
@@ -358,6 +408,8 @@ class RoomStore {
 
   #openRoom(joined: api.Joined) {
     this.#rooms++;
+    // Rust forgets pending invites once the app is in a room.
+    this.#setInbox(EMPTY_INBOX);
     this.ticket = joined.ticket;
     this.phase = "room";
     this.#onState(joined.room);
@@ -391,6 +443,8 @@ class RoomStore {
     this.phase = "lobby";
     this.lobbyNotice = notice;
     this.lobbyDetail = detail;
+    // A link opened during the room waited for this.
+    void this.#loadInbox();
   }
 
   #reset() {

@@ -1,0 +1,456 @@
+//! Invite links the OS hands the app: in its launch arguments, from a second instance on Windows
+//! and Linux, or as an Apple Event on macOS. A link only fills the join form. The ticket stays
+//! here, in Rust: the UI gets the host device's fingerprint and the time the link arrived, and
+//! joins with the id of the invite it showed.
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+use std::sync::Mutex;
+
+use mosh_core::ids::PeerId;
+use mosh_core::invite::fingerprint;
+use mosh_engine::{RoomTicket, parse_invite};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use crate::commands::Res;
+
+/// A pending invite lapses after 10 minutes.
+pub const LAPSE_MS: u64 = 10 * 60_000;
+/// The window comes to the front at most once every 2 seconds, so a page that fires links cannot
+/// keep stealing focus.
+pub const RAISE_GAP_MS: u64 = 2_000;
+/// The event that tells the UI a link arrived.
+pub const EVENT: &str = "invite://link";
+const LAPSED: &str = "That invite link has lapsed or changed. Open it again from Discord.";
+
+/// The schemes this build opens: `plugins.deep-link.desktop.schemes` in its config, which the
+/// bundler also registers with the OS. AudioMosh has `audiomosh`, AudioMosh Dev `audiomosh-dev`.
+pub fn schemes(plugins: &serde_json::Value) -> Vec<String> {
+    let list = &plugins["deep-link"]["desktop"]["schemes"];
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The link in a process's arguments. Only the program followed by exactly one URL with one of
+/// `schemes` counts; anything else is not a link and is ignored.
+pub fn link_in_args<'a>(args: &'a [String], schemes: &[String]) -> Option<&'a str> {
+    // Stub: the last argument, whatever it is.
+    let _ = schemes;
+    args.last().map(String::as_str)
+}
+
+/// Whether `s` is a URL with one of `schemes`, in either case.
+pub fn has_scheme(s: &str, schemes: &[String]) -> bool {
+    s.split_once("://")
+        .is_some_and(|(scheme, _)| schemes.iter().any(|k| k.eq_ignore_ascii_case(scheme)))
+}
+
+struct Invite {
+    id: u64,
+    ticket: RoomTicket,
+    at_ms: u64,
+}
+
+impl Invite {
+    fn view(&self) -> InviteView {
+        InviteView {
+            id: self.id,
+            host: fingerprint(&PeerId(*self.ticket.addr.id.as_bytes())),
+            at_ms: self.at_ms,
+        }
+    }
+}
+
+/// What the UI shows of an invite: never the ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteView {
+    pub id: u64,
+    /// The host device's 64-bit fingerprint, "3fa2 c1d0 9b7e 44a1".
+    pub host: String,
+    /// When the link arrived, in wall-clock milliseconds.
+    pub at_ms: u64,
+}
+
+/// The pending invite, and a second link that waits for the user to choose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxView {
+    pub pending: Option<InviteView>,
+    /// A second link: the lobby asks whether to use it instead.
+    pub offered: Option<InviteView>,
+}
+
+/// What became of a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Arrived {
+    /// It is the pending invite now.
+    Pending,
+    /// Another invite was pending, so this one waits for the user to choose.
+    Offered,
+    /// It is the invite already pending or offered.
+    Same,
+    /// It does not parse.
+    Invalid,
+}
+
+/// The invites links brought, as plain rules over `now_ms`.
+#[derive(Default)]
+pub struct Inbox {
+    next_id: u64,
+    pending: Option<Invite>,
+    offered: Option<Invite>,
+    raised_ms: Option<u64>,
+}
+
+impl Inbox {
+    /// Takes a link. It never replaces the pending invite: a second link is offered, and a third
+    /// replaces only the offer, whose new id makes a choice aimed at the old one fail.
+    pub fn receive(&mut self, link: &str, now_ms: u64) -> Arrived {
+        self.lapse(now_ms);
+        let Ok(ticket) = parse_invite(link) else {
+            return Arrived::Invalid;
+        };
+        let text = ticket.to_string();
+        let same = |i: &Option<Invite>| i.as_ref().is_some_and(|i| i.ticket.to_string() == text);
+        if same(&self.pending) || same(&self.offered) {
+            return Arrived::Same;
+        }
+        self.next_id += 1;
+        let invite = Invite {
+            id: self.next_id,
+            ticket,
+            at_ms: now_ms,
+        };
+        // Stub: every link replaces the pending invite.
+        self.pending = Some(invite);
+        Arrived::Pending
+    }
+
+    /// Keeps the invite `id` names, the pending one or the one offered, and drops the other.
+    pub fn choose(&mut self, id: u64, now_ms: u64) -> Res<()> {
+        self.lapse(now_ms);
+        match (&self.pending, &self.offered) {
+            (_, Some(o)) if o.id == id => self.pending = self.offered.take(),
+            (Some(p), _) if p.id == id => self.offered = None,
+            _ => return Err(LAPSED.into()),
+        }
+        Ok(())
+    }
+
+    /// The ticket of the pending invite, if `id` still names it. It stays pending, so a join that
+    /// fails can be tried again.
+    pub fn ticket(&mut self, id: u64, now_ms: u64) -> Res<RoomTicket> {
+        self.lapse(now_ms);
+        match &self.pending {
+            Some(p) if p.id == id => Ok(p.ticket.clone()),
+            _ => Err(LAPSED.into()),
+        }
+    }
+
+    /// Forgets every invite: the app entered a room, or the user dismissed it.
+    pub fn clear(&mut self) {
+        self.pending = None;
+        self.offered = None;
+    }
+
+    pub fn view(&mut self, now_ms: u64) -> InboxView {
+        self.lapse(now_ms);
+        InboxView {
+            pending: self.pending.as_ref().map(Invite::view),
+            offered: self.offered.as_ref().map(Invite::view),
+        }
+    }
+
+    /// Whether to bring the window to the front now.
+    pub fn raise(&mut self, now_ms: u64) -> bool {
+        // Stub: always.
+        self.raised_ms = Some(now_ms);
+        true
+    }
+
+    /// The pending invite lapses after [`LAPSE_MS`], and an offer with it: a link nobody chose
+    /// never becomes the invite on its own.
+    fn lapse(&mut self, now_ms: u64) {
+        // Stub: nothing lapses.
+        let _ = now_ms;
+    }
+}
+
+/// The app's inbox, managed by Tauri.
+#[derive(Default)]
+pub struct Links(Mutex<Inbox>);
+
+impl Links {
+    fn with<T>(&self, f: impl FnOnce(&mut Inbox) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn clear(&self) {
+        self.with(Inbox::clear);
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn app_schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
+    let plugins = serde_json::to_value(&app.config().plugins).unwrap_or_default();
+    schemes(&plugins)
+}
+
+/// A launch's or a second instance's arguments.
+pub fn from_args<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
+    if let Some(link) = link_in_args(args, &app_schemes(app)) {
+        arrive(app, link);
+    }
+}
+
+/// A URL the OS opened the app with, on macOS.
+#[cfg(target_os = "macos")]
+pub fn from_url<R: Runtime>(app: &AppHandle<R>, url: &str) {
+    if has_scheme(url, &app_schemes(app)) {
+        arrive(app, url);
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkEvent {
+    arrived: Arrived,
+    inbox: InboxView,
+}
+
+fn arrive<R: Runtime>(app: &AppHandle<R>, link: &str) {
+    let links = app.state::<Links>();
+    let now = now_ms();
+    let (arrived, inbox, raise) = links.with(|i| (i.receive(link, now), i.view(now), i.raise(now)));
+    if raise && let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    let _ = app.emit_to("main", EVENT, LinkEvent { arrived, inbox });
+}
+
+/// The invites links brought, for a lobby that just opened.
+#[tauri::command]
+pub fn pending_invite(links: tauri::State<'_, Links>) -> InboxView {
+    links.with(|i| i.view(now_ms()))
+}
+
+/// Keeps the invite `id` names when a second link asked which one to use.
+#[tauri::command]
+pub fn choose_invite(links: tauri::State<'_, Links>, id: u64) -> Res<InboxView> {
+    let now = now_ms();
+    links.with(|i| i.choose(id, now).map(|()| i.view(now)))
+}
+
+#[tauri::command]
+pub fn forget_invite(links: tauri::State<'_, Links>) {
+    links.clear();
+}
+
+/// The pending invite's ticket, for `join_invite`, if `id` still names it.
+pub fn ticket(links: &Links, id: u64) -> Res<RoomTicket> {
+    links.with(|i| i.ticket(id, now_ms()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mosh_core::invite::InviteToken;
+    use mosh_engine::SecretKey;
+
+    fn link(key: u8) -> String {
+        let ticket = RoomTicket {
+            addr: SecretKey::from_bytes(&[key; 32]).public().into(),
+            invite: InviteToken([key; 16]),
+        };
+        format!("audiomosh://join/{ticket}")
+    }
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_schemes_come_from_the_deep_link_config() {
+        let plugins =
+            serde_json::json!({ "deep-link": { "desktop": { "schemes": ["audiomosh"] } } });
+        assert_eq!(schemes(&plugins), ["audiomosh"]);
+        assert!(schemes(&serde_json::json!({})).is_empty());
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(schemes(&conf["plugins"]), ["audiomosh"]);
+        let dev: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.dev.conf.json")).unwrap();
+        assert_eq!(schemes(&dev["plugins"]), ["audiomosh-dev"]);
+    }
+
+    #[test]
+    fn only_the_program_and_one_link_with_this_apps_scheme_count() {
+        let mine = s(&["audiomosh"]);
+        let l = link(1);
+        let dev = l.replacen("audiomosh", "audiomosh-dev", 1);
+        let upper = l.replacen("audiomosh", "AudioMosh", 1);
+        assert_eq!(link_in_args(&s(&["app", &l]), &mine), Some(l.as_str()));
+        assert_eq!(
+            link_in_args(&s(&["app", &upper]), &mine),
+            Some(upper.as_str())
+        );
+        for args in [
+            s(&["app"]),
+            s(&[]),
+            s(&["app", &l, &l]),
+            s(&["app", "--flag", &l]),
+            s(&["app", &dev]),
+            s(&["app", &l["audiomosh://join/".len()..]]),
+            s(&[
+                "app",
+                "https://oneeyeturner.github.io/AudioMosh/join/#mosh2abc",
+            ]),
+            s(&["app", "/home/friend/song.mp3"]),
+            s(&["app", "audiomosh:join"]),
+        ] {
+            assert_eq!(link_in_args(&args, &mine), None, "{args:?}");
+        }
+        assert_eq!(link_in_args(&s(&["app", &l]), &[]), None);
+    }
+
+    #[test]
+    fn a_link_fills_the_pending_invite_and_the_view_has_no_ticket() {
+        let mut inbox = Inbox::default();
+        assert_eq!(inbox.receive(&link(1), 1_000), Arrived::Pending);
+        let v = inbox.view(1_000);
+        let p = v.pending.clone().unwrap();
+        assert_eq!(p.at_ms, 1_000);
+        assert_eq!(p.host.len(), 19);
+        assert_eq!(v.offered, None);
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(!json.contains("mosh2"), "{json}");
+        assert!(inbox.ticket(p.id, 2_000).is_ok());
+        assert!(
+            inbox.ticket(p.id, 2_000).is_ok(),
+            "a failed join can try again"
+        );
+    }
+
+    #[test]
+    fn junk_is_refused_and_changes_nothing() {
+        let mut inbox = Inbox::default();
+        inbox.receive(&link(1), 0);
+        let before = inbox.view(0);
+        let l = link(2);
+        for junk in [
+            "audiomosh://join/".to_string(),
+            "audiomosh://join/mosh1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            "audiomosh://open/x".into(),
+            format!("{l}/extra"),
+            format!("{l}?then=/etc/passwd"),
+            format!("{}{}", l, "a".repeat(2000)),
+            l.replace("mosh2", "mosh2!"),
+        ] {
+            assert_eq!(inbox.receive(&junk, 0), Arrived::Invalid, "{junk:.40}");
+        }
+        assert_eq!(inbox.view(0), before);
+    }
+
+    #[test]
+    fn a_second_link_never_replaces_the_pending_invite_silently() {
+        let mut inbox = Inbox::default();
+        inbox.receive(&link(1), 0);
+        let first = inbox.view(0).pending.unwrap();
+        assert_eq!(inbox.receive(&link(1), 10), Arrived::Same);
+        assert_eq!(inbox.receive(&link(2), 20), Arrived::Offered);
+        let v = inbox.view(20);
+        assert_eq!(v.pending.as_ref(), Some(&first));
+        let second = v.offered.unwrap();
+        assert_ne!(second.host, first.host);
+        assert_eq!(inbox.receive(&link(2), 30), Arrived::Same);
+        // A third link replaces the offer, so a choice aimed at the second one fails.
+        assert_eq!(inbox.receive(&link(3), 40), Arrived::Offered);
+        assert!(inbox.choose(second.id, 50).is_err());
+        let third = inbox.view(50).offered.unwrap();
+        inbox.choose(third.id, 60).unwrap();
+        let v = inbox.view(60);
+        assert_eq!(v.pending.as_ref().map(|p| p.id), Some(third.id));
+        assert_eq!(v.offered, None);
+        assert!(
+            inbox.ticket(first.id, 70).is_err(),
+            "the first invite is gone"
+        );
+        assert!(inbox.ticket(third.id, 70).is_ok());
+    }
+
+    #[test]
+    fn keeping_the_first_invite_drops_the_offer() {
+        let mut inbox = Inbox::default();
+        inbox.receive(&link(1), 0);
+        inbox.receive(&link(2), 0);
+        let v = inbox.view(0);
+        let (first, second) = (v.pending.unwrap(), v.offered.unwrap());
+        inbox.choose(first.id, 0).unwrap();
+        assert_eq!(inbox.view(0).offered, None);
+        assert!(inbox.choose(second.id, 0).is_err());
+        assert!(inbox.ticket(second.id, 0).is_err());
+    }
+
+    #[test]
+    fn a_pending_invite_lapses_after_ten_minutes_and_takes_its_offer_with_it() {
+        let mut inbox = Inbox::default();
+        inbox.receive(&link(1), 0);
+        let id = inbox.view(0).pending.unwrap().id;
+        inbox.receive(&link(2), LAPSE_MS - 1);
+        assert!(inbox.ticket(id, LAPSE_MS - 1).is_ok());
+        assert!(inbox.ticket(id, LAPSE_MS).is_err());
+        assert_eq!(inbox.view(LAPSE_MS), InboxView::default());
+        assert_eq!(inbox.receive(&link(2), LAPSE_MS), Arrived::Pending);
+    }
+
+    #[test]
+    fn entering_a_room_forgets_every_invite() {
+        let mut inbox = Inbox::default();
+        inbox.receive(&link(1), 0);
+        inbox.receive(&link(2), 0);
+        let id = inbox.view(0).pending.unwrap().id;
+        inbox.clear();
+        assert_eq!(inbox.view(0), InboxView::default());
+        assert!(inbox.ticket(id, 0).is_err());
+    }
+
+    #[test]
+    fn the_window_comes_forward_at_most_every_two_seconds() {
+        let mut inbox = Inbox::default();
+        assert!(inbox.raise(10_000));
+        assert!(!inbox.raise(10_000 + RAISE_GAP_MS - 1));
+        assert!(inbox.raise(10_000 + RAISE_GAP_MS));
+        assert!(
+            !inbox.raise(5_000),
+            "a clock that stepped back raises nothing"
+        );
+    }
+
+    #[test]
+    fn ids_never_repeat() {
+        let mut inbox = Inbox::default();
+        inbox.receive(&link(1), 0);
+        let a = inbox.view(0).pending.unwrap().id;
+        inbox.clear();
+        inbox.receive(&link(1), 0);
+        let b = inbox.view(0).pending.unwrap().id;
+        assert_ne!(
+            a, b,
+            "a join aimed at a forgotten invite must not land on a new one"
+        );
+    }
+}

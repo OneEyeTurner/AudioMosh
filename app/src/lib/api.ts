@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
 import { listen } from "@tauri-apps/api/event";
+import type { InboxView, LinkEvent } from "./invite";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -116,6 +117,13 @@ export const currentRoom = () => call<Resumed | null>("current_room");
 export const hostRoom = (name: string, output: string | null) => call<Joined>("host_room", { name, output });
 export const joinRoom = (ticket: string, name: string, output: string | null) =>
   call<Joined>("join_room", { ticket, name, output });
+/** Joins with the invite a link brought. `id` must still name the pending invite. */
+export const joinInvite = (id: number, name: string, output: string | null) =>
+  call<Joined>("join_invite", { id, name, output });
+export const pendingInvite = () => call<InboxView>("pending_invite");
+/** Keeps the invite `id` names when a second link asked which one to use. */
+export const chooseInvite = (id: number) => call<InboxView>("choose_invite", { id });
+export const forgetInvite = () => call<void>("forget_invite");
 /** A host hands the room on unless `endForEveryone` is set. */
 export const leaveRoom = (endForEveryone = false) => call<void>("leave_room", { endForEveryone });
 /** `handoff` applies to app shares and "Everything" only. `null` picks the default. */
@@ -156,6 +164,7 @@ export interface RoomEvents {
   shareStopped(e: ShareStoppedEvent): void;
   handoff(e: HandoffEvent): void;
   fetchProgress(p: FetchProgress): void;
+  link(e: LinkEvent): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -167,6 +176,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
     listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
     listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),
+    listen<LinkEvent>("invite://link", (e) => h.link(e.payload)),
   ]);
   return () => offs.forEach((off) => off());
 }

@@ -249,6 +249,8 @@ async fn enter(
     let mut tasks = forward(app, &session);
     tasks.push(handoff::forward(app, events));
     tasks.push(crate::presence::follow(app, &session));
+    // A pending invite link lapses once the app is in a room.
+    app.state::<crate::invite_link::Links>().clear();
     *slot = Some(Active {
         session,
         ticket: ticket.clone(),
@@ -290,13 +292,39 @@ pub async fn join_room(
     let name = self::name(&name)?;
     // A fixed message, so no part of the ticket, which carries the invite, reaches the UI.
     let parsed = parse_invite(&ticket).map_err(|e| e.to_string())?;
+    join(&app, &state, &parsed, name, output).await
+}
+
+/// Joins with the invite a link brought, if `id` still names the pending one. The ticket never
+/// passed through the webview.
+#[tauri::command]
+pub async fn join_invite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    links: State<'_, crate::invite_link::Links>,
+    id: u64,
+    name: String,
+    output: Option<String>,
+) -> Res<Joined> {
+    let name = self::name(&name)?;
+    let ticket = crate::invite_link::ticket(&links, id)?;
+    join(&app, &state, &ticket, name, output).await
+}
+
+async fn join(
+    app: &AppHandle,
+    state: &AppState,
+    ticket: &mosh_engine::RoomTicket,
+    name: String,
+    output: Option<String>,
+) -> Res<Joined> {
     let mut slot = state.0.lock().await;
     if slot.is_some() {
         return Err("You are already in a room.".into());
     }
-    let room = join_unless_knocking(endpoint(&app).await?, &parsed, name).await?;
+    let room = join_unless_knocking(endpoint(app).await?, ticket, name).await?;
     // Only the host invites, so a guest keeps no ticket and shows no invite button.
-    enter(&app, &mut slot, room, String::new(), output).await
+    enter(app, &mut slot, room, String::new(), output).await
 }
 
 /// Until the invite panel lands, no AudioMosh host can let anyone in by hand.

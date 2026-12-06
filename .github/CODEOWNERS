@@ -1,0 +1,5 @@
+# The invite page reads every invite clicked while it is served, so whoever can change it or its
+# workflow can steal invites. Branch protection that requires the owner's review makes this binding.
+/site/ @OneEyeTurner
+/.github/workflows/pages.yml @OneEyeTurner
+/.github/CODEOWNERS @OneEyeTurner
