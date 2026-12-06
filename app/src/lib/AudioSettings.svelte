@@ -26,10 +26,18 @@
     if (volume !== store.settings.volume) void store.saveSettings({ volume });
   }
 
+  // A refused length stays in the field with its error until the user fixes it. Another save or
+  // another mode puts the saved length back and clears the error, unless the user is typing.
   let turn = $state<number | null>(store.settings.turnSec);
   let turnError = $state("");
+  let typingTurn = false;
   $effect(() => {
-    turn = store.settings.turnSec;
+    const saved = store.settings.turnSec;
+    void store.settings.hostMode;
+    if (!typingTurn) {
+      turn = saved;
+      turnError = "";
+    }
   });
   function saveTurn() {
     const t = turnSec(turn);
@@ -40,6 +48,7 @@
     turnError = "";
     if (t !== store.settings.turnSec) void store.saveSettings({ turnSec: t });
   }
+
 </script>
 
 <div class="setting">
@@ -105,13 +114,15 @@
           aria-invalid={turnError ? "true" : undefined}
           aria-describedby={turnError ? "settings-turn-error" : undefined}
           bind:value={turn}
+          onfocus={() => (typingTurn = true)}
+          onblur={() => (typingTurn = false)}
           onchange={saveTurn}
         />
         <span class="muted">s</span>
       </label>
     {/if}
   </div>
-  {#if turnError}<p class="field-error" id="settings-turn-error" role="alert">{turnError}</p>{/if}
+  {#if turnError && store.settings.hostMode === "roundRobin"}<p class="field-error" id="settings-turn-error" role="alert">{turnError}</p>{/if}
 </div>
 
 <label class="check">

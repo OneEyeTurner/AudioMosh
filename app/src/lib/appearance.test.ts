@@ -85,7 +85,8 @@ test("every theme and accent meets WCAG AA contrast", () => {
         for (const k of ["--text", "--muted", "--accent-text", "--red-text", "--green-text"]) need(`${at} ${k} on ${name}`, c(k), bg, 4.5);
         need(`${at} --focus on ${name}`, c("--focus"), bg, 3);
       }
-      for (const k of ["--accent-strong", "--accent-deep"]) need(`${at} white on ${k}`, white, c(k), 4.5);
+      // Buttons and selected choices draw white text on these.
+      for (const k of ["--accent-strong", "--accent-deep", "--red-strong"]) need(`${at} white on ${k}`, white, c(k), 4.5);
       for (const k of ["--surface", "--bg"]) need(`${at} --amber-text on --amber-bg over ${k}`, c("--amber-text"), rgb(t["--amber-bg"], c(k)), 4.5);
       need(`${at} --accent border on --surface`, c("--accent"), c("--surface"), 3);
     }

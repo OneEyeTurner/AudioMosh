@@ -54,10 +54,16 @@ export const TURN_RULE = `Turn length is ${MIN_TURN_SEC} to ${MAX_TURN_SEC} seco
 const BAD_NAME_CHAR = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/u;
 
 /** A quick check before the Rust side has the last word: 1 to 32 characters, none of them
- * control or text direction characters. */
+ * control or text direction characters, and something visible (`valid_name` refuses a name of
+ * only Default_Ignorable_Code_Point characters and spaces). */
 export function plausibleName(name: string): boolean {
   const n = name.trim();
-  return n.length > 0 && [...n].length <= MAX_NAME_CHARS && !BAD_NAME_CHAR.test(n);
+  return (
+    n.length > 0 &&
+    [...n].length <= MAX_NAME_CHARS &&
+    !BAD_NAME_CHAR.test(n) &&
+    n.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim().length > 0
+  );
 }
 
 /** What localStorage kept before settings had a file. */

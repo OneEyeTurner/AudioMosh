@@ -16,6 +16,10 @@ test("a plausible name has 1 to 32 characters and nothing that breaks text", () 
   assert.ok(!plausibleName(""));
   assert.ok(!plausibleName("   "));
   assert.ok(!plausibleName("x".repeat(33)));
+  // Only invisible characters: zero-width space, word joiner, variation selector, with spaces.
+  assert.ok(!plausibleName(ch(0x200b, 0x2060)));
+  assert.ok(!plausibleName(`${ch(0x200b)} ${ch(0xfe0f)}`));
+  assert.ok(plausibleName(`${ch(0x2764, 0xfe0f)}`), "an emoji with a variation selector");
   for (const cp of [0x0, 0x7, 0x1b, 0x7f, 0x85, 0x61c, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2066, 0x2069, 0xfff9, 0xfffb]) {
     assert.ok(!plausibleName(`a${ch(cp)}b`), `U+${cp.toString(16)}`);
   }

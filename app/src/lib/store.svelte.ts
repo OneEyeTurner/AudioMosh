@@ -100,8 +100,14 @@ class RoomStore {
   }
 
   #timers: ReturnType<typeof setInterval>[] = [];
-  /** Counts saves, so only the newest one's answer lands. */
-  #saves = 0;
+  /** The settings as the Rust side last saved them. `settings` adds the saves still on their
+   * way. */
+  #saved: Settings = { ...DEFAULT_SETTINGS };
+  /** Saves and resets run one at a time, in order, so each starts from the one before. */
+  #writes: Promise<unknown> = Promise.resolve();
+  #pendingWrites = 0;
+  /** The computer's name, which the lobby offers when settings have none. */
+  #defaultName = "";
   #prev: { t: number; s: api.Stats } | null = null;
   #toastId = 0;
   /** Counts link fetches, so one that ends after a Leave or a cancel touches no newer state. */
@@ -144,6 +150,7 @@ class RoomStore {
         this.os = info.os;
         this.discord = info.discordShare;
         this.handoffSupport = info.handoff;
+        this.#defaultName = info.defaultName;
         if (!this.name) this.name = info.defaultName;
       },
       (e) => this.toast(errText(e)),
@@ -168,7 +175,8 @@ class RoomStore {
   async #loadSettings() {
     try {
       const { settings, notice } = await api.getSettings();
-      this.settings = settings;
+      this.#saved = settings;
+      this.#show(settings);
       if (notice) this.toast(notice);
     } catch (e) {
       this.toast(errText(e));
@@ -179,33 +187,49 @@ class RoomStore {
       localStorage.removeItem(NAME_KEY);
       localStorage.removeItem(OUTPUT_KEY);
     }
-    this.name = this.settings.name;
-    this.turnSec = this.settings.turnSec;
+    // A name that could not be saved this time still fills the lobby.
+    this.name = this.settings.name || patch?.name || "";
     this.settingsReady = true;
   }
 
-  /** Saves `patch` over the current settings, which show it at once. Returns null when it
-   * saved, or the reason it did not, after the settings go back and, with `say`, a toast. */
-  async saveSettings(patch: Partial<Settings>, say = true): Promise<string | null> {
-    const prev = this.settings;
-    const n = ++this.#saves;
-    this.settings = { ...prev, ...patch };
-    try {
-      const saved = await api.saveSettings($state.snapshot(this.settings));
-      if (n === this.#saves) this.settings = saved;
-      return null;
-    } catch (e) {
-      if (n === this.#saves) this.settings = prev;
-      if (say) this.toast(errText(e));
-      return errText(e);
-    }
+  /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
+   * room or the user typing sets it. */
+  #show(s: Settings) {
+    this.settings = s;
+    if (this.view?.mode.kind !== "roundRobin" && !this.editingTurn) this.turnSec = s.turnSec;
   }
 
-  /** Saves the name the lobby offers. The lobby's field follows. */
+  /** Queues `write` behind the saves before it. `settings` shows what it saves at once and
+   * becomes the saved settings once the last queued write ends, so a failed save goes back. */
+  #write<T>(show: Partial<Settings> | null, write: () => Promise<T>): Promise<T> {
+    if (show) this.#show({ ...this.settings, ...show });
+    this.#pendingWrites++;
+    const run = this.#writes.then(write).finally(() => {
+      if (--this.#pendingWrites === 0) this.#show(this.#saved);
+    });
+    this.#writes = run.catch(() => {});
+    return run;
+  }
+
+  /** Saves `patch` over the saved settings. Returns null when it saved, or the reason it did
+   * not, after a toast with `say`. */
+  saveSettings(patch: Partial<Settings>, say = true): Promise<string | null> {
+    return this.#write(patch, async () => {
+      try {
+        this.#saved = await api.saveSettings({ ...this.#saved, ...patch });
+        return null;
+      } catch (e) {
+        if (say) this.toast(errText(e));
+        return errText(e);
+      }
+    });
+  }
+
+  /** Saves the name the lobby offers. In the lobby, the name field follows, and an empty name
+   * offers the computer's name. */
   async saveName(name: string): Promise<string | null> {
     const err = await this.saveSettings({ name: name.trim() }, false);
-    // An empty name leaves the lobby's field as it is.
-    if (err === null && this.phase === "lobby" && this.settings.name) this.name = this.settings.name;
+    if (err === null && this.phase === "lobby") this.name = this.settings.name || this.#defaultName;
     return err;
   }
 
@@ -213,14 +237,17 @@ class RoomStore {
    * after a toast. */
   async resetSettings(): Promise<boolean> {
     const prevOutput = this.output;
-    try {
-      ++this.#saves;
-      this.settings = await api.resetSettings();
-    } catch (e) {
-      this.#fail(e);
-      return false;
-    }
-    if (this.view?.mode.kind !== "roundRobin") this.turnSec = this.settings.turnSec;
+    const ok = await this.#write(null, async () => {
+      try {
+        this.#saved = await api.resetSettings();
+        return true;
+      } catch (e) {
+        this.#fail(e);
+        return false;
+      }
+    });
+    if (!ok) return false;
+    if (this.phase === "lobby") this.name = this.#defaultName;
     if (this.phase === "room" && prevOutput !== this.output) {
       try {
         await api.setOutput(this.output);
@@ -300,10 +327,7 @@ class RoomStore {
       if (name !== this.settings.name) void this.saveSettings({ name }, false);
       // Nobody has the ticket yet, so nobody sees the room open before it changes mode.
       const mode = hosting ? hostIntent(this.settings) : null;
-      if (mode) {
-        this.turnSec = this.settings.turnSec;
-        void this.intent(mode);
-      }
+      if (mode) void this.intent(mode);
     } catch (e) {
       if (this.phase === "connecting") {
         this.phase = "lobby";
@@ -345,6 +369,7 @@ class RoomStore {
     this.#timers = [];
     this.#prev = null;
     this.view = null;
+    this.turnSec = this.settings.turnSec;
     this.stageTrack = null;
     this.#fetchSeq++;
     this.fetching = null;

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager, State};
 
-use crate::commands::{AppState, MAX_APPS, MAX_TEXT, Res, text_ok};
+use crate::commands::{MAX_APPS, MAX_TEXT, Res, text_ok};
 use crate::view::ModeName;
 
 /// The loudest a stream may play, in percent. The mixer takes gains up to 2.
@@ -197,14 +197,28 @@ pub fn parse(text: &str) -> Option<Settings> {
     })
 }
 
-/// Writes through a temporary file and a rename, so a crash leaves the old file or the new one.
+/// Writes through a temporary file, flushed to disk, and a rename, so a crash or a power loss
+/// leaves the old file or the new one. The temporary name carries the process id, so two
+/// instances never write the same one.
 fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
+    use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
-    std::fs::rename(tmp, path)
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// A free name beside `path` for the file it cannot read: `settings.bad-<secs>.json`, with a
@@ -255,7 +269,7 @@ impl SettingsStore {
                         .to_owned(),
                 ),
             ),
-            Some(path) => match std::fs::read_to_string(&path) {
+            Some(path) => match std::fs::read(&path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     (Some(path), Settings::default(), None)
                 }
@@ -266,7 +280,8 @@ impl SettingsStore {
                         "AudioMosh could not open its settings file ({e}), so it uses the defaults and keeps changes only until it closes."
                     )),
                 ),
-                Ok(text) => match parse(&text) {
+                // Bytes that are not UTF-8 are as corrupt as text that is not JSON.
+                Ok(bytes) => match String::from_utf8(bytes).ok().and_then(|t| parse(&t)) {
                     Some(s) => (Some(path), s, None),
                     None => {
                         let backup = backup_path(&path, now_secs);
@@ -356,22 +371,19 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> SettingsView {
 /// Saves `settings`, and gives streams the user has not set the new default volume.
 #[tauri::command]
 pub async fn set_settings(
+    app: AppHandle,
     store: State<'_, SettingsStore>,
-    room: State<'_, AppState>,
     settings: Settings,
 ) -> Res<Settings> {
     let saved = store.set(settings)?;
-    crate::commands::set_default_gain(&room, saved.gain()).await;
+    crate::commands::apply_default_gain(&app);
     Ok(saved)
 }
 
 #[tauri::command]
-pub async fn reset_settings(
-    store: State<'_, SettingsStore>,
-    room: State<'_, AppState>,
-) -> Res<Settings> {
+pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> Res<Settings> {
     let saved = store.set(Settings::default())?;
-    crate::commands::set_default_gain(&room, saved.gain()).await;
+    crate::commands::apply_default_gain(&app);
     Ok(saved)
 }
 
@@ -638,6 +650,37 @@ mod tests {
         store.set(full()).unwrap();
         assert_eq!(SettingsStore::load(Some(path), 1700000001).get(), full());
         assert!(backup.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_kept_aside_too() {
+        let d = dir("bytes");
+        let path = d.0.join("settings.json");
+        std::fs::write(&path, [0xff, 0xfe, b'{', 0x80]).unwrap();
+        let store = SettingsStore::load(Some(path.clone()), 9);
+        assert_eq!(store.get(), Settings::default());
+        assert!(store.take_notice().unwrap().contains("settings.bad-9.json"));
+        assert_eq!(
+            std::fs::read(d.0.join("settings.bad-9.json")).unwrap(),
+            [0xff, 0xfe, b'{', 0x80]
+        );
+        // The path stays, so changes are saved again.
+        store.set(full()).unwrap();
+        assert_eq!(SettingsStore::load(Some(path), 10).get(), full());
+    }
+
+    #[test]
+    fn a_save_leaves_no_temporary_file() {
+        let d = dir("tmp");
+        let path = d.0.join("settings.json");
+        SettingsStore::load(Some(path.clone()), 1)
+            .set(full())
+            .unwrap();
+        let names: Vec<_> = std::fs::read_dir(&d.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
     }
 
     #[test]

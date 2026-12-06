@@ -22,6 +22,8 @@
   --amber-text: #fbbf24;
   --red: #ef4444;
   --red-text: #f87171;
+  /* Behind white text, in both themes. */
+  --red-strong: #dc2626;
   --live: linear-gradient(135deg, #8b5cf6, #22d3ee);
   --live-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(34, 211, 238, 0.12));
   --glow: rgba(139, 92, 246, 0.16);
@@ -148,7 +150,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 }
 .btn-primary:hover:not(:disabled) { filter: brightness(1.12); border-color: transparent; }
 .btn-danger { color: var(--red-text); }
-.btn-danger.solid { background: var(--red); border-color: transparent; color: #fff; }
+.btn-danger.solid { background: var(--red-strong); border-color: transparent; color: #fff; }
 .btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }
 .icon-btn {
   display: inline-grid; place-items: center;

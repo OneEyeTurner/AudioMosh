@@ -78,7 +78,7 @@
   .choices label:hover input:not(:checked) + span { color: var(--text); }
   .choices input:checked + span { background: var(--accent-strong); color: #fff; }
   .choices input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35); }
+  .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px var(--border); }
   .swatch[data-accent="violet"] { background: #8b5cf6; }
   .swatch[data-accent="blue"] { background: #3b82f6; }
   .swatch[data-accent="teal"] { background: #14b8a6; }
