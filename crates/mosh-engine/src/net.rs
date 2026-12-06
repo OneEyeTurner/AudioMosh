@@ -28,6 +28,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Keeps an idle room's connections alive. QUIC restarts the idle timer when it sends after
 /// hearing nothing, so a dead peer is noticed up to one keep-alive after the idle timeout.
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
+/// The idle timeout and one keep-alive: a host that hears nothing on a guest's connection for this
+/// long counts the guest as gone. QUIC's own idle timer never fires before three probe timeouts,
+/// up to 60 s, and a round trip measured across a sleep of this machine makes those long.
+pub(crate) const SILENT_MS: u64 = (IDLE_TIMEOUT.as_millis() + KEEP_ALIVE.as_millis()) as u64;
 
 /// Loads the endpoint secret key from `path`, or creates it (mode 0600 on unix) when missing.
 pub fn load_or_create_identity(path: &Path) -> Result<SecretKey> {

@@ -264,7 +264,8 @@ async fn an_old_host_that_comes_back_steps_down_and_joins_as_a_guest() {
     // her room as a new member, sharing what it shared.
     let s = wait_within(&h, Duration::from_secs(20), |s| s.host == ai && s.term == 1).await;
     let me = h.me();
-    assert_ne!(s.members[&me].peer, s.members[&ai].peer);
+    assert_ne!(me, ai);
+    assert_eq!(s.members[&me].peer, h.peer(), "it joined as itself");
     let sa = wait_within(&a, WAIT, |s| {
         s.members.len() == 3 && s.is_published(key(me, 1))
     })
@@ -279,6 +280,39 @@ async fn an_old_host_that_comes_back_steps_down_and_joins_as_a_guest() {
             lost: true
         })
     );
+}
+
+/// Every host after an old host lets it back in on its key, so it finds the room even after two
+/// fail-overs, when the host it lost to is gone too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_host_finds_the_room_after_two_fail_overs() {
+    let (h, ticket) = Peer::host("host").await;
+    let a = Peer::join(&ticket, "ann").await;
+    let b = guest(&ticket, "bo").await;
+    let c = guest(&ticket, "cy").await;
+    let (ai, bi, ci) = (a.me(), b.me(), c.me());
+    h.intent(info());
+    wait_state(&c, |s| s.members.len() == 4).await;
+
+    let first = h.freeze();
+    wait_within(&b, LONG, settled(ai, 3)).await;
+    wait_within(&c, WAIT, settled(ai, 3)).await;
+    let _second = a.freeze();
+    let back =
+        move |s: &RoomState| s.host == bi && s.members.get(&ci).is_some_and(|m| !m.is_away());
+    let sb = wait_within(&b, LONG, back).await;
+    assert_eq!(sb.term, 2);
+    assert!(sb.members.values().all(|m| m.peer != h.peer()));
+    first.thaw();
+
+    // The old host's probe finds bo hosting at term 2, and bo let it in on its key. Ann is frozen
+    // and cannot reset the old host's connection to her, so the old host must notice her silence
+    // itself: QUIC alone would wait up to a minute after a freeze.
+    let s = wait_within(&h, Duration::from_secs(20), |s| s.host == bi && s.term == 2).await;
+    assert_eq!(s.members[&h.me()].peer, h.peer(), "it joined as itself");
+    assert!(!h.is_host());
+    let me = h.me();
+    wait_within(&c, WAIT, |s| s.is_published(key(me, 1))).await;
 }
 
 /// A searcher closes every key that is not in its last trusted state before it reads a word, so

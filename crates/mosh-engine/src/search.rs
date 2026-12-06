@@ -18,7 +18,9 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::guest::{self, Connected};
-use crate::host::{CLOSE_PROTOCOL, First, Greeted, HELLO_DEADLINE, Slots, answer_once, first};
+use crate::host::{
+    CLOSE_LEFT, CLOSE_PROTOCOL, First, Greeted, HELLO_DEADLINE, Slots, answer_once, first,
+};
 use crate::room::ON_KEY;
 use crate::{RoomEvent, addr};
 
@@ -68,7 +70,7 @@ impl Searcher<'_> {
                 .map(|(i, m)| (m.peer, *i))
                 .collect(),
         );
-        let mut dials: JoinSet<(MemberIdx, Result<Connected>)> = JoinSet::new();
+        let mut dials = Dials(JoinSet::new());
         let mut dialing: BTreeSet<MemberIdx> = BTreeSet::new();
         let mut retry_at: BTreeMap<MemberIdx, Instant> = BTreeMap::new();
         let (hello_tx, mut hello_rx) = mpsc::channel::<(MemberIdx, Box<Greeted>)>(16);
@@ -99,7 +101,7 @@ impl Searcher<'_> {
                 };
                 dialing.insert(who);
                 let (endpoint, name) = (self.endpoint.clone(), self.name.to_owned());
-                dials.spawn(async move {
+                dials.0.spawn(async move {
                     // Members come back on their keys: no invite.
                     let dialed = guest::dial(&endpoint, at, ON_KEY, name, DIAL, None);
                     let r = tokio::time::timeout(DIAL, dialed).await;
@@ -114,7 +116,7 @@ impl Searcher<'_> {
                 .fold(turn_end, Instant::min);
             tokio::select! {
                 _ = &mut *stop => return Found::Stopped,
-                Some(done) = dials.join_next() => {
+                Some(done) = dials.0.join_next() => {
                     let Ok((who, dialed)) = done else { continue };
                     dialing.remove(&who);
                     retry_at.insert(who, Instant::now() + RETRY);
@@ -124,7 +126,8 @@ impl Searcher<'_> {
                             return Found::Joined(Box::new(c));
                         }
                         Ok(c) => {
-                            c.conn.close(0u32.into(), b"not the room");
+                            // That member let us in already: leave, so it keeps no ghost.
+                            c.conn.close(CLOSE_LEFT.into(), b"not the room");
                             search.answer(who, Answer::Failed, now());
                         }
                         Err(e) => search.answer(who, guest::answer_of(&e), now()),
@@ -149,6 +152,21 @@ impl Searcher<'_> {
                     tokio::spawn(answer_once(conn, send, not_hosting, CLOSE_PROTOCOL));
                 }
                 _ = tokio::time::sleep_until(wake) => {}
+            }
+        }
+    }
+}
+
+/// The search's dials. Dropping it closes, as a leave, each dial that got a Welcome the search
+/// did not take. A dial still running closes the same way when it is dropped (`guest::dial`).
+struct Dials(JoinSet<(MemberIdx, Result<Connected>)>);
+
+impl Drop for Dials {
+    fn drop(&mut self) {
+        self.0.abort_all();
+        while let Some(done) = self.0.try_join_next() {
+            if let Ok((_, Ok(c))) = done {
+                c.conn.close(CLOSE_LEFT.into(), b"left");
             }
         }
     }

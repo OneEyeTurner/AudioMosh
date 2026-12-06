@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
+use crate::net::SILENT_MS;
 use crate::room::{ON_KEY, Shared};
 use crate::router::{Bucket, Out, Router, Sink};
 use crate::{RoomEvent, RoomTicket, addr, now_ms_since};
@@ -54,6 +55,8 @@ const MOVE_WAIT: Duration = Duration::from_secs(2);
 /// How long a host keeps a member whose connection dropped, and a promoted host the members that
 /// have not reconnected yet.
 pub(crate) const AWAY_GRACE: Duration = Duration::from_secs(20);
+/// How long a host that yields to a claimant waits for its Welcome.
+const CLAIM_JOIN: Duration = Duration::from_secs(10);
 /// How often a host with no connected guest probes the members it lost.
 const PROBE_EVERY: Duration = Duration::from_secs(3);
 /// How long a host remembers a member whose grace ran out, to probe it.
@@ -256,6 +259,15 @@ pub(crate) struct Actor {
     pub name: String,
     /// Members whose grace ran out in the last `LOST_FOR`, oldest first, at most `MAX_MEMBERS`.
     pub lost: VecDeque<Gone>,
+    /// When each guest's connection last brought a packet.
+    pub heard: HashMap<MemberIdx, Heard>,
+}
+
+/// When the host last heard a guest's connection: the datagrams it had received by then.
+pub(crate) struct Heard {
+    session: u64,
+    datagrams: u64,
+    at_ms: u64,
 }
 
 impl Actor {
@@ -302,7 +314,8 @@ impl Actor {
                     Probed::Joined(c) if self.alone() => break Some(c),
                     Probed::Joined(c) => {
                         joining = false;
-                        c.conn.close(0u32.into(), b"no longer alone");
+                        // The claimant let us in already: leave, so it keeps no ghost.
+                        c.conn.close(CLOSE_LEFT.into(), b"no longer alone");
                     }
                     Probed::Failed => joining = false,
                 },
@@ -323,6 +336,12 @@ impl Actor {
             self.publish();
             self.publish_gate();
         };
+        probed_rx.close();
+        while let Ok(probed) = probed_rx.try_recv() {
+            if let Probed::Joined(c) = probed {
+                c.conn.close(CLOSE_LEFT.into(), b"left");
+            }
+        }
         let moved = match (&joined, self.shared.ends_on_leave()) {
             (Some(_), _) | (None, true) => None,
             (None, false) => self.hand_off().await,
@@ -373,8 +392,10 @@ impl Actor {
 
     /// Moves the members whose grace runs out now to the lost list, then ticks the room.
     fn tick(&mut self, now_ms: u64) {
+        self.close_silent(now_ms);
         for who in expired(&self.state, now_ms) {
             if let Some(m) = self.state.members.get(&who) {
+                self.lost.retain(|g| g.peer != m.peer);
                 self.lost.push_back(Gone {
                     peer: m.peer,
                     addr: m.addr.clone(),
@@ -388,6 +409,31 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+    }
+
+    /// Closes each guest connection that brought no packet for `SILENT_MS`, and its reader
+    /// reports the guest lost. Every peer sends a keep-alive each second, so the guest is gone,
+    /// even when QUIC would wait longer: after this machine slept, a dead guest would otherwise
+    /// keep a host that lost the room from probing for up to a minute.
+    fn close_silent(&mut self, now_ms: u64) {
+        let sinks = self.router.sinks.read().unwrap();
+        let mut last = std::mem::take(&mut self.heard);
+        for (idx, sink) in sinks.iter() {
+            let Out::Conn(conn) = &sink.out else { continue };
+            let datagrams = conn.stats().udp_rx.datagrams;
+            let heard = match last.remove(idx) {
+                Some(h) if h.session == sink.session && h.datagrams == datagrams => h,
+                _ => Heard {
+                    session: sink.session,
+                    datagrams,
+                    at_ms: now_ms,
+                },
+            };
+            if now_ms.saturating_sub(heard.at_ms) >= SILENT_MS {
+                conn.close(0u32.into(), b"silent");
+            }
+            self.heard.insert(*idx, heard);
+        }
     }
 
     /// With no connected guest, asks every away and lost member whether it hosts the room. One
@@ -439,9 +485,15 @@ impl Actor {
         let (endpoint, name, me) = (self.endpoint.clone(), self.name.clone(), self.host);
         async move {
             let dialed = match addr::dial_addr(&endpoint, peer, &hint) {
-                Some(at) => guest::dial(&endpoint, at, ON_KEY, name, PROBE_EVERY, None)
-                    .await
-                    .ok(),
+                Some(at) => {
+                    let dial = guest::dial(&endpoint, at, ON_KEY, name, PROBE_EVERY, None);
+                    // A claimant that stalls, or puts us in its waiting list, is given up on, so
+                    // this host can yield to another.
+                    match tokio::time::timeout(CLAIM_JOIN, dial).await {
+                        Ok(Ok(c)) => Some(c),
+                        _ => None,
+                    }
+                }
                 None => None,
             };
             let joined = match dialed {
@@ -449,7 +501,7 @@ impl Actor {
                     Probed::Joined(Box::new(c))
                 }
                 Some(c) => {
-                    c.conn.close(0u32.into(), b"not the room");
+                    c.conn.close(CLOSE_LEFT.into(), b"not the room");
                     Probed::Failed
                 }
                 None => Probed::Failed,
@@ -690,6 +742,7 @@ impl Actor {
                     return;
                 };
                 self.gate.kicked(peer);
+                self.lost.retain(|g| g.peer != peer);
                 self.gate_dirty = true;
                 let ctrl = self
                     .router
@@ -876,6 +929,9 @@ impl Actor {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),
         };
+        // It is back, so this host stops probing it. Were it kicked or to leave later, a lost
+        // entry would let a device that is no longer a member claim the room.
+        self.lost.retain(|g| g.peer != peer);
         for k in self.gate.joined(peer, via) {
             // The device's own knock through another invite, or a knock that this join left
             // with no use.
@@ -1535,6 +1591,7 @@ mod tests {
             first: Vec::new(),
             name: "host".into(),
             lost: VecDeque::new(),
+            heard: HashMap::new(),
         }
     }
 
@@ -1624,6 +1681,27 @@ mod tests {
         actor.arrive(a);
         assert!(matches!(answer.await, Ok(Answer::Unknown)));
         assert_eq!(actor.state.members.len(), 1);
+    }
+
+    /// A device on the lost list is probed, and a claim from it can make this host step down. So
+    /// the list holds each device once, and forgets one that is back: kicked or gone again
+    /// later, it is no longer a member.
+    #[tokio::test]
+    async fn the_lost_list_holds_a_device_once_and_forgets_it_when_it_is_back() {
+        let mut actor = actor().await;
+        let guest = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+        let peer = PeerId(*guest.id().as_bytes());
+        for at in [1_000, 2_000] {
+            let who = join(&mut actor.state, peer, "ann".into(), PeerAddr::default()).unwrap();
+            actor.state.members.get_mut(&who).unwrap().away_until = Some(at);
+            actor.tick(at);
+        }
+        assert_eq!(actor.lost.len(), 1, "one entry per device");
+        actor.gate.vouch([peer]);
+        let (a, answer) = arrival(&actor, &guest, InviteToken([0; 16])).await;
+        actor.arrive(a);
+        assert!(matches!(answer.await, Ok(Answer::Joined(..))));
+        assert!(actor.lost.is_empty(), "a device that is back is not probed");
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 
 Status: implemented. Graceful hand-off and fail-over shipped as the two PRs at the end. "Hand-off" here always means the host moving. It is unrelated to the stage hand-off of `stage-handoff.md`.
 
-Invites (P18) replaced the room secret after this design was written. Read each "until invites ship" and each mention of the secret as already past: a new host lets its room's members and the old host back in on their keys (`Gate::vouch`), followers and searchers send an all-zero token that no invite has, and a stranger with an old link is refused. As item 8 of Invites says, `Probe` carries nothing: a host answers one only for a key that may rejoin it on its own, and a searcher only for a key in its trusted state. Fail-over took `audiomosh/4`. `ARCHITECTURE.md` (Host migration) describes the code as it is.
+Invites (P18) replaced the room secret after this design was written. Read each "until invites ship" and each mention of the secret as already past: a new host lets its room's members and the old host back in on their keys (`Gate::vouch`), followers and searchers send an all-zero token that no invite has, and a stranger with an old link is refused. As item 8 of Invites says, `Probe` carries nothing: a host answers one only for a key that may rejoin it on its own, and a searcher only for a key in its trusted state. Each host change also keeps the old host's key in `RoomState::former` (the last 4), and every later host vouches for those keys, so an old host that comes back after two host changes still finds the room. Fail-over took `audiomosh/4`. `ARCHITECTURE.md` (Host migration) describes the code as it is.
 
 ## The problem
 

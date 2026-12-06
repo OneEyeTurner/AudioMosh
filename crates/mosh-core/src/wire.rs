@@ -23,6 +23,8 @@ pub const MAX_CONTROL_FRAME: usize = 256 * 1024;
 pub const MAX_OPUS_PAYLOAD: usize = 1100;
 
 pub const MAX_MEMBERS: usize = 16;
+/// Former hosts a room remembers, so each host after them lets them back in on their keys.
+pub const MAX_FORMER: usize = 4;
 pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_LABEL_CHARS: usize = 64;
 pub const MAX_TITLE_CHARS: usize = 128;
@@ -311,6 +313,9 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     }
     if state.queue.len() > MAX_QUEUE {
         return Err(WireError::Limit("queue too long"));
+    }
+    if state.former.len() > MAX_FORMER {
+        return Err(WireError::Limit("too many former hosts"));
     }
     if let Mode::RoundRobin { turn_ms, .. } = state.mode {
         check_turn(turn_ms)?;
@@ -711,6 +716,7 @@ mod tests {
         });
         mutate(|s| s.queue[0].title = "x".repeat(129));
         mutate(|s| s.queue = vec![s.queue[0].clone(); MAX_QUEUE + 1]);
+        mutate(|s| s.former = vec![PeerId([7; 32]); MAX_FORMER + 1]);
         mutate(|s| s.stage = Some(key(5, 5)));
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
@@ -832,6 +838,9 @@ mod tests {
             s.members.insert(MemberIdx(m), member);
         }
         s.stage = Some(key(0, 200));
+        s.former = (0..MAX_FORMER as u8)
+            .map(|i| PeerId([0xf0 + i; 32]))
+            .collect();
         for i in 0..MAX_QUEUE as u32 {
             s.queue.push(QueueEntry {
                 id: u32::MAX - i,

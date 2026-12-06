@@ -185,8 +185,10 @@ impl Search {
                 self.refused = true;
                 self.advance(now_ms);
             }
-            (Phase::Behind, Answer::Refused) if self.behind.contains(&who) => {
-                // A member behind still has a host, so one is alive somewhere.
+            // A dial can come back after its turn. A refusal still means a host is alive.
+            (Phase::Candidate(_), Answer::Refused) if self.knows(who) => self.refused = true,
+            (Phase::Behind, Answer::Refused) if self.knows(who) => {
+                // A member that refuses still has a host, so one is alive somewhere.
                 self.clean = false;
             }
             (Phase::Behind, Answer::NotHosting) if self.behind.contains(&who) => {
@@ -218,6 +220,11 @@ impl Search {
             .map(|(_, k)| *k);
         let wins = !crossing || key.is_some_and(|k| self.my_key < k);
         behind && self.clean && !self.refused && settled && wins
+    }
+
+    /// Whether `who` is a candidate or a member behind.
+    fn knows(&self, who: MemberIdx) -> bool {
+        self.candidates.contains(&who) || self.behind.contains(&who)
     }
 
     fn advance(&mut self, now_ms: u64) {
@@ -488,6 +495,27 @@ mod tests {
         search.answer(m(1), Answer::Refused, 5 * DIAL_MS + 10);
         assert_eq!(search.targets(), [m(2)]);
         assert!(!search.may_promote(m(4), 5 * DIAL_MS + 20));
+    }
+
+    #[test]
+    fn a_refusal_that_comes_back_after_its_turn_still_blocks_promotion() {
+        let s = room(5);
+        let mut search = Search::new(&s, m(3), 0);
+        search.tick(DIAL_MS);
+        search.tick(2 * DIAL_MS);
+        search.tick(3 * DIAL_MS);
+        assert!(search.may_promote(m(4), 3 * DIAL_MS + 10), "a clean round");
+        // Member 2's last dial of round one comes back refused during the turn behind.
+        search.answer(m(2), Answer::Refused, 3 * DIAL_MS + 20);
+        assert!(!search.may_promote(m(4), 3 * DIAL_MS + 30));
+        // In round two, member 1's refusal comes back during member 2's turn.
+        search.tick(4 * DIAL_MS);
+        search.tick(5 * DIAL_MS);
+        search.tick(6 * DIAL_MS);
+        search.answer(m(1), Answer::Refused, 6 * DIAL_MS + 10);
+        assert_eq!(search.targets(), [m(2)], "the turn goes on");
+        search.tick(7 * DIAL_MS);
+        assert!(!search.may_promote(m(4), 7 * DIAL_MS + 10));
     }
 
     #[test]

@@ -14,8 +14,8 @@ use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use crate::wire::{
-    MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS,
-    name_key, text_ok, valid_label, valid_name,
+    MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
+    MIN_TURN_MS, name_key, text_ok, valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +100,10 @@ pub struct RoomState {
     pub next_queue_id: u32,
     /// The join order the next new member gets.
     pub next_join: u64,
+    /// The keys of hosts this room had before, oldest first, at most [`MAX_FORMER`]: every host
+    /// after them lets them back in on their keys, so an old host that comes back after two host
+    /// changes can still join. A key leaves the list when it joins again.
+    pub former: Vec<PeerId>,
 }
 
 impl RoomState {
@@ -224,6 +228,7 @@ pub fn join(
         {
             return Err(Reject::NameTaken);
         }
+        s.former.retain(|p| *p != peer);
         if let Some((idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
             m.name = name.to_owned();
             m.addr = addr;
@@ -273,6 +278,17 @@ fn remove(s: &mut RoomState, who: MemberIdx) {
     repair(s);
 }
 
+/// Removes the old host `old` and remembers its key in `former`.
+fn retire(s: &mut RoomState, old: MemberIdx) {
+    if let Some(peer) = s.members.get(&old).map(|m| m.peer) {
+        s.former.retain(|p| *p != peer);
+        s.former.push(peer);
+        let over = s.former.len().saturating_sub(MAX_FORMER);
+        s.former.drain(..over);
+    }
+    remove(s, old);
+}
+
 /// Who would host next, in order: the heir, then every other member by join order, oldest first.
 /// Leaves out the host. Away marks do not change it, and joins and leaves never reorder the rest,
 /// so two snapshots of one room order any two members the same way unless their heirs differ.
@@ -298,7 +314,7 @@ pub fn move_target(s: &RoomState) -> Option<MemberIdx> {
 }
 
 /// The host leaves and `to` takes over: `term` rises, and the old host goes with its sources and
-/// queue entries. `to` must be another member who is not away.
+/// queue entries, its key kept in `former`. `to` must be another member who is not away.
 pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
         if to == s.host || s.members.get(&to).is_none_or(Member::is_away) {
@@ -306,7 +322,7 @@ pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
         }
         let old = std::mem::replace(&mut s.host, to);
         s.term = s.term.saturating_add(1);
-        remove(s, old);
+        retire(s, old);
         Ok(())
     })
 }
@@ -314,7 +330,8 @@ pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
 /// `me` starts hosting `state` at `now_ms` on its own clock. Nobody is connected to it yet, so
 /// every other member is away until it reconnects or `away_until` passes. A round-robin turn
 /// restarts, because `next_at_ms` was on the old host's clock. When the state still names another
-/// host (that host vanished instead of handing off), the old host is removed and `term` rises.
+/// host (that host vanished instead of handing off), the old host is removed, its key kept in
+/// `former`, and `term` rises.
 pub fn promote(
     state: &mut RoomState,
     me: MemberIdx,
@@ -328,7 +345,7 @@ pub fn promote(
         if s.host != me {
             let old = std::mem::replace(&mut s.host, me);
             s.term = s.term.saturating_add(1);
-            remove(s, old);
+            retire(s, old);
         }
         for (&i, m) in s.members.iter_mut() {
             m.away_until = (i != me).then_some(away_until);
@@ -1586,6 +1603,28 @@ mod tests {
             "the vanished host is gone"
         );
         assert_eq!(s.stage, None);
+    }
+
+    #[test]
+    fn a_host_change_remembers_the_old_host_until_it_joins_again() {
+        let mut s = room(3);
+        move_host(&mut s, MemberIdx(1)).unwrap();
+        promote(&mut s, MemberIdx(2), 0, 1_000).unwrap();
+        assert_eq!(s.former, vec![peer(0), peer(1)]);
+        join(&mut s, peer(0), "m0".into(), PeerAddr::default()).unwrap();
+        assert_eq!(
+            s.former,
+            vec![peer(1)],
+            "a former host that joins is a member"
+        );
+        let n = MAX_FORMER as u8;
+        let mut s = room(n + 2);
+        for to in 1..=n + 1 {
+            promote(&mut s, MemberIdx(to), 0, 1_000).unwrap();
+        }
+        let kept: Vec<PeerId> = (1..=n).map(peer).collect();
+        assert_eq!(s.former, kept, "the oldest goes first");
+        assert_eq!(crate::wire::validate_state(&s), Ok(()));
     }
 
     #[test]

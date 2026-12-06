@@ -41,6 +41,14 @@ const LOST: &str = "Lost the connection to the room.";
 /// the members it knows in on their keys, whatever token they bring, so no invite is needed.
 pub(crate) const ON_KEY: InviteToken = InviteToken([0; 16]);
 
+/// Who gets back in on their keys alone when this member takes over `state`, before any invite
+/// exists: every member, and every former host, the one it took over from among them. Invites
+/// die with the host that made them.
+fn comeback(state: &RoomState) -> impl Iterator<Item = PeerId> + '_ {
+    let members = state.members.values().map(|m| m.peer);
+    members.chain(state.former.iter().copied())
+}
+
 /// Closes an endpoint in the background when a join fails or is dropped. An endpoint that is
 /// only dropped never sends its close, so the host would hold the guest's knock until the
 /// connection timed out. The join closes its connection as a leave first (`guest::dial`), so a
@@ -660,6 +668,7 @@ impl Driver {
             first,
             name: self.name.clone(),
             lost: Default::default(),
+            heard: Default::default(),
         };
         actor.publish();
         // Told once the link is up and the state names this member, so the handle can invite.
@@ -711,13 +720,10 @@ impl Driver {
         let me = self.shared.me();
         if to == me {
             let started = Instant::now();
-            // The old host and every member get back in on their keys, before any invite
-            // exists. Invites die with the host that made them.
-            let vouched = trusted.members.values().map(|m| m.peer).chain(old_host);
-            let vouched = vouched.collect();
             if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
                 return self.lost().await;
             }
+            let vouched = comeback(&trusted).chain(old_host).collect();
             return Next::Host {
                 state: trusted,
                 started,
@@ -778,12 +784,10 @@ impl Driver {
             }
             Found::Host(greeted) => {
                 let started = Instant::now();
-                // Every member and the lost host get back in on their keys, before any invite
-                // exists. Invites die with the host that made them.
-                let vouched = trusted.members.values().map(|m| m.peer).collect();
                 if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
                     return self.lost().await;
                 }
+                let vouched = comeback(&trusted).collect();
                 Next::Host {
                     state: trusted,
                     started,
