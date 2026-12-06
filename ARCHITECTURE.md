@@ -97,7 +97,7 @@ Mode rules:
 
 Every mutation goes through `join`, `leave`, `apply` or `tick`, and each one that changes state increments `epoch`. Removing a source or member clears any votes that point at it, and a stage that pointed at it is recomputed by the mode rules above: Open and RoundRobin move it to another published stream, Elected to the vote winner, Queue to the head's queue source. It clears when the mode finds no published stream.
 
-Solo and mix are local. A listener's subscription set decides what the host forwards to it: by default `[stage]`, in solo one chosen stream, in mix several. Per-stream volume is local too.
+Solo and mix are local. A listener's subscription set decides what the host forwards to it: by default `[stage]`, in solo one chosen stream, in mix several. A member never hears its own live sources, and the host never forwards them back even if asked. The queue source is the one exception: whoever queued a track subscribes to it, and the host forwards it back, so the owner hears the track with the same delay as the rest of the room (`StreamKey::audible_to`). Per-stream volume is local too.
 
 ## Wire protocol
 

@@ -4,12 +4,12 @@ mod common;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use common::wavcheck::write_tone;
+use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
 use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind};
 use mosh_core::wire::MAX_SOURCES_PER_MEMBER;
-use mosh_engine::{Output, RoomTicket, Session, SourceInput};
+use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
 
@@ -248,4 +248,32 @@ async fn a_member_with_8_sources_skips_its_track_at_once() {
     );
     assert!(!st.members[&s.room().me()].sources.contains_key(&QUEUE));
     s.close().await;
+}
+
+#[tokio::test]
+async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
+    let dir = Dir::new("owner");
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let wav = dir.0.join("owner.wav");
+    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone())).unwrap();
+    g.listen(Listen::Mix);
+    let live = SourceInfo {
+        label: "my apps".into(),
+        kind: SourceKind::Apps,
+    };
+    g.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("mine.wav", 440.0, 1.0)).await.unwrap();
+    wait_state(h.room(), |st| st.queue.is_empty() && st.next_queue_id == 1).await;
+    g.close().await;
+    h.close().await;
+    let w = wavcheck::read(&wav);
+    let (song, share) = (w.amplitude_at(440.0), w.amplitude_at(660.0));
+    assert!(
+        song > 0.05 && share < 0.005,
+        "song {song:.4}, live share {share:.4}"
+    );
 }

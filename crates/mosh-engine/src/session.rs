@@ -50,10 +50,10 @@ pub enum Output {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listen {
-    /// The room's stage, unless it is my own stream.
+    /// The room's stage, unless it is one of my live sources.
     Stage,
     Solo(StreamKey),
-    /// Every published stream except my own.
+    /// Every published stream except my live sources.
     Mix,
 }
 
@@ -72,7 +72,8 @@ pub struct SessionStats {
     pub drops: DropStats,
 }
 
-/// The streams to subscribe to for `listen`, in `StreamKey` order. Never my own.
+/// The streams to subscribe to for `listen`, in `StreamKey` order. Of my own streams, only my
+/// queue source.
 pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Vec<StreamKey> {
     let mut keys: Vec<StreamKey> = match listen {
         Listen::Stage => state.stage.into_iter().collect(),
@@ -87,7 +88,7 @@ pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Ve
             })
             .collect(),
     };
-    keys.retain(|k| k.member != me && state.is_published(*k));
+    keys.retain(|k| k.audible_to(me) && state.is_published(*k));
     keys.truncate(MAX_SUBSCRIPTIONS);
     keys
 }
@@ -582,6 +583,29 @@ mod tests {
         apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Queue), 0).unwrap();
         s.stage = None;
         assert!(subscription_set(&Listen::Stage, &s, ME).is_empty());
+    }
+
+    #[test]
+    fn my_queue_source_is_the_one_stream_of_mine_i_hear() {
+        let mut s = room();
+        let info = SourceInfo {
+            label: "song".into(),
+            kind: SourceKind::File,
+        };
+        apply(&mut s, ME, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        let entry = Intent::Enqueue {
+            title: "song".into(),
+            duration_ms: None,
+        };
+        apply(&mut s, ME, entry, 0).unwrap();
+        let mine = key(0, SourceId::QUEUE.0);
+        assert_eq!(s.stage, Some(mine));
+        assert_eq!(subscription_set(&Listen::Stage, &s, ME), [mine]);
+        assert_eq!(
+            subscription_set(&Listen::Mix, &s, ME),
+            [mine, key(1, 0), key(1, 3), key(2, 1)]
+        );
     }
 
     #[test]
