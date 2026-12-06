@@ -1,8 +1,8 @@
 # Host migration: the room outlives its host
 
-Status: proposed. This change adds the design. Graceful hand-off and fail-over follow as two PRs (see the end). "Hand-off" here always means the host moving. It is unrelated to the stage hand-off of `stage-handoff.md`.
+Status: implemented. Graceful hand-off and fail-over shipped as the two PRs at the end. "Hand-off" here always means the host moving. It is unrelated to the stage hand-off of `stage-handoff.md`.
 
-Invites (P18) replaced the room secret after this design was written. Read each "until invites ship" and each mention of the secret as already past: a new host lets its room's members and the old host back in on their keys (`Gate::vouch`), followers send an all-zero token that no invite has, and a stranger with an old link is refused. `ARCHITECTURE.md` (Host migration) describes the code as it is.
+Invites (P18) replaced the room secret after this design was written. Read each "until invites ship" and each mention of the secret as already past: a new host lets its room's members and the old host back in on their keys (`Gate::vouch`), followers and searchers send an all-zero token that no invite has, and a stranger with an old link is refused. As item 8 of Invites says, `Probe` carries nothing: a host answers one only for a key that may rejoin it on its own, and a searcher only for a key in its trusted state. Each host change also keeps the old host's key in `RoomState::former` (the last 4), and every later host vouches for those keys, so an old host that comes back after two host changes still finds the room. Fail-over took `audiomosh/4`. `ARCHITECTURE.md` (Host migration) describes the code as it is.
 
 ## The problem
 
@@ -117,7 +117,7 @@ The host picks a member that is not away, but a member that crashed less than 8 
 
 ### Noticing
 
-Today a vanished host is noticed after QUIC's 30 s idle timeout. The endpoint gets an 8 s idle timeout and a 2 s keep-alive, so a silent host is noticed within about 8 s. Audio datagrams and snapshots also count as traffic. A connection that closes with `CLOSE_KICKED` or after `Bye` ends the room for that member as now. A connection that fails any other way starts a search.
+Before fail-over a vanished host was noticed after QUIC's 30 s idle timeout. The endpoint gets an 8 s idle timeout and a 1 s keep-alive. QUIC restarts the idle timer when it sends after hearing nothing (RFC 9000, section 10.1), so a silent host is noticed 8 to 9 s after its last packet. Audio datagrams and snapshots also count as traffic. A connection that closes with `CLOSE_KICKED` or after `Bye` ends the room for that member as now. A connection that fails any other way starts a search.
 
 ### Searching
 
@@ -158,7 +158,7 @@ If the claim outranks the host's own state (a higher term, or the same term and 
 | Case | What happens |
 |---|---|
 | The host leaves on purpose | Graceful hand-off. Audio resumes when each guest has dialed the new host, typically under 2 s. |
-| The host crashes or loses its network | Guests notice within about 8 s. The successor's turn on the old host ends at 4 s, and it is eligible 5 s into its search. The others' turns on the old host end at 4 s too, and their turn on the successor runs from 4 s to 8 s, so they reach it once it is eligible. About 13 to 15 s in all, with the dial and the spread in when members notice. This holds while members notice within 3 s of each other, which the 2 s keep-alive gives. A member that noticed later falls through to the next round. |
+| The host crashes or loses its network | Guests notice within 8 to 9 s. The successor's turn on the old host ends at 4 s, and it is eligible 5 s into its search. The others' turns on the old host end at 4 s too, and their turn on the successor runs from 4 s to 8 s, so they reach it once it is eligible. About 13 to 15 s in all, with the dial and the spread in when members notice. This holds while members notice within 3 s of each other, which the 1 s keep-alive gives. A member that noticed later falls through to the next round. |
 | The successor is gone too | Searchers spend 4 s more on it. The next in line has failed both by then and promotes on the first dial. About 4 s more per gone member. |
 | A guest missed the hand-off snapshot | The old host closes it with `CLOSE_MOVED` and the new host's index. |
 | The host hands off to a member that just crashed | Guests dial it for 4 s, then fail over from the hand-off state. About 10 s more. |
@@ -213,13 +213,14 @@ Residual risks, accepted:
 - In a room of two, the guest can drop its own connection, answer the lone host's probe with a higher term, and take the room.
 - A flood of connections can fill the 64 handshake slots of a new host or a searcher while members return, as it can for any host today. A slot is held through the TLS handshake, since only then is the key known. Evicting strangers before members is later work.
 - A partition can leave two rooms.
+- Any member can slow a fail-over. A member that refuses a searcher's dial blocks promotion for that round, and a former member on a lone host's lost list can answer its probe with a claim. Either costs the room a round or a step-down, and both need a member's key, so they stay within the trust model.
 
 ## Timing
 
 | Constant | Value | Why |
 |---|---|---|
-| QUIC idle timeout | 8 s (was 30 s) | Notices a silent host. Four keep-alives fit in it. |
-| QUIC keep-alive | 2 s (was 5 s) | Keeps an idle room's connections alive and timed. |
+| QUIC idle timeout | 8 s (was 30 s) | Notices a silent host. Eight keep-alives fit in it. |
+| QUIC keep-alive | 1 s (was 5 s) | Keeps an idle room's connections alive, and caps how long the idle timer restarts after the last packet, so a silent peer is noticed within 9 s. |
 | `MOVE_WAIT` | 2 s | How long the old host waits for guests to take the hand-off. |
 | `DIAL` | 4 s | One candidate's turn, enough for a dial through a relay. |
 | `SETTLE` | 5 s | No promotion before this much search, so a short blip at the host does not move the room. |
@@ -231,12 +232,12 @@ Residual risks, accepted:
 
 The idle timeout and keep-alive go in the endpoint's transport config. iroh's own per-path keep-alive (5 s) and path idle timeout (15 s) stay as they are, since the connection-wide values are the shorter ones.
 
-Engine tests shorten these through a test-only timing setting. One test keeps the production values and checks a 15 s bound for a killed host.
+Engine tests use the production values, and the slow ones run in parallel. The killed-host test checks 16 s: the 13 to 15 s bound, plus a second for a loaded CI runner. A lost round would take about 18 s, so the check still catches one.
 
 ## Wire changes
 
 - `RoomState` and `Member` as above. `GuestMsg::Hello` gains `addr`. `Intent::SetHeir`. `Reject::BadHeir`. The close code `CLOSE_MOVED`. The next ALPN number: `audiomosh/2` if this lands before the invites wire change.
-- With fail-over: `GuestMsg::Probe { secret }`, `HostMsg::Claim { term }` and `Reject::NotHosting`, and the next ALPN number again.
+- With fail-over: `GuestMsg::Probe` (with nothing in it, since invites), `HostMsg::Claim { term }`, `HostMsg::Ended`, `Reject::NotHosting` and the close code `CLOSE_LEFT`, and the next ALPN number again (`audiomosh/4`).
 
 Peers on different versions part at the TLS handshake, as now. Auto-update keeps the bump cheap.
 
@@ -304,7 +305,7 @@ A second review, of the revised design in the PR, found:
 | R8 | Should fix. A new host that missed the snapshot promotes from older state. | Stated, with what is lost and how `promote` matches `move_host`. |
 | R9 | Should fix. The old host finds the room only if it knew the new host. | Stated in the failure table. |
 | R10 | Should fix. Away versus removal was unspecified. | `Bye` removes. Any other loss marks away. Only the current session's reader does either. |
-| R11 | Nice. The 13 s bound left out the dial and skew. | 13 to 15 s, and the test checks 15 s. |
+| R11 | Nice. The 13 s bound left out the dial and skew. | 13 to 15 s, and the test checks 16 s to allow for a loaded runner. |
 | R12 | Nice. Old invites dying was only in the Invites section. | Also in What the user sees. |
 | R13 | Nice. The idle timeout and keep-alive settings. | Set in the transport config; iroh's per-path values stay. |
 | R15 | Nice. Say that the new messages are validated. | Stated in Security. |

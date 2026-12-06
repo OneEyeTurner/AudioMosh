@@ -18,14 +18,14 @@ use tokio::sync::oneshot;
 
 /// A graceful hand-off on loopback must be done within this, audio included.
 const HANDOFF: Duration = Duration::from_secs(5);
-/// A guest dials the member the room was handed to for 15 s, then gives up.
-const GIVE_UP: Duration = Duration::from_secs(20);
-const LOST: &str = "Lost the connection to the room.";
+/// A guest dials the member the room was handed to for its 4 s turn, then says it is
+/// reconnecting and searches on.
+const TURN: Duration = Duration::from_secs(10);
 
 /// The next event, which must not be `HostChanged`.
 async fn next_without_host_change(room: &Room, within: Duration) -> RoomEvent {
     match tokio::time::timeout(within, room.next_event()).await {
-        Ok(Some(RoomEvent::HostChanged { from })) => panic!("accepted a host after {from:?}"),
+        Ok(Some(RoomEvent::HostChanged { from, .. })) => panic!("accepted a host after {from:?}"),
         Ok(Some(ev)) => ev,
         Ok(None) => panic!("room closed without an event"),
         Err(_) => panic!("no event"),
@@ -52,12 +52,15 @@ async fn wait_within(
         .clone()
 }
 
-/// The next `HostChanged`, skipping other events.
+/// Who left, from the next `HostChanged`, skipping other events. It must be a hand-off.
 async fn host_changed(room: &Room) -> String {
     tokio::time::timeout(WAIT, async {
         loop {
             match room.next_event().await {
-                Some(RoomEvent::HostChanged { from }) => return from,
+                Some(RoomEvent::HostChanged {
+                    from: Some(from),
+                    lost: false,
+                }) => return from,
                 Some(_) => continue,
                 None => panic!("room closed before the host changed"),
             }
@@ -168,8 +171,35 @@ async fn ending_the_room_ends_it_for_everyone() {
     h.end().await;
     for g in [&a, &b] {
         let ev = tokio::time::timeout(WAIT, g.next_event()).await.unwrap();
-        assert!(matches!(ev, Some(RoomEvent::Disconnected(_))), "got {ev:?}");
+        assert!(
+            matches!(&ev, Some(RoomEvent::Disconnected(why)) if why == "The host ended the room."),
+            "got {ev:?}"
+        );
     }
+}
+
+#[tokio::test]
+async fn ending_the_room_says_so_on_the_control_stream_before_closing() {
+    let (h, ticket) = host().await;
+    let mut raw = RawGuest::join(&ticket, "raw").await;
+    h.end().await;
+    // The close alone can be lost, and a guest that misses it would search for a minute.
+    let ended = tokio::time::timeout(WAIT, async {
+        while let Some(msg) = raw.next_msg().await {
+            if msg == HostMsg::Ended {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap();
+    assert!(ended, "the stream ended without Ended");
+    let closed = tokio::time::timeout(WAIT, raw.conn.closed()).await.unwrap();
+    let ConnectionError::ApplicationClosed(c) = closed else {
+        panic!("closed with {closed:?}");
+    };
+    assert_eq!(c.error_code, mosh_engine::CLOSE_ROOM_ENDED.into());
 }
 
 #[tokio::test]
@@ -249,17 +279,17 @@ async fn a_stranger_at_the_new_host_s_address_never_gets_the_hello() {
     wait_state(&a, |s| s.heir == Some(raw.me)).await;
     h.leave().await;
     wait_within(&a, HANDOFF, |s| s.host == raw.me).await;
-    // Ann dials bo's key at the hinted address until it gives up. The TLS handshake fails every
-    // time, so the stranger never sees a stream, let alone a `Hello`.
-    let ev = next_without_host_change(&a, GIVE_UP).await;
-    assert_eq!(ev, RoomEvent::Disconnected(LOST.into()));
+    // Ann dials bo's key at the hinted address for bo's turn, then searches on. The TLS handshake
+    // fails every time, so the stranger never sees a stream, let alone a `Hello`.
+    let ev = next_without_host_change(&a, TURN).await;
+    assert_eq!(ev, RoomEvent::Reconnecting);
     assert!(dials.load(Relaxed) > 1, "ann did not keep trying");
     assert_eq!(opened.load(Relaxed), 0, "the stranger got a connection");
     assert_eq!(a.me(), ai);
 }
 
 /// The member the room was handed to answers with a room that a non-member hosts. The guest
-/// refuses it, keeps trying, and gives up; it never shows the forged room.
+/// refuses it, keeps trying, and searches on; it never shows the forged room.
 #[tokio::test]
 async fn a_welcome_that_names_a_non_member_as_host_is_refused() {
     let (h, ticket) = host().await;
@@ -320,8 +350,8 @@ async fn a_welcome_that_names_a_non_member_as_host_is_refused() {
 
     let mut seen = a.state();
     h.leave().await;
-    let ev = next_without_host_change(&a, GIVE_UP).await;
-    assert_eq!(ev, RoomEvent::Disconnected(LOST.into()));
+    let ev = next_without_host_change(&a, TURN).await;
+    assert_eq!(ev, RoomEvent::Reconnecting);
     assert!(
         welcomes.load(Relaxed) > 0,
         "the forged Welcome never went out"
