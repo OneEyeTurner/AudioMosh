@@ -95,7 +95,9 @@ async fn burst_delay_is_inside_the_playout_target() {
     assert_eq!(delays.len() as u64, BURSTS);
     // Drift correction holds the queue at the target, not the delay, so a sender that runs late on
     // average adds that lateness to the delay, up to 5 ms more per second. This thread's 20 ms
-    // sleeps wake 20 to 50 ms late on average on a macOS runner.
+    // sleeps wake 20 to 50 ms late on average on a macOS runner. The same slack also lets through a
+    // backlog that lands just after playback starts, which the start trim cannot see. Linux CI,
+    // where the sender is about 0.3 ms late, still holds the receive path to 250 ms.
     for d in &delays {
         assert!(
             (150.0..=250.0 + sender_late).contains(d),

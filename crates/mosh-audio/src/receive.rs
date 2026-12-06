@@ -142,7 +142,9 @@ impl StreamPlayer {
             self.queue.drain(..excess * CHANNELS);
             self.decode_ahead();
             queued = self.queue.len() / CHANNELS;
-            if queued < TARGET_FRAMES {
+            // Count pending sequences here too: one still in flight holds no audio yet, and waiting for the queue
+            // alone would trim again from each newer packet and never start.
+            if queued + self.jitter.pending() as usize * FRAME_SAMPLES < TARGET_FRAMES {
                 return;
             }
             self.playing = true;
@@ -483,9 +485,10 @@ mod tests {
             let mut mixer = keyed_mixer();
             let out = run(&mut mixer, &pkts, 600);
             let start_ms = out.iter().position(|&s| s != 0.0).map(|i| i * 1000 / RATE as usize);
+            let underruns = mixer.stats()[0].1.underruns;
             assert!(
-                start_ms.is_some_and(|ms| ms <= 300),
-                "even packets {extra} ms late: first sound at {start_ms:?} ms"
+                start_ms.is_some_and(|ms| ms <= 300) && underruns == 0,
+                "even packets {extra} ms late: first sound at {start_ms:?} ms, underruns {underruns}"
             );
         }
     }
