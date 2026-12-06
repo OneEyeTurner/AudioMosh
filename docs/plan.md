@@ -22,6 +22,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P11b | `feat(app): queue local files from the app` | P7, P11 | `main` after P7 and P11 | #17 |
 | P12 | `ci(release): build AppImage, dmg and exe on tags` | P7 | `main` after P7 | #10 |
 | P13 | `feat(engine): send-side effects` | P5 | deferred | deferred |
+| P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | open |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
@@ -171,3 +172,13 @@ Status on 2026-12-06: every PR through P12 is merged. Open boxes fall in two gro
 ## P13: send-side effects
 
 Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
+
+## P14: in-app updates
+
+- [x] Depends on: P12.
+- [x] Files: `app/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,tauri.dev.conf.json,capabilities/default.json,src/main.rs,src/update.rs}`, `app/src/{App.svelte,lib/update.ts,lib/update.test.ts,lib/updater.svelte.ts,lib/UpdateBanner.svelte,lib/Lobby.svelte,lib/Icon.svelte}`, `app/package.json`, `.github/workflows/{bundle,release,dev,ci}.yml`, `.github/scripts/*`, `ARCHITECTURE.md` (Updates), `README.md`, `docs/releasing.md`.
+- [x] Change: installed apps check `releases/latest/download/latest.json` after launch and every 6 hours, show a banner when a newer signed version exists, and download, verify, install and restart when the user asks. AudioMosh Dev, a separate app built from each push to `main`, follows the rolling `dev` prerelease every 30 minutes and downloads before it asks. The workflows refuse to run without the signing key or with the placeholder public key. Builds sign with a throwaway key, and a separate job signs with the release key, checks every signature against the public key, and writes `latest.json`.
+- [ ] Result: a friend on each OS gets the next release from the banner without downloading anything by hand.
+- [x] Unit: `update::blocker` (debug builds and Linux outside its AppImage never update), the channel, and the banner's transitions in `update.ts`. The manifest script, run on files signed with a throwaway key, refuses a wrong key, a tampered file, a missing or unversioned signature, and a missing platform.
+- [ ] Live: install vN, publish vN+1, and the banner updates and relaunches the app on Linux, Windows and macOS. The same for two AudioMosh Dev builds.
+- [x] Perf: n/a, one small request every 6 hours (every 30 minutes for dev).

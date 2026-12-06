@@ -14,9 +14,20 @@ Planned features:
 Take the file for your OS from the latest release.
 
 - **Linux:** `AudioMosh_<version>_amd64.AppImage`. Run `chmod +x AudioMosh_*.AppImage`, then `./AudioMosh_*.AppImage`. It needs PipeWire and glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13 or newer).
-- **macOS (Apple Silicon):** `AudioMosh_<version>_aarch64.dmg`. Open it and drag AudioMosh to Applications. The app is signed ad hoc, not notarized, so macOS blocks the first launch: open the app once, then go to System Settings, Privacy & Security and click Open Anyway. If that fails, run `xattr -dr com.apple.quarantine /Applications/AudioMosh.app`. macOS asks once for permission to capture audio. An ad hoc signature changes with every build, so each update asks for Open Anyway and the permissions again. Sharing a single app needs macOS 14.2 or later.
+- **macOS (Apple Silicon):** `AudioMosh_<version>_aarch64.dmg`. Open it and drag AudioMosh to Applications. The app is signed ad hoc, not notarized, so macOS blocks the first launch: open the app once, then go to System Settings, Privacy & Security and click Open Anyway. If that fails, run `xattr -dr com.apple.quarantine /Applications/AudioMosh.app`. macOS asks once for permission to capture audio. An ad hoc signature changes with every build, so a version you download by hand asks for Open Anyway and the permissions again. Sharing a single app needs macOS 14.2 or later.
 - **Windows:** `AudioMosh_<version>_x64-setup.exe`. Run it. SmartScreen may warn about an unsigned app. Choose More info, then Run anyway.
 
-A tagged build lands in a draft release. Once the owner publishes it, friends download the file for their OS from the Releases page of this repo.
+## Updates
+
+Install once by hand, then AudioMosh updates itself. It checks this repo's Releases shortly after it starts and every 6 hours. When a new version is out, a banner says "AudioMosh <version> is ready". Choose **Restart to update**, or **Later** to keep going. In a room the button reads **Leave room and restart**, because the app restarts. It never restarts on its own. Every update is checked against the project's signing key before it installs.
+
+- v0.1.0 has no updater, so install the next release by hand once. Updates arrive in the app after that.
+- **Linux:** only the AppImage updates itself. Keep it in a folder you can write to, such as `~/Applications`.
+- **Windows:** the installer shows a short progress window and starts AudioMosh again.
+- **macOS:** the app replaces itself in Applications. Run it from Applications, not from the mounted dmg. macOS may ask for the audio capture permission again after an update.
+
+Testers can install **AudioMosh Dev** from the [`dev` prerelease](https://github.com/OneEyeTurner/AudioMosh/releases/tag/dev). It follows `main`, installs beside AudioMosh, updates itself every 30 minutes, and joins rooms only with other dev builds once `main` changes the protocol.
+
+A tagged build lands in a draft release. Once the owner publishes it, installed apps offer the update and new friends download the file for their OS from the Releases page. The steps are in `docs/releasing.md`.
 
 Status: early development. See `ARCHITECTURE.md` for the design and `docs/plan.md` for progress.

@@ -26,8 +26,17 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["appimage", "dmg", "nsis"],
+    "createUpdaterArtifacts": true,
+    "targets": ["appimage", "app", "dmg", "nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": { "minimumSystemVersion": "11.0", "signingIdentity": "-", "hardenedRuntime": false }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/OneEyeTurner/AudioMosh/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVENDI4RDREODFFNkM2RTQKUldUa3h1YUJUWTFDN1kvTWZYaW9Nb1ZuTHFPNWV0TXU3RVN4SkZGTXY3WWdhaDF4NzhrYXQyeXAK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
   }
 }

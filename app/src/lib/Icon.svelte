@@ -11,6 +11,7 @@
     copy: "M9 9h11v11H9z M5 15H4V4h11v1",
     leave: "M9 21H5V3h4 M16 17l5-5-5-5 M21 12H9",
     upload: "M12 16V4 M7 9l5-5 5 5 M4 20h16",
+    download: "M12 4v12 M7 11l5 5 5-5 M4 20h16",
     refresh: "M20 11a8 8 0 1 0-2.3 5.7 M20 4v7h-7",
     stop: "M6 6h12v12H6z",
     close: "M6 6l12 12 M18 6L6 18",
