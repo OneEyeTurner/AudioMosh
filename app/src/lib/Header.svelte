@@ -57,7 +57,7 @@
       {#each store.outputDevices as d (d)}<option value={d}>{d}</option>{/each}
     </select>
   </label>
-  <button class="btn btn-danger" data-testid="leave-button" onclick={() => void store.leave()}><Icon name="leave" />Leave</button>
+  <button class="btn btn-danger" data-testid="leave-button" disabled={store.leaving} onclick={() => void store.leave()}><Icon name="leave" />{store.leaving ? "Leaving…" : "Leave"}</button>
   </div>
 </header>
 

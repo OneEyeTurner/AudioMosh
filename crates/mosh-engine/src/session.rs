@@ -637,8 +637,9 @@ impl Session {
 
     /// [`Session::close`] for a session that calls may still hold, such as a `publish` that waits
     /// for the host. Nothing takes a new handle once the owner passes this one in, so the others
-    /// only let go. Waits up to 5 s for that, then drops the handle, and the last holder to
-    /// finish tears the session down without a clean goodbye.
+    /// only let go. Waits up to 5 s for that, then drops the handle. The last holder to finish
+    /// then tears the session down on a tokio worker, and the room still says goodbye unless the
+    /// process exits first.
     pub async fn close_shared(mut session: Arc<Session>) {
         let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
         loop {

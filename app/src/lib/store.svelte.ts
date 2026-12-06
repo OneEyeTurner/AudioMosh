@@ -18,6 +18,7 @@ class RoomStore {
   view = $state<RoomView | null>(null);
   ticket = $state("");
   copied = $state(false);
+  leaving = $state(false);
 
   name = $state(localStorage.getItem(NAME_KEY) ?? "");
   output = $state<string | null>(localStorage.getItem(OUTPUT_KEY) || null);
@@ -168,10 +169,14 @@ class RoomStore {
   }
 
   async leave() {
+    if (this.leaving) return;
+    this.leaving = true;
     try {
       await api.leaveRoom();
     } catch (e) {
       this.#fail(e);
+    } finally {
+      this.leaving = false;
     }
     this.#toLobby("");
   }
@@ -219,7 +224,7 @@ class RoomStore {
     for (const s of mine) {
       const r = this.shares.find((x) => x.id === s.id);
       if (!r) this.shares.push({ id: s.id, label: s.label, kind: s.kind, state: "live", reason: "" });
-      else if (r.state !== "live") Object.assign(r, { label: s.label, kind: s.kind, state: "live", reason: "" });
+      else if (r.state === "ended") Object.assign(r, { label: s.label, kind: s.kind, state: "live", reason: "" });
       else Object.assign(r, { label: s.label, kind: s.kind });
     }
     for (const r of this.shares) {

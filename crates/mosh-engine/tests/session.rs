@@ -1,6 +1,7 @@
 //! `Session` against real rooms on loopback. Nothing here opens an audio device.
 mod common;
 
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -263,7 +264,11 @@ async fn volume_and_output_changes_do_not_deadlock() {
     let (done, watchdog) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if let Err(RecvTimeoutError::Timeout) = watchdog.recv_timeout(WAIT * 2) {
-            eprintln!("set_gain, follow and set_output deadlocked");
+            // Straight to stderr: the test harness captures eprintln! and exit discards it.
+            let _ = writeln!(
+                std::io::stderr(),
+                "set_gain, follow and set_output deadlocked"
+            );
             std::process::exit(1);
         }
     });
