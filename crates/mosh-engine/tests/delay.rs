@@ -35,10 +35,11 @@ async fn burst_delay_is_inside_the_playout_target() {
     // Wait for the guest to subscribe to the stage before the first sound.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let sends = tokio::task::block_in_place(|| {
+    let (sends, start, log) = tokio::task::block_in_place(|| {
         let room = host.room();
         let mut sender = Sender::new(rand::random());
         let mut onsets = Vec::new();
+        let mut log: Vec<(u64, u32, Instant, Instant)> = Vec::new();
         let start = Instant::now();
         let mut frame = vec![0.0; FRAME_LEN];
         for n in 0..(BURSTS + 1) * SAMPLE_RATE as u64 / FRAME {
@@ -61,9 +62,12 @@ async fn burst_delay_is_inside_the_playout_target() {
                 // wakes late sends it late, and the receiver's buffer absorbs the wait.
                 onsets.push(due);
             }
-            sender.push(&frame, |seq, p| room.send_audio(SourceId(1), seq, p));
+            sender.push(&frame, |seq, p| {
+                log.push((n, seq, due, Instant::now()));
+                room.send_audio(SourceId(1), seq, p)
+            });
         }
-        onsets
+        (onsets, start, log)
     });
     tokio::time::sleep(Duration::from_millis(600)).await;
     let streams = guest.stats().streams;
@@ -86,6 +90,59 @@ async fn burst_delay_is_inside_the_playout_target() {
     println!(
         "delay per burst (ms): {delays:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
     );
+    {
+        let ms = |a: Instant, b: Instant| {
+            if a >= b {
+                (a - b).as_secs_f64() * 1000.0
+            } else {
+                -((b - a).as_secs_f64() * 1000.0)
+            }
+        };
+        let wav_start = mosh_engine::diag::WAV_START.lock().unwrap().unwrap();
+        println!(
+            "DIAG wav_start-t0 {:.2} ms, sender start-wav_start {:.2} ms",
+            ms(wav_start, t0),
+            ms(start, wav_start)
+        );
+        for l in mosh_audio::receive::diag::LOG.lock().unwrap().iter() {
+            println!("DIAG {l}");
+        }
+        let at: std::collections::HashMap<u32, Instant> = mosh_engine::diag::AT
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect();
+        let mut rows = Vec::new();
+        let mut worst = (0.0f64, 0u64);
+        for &(n, seq, due, sent) in &log {
+            let arr = at.get(&seq).map(|&a| ms(a, due));
+            if let Some(a) = arr
+                && a > worst.0
+            {
+                worst = (a, n);
+            }
+            if n < 24 {
+                rows.push(format!(
+                    "{n}:{:.1}/{}",
+                    ms(sent, due),
+                    arr.map_or("-".into(), |a| format!("{a:.1}"))
+                ));
+            }
+        }
+        println!("DIAG frame:send_late/arrive_late ms {}", rows.join(" "));
+        println!(
+            "DIAG worst arrive_late {:.1} ms at frame {}, wav-clock due of frame 0 = {:.1} ms",
+            worst.0,
+            worst.1,
+            ms(start, wav_start)
+        );
+        let totals = mosh_audio::receive::diag::TOTALS.lock().unwrap();
+        println!(
+            "DIAG total ms per block after start {:?}",
+            &totals[..totals.len().min(120)]
+        );
+    }
     std::fs::remove_file(path).unwrap();
     assert_eq!(delays.len() as u64, BURSTS);
     for d in &delays {
