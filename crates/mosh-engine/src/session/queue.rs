@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
@@ -32,6 +32,23 @@ const TAIL: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPL
 /// Playback further behind its clock than this goes on from now. A burst of the missed frames
 /// would overrun the host's per-source rate limit and cut holes in the song.
 const MAX_LAG: Duration = Duration::from_millis(100);
+
+/// `Session::enqueue` waited for the host to list the entry and gave up. The host may be gone, so
+/// a caller with more files to queue stops instead of waiting again for each.
+#[derive(Debug)]
+pub struct NotListed;
+
+impl std::fmt::Display for NotListed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the host did not list the entry within {} s",
+            ENQUEUE_WAIT.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for NotListed {}
 
 #[derive(Default)]
 struct Inner {
@@ -187,10 +204,7 @@ impl Queue {
             let mut inner = self.files.lock();
             if let Some(i) = inner.pending.iter().position(|p| p.0 == ticket) {
                 inner.pending.remove(i);
-                bail!(
-                    "the host did not list the entry within {} s",
-                    ENQUEUE_WAIT.as_secs()
-                );
+                return Err(NotListed.into());
             }
         }
         Ok(())

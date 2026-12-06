@@ -37,6 +37,7 @@ npm --prefix app run tauri dev
 - AudioMosh never captures its own playback.
 - Live audio tests play sound only into a null sink, and only when no other app captures every output stream. Discord's screen share with audio creates `discord_capture` nodes that link to each new stream, null-sink players included. The live-test rigs in `mosh-audio` refuse to run while such nodes exist.
 - Windows has no null sink, and nothing on Windows can see a screen share. There the live tests play to the default output, and only with `MOSH_TEST_TONE=1`. The tester first checks that no screen share with audio is live, then runs them in PowerShell: `$env:MOSH_TEST_TONE=1; cargo test -p mosh-audio --lib capture::windows::tests::live -- --ignored --test-threads=1 --nocapture`.
+- macOS has no null sink, and nothing on macOS can see a screen share. There the live test plays a 440 Hz tone to the default output, and only with `MOSH_TEST_TONE=1`. The tester first stops any screen share with audio, then runs it in a terminal: `MOSH_TEST_TONE=1 cargo test -p mosh-audio --lib capture::macos::live -- --ignored --nocapture`.
 - When a change departs from `ARCHITECTURE.md`, update that file in the same PR.
 
 ## Platforms

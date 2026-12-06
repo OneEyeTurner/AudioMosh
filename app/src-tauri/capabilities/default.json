@@ -25,6 +25,8 @@
     "allow-room-intent",
     "allow-kick",
     "allow-stats",
+    "allow-enqueue-files",
+    "dialog:allow-open",
     "allow-e2e-report"
   ]
 }
