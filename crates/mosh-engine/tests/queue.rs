@@ -8,7 +8,7 @@ use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
 use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind};
-use mosh_core::wire::MAX_SOURCES_PER_MEMBER;
+use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
 
 const QUEUE: SourceId = SourceId(255);
@@ -233,6 +233,24 @@ async fn a_lost_track_end_is_sent_again() {
     while g.room().subscribe(Vec::new()) {}
     std::thread::sleep(Duration::from_millis(1500));
     wait_state(&h, |st| st.queue.is_empty()).await;
+    g.close().await;
+}
+
+/// The app queues up to `MAX_QUEUE` files in one go, each once the host lists the one before. On
+/// loopback that pace is the fastest a batch goes, and the host's intent limit must pass it all.
+#[tokio::test]
+async fn a_full_batch_of_files_gets_past_the_intent_limit() {
+    let dir = Dir::new("batch");
+    let (h, ticket) = host().await;
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let path = dir.tone("tiny.wav", 440.0, 0.05);
+    for _ in 0..MAX_QUEUE {
+        g.enqueue(&path).await.unwrap();
+    }
+    assert_eq!(h.state().borrow().queue.len(), MAX_QUEUE);
+    assert_eq!(h.drops().intents_rate_limited, 0);
     g.close().await;
 }
 

@@ -201,6 +201,74 @@ async fn host_commands_get_through_a_guest_intent_flood() {
     floods.iter().for_each(|f| f.abort());
 }
 
+/// Each intent the host applies sends a snapshot to every member, so a guest's intents are cut to
+/// 20 a second after a burst of 250. The host's own intents are never limited.
+#[tokio::test]
+async fn a_guests_intent_flood_is_cut_to_its_rate() {
+    const FLOOD: u64 = 2000;
+    let labeled = |label: String| {
+        let info = SourceInfo {
+            label,
+            kind: SourceKind::System,
+        };
+        Intent::Publish(SourceId(1), info)
+    };
+    // Every label is new, so each intent the host lets through changes the state once.
+    let frames = |ids: std::ops::Range<u64>| -> Vec<u8> {
+        ids.flat_map(|i| encode_frame(&GuestMsg::Intent(labeled(format!("g{i}")))))
+            .collect()
+    };
+    let (host, ticket) = host().await;
+    let mut raw = RawGuest::join(&ticket, "mallory").await;
+    let epoch = wait_state(&host, |s| s.members.contains_key(&raw.me))
+        .await
+        .epoch;
+    let start = Instant::now();
+    // Half at once to spend the burst, then the rest over a second, where only the rate refills.
+    assert!(raw.try_send(&frames(0..FLOOD / 2)).await);
+    for first in (FLOOD / 2..FLOOD).step_by(50) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(raw.try_send(&frames(first..first + 50)).await);
+    }
+    let counts = || {
+        let passed = host.state().borrow().epoch - epoch;
+        (passed, host.drops().intents_rate_limited)
+    };
+    tokio::time::timeout(WAIT, async {
+        while counts().0 + counts().1 < FLOOD {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the host never handled the flood");
+    let (passed, limited) = counts();
+    let allowed = 250.0 + 20.0 * start.elapsed().as_secs_f64();
+    // The spread half arrives over at least 0.95 s, which refills about 19 tokens.
+    assert!(
+        passed >= 265 && passed as f64 <= allowed.ceil(),
+        "passed {passed} of {FLOOD}, allowed {allowed:.0}"
+    );
+
+    let before = host.state().borrow().epoch;
+    for i in 0..300 {
+        host.intent(labeled(format!("h{i}")));
+    }
+    let me = host.me();
+    let st = wait_state(&host, |s| {
+        s.members[&me]
+            .sources
+            .get(&SourceId(1))
+            .is_some_and(|i| i.label == "h299")
+    })
+    .await;
+    assert_eq!(
+        st.epoch - before,
+        300,
+        "the host's own intents were limited"
+    );
+    assert_eq!(host.drops().intents_rate_limited, limited);
+}
+
 #[tokio::test]
 async fn leave_ends_a_guest_whose_host_withholds_credit() {
     let fake = stingy_endpoint(256).await;
