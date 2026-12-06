@@ -265,6 +265,7 @@ dependencies = [
 name = "audiomosh-app"
 version = "0.1.0"
 dependencies = [
+ "mosh-audio",
  "tauri",
  "tauri-build",
 ]
