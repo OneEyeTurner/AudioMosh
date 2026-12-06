@@ -21,19 +21,10 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/gh.tgz" "https://github.com/cli/cli/releases/download/$v/gh_${v#v}_linux_amd64.tar.gz"
           tar -xzf "$RUNNER_TEMP/gh.tgz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gh_${v#v}_linux_amd64/bin" >> "$GITHUB_PATH"
-      - name: attach test
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh --version
-          gh pr comment --help | grep -i -A2 attach || true
-          convert -size 200x80 xc:navy -fill white -pointsize 20 -annotate +10+45 'proto attach' "$RUNNER_TEMP/p.png"
-          gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body 'proto attach test (throwaway)' --attach "$RUNNER_TEMP/p.png" && echo ATTACH_OK || echo ATTACH_FAILED
       - name: pipewire
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq pipewire pipewire-pulse wireplumber dbus xvfb ffmpeg sox tesseract-ocr >/dev/null
+          sudo apt-get install -y -qq pipewire pipewire-pulse wireplumber dbus xvfb ffmpeg sox tesseract-ocr imagemagick >/dev/null
           export XDG_RUNTIME_DIR=$RUNNER_TEMP/run; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
           dbus-run-session -- bash -c '
             pipewire & pipewire-pulse & wireplumber &
@@ -48,3 +39,14 @@ jobs:
             pactl info | grep -i "default sink" || true
             sox --version; tesseract --version | head -1; ffmpeg -version | head -1
           '
+      - name: attach test
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh --version
+          gh pr comment --help | grep -i -A2 attach || true
+          convert -size 200x80 xc:navy -fill white -pointsize 20 -annotate +10+45 'proto attach' "$RUNNER_TEMP/p.png"
+          printf '%s\n' '<!-- proto -->' 'inline ref test' '![probe](./p.png)' > "$RUNNER_TEMP/body.md"
+          gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file "$RUNNER_TEMP/body.md" --attach "$RUNNER_TEMP/p.png" && echo ATTACH_OK || echo ATTACH_FAILED
+          gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments --jq '.[-1] | .user.login, .body'
