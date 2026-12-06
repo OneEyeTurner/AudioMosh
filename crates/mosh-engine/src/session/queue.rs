@@ -32,6 +32,9 @@ const TAIL: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPL
 /// Playback further behind its clock than this goes on from now. A burst of the missed frames
 /// would overrun the host's per-source rate limit and cut holes in the song.
 const MAX_LAG: Duration = Duration::from_millis(100);
+/// While my entry is the head, the task checks it this often. A `TrackEnded` the host never
+/// applied goes out again, so a lost one stalls the queue for at most this long.
+const END_RETRY: Duration = Duration::from_secs(1);
 
 /// `Session::enqueue` waited for the host to list the entry and gave up. The host may be gone, so
 /// a caller with more files to queue stops instead of waiting again for each.
@@ -236,7 +239,13 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
             }
             continue; // the room may have moved on while the thread stopped
         }
+        let mine = matches!(head, Head::Play(_));
         match head {
+            // A full command queue can drop the thread's `TrackEnded`. The reducer ignores an
+            // end for anything but my head, so a repeat is harmless.
+            Head::Play(t) if playing.as_ref().is_some_and(|(_, w)| w.finished()) => {
+                room.intent(Intent::TrackEnded(t.id));
+            }
             Head::Play(_) if playing.is_some() => {}
             Head::Play(t) if sources_full => {
                 eprintln!(
@@ -299,6 +308,8 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
             biased;
             () = stop.notified() => break,
             r = state.changed() => if r.is_err() { break },
+            // Rechecks my head, so the queue moves on even when an intent that ends it was lost.
+            () = tokio::time::sleep(END_RETRY), if mine => {}
         }
     }
     if let Some((_, worker)) = playing {
