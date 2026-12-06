@@ -55,7 +55,6 @@ jobs:
         run: choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y --no-progress
       # Type-checks and builds the frontend on every OS.
       - name: Build frontend
-        if: runner.os != 'macOS'
         working-directory: app
         run: |
           npm ci
@@ -68,23 +67,9 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - name: Clippy
-        if: runner.os != 'macOS'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        shell: bash
-        run: |
-          # DIAG: temporary loop over the delay test.
-          cargo test -p mosh-engine --test delay --no-run
-          for mode in idle loaded; do
-            if [ $mode = idle ]; then count=10; else count=14; fi
-            for i in $(seq $count); do
-              echo "=== $mode $i"
-              pids=""
-              if [ $mode = loaded ]; then for j in 1 2 3; do yes > /dev/null & pids="$pids $!"; done; fi
-              cargo test -p mosh-engine --test delay -- --nocapture 2>&1 | grep -E "DIAG|delay per|panicked|test result" || true
-              if [ -n "$pids" ]; then kill $pids; fi
-            done
-          done
+        run: cargo test --workspace
 
   build-app:
     name: build app (ubuntu-latest)
