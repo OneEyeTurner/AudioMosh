@@ -340,6 +340,112 @@ async fn a_cancelled_install_leaves_nothing() {
 }
 
 #[tokio::test]
+async fn cancel_stops_an_install_until_files_move_and_not_after() {
+    let rel = Releases::new(linux());
+    rel.deno("v2.9.8", &noise(4 << 20, 7));
+    let home = tempfile::tempdir().unwrap();
+    let tools = rel.tools(home.path());
+    // Cancelled while Deno downloads: nothing stays.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut tx = Some(tx);
+    let r = tools
+        .install_until(
+            T0,
+            move |p| {
+                if p.step == Step::Deno && p.bytes > 0 {
+                    tx.take().map(|t| t.send(()));
+                }
+            },
+            async {
+                let _ = rx.await;
+            },
+        )
+        .await;
+    assert!(matches!(r, Err(ToolsError::Cancelled)), "{r:?}");
+    for f in ["yt-dlp", "deno", MANIFEST] {
+        assert!(!home.path().join(f).exists(), "{f}");
+    }
+    assert!(leftovers(home.path()).is_empty());
+    // Once files start to move, a cancel is too late: the install finishes and says so, so the
+    // caller never believes it stopped.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (mut tx, mut installs) = (Some(tx), 0);
+    let v = tools
+        .install_until(
+            T0,
+            move |p| {
+                // The first Install step unpacks Deno, the second moves the files.
+                installs += u32::from(p.step == Step::Install);
+                if installs == 2 {
+                    tx.take().map(|t| t.send(()));
+                }
+            },
+            async {
+                let _ = rx.await;
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(Some(v), versions("2026.12.06", "v2.9.8"));
+    assert_eq!(tools.status().installed, versions("2026.12.06", "v2.9.8"));
+}
+
+#[tokio::test]
+async fn a_failed_swap_keeps_the_copy_and_tries_again_within_the_hour() {
+    let rel = Releases::new(linux());
+    let home = tempfile::tempdir().unwrap();
+    let tools = rel.tools(home.path());
+    tools.install(T0, |_| {}).await.unwrap();
+    rel.ytdlp("2026.12.07", FAKE_YTDLP);
+    let p = tools.platform.unwrap();
+    let staged = tools
+        .stage_ytdlp(p, "2026.12.07", &mut |_: Progress| {})
+        .await
+        .unwrap();
+    // Something holds the old program's name, as a scanner or a dying yt-dlp.exe can on
+    // Windows. A folder in its place stands in for it on every system.
+    let at = home.path().join("yt-dlp");
+    std::fs::remove_file(&at).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    std::fs::write(at.join("busy"), b"").unwrap();
+    let now = T0 + DAY_MS;
+    let staged = vec![(Repo::YtDlp, staged, "2026.12.07".to_owned())];
+    let (written, error) = tools.commit(staged, tools.manifest(), now).await;
+    assert!(error.is_some());
+    assert_eq!(written.ytdlp.as_ref().unwrap().version, "2026.12.06");
+    assert_eq!(written.ytdlp_due, Some(now + HOUR_MS));
+    assert_eq!(tools.manifest(), written);
+    assert_eq!(read_manifest(home.path()), written);
+    assert!(leftovers(home.path()).is_empty());
+}
+
+#[tokio::test]
+async fn a_check_that_finds_nothing_new_does_not_wait_for_a_fetch() {
+    let rel = Releases::new(linux());
+    let home = tempfile::tempdir().unwrap();
+    let tools = rel.tools(home.path());
+    tools.install(T0, |_| {}).await.unwrap();
+    let fetch = tools.program().await.unwrap();
+    let r = tokio::time::timeout(
+        Duration::from_secs(5),
+        tools.update(T0 + WEEK_MS, true, |_| {}),
+    )
+    .await
+    .expect("the check waited for the fetch")
+    .unwrap();
+    assert!(
+        matches!(
+            (&r.ytdlp, &r.deno),
+            (Outcome::Current(_), Outcome::Current(_))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(read_manifest(home.path()).deno_due, Some(T0 + 2 * WEEK_MS));
+    assert_eq!(tools.manifest().deno_due, Some(T0 + 2 * WEEK_MS));
+    drop(fetch);
+}
+
+#[tokio::test]
 async fn updates_run_once_a_day_for_ytdlp_and_once_a_week_for_deno() {
     let rel = Releases::new(linux());
     let home = tempfile::tempdir().unwrap();

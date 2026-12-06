@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mosh_engine::fetch::{FetchOptions, YtDlp, find_ytdlp};
-use mosh_engine::tools::{Outcome, Progress, Source, Step, Tools, UpdateReport};
+use mosh_engine::tools::{Outcome, Progress, Source, Step, Tools, ToolsError, UpdateReport};
 use serde::Serialize;
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -252,10 +252,14 @@ fn step_name(s: Step) -> &'static str {
     }
 }
 
-/// Downloads, checks and installs yt-dlp and Deno, with `tools://progress` events. `cancel_tools`
-/// stops it, and leaves nothing behind.
+/// Downloads, checks and installs yt-dlp and Deno, with `tools://progress` events. Returns None
+/// when `cancel_tools` stopped it, which leaves nothing behind. A cancel that comes once files
+/// move is too late, and the install reports that it finished.
 #[tauri::command]
-pub async fn install_tools(app: AppHandle, tools: State<'_, ManagedTools>) -> Res<ToolsView> {
+pub async fn install_tools(
+    app: AppHandle,
+    tools: State<'_, ManagedTools>,
+) -> Res<Option<ToolsView>> {
     let t = tools.tools()?.clone();
     let (tx, cancelled) = oneshot::channel();
     {
@@ -282,16 +286,22 @@ pub async fn install_tools(app: AppHandle, tools: State<'_, ManagedTools>) -> Re
             );
         }
     };
-    let result = tokio::select! {
-        r = t.install(now_ms(), progress) => r.map(|_| ()).map_err(|e| e.to_string()),
-        _ = cancelled => Err("Cancelled.".into()),
+    // The sender only goes away unsent once this install is over.
+    let cancel = async {
+        if cancelled.await.is_err() {
+            std::future::pending::<()>().await;
+        }
     };
+    let result = t.install_until(now_ms(), progress, cancel).await;
     tools.cancel.lock().await.take();
-    if let Err(e) = &result {
-        eprintln!("mosh: installing yt-dlp and Deno: {e}");
+    match result {
+        Ok(_) => Ok(Some(view(&tools).await?)),
+        Err(ToolsError::Cancelled) => Ok(None),
+        Err(e) => {
+            eprintln!("mosh: installing yt-dlp and Deno: {e}");
+            Err(e.to_string())
+        }
     }
-    result?;
-    view(&tools).await
 }
 
 #[tauri::command]

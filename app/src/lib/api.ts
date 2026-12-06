@@ -151,8 +151,9 @@ export const cancelUrl = () => call<void>("cancel_url");
 export const urlSupport = () => call<ToolsView>("url_support");
 /** The same, for Settings, without starting a check. */
 export const toolsStatus = () => call<ToolsView>("tools_status");
-/** Downloads, checks and installs yt-dlp and Deno, with `tools://progress` events. */
-export const installTools = () => call<ToolsView>("install_tools");
+/** Downloads, checks and installs yt-dlp and Deno, with `tools://progress` events. Resolves to
+ * null when `cancelTools` stopped it. */
+export const installTools = () => call<ToolsView | null>("install_tools");
 export const cancelTools = () => call<void>("cancel_tools");
 export const updateTools = () => call<UpdateView>("update_tools");
 export const removeTools = () => call<ToolsView>("remove_tools");

@@ -247,7 +247,13 @@ fn check(meta: &Meta, max_bytes: u64) -> Result<(), FetchError> {
 }
 
 /// yt-dlp's last error, or warning, in words for the user, with every URL's query removed.
-fn message(error: Option<String>, warning: Option<String>, code: Option<i32>) -> String {
+/// `with_deno` is set for AudioMosh's own copy, which always has Deno.
+fn message(
+    error: Option<String>,
+    warning: Option<String>,
+    code: Option<i32>,
+    with_deno: bool,
+) -> String {
     let Some(line) = error.or(warning) else {
         return match code {
             Some(c) => format!("it stopped with exit code {c}"),
@@ -255,7 +261,12 @@ fn message(error: Option<String>, warning: Option<String>, code: Option<i32>) ->
         };
     };
     if line.contains("Requested format is not available") {
-        return "the site offers no format AudioMosh plays (M4A, MP3, Ogg Vorbis, FLAC or WAV). For YouTube, installing Deno lets yt-dlp see every format.".into();
+        let plays = "the site offers no format AudioMosh plays (M4A, MP3, Ogg Vorbis, FLAC or WAV)";
+        return if with_deno {
+            format!("{plays}.")
+        } else {
+            format!("{plays}. For YouTube, installing Deno lets yt-dlp see every format.")
+        };
     }
     let line = line
         .trim_start_matches("ERROR:")
@@ -412,7 +423,12 @@ pub(super) async fn download(
         if status.success() && error.is_none() {
             return Err(FetchError::Empty);
         }
-        return Err(FetchError::YtDlp(message(error, warning, status.code())));
+        return Err(FetchError::YtDlp(message(
+            error,
+            warning,
+            status.code(),
+            program.deno().is_some(),
+        )));
     }
     let meta = meta.unwrap_or_default();
     Ok(Fetched {
@@ -577,16 +593,26 @@ mod tests {
             Some("ERROR: Unsupported URL: https://x.test/p?token=s3cret".into()),
             None,
             Some(1),
+            false,
         );
         assert_eq!(e, "Unsupported URL: https://x.test/p?…");
-        let f = message(
-            Some("ERROR: [youtube] a: Requested format is not available".into()),
-            None,
-            Some(1),
+        let missing = Some("ERROR: [youtube] a: Requested format is not available".to_owned());
+        let f = message(missing.clone(), None, Some(1), false);
+        assert!(f.contains("installing Deno"), "{f}");
+        // AudioMosh's own copy runs with Deno, so the hint would mislead.
+        let f = message(missing, None, Some(1), true);
+        assert!(
+            f.starts_with("the site offers no format") && !f.contains("Deno"),
+            "{f}"
         );
-        assert!(f.contains("Deno"), "{f}");
-        assert_eq!(message(None, None, Some(2)), "it stopped with exit code 2");
-        assert_eq!(message(None, Some("WARNING: slow".into()), Some(1)), "slow");
+        assert_eq!(
+            message(None, None, Some(2), false),
+            "it stopped with exit code 2"
+        );
+        assert_eq!(
+            message(None, Some("WARNING: slow".into()), Some(1), false),
+            "slow"
+        );
     }
 
     #[test]

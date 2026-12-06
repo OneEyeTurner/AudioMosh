@@ -58,7 +58,10 @@ pub enum ToolsError {
     Signature,
     #[error("YouTube links are not set up.")]
     NotInstalled,
-    #[error("Cannot write AudioMosh's yt-dlp folder: {0}")]
+    #[error("Cancelled.")]
+    Cancelled,
+    /// Shows the kind only: the error itself can name a path, and the UI shows no paths.
+    #[error("Cannot write AudioMosh's yt-dlp folder ({}).", .0.kind())]
     Io(#[from] std::io::Error),
 }
 
@@ -181,7 +184,8 @@ pub struct Tools {
     files: Arc<RwLock<()>>,
     /// One install, update or removal at a time.
     op: tokio::sync::Mutex<()>,
-    manifest: std::sync::Mutex<Manifest>,
+    /// Shared with the blocking task that moves files, which updates it as it writes the file.
+    manifest: Arc<std::sync::Mutex<Manifest>>,
 }
 
 impl std::fmt::Debug for Tools {
@@ -238,6 +242,15 @@ fn make_executable(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The installed versions, when both programs are recorded and present.
+fn versions_in(dir: &Path, p: Platform, m: &Manifest) -> Option<Versions> {
+    let (y, d) = (m.ytdlp.as_ref()?, m.deno.as_ref()?);
+    (is_file(&dir.join(p.ytdlp_file())) && is_file(&dir.join(p.deno_file()))).then(|| Versions {
+        ytdlp: y.version.clone(),
+        deno: d.version.clone(),
+    })
+}
+
 fn is_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file())
 }
@@ -265,7 +278,10 @@ fn unzip(zip: &std::fs::File, name: &str, dir: &Path, max: u64) -> Result<Staged
     let bad = |why: &str| ToolsError::Release("Deno", format!("its zip {why}"));
     let mut archive = zip::ZipArchive::new(zip).map_err(|_| bad("cannot be read"))?;
     let mut entry = archive.by_name(name).map_err(|_| bad("holds no program"))?;
-    if !entry.is_file() || entry.size() > max {
+    if !entry.is_file() {
+        return Err(bad("holds no program"));
+    }
+    if entry.size() > max {
         return Err(ToolsError::TooLarge("Deno".into()));
     }
     let mut temp = temp_in(dir)?;
@@ -294,6 +310,27 @@ fn unzip(zip: &std::fs::File, name: &str, dir: &Path, max: u64) -> Result<Staged
     Ok(Staged { file: temp, sha256 })
 }
 
+fn set(shared: &std::sync::Mutex<Manifest>, m: Manifest) {
+    *shared.lock().unwrap_or_else(|e| e.into_inner()) = m;
+}
+
+/// Writes the manifest and keeps the shared copy in step, whether or not the write worked.
+fn record(dir: &Path, shared: &std::sync::Mutex<Manifest>, m: &Manifest) -> Option<ToolsError> {
+    let error = write_manifest(dir, m).err().map(ToolsError::from);
+    set(shared, m.clone());
+    error
+}
+
+fn prepare_dir(dir: &Path) -> Result<(), ToolsError> {
+    let mut mkdir = std::fs::DirBuilder::new();
+    mkdir.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut mkdir, 0o700);
+    mkdir.create(dir)?;
+    sweep(dir, SystemTime::now());
+    Ok(())
+}
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ToolsError> + Send + 'static,
 ) -> Result<T, ToolsError> {
@@ -318,7 +355,7 @@ impl Tools {
             platform,
             files: Arc::new(RwLock::new(())),
             op: tokio::sync::Mutex::new(()),
-            manifest: std::sync::Mutex::new(manifest),
+            manifest: Arc::new(std::sync::Mutex::new(manifest)),
         }
     }
 
@@ -330,7 +367,7 @@ impl Tools {
     }
 
     fn set_manifest(&self, m: Manifest) {
-        *self.manifest.lock().unwrap_or_else(|e| e.into_inner()) = m;
+        set(&self.manifest, m);
     }
 
     fn paths(&self, p: Platform) -> (PathBuf, PathBuf) {
@@ -338,12 +375,7 @@ impl Tools {
     }
 
     fn versions(&self, m: &Manifest) -> Option<Versions> {
-        let (ytdlp, deno) = self.paths(self.platform?);
-        let (y, d) = (m.ytdlp.as_ref()?, m.deno.as_ref()?);
-        (is_file(&ytdlp) && is_file(&deno)).then(|| Versions {
-            ytdlp: y.version.clone(),
-            deno: d.version.clone(),
-        })
+        versions_in(&self.dir, self.platform?, m)
     }
 
     /// Looks at the files, so it blocks on the file system briefly.
@@ -382,14 +414,9 @@ impl Tools {
         pgp::parse_keys(&armored).map_err(|_| ToolsError::Signature)
     }
 
-    fn prepare_dir(&self) -> Result<(), ToolsError> {
-        let mut mkdir = std::fs::DirBuilder::new();
-        mkdir.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut mkdir, 0o700);
-        mkdir.create(&self.dir)?;
-        sweep(&self.dir, SystemTime::now());
-        Ok(())
+    async fn prepare_dir(&self) -> Result<(), ToolsError> {
+        let dir = self.dir.clone();
+        blocking(move || prepare_dir(&dir)).await
     }
 
     /// Downloads yt-dlp's build for `p` from release `tag` and checks it: the checksum list must
@@ -495,24 +522,30 @@ impl Tools {
     }
 
     /// Moves checked files into place and records them, while no fetch runs them. Runs to its end
-    /// on a blocking thread even if the caller stops waiting, so the manifest always matches the
-    /// files. Returns the manifest written, which records what moved, and the error that stopped
-    /// it, if one did.
+    /// on a blocking thread even if the caller stops waiting, and records what moved in the file
+    /// and in memory there, so the manifest always matches the files. A program that did not move
+    /// keeps its copy and is due again within the hour. Returns the manifest written and the
+    /// error that stopped it, if one did.
     async fn commit(
         &self,
         staged: Vec<(Repo, Staged, String)>,
         mut m: Manifest,
+        now_ms: u64,
     ) -> (Manifest, Option<ToolsError>) {
         let guard = self.files.clone().write_owned().await;
         let p = self.platform.expect("staged files have a platform");
-        let dir = self.dir.clone();
+        let (dir, shared) = (self.dir.clone(), self.manifest.clone());
         let (ytdlp, deno) = self.paths(p);
         let done = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            for (repo, s, tag) in staged {
+            let mut rest = staged.into_iter();
+            while let Some((repo, s, tag)) = rest.next() {
                 let to = if repo == Repo::YtDlp { &ytdlp } else { &deno };
                 if let Err(e) = persist(s.file, to) {
-                    let _ = write_manifest(&dir, &m);
+                    for r in std::iter::once(repo).chain(rest.map(|(r, ..)| r)) {
+                        *m.due_at(r) = Some(next_due(now_ms, false, every(r)));
+                    }
+                    let _ = record(&dir, &shared, &m);
                     return (m, Some(e.into()));
                 }
                 *m.program(repo) = Some(Program {
@@ -520,18 +553,16 @@ impl Tools {
                     sha256: hex(&s.sha256),
                 });
             }
-            let error = write_manifest(&dir, &m).err().map(ToolsError::from);
+            let error = record(&dir, &shared, &m);
             (m, error)
         })
         .await;
-        let (m, error) = done.unwrap_or_else(|e| {
+        done.unwrap_or_else(|e| {
             (
                 self.manifest(),
                 Some(ToolsError::Io(std::io::Error::other(e))),
             )
-        });
-        self.set_manifest(m.clone());
-        (m, error)
+        })
     }
 
     /// Downloads, checks and installs the latest yt-dlp and Deno. Dropping the future before it
@@ -539,15 +570,36 @@ impl Tools {
     pub async fn install(
         &self,
         now_ms: u64,
+        progress: impl FnMut(Progress) + Send,
+    ) -> Result<Versions, ToolsError> {
+        self.install_until(now_ms, progress, std::future::pending())
+            .await
+    }
+
+    /// [`Tools::install`], which stops with [`ToolsError::Cancelled`] when `cancel` finishes
+    /// before files start to move. From then on it finishes, so a late cancel never leaves the
+    /// programs installed while the caller believes they are not.
+    pub async fn install_until(
+        &self,
+        now_ms: u64,
         mut progress: impl FnMut(Progress) + Send,
+        cancel: impl Future<Output = ()> + Send,
     ) -> Result<Versions, ToolsError> {
         let p = self.platform.ok_or(ToolsError::Unsupported)?;
         let _op = self.op.lock().await;
-        self.prepare_dir()?;
-        let ytdlp_tag = download::latest_tag(&self.source, Repo::YtDlp).await?;
-        let ytdlp = self.stage_ytdlp(p, &ytdlp_tag, &mut progress).await?;
-        let deno_tag = download::latest_tag(&self.source, Repo::Deno).await?;
-        let deno = self.stage_deno(p, &deno_tag, &mut progress).await?;
+        let staging = async {
+            self.prepare_dir().await?;
+            let ytdlp_tag = download::latest_tag(&self.source, Repo::YtDlp).await?;
+            let ytdlp = self.stage_ytdlp(p, &ytdlp_tag, &mut progress).await?;
+            let deno_tag = download::latest_tag(&self.source, Repo::Deno).await?;
+            let deno = self.stage_deno(p, &deno_tag, &mut progress).await?;
+            Ok::<_, ToolsError>((ytdlp_tag, ytdlp, deno_tag, deno))
+        };
+        let (ytdlp_tag, ytdlp, deno_tag, deno) = tokio::select! {
+            biased;
+            () = cancel => return Err(ToolsError::Cancelled),
+            staged = staging => staged?,
+        };
         progress(Progress {
             step: Step::Install,
             bytes: 0,
@@ -562,11 +614,14 @@ impl Tools {
             (Repo::YtDlp, ytdlp, ytdlp_tag),
             (Repo::Deno, deno, deno_tag),
         ];
-        let (m, error) = self.commit(staged, m).await;
+        let (m, error) = self.commit(staged, m, now_ms).await;
         if let Some(e) = error {
             return Err(e);
         }
-        self.versions(&m).ok_or(ToolsError::NotInstalled)
+        let (dir, platform) = (self.dir.clone(), p);
+        blocking(move || Ok(versions_in(&dir, platform, &m)))
+            .await?
+            .ok_or(ToolsError::NotInstalled)
     }
 
     /// Whether yt-dlp or Deno is due for an update check.
@@ -602,10 +657,14 @@ impl Tools {
         }
         let p = self.platform.ok_or(ToolsError::Unsupported)?;
         let mut m = self.manifest();
-        if self.versions(&m).is_none() {
+        let (dir, now) = (self.dir.clone(), m.clone());
+        if blocking(move || Ok(versions_in(&dir, p, &now)))
+            .await?
+            .is_none()
+        {
             return Err(ToolsError::NotInstalled);
         }
-        self.prepare_dir()?;
+        self.prepare_dir().await?;
         let mut outcomes = Vec::new();
         let mut staged = Vec::new();
         let mut reached = false;
@@ -647,13 +706,21 @@ impl Tools {
         if reached {
             m.checked = Some(now_ms);
         }
-        if !staged.is_empty() || m != self.manifest() {
+        if staged.is_empty() {
+            // Only times changed: no file moves, so no need to wait for a fetch.
+            if m != self.manifest() {
+                let (dir, shared) = (self.dir.clone(), self.manifest.clone());
+                if let Some(e) = blocking(move || Ok(record(&dir, &shared, &m))).await? {
+                    eprintln!("mosh: YouTube links: {e}");
+                }
+            }
+        } else {
             progress(Progress {
                 step: Step::Install,
                 bytes: 0,
                 total: None,
             });
-            if let (mut written, Some(e)) = self.commit(staged, m).await {
+            if let (mut written, Some(e)) = self.commit(staged, m, now_ms).await {
                 // A program that did not move keeps its working copy.
                 for (repo, out) in [Repo::YtDlp, Repo::Deno]
                     .into_iter()

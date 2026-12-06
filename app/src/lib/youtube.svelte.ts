@@ -21,7 +21,6 @@ class YouTube {
   removing = $state(false);
   /** What the last "Update now" said. */
   updateResult = $state<{ text: string; failed: boolean } | null>(null);
-  #cancelled = false;
 
   /** Whether links to web pages can be queued, once the app knows. */
   get ytdlp(): boolean | null {
@@ -49,20 +48,23 @@ class YouTube {
     }
   }
 
-  /** Resolves true once yt-dlp and Deno are installed. */
+  /** Resolves true once yt-dlp and Deno are installed. A cancel resolves false and shows no
+   * error. */
   async install(): Promise<boolean> {
     if (this.installing) return false;
     this.installing = true;
     this.progress = null;
     this.installError = "";
     this.justEnabled = false;
-    this.#cancelled = false;
     try {
-      this.view = await api.installTools();
+      const v = await api.installTools();
+      if (!v) return false;
+      this.view = v;
       this.justEnabled = true;
       return true;
     } catch (e) {
-      if (!this.#cancelled) this.installError = errText(e);
+      this.installError = errText(e);
+      await this.refresh(false);
       return false;
     } finally {
       this.installing = false;
@@ -71,7 +73,6 @@ class YouTube {
   }
 
   async cancel() {
-    this.#cancelled = true;
     try {
       await api.cancelTools();
     } catch (e) {
@@ -89,6 +90,7 @@ class YouTube {
       this.updateResult = { text: r.message, failed: r.failed };
     } catch (e) {
       this.updateResult = { text: errText(e), failed: true };
+      await this.refresh(false);
     } finally {
       this.updating = false;
     }
@@ -104,7 +106,9 @@ class YouTube {
       this.justEnabled = false;
       return true;
     } catch (e) {
+      // A removal that stopped part way can leave nothing usable: show what is there now.
       this.updateResult = { text: errText(e), failed: true };
+      await this.refresh(false);
       return false;
     } finally {
       this.removing = false;
