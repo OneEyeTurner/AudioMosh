@@ -6,13 +6,19 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The `Exec` argument for `path`: quoted and escaped by the Desktop Entry rules, or `None` for a
-/// path those rules cannot carry. The string rules apply before the quoting rules, so a backslash
-/// is written as four and `"`, `` ` `` and `$` as two backslashes and the character. A `%` is
-/// doubled, so it is not a field code.
+/// The `Exec` argument for `path`, or `None` for a path the Desktop Entry rules cannot carry. A
+/// path of letters, digits and `/._-+,@` goes as it is: `xdg-open`, on a desktop it does not
+/// recognize, splits `Exec` at spaces and runs the first word with its quotes. Any other path is
+/// quoted and escaped. The string rules apply before the quoting rules, so a backslash is written
+/// as four and `"`, `` ` `` and `$` as two backslashes and the character. A `%` is doubled, so it
+/// is not a field code.
 pub fn exec_arg(path: &str) -> Option<String> {
     if !path.starts_with('/') || path.chars().any(char::is_control) {
         return None;
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,@".contains(c);
+    if path.chars().all(plain) {
+        return Some(path.to_owned());
     }
     let mut q = String::with_capacity(path.len() + 2);
     q.push('"');
@@ -196,10 +202,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_plain_path_is_quoted() {
+    fn a_plain_path_goes_bare_and_any_other_is_quoted() {
         assert_eq!(
             exec_arg("/home/friend/Apps/AudioMosh_0.3.0_amd64.AppImage").as_deref(),
-            Some(r#""/home/friend/Apps/AudioMosh_0.3.0_amd64.AppImage""#)
+            Some("/home/friend/Apps/AudioMosh_0.3.0_amd64.AppImage")
+        );
+        assert_eq!(
+            exec_arg("/home/friend/Apps/Ünïcode.AppImage").as_deref(),
+            Some(r#""/home/friend/Apps/Ünïcode.AppImage""#)
         );
         assert_eq!(
             exec_arg("/home/friend/My Apps/a.AppImage").as_deref(),
