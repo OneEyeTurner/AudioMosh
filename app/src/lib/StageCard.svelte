@@ -31,7 +31,7 @@
     </span>
   </div>
   {#if mineOnStage && v.stage?.source === QUEUE_SOURCE && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
-  {:else if mineOnStage}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
+  {:else if mineOnStage && v.stage?.source !== QUEUE_SOURCE}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
   {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
 </section>
 

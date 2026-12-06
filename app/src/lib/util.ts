@@ -24,8 +24,10 @@ export function maskTicket(t: string): string {
 /** The reserved source of a member's queued playback. It is not something the member shares. */
 export const QUEUE_SOURCE = 255;
 
-/** Extensions the file dialog offers. The engine decides what it can really decode. */
-export const AUDIO_EXTENSIONS = ["wav", "flac", "mp3", "ogg", "oga", "m4a", "mp4"];
+/** Extensions the file dialog offers. The engine decides what it can really decode. The Linux
+ * (GTK) dialog matches them case-sensitively, so each comes as wav, WAV and Wav. */
+// shortcut: other casings such as .mP3 stay hidden in the Linux dialog (a drop still takes them), list every casing if users hit one.
+export const AUDIO_EXTENSIONS = ["wav", "flac", "mp3", "ogg", "oga", "m4a", "mp4"].flatMap((e) => [e, e.toUpperCase(), e[0].toUpperCase() + e.slice(1)]);
 
 export function fmtDuration(ms: number | null): string {
   if (ms === null) return "–";

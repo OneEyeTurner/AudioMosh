@@ -7,7 +7,7 @@
   <div class="box">
     <Icon name="upload" size={32} />
     <p class="big">Drop to add to the queue</p>
-    <p class="muted">Audio files only: WAV, FLAC, MP3, Ogg, M4A</p>
+    <p class="muted">Audio files only: WAV, FLAC, MP3, Ogg Vorbis, AAC .m4a</p>
   </div>
 </div>
 

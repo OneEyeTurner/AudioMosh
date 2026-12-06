@@ -5,20 +5,20 @@
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
-  let add: HTMLButtonElement;
+  let title: HTMLHeadingElement;
 
   function remove(id: number) {
     void store.intent({ kind: "removeQueued", id });
-    add.focus(); // the removed button is gone, so keep the keyboard focus on the panel
+    title.focus(); // the removed button is gone, and Add files is disabled while files are added
   }
 </script>
 
 <section class="card panel" data-testid="queue-panel" aria-labelledby="queue-title">
   <div class="head">
-    <h2 class="card-title" id="queue-title">Queue{#if v.queue.length}<span class="count num" data-testid="queue-count">{v.queue.length}</span>{/if}</h2>
+    <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if v.queue.length}<span class="sr-only">, {v.queue.length === 1 ? "1 track" : `${v.queue.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{v.queue.length}</span>{/if}</h2>
     <div class="actions">
-      <button class="btn btn-sm" data-testid="queue-skip" disabled={!v.queue.length} onclick={() => void store.intent({ kind: "skip" })}><Icon name="skip" size={14} />Skip</button>
-      <button class="btn btn-sm btn-primary" data-testid="queue-add" bind:this={add} disabled={store.adding} onclick={() => void store.addFiles()}>
+      <button class="btn btn-sm" data-testid="queue-skip" disabled={!live || !v.queue.length} onclick={() => void store.intent({ kind: "skip" })}><Icon name="skip" size={14} />Skip</button>
+      <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
         {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}
       </button>
     </div>
@@ -51,7 +51,7 @@
     <div class="empty" data-testid="queue-empty">
       <Icon name="file" size={22} />
       <p>The queue is empty.</p>
-      <p class="muted">Press Add files, or drop audio files anywhere on this window. WAV, FLAC, MP3, Ogg and M4A work.</p>
+      <p class="muted">Press Add files, or drop audio files anywhere on this window. WAV, FLAC, MP3, Ogg Vorbis and AAC .m4a work.</p>
     </div>
   {/if}
 </section>
