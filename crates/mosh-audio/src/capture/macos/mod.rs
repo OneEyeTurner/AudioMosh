@@ -17,17 +17,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// A running capture. Dropping it stops the IO proc, then destroys the aggregate device, the tap
-/// and the state the proc wrote through, in that order.
+/// and the state the proc wrote through, in that order. The state is leaked instead when the proc
+/// could not be stopped.
 pub struct Handle {
     running: Running,
     _state: State,
     alive: Arc<AtomicBool>,
+    /// The rate the pipe resamples from.
+    rate: f64,
 }
 
 impl Handle {
-    /// False once the aggregate device is gone or the IO callback has failed.
+    /// False once the aggregate device is gone or runs at another rate, or the IO callback has
+    /// failed.
     pub fn is_running(&self) -> bool {
-        self.alive.load(Ordering::Relaxed) && self.running.device_alive()
+        self.alive.load(Ordering::Relaxed) && self.running.delivers_at(self.rate)
     }
 }
 
@@ -83,9 +87,10 @@ pub fn discord_share_active() -> Result<bool, CaptureError> {
     Ok(false)
 }
 
-/// The apps are those that have a process object when this runs: a tap holds a fixed list, so an
-/// app that starts later is not heard. The first call blocks while macOS asks the user for audio
-/// capture permission.
+/// The apps are those that have a process object when this runs: a tap holds a fixed list. An app
+/// that starts or restarts later is not heard in `Apps`, and is heard in `EverythingExcept` even
+/// when it matches an exclusion. The first call blocks while macOS asks the user for audio capture
+/// permission.
 pub fn open(
     target: CaptureTarget,
     ring: rtrb::Producer<f32>,
@@ -117,6 +122,7 @@ pub fn open(
         running,
         _state: state,
         alive,
+        rate,
     })
 }
 
@@ -194,14 +200,22 @@ mod tests {
         if std::env::var_os("CI").is_none() {
             return;
         }
+        let plan = model::Plan {
+            exclude: true,
+            objects: vec![],
+        };
+        let (major, minor) = hal::os_version();
+        if !supports_process_tap(major, minor) {
+            assert!(matches!(
+                hal::open_tap(&plan),
+                Err(CaptureError::Unsupported)
+            ));
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let say = |m: String| {
                 let _ = tx.send(m);
-            };
-            let plan = model::Plan {
-                exclude: true,
-                objects: vec![],
             };
             let (tap, aggregate, rate) = match hal::open_tap(&plan) {
                 Ok(built) => built,
@@ -303,13 +317,18 @@ mod live {
 
     /// Captures `afplay`'s 440 Hz tone through a process tap and checks the frequency.
     ///
-    /// The tone plays out loud from the default output for about 8 s, at a modest level. Run it on
-    /// macOS 14.2 or later with `cargo test -p mosh-audio --lib -- --ignored macos::live`. The
-    /// first run makes macOS ask whether the terminal may record system audio: allow it, then
-    /// run the test again.
+    /// macOS has no null sink, so the tone plays out loud from the default output for about 8 s,
+    /// at a modest level, and only when `MOSH_TEST_TONE` is set. Run it on macOS 14.2 or later
+    /// with `MOSH_TEST_TONE=1 cargo test -p mosh-audio --lib -- --ignored macos::live`. The first
+    /// run makes macOS ask whether the terminal may record system audio: allow it, then run the
+    /// test again.
     #[test]
     #[ignore = "plays a tone out loud and needs macOS 14.2 and audio capture permission"]
     fn captures_the_tone_of_afplay() {
+        if std::env::var_os("MOSH_TEST_TONE").is_none() {
+            println!("skipped: set MOSH_TEST_TONE to play the test tone out loud");
+            return;
+        }
         assert!(!discord_share_active());
         let path = std::env::temp_dir().join("audiomosh-p9-440hz.wav");
         std::fs::write(&path, wav(8)).unwrap();
@@ -344,7 +363,12 @@ mod live {
         // The left channel after a one second settle.
         let left: Vec<f32> = all.iter().skip(48_000 * 2).step_by(2).copied().collect();
         let (at_440, at_1k) = (tone(&left, 440.0, 48_000.0), tone(&left, 1000.0, 48_000.0));
-        assert!(at_440 > 0.1, "440 Hz amplitude {at_440}");
+        assert!(
+            at_440 > 0.1,
+            "440 Hz amplitude {at_440}. Silence most likely means macOS refused audio recording: \
+             turn it on for the terminal in System Settings > Privacy & Security > Screen & \
+             System Audio Recording"
+        );
         assert!(at_1k < at_440 / 20.0, "1 kHz amplitude {at_1k}");
     }
 }

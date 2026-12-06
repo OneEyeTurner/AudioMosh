@@ -13,16 +13,14 @@ use objc2_core_audio::{
     AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, CATapDescription, kAudioAggregateDeviceIsPrivateKey,
-    kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceMainSubDeviceKey,
-    kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
+    kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceNameKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyDeviceUID,
-    kAudioDevicePropertyNominalSampleRate, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyTranslatePIDToProcessObject,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
-    kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
-    kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
-    kAudioTapPropertyFormat,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceIsAlive,
+    kAudioDevicePropertyNominalSampleRate, kAudioHardwarePropertyProcessObjectList,
+    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
+    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -182,15 +180,15 @@ pub fn process_bundle_id(object: Object) -> Option<String> {
 }
 
 /// The device audio plays to, if there is one.
+#[cfg(test)]
 pub fn default_output() -> Option<Object> {
-    get_u32(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, None)
-        .ok()
-        .filter(|&device| device != 0)
-}
-
-/// The UID of the device audio plays to, if there is one.
-pub fn default_output_uid() -> Option<String> {
-    get_string(default_output()?, kAudioDevicePropertyDeviceUID)
+    get_u32(
+        SYSTEM,
+        objc2_core_audio::kAudioHardwarePropertyDefaultOutputDevice,
+        None,
+    )
+    .ok()
+    .filter(|&device| device != 0)
 }
 
 /// The channel count of each input buffer an IO proc on `device` receives.
@@ -293,9 +291,11 @@ pub fn os_version() -> (isize, isize) {
 type CreateTap = unsafe extern "C-unwind" fn(Option<&CATapDescription>, *mut Object) -> i32;
 type DestroyTap = unsafe extern "C-unwind" fn(Object) -> i32;
 
-/// The two Core Audio calls that arrived in macOS 14.2. They are looked up by name when first
-/// needed, not linked: a binary that names them fails to start on an older macOS, before any
-/// version check could run.
+/// The two Core Audio calls that arrived in macOS 14.2. This module looks them up by name when
+/// first needed instead of linking them, so a missing symbol gives `Unsupported`, not a crash.
+/// cpal, which plays the room, still names `AudioHardwareDestroyProcessTap` in a destructor, so the
+/// binary most likely imports that symbol. It is bound lazily and only called for cpal's loopback
+/// input, which AudioMosh never opens.
 struct TapApi {
     create: CreateTap,
     destroy: DestroyTap,
@@ -368,14 +368,8 @@ pub fn create_tap(plan: &Plan) -> Result<(Tap, Retained<NSString>), CaptureError
         };
         let mut id: Object = 0;
         // SAFETY: `desc` is a valid description and `id` a live out slot.
-        let status = unsafe { (api.create)(Some(&desc), &mut id) };
-        if status != 0 {
-            return Err(CaptureError::Backend(format!(
-                "creating the process tap failed: {}. macOS may be refusing audio capture: check \
-                 System Settings > Privacy & Security > Screen & System Audio Recording",
-                status_text(status)
-            )));
-        }
+        check(unsafe { (api.create)(Some(&desc), &mut id) })
+            .map_err(|s| error("creating the process tap", s))?;
         Ok((Tap { id, api }, uuid))
     })
 }
@@ -408,10 +402,10 @@ fn key(name: &CStr) -> Retained<NSString> {
     NSString::from_str(&name.to_string_lossy())
 }
 
-/// A private device with the tap as a member. It starts the tap when IO starts. With `clock`, the
-/// audio device with that UID is the device's only sub-device and times it, which is how Apple's
-/// own sample builds it. Without one, the tap is all there is.
-fn create_aggregate(tap_uid: &NSString, clock: Option<&str>) -> Result<Aggregate, CaptureError> {
+/// A private device whose only member is the tap. It starts the tap when IO starts. It has no
+/// sub-device: a real device there would add its own input streams, a headset's microphone or
+/// BlackHole's loopback, to the IO proc's input next to the tap.
+fn create_aggregate(tap_uid: &NSString) -> Result<Aggregate, CaptureError> {
     pooled(|| {
         let yes = NSNumber::new_bool(true);
         let no = NSNumber::new_bool(false);
@@ -425,31 +419,17 @@ fn create_aggregate(tap_uid: &NSString, clock: Option<&str>) -> Result<Aggregate
         let taps = NSArray::from_retained_slice(&[sub_tap]);
         let uid = NSUUID::new().UUIDString();
         let name = ns_string!("AudioMosh capture");
-        let mut keys = vec![
-            key(kAudioAggregateDeviceNameKey),
-            key(kAudioAggregateDeviceUIDKey),
-            key(kAudioAggregateDeviceIsPrivateKey),
-            key(kAudioAggregateDeviceIsStackedKey),
-            key(kAudioAggregateDeviceTapAutoStartKey),
-            key(kAudioAggregateDeviceTapListKey),
-        ];
-        let mut values: Vec<&AnyObject> = vec![name, &uid, &yes, &no, &yes, &taps];
-        let clock_uid = clock.map(NSString::from_str);
-        let sub_devices = clock_uid.as_deref().map(|clock_uid| {
-            let device = NSDictionary::<NSString, AnyObject>::from_slices(
-                &[&*key(kAudioSubDeviceUIDKey)],
-                &[clock_uid],
-            );
-            NSArray::from_retained_slice(&[device])
-        });
-        if let (Some(clock_uid), Some(sub_devices)) = (&clock_uid, &sub_devices) {
-            keys.push(key(kAudioAggregateDeviceMainSubDeviceKey));
-            values.push(clock_uid);
-            keys.push(key(kAudioAggregateDeviceSubDeviceListKey));
-            values.push(sub_devices);
-        }
-        let keys: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
-        let description = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
+        let description = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                &*key(kAudioAggregateDeviceNameKey),
+                &*key(kAudioAggregateDeviceUIDKey),
+                &*key(kAudioAggregateDeviceIsPrivateKey),
+                &*key(kAudioAggregateDeviceIsStackedKey),
+                &*key(kAudioAggregateDeviceTapAutoStartKey),
+                &*key(kAudioAggregateDeviceTapListKey),
+            ],
+            &[name, &*uid, &*yes, &*no, &*yes, &*taps],
+        );
         let mut id: Object = 0;
         // SAFETY: an NSDictionary is a CFDictionary (toll-free bridged) and stays alive through the
         // call, and `id` is a live out slot.
@@ -467,8 +447,7 @@ fn create_aggregate(tap_uid: &NSString, clock: Option<&str>) -> Result<Aggregate
 }
 
 impl Aggregate {
-    /// The rate its IO cycles run at. A device clock can differ from the tap's own rate, because
-    /// the tap compensates for drift against it.
+    /// The rate its IO cycles run at.
     pub fn rate(&self) -> Option<f64> {
         // SAFETY: every bit pattern is an `f64`.
         unsafe { get(self.id, kAudioDevicePropertyNominalSampleRate, None) }.ok()
@@ -479,7 +458,7 @@ impl Aggregate {
 pub fn open_tap(plan: &Plan) -> Result<(Tap, Aggregate, f64), CaptureError> {
     let (tap, tap_uid) = create_tap(plan)?;
     let tap_rate = tap_rate(&tap)?;
-    let aggregate = create_aggregate(&tap_uid, default_output_uid().as_deref())?;
+    let aggregate = create_aggregate(&tap_uid)?;
     let rate = aggregate.rate().unwrap_or(tap_rate);
     Ok((tap, aggregate, rate))
 }
@@ -492,23 +471,35 @@ pub struct IoState {
 }
 
 /// Owns an `IoState` that the IO callback reaches through a raw pointer.
-pub struct State(NonNull<IoState>);
+pub struct State {
+    io: NonNull<IoState>,
+    /// Set when an IO proc on this state could not be stopped or removed. Core Audio may still
+    /// call it, so the state is leaked instead of freed.
+    stuck: Arc<AtomicBool>,
+}
 
 // SAFETY: it owns an `IoState`, which is `Send`, and only the IO callback shares it, never while
-// the owner drops it.
+// the owner frees it.
 unsafe impl Send for State {}
 
 impl State {
     pub fn new(state: IoState) -> Self {
-        Self(NonNull::from(Box::leak(Box::new(state))))
+        Self {
+            io: NonNull::from(Box::leak(Box::new(state))),
+            stuck: Arc::default(),
+        }
     }
 }
 
 impl Drop for State {
     fn drop(&mut self) {
+        if self.stuck.load(Ordering::Relaxed) {
+            return;
+        }
         // SAFETY: made by `Box::leak` in `new` and freed only here. `Handle` drops the `Running`
-        // that holds the callback first, and its drop returns only once the callback is gone.
-        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+        // that holds the callback first, and the `Io` in it sets `stuck` unless Core Audio
+        // confirmed that the callback is gone.
+        drop(unsafe { Box::from_raw(self.io.as_ptr()) });
     }
 }
 
@@ -579,14 +570,30 @@ unsafe extern "C-unwind" fn io_proc(
     0
 }
 
+/// The error of a step that needs the audio capture permission, with what the user can do.
+fn refused(what: &str, status: i32) -> CaptureError {
+    CaptureError::Backend(format!(
+        "{what}: {}. If macOS refused to let this app record audio, turn it on in System \
+         Settings > Privacy & Security > Screen & System Audio Recording, then share again",
+        status_text(status)
+    ))
+}
+
 /// An IO proc on a device. Dropping it stops the proc and removes it.
 pub struct Io {
     device: Object,
     proc_id: AudioDeviceIOProcID,
+    stuck: Arc<AtomicBool>,
 }
 
 impl Io {
     pub fn new(device: Object, state: &State) -> Result<Self, CaptureError> {
+        // Two procs on one state would both write through it.
+        if state.stuck.load(Ordering::Relaxed) {
+            return Err(CaptureError::Backend(
+                "an earlier IO proc could not be stopped".into(),
+            ));
+        }
         let mut proc_id: AudioDeviceIOProcID = None;
         // SAFETY: `io_proc` matches the IO proc signature, the state pointer stays valid until
         // `Drop` has removed the proc, and `proc_id` is a live out slot.
@@ -594,30 +601,39 @@ impl Io {
             AudioDeviceCreateIOProcID(
                 device,
                 Some(io_proc),
-                state.0.as_ptr().cast::<c_void>(),
+                state.io.as_ptr().cast::<c_void>(),
                 NonNull::from(&mut proc_id),
             )
         };
-        check(status).map_err(|s| error("creating the IO proc", s))?;
-        Ok(Io { device, proc_id })
+        check(status).map_err(|s| refused("creating the IO proc", s))?;
+        Ok(Io {
+            device,
+            proc_id,
+            stuck: state.stuck.clone(),
+        })
     }
 
     /// Starts IO. macOS can hold this call while it asks the user for audio capture permission.
     pub fn run(&self) -> Result<(), CaptureError> {
         // SAFETY: `proc_id` is the proc created on `device`.
         check(unsafe { AudioDeviceStart(self.device, self.proc_id) })
-            .map_err(|s| error("starting the aggregate device", s))
+            .map_err(|s| refused("starting the aggregate device", s))
     }
 }
 
 impl Drop for Io {
     fn drop(&mut self) {
         // SAFETY: `proc_id` belongs to `device`. Stopping returns once IO is off, and destroying
-        // the proc returns once no cycle still runs it, so the callback never sees freed state.
-        // Failures leave nothing to do.
-        unsafe {
-            let _ = AudioDeviceStop(self.device, self.proc_id);
-            let _ = AudioDeviceDestroyIOProcID(self.device, self.proc_id);
+        // the proc returns once no cycle still runs it.
+        let (stopped, removed) = unsafe {
+            (
+                AudioDeviceStop(self.device, self.proc_id),
+                AudioDeviceDestroyIOProcID(self.device, self.proc_id),
+            )
+        };
+        // Without both, the callback may still run, so its state must outlive it.
+        if stopped != 0 || removed != 0 {
+            self.stuck.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -641,8 +657,10 @@ impl Running {
         })
     }
 
-    /// False once the device has gone away.
-    pub fn device_alive(&self) -> bool {
+    /// False once the device has gone away or runs at a rate other than `rate`, the one the pipe
+    /// was built for. Samples at another rate would play at the wrong pitch and speed.
+    pub fn delivers_at(&self, rate: f64) -> bool {
         get_u32(self.aggregate.id, kAudioDevicePropertyDeviceIsAlive, None).is_ok_and(|v| v != 0)
+            && self.aggregate.rate().is_none_or(|now| now == rate)
     }
 }
