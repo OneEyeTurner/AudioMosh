@@ -1,0 +1,7 @@
+//! AudioMosh audio I/O. Everything on the wire is 48 kHz stereo, 20 ms Opus frames.
+
+pub mod capture;
+pub mod codec;
+pub mod playback;
+pub mod receive;
+pub mod send;

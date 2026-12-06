@@ -44,12 +44,13 @@ The host is also a member. Its own sources and its own playback attach to its ro
 
 ```
 crates/mosh-core    pure logic: ids, wire format, room reducer, jitter buffer, drift control. No I/O, no async.
-crates/mosh-engine  I/O: iroh endpoint, host router, Opus codec, capture, playback, file decode.
+crates/mosh-audio   audio I/O: Opus codec, capture, playback, receive pipeline. No networking.
+crates/mosh-engine  networking (iroh endpoint, host router) and the session glue between rooms and audio.
 crates/mosh-cli     headless binary for hosting, joining and recording. The verification driver.
 app/                Tauri app. src-tauri depends on mosh-engine. Commands stay thin.
 ```
 
-`mosh-core` may depend on pure Rust libraries but never on sockets, threads, clocks or devices. Time enters as a `now_ms: u64` argument. That keeps every rule in the core testable without hardware or network.
+`mosh-audio` and the networking half of `mosh-engine` do not depend on each other, so audio and networking build and test apart. `mosh-core` may depend on pure Rust libraries but never on sockets, threads, clocks or devices. Time enters as a `now_ms: u64` argument. That keeps every rule in the core testable without hardware or network.
 
 ## Core types (`mosh-core`)
 
@@ -141,13 +142,17 @@ The output callback never locks, allocates or blocks.
 pub enum CaptureTarget { Apps(Vec<AppRef>), EverythingExcept(Vec<AppRef>), Device(DeviceRef) }
 ```
 
+Apps are matched by `application.process.binary`, then `application.name`. Some nodes (Proton games, `pw-play`) carry no process id or binary.
+
+On Linux, a prototype on 2026-12-05 recorded a 440 Hz tone at full level from an app that played into a silent null sink, through a capture stream targeting the app's node serial.
+
 Each OS module exposes the same functions (`list_apps`, `list_devices`, `open`) behind `cfg`. There is no trait object.
 
 Capturing "everything" would also capture AudioMosh's own playback, which loops the room back into itself, and Discord's voice output, which echoes friends' voices into the room. So AudioMosh never captures itself, and the default share is a picked list of apps. "Everything except" excludes AudioMosh and Discord where the OS allows it.
 
 | OS | Apps | Everything except |
 |---|---|---|
-| Linux | PipeWire: link each chosen app's output ports to AudioMosh's capture stream, kept in sync from the registry | Same mechanism, linking every audio output node except excluded ones |
+| Linux | PipeWire: one capture stream per chosen app, with `target.object` set to the app's node serial. The session manager links it, and the app keeps playing to its own output | Same, one capture stream per `Stream/Output/Audio` node except excluded ones, kept in sync from the registry |
 | macOS 14.2+ | `CATapDescription` mixdown of chosen processes | Global tap with an exclude list |
 | Windows 10 20348+ | WASAPI process loopback per app (include tree), mixed | Process loopback excluding AudioMosh only. Discord cannot also be excluded, so the UI warns |
 
