@@ -40,10 +40,8 @@ async fn burst_delay_is_inside_the_playout_target() {
         let start = Instant::now();
         let mut frame = vec![0.0; FRAME_LEN];
         for n in 0..(BURSTS + 1) * SAMPLE_RATE as u64 / FRAME {
-            std::thread::sleep(
-                (start + Duration::from_millis(20) * n as u32)
-                    .saturating_duration_since(Instant::now()),
-            );
+            let due = start + Duration::from_millis(20) * n as u32;
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
             let first = n * FRAME;
             for (i, pair) in frame.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let s = first + i as u64;
@@ -57,14 +55,18 @@ async fn burst_delay_is_inside_the_playout_target() {
                 pair.fill(v);
             }
             if first >= SAMPLE_RATE as u64 && first.is_multiple_of(SAMPLE_RATE as u64) {
-                onsets.push(Instant::now());
+                // Audio is as old as its frame, as a capture device records it. A sender that
+                // wakes late sends it late, and the receiver's buffer absorbs the wait.
+                onsets.push(due);
             }
             sender.push(&frame, |seq, p| room.send_audio(SourceId(1), seq, p));
         }
         onsets
     });
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let underruns: u64 = guest.stats().streams.iter().map(|s| s.1.underruns).sum();
+    let streams = guest.stats().streams;
+    let underruns: u64 = streams.iter().map(|s| s.1.underruns).sum();
+    let late: u64 = streams.iter().map(|s| s.1.jitter.late).sum();
     guest.close().await;
     host.close().await;
 
@@ -79,7 +81,8 @@ async fn burst_delay_is_inside_the_playout_target() {
             .expect("burst missing from the WAV");
         delays.push(((from + at) as f64 / wavcheck::RATE - (sent - t0).as_secs_f64()) * 1000.0);
     }
-    println!("delay per burst (ms): {delays:.1?}, underruns {underruns}");
+    // The end of the stream is one underrun. Late packets on loopback mean the receiver skipped a backlog.
+    println!("delay per burst (ms): {delays:.1?}, underruns {underruns}, late packets {late}");
     std::fs::remove_file(path).unwrap();
     assert_eq!(delays.len() as u64, BURSTS);
     for d in &delays {
