@@ -107,7 +107,7 @@ impl Convert {
                     ),
                     None => {
                         self.dropped
-                            .fetch_add(self.chunk.len() as u64, Ordering::Relaxed);
+                            .fetch_add(self.out.len() as u64, Ordering::Relaxed);
                     }
                 }
             }

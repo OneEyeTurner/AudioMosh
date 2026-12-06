@@ -20,8 +20,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{
-    E_POINTER, ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND, ERROR_TIMEOUT, HANDLE, S_OK, WAIT_FAILED,
-    WAIT_OBJECT_0,
+    E_POINTER, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_FOUND, ERROR_TIMEOUT,
+    HANDLE, S_OK, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -450,8 +450,11 @@ fn parents() -> Result<HashMap<u32, u32>, CaptureError> {
         let mut parents = HashMap::new();
         loop {
             parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-            if Process32NextW(*snapshot, &mut entry).is_err() {
-                return Ok(parents);
+            // A partial map could miss an ancestor of AudioMosh and let it be captured.
+            match Process32NextW(*snapshot, &mut entry) {
+                Ok(()) => {}
+                Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(parents),
+                Err(e) => return Err(step("read the process list")(e)),
             }
         }
     }
@@ -475,8 +478,8 @@ fn jobs(
         return Err(CaptureError::Backend(if picked.is_empty() {
             "no app that plays audio matches, and apps that start later are not followed".into()
         } else {
-            "every app that matches is an ancestor of AudioMosh, such as the terminal that \
-             started it, and capturing it would capture AudioMosh's own playback"
+            "every app that matches is left out: an ancestor of AudioMosh, such as the terminal \
+             that started it, would capture AudioMosh's own playback"
                 .into()
         }));
     }
