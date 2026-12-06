@@ -1,9 +1,9 @@
 //! Checked wrappers over the Core Audio calls the capture makes. Every `unsafe` block of the macOS
 //! capture lives in this file, each with the reason it holds.
 
-use super::convert::{Block, Pipe};
-use super::model::{Identity, Plan, status_text};
+use super::model::{Block, Identity, Plan, status_text};
 use crate::capture::CaptureError;
+use crate::capture::convert::Convert;
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject};
@@ -437,7 +437,7 @@ pub fn open_tap(plan: &Plan) -> Result<TapDevice, CaptureError> {
 }
 
 pub struct IoState {
-    pub pipe: Pipe,
+    pub convert: Convert,
     pub panicked: Arc<AtomicBool>,
 }
 
@@ -528,7 +528,7 @@ unsafe extern "C-unwind" fn io_proc(
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Core Audio passes a valid list that holds for this call.
         if let Some(block) = unsafe { block(input) } {
-            state.pipe.push(block);
+            block.push_into(&mut state.convert);
         }
     }));
     if outcome.is_err() {
@@ -618,8 +618,8 @@ impl Running {
         Ok(Self { _io: io, device })
     }
 
-    /// `rate` is the one the pipe was built for: audio at another rate would play at the wrong
-    /// pitch.
+    /// `rate` is the one the converter was built for: audio at another rate would play at the
+    /// wrong pitch.
     pub fn delivers_at(&self, rate: f64) -> bool {
         let aggregate = &self.device.aggregate;
         get_u32(aggregate.id, kAudioDevicePropertyDeviceIsAlive, None).is_ok_and(|v| v != 0)

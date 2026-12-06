@@ -1,6 +1,8 @@
 //! The pure half of the macOS capture: what a Core Audio process is called, which process objects
-//! a target taps, and how an error code reads. No Core Audio calls, so all of it tests anywhere.
+//! a target taps, how an IO cycle's buffers reach the converter, and how an error code reads. No
+//! Core Audio calls, so all of it tests anywhere.
 
+use crate::capture::convert::Convert;
 use crate::capture::{AppInfo, CaptureError, CaptureTarget, selected};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +112,33 @@ pub fn tap_rate(rate: f64, is_float: bool, bits: u32) -> Result<f64, CaptureErro
     }
 }
 
+/// One IO cycle of input, in whichever layout Core Audio chose.
+#[derive(Debug, Clone, Copy)]
+pub enum Block<'a> {
+    Interleaved {
+        data: &'a [f32],
+        channels: usize,
+    },
+    /// A missing right channel repeats the left.
+    Planar {
+        left: &'a [f32],
+        right: Option<&'a [f32]>,
+    },
+}
+
+impl Block<'_> {
+    pub fn push_into(self, convert: &mut Convert) {
+        match self {
+            Block::Interleaved { data, channels } => convert.push(data, channels),
+            Block::Planar { left, right } => convert.push_frames(
+                left.iter()
+                    .copied()
+                    .zip(right.unwrap_or(left).iter().copied()),
+            ),
+        }
+    }
+}
+
 /// Core Audio's `OSStatus` values are mostly four characters: `'nope'`.
 pub fn status_text(status: i32) -> String {
     let bytes = status.to_be_bytes();
@@ -124,6 +153,7 @@ pub fn status_text(status: i32) -> String {
 mod tests {
     use super::*;
     use crate::capture::{AppMatch, default_exclusions};
+    use std::sync::Arc;
 
     fn process(object: u32, pid: u32, bundle: Option<&str>) -> Process {
         Process {
@@ -298,5 +328,47 @@ mod tests {
             "'nope' (1852797029)"
         );
         assert_eq!(status_text(-50), "-50");
+    }
+
+    #[test]
+    fn every_block_layout_becomes_stereo() {
+        let (tx, mut rx) = rtrb::RingBuffer::new(64);
+        let mut convert = Convert::new(48_000, tx, Arc::default()).unwrap();
+        for block in [
+            Block::Planar {
+                left: &[1.0, 2.0],
+                right: Some(&[3.0, 4.0]),
+            },
+            Block::Planar {
+                left: &[5.0],
+                right: None,
+            },
+            Block::Planar {
+                left: &[6.0, 7.0, 8.0],
+                right: Some(&[9.0]),
+            },
+            Block::Interleaved {
+                data: &[],
+                channels: 2,
+            },
+            Block::Interleaved {
+                data: &[10.0, 11.0],
+                channels: 1,
+            },
+            Block::Interleaved {
+                data: &[12.0, 13.0, 14.0, 15.0, 16.0, 17.0],
+                channels: 3,
+            },
+        ] {
+            block.push_into(&mut convert);
+        }
+        let out: Vec<f32> = std::iter::from_fn(|| rx.pop().ok()).collect();
+        assert_eq!(
+            out,
+            [
+                1.0, 3.0, 2.0, 4.0, 5.0, 5.0, 6.0, 9.0, 10.0, 10.0, 11.0, 11.0, 12.0, 13.0, 15.0,
+                16.0
+            ]
+        );
     }
 }

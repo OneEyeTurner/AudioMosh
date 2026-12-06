@@ -1,16 +1,15 @@
 //! Core Audio process taps (macOS 14.2 and later).
 //!
 //! A `CATapDescription` mixes chosen processes, or every process but some, down to stereo. The tap
-//! is read through a private aggregate device that lists it, with an IO proc that writes the
-//! samples into the ring, resampled to 48 kHz when the aggregate device runs at another rate.
-//! `model` holds the pure rules, `convert` the real-time half, `hal` every call into Core Audio.
+//! is read through a private aggregate device that lists it, with an IO proc that hands each
+//! cycle's buffers to the shared `Convert`, which writes them into the ring at 48 kHz.
+//! `model` holds the pure rules, `hal` every call into Core Audio.
 
-mod convert;
 mod hal;
 
+use super::convert::Convert;
 use super::macos_model as model;
 use super::{AppInfo, CaptureError, CaptureTarget};
-use convert::Pipe;
 use hal::{IoState, Running, State};
 use model::{Process, app_info, supports_process_tap};
 use std::sync::Arc;
@@ -92,7 +91,7 @@ pub fn open(
     let nominal_rate = device.nominal_rate;
     let panicked = Arc::new(AtomicBool::new(false));
     let state = State::new(IoState {
-        pipe: Pipe::new(nominal_rate, ring, dropped)?,
+        convert: Convert::new(nominal_rate.round() as u32, ring, dropped)?,
         panicked: panicked.clone(),
     });
     let mut running = Running::start(device, &state)?;
