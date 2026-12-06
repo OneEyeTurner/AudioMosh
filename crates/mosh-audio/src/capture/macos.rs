@@ -15,10 +15,6 @@ pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
-pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
-    Err(CaptureError::Unsupported)
-}
-
 pub fn open(
     _target: CaptureTarget,
     _ring: rtrb::Producer<f32>,

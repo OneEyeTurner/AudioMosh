@@ -141,6 +141,12 @@ async fn run(room: Room, c: Common) -> Result<()> {
              so the call would hear this room"
         );
     }
+    if cfg!(target_os = "windows") && c.publish.contains(&args::Publish::Everything) {
+        eprintln!(
+            "warning: Windows can leave out only AudioMosh, so sharing everything also shares \
+             Discord, and the room hears the call's voices"
+        );
+    }
     let session = Session::start(room, c.output.clone().into()).await?;
     session.listen(c.listen.clone());
     for (i, p) in c.publish.iter().enumerate() {

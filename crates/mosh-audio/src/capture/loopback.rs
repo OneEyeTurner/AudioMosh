@@ -1,0 +1,344 @@
+//! The platform-independent half of Windows process-loopback capture: which audio sessions are
+//! apps, and how the captures of several processes become one stream. Windows builds it, and so
+//! do tests on every OS, so Linux runs these tests too.
+
+use super::AppInfo;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub struct Session {
+    pub pid: u32,
+    pub display_name: String,
+    pub exe: Option<String>,
+}
+
+pub fn apps(sessions: &[Session], own_pid: u32) -> Vec<AppInfo> {
+    let mut seen = HashSet::new();
+    sessions
+        .iter()
+        .filter(|s| s.pid != 0 && s.pid != own_pid && seen.insert(s.pid))
+        .map(app)
+        .collect()
+}
+
+fn app(s: &Session) -> AppInfo {
+    let file = s
+        .exe
+        .as_deref()
+        .map(|p| p.rsplit(['\\', '/']).next().unwrap_or(p))
+        .filter(|f| !f.is_empty());
+    let stem = file.map(without_exe).filter(|f| !f.is_empty());
+    // A session's name is often empty, or a resource reference such as `@%SystemRoot%\...,-202`.
+    let display = Some(s.display_name.trim()).filter(|n| !n.is_empty() && !n.starts_with('@'));
+    let name = display
+        .or(stem)
+        .map_or_else(|| format!("pid {}", s.pid), str::to_owned);
+    AppInfo {
+        node: s.pid,
+        node_name: file.map_or_else(|| name.clone(), str::to_owned),
+        binary: stem.map(str::to_owned),
+        name,
+        pid: Some(s.pid),
+    }
+}
+
+/// `Spotify.exe` is binary `Spotify`, as on Linux, where no binary has an extension.
+fn without_exe(file: &str) -> &str {
+    match file.len().checked_sub(4) {
+        Some(i) if file.is_char_boundary(i) && file[i..].eq_ignore_ascii_case(".exe") => &file[..i],
+        _ => file,
+    }
+}
+
+/// The `selected` processes to capture in include-tree mode, in order. Windows captures a
+/// process with all its descendants, so AudioMosh and its ancestors are left out, as their trees
+/// play AudioMosh's output, and so is any process inside another selected one's tree.
+pub fn roots(selected: &[u32], parents: &HashMap<u32, u32>, own_pid: u32) -> Vec<u32> {
+    // shortcut: trusts each parent pid, which Windows may have given to a new process after the
+    // parent exited. Compare creation times if a process is ever wrongly left out.
+    let lineage =
+        |pid| std::iter::successors(Some(pid), |p| parents.get(p).copied()).take(parents.len() + 1);
+    let ours: HashSet<u32> = lineage(own_pid).collect();
+    let wanted: HashSet<u32> = selected
+        .iter()
+        .copied()
+        .filter(|p| !ours.contains(p))
+        .collect();
+    selected
+        .iter()
+        .copied()
+        .filter(|&p| {
+            wanted.contains(&p) && !lineage(p).skip(1).any(|a| a != p && wanted.contains(&a))
+        })
+        .collect()
+}
+
+/// How long the mix waits for a stream that delivers nothing. A loopback delivers a packet every
+/// engine period, 10 ms on most hardware.
+pub const SILENCE_WAIT_MS: u64 = 50;
+const MAX_QUEUED: usize = 48_000 * 2;
+
+#[derive(Default)]
+struct Stream {
+    queued: VecDeque<f32>,
+    last_data_ms: Option<u64>,
+    ended: bool,
+}
+
+/// All the streams run on the same audio engine clock, so they need no resampling and only line
+/// up by waiting. No doc promises that a loopback keeps delivering while its app is silent, so a
+/// stream that delivers nothing for `SILENCE_WAIT_MS` stops being waited for.
+pub struct Mixer {
+    streams: Vec<Stream>,
+}
+
+impl Mixer {
+    pub fn new(streams: usize) -> Self {
+        Self {
+            streams: (0..streams).map(|_| Stream::default()).collect(),
+        }
+    }
+
+    pub fn push(&mut self, i: usize, samples: &[f32], now_ms: u64) {
+        assert!(samples.len().is_multiple_of(2), "whole stereo frames");
+        if samples.is_empty() {
+            return;
+        }
+        let s = &mut self.streams[i];
+        s.last_data_ms = Some(now_ms);
+        s.queued.extend(samples);
+        if let Some(excess) = s.queued.len().checked_sub(MAX_QUEUED) {
+            // shortcut: a stream that outruns the others by over a second loses its oldest
+            // samples, which only happens if their clocks disagree. Resample if that ever shows.
+            s.queued.drain(..excess.next_multiple_of(2));
+        }
+    }
+
+    pub fn end(&mut self, i: usize) {
+        self.streams[i].ended = true;
+    }
+
+    pub fn mix(&mut self, now_ms: u64, out: &mut Vec<f32>) -> usize {
+        let live = |s: &Stream| {
+            !s.ended
+                && s.last_data_ms
+                    .is_some_and(|t| now_ms.saturating_sub(t) <= SILENCE_WAIT_MS)
+        };
+        let queued = |s: &Stream| s.queued.len();
+        let n = if self.streams.iter().any(live) {
+            self.streams.iter().filter(|s| live(s)).map(queued).min()
+        } else {
+            self.streams.iter().map(queued).max()
+        }
+        .unwrap_or(0);
+        let start = out.len();
+        out.resize(start + n, 0.0);
+        // shortcut: the sum is not clipped; limit it if loud apps overload the encoder.
+        for s in &mut self.streams {
+            let take = s.queued.len().min(n);
+            for (o, x) in out[start..].iter_mut().zip(s.queued.drain(..take)) {
+                *o += x;
+            }
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(pid: u32, display: &str, exe: Option<&str>) -> Session {
+        Session {
+            pid,
+            display_name: display.into(),
+            exe: exe.map(Into::into),
+        }
+    }
+
+    const OWN: u32 = 4242;
+
+    #[test]
+    fn a_session_becomes_an_app_named_by_its_executable() {
+        let s = [session(
+            100,
+            "",
+            Some(r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"),
+        )];
+        assert_eq!(
+            apps(&s, OWN),
+            [AppInfo {
+                node: 100,
+                name: "Spotify".into(),
+                node_name: "Spotify.exe".into(),
+                binary: Some("Spotify".into()),
+                pid: Some(100),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_display_name_beats_the_executable_but_a_resource_reference_does_not() {
+        let s = [
+            session(1, "  Mozilla Firefox ", Some(r"C:\ff\firefox.exe")),
+            session(
+                2,
+                r"@%SystemRoot%\System32\AudioSrv.Dll,-202",
+                Some(r"C:\a\b.EXE"),
+            ),
+        ];
+        let a = apps(&s, OWN);
+        assert_eq!(a[0].name, "Mozilla Firefox");
+        assert_eq!(a[0].binary.as_deref(), Some("firefox"));
+        assert_eq!(
+            (a[1].name.as_str(), a[1].binary.as_deref()),
+            ("b", Some("b"))
+        );
+    }
+
+    #[test]
+    fn default_exclusions_match_a_windows_app_by_binary() {
+        let a = apps(
+            &[session(9, "", Some(r"C:\Discord\app-1\Discord.exe"))],
+            OWN,
+        );
+        let t = super::super::CaptureTarget::EverythingExcept(super::super::default_exclusions());
+        assert!(super::super::selected(&a, &t, OWN).is_empty());
+    }
+
+    #[test]
+    fn a_process_we_cannot_inspect_still_gets_a_name() {
+        let a = apps(&[session(7, "", None)], OWN);
+        assert_eq!(a[0].name, "pid 7");
+        assert_eq!(a[0].node_name, "pid 7");
+        assert_eq!(a[0].binary, None);
+        let b = apps(&[session(8, "Game", None)], OWN);
+        assert_eq!((b[0].name.as_str(), b[0].binary.as_deref()), ("Game", None));
+    }
+
+    #[test]
+    fn system_sounds_and_audiomosh_are_not_apps_and_a_process_lists_once() {
+        let s = [
+            session(0, "System Sounds", None),
+            session(OWN, "AudioMosh", Some(r"C:\mosh\audiomosh.exe")),
+            session(5, "A", Some(r"C:\a.exe")),
+            session(5, "A again", Some(r"C:\a.exe")),
+            session(6, "B", Some(r"C:\b.exe")),
+        ];
+        let pids: Vec<_> = apps(&s, OWN).iter().map(|a| a.node).collect();
+        assert_eq!(pids, [5, 6]);
+    }
+
+    #[test]
+    fn audiomosh_and_its_ancestors_are_never_captured() {
+        // explorer 10 > terminal 20 > AudioMosh, and Spotify 30 elsewhere.
+        let parents = HashMap::from([(OWN, 20), (20, 10), (30, 1)]);
+        assert_eq!(roots(&[10, 20, OWN, 30], &parents, OWN), [30]);
+    }
+
+    #[test]
+    fn a_process_inside_another_selected_tree_is_captured_once() {
+        // 31 and its child 32 run under 30.
+        let parents = HashMap::from([(OWN, 1), (31, 30), (32, 31), (40, 1)]);
+        assert_eq!(roots(&[32, 30, 40, 31], &parents, OWN), [30, 40]);
+    }
+
+    #[test]
+    fn a_sibling_of_audiomosh_is_captured_though_their_parent_is_refused() {
+        // The terminal 20 started both AudioMosh and app 21.
+        let parents = HashMap::from([(OWN, 20), (21, 20)]);
+        assert_eq!(roots(&[20, 21], &parents, OWN), [21]);
+    }
+
+    #[test]
+    fn a_parent_loop_ends_the_walk() {
+        // Pid 0 is its own parent, and a reused pid can close a loop.
+        let parents = HashMap::from([(OWN, 0), (0, 0), (7, 8), (8, 7), (9, 0)]);
+        assert_eq!(roots(&[7, 9], &parents, OWN), [7, 9]);
+    }
+
+    fn mixed(m: &mut Mixer, now_ms: u64) -> Vec<f32> {
+        let mut out = Vec::new();
+        assert_eq!(m.mix(now_ms, &mut out), out.len());
+        out
+    }
+
+    #[test]
+    fn simultaneous_streams_are_summed_sample_by_sample() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[0.1, 0.2, 0.3, 0.4], 0);
+        m.push(1, &[1.0, 2.0, 3.0, 4.0], 0);
+        assert_eq!(mixed(&mut m, 1), [1.1, 2.2, 3.3, 4.4]);
+        assert!(mixed(&mut m, 2).is_empty());
+    }
+
+    #[test]
+    fn the_mix_waits_for_the_slower_live_stream_and_keeps_the_rest() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[1.0, 1.0, 2.0, 2.0], 0);
+        m.push(1, &[10.0, 10.0], 0);
+        assert_eq!(mixed(&mut m, 1), [11.0, 11.0]);
+        m.push(1, &[20.0, 20.0], 5);
+        assert_eq!(mixed(&mut m, 6), [22.0, 22.0]);
+    }
+
+    #[test]
+    fn a_stream_that_has_not_delivered_yet_holds_nothing_back() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[1.0, 1.0], 0);
+        assert_eq!(mixed(&mut m, 0), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_silent_stream_is_waited_for_only_so_long_and_rejoins_with_its_data() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[1.0, 1.0], 0);
+        m.push(1, &[1.0, 1.0], 0);
+        assert_eq!(mixed(&mut m, 0), [2.0, 2.0]);
+        m.push(0, &[1.0, 1.0], 20);
+        assert!(mixed(&mut m, 20).is_empty(), "still waiting for stream 1");
+        m.push(0, &[1.0, 1.0], 55);
+        assert_eq!(mixed(&mut m, 55), [1.0, 1.0, 1.0, 1.0]);
+        m.push(0, &[1.0, 1.0], 60);
+        m.push(1, &[5.0, 5.0], 60);
+        assert_eq!(mixed(&mut m, 60), [6.0, 6.0]);
+    }
+
+    #[test]
+    fn an_ended_stream_plays_what_it_queued_and_then_nobody_waits_for_it() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[1.0, 1.0], 0);
+        m.push(1, &[10.0, 10.0, 10.0, 10.0], 0);
+        m.end(0);
+        assert_eq!(mixed(&mut m, 1), [11.0, 11.0, 10.0, 10.0]);
+        m.push(1, &[10.0, 10.0], 2);
+        assert_eq!(mixed(&mut m, 2), [10.0, 10.0]);
+    }
+
+    #[test]
+    fn when_every_stream_has_ended_the_rest_is_flushed() {
+        let mut m = Mixer::new(2);
+        m.push(0, &[1.0, 1.0], 0);
+        m.push(1, &[2.0, 2.0, 2.0, 2.0], 0);
+        m.end(0);
+        m.end(1);
+        assert_eq!(mixed(&mut m, 1), [3.0, 3.0, 2.0, 2.0]);
+    }
+
+    #[test]
+    fn a_stream_that_outruns_the_rest_by_over_a_second_drops_its_oldest_frames() {
+        let mut m = Mixer::new(2);
+        m.push(1, &[0.0, 0.0], 0);
+        for k in 0..=100 {
+            m.push(0, &[k as f32; 2 * 960], 0);
+        }
+        let queued = m.streams[0].queued.len();
+        assert!(queued <= MAX_QUEUED && queued.is_multiple_of(2), "{queued}");
+        assert_eq!(*m.streams[0].queued.back().unwrap(), 100.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "whole stereo frames")]
+    fn half_a_frame_is_refused() {
+        Mixer::new(1).push(0, &[1.0], 0);
+    }
+}

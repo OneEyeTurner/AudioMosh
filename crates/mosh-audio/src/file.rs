@@ -16,7 +16,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use thiserror::Error;
 
-use crate::receive::RATE_RANGE;
+use crate::resample::RATE_RANGE;
 
 const RESAMPLE_CHUNK: usize = 1024;
 const TITLE_FALLBACK: &str = "untitled";
