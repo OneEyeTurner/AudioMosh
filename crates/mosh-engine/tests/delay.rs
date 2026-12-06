@@ -35,13 +35,15 @@ async fn burst_delay_is_inside_the_playout_target() {
     // Wait for the guest to subscribe to the stage before the first sound.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let sends = tokio::task::block_in_place(|| {
+    let frames = (BURSTS + 1) * SAMPLE_RATE as u64 / FRAME;
+    let (sends, sender_late) = tokio::task::block_in_place(|| {
         let room = host.room();
         let mut sender = Sender::new(rand::random());
         let mut onsets = Vec::new();
+        let mut late = Duration::ZERO;
         let start = Instant::now();
         let mut frame = vec![0.0; FRAME_LEN];
-        for n in 0..(BURSTS + 1) * SAMPLE_RATE as u64 / FRAME {
+        for n in 0..frames {
             let due = start + Duration::from_millis(20) * n as u32;
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             let first = n * FRAME;
@@ -61,9 +63,12 @@ async fn burst_delay_is_inside_the_playout_target() {
                 // wakes late sends it late, and the receiver's buffer absorbs the wait.
                 onsets.push(due);
             }
-            sender.push(&frame, |seq, p| room.send_audio(SourceId(1), seq, p));
+            sender.push(&frame, |seq, p| {
+                late += Instant::now().saturating_duration_since(due);
+                room.send_audio(SourceId(1), seq, p);
+            });
         }
-        onsets
+        (onsets, late.as_secs_f64() * 1000.0 / frames as f64)
     });
     tokio::time::sleep(Duration::from_millis(600)).await;
     let streams = guest.stats().streams;
@@ -84,11 +89,17 @@ async fn burst_delay_is_inside_the_playout_target() {
         delays.push(((from + at) as f64 / wavcheck::RATE - (sent - t0).as_secs_f64()) * 1000.0);
     }
     println!(
-        "delay per burst (ms): {delays:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
+        "delay per burst (ms): {delays:.1?}, sender {sender_late:.1} ms late on average, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
     );
     std::fs::remove_file(path).unwrap();
     assert_eq!(delays.len() as u64, BURSTS);
+    // Drift correction holds the queue at the target, not the delay, so a sender that runs late on
+    // average adds that lateness to the delay, up to 5 ms more per second. This thread's 20 ms
+    // sleeps wake 20 to 50 ms late on average on a macOS runner.
     for d in &delays {
-        assert!((150.0..=250.0).contains(d), "{d} ms");
+        assert!(
+            (150.0..=250.0 + sender_late).contains(d),
+            "{d} ms, sender {sender_late:.1} ms late on average"
+        );
     }
 }
