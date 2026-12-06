@@ -239,6 +239,16 @@ struct DoorEntry {
 }
 
 impl DoorList {
+    /// Whether `peer` may come back on its key alone now, whatever token it brings: a member, a
+    /// device the host vouched for, or one whose link still admits it. A host answers a fail-over
+    /// probe only from such a key.
+    pub fn may_rejoin(&self, peer: &PeerId, now_ms: u64) -> bool {
+        let now = now_ms.max(self.clock);
+        self.devices
+            .iter()
+            .any(|(d, until)| d == peer && until.is_none_or(|u| now < u))
+    }
+
     /// `Err(Unknown)`: close the connection without a word. Another `Err`: send that refusal.
     /// `Ok`: hand the connection to the actor. Compares against every token in constant time,
     /// with no early exit.
@@ -250,11 +260,7 @@ impl DoorList {
                 found = Some(e);
             }
         }
-        if self
-            .devices
-            .iter()
-            .any(|(d, until)| d == peer && until.is_none_or(|u| now < u))
-        {
+        if self.may_rejoin(peer, now) {
             return Ok(());
         }
         let e = found.ok_or(Refusal::Unknown)?;

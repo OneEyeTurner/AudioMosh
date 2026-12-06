@@ -274,7 +274,8 @@ impl Queue {
 /// The queue source stays published from one of my tracks to the next, so the stage never leaves
 /// it between them.
 async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc<Notify>) {
-    let me = room.me();
+    let peer = room.peer();
+    let mut me = room.me();
     let mut state = room.state();
     let sender = Arc::new(Mutex::new(Sender::new(rand::random())));
     let mut playing: Option<(u32, Worker)> = None;
@@ -284,11 +285,31 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
     loop {
         let (orphans, head, sources_full) = {
             let s = state.borrow_and_update();
-            let sources_full = s.members.get(&me).is_some_and(|m| {
-                m.sources.len() >= MAX_SOURCES_PER_MEMBER
-                    && !m.sources.contains_key(&SourceId::QUEUE)
-            });
-            (files.sync(&s, me), files.head(&s, me), sources_full)
+            // My index comes from the snapshot it is read with, so the two always agree.
+            let found = s
+                .members
+                .iter()
+                .find(|(_, m)| m.peer == peer)
+                .map(|(&i, _)| i);
+            if let Some(now) = found
+                && now != me
+            {
+                // A host that stepped down rejoins under a new index. Its entries left with it,
+                // and an entry at its old index is another member's.
+                me = now;
+                files.lock().my_paths.clear();
+                label = None;
+            }
+            match found {
+                Some(_) => {
+                    let sources_full = s.members.get(&me).is_some_and(|m| {
+                        m.sources.len() >= MAX_SOURCES_PER_MEMBER
+                            && !m.sources.contains_key(&SourceId::QUEUE)
+                    });
+                    (files.sync(&s, me), files.head(&s, me), sources_full)
+                }
+                None => (Vec::new(), Head::NotMine, false),
+            }
         };
         for id in orphans {
             room.intent(Intent::RemoveQueued(id));

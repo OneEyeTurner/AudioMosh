@@ -56,6 +56,8 @@ pub struct MemberView {
     pub peer_short: String,
     pub sources: Vec<SourceView>,
     pub vote: Option<KeyView>,
+    /// The connection dropped and the host keeps the member's place while it reconnects.
+    pub away: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -208,6 +210,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                     })
                     .collect(),
                 vote: m.vote.map(Into::into),
+                away: m.is_away(),
             })
             .collect(),
         queue: s

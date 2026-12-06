@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
 import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
 import { EMPTY_INBOX, INVALID_LINK, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
+import { hostChangedText, iso } from "./notice";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -21,12 +22,6 @@ const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
 const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-// First strong isolate and pop directional isolate, built from code points so no bidi
-// control sits in the source.
-const FSI = String.fromCodePoint(0x2068);
-const PDI = String.fromCodePoint(0x2069);
-/** Bidi-isolates a peer's name inside a sentence. */
-const iso = (name: string) => FSI + name + PDI;
 /** Whether `v` is older than `cur`: snapshots order by (term, epoch). */
 const older = (v: RoomView, cur: RoomView) => v.term < cur.term || (v.term === cur.term && v.epoch < cur.epoch);
 
@@ -38,6 +33,8 @@ class RoomStore {
   inbox = $state<InboxView>(EMPTY_INBOX);
   #inboxAt = 0;
   #lapseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The connection to the host dropped, and the room is being looked for. */
+  reconnecting = $state(false);
   copied = $state(false);
   leaving = $state(false);
 
@@ -142,7 +139,11 @@ class RoomStore {
       hostChanged: (e) => {
         if (this.phase !== "room") return;
         this.ticket = e.ticket;
-        this.toast(`${iso(e.from)} left. ${e.toMe ? "You are" : `${iso(e.to)} is`} hosting now.`, "info");
+        this.reconnecting = false;
+        this.toast(hostChangedText(e), "info");
+      },
+      reconnecting: (on) => {
+        if (this.phase === "room") this.reconnecting = on;
       },
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
       handoff: (e) => {
@@ -470,6 +471,7 @@ class RoomStore {
     this.fetching = null;
     this.linkError = this.linkAdded = "";
     this.ticket = "";
+    this.reconnecting = false;
     this.copied = false;
     this.listen = { kind: "stage" };
     this.soloPick = null;
