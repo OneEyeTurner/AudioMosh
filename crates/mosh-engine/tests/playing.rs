@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -262,17 +263,55 @@ async fn a_new_host_hears_every_members_song_again() {
     let k = key(b.me(), 1);
     b.set_playing(SourceId(1), Some(song("Still on"))).unwrap();
     wait_playing(&a, |s| s.contains_key(&k)).await;
+    wait_playing(&b, |s| s.contains_key(&k)).await;
+    // What each showed under the old host. A song heard again is a new allocation.
+    let before: Vec<Arc<Playing>> = [&a, &b]
+        .iter()
+        .map(|r| r.playing().borrow()[&k].clone())
+        .collect();
     let old = host.me();
     host.leave().await;
     // ann joined first, so she takes over, and bo restates his share and its song.
     wait_state(&a, |s| s.host == a.me() && !s.members.contains_key(&old)).await;
-    for room in [&a, &b] {
+    for (room, before) in [&a, &b].into_iter().zip(before) {
         let shown = tokio::time::timeout(Duration::from_secs(8), async {
             let mut rx = room.playing();
-            rx.wait_for(|s| s.contains_key(&k)).await.unwrap().clone()
+            let again = |s: &Shown| s.get(&k).is_some_and(|p| !Arc::ptr_eq(p, &before));
+            rx.wait_for(again).await.unwrap().clone()
         })
         .await
         .expect("the song did not come back after the host change");
         assert_eq!(title(&shown, k), Some("Still on"));
     }
+}
+
+#[tokio::test]
+async fn a_flood_of_songs_waits_at_the_host_and_the_last_still_lands() {
+    let (host, ticket) = host().await;
+    let a = sharer(&host, &ticket, "ann").await;
+    let k = key(a.me(), 1);
+    let start = Instant::now();
+    for n in 0..40 {
+        a.set_playing(SourceId(1), Some(song(&format!("song {n}"))))
+            .unwrap();
+    }
+    a.set_playing(SourceId(1), Some(song("last"))).unwrap();
+    let shown = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut rx = host.playing();
+        rx.wait_for(|s| title(s, k) == Some("last"))
+            .await
+            .unwrap()
+            .clone()
+    })
+    .await
+    .expect("the last song never landed");
+    assert_eq!(title(&shown, k), Some("last"));
+    // The host reads 16 at once and then 4 a second, so the 41st waits about 6 s.
+    assert!(
+        start.elapsed() >= Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    // The flood ended no session.
+    assert!(host.state().borrow().members.contains_key(&a.me()));
 }

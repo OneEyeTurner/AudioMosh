@@ -16,7 +16,9 @@ use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::room::{
     Intent, Reject, RoomState, apply, join, leave, move_host, move_target, tick,
 };
-use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, MAX_QUEUE, parse_datagram};
+use mosh_core::wire::{
+    FrameDecoder, GuestMsg, HostMsg, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, parse_datagram,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
@@ -48,6 +50,11 @@ const MOVE_WAIT: Duration = Duration::from_secs(2);
 // enqueues back to back. 20 a second outpaces clicks and queue playback.
 const INTENT_RATE: f64 = 20.0;
 const INTENT_BURST: f64 = MAX_QUEUE as f64 + 50.0;
+// A member's watcher sends a song at most every 2 s for each of its shares, and all of them at
+// once to a new host. Faster songs wait at the reader, so none is lost and no guest can fill the
+// command queue with art or multiply the board's limit with fresh shares.
+const SONG_RATE: f64 = MAX_SOURCES_PER_MEMBER as f64 / 2.0;
+const SONG_BURST: f64 = 2.0 * MAX_SOURCES_PER_MEMBER as f64;
 
 /// The host's own member always uses session 0. Guests start at 1.
 pub(crate) const LOCAL_SESSION: u64 = 0;
@@ -218,10 +225,11 @@ impl Actor {
         let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let now_ms = now_ms_since(self.started);
+            // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
                 _ = &mut *stop => break,
                 _ = ticker.tick() => {
+                    let now_ms = now_ms_since(self.started);
                     tick(&mut self.state, now_ms);
                     self.tick_gate();
                     self.board.tick(now_ms);
@@ -239,11 +247,11 @@ impl Actor {
                 }
                 cmd = self.cmd_rx.recv() => {
                     let Some(cmd) = cmd else { break };
-                    self.handle(cmd, now_ms);
+                    self.handle(cmd, now_ms_since(self.started));
                 }
                 cmd = self.local_rx.recv() => {
                     let Some(cmd) = cmd else { break };
-                    self.handle(cmd, now_ms);
+                    self.handle(cmd, now_ms_since(self.started));
                 }
             }
             self.board.retain(&self.state);
@@ -909,6 +917,7 @@ async fn control_reader(
     session: u64,
     cmd: mpsc::Sender<HostCmd>,
 ) {
+    let mut songs = Bucket::new(SONG_RATE, SONG_BURST, Instant::now());
     loop {
         let msg = match read_msg(&mut recv, &mut dec).await {
             Ok(Some(GuestMsg::Intent(intent))) => HostCmd::Intent {
@@ -917,12 +926,17 @@ async fn control_reader(
                 intent,
             },
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
-            Ok(Some(GuestMsg::Playing(source, playing))) => HostCmd::Playing {
-                who,
-                session,
-                source,
-                playing,
-            },
+            Ok(Some(GuestMsg::Playing(source, playing))) => {
+                while !songs.take(Instant::now()) {
+                    tokio::time::sleep(Duration::from_secs_f64(1.0 / SONG_RATE)).await;
+                }
+                HostCmd::Playing {
+                    who,
+                    session,
+                    source,
+                    playing,
+                }
+            }
             // Bye, a repeated Hello, a decode error or a closed stream all end the session.
             _ => break,
         };
@@ -995,7 +1009,6 @@ async fn control_writer(
     let mut sent = HashMap::new();
     loop {
         let msgs = tokio::select! {
-            biased;
             changed = state_rx.changed() => {
                 if changed.is_err() { break }
                 vec![HostMsg::State(state_rx.borrow_and_update().clone())]
@@ -1008,12 +1021,13 @@ async fn control_writer(
             },
             changed = playing_rx.changed() => {
                 if changed.is_err() { break }
-                // The state may have changed after the poll above: it still goes first.
+                // The actor publishes a state before the songs it allows, so a state read after
+                // the songs lists every share they name. It goes first when it is new.
+                let now = playing_rx.borrow_and_update().clone();
                 let mut msgs = Vec::new();
                 if state_rx.has_changed().unwrap_or(false) {
                     msgs.push(HostMsg::State(state_rx.borrow_and_update().clone()));
                 }
-                let now = playing_rx.borrow_and_update().clone();
                 msgs.extend(playing_changes(&mut sent, &now));
                 msgs
             }

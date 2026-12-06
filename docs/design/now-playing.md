@@ -37,11 +37,11 @@ It adds a variant to both enums. A peer on the old protocol cannot decode it and
 |---|---|
 | `title` | 1 to 128 characters that pass `text_ok`, as a queue title |
 | `artist` | empty, or 1 to 128 characters that pass `text_ok` |
-| `art` | at most 24 KiB, and a JPEG of at most 128 × 128 pixels: SOI first; a baseline (SOF0) or progressive (SOF2) frame with 8-bit samples and 1 or 3 components, before the first scan; EOI last |
+| `art` | at most 24 KiB, and a JPEG of at most 128 × 128 pixels, checked marker by marker to the end: SOI first; one baseline (SOF0) or progressive (SOF2) frame with 8-bit samples and 1 or 3 components, before the first scan; only DQT, DHT, DRI, APPn and COM segments and scans around it, so no second frame and no DNL; EOI as the last two bytes |
 
 A frame that breaks a limit is a protocol error, like any other. There is no URL or path field, and the art check refuses anything that is not a JPEG, so a URL, a path, a `data:` URL or another image format cannot pass. `Room::set_playing` runs the same check before it sends, because the host would drop a sender over it.
 
-**Art at the receiver.** The JPEG check reads structure, not the compressed data. Before the art reaches the webview, the app decodes it with a pure Rust decoder (`image`, through `zune-jpeg`) and encodes it again, so the platform's image decoder only ever reads JPEGs that AudioMosh wrote. Art that does not decode is dropped and the song shows without it.
+**Art at the receiver.** The JPEG check reads every marker but not the compressed data inside a scan. Before the art reaches the webview, the app decodes it with a pure Rust decoder (`image`, through `zune-jpeg`), with its size limit set to 128 × 128 so a decoder that reads a size the check missed allocates nothing large, and encodes it again, so the platform's image decoder only ever reads JPEGs that AudioMosh wrote. Art that does not decode is dropped and the song shows without it.
 
 **No peer ever makes a member fetch anything.** A song carries no URL, and the receiving side never resolves one. The only fetch is the sharer's own, below.
 
@@ -50,12 +50,12 @@ A frame that breaks a limit is a protocol error, like any other. There is no URL
 The host keeps a `Board` (`mosh_core::playing`, pure, time as `now_ms`):
 
 - It takes a song only from the share's owner: the key is the sender's index from its connection and the source it names. The room must list that source, and it must be a live share, not the queue source, whose title is its queue entry already.
-- **Rate limit.** A share changes what it shows at most once per 2 s (`MIN_GAP_MS`). A song that comes sooner waits, and a newer one replaces it, so the last one always lands, at most 2 s late. A clear waits like any change, and a share that cleared waits before it shows again. An update equal to what shows changes nothing.
+- **Rate limit.** A share changes what it shows at most once per 2 s (`MIN_GAP_MS`). A song that comes sooner waits, and a newer one replaces it, so the last one always lands, at most 2 s and one host tick (250 ms) late. The host reads the clock when each command or tick wakes it. A clear waits like any change, and a share that cleared waits before it shows again. An update equal to what shows changes nothing.
 - A share the room stops listing, or a member who leaves, takes its song along at once.
 
-The board publishes `BTreeMap<StreamKey, Arc<Playing>>` on a watch, beside the state. Each guest's writer sends `Welcome`, then every song that shows, then each change. It tells changes apart by allocation, since the board makes a new `Arc` for each. A slow guest skips songs it had no time for, as it skips snapshots, and only the newest goes out. The writer always sends a pending snapshot before a song, so a guest never hears of a song before the state that lists its share.
+The board publishes `BTreeMap<StreamKey, Arc<Playing>>` on a watch, beside the state. Each guest's writer sends `Welcome`, then every song that shows, then each change. It tells changes apart by allocation, since the board makes a new `Arc` for each. A slow guest skips songs it had no time for, as it skips snapshots, and only the newest goes out. The actor publishes a state before the songs it allows. The writer reads the songs first and then checks for a newer state, which it sends ahead of them, so a guest never hears of a song before the state that lists its share. Reading in the other order would leave a gap in which the actor could publish both, and the guest would drop a song the writer counts as sent.
 
-**Cost.** One change costs each listener one frame of at most about 25 KiB, and with the limit a share sends at most one every 2 s. A track changes every few minutes, so an honest room costs nearly nothing. A hostile member with 8 shares that change every 2 s costs each listener about 100 KiB/s, which the host's per-connection send window (512 KiB) caps for a listener that falls behind.
+**Cost.** One change costs each listener one frame of at most about 25 KiB, and with the limit a share sends at most one every 2 s. A track changes every few minutes, so an honest room costs nearly nothing. The board limits each share, and a guest could make fresh shares to dodge it, so the host also reads at most 4 songs a second from each guest, after a burst of 16: 8 shares that each change every 2 s. Later songs wait at the guest's reader, so none is lost, and the command queue never fills with art faster than the actor drains it. So a hostile member costs each listener at most about 100 KiB/s after a burst of about 400 KiB, which the host's per-connection send window (512 KiB) caps for a listener that falls behind.
 
 ## The guest
 
@@ -106,9 +106,9 @@ The rule that matters is the last one in the problem: never report a player the 
 
 ## Tests
 
-- `mosh_core::playing`: the limits, the JPEG check (sizes, frame types, truncation, bad lengths, a scan before the frame), URLs, paths and other formats refused, and the board's rate limit, held updates, clears and pruning.
+- `mosh_core::playing`: the limits, the JPEG check (sizes, frame types, truncation, bad lengths, a scan before the frame, a second frame or DNL, data after EOI, restarts and tables between scans), URLs, paths and other formats refused, and the board's rate limit, held updates, clears and pruning.
 - `mosh_core::wire`: both messages round-trip, and every over-limit song is refused both ways.
-- `mosh-engine` on loopback (`tests/playing.rs`): a song reaches every member with its art and clears, the host's own song reaches guests, one change per 2 s with the last one landing, unpublishing and leaving clear at once, a late joiner gets every song, songs for unlisted or queue shares are dropped, an over-limit song ends the sender's session, and a new host hears every song again.
+- `mosh-engine` on loopback (`tests/playing.rs`): a song reaches every member with its art and clears, the host's own song reaches guests, one change per 2 s with the last one landing, unpublishing and leaving clear at once, a late joiner gets every song, songs for unlisted or queue shares are dropped, an over-limit song ends the sender's session, a flood of songs waits at the host and the last still lands, and a new host hears every song again (a new allocation, not the old entry).
 - The readers: matching players to shares and parsing what each OS returns, against fakes on every OS. The Linux reader against a fake MPRIS player on a private D-Bus daemon. Live tests against real players are `#[ignore]` and play no sound.
 
 ## What ships and what follows

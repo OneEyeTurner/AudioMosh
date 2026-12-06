@@ -2,7 +2,8 @@
 //!
 //! The sharer reads it from its own player, cleans the text with `wire::clean_text` and
 //! re-encodes the art. Every receiver checks [`check`] at the wire boundary, so nothing here is
-//! ever a URL or a path: art is the bytes of a small baseline or progressive JPEG and nothing else.
+//! ever a URL or a path: art is bytes whose markers are those of a small baseline or progressive
+//! JPEG, which the receiver decodes with a size limit before it shows them.
 //! The host keeps one [`Board`] of what each share shows and lets each share change it at most
 //! once per [`MIN_GAP_MS`]. See `docs/design/now-playing.md`.
 
@@ -67,18 +68,23 @@ pub fn may_carry(source: SourceId) -> bool {
     source != SourceId::QUEUE
 }
 
-/// The width and height of a JPEG that has the shape every decoder reads: it starts with SOI,
-/// its frame is baseline (SOF0) or progressive (SOF2) with 8-bit samples and one or three
-/// components, the frame comes before the first scan, and the data ends with EOI. `None` for
-/// anything else: a URL, a path, another image format, or a JPEG cut short.
+/// The width and height of a JPEG whose markers have the shape every decoder reads, and only
+/// that shape: SOI, then only tables (DQT, DHT), restart intervals (DRI), application data
+/// (APPn) and comments around one frame and its scans, then EOI as the last two bytes. The frame
+/// is baseline (SOF0) or progressive (SOF2) with 8-bit samples and one or three components, and
+/// comes before the first scan. `None` for anything else: a URL, a path, another image format, a
+/// JPEG cut short, data after EOI, or a second frame or DNL that could change the size.
 ///
-/// This checks the structure, not the compressed data. The receiver decodes and re-encodes the
-/// art before any image decoder of the platform sees it.
+/// This checks the markers, not the compressed data inside a scan. The receiver decodes the art
+/// with a [`MAX_ART_SIDE`] limit and re-encodes it before any image decoder of the platform sees
+/// it.
 pub fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
-    if !b.starts_with(&[0xFF, 0xD8]) || !b.ends_with(&[0xFF, 0xD9]) || b.len() < 4 {
+    if !b.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
     let mut at = 2;
+    let mut size = None;
+    let mut scanned = false;
     loop {
         if *b.get(at)? != 0xFF {
             return None;
@@ -90,30 +96,51 @@ pub fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
         let marker = *b.get(at)?;
         at += 1;
         match marker {
-            // Standalone markers carry no length.
-            0x01 | 0xD0..=0xD7 => continue,
-            // A second SOI, EOI or a scan before the frame.
-            0xD8 | 0xD9 | 0xDA | 0x00 => return None,
-            _ => {}
+            0xD9 => return (scanned && at == b.len()).then_some(size?),
+            // SOF0, SOF2, DHT, SOS, DQT, DRI, APPn and COM. Every other marker, among them the
+            // other frame types, DNL, a second SOI or a stray restart, ends the check.
+            0xC0 | 0xC2 | 0xC4 | 0xDA | 0xDB | 0xDD | 0xE0..=0xEF | 0xFE => {}
+            _ => return None,
         }
         let len = usize::from(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]));
-        let body = b.get(at + 2..at.checked_add(len)?)?;
+        let body = b.get(at.checked_add(2)?..at.checked_add(len)?)?;
+        at += len;
         match marker {
             0xC0 | 0xC2 => {
                 let [precision, h0, h1, w0, w1, comps, ..] = *body else {
                     return None;
                 };
                 let (h, w) = (u16::from_be_bytes([h0, h1]), u16::from_be_bytes([w0, w1]));
-                let ok = precision == 8
+                let ok = size.is_none()
+                    && !scanned
+                    && precision == 8
                     && h > 0
                     && w > 0
                     && matches!(comps, 1 | 3)
                     && body.len() == 6 + 3 * usize::from(comps);
-                return ok.then_some((w, h));
+                if !ok {
+                    return None;
+                }
+                size = Some((w, h));
             }
-            // Every other frame type: lossless, hierarchical, arithmetic coded, or 12-bit.
-            0xC1 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => return None,
-            _ => at += len,
+            0xDA => {
+                size?;
+                scanned = true;
+                at = scan_end(b, at)?;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Where the compressed data that starts at `at` ends: the 0xFF of the next marker. Inside it,
+/// 0xFF 0x00 is a 0xFF byte and 0xFF 0xD0 to 0xD7 are restart markers.
+fn scan_end(b: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let ff = at + b.get(at..)?.iter().position(|&x| x == 0xFF)?;
+        match *b.get(ff + 1)? {
+            0x00 | 0xD0..=0xD7 => at = ff + 2,
+            _ => return Some(ff),
         }
     }
 }
@@ -328,6 +355,72 @@ mod tests {
         let mut b = good.clone();
         b[2] = 0x00;
         assert_eq!(jpeg_size(&b), None);
+    }
+
+    /// `good` with `seg` put in just before its EOI, after the scan.
+    fn before_eoi(good: &[u8], seg: &[u8]) -> Vec<u8> {
+        let mut b = good.to_vec();
+        b.splice(b.len() - 2..b.len() - 2, seg.iter().copied());
+        b
+    }
+
+    #[test]
+    fn nothing_after_the_frame_may_change_its_size_or_hide_data() {
+        let good = jpeg(0xC0, 64, 64, 3);
+        // A URL where a segment should be.
+        let mut b = good[..good.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap()].to_vec();
+        b.extend(b"https://evil.example/<script>");
+        b.extend([0xFF, 0xD9]);
+        assert_eq!(jpeg_size(&b), None);
+        // A second frame, before or after the scan, and DNL, which redefines the height.
+        let huge = [
+            0xFF, 0xC0, 0x00, 0x11, 8, 0xFF, 0xFF, 0xFF, 0xFF, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11,
+            0,
+        ];
+        assert_eq!(jpeg_size(&before_eoi(&good, &huge)), None);
+        let mut b = good.clone();
+        b.splice(2..2, huge);
+        assert_eq!(jpeg_size(&b), None);
+        assert_eq!(
+            jpeg_size(&before_eoi(&good, &[0xFF, 0xDC, 0x00, 0x04, 0xFF, 0xFF])),
+            None
+        );
+        // Other markers that have no place in a plain JPEG.
+        for m in [0x01, 0xC8, 0xCC, 0xD8, 0xDE, 0xDF, 0xF0, 0xFD] {
+            assert_eq!(
+                jpeg_size(&before_eoi(&good, &[0xFF, m, 0x00, 0x02])),
+                None,
+                "{m:#x}"
+            );
+        }
+        // A restart marker outside a scan.
+        let mut b = good.clone();
+        b.splice(2..2, [0xFF, 0xD0]);
+        assert_eq!(jpeg_size(&b), None);
+        // Anything after EOI, and a scan that never ends.
+        let mut b = good.clone();
+        b.extend(b"https://evil.example/");
+        assert_eq!(jpeg_size(&b), None);
+        let mut b = good.clone();
+        b.extend([0xFF, 0xD9]);
+        assert_eq!(jpeg_size(&b), None);
+        let mut b = good[..good.len() - 2].to_vec();
+        b.extend([0x00, 0x00]);
+        assert_eq!(jpeg_size(&b), None);
+    }
+
+    #[test]
+    fn scans_with_restarts_tables_between_and_fill_bytes_pass() {
+        let good = jpeg(0xC2, 16, 16, 3);
+        // Restart markers and stuffed bytes inside the data, then a second scan after a table,
+        // as a progressive JPEG has, with fill bytes before markers.
+        let mut more = vec![0xFF, 0xD0, 0x01, 0xFF, 0x00, 0xFF, 0xD7, 0x02, 0xFF, 0xFF];
+        more.extend([0xFF, 0xC4, 0x00, 0x04, 0x00, 0x00]);
+        more.extend([
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x77,
+        ]);
+        more.extend([0xFF, 0xFE, 0x00, 0x03, b'x']);
+        assert_eq!(jpeg_size(&before_eoi(&good, &more)), Some((16, 16)));
     }
 
     #[test]

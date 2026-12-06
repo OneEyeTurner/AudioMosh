@@ -321,7 +321,9 @@ impl Room {
     /// Says what one of this member's live shares plays now, or `None` to show nothing. The host
     /// shows a change at most every 2 s per share, the last one always, and drops it for a source
     /// the room does not list. Every new host hears it again. Refuses a song outside the wire's
-    /// limits, which the host would take for a protocol error, and the queue source.
+    /// limits, which the host would take for a protocol error, and the queue source. Errs too when
+    /// a guest's command queue is full: the host has not heard it then, so the caller says it
+    /// again later.
     pub fn set_playing(&self, source: SourceId, song: Option<Playing>) -> Result<(), &'static str> {
         if !playing::may_carry(source) {
             return Err("the queue source carries no song");
@@ -345,7 +347,9 @@ impl Room {
                 });
             }
             Link::Guest { cmd, .. } => {
-                let _ = cmd.try_send(GuestMsg::Playing(source, song));
+                if cmd.try_send(GuestMsg::Playing(source, song)).is_err() {
+                    return Err("the room is busy");
+                }
             }
             Link::Down => {}
         }
@@ -609,6 +613,10 @@ impl Driver {
                 from,
             } => Ready::Host(Box::new(self.host(state, started, vouched, from))),
             Next::Guest(c) => {
+                // Each host shows its own board, which starts empty. Cleared before `replay` is
+                // taken, so a caller that holds a borrow of `playing` while it calls in cannot
+                // deadlock with this.
+                self.playing_tx.send_replace(Shown::new());
                 let replay = self.shared.replay();
                 let (cmd, cmd_rx) = mpsc::channel(CMD_QUEUE);
                 let _ = cmd.try_send(GuestMsg::Subscribe(replay.subs.clone()));
@@ -618,8 +626,6 @@ impl Driver {
                 for (source, song) in replay.songs() {
                     let _ = cmd.try_send(GuestMsg::Playing(source, Some(song)));
                 }
-                // Each host shows its own board, which starts empty.
-                self.playing_tx.send_replace(Shown::new());
                 tokio::spawn(guest::datagram_reader(
                     c.conn.clone(),
                     self.audio_tx.clone(),
