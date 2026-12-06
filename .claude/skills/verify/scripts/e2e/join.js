@@ -1,0 +1,25 @@
+// The app joins a `mosh host --publish tone:440` room. MOSH_E2E_OUTPUT records what it plays.
+// verify.sh replaces __TICKET__ in a private copy that it deletes after the run.
+(async () => {
+  try {
+    await wait("name-input");
+    if (await refuseDuringDiscordShare()) return;
+    await report("LOBBY");
+    await sleep(1500);
+    await type("name-input", "tester");
+    await type("ticket-input", "__TICKET__");
+    await click("join-button");
+    await wait("member-0", 30000);
+    await report("JOINED");
+    await sleep(8000);
+    const st = await invoke("stats");
+    await report("STATS " + JSON.stringify({ rx: st.packetsReceived, underruns: st.underruns, streams: st.streams.length, lost: st.streams.map((s) => s.lost) }));
+    await report("UI in=" + q("stat-in").textContent.trim() + " underruns=" + q("stat-underruns").textContent.trim() + " stage=" + q("stage-card").dataset.state);
+    await report("READY");
+    await sleep(2000);
+    await click("leave-button");
+    await wait("name-input");
+    await report("LEFT");
+    await report("EXIT 0");
+  } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
+})();
