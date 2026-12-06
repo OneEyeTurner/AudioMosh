@@ -4,7 +4,7 @@
 //! playback device). Two tasks do the rest: one reads audio from the room and hands it to the
 //! output, one keeps the subscription set in step with the listen mode and the room state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -240,7 +240,8 @@ impl Sink {
 }
 
 /// Renders 10 ms blocks on a monotonic clock from `start`, so the file has real time in it,
-/// silence included.
+/// silence included. Each block gets the commands that arrived by its time, so a thread that fell
+/// behind renders the blocks it missed as an on-time thread would have.
 fn wav_loop(
     mut mixer: Mixer,
     rx: Receiver<(Instant, Cmd)>,
@@ -250,6 +251,7 @@ fn wav_loop(
     start: Instant,
 ) {
     let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+    let mut waiting = VecDeque::new();
     let mut n = 0u32;
     let finish = |wav: &mut WavWriter| {
         if let Err(e) = wav.sync() {
@@ -257,8 +259,11 @@ fn wav_loop(
         }
     };
     while !stop.load(Ordering::Relaxed) {
-        thread::sleep((start + MIX_BLOCK * n).saturating_duration_since(Instant::now()));
-        while let Ok((_, cmd)) = rx.try_recv() {
+        let due = start + MIX_BLOCK * n;
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        waiting.extend(rx.try_iter());
+        let ready = waiting.iter().take_while(|(at, _)| *at <= due).count();
+        for (_, cmd) in waiting.drain(..ready) {
             match cmd {
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
