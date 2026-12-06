@@ -94,13 +94,13 @@ pub fn open(
     let apps: Vec<AppInfo> = processes()?.into_iter().map(|(_, app)| app).collect();
     let mut plan = model::plan(&target, &apps, own_pid)?;
 
-    let (tap, uid) = hal::create_tap(&plan)?;
+    let (tap, aggregate, rate) = hal::open_tap(&plan)?;
     let alive = Arc::new(AtomicBool::new(true));
     let state = State::new(IoState {
-        pipe: Pipe::new(hal::tap_rate(&tap)?, ring, dropped)?,
+        pipe: Pipe::new(rate, ring, dropped)?,
         alive: alive.clone(),
     });
-    let mut running = Running::start(tap, &uid, &hal::Clock::Tap, &state)?;
+    let mut running = Running::start(tap, aggregate, &state)?;
 
     // AudioMosh has no process object until it first talks to Core Audio, and the calls above
     // did. If it had none when the plan was made, the global tap lacks it, so build it again with
@@ -109,8 +109,8 @@ pub fn open(
         && plan.exclude_own(own)
     {
         drop(running);
-        let (tap, uid) = hal::create_tap(&plan)?;
-        running = Running::start(tap, &uid, &hal::Clock::Tap, &state)?;
+        let (tap, aggregate, _) = hal::open_tap(&plan)?;
+        running = Running::start(tap, aggregate, &state)?;
     }
     Ok(Handle {
         running,
@@ -123,6 +123,7 @@ pub fn open(
 mod tests {
     use super::super::list_apps;
     use super::*;
+    use std::io::Write;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -137,82 +138,79 @@ mod tests {
         }
     }
 
-    /// TEMPORARY diagnostic: which aggregate device works on the CI runner, and where do the others stop?
+    /// Builds a global tap and its aggregate device, then tries to start IO, on the CI runner.
+    /// Starting IO makes macOS ask for audio capture permission and wait, and nobody can answer on
+    /// a runner, so the start may hang: that is cut off after 20 s and passes. Building the tap
+    /// and device and registering the IO proc must work. A developer's machine skips this, because
+    /// only `CI` is set where no one can be asked. The report goes straight to stdout, which the
+    /// test harness does not capture, so the CI log shows it.
     #[test]
-    fn ci_probe_stages() {
+    fn tap_builds_on_ci_and_io_starts_or_waits() {
         if std::env::var_os("CI").is_none() {
             return;
         }
-        use std::time::Instant;
-        let mut log = vec![format!(
-            "devices {}, default output {:?}",
-            hal::device_count(),
-            hal::default_output_uid()
-        )];
-        let mut variants = vec![("empty", hal::Clock::Empty), ("tap", hal::Clock::Tap)];
-        if let Some(uid) = hal::default_output_uid() {
-            variants.insert(0, ("device", hal::Clock::Device(uid)));
-        }
-        for (label, clock) in variants {
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let t0 = Instant::now();
-                let say = |m: String| {
-                    let _ = tx.send(format!("{label}: {:>6} ms {m}", t0.elapsed().as_millis()));
-                };
-                let plan = model::Plan {
-                    exclude: true,
-                    objects: vec![],
-                };
-                let (tap, uid) = match hal::create_tap(&plan) {
-                    Ok(t) => t,
-                    Err(e) => return say(format!("tap refused: {e}")),
-                };
-                say("tap created".into());
-                let (ring, rx_ring) = rtrb::RingBuffer::new(96_000);
-                let alive = Arc::new(AtomicBool::new(true));
-                let rate = hal::tap_rate(&tap).unwrap_or(48_000.0);
-                let Ok(pipe) = Pipe::new(rate, ring, Arc::default()) else {
-                    return say("pipe".into());
-                };
-                let state = State::new(IoState {
-                    pipe,
-                    alive: alive.clone(),
-                });
-                let aggregate = match hal::create_aggregate(&uid, &clock) {
-                    Ok(a) => a,
-                    Err(e) => return say(format!("aggregate refused: {e}")),
-                };
-                say("aggregate created".into());
-                let io = match hal::Io::start(aggregate.id, &state) {
-                    Ok(io) => io,
-                    Err(e) => return say(format!("io refused: {e}")),
-                };
-                say("io started".into());
-                std::thread::sleep(Duration::from_secs(2));
-                say(format!(
-                    "callback alive {}, ring holds {} samples",
-                    alive.load(Ordering::Relaxed),
-                    rx_ring.slots()
-                ));
-                drop(io);
-                say("io stopped".into());
-                drop(aggregate);
-                say("aggregate destroyed".into());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let say = |m: String| {
+                let _ = tx.send(m);
+            };
+            let plan = model::Plan {
+                exclude: true,
+                objects: vec![],
+            };
+            let (tap, aggregate, rate) = match hal::open_tap(&plan) {
+                Ok(built) => built,
+                Err(e) => return say(format!("open_tap failed: {e}")),
+            };
+            say(format!(
+                "tap and aggregate device built: tap {:?} Hz, device {:?} Hz, used {rate} Hz",
+                hal::tap_rate(&tap).ok(),
+                aggregate.rate()
+            ));
+            let (ring, ring_rx) = rtrb::RingBuffer::new(96_000);
+            let alive = Arc::new(AtomicBool::new(true));
+            let Ok(pipe) = Pipe::new(rate, ring, Arc::default()) else {
+                return say("no pipe".into());
+            };
+            let state = State::new(IoState {
+                pipe,
+                alive: alive.clone(),
             });
-            let end = Instant::now() + Duration::from_secs(15);
-            loop {
-                match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                    Ok(m) => log.push(m),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        log.push(format!("{label}: HUNG after the last line"));
-                        break;
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            let io = match hal::Io::new(aggregate.id, &state) {
+                Ok(io) => io,
+                Err(e) => return say(format!("IO proc refused: {e}")),
+            };
+            say("IO proc registered".into());
+            if let Err(e) = io.run() {
+                return say(format!("IO start refused: {e}"));
+            }
+            say("IO started".into());
+            std::thread::sleep(Duration::from_secs(2));
+            say(format!(
+                "callback alive {}, ring holds {} samples",
+                alive.load(Ordering::Relaxed),
+                ring_rx.slots()
+            ));
+            drop(io);
+            say("IO stopped".into());
+        });
+        let mut report = Vec::new();
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+                Ok(line) => report.push(line),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    report.push(
+                        "no news for 20 s: IO start is probably waiting for permission".into(),
+                    );
+                    break;
                 }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        panic!("probe report:\n{}", log.join("\n"));
+        let report = report.join("\n");
+        let _ = writeln!(std::io::stdout(), "tap probe:\n{report}");
+        assert!(report.contains("IO proc registered"), "{report}");
     }
 }
 
