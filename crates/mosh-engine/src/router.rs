@@ -159,7 +159,7 @@ impl Router {
         }
         let datagram = Bytes::from(buf);
         for (idx, sink) in sinks.iter() {
-            if *idx == from || !sink.subs.contains(&key) {
+            if !key.audible_to(*idx) || !sink.subs.contains(&key) {
                 continue;
             }
             match &sink.out {

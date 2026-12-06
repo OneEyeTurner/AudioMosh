@@ -516,8 +516,7 @@ pub async fn stop_share(state: State<'_, AppState>, source: u8) -> Res<()> {
     }
     let (session, lock) = current(&state).await?;
     let _one_at_a_time = lock.lock().await;
-    session.unpublish(SourceId(source)).await;
-    Ok(())
+    session.unpublish(SourceId(source)).await.map_err(err)
 }
 
 #[derive(Deserialize, Serialize)]

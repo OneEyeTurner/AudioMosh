@@ -1,0 +1,337 @@
+//! `Session::enqueue` and queue playback against real rooms on loopback. No audio device opens.
+mod common;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use common::wavcheck::{self, write_tone};
+use common::*;
+use mosh_core::ids::SourceId;
+use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind};
+use mosh_core::wire::MAX_SOURCES_PER_MEMBER;
+use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
+
+const QUEUE: SourceId = SourceId(255);
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("mosh-queue-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn tone(&self, name: &str, hz: f64, secs: f64) -> PathBuf {
+        let path = self.0.join(name);
+        write_tone(&path, hz, secs);
+        path
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn queue_session() -> (Session, RoomTicket) {
+    let (room, ticket) = host().await;
+    let s = Session::start(room, Output::None).await.unwrap();
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    (s, ticket)
+}
+
+async fn sent(s: &Session) -> u64 {
+    s.stats().packets_sent
+}
+
+/// Waits until the session has sent more than `n` packets. A slow runner can take hundreds of
+/// milliseconds to open a file and send its first frames, so a positive check never uses a fixed sleep.
+async fn sent_over(s: &Session, n: u64, what: &str) {
+    tokio::time::timeout(WAIT, async {
+        while sent(s).await <= n {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect(what);
+}
+
+#[tokio::test]
+async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
+    let dir = Dir::new("order");
+    let (s, _t) = queue_session().await;
+    let me = s.room().me();
+    let mut rx = s.room().state();
+    let watcher = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        loop {
+            let st = rx.borrow_and_update().clone();
+            let label = st
+                .members
+                .get(&me)
+                .and_then(|m| m.sources.get(&QUEUE))
+                .map(|i| (i.label.clone(), i.kind));
+            seen.push((st.queue.len(), st.stage, label));
+            if rx.changed().await.is_err() {
+                return seen;
+            }
+        }
+    });
+    s.enqueue(dir.tone("first song.wav", 440.0, 0.5))
+        .await
+        .unwrap();
+    s.enqueue(dir.tone("second song.wav", 660.0, 0.5))
+        .await
+        .unwrap();
+    wait_state(s.room(), |st| st.queue.is_empty() && st.next_queue_id == 2).await;
+    wait_state(s.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
+    let n = sent(&s).await;
+    assert!((48..=52).contains(&n), "{n} packets for 1 s");
+    s.close().await;
+    let seen = watcher.await.unwrap();
+
+    let labels: Vec<_> = seen
+        .iter()
+        .filter_map(|(_, _, l)| l.clone())
+        .map(|(l, k)| {
+            assert_eq!(k, SourceKind::File);
+            l
+        })
+        .fold(Vec::new(), |mut v, l| {
+            if v.last() != Some(&l) {
+                v.push(l);
+            }
+            v
+        });
+    assert_eq!(labels, ["first song", "second song"]);
+    let on_stage = Some(key(me, 255));
+    let first = seen
+        .iter()
+        .position(|s| s.1 == on_stage)
+        .expect("never on stage");
+    assert!(seen.len() > 6, "{seen:?}");
+    let last_nonempty = seen.iter().rposition(|s| s.0 > 0).unwrap();
+    assert!(
+        seen[first..=last_nonempty].iter().all(|s| s.1 == on_stage),
+        "the stage left the queue source between tracks: {:?}",
+        &seen[first..=last_nonempty]
+    );
+}
+
+#[tokio::test]
+async fn a_skip_stops_playback_at_once() {
+    let dir = Dir::new("skip");
+    let (s, _t) = queue_session().await;
+    s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
+    sent_over(&s, 9, "the file never played").await;
+    s.room().intent(Intent::Skip);
+    wait_state(s.room(), |st| st.queue.is_empty()).await;
+    // A frame already on its way may still count.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let stopped = sent(&s).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        sent(&s).await,
+        stopped,
+        "packets kept coming after the skip"
+    );
+    wait_state(s.room(), |st| {
+        !st.members[&s.room().me()].sources.contains_key(&QUEUE)
+    })
+    .await;
+    s.close().await;
+}
+
+#[tokio::test]
+async fn removing_the_playing_entry_plays_my_next_one() {
+    let dir = Dir::new("remove");
+    let (s, _t) = queue_session().await;
+    s.enqueue(dir.tone("one.wav", 440.0, 30.0)).await.unwrap();
+    s.enqueue(dir.tone("two.wav", 660.0, 30.0)).await.unwrap();
+    let first = wait_state(s.room(), |st| st.queue.len() == 2).await.queue[0].id;
+    wait_state(s.room(), |st| st.stage.is_some()).await;
+    s.room().intent(Intent::RemoveQueued(first));
+    wait_state(s.room(), |st| {
+        st.queue.len() == 1
+            && st.members[&s.room().me()]
+                .sources
+                .get(&QUEUE)
+                .is_some_and(|i| i.label == "two")
+    })
+    .await;
+    let before = sent(&s).await;
+    sent_over(&s, before + 5, "the second file never played").await;
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_queue_outside_queue_mode_waits_and_plays_when_the_mode_changes() {
+    let dir = Dir::new("mode");
+    let (room, _t) = host().await;
+    let s = Session::start(room, Output::None).await.unwrap();
+    s.enqueue(dir.tone("wait.wav", 440.0, 30.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(sent(&s).await, 0, "played in Open mode");
+    assert!(
+        !s.room().state().borrow().members[&s.room().me()]
+            .sources
+            .contains_key(&QUEUE)
+    );
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    wait_state(s.room(), |st| st.stage.is_some()).await;
+    sent_over(&s, 3, "never played in Queue mode").await;
+    s.room().intent(Intent::SetMode(ModeKind::Open));
+    wait_state(s.room(), |st| st.stage.is_none()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let n = sent(&s).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(sent(&s).await, n);
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_guests_file_plays_to_the_host_and_the_path_stays_home() {
+    let dir = Dir::new("guest");
+    let (room, ticket) = host().await;
+    // `Output::None` subscribes to nothing, so the host would hear nothing.
+    let h = Session::start(room, Output::Wav(dir.0.join("host.wav")))
+        .await
+        .unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let path = dir.tone("guest song.wav", 440.0, 0.6);
+    g.enqueue(&path).await.unwrap();
+    let st = wait_state(h.room(), |st| st.next_queue_id > 0).await;
+    assert!(!format!("{st:?}").contains(path.to_str().unwrap()));
+    wait_state(h.room(), |st| st.queue.is_empty() && st.next_queue_id == 1).await;
+    assert!(h.stats().packets_received > 20, "the host heard nothing");
+    assert!(g.stats().packets_sent > 20);
+    h.close().await;
+    g.close().await;
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_play_is_refused_before_anything_is_sent() {
+    let dir = Dir::new("bad");
+    let (s, _t) = queue_session().await;
+    let junk = dir.0.join("junk.wav");
+    std::fs::write(&junk, b"not audio").unwrap();
+    for bad in [junk, dir.0.join("missing.wav")] {
+        let e = s.enqueue(bad).await.unwrap_err();
+        assert!(e.to_string().contains("cannot queue"), "{e:#}");
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(s.room().state().borrow().queue.is_empty());
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_member_with_8_sources_skips_its_track_at_once() {
+    let dir = Dir::new("full");
+    let (s, _t) = queue_session().await;
+    for i in 0..MAX_SOURCES_PER_MEMBER as u8 {
+        let info = SourceInfo {
+            label: format!("tone {i}"),
+            kind: SourceKind::System,
+        };
+        s.publish(SourceId(i), info, SourceInput::Tone { hz: 440.0 })
+            .await
+            .unwrap();
+    }
+    let start = Instant::now();
+    s.enqueue(dir.tone("full.wav", 440.0, 30.0)).await.unwrap();
+    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "skipped after {:?}",
+        start.elapsed()
+    );
+    assert!(!st.members[&s.room().me()].sources.contains_key(&QUEUE));
+    s.close().await;
+}
+
+#[tokio::test]
+async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
+    let dir = Dir::new("owner");
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).await.unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let wav = dir.0.join("owner.wav");
+    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    g.listen(Listen::Mix);
+    let live = SourceInfo {
+        label: "my apps".into(),
+        kind: SourceKind::Apps,
+    };
+    g.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("mine.wav", 440.0, 1.0)).await.unwrap();
+    wait_state(h.room(), |st| st.queue.is_empty() && st.next_queue_id == 1).await;
+    g.close().await;
+    h.close().await;
+    let w = wavcheck::read(&wav);
+    let (song, share) = (w.amplitude_at(440.0), w.amplitude_at(660.0));
+    // The 20-cycle blocks leak about 4% of the song into the 660 Hz reading. A share the owner
+    // heard would read about as loud as the song.
+    assert!(
+        song > 0.05 && share < song / 10.0,
+        "song {song:.4}, live share {share:.4}"
+    );
+}
+
+/// A skip leaves the playback thread stuck in `open` on a FIFO with no writer, as a dead network
+/// share would. `close` must not return while that thread still holds the room.
+#[cfg(unix)]
+#[tokio::test]
+async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
+    let dir = Dir::new("stuck");
+    let wav = dir.tone("real.wav", 440.0, 1.0);
+    let fifo = dir.0.join("stuck.wav");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    // Serves the WAV to `enqueue`, then no writer is left, so the playback thread's open blocks.
+    let served = std::thread::spawn({
+        let (f, bytes) = (fifo.clone(), std::fs::read(&wav).unwrap());
+        move || {
+            let mut w = std::fs::OpenOptions::new().write(true).open(f).unwrap();
+            std::io::Write::write_all(&mut w, &bytes)
+        }
+    });
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).await.unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(&fifo).await.unwrap();
+    let _ = served.join();
+    wait_state(h.room(), |st| st.stage.is_some_and(|k| k.source == QUEUE)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.room().intent(Intent::Skip);
+    wait_state(g.room(), |st| st.queue.is_empty()).await;
+    let unstick = std::thread::spawn({
+        let f = fifo.clone();
+        move || {
+            std::thread::sleep(Duration::from_secs(1));
+            // Opening for read and write never blocks. The stuck open returns, then reads EOF.
+            drop(std::fs::File::options().read(true).write(true).open(f));
+        }
+    });
+    g.close().await;
+    let gone = tokio::time::timeout(
+        Duration::from_millis(500),
+        wait_state(h.room(), |st| st.members.len() == 1),
+    )
+    .await;
+    // Before the assert, so a failure does not leave the thread stuck for the runtime to wait on.
+    unstick.join().unwrap();
+    assert!(gone.is_ok(), "close returned while the guest stayed listed");
+    h.close().await;
+}

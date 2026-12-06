@@ -37,6 +37,14 @@ pub struct StreamKey {
     pub source: SourceId,
 }
 
+impl StreamKey {
+    /// A member never hears its own live sources. It does hear its queue source, so whoever
+    /// queued a track hears it with the room's delay.
+    pub fn audible_to(self, member: MemberIdx) -> bool {
+        self.member != member || self.source == SourceId::QUEUE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

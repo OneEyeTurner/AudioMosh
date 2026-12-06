@@ -12,6 +12,7 @@ opus = "0.4"
 cpal = "0.18"
 rubato = "5"
 rtrb = "0.3"
+symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "ogg", "vorbis", "mp3", "isomp4", "aac", "id3v2", "id3v1"] }
 thiserror.workspace = true
 
 # `windows-core` is named on its own because `#[implement]` expands to `::windows_core` paths.
