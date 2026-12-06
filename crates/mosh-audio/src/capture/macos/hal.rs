@@ -1,0 +1,495 @@
+//! Checked wrappers over the Core Audio calls the capture makes. Every `unsafe` block of the macOS
+//! capture lives in this file, each with the reason it holds.
+
+use super::convert::{Block, Pipe};
+use super::model::{Identity, Plan, status_text};
+use crate::capture::CaptureError;
+use objc2::AnyThread;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::AnyObject;
+use objc2_app_kit::NSRunningApplication;
+use objc2_core_audio::{
+    AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
+    AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
+    AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
+    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
+    AudioObjectPropertyAddress, CATapDescription, kAudioAggregateDeviceIsPrivateKey,
+    kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceNameKey,
+    kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceIsAlive,
+    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyTranslatePIDToProcessObject,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
+};
+use objc2_core_audio_types::{
+    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
+};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNumber, NSProcessInfo, NSString, NSUUID, ns_string,
+};
+use std::ffi::{CStr, c_void};
+use std::mem::{MaybeUninit, size_of};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::{self, NonNull};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub type Object = AudioObjectID;
+
+/// `kAudioHardwareBadPropertySizeError`, for a property that came back the wrong size.
+const BAD_SIZE: i32 = 0x2173_697A;
+/// `PROC_PIDPATHINFO_MAXSIZE`: the most `proc_pidpath` writes.
+const PATH_MAX: usize = 4096;
+
+unsafe extern "C" {
+    /// libproc, part of libSystem: the path of a process's executable. Returns its length, or 0.
+    fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
+}
+
+pub fn error(what: &str, status: i32) -> CaptureError {
+    CaptureError::Backend(format!("{what}: {}", status_text(status)))
+}
+
+fn check(status: i32) -> Result<(), i32> {
+    if status == 0 { Ok(()) } else { Err(status) }
+}
+
+fn address(selector: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain,
+    }
+}
+
+const SYSTEM: Object = kAudioObjectSystemObject as Object;
+
+/// Reads a fixed-size property, with an optional `i32` qualifier.
+///
+/// # Safety
+/// Every bit pattern must be a valid `T`.
+unsafe fn get<T: Copy>(object: Object, selector: u32, qualifier: Option<i32>) -> Result<T, i32> {
+    let mut addr = address(selector);
+    let mut size = size_of::<T>() as u32;
+    let mut out = MaybeUninit::<T>::uninit();
+    let (qualifier_size, qualifier_ptr) = match &qualifier {
+        Some(q) => (size_of::<i32>() as u32, ptr::from_ref(q).cast::<c_void>()),
+        None => (0, ptr::null()),
+    };
+    // SAFETY: `addr`, `size` and `out` are live locals sized for the call, and the qualifier
+    // pointer is null or points at `qualifier`, which outlives it.
+    check(unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&mut addr),
+            qualifier_size,
+            qualifier_ptr,
+            NonNull::from(&mut size),
+            NonNull::from(&mut out).cast::<c_void>(),
+        )
+    })?;
+    if size as usize != size_of::<T>() {
+        return Err(BAD_SIZE);
+    }
+    // SAFETY: the call wrote all `size_of::<T>()` bytes, and any bytes make a `T` by the caller's
+    // promise.
+    Ok(unsafe { out.assume_init() })
+}
+
+fn get_u32(object: Object, selector: u32, qualifier: Option<i32>) -> Result<u32, i32> {
+    // SAFETY: every bit pattern is a `u32`.
+    unsafe { get(object, selector, qualifier) }
+}
+
+/// Every process object, including the ones that play nothing.
+pub fn process_objects() -> Result<Vec<Object>, i32> {
+    let mut addr = address(kAudioHardwarePropertyProcessObjectList);
+    let mut size = 0u32;
+    // SAFETY: `addr` and `size` are live locals, and there is no qualifier.
+    check(unsafe {
+        AudioObjectGetPropertyDataSize(
+            SYSTEM,
+            NonNull::from(&mut addr),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+        )
+    })?;
+    // A process can start between the two calls, so leave room for it.
+    let mut objects = vec![0; size as usize / size_of::<Object>() + 16];
+    let mut size = (objects.len() * size_of::<Object>()) as u32;
+    // SAFETY: the buffer holds `size` bytes, and the call reports how many it filled in `size`.
+    check(unsafe {
+        AudioObjectGetPropertyData(
+            SYSTEM,
+            NonNull::from(&mut addr),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(objects.as_mut_slice()).cast::<c_void>(),
+        )
+    })?;
+    objects.truncate(size as usize / size_of::<Object>());
+    Ok(objects)
+}
+
+/// None when the process has gone since it was listed.
+pub fn process_pid(object: Object) -> Option<u32> {
+    // SAFETY: every bit pattern is an `i32`.
+    let pid = unsafe { get::<i32>(object, kAudioProcessPropertyPID, None) }.ok()?;
+    u32::try_from(pid).ok().filter(|&pid| pid > 0)
+}
+
+pub fn process_running_output(object: Object) -> bool {
+    get_u32(object, kAudioProcessPropertyIsRunningOutput, None).is_ok_and(|v| v != 0)
+}
+
+pub fn process_bundle_id(object: Object) -> Option<String> {
+    let mut addr = address(kAudioProcessPropertyBundleID);
+    let mut string: *mut NSString = ptr::null_mut();
+    let mut size = size_of::<*mut NSString>() as u32;
+    // SAFETY: `string` is a live pointer-sized out slot.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&mut addr),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut string).cast::<c_void>(),
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: on success the HAL hands over a retained CFString, which is an NSString too (they
+    // are toll-free bridged), and `Retained` takes over the release. A null gives `None`.
+    let string = unsafe { Retained::from_raw(string) }?;
+    Some(string.to_string()).filter(|s| !s.is_empty())
+}
+
+/// The process object of `pid`, if that process has talked to Core Audio yet.
+pub fn translate_pid(pid: u32) -> Option<Object> {
+    let pid = i32::try_from(pid).ok()?;
+    get_u32(
+        SYSTEM,
+        kAudioHardwarePropertyTranslatePIDToProcessObject,
+        Some(pid),
+    )
+    .ok()
+    .filter(|&object| object != 0)
+}
+
+/// The executable path and the app's localized name, as far as the OS will say.
+pub fn identity(pid: u32) -> Identity {
+    let Ok(raw) = i32::try_from(pid) else {
+        return Identity::default();
+    };
+    let mut buffer = [0u8; PATH_MAX];
+    // SAFETY: the buffer holds `PATH_MAX` bytes, the size passed, and libproc writes at most that.
+    let len = unsafe { proc_pidpath(raw, buffer.as_mut_ptr().cast(), PATH_MAX as u32) };
+    let exe_path = usize::try_from(len)
+        .ok()
+        .filter(|&len| len > 0)
+        .and_then(|len| buffer.get(..len))
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+    // An app has no running-application record while it starts or quits, or when it is no app.
+    let localized_name = NSRunningApplication::runningApplicationWithProcessIdentifier(raw)
+        .and_then(|app| app.localizedName())
+        .map(|name| name.to_string());
+    Identity {
+        exe_path,
+        localized_name,
+    }
+}
+
+/// Runs `f` in an autorelease pool, so a thread of ours that has none does not leak what Cocoa
+/// autoreleases for it.
+pub fn pooled<T>(f: impl FnOnce() -> T) -> T {
+    autoreleasepool(|_| f())
+}
+
+/// The macOS version as `(major, minor)`.
+pub fn os_version() -> (isize, isize) {
+    let v = NSProcessInfo::processInfo().operatingSystemVersion();
+    (v.majorVersion, v.minorVersion)
+}
+
+pub struct Tap {
+    pub id: Object,
+}
+
+impl Drop for Tap {
+    fn drop(&mut self) {
+        // SAFETY: `id` came from `AudioHardwareCreateProcessTap` and is destroyed only here. A
+        // failure leaves nothing to do, so the status is dropped.
+        let _ = unsafe { AudioHardwareDestroyProcessTap(self.id) };
+    }
+}
+
+/// A stereo mixdown of `plan`'s processes, or of all the others. Also returns the tap's UID.
+pub fn create_tap(plan: &Plan) -> Result<(Tap, Retained<NSString>), CaptureError> {
+    pooled(|| {
+        let numbers: Vec<_> = plan.objects.iter().map(|&o| NSNumber::new_u32(o)).collect();
+        let list = NSArray::from_retained_slice(&numbers);
+        let this = CATapDescription::alloc();
+        // SAFETY: `list` holds NSNumbers of process object ids, as the initializers document.
+        let desc = unsafe {
+            if plan.exclude {
+                CATapDescription::initStereoGlobalTapButExcludeProcesses(this, &list)
+            } else {
+                CATapDescription::initStereoMixdownOfProcesses(this, &list)
+            }
+        };
+        // SAFETY: plain setters and a getter on a description we own. The tap stays unmuted, so
+        // the apps keep playing, and private, so no other process sees it.
+        let uuid = unsafe {
+            desc.setName(ns_string!("AudioMosh"));
+            desc.setPrivate(true);
+            desc.UUID().UUIDString()
+        };
+        let mut id: Object = 0;
+        // SAFETY: `desc` is a valid description and `id` a live out slot.
+        let status = unsafe { AudioHardwareCreateProcessTap(Some(&desc), &mut id) };
+        if status != 0 {
+            return Err(CaptureError::Backend(format!(
+                "creating the process tap failed: {}. macOS may be refusing audio capture: check \
+                 System Settings > Privacy & Security > Screen & System Audio Recording",
+                status_text(status)
+            )));
+        }
+        Ok((Tap { id }, uuid))
+    })
+}
+
+/// The tap's sample rate. Fails unless it is 32-bit float, which is all the callback reads.
+pub fn tap_rate(tap: &Tap) -> Result<f64, CaptureError> {
+    // SAFETY: a stream description is plain numbers, so every bit pattern is valid.
+    let format =
+        unsafe { get::<AudioStreamBasicDescription>(tap.id, kAudioTapPropertyFormat, None) }
+            .map_err(|s| error("reading the tap format", s))?;
+    super::model::tap_rate(
+        format.mSampleRate,
+        format.mFormatFlags & objc2_core_audio_types::kAudioFormatFlagIsFloat != 0,
+        format.mBitsPerChannel,
+    )
+}
+
+pub struct Aggregate {
+    pub id: Object,
+}
+
+impl Drop for Aggregate {
+    fn drop(&mut self) {
+        // SAFETY: `id` came from `AudioHardwareCreateAggregateDevice` and is destroyed only here.
+        let _ = unsafe { AudioHardwareDestroyAggregateDevice(self.id) };
+    }
+}
+
+fn key(name: &CStr) -> Retained<NSString> {
+    NSString::from_str(&name.to_string_lossy())
+}
+
+/// A private device with the tap as its only member. It starts the tap when IO starts.
+fn create_aggregate(tap_uid: &NSString) -> Result<Aggregate, CaptureError> {
+    pooled(|| {
+        let yes = NSNumber::new_bool(true);
+        let no = NSNumber::new_bool(false);
+        let sub_tap = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                &*key(kAudioSubTapUIDKey),
+                &*key(kAudioSubTapDriftCompensationKey),
+            ],
+            &[tap_uid, &*yes],
+        );
+        let taps = NSArray::from_retained_slice(&[sub_tap]);
+        let uid = NSUUID::new().UUIDString();
+        let name = ns_string!("AudioMosh capture");
+        let description = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                &*key(kAudioAggregateDeviceNameKey),
+                &*key(kAudioAggregateDeviceUIDKey),
+                &*key(kAudioAggregateDeviceIsPrivateKey),
+                &*key(kAudioAggregateDeviceIsStackedKey),
+                &*key(kAudioAggregateDeviceTapAutoStartKey),
+                &*key(kAudioAggregateDeviceTapListKey),
+            ],
+            &[name, &*uid, &*yes, &*no, &*yes, &*taps],
+        );
+        let mut id: Object = 0;
+        // SAFETY: an NSDictionary is a CFDictionary (toll-free bridged) and stays alive through the
+        // call, and `id` is a live out slot.
+        let status = unsafe {
+            AudioHardwareCreateAggregateDevice(
+                &*Retained::as_ptr(&description).cast(),
+                NonNull::from(&mut id),
+            )
+        };
+        if status != 0 {
+            return Err(error("creating the aggregate device", status));
+        }
+        Ok(Aggregate { id })
+    })
+}
+
+/// What the IO callback works on. It lives on the heap, so its address stays put.
+pub struct IoState {
+    pub pipe: Pipe,
+    /// False once the callback has panicked. It stops writing then, and the capture reads as stopped.
+    pub alive: Arc<AtomicBool>,
+}
+
+/// Owns an `IoState` that the IO callback reaches through a raw pointer.
+pub struct State(NonNull<IoState>);
+
+// SAFETY: it owns an `IoState`, which is `Send`, and only the IO callback shares it, never while
+// the owner drops it.
+unsafe impl Send for State {}
+
+impl State {
+    pub fn new(state: IoState) -> Self {
+        Self(NonNull::from(Box::leak(Box::new(state))))
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // SAFETY: made by `Box::leak` in `new` and freed only here. `Handle` drops the `Running`
+        // that holds the callback first, and its drop returns only once the callback is gone.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+/// The input of one IO cycle, if it holds samples.
+///
+/// # Safety
+/// `list` must point at a valid `AudioBufferList` that stays unchanged for `'a`.
+unsafe fn block<'a>(list: NonNull<AudioBufferList>) -> Option<Block<'a>> {
+    let list = list.as_ptr();
+    // SAFETY: the caller promises a valid list.
+    let count = unsafe { (*list).mNumberBuffers } as usize;
+    // The buffers follow the header in memory; `mBuffers` only names the first.
+    // SAFETY: as above, and `&raw` takes the address without making a reference to one element.
+    let first = unsafe { (&raw const (*list).mBuffers).cast::<AudioBuffer>() };
+    let buffer = |i: usize| -> Option<(&'a [f32], usize)> {
+        // SAFETY: `i < count`, so the list holds this buffer.
+        let b = unsafe { &*first.add(i) };
+        let data = b.mData.cast::<f32>();
+        let len = b.mDataByteSize as usize / size_of::<f32>();
+        // A disabled stream has no data.
+        if data.is_null() || !data.is_aligned() || len == 0 {
+            return None;
+        }
+        // SAFETY: Core Audio promises `mDataByteSize` bytes at `mData` for this cycle.
+        Some((
+            unsafe { std::slice::from_raw_parts(data, len) },
+            b.mNumberChannels as usize,
+        ))
+    };
+    match count {
+        0 => None,
+        1 => buffer(0).map(|(data, channels)| Block::Interleaved { data, channels }),
+        _ => {
+            let (left, _) = buffer(0)?;
+            Some(Block::Planar {
+                left,
+                right: buffer(1).map(|(right, _)| right),
+            })
+        }
+    }
+}
+
+/// Real-time: no locks, no allocation. A panic must not unwind into Core Audio.
+unsafe extern "C-unwind" fn io_proc(
+    _device: AudioObjectID,
+    _now: NonNull<AudioTimeStamp>,
+    input: NonNull<AudioBufferList>,
+    _input_time: NonNull<AudioTimeStamp>,
+    _output: NonNull<AudioBufferList>,
+    _output_time: NonNull<AudioTimeStamp>,
+    client: *mut c_void,
+) -> i32 {
+    // SAFETY: `client` is the `IoState` registered with this proc. Core Audio runs the proc on one
+    // thread at a time, and `State` outlives the registration.
+    let state = unsafe { &mut *client.cast::<IoState>() };
+    if !state.alive.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Core Audio passes a valid list that holds for this call.
+        if let Some(block) = unsafe { block(input) } {
+            state.pipe.push(block);
+        }
+    }));
+    if outcome.is_err() {
+        state.alive.store(false, Ordering::Relaxed);
+    }
+    0
+}
+
+/// A started IO proc. Dropping it stops the proc and removes it.
+pub struct Io {
+    device: Object,
+    proc_id: AudioDeviceIOProcID,
+}
+
+impl Io {
+    fn start(device: Object, state: &State) -> Result<Self, CaptureError> {
+        let mut proc_id: AudioDeviceIOProcID = None;
+        // SAFETY: `io_proc` matches the IO proc signature, the state pointer stays valid until
+        // `Drop` has removed the proc, and `proc_id` is a live out slot.
+        let status = unsafe {
+            AudioDeviceCreateIOProcID(
+                device,
+                Some(io_proc),
+                state.0.as_ptr().cast::<c_void>(),
+                NonNull::from(&mut proc_id),
+            )
+        };
+        check(status).map_err(|s| error("creating the IO proc", s))?;
+        let io = Io { device, proc_id };
+        // SAFETY: `proc_id` is the proc just created on `device`. On failure `io` drops, which
+        // removes the proc.
+        check(unsafe { AudioDeviceStart(device, proc_id) })
+            .map_err(|s| error("starting the aggregate device", s))?;
+        Ok(io)
+    }
+}
+
+impl Drop for Io {
+    fn drop(&mut self) {
+        // SAFETY: `proc_id` belongs to `device`. Stopping returns once IO is off, and destroying
+        // the proc returns once no cycle still runs it, so the callback never sees freed state.
+        // Failures leave nothing to do.
+        unsafe {
+            let _ = AudioDeviceStop(self.device, self.proc_id);
+            let _ = AudioDeviceDestroyIOProcID(self.device, self.proc_id);
+        }
+    }
+}
+
+/// A tap read through its own aggregate device. Fields drop in this order: the IO proc goes first,
+/// the tap last.
+pub struct Running {
+    _io: Io,
+    aggregate: Aggregate,
+    _tap: Tap,
+}
+
+impl Running {
+    pub fn start(tap: Tap, tap_uid: &NSString, state: &State) -> Result<Self, CaptureError> {
+        let aggregate = create_aggregate(tap_uid)?;
+        let io = Io::start(aggregate.id, state)?;
+        Ok(Self {
+            _io: io,
+            aggregate,
+            _tap: tap,
+        })
+    }
+
+    /// False once the device has gone away.
+    pub fn device_alive(&self) -> bool {
+        get_u32(self.aggregate.id, kAudioDevicePropertyDeviceIsAlive, None).is_ok_and(|v| v != 0)
+    }
+}
