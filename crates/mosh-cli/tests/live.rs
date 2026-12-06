@@ -30,7 +30,8 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The P6 plan's commands, with no `--identity`, as a user on one machine runs them.
+/// The P6 plan's commands, with no `--identity`, as a user on one machine runs them. Both
+/// processes would default to the same name, which the room refuses, so each gets `--name`.
 fn two_processes(relays: &str) {
     let dir = std::env::temp_dir().join(format!("mosh-live-{}-{relays}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -39,6 +40,8 @@ fn two_processes(relays: &str) {
     let mut host = KillOnDrop(
         mosh(&dir)
             .args([
+                "host",
+                "--name",
                 "host",
                 "--publish",
                 "tone:440",
@@ -67,7 +70,8 @@ fn two_processes(relays: &str) {
     writeln!(ticket_out, "{ticket}").unwrap();
     drop(ticket_out);
     let guest = mosh(&dir)
-        .args(["join", "-", "--output", &format!("wav:{}", wav.display())])
+        .args(["join", "-", "--name", "guest"])
+        .args(["--output", &format!("wav:{}", wav.display())])
         .args(["--duration", DURATION, "--relays", relays])
         .stdin(ticket_in)
         .output()
