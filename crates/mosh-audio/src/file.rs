@@ -214,7 +214,6 @@ fn to_stereo(buf: &GenericAudioBufferRef, scratch: &mut Vec<f32>, stereo: &mut V
     }
 }
 
-/// Fixed-ratio stereo resampler to 48 kHz that drops its own delay and keeps the exact length.
 struct Resample {
     fft: Fft<f32>,
     pending: Vec<f32>,
@@ -338,12 +337,28 @@ mod tests {
         b
     }
 
-    fn write(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("mosh-file-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
+    /// A scratch folder per test, removed when the test ends.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir =
+                std::env::temp_dir().join(format!("mosh-file-test-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     fn decode_all(path: &Path) -> (FileSource, Vec<f32>) {
@@ -368,7 +383,8 @@ mod tests {
 
     #[test]
     fn a_48k_stereo_wav_decodes_to_440_hz() {
-        let path = write("tone48.wav", &wav_bytes(440.0, 1.0, 48_000, 2, None));
+        let dir = Dir::new("tone48");
+        let path = dir.write("tone48.wav", &wav_bytes(440.0, 1.0, 48_000, 2, None));
         let (f, out) = decode_all(&path);
         assert_eq!(out.len(), 2 * 48_000);
         assert!((left_hz(&out) - 440.0).abs() < 0.5, "{}", left_hz(&out));
@@ -378,6 +394,7 @@ mod tests {
 
     #[test]
     fn mono_and_other_rates_come_out_48k_stereo_with_the_same_length() {
+        let dir = Dir::new("rates");
         for (rate, channels) in [
             (44_100, 1),
             (22_050, 2),
@@ -385,7 +402,7 @@ mod tests {
             (8_000, 2),
             (384_000, 2),
         ] {
-            let path = write(
+            let path = dir.write(
                 &format!("tone{rate}x{channels}.wav"),
                 &wav_bytes(440.0, 2.0, rate, channels, None),
             );
@@ -403,9 +420,10 @@ mod tests {
 
     #[test]
     fn a_rate_outside_8_to_384_khz_is_refused_before_it_is_resampled() {
+        let dir = Dir::new("refused");
         for rate in [1, 7_999, 384_001] {
             let bytes = wav_bytes(440.0, 64.0 / f64::from(rate), rate, 2, None);
-            let err = FileSource::open(&write(&format!("rate{rate}.wav"), &bytes)).err();
+            let err = FileSource::open(&dir.write(&format!("rate{rate}.wav"), &bytes)).err();
             assert!(
                 matches!(err, Some(FileError::Rate(r)) if r == rate),
                 "{rate} Hz: {err:?}"
@@ -415,47 +433,56 @@ mod tests {
 
     #[test]
     fn the_title_is_the_tag_else_the_file_name() {
-        let tagged = write(
+        let dir = Dir::new("title");
+        let tagged = dir.write(
             "tagged-name.wav",
             &wav_bytes(440.0, 0.1, 48_000, 2, Some("My Song")),
         );
         assert_eq!(FileSource::open(&tagged).unwrap().title(), "My Song");
-        let plain = write("Plain Name.v2.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
+        let plain = dir.write("Plain Name.v2.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
         assert_eq!(FileSource::open(&plain).unwrap().title(), "Plain Name.v2");
     }
 
     #[test]
     fn a_title_holds_nothing_the_wire_refuses_and_is_cut_to_128() {
+        let dir = Dir::new("clean");
         let long = "x".repeat(200);
-        let path = write(
+        let path = dir.write(
             &format!("{long}.wav"),
             &wav_bytes(440.0, 0.1, 48_000, 2, None),
         );
         let title = FileSource::open(&path).unwrap().title();
         assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
-        let rtl = write(
+        let rtl = dir.write(
             "rtl.wav",
             &wav_bytes(440.0, 0.1, 48_000, 2, Some("a\u{202E}b\u{7}c")),
         );
         assert_eq!(FileSource::open(&rtl).unwrap().title(), "abc");
-        let blank = write("\u{202E}.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
+        let blank = dir.write("\u{202E}.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
         assert_eq!(FileSource::open(&blank).unwrap().title(), TITLE_FALLBACK);
     }
 
     #[test]
     fn a_file_cut_short_ends_the_track_and_garbage_is_refused() {
+        let dir = Dir::new("cut");
         let mut bytes = wav_bytes(440.0, 1.0, 48_000, 2, None);
         bytes.truncate(bytes.len() / 2);
-        let (_, out) = decode_all(&write("cut.wav", &bytes));
+        let (_, out) = decode_all(&dir.write("cut.wav", &bytes));
         assert!(!out.is_empty() && out.len() < 2 * 48_000, "{}", out.len());
         for junk in [&b""[..], &b"not audio at all, just text"[..]] {
-            assert!(FileSource::open(&write("junk.wav", junk)).is_err());
+            assert!(FileSource::open(&dir.write("junk.wav", junk)).is_err());
         }
         assert!(FileSource::open(Path::new("/nonexistent/x.wav")).is_err());
     }
 
-    fn ffmpeg_tone(name: &str, secs: u32, rate: u32, codec_args: &[&str]) -> std::path::PathBuf {
-        let path = write(name, b"");
+    fn ffmpeg_tone(
+        dir: &Dir,
+        name: &str,
+        secs: u32,
+        rate: u32,
+        codec_args: &[&str],
+    ) -> std::path::PathBuf {
+        let path = dir.write(name, b"");
         std::fs::remove_file(&path).unwrap();
         let status = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-f", "lavfi", "-i"])
@@ -474,6 +501,7 @@ mod tests {
     #[test]
     #[ignore = "needs ffmpeg"]
     fn every_listed_format_decodes_to_440_hz() {
+        let dir = Dir::new("formats");
         let cases: [(&str, &[&str]); 5] = [
             ("t.mp3", &["-c:a", "libmp3lame"]),
             ("t.flac", &["-c:a", "flac"]),
@@ -483,7 +511,7 @@ mod tests {
         ];
         for (name, args) in cases {
             for rate in [44_100, 48_000] {
-                let path = ffmpeg_tone(name, 2, rate, args);
+                let path = ffmpeg_tone(&dir, name, 2, rate, args);
                 let (f, out) = decode_all(&path);
                 let secs = out.len() as f64 / 96_000.0;
                 assert!((1.9..2.2).contains(&secs), "{name}@{rate}: {secs} s");
@@ -504,7 +532,9 @@ mod tests {
     #[test]
     #[ignore = "needs ffmpeg, prints a timing"]
     fn decoding_an_mp3_runs_far_ahead_of_real_time() {
+        let dir = Dir::new("speed");
         let path = ffmpeg_tone(
+            &dir,
             "long.mp3",
             120,
             44_100,
