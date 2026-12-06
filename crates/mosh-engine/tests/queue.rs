@@ -279,3 +279,53 @@ async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
         "song {song:.4}, live share {share:.4}"
     );
 }
+
+/// A skip leaves the playback thread stuck in `open` on a FIFO with no writer, as a dead network
+/// share would. `close` must not return while that thread still holds the room.
+#[cfg(unix)]
+#[tokio::test]
+async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
+    let dir = Dir::new("stuck");
+    let wav = dir.tone("real.wav", 440.0, 1.0);
+    let fifo = dir.0.join("stuck.wav");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    // Serves the WAV to `enqueue`, then no writer is left, so the playback thread's open blocks.
+    let served = std::thread::spawn({
+        let (f, bytes) = (fifo.clone(), std::fs::read(&wav).unwrap());
+        move || {
+            let mut w = std::fs::OpenOptions::new().write(true).open(f).unwrap();
+            std::io::Write::write_all(&mut w, &bytes)
+        }
+    });
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).await.unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(&fifo).await.unwrap();
+    let _ = served.join();
+    wait_state(h.room(), |st| st.stage.is_some_and(|k| k.source == QUEUE)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.room().intent(Intent::Skip);
+    wait_state(g.room(), |st| st.queue.is_empty()).await;
+    let unstick = std::thread::spawn({
+        let f = fifo.clone();
+        move || {
+            std::thread::sleep(Duration::from_secs(1));
+            // Opening for read and write never blocks. The stuck open returns, then reads EOF.
+            drop(std::fs::File::options().read(true).write(true).open(f));
+        }
+    });
+    g.close().await;
+    let gone = tokio::time::timeout(
+        Duration::from_millis(500),
+        wait_state(h.room(), |st| st.members.len() == 1),
+    )
+    .await;
+    // Before the assert, so a failure does not leave the thread stuck for the runtime to wait on.
+    unstick.join().unwrap();
+    assert!(gone.is_ok(), "close returned while the guest stayed listed");
+    h.close().await;
+}

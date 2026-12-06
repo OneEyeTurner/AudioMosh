@@ -131,22 +131,28 @@ pub(super) struct Queue {
     files: Arc<Files>,
     /// One `enqueue` at a time, so the oldest pending path is always the one being listed.
     one_at_a_time: tokio::sync::Mutex<()>,
+    stop: Arc<Notify>,
     task: AbortOnDrop,
 }
 
 impl Queue {
     pub(super) fn start(room: Arc<Room>, sent: Arc<AtomicU64>) -> Self {
         let files = Arc::new(Files::default());
-        let task = tokio::spawn(run(room, files.clone(), sent));
+        let stop = Arc::new(Notify::new());
+        let task = tokio::spawn(run(room, files.clone(), sent, stop.clone()));
         Self {
             files,
             one_at_a_time: Default::default(),
+            stop,
             task: AbortOnDrop(task),
         }
     }
 
+    /// Lets the task stop its playback thread and wait for it, so the thread lets go of the room
+    /// before the session leaves. An abort in the middle of that wait would leave the thread
+    /// holding the room.
     pub(super) async fn stop(mut self) {
-        self.task.0.abort();
+        self.stop.notify_one();
         let _ = (&mut self.task.0).await;
     }
 
@@ -193,7 +199,7 @@ impl Queue {
 
 /// The queue source stays published from one of my tracks to the next, so the stage never leaves
 /// it between them.
-async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>) {
+async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc<Notify>) {
     let me = room.me();
     let mut state = room.state();
     let sender = Arc::new(Mutex::new(Sender::new(rand::random())));
@@ -236,16 +242,18 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>) {
                     },
                 ));
                 label = Some(t.label.clone());
-                let listed = tokio::time::timeout(
-                    PUBLISH_WAIT,
-                    state.wait_for(|s| {
-                        s.members
-                            .get(&me)
-                            .and_then(|m| m.sources.get(&SourceId::QUEUE))
-                            .is_some_and(|i| i.label == t.label)
-                    }),
-                )
-                .await;
+                let listed = tokio::select! {
+                    listed = tokio::time::timeout(
+                        PUBLISH_WAIT,
+                        state.wait_for(|s| {
+                            s.members
+                                .get(&me)
+                                .and_then(|m| m.sources.get(&SourceId::QUEUE))
+                                .is_some_and(|i| i.label == t.label)
+                        }),
+                    ) => listed,
+                    () = stop.notified() => break,
+                };
                 if listed.is_ok_and(|r| r.is_ok()) {
                     continue;
                 }
@@ -275,9 +283,13 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>) {
                 }
             }
         }
-        if state.changed().await.is_err() {
-            return;
+        tokio::select! {
+            r = state.changed() => if r.is_err() { break },
+            () = stop.notified() => break,
         }
+    }
+    if let Some((_, worker)) = playing {
+        retire(worker).await;
     }
 }
 
@@ -324,6 +336,8 @@ fn play(
         if stopped_before(due, stop) {
             return;
         }
+        // shortcut: an open or read that never returns (a FIFO, a dead network share) holds a
+        // skip and `close` until it returns, read on a thread they can abandon if users hit that.
         while pcm.len() < FRAME_LEN && file.read(&mut pcm) > 0 {}
         if pcm.is_empty() {
             break;
