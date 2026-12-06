@@ -33,6 +33,8 @@ const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
 /// The WAV header and the stats refresh this often.
 const SYNC_EVERY_BLOCKS: u64 = 10;
+/// How soon `follow` tries a subscription again after the room's full command queue refused it.
+const SUBSCRIBE_RETRY: Duration = Duration::from_millis(100);
 /// How long `Session::publish` waits for the host to list the source.
 const PUBLISH_WAIT: Duration = Duration::from_secs(3);
 const TONE_AMPLITUDE: f32 = 0.5;
@@ -461,7 +463,9 @@ impl Session {
     }
 }
 
-/// Subscribes to `subscription_set` whenever the listen mode or the room state changes it.
+/// Subscribes to `subscription_set` whenever the listen mode or the room state changes it. The
+/// sink gets a set only after the room queued it, and a set the room's full queue refused is
+/// tried again until it gets through.
 async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<Sink>) {
     let mut state = room.state();
     let mut applied = Vec::new();
@@ -471,14 +475,19 @@ async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<
             &state.borrow_and_update(),
             room.me(),
         );
+        let mut pending = false;
         if want != applied {
-            room.subscribe(want.clone());
-            sink.subscribe(&want);
-            applied = want;
+            if room.subscribe(want.clone()) {
+                sink.subscribe(&want);
+                applied = want;
+            } else {
+                pending = true;
+            }
         }
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
+            _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }
 }

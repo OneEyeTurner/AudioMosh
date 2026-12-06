@@ -181,19 +181,19 @@ impl Room {
     }
 
     /// Replaces the set of streams the host forwards to us. Extra keys beyond the protocol limit are cut.
-    pub fn subscribe(&self, mut keys: Vec<StreamKey>) {
+    /// Returns false when the set was not queued, because the command queue is full or the room
+    /// has closed. Call again later.
+    pub fn subscribe(&self, mut keys: Vec<StreamKey>) -> bool {
         keys.truncate(MAX_SUBSCRIPTIONS);
         match &self.backend {
-            Backend::Host { cmd, .. } => {
-                let _ = cmd.send(HostCmd::Subscribe {
+            Backend::Host { cmd, .. } => cmd
+                .send(HostCmd::Subscribe {
                     who: self.me,
                     session: LOCAL_SESSION,
                     keys,
-                });
-            }
-            Backend::Guest { cmd, .. } => {
-                let _ = cmd.try_send(GuestMsg::Subscribe(keys));
-            }
+                })
+                .is_ok(),
+            Backend::Guest { cmd, .. } => cmd.try_send(GuestMsg::Subscribe(keys)).is_ok(),
         }
     }
 

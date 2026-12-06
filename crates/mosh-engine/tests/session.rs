@@ -4,9 +4,13 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use mosh_core::ids::SourceId;
-use mosh_core::room::{SourceInfo, SourceKind};
-use mosh_engine::{Output, Session, SourceInput};
+use mosh_core::ids::{MemberIdx, PeerId, SourceId};
+use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, apply, join};
+use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, RoomSecret, encode_frame};
+use mosh_engine::{Listen, Output, Room, RoomTicket, Session, SourceInput};
+
+/// Long enough for a blocked write to stay blocked, or for a retry to have run, on loopback.
+const BLOCKED: Duration = Duration::from_millis(300);
 
 fn label(label: &str) -> SourceInfo {
     SourceInfo {
@@ -45,4 +49,71 @@ async fn publish_fails_when_the_host_never_lists_the_source() {
     // The reducer refuses an empty label, so the host never lists the source.
     assert!(s.publish(SourceId(1), label(""), TONE).await.is_err());
     s.close().await;
+}
+
+#[tokio::test]
+async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
+    // A fake host that lists its own source on the stage, then reads nothing until told to, so
+    // the guest's control writes stall at the stream window and its command queue fills.
+    let fake = stingy_endpoint(256).await;
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        secret: RoomSecret([1; 16]),
+    };
+    let (read_tx, read_rx) = tokio::sync::oneshot::channel::<()>();
+    let fake_host = tokio::spawn(async move {
+        let conn = fake
+            .accept()
+            .await
+            .unwrap()
+            .accept()
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut state = RoomState::default();
+        let host = join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
+        apply(
+            &mut state,
+            host,
+            Intent::Publish(SourceId(1), label("tone")),
+            0,
+        )
+        .unwrap();
+        let stage = state.stage.expect("Open mode stages the only stream");
+        let you = join(&mut state, PeerId(*conn.remote_id().as_bytes()), "g".into()).unwrap();
+        let welcome = HostMsg::Welcome { you, state };
+        send.write_all(&encode_frame(&welcome)).await.unwrap();
+        read_rx.await.unwrap();
+        let mut dec = FrameDecoder::<GuestMsg>::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            while let Some(msg) = dec.next_msg().unwrap() {
+                if msg == GuestMsg::Subscribe(vec![stage]) {
+                    return (fake, conn, send);
+                }
+            }
+            let n = recv.read(&mut buf).await.unwrap().expect("guest closed");
+            dec.push(&buf[..n]);
+        }
+    });
+    let room = Room::join(endpoint().await, &ticket, "g".into())
+        .await
+        .unwrap();
+    let g = Session::start(room, Output::None).unwrap();
+    // Listen to nothing while the guest task writes until the window is full and stalls.
+    g.listen(Listen::Solo(key(MemberIdx(9), 9)));
+    let flood = || (0..1_000).for_each(|_| g.room().intent(Intent::Skip));
+    flood();
+    tokio::time::sleep(BLOCKED).await;
+    // Refill what the guest task wrote before it stalled, so the subscribe finds the queue full.
+    flood();
+    g.listen(Listen::Stage);
+    tokio::time::sleep(BLOCKED).await;
+    read_tx.send(()).unwrap();
+    let _held = tokio::time::timeout(WAIT, fake_host)
+        .await
+        .expect("the stage subscription never reached the host")
+        .unwrap();
+    g.close().await;
 }
