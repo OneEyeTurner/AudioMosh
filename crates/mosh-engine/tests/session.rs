@@ -181,6 +181,24 @@ fn tone_amplitude(path: &std::path::Path, from: Duration) -> f64 {
     wav.amplitude_at(440.0)
 }
 
+#[test]
+fn amplitude_at_reads_a_tone_the_drift_correction_shifted() {
+    let tone = |hz: f64| wavcheck::Wav {
+        samples: (0..secs_to_samples(SETTLE * 2) / 2)
+            .flat_map(|i| {
+                [(std::f64::consts::TAU * hz * i as f64 / wavcheck::RATE).sin() as f32 * 0.5; 2]
+            })
+            .collect(),
+    };
+    // The receiver's drift correction plays a stream up to 0.5% fast or slow.
+    for ratio in [0.995, 1.005] {
+        let amp = tone(440.0 * ratio).amplitude_at(440.0);
+        assert!(amp > 0.45, "a tone at {ratio} x 440 Hz reads {amp}");
+    }
+    let other = tone(660.0).amplitude_at(440.0);
+    assert!(other < 0.01, "660 Hz reads {other} at 440 Hz");
+}
+
 #[tokio::test]
 async fn output_none_subscribes_to_nothing() {
     let (host, guest, _) = tone_pair(Output::None).await;
