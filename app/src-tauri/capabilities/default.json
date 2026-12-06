@@ -1,7 +1,29 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main window",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "What the AudioMosh window may call: its own commands and event listening, nothing else",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-app-info",
+    "allow-discord-share",
+    "allow-list-apps",
+    "allow-list-input-devices",
+    "allow-list-output-devices",
+    "allow-host-room",
+    "allow-join-room",
+    "allow-leave-room",
+    "allow-share",
+    "allow-stop-share",
+    "allow-set-listen",
+    "allow-set-volume",
+    "allow-set-output",
+    "allow-room-intent",
+    "allow-kick",
+    "allow-stats",
+    "allow-e2e-report"
+  ]
 }
