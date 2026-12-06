@@ -589,12 +589,19 @@ fn a_vouched_list_rejoins_on_its_keys_and_everyone_else_needs_a_live_invite() {
     let ask = make(&mut g, 1, ASK);
     assert_eq!(g.enter(&tok(1), peer(4), &[], T0), Ok(Door::Knock(ask)));
     assert!(g.known().is_empty(), "the app does not save them");
+    // Vouching for a device a link let in moves it off that link.
+    let link = make(&mut g, 3, InvitePolicy::OPEN);
+    g.joined(peer(5), Some(link));
+    g.vouch([peer(5)]);
+    g.revoke(link, &[]);
+    assert_eq!(g.enter(&tok(9), peer(5), &[], T0), Ok(Door::Rejoin));
     // Bringing a link changes nothing: the device rejoins, uses nothing, and turning the
     // link off later does not forget it.
     let open = make(&mut g, 2, InvitePolicy::OPEN);
     assert_eq!(g.enter(&tok(2), peer(2), &[], T0), Ok(Door::Rejoin));
     assert!(g.joined(peer(2), None).is_empty());
-    assert_eq!(g.invites(T0)[1].uses, 0);
+    assert_eq!(g.invites(T0)[2].id, open);
+    assert_eq!(g.invites(T0)[2].uses, 0);
     g.revoke(open, &[]);
     assert_eq!(
         g.enter(&tok(9), peer(2), &[], T0 + 7 * HOUR),
@@ -658,6 +665,12 @@ fn a_knock_with_a_bad_name_is_refused_after_the_invites_own_reason() {
         );
     }
     assert!(g.knocks().is_empty(), "a bad name never reaches a card");
+    g.knock(peer(3), "  ada \t".into(), id, T0).unwrap();
+    assert_eq!(
+        g.knocks()[0].name,
+        "ada",
+        "the card shows the name Admit will use"
+    );
     // A name comes before a denial, and a dead invite before a name.
     let (k, _) = g.knock(peer(2), "bo".into(), id, T0).unwrap();
     g.deny(k, T0);

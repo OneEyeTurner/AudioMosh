@@ -540,6 +540,8 @@ impl Gate {
         if !valid_name(&name) {
             return Err(Refusal::BadName);
         }
+        // `room::join` stores the trimmed name too, so the card shows what Admit will use.
+        let name = name.trim().to_owned();
         if self.is_denied(&peer, now) {
             return Err(Refusal::NotAdmitted);
         }
@@ -653,19 +655,20 @@ impl Gate {
         self.kicked.insert(peer, ());
     }
 
-    /// Admits `devices` as if the host had vouched for each: they rejoin on their keys alone,
-    /// with any token, until a kick or [`Gate::revoke_all`] forgets them. A host that took over
-    /// a room calls it before it accepts anyone, with the members of the state it took over,
-    /// the host it took over from and the members it lost (`docs/design/host-migration.md`).
-    /// Unlike [`Gate::admit`] it does not make them known, so the app does not save them. A
-    /// device this gate has kicked is skipped.
+    /// Admits `devices` as if the host had vouched for each, through no invite: they rejoin on
+    /// their keys alone, with any token, until a kick or [`Gate::revoke_all`] forgets them. A
+    /// host that took over a room calls it before it accepts anyone, with the members of the
+    /// state it took over, the host it took over from and the members it lost
+    /// (`docs/design/host-migration.md`). Unlike [`Gate::admit`] it does not make them known,
+    /// so the app does not save them. A device this gate has kicked is skipped. The set holds
+    /// [`MAX_DEVICES`], so past that the oldest are forgotten, far more than a room seats.
     pub fn vouch(&mut self, devices: impl IntoIterator<Item = PeerId>) {
         for peer in devices {
             if self.kicked.contains(&peer) {
                 continue;
             }
             let entry = Admitted {
-                via: self.admitted.get(&peer).and_then(|a| a.via),
+                via: None,
                 vouched: true,
             };
             self.admitted.remove(&peer);
