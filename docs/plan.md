@@ -231,13 +231,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 
 ## P19: open invite links from Discord
 
-- [ ] Depends on: P18.
-- [ ] Files: `site/` (new), `.github/workflows/pages.yml` (new), `.github/CODEOWNERS` (new), `app/src-tauri/{Cargo.toml,tauri.conf.json,tauri.dev.conf.json,src/*}`, `app/src/lib/Lobby.svelte`, `ARCHITECTURE.md` (App shell, Distribution).
-- [ ] Change: a static page on GitHub Pages opens `audiomosh://join/...` from the link's fragment and offers downloads. The app registers the scheme on each OS, keeps the invite in Rust, and fills the join form without joining.
-- [ ] Result: a friend clicks a link in Discord and presses Join.
-- [ ] Unit: link handling refuses junk and never replaces a pending invite silently. The page's fragment check (`node --test`).
+- [x] Depends on: P18.
+- [x] Files: `site/` (new), `.github/workflows/pages.yml` (new), `.github/CODEOWNERS` (new), `.github/workflows/ci.yml`, `app/src-tauri/{Cargo.toml,build.rs,capabilities/default.json,tauri.conf.json,tauri.dev.conf.json,src/*}`, `app/src/lib/{invite.ts,api.ts,store.svelte.ts,Lobby.svelte}`, `ARCHITECTURE.md` (App shell, Distribution).
+- [x] Change: a static page on GitHub Pages opens `audiomosh://join/...` from the link's fragment and offers downloads. The app registers the scheme on each OS, keeps the invite in Rust, and fills the join form without joining.
+- [ ] Result: a friend clicks a link in Discord and presses Join. On Linux the app, opened with a link and then handed a junk link and a second room's link by second instances, filled the lobby, refused the junk, asked about the second link, and joined only on the click. The Discord click waits for the page to be live.
+- [x] Unit: link handling refuses junk and never replaces a pending invite silently. The page's fragment check (`node --test`).
 - [ ] Live: the owner clicks a Dev link on each OS with the app closed and open.
-- [ ] Perf: n/a.
+- [x] Perf: n/a.
 
 ## P20: invite panel, knocks and admit
 

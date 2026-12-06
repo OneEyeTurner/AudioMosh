@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- The page loads nothing from anywhere else, and nothing on it can post a form or move its base. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Join an AudioMosh room</title>
+  <meta property="og:title" content="Join an AudioMosh room">
+  <meta property="og:description" content="Share live computer audio with your friends.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="join.css">
+  <script src="join.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <h1><img src="icon.png" alt="" width="32" height="32"> Join an AudioMosh room</h1>
+
+    <section id="invite" hidden>
+      <p>A friend invited you to their room.</p>
+      <a id="open" class="btn" href="#">Open AudioMosh</a>
+      <p class="muted">Needs AudioMosh 0.3 or newer. It opens with the room filled in, and joins when you press Join.</p>
+    </section>
+
+    <p id="none">This page has no invite in it. Open the link from Discord again.</p>
+
+    <section class="downloads">
+      <h2 id="get">Get AudioMosh</h2>
+      <ul id="list">
+        <li data-os="windows"><a href="https://github.com/OneEyeTurner/AudioMosh/releases/latest" rel="noreferrer">Windows</a>: pick the <code>.exe</code> installer.</li>
+        <li data-os="macos"><a href="https://github.com/OneEyeTurner/AudioMosh/releases/latest" rel="noreferrer">macOS</a>: pick the <code>.dmg</code> and move AudioMosh to Applications.</li>
+        <li data-os="linux"><a href="https://github.com/OneEyeTurner/AudioMosh/releases/latest" rel="noreferrer">Linux</a>: pick the <code>.AppImage</code>, make it executable and open it once.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

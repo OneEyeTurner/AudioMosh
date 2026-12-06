@@ -53,12 +53,14 @@ jobs:
       - name: Install cmake (Windows)
         if: runner.os == 'Windows'
         run: choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y --no-progress
-      # Tests the frontend's pure logic, then type-checks and builds it, on every OS.
+      # Tests the frontend's pure logic and the invite page, then type-checks and builds the frontend, on
+      # every OS.
       - name: Build frontend
         working-directory: app
         run: |
           npm ci
           npm test
+          node --test ../site/test/join.test.cjs
           npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:

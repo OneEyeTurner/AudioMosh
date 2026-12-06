@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  installAndRelaunch,
   actionLabel,
   ago,
   allow,
@@ -349,4 +350,38 @@ test("last checked reads in plain time", () => {
 test("each channel says how often it checks", () => {
   assert.equal(everyText("dev"), "every 5 minutes");
   assert.equal(everyText("prod"), "every 6 hours");
+});
+
+test("the relaunch marker goes down before the install, which exits the app on Windows", async () => {
+  const run = async (fail) => {
+    const log = [];
+    const steps = {
+      mark: async (on) => void log.push(on ? "mark" : "unmark"),
+      install: async () => {
+        log.push("install");
+        if (fail === "install") throw new Error("no");
+      },
+      relaunch: async () => {
+        log.push("relaunch");
+        if (fail === "relaunch") throw new Error("no");
+      },
+    };
+    const err = await installAndRelaunch(steps).then(() => null, (e) => e.message);
+    return { log, err };
+  };
+  assert.deepEqual(await run(null), { log: ["mark", "install", "relaunch"], err: null });
+  assert.deepEqual(await run("install"), { log: ["mark", "install", "unmark"], err: "no" });
+  assert.deepEqual(await run("relaunch"), { log: ["mark", "install", "relaunch", "unmark"], err: "no" });
+});
+
+test("a marker that cannot be written does not stop the update", async () => {
+  const log = [];
+  await installAndRelaunch({
+    mark: async () => {
+      throw new Error("read-only");
+    },
+    install: async () => void log.push("install"),
+    relaunch: async () => void log.push("relaunch"),
+  });
+  assert.deepEqual(log, ["install", "relaunch"]);
 });

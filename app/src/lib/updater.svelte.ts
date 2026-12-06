@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { store } from "./store.svelte";
+import * as api from "./api";
 import * as u from "./update";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -170,8 +171,7 @@ class Updater {
         this.state = u.wait(this.state);
         return;
       }
-      await update.install();
-      await relaunch();
+      await u.installAndRelaunch({ mark: api.beforeRelaunch, install: () => update.install(), relaunch });
     } catch (e) {
       console.warn("Update failed:", errText(e));
       this.state = u.failed(this.state, errText(e));

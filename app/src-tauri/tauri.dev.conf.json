@@ -15,6 +15,7 @@
     ]
   },
   "plugins": {
+    "deep-link": { "desktop": { "schemes": ["audiomosh-dev"] } },
     "updater": {
       "endpoints": ["https://github.com/OneEyeTurner/AudioMosh/releases/download/dev/latest.json"]
     }
