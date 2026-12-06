@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# ci.sh: the proof job's run (.github/workflows/ci.yml, job `proof`). CI only, never on a desktop.
+# Starts a private PipeWire whose only sink is the null sink mosh-null, and an Xvfb display the size
+# of the app window. Runs verify.sh with VERIFY_CI=1 against the binaries the build-app job made, then
+# turns its evidence into the gallery in target/verify/proof/: per journey the screenshots, a GIF, a
+# spectrogram and a waveform of the recorded tone, plus proof.json without URLs (.github/scripts/proof.sh
+# adds them). Run it inside dbus-run-session with XDG_RUNTIME_DIR set to a new private directory.
+# Exits with verify.sh's code. `ci.sh gallery` only rebuilds the gallery from target/verify and starts nothing.
+set -uo pipefail
+
+MODE=${1:-run}
+[ "$MODE" = gallery ] || [ "${CI:-}" = true ] || { echo "ci.sh runs only in CI: it starts its own PipeWire and X server" >&2; exit 2; }
+[ "$MODE" = gallery ] || { [ -n "${XDG_RUNTIME_DIR:-}" ] && [ ! -e "$XDG_RUNTIME_DIR/pipewire-0" ] ||
+  { echo "refusing: set XDG_RUNTIME_DIR to a new directory that holds no PipeWire socket" >&2; exit 2; }; }
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(git -C "$HERE" rev-parse --show-toplevel) || exit 1
+OUT=$ROOT/target/verify
+P=$OUT/proof
+DISP=:99
+GIF_MAX=5000000 # bytes per GIF
+PIDS=()
+trap 'for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done' EXIT
+
+audio() {
+  pipewire >/dev/null 2>&1 & PIDS+=($!)
+  wireplumber >/dev/null 2>&1 & PIDS+=($!)
+  pipewire-pulse >/dev/null 2>&1 & PIDS+=($!)
+  local id= _
+  for _ in $(seq 50); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.2; done
+  pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=mosh-null media.class=Audio/Sink object.linger=true audio.position=[FL FR] }' >/dev/null
+  for _ in $(seq 50); do
+    id=$(pw-dump 2>/dev/null | jq -r '.[] | select(.info.props["node.name"]? == "mosh-null") | .id' | head -n1)
+    [ -n "$id" ] && break; sleep 0.2
+  done
+  [ -n "$id" ] && wpctl set-default "$id"
+  wpctl status | sed -n '/^Audio/,/^Video/p'
+}
+
+display() {
+  Xvfb "$DISP" -screen 0 1100x720x24 -nolisten tcp >/dev/null 2>&1 & PIDS+=($!)
+  local _
+  for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
+}
+
+# gif <mkv> <out>: two-pass palette GIF in real time, smaller steps until it fits GIF_MAX.
+gif() {
+  local fps w pal=$OUT/palette.png
+  for step in "8 1100" "6 900" "5 720" "4 600"; do
+    read -r fps w <<<"$step"
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "fps=$fps,scale=$w:-1:flags=lanczos,palettegen=stats_mode=diff" -y "$pal" &&
+      ffmpeg -nostdin -loglevel error -i "$1" -i "$pal" \
+        -lavfi "fps=$fps,scale=$w:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$2" ||
+      return 1
+    [ "$(stat -c %s "$2")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
+  done
+  rm -f "$2" "$pal"; return 1
+}
+
+# A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows.
+JOURNEYS=(
+  "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
+  "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
+  "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
+)
+
+# add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
+add() { [ -s "$P/$1" ] && files=$(jq -c --arg f "$1" --arg c "$2" '. + [[$f, $c]]' <<<"$files"); }
+# num <key>: a number from tone.py's line, such as freq=523.00.
+num() { sed -nE "s/.*(^| )$1=([0-9.]+).*/\2/p" <<<"$tone"; }
+
+gallery() {
+  rm -r -f -- "$P"; mkdir -p "$P"
+  local line id hz wav room what j f pass files tone
+  touch "$OUT/report.txt"
+  : >"$P/journeys.ndjson"
+  for line in "${JOURNEYS[@]}"; do
+    read -r id hz wav room what <<<"$line"
+    j=${id,,}; files='[]'
+    # -strip drops PNG text chunks, which could carry a path.
+    for f in "$j-lobby" "$room"; do [ -s "$OUT/$f.png" ] && convert "$OUT/$f.png" -strip "$P/$f.png"; done
+    add "$j-lobby.png" "lobby as the app opens"
+    add "$room.png" "room while the tone plays"
+    [ -s "$OUT/$j.mkv" ] && gif "$OUT/$j.mkv" "$P/$j.gif"
+    add "$j.gif" "recording of the whole journey"
+    tone=
+    if [ -s "$OUT/$wav" ]; then
+      tone=$(python3 "$HERE/tone.py" "$OUT/$wav" "$hz" 2>&1 | tail -n1)
+      sox "$OUT/$wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 -t "$id: $what" -c "$tone" -o "$P/$j-spec.png" &&
+        convert "$P/$j-spec.png" -strip "$P/$j-spec.png"
+      ffmpeg -nostdin -loglevel error -i "$OUT/$wav" -filter_complex "showwavespic=s=900x200:colors=0x8b5cf6" \
+        -frames:v 1 -y "$P/$j-wave.png"
+    fi
+    add "$j-spec.png" "spectrogram, 0 to 2 kHz, of the recorded tone"
+    add "$j-wave.png" "waveform of the recorded tone"
+    # A journey passes when it ran and none of its checks failed.
+    pass=false
+    grep -q "^--- $id:" "$OUT/report.txt" && ! grep -qE "^FAIL ($id |screenshot $j-)" "$OUT/report.txt" && pass=true
+    jq -nc --arg id "$id" --arg what "$what" --argjson pass "$pass" --argjson hz "$hz" \
+      --arg freq "$(num freq)" --arg rms "$(num min_rms_1s)" --arg purity "$(num purity)" --argjson files "$files" \
+      '{id: $id, what: $what, pass: $pass, hz: $hz,
+        freq: ($freq | tonumber? // null), rms: ($rms | tonumber? // null), purity: ($purity | tonumber? // null),
+        files: $files}' >>"$P/journeys.ndjson"
+  done
+  # The checks without the header line, which names the checkout's path.
+  tail -n +2 "$OUT/report.txt" | sed "s#$ROOT/##g" >"$P/checks.txt"
+  jq -s --arg result "$(tail -n1 "$P/checks.txt")" '{v: 1, result: $result, journeys: .}' "$P/journeys.ndjson" >"$P/proof.json"
+  rm -f "$P/journeys.ndjson"
+}
+
+[ "$MODE" = gallery ] && { gallery; exit 0; }
+audio
+display
+VERIFY_CI=1 VERIFY_DISPLAY=$DISP "$HERE/verify.sh"; rc=$?
+gallery
+exit "$rc"

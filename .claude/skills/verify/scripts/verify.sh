@@ -6,6 +6,9 @@
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`.
 # Run it from the worktree you changed: ROOT is the current directory's repo and must be this script's repo.
 # The room secret never reaches a log: `strip` moves every ticket line into $SECRET.
+# VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
+# requires the null sink as the default sink, and records each journey from the Xvfb display. Every
+# other guard runs as before. Unset, the script behaves as it always has.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,6 +24,10 @@ DISP=${VERIFY_DISPLAY:-:1}
 # XDG_DATA_HOME keeps the WebKit profile (localStorage) out of the owner's ~/.local/share/dev.audiomosh.desktop.
 APP_ENV=(GDK_BACKEND=x11 "DISPLAY=$DISP" WEBKIT_DISABLE_DMABUF_RENDERER=1 "XDG_DATA_HOME=$OUT/xdg")
 REPORT=$OUT/report.txt
+CI_MODE=${VERIFY_CI:-}
+# The window's size in tauri.conf.json, which is also ci.sh's Xvfb screen, so a recording holds only the window.
+REC_SIZE=1100x720
+REC_PID=
 PIDS=()
 FAILS=0
 
@@ -67,6 +74,12 @@ doctor() {
     command -v "$t" >/dev/null; check "tool $t" $?
   done
   python3 -c 'import numpy' 2>/dev/null; check "python numpy" $?
+  if [ -n "$CI_MODE" ]; then
+    command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
+    # Defense in depth: even a stream that left the WAV path could only reach the null sink.
+    timeout 10 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = "mosh-null"'
+    check "default sink is the null sink mosh-null" $?
+  fi
   [ -S "/tmp/.X11-unix/X${DISP#:}" ]; check "display $DISP" $?
   if discord_live; then
     check "no Discord share live" 1 "a discord_capture node exists, or PipeWire is unreadable; refusing to run"
@@ -76,6 +89,10 @@ doctor() {
 }
 
 build() {
+  if [ -n "$CI_MODE" ]; then # the build-app job built both, the proof job downloaded them
+    [ -x "$MOSH" ] && [ -x "$APP" ]; check "prebuilt mosh and app" $?
+    return
+  fi
   say "build: frontend, mosh, app (log: target/verify/build.log)"
   {
     # Reinstall when the lock changed since the last install, so a stale package cannot fail the build.
@@ -101,6 +118,18 @@ shot() { # shot <name>: screenshot the app window
   env "${APP_ENV[@]}" timeout 20 import -window AudioMosh "$f" 2>"$OUT/$1.shot.err"
   colors=$(identify -format %k "$f" 2>/dev/null || echo 0)
   [ "$colors" -gt 10 ]; check "screenshot $1" $? "target/verify/$1.png, $colors colors"
+}
+
+# CI only: record the display while a journey runs, for the PR's proof gallery. A no-op locally.
+rec_start() { # rec_start <name>
+  [ -n "$CI_MODE" ] || return 0
+  ffmpeg -nostdin -loglevel error -f x11grab -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
+    -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err" &
+  REC_PID=$!; PIDS+=("$REC_PID")
+}
+rec_stop() {
+  [ -n "$REC_PID" ] || return 0
+  kill -INT "$REC_PID" 2>/dev/null; wait "$REC_PID" 2>/dev/null; REC_PID=
 }
 
 tone() { # tone <name> <wav> <hz>
@@ -131,6 +160,7 @@ run_app_hosts() {
   say "--- A: app hosts and shares, mosh joins and records"
   local log=$OUT/a-app.log; : >"$log"
   cat "$E2E/lib.js" "$E2E/host.js" >"$OUT/a-script.js"
+  rec_start a
   launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot a-lobby
@@ -141,6 +171,7 @@ run_app_hosts() {
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot a-room
   wait "$app"; local rc=$?
+  rec_stop
   wait "$peer"; local prc=$?
   sleep 0.5
   check "A app exit 0" "$rc" "exit $rc"
@@ -162,14 +193,17 @@ run_app_joins() {
   [ -s "$SECRET/b.ticket" ] || return
   local t js; t=$(<"$SECRET/b.ticket"); js=$(cat "$E2E/lib.js" "$E2E/join.js")
   printf '%s' "${js//__TICKET__/$t}" >"$SECRET/b-script.js"; t=
+  rec_start b
   launch_app "wav:$OUT/b-app.wav" "$SECRET/b-script.js" "$SECRET/b-app.key" "$OUT/b-app.fifo" "$OUT/b-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot b-lobby
   wait_for 90 has_line "$log" READY && shot b-room
   wait "$app"; local rc=$?
+  rec_stop
   kill "$host" 2>/dev/null; wait "$host" 2>/dev/null
   sleep 0.5
   check "B app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E MASKED type=password$' "$log"; check "B the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "B app joined the room" $?
   grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
   grep -q '^E2E MODE_REFUSED toasts=.*Only the host can change the mode\..* mode=open$' "$log"
@@ -195,6 +229,7 @@ with wave.open(sys.argv[1], "wb") as w:
 PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/queue.js")
   printf '%s' "${js//__TRACK__/$track}" >"$OUT/c-script.js"
+  rec_start c
   launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/c.ticket"; check "C app hosted (ticket issued)" $?
@@ -204,6 +239,7 @@ PY
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot c-queue
   wait "$app"; local rc=$?
+  rec_stop
   wait "$peer"; local prc=$?
   sleep 0.5
   check "C app exit 0" "$rc" "exit $rc"
@@ -228,7 +264,7 @@ mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
   rm -r -f -- "$SECRET" "$OUT/xdg" "$REPORT"
-  rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo
+  rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
 else
   REPORT=$OUT/doctor.txt; : >"$REPORT"
@@ -255,8 +291,9 @@ run_app_queues
 
 cleanup
 rm -f -- "$OUT"/*.fifo "$OUT"/*.shot.err
-# -a: a NUL byte must not hide a ticket in a stderr file. Audio and images cannot hold the text.
-if leaked=$(grep -raEl --exclude='*.wav' --exclude='*.png' 'mosh1[a-z0-9]{30,}' "$OUT" 2>/dev/null) && [ -n "$leaked" ]; then
+# -a: a NUL byte must not hide a ticket in a stderr file. Audio, images and recordings cannot hold the
+# text; ci.sh reads those with OCR before anything is published.
+if leaked=$(grep -raEl --exclude='*.wav' --exclude='*.png' --exclude='*.mkv' 'mosh1[a-z0-9]{30,}' "$OUT" 2>/dev/null) && [ -n "$leaked" ]; then
   check "no ticket in outputs" 1 "$leaked"
 else
   check "no ticket in outputs" 0

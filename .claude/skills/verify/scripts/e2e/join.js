@@ -7,6 +7,11 @@
     await report("LOBBY");
     await sleep(1500);
     await type("name-input", "tester");
+    // Screenshots and the CI recording run while the ticket sits in this field, so paste only when
+    // the field masks it.
+    const field = await wait("ticket-input");
+    if (field.type !== "password") { await report("FAIL the ticket field does not mask the ticket"); await report("EXIT 4"); return; }
+    await report("MASKED type=" + field.type);
     await type("ticket-input", "__TICKET__");
     await click("join-button");
     await wait("member-0", 30000);

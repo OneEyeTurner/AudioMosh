@@ -72,9 +72,14 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  # Builds the debug app the way verify.sh does, so the proof job can drive it through the e2e hook.
+  # Each push to main also builds release bundles in dev.yml.
   build-app:
     name: build app (ubuntu-latest)
     runs-on: ubuntu-latest
+    env:
+      # Panics keep file and line, and the binaries the proof job downloads stay small.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -94,4 +99,77 @@ jobs:
         working-directory: app
         run: |
           npm ci
-          npm run tauri build -- --no-bundle
+          npm run tauri build -- --debug --no-bundle
+      - name: Build mosh CLI
+        run: cargo build -p mosh-cli
+      - name: Upload binaries for the proof job
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-binaries
+          path: |
+            target/debug/audiomosh-app
+            target/debug/mosh
+          retention-days: 3
+          if-no-files-found: error
+
+  # Runs the verify skill's three journeys on the build-app binaries, with sound only into a null sink,
+  # and posts what they show as one sticky PR comment. Not a required check. See docs/releasing.md.
+  proof:
+    name: proof gallery
+    needs: build-app
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write # the orphan branch `proof`, which holds the images
+      pull-requests: write # the sticky comment
+    env:
+      PROOF_REPO: ${{ github.repository }}
+      PROOF_PR: ${{ github.event.pull_request.number }}
+      PROOF_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PROOF_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: debug-binaries
+          path: target/debug
+      - name: Install runtime, audio and media tools
+        run: |
+          chmod +x target/debug/audiomosh-app target/debug/mosh
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libpipewire-0.3-dev libspa-0.2-dev libopus-dev libasound2-dev \
+            pipewire pipewire-pulse wireplumber dbus xvfb ffmpeg sox imagemagick tesseract-ocr python3-numpy
+      - name: Run the journeys
+        id: run
+        run: |
+          export XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-run
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          rc=0
+          dbus-run-session -- .claude/skills/verify/scripts/ci.sh || rc=$?
+          echo "rc=$rc" >>"$GITHUB_OUTPUT"
+      - name: Write manifest and comment
+        run: .github/scripts/proof.sh prepare
+      # Nothing leaves the runner until this passes.
+      - name: Scan for tickets and local paths
+        run: .github/scripts/proof-scan.sh target/verify/proof
+      - name: Upload the gallery
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof
+          path: target/verify/proof
+          retention-days: 7
+      # A fork's token cannot write, and a fork's code must not publish here.
+      - name: Publish to the proof branch and the PR
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/proof.sh publish
+      - name: Fail when a journey failed
+        if: steps.run.outputs.rc != '0'
+        run: |
+          echo "verify.sh exited ${{ steps.run.outputs.rc }}; see the checks in the gallery"
+          exit 1
