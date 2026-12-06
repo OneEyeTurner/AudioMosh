@@ -35,7 +35,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check the tag matches the workspace version
-        if: github.ref_type == 'tag'
+        # One failed build already blocks the release, and Windows checks Cargo.toml out with CRLF.
+        if: github.ref_type == 'tag' && runner.os == 'Linux'
         shell: bash
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml)
