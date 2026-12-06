@@ -26,9 +26,9 @@ use activity::{Activity, InRoom};
 use ipc::{Conn, Failure};
 
 /// The AudioMosh application id from the Discord Developer Portal. It is a public client id, not
-/// a secret. While it is this placeholder, presence is off and the setting is hidden.
+/// a secret. A build whose id is not a snowflake hides the setting and never starts presence.
 /// `docs/discord.md` says how to get the id.
-pub const DISCORD_APP_ID: &str = "PASTE_DISCORD_APPLICATION_ID";
+pub const DISCORD_APP_ID: &str = "1579251998383939636";
 
 /// Whether this build can show presence at all.
 pub fn available() -> bool {
@@ -562,6 +562,5 @@ mod tests {
         p.set_enabled(true);
         drop(p.enter(HOST, &room(2)));
         p.close().await;
-        assert!(!available(), "the placeholder must keep presence off");
     }
 }
