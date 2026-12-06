@@ -69,11 +69,22 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # nextest runs every test in parallel across binaries, where cargo test runs the binaries one
+      # after another. shortcut: nextest skips doctests and the workspace has none; add
+      # `cargo test --workspace --doc` here when the first one lands.
       - name: Test
-        run: cargo test --workspace
+        run: cargo nextest run --workspace
+      # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
+      # It runs here rather than in build-app so the proof job does not wait for it.
+      - name: Check the app in release
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo check --release -p audiomosh-app
 
-  # Builds the debug app the way verify.sh does, so the proof job can drive it through the e2e hook,
-  # and checks the release profile. Each push to main also builds release bundles in dev.yml.
+  # Builds the debug app the way verify.sh does, so the proof job can drive it through the e2e hook.
+  # The rust job checks the release profile, and each push to main builds release bundles in dev.yml.
   build-app:
     name: build app (ubuntu-latest)
     runs-on: ubuntu-latest
@@ -102,9 +113,6 @@ jobs:
           npm run tauri build -- --debug --no-bundle
       - name: Build mosh CLI
         run: cargo build -p mosh-cli
-      # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
-      - name: Check the app in release
-        run: cargo check --release -p audiomosh-app
       - name: Upload binaries for the proof job
         uses: actions/upload-artifact@v4
         with:
