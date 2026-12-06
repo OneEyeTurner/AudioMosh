@@ -84,7 +84,8 @@ pub fn discord_share_active() -> Result<bool, CaptureError> {
 }
 
 /// The apps are those that have a process object when this runs: a tap holds a fixed list, so an
-/// app that starts later is not heard.
+/// app that starts later is not heard. The first call blocks while macOS asks the user for audio
+/// capture permission.
 pub fn open(
     target: CaptureTarget,
     ring: rtrb::Producer<f32>,
@@ -139,11 +140,12 @@ mod tests {
     }
 
     /// Builds a global tap and its aggregate device, then tries to start IO, on the CI runner.
-    /// Registering the IO proc or starting IO may make macOS ask for audio capture permission and
-    /// wait, and nobody can answer on a runner, so that stage is cut off after 20 s and passes.
-    /// Building the tap and the device must work. A developer's machine skips this, because
-    /// only `CI` is set where no one can be asked. The report goes straight to stdout, which the
-    /// test harness does not capture, so the CI log shows it.
+    /// There, `AudioDeviceCreateIOProcID` never returns: a sample of the stuck process showed it
+    /// waiting on a Mach message to coreaudiod, most likely for the audio capture permission no
+    /// one can give on a runner. So that stage is cut off after 20 s and passes. Building the tap
+    /// and the device must work. A developer's machine skips this, because only `CI` is set where
+    /// no one can be asked. The report goes straight to stdout, which the test harness does not
+    /// capture, so the CI log shows it.
     #[test]
     fn tap_builds_on_ci_and_io_starts_or_waits() {
         if std::env::var_os("CI").is_none() {
@@ -200,16 +202,9 @@ mod tests {
             match rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
                 Ok(line) => report.push(line),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    report.push("no news for 20 s, process sample follows".into());
-                    // TEMPORARY: where is the process stuck?
-                    let file = std::env::temp_dir().join("p9-sample.txt");
-                    let pid = std::process::id().to_string();
-                    let _ = std::process::Command::new("/usr/bin/sample")
-                        .args([pid.as_str(), "1", "-file"])
-                        .arg(&file)
-                        .output();
-                    let text = std::fs::read_to_string(&file).unwrap_or_default();
-                    report.push(text.lines().take(200).collect::<Vec<_>>().join("\n"));
+                    report.push(
+                        "no news for 20 s: the IO proc is probably waiting for permission".into(),
+                    );
                     break;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
