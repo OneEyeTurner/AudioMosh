@@ -15,7 +15,7 @@ const OUT_RATE: f64 = 48_000.0;
 const CHANNELS: usize = 2;
 /// Rates the resampler is built for.
 const RATES: std::ops::RangeInclusive<f64> = 8_000.0..=384_000.0;
-/// Frames staged per write when the tap already runs at 48 kHz.
+/// Frames staged per write when the device already runs at 48 kHz.
 const DIRECT_FRAMES: usize = 1024;
 
 /// One IO cycle of input, in whichever layout Core Audio chose.
@@ -67,29 +67,28 @@ struct Resample {
 pub struct Pipe {
     ring: Producer<f32>,
     dropped: Arc<AtomicU64>,
-    /// Interleaved stereo at the tap's rate. With a resampler it holds exactly one of its chunks.
+    /// Interleaved stereo at the device's rate. With a resampler it holds exactly one of its chunks.
     stage: Vec<f32>,
     filled: usize,
     resample: Option<Resample>,
 }
 
 impl Pipe {
-    /// `rate` is the tap's sample rate.
     pub fn new(
-        rate: f64,
+        device_rate: f64,
         ring: Producer<f32>,
         dropped: Arc<AtomicU64>,
     ) -> Result<Self, CaptureError> {
-        if !RATES.contains(&rate) {
+        if !RATES.contains(&device_rate) {
             return Err(CaptureError::Backend(format!(
-                "unsupported tap rate {rate} Hz"
+                "unsupported device rate {device_rate} Hz"
             )));
         }
-        let (stage, resample) = if rate == OUT_RATE {
+        let (stage, resample) = if device_rate == OUT_RATE {
             (vec![0.0; DIRECT_FRAMES * CHANNELS], None)
         } else {
             // Chunks of 10 ms, as in the receive pipeline.
-            let chunk = (rate / 100.0).round() as usize;
+            let chunk = (device_rate / 100.0).round() as usize;
             let params = SincInterpolationParameters {
                 sinc_len: 128,
                 f_cutoff: Some(0.95),
@@ -98,7 +97,7 @@ impl Pipe {
                 window: WindowFunction::BlackmanHarris2,
             };
             let resampler = Async::<f32>::new_sinc(
-                OUT_RATE / rate,
+                OUT_RATE / device_rate,
                 1.0,
                 &params,
                 chunk,
@@ -181,23 +180,10 @@ fn write(ring: &mut Producer<f32>, dropped: &AtomicU64, samples: &[f32]) {
     }
 }
 
-/// Amplitude of the `hz` component of a signal sampled at `rate`, by the Goertzel recurrence.
-#[cfg(test)]
-pub(super) fn tone(samples: &[f32], hz: f32, rate: f32) -> f32 {
-    let w = std::f32::consts::TAU * hz / rate;
-    let c = 2.0 * w.cos();
-    let (mut s1, mut s2) = (0.0f32, 0.0f32);
-    for &x in samples {
-        let s = x + c * s1 - s2;
-        s2 = s1;
-        s1 = s;
-    }
-    2.0 * (s1 * s1 + s2 * s2 - c * s1 * s2).max(0.0).sqrt() / samples.len() as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::testutil::{left, peak};
 
     fn pipe(rate: f64, capacity: usize) -> (Pipe, rtrb::Consumer<f32>, Arc<AtomicU64>) {
         let (producer, consumer) = rtrb::RingBuffer::new(capacity);
@@ -301,10 +287,12 @@ mod tests {
             (47_000..=48_100).contains(&frames),
             "one second in gave {frames} frames"
         );
-        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
-        let steady = &left[4_800..left.len() - 4_800];
-        assert!(tone(steady, 440.0, 48_000.0) > 0.45);
-        assert!(tone(steady, 600.0, 48_000.0) < 0.02);
+        let mono = left(&out);
+        let steady = &mono[4_800..mono.len() - 4_800];
+        let (hz, amp) = peak(steady, 48_000.0, 430.0, 450.0);
+        assert!((hz - 440.0).abs() <= 1.0, "{hz} Hz");
+        assert!(amp > 0.45, "amplitude {amp}");
+        assert!(peak(steady, 48_000.0, 595.0, 605.0).1 < 0.02);
     }
 
     #[test]

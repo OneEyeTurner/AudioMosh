@@ -3,24 +3,20 @@
 
 use crate::capture::{AppInfo, CaptureError, CaptureTarget, selected};
 
-/// A Core Audio process object, as the HAL describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
     pub object: u32,
     pub pid: u32,
     pub bundle_id: Option<String>,
-    /// True while the process plays audio.
     pub running_output: bool,
 }
 
-/// What the OS says about a process's executable and app, beyond the HAL.
 #[derive(Debug, Clone, Default)]
 pub struct Identity {
     pub exe_path: Option<String>,
     pub localized_name: Option<String>,
 }
 
-/// The name of the outermost `.app` in `path`, without the extension.
 fn outer_bundle(path: &str) -> Option<&str> {
     path.split('/')
         .find_map(|part| part.strip_suffix(".app").filter(|name| !name.is_empty()))
@@ -30,10 +26,8 @@ fn file_name(path: &str) -> Option<&str> {
     path.rsplit('/').next().filter(|name| !name.is_empty())
 }
 
-/// `node` is the process object. `binary` is the name of the app the executable belongs to, or the
-/// executable's own name outside an app. Chromium and Electron apps play from helper executables
-/// deep inside their bundle ("Discord Helper"), so the outermost `.app` is what lets the default
-/// exclusion of "Discord" reach the process that carries its voices.
+/// Chromium and Electron apps play from helper executables inside their bundle ("Discord Helper"),
+/// so `binary` is the outermost `.app` and the default "Discord" exclusion reaches them.
 pub fn app_info(process: &Process, identity: &Identity) -> AppInfo {
     let path = identity.exe_path.as_deref();
     let exe = path.and_then(file_name);
@@ -59,58 +53,52 @@ pub fn app_info(process: &Process, identity: &Identity) -> AppInfo {
     }
 }
 
-/// The process objects a tap is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan {
-    /// True taps every process except `objects`. False taps only `objects`.
-    pub exclude: bool,
-    pub objects: Vec<u32>,
+pub enum Plan {
+    Only(Vec<u32>),
+    AllBut(Vec<u32>),
 }
 
 impl Plan {
-    /// Adds AudioMosh's own process object to the exclusions of a global tap and says whether it
-    /// was missing. A process has no object until it first talks to Core Audio, so a tap built
-    /// before then would capture AudioMosh's playback.
     pub fn exclude_own(&mut self, object: u32) -> bool {
-        let missing = self.exclude && !self.objects.contains(&object);
-        if missing {
-            self.objects.push(object);
+        match self {
+            Plan::AllBut(objects) if !objects.contains(&object) => {
+                objects.push(object);
+                true
+            }
+            _ => false,
         }
-        missing
     }
 }
 
-/// `apps` must list every process object, whether or not it plays now: a tap built from a paused
-/// player picks it up when it starts.
-pub fn plan(target: &CaptureTarget, apps: &[AppInfo], own_pid: u32) -> Result<Plan, CaptureError> {
-    let keep = selected(apps, target, own_pid);
+/// A tap built from a paused player picks it up when it starts, so `all_processes` includes the
+/// silent ones.
+pub fn plan(
+    target: &CaptureTarget,
+    all_processes: &[AppInfo],
+    own_pid: u32,
+) -> Result<Plan, CaptureError> {
+    let keep = selected(all_processes, target, own_pid);
     match target {
         CaptureTarget::Device(_) => Err(CaptureError::Unsupported),
         CaptureTarget::Apps(_) if keep.is_empty() => Err(CaptureError::Backend(
             "none of the chosen apps is using audio".into(),
         )),
-        CaptureTarget::Apps(_) => Ok(Plan {
-            exclude: false,
-            objects: keep,
-        }),
-        // `selected` never keeps AudioMosh's own process, so its object lands in the exclusions.
-        CaptureTarget::EverythingExcept(_) => Ok(Plan {
-            exclude: true,
-            objects: apps
+        CaptureTarget::Apps(_) => Ok(Plan::Only(keep)),
+        CaptureTarget::EverythingExcept(_) => Ok(Plan::AllBut(
+            all_processes
                 .iter()
                 .map(|app| app.node)
                 .filter(|node| !keep.contains(node))
                 .collect(),
-        }),
+        )),
     }
 }
 
-/// Process taps arrived in macOS 14.2.
 pub fn supports_process_tap(major: isize, minor: isize) -> bool {
     (major, minor) >= (14, 2)
 }
 
-/// The tap's sample rate, if the tap delivers the 32-bit float samples the callback reads.
 pub fn tap_rate(rate: f64, is_float: bool, bits: u32) -> Result<f64, CaptureError> {
     if is_float && bits == 32 {
         Ok(rate)
@@ -239,8 +227,7 @@ mod tests {
             AppMatch::Binary("spotify".into()),
             AppMatch::Binary("afplay".into()),
         ]);
-        let plan = plan(&target, &apps(), 100).unwrap();
-        assert_eq!((plan.exclude, plan.objects), (false, vec![1, 3]));
+        assert_eq!(plan(&target, &apps(), 100).unwrap(), Plan::Only(vec![1, 3]));
     }
 
     #[test]
@@ -261,24 +248,23 @@ mod tests {
     #[test]
     fn everything_except_leaves_out_exclusions_and_audiomosh() {
         let target = CaptureTarget::EverythingExcept(default_exclusions());
-        let plan = plan(&target, &apps(), 100).unwrap();
-        assert_eq!((plan.exclude, plan.objects), (true, vec![2, 4]));
+        assert_eq!(
+            plan(&target, &apps(), 100).unwrap(),
+            Plan::AllBut(vec![2, 4])
+        );
     }
 
     #[test]
     fn own_object_joins_the_exclusions_once() {
         let target = CaptureTarget::EverythingExcept(vec![]);
         let mut global = plan(&target, &apps(), 999).unwrap();
-        assert!(global.objects.is_empty());
+        assert_eq!(global, Plan::AllBut(vec![]));
         assert!(global.exclude_own(40));
         assert!(!global.exclude_own(40));
-        assert_eq!(global.objects, vec![40]);
-        let mut only = Plan {
-            exclude: false,
-            objects: vec![1],
-        };
+        assert_eq!(global, Plan::AllBut(vec![40]));
+        let mut only = Plan::Only(vec![1]);
         assert!(!only.exclude_own(40));
-        assert_eq!(only.objects, vec![1]);
+        assert_eq!(only, Plan::Only(vec![1]));
     }
 
     #[test]
