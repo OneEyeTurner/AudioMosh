@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -71,6 +71,12 @@ class RoomStore {
    * room carries no clock, so `since` is null for a track already playing when the window
    * first saw the room, and the stage bar then shows its length only. */
   stageTrack = $state<{ entry: number; since: number | null } | null>(null);
+  /** The pasted link being downloaded, or null. Only this machine fetches it. */
+  fetching = $state<FetchProgress | null>(null);
+  linkError = $state("");
+  linkAdded = $state("");
+  /** Whether yt-dlp is installed, once asked. */
+  ytdlp = $state<boolean | null>(null);
 
   dropsTotal = $derived(Object.values(this.drops).reduce((a, b) => a + b, 0));
   stagePlaying = $derived.by(() => {
@@ -83,6 +89,9 @@ class RoomStore {
   #timers: ReturnType<typeof setInterval>[] = [];
   #prev: { t: number; s: api.Stats } | null = null;
   #toastId = 0;
+  /** Counts link fetches, so one that ends after a Leave or a cancel touches no newer state. */
+  #fetchSeq = 0;
+  #cancelled = 0;
 
   async init(): Promise<() => void> {
     const off = await api.subscribe({
@@ -99,6 +108,9 @@ class RoomStore {
         if (!h) return; // a share that already stopped
         h.held = e.held;
         if (e.held !== "nothing" && !this.handoffExplained) this.handoffExplain = true;
+      },
+      fetchProgress: (p) => {
+        if (this.fetching) this.fetching = p;
       },
     });
     // A drag only counts in a room, and only when it carries files: text dragged in has no paths.
@@ -128,6 +140,8 @@ class RoomStore {
       this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
       this.handoff = Object.fromEntries(r.handoff.map((h) => [h.source, { policy: h.policy, held: h.held }]));
       this.#openRoom(r);
+      // A link the old page was fetching has no progress or Cancel here, so stop it.
+      api.cancelUrl().catch(() => {});
     }, this.#fail);
     return () => {
       off();
@@ -238,6 +252,9 @@ class RoomStore {
     this.#prev = null;
     this.view = null;
     this.stageTrack = null;
+    this.#fetchSeq++;
+    this.fetching = null;
+    this.linkError = this.linkAdded = "";
     this.ticket = "";
     this.copied = false;
     this.listen = { kind: "stage" };
@@ -488,6 +505,42 @@ class RoomStore {
     this.handoffExplain = false;
     this.handoffExplained = true;
     localStorage.setItem(HANDOFF_EXPLAINED_KEY, "1");
+  }
+  async checkUrlSupport() {
+    try {
+      this.ytdlp = (await api.urlSupport()).ytdlp;
+    } catch {
+      this.ytdlp = null;
+    }
+  }
+  /** Resolves true once the link is queued. */
+  async enqueueUrl(url: string): Promise<boolean> {
+    if (this.fetching) return false;
+    const seq = ++this.#fetchSeq;
+    this.fetching = { title: null, bytes: 0 };
+    this.linkError = this.linkAdded = "";
+    try {
+      const title = await api.enqueueUrl(url);
+      if (seq !== this.#fetchSeq) return false;
+      this.linkAdded = title;
+      return true;
+    } catch (e) {
+      if (seq === this.#fetchSeq && this.#cancelled !== seq) {
+        this.linkError = errText(e);
+        void this.checkUrlSupport(); // the error may be yt-dlp missing, or the user just installed it
+      }
+      return false;
+    } finally {
+      if (seq === this.#fetchSeq) this.fetching = null;
+    }
+  }
+  async cancelUrl() {
+    this.#cancelled = this.#fetchSeq;
+    try {
+      await api.cancelUrl();
+    } catch (e) {
+      this.#fail(e);
+    }
   }
   async stopShare(id: number) {
     try {

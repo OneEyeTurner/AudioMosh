@@ -3,13 +3,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind};
+use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
+use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, fetch, find_ytdlp};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::{
     Listen, NotListed, Output, Relays, Room, RoomEvent, RoomTicket, Session, SourceInput, bind,
@@ -18,7 +21,7 @@ use mosh_engine::{
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::view::{KeyView, ModeName, RoomView, reject_text, room_view};
@@ -42,6 +45,13 @@ pub struct Active {
     /// Pauses or mutes each shared app while someone else holds the stage.
     handoff: Arc<Handoff>,
     tasks: Vec<JoinHandle<()>>,
+    /// The link being fetched. Dropping it, as leaving the room does, cancels the fetch.
+    fetch: Option<Fetching>,
+}
+
+struct Fetching {
+    id: u64,
+    cancel: oneshot::Sender<()>,
 }
 
 #[derive(Default)]
@@ -216,6 +226,7 @@ async fn enter(
         share_lock: Arc::default(),
         handoff,
         tasks,
+        fetch: None,
     });
     Ok(Joined { ticket, room })
 }
@@ -628,14 +639,9 @@ async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>>
         let outcome = match checked {
             Ok(p) => {
                 let name = file_name(&p);
-                // `enqueue` wraps the cause in "cannot queue <full path>", so show the cause alone.
                 session.enqueue(p).await.map_err(|e| {
-                    let why = e
-                        .chain()
-                        .nth(1)
-                        .map_or_else(|| e.to_string(), ToString::to_string);
                     (
-                        format!("{name}: {why}"),
+                        format!("{name}: {}", cause(&e)),
                         e.is::<NotListed>() || e.is::<Reject>(),
                     )
                 })
@@ -651,6 +657,125 @@ async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>>
     }
     failed.extend(rest.map(|p| not_added(&p)));
     Ok(failed)
+}
+
+/// The cause alone: `enqueue` wraps it in "cannot queue <what>".
+fn cause(e: &anyhow::Error) -> String {
+    e.chain()
+        .nth(1)
+        .map_or_else(|| e.to_string(), ToString::to_string)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UrlSupportView {
+    ytdlp: bool,
+}
+
+/// Whether links to web pages can be queued. Looked up at each call, so installing `yt-dlp`
+/// needs no restart.
+#[tauri::command]
+pub async fn url_support() -> Res<UrlSupportView> {
+    let ytdlp = blocking(|| find_ytdlp().is_some()).await?;
+    Ok(UrlSupportView { ytdlp })
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchProgressView {
+    title: Option<String>,
+    bytes: u64,
+}
+
+/// The paste box updates this often while a link downloads, not at every chunk.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+static NEXT_FETCH: AtomicU64 = AtomicU64::new(0);
+
+/// Queues a pasted link. Only this machine fetches it, and the URL never goes on the wire: the
+/// track downloads to a temporary file and is queued like a local file. Returns its title.
+#[tauri::command]
+pub async fn enqueue_url(app: AppHandle, state: State<'_, AppState>, url: String) -> Res<String> {
+    let report = move |p: FetchProgressView| {
+        let _ = app.emit("queue://fetch", p);
+    };
+    enqueue_link(&state, &url, &FetchOptions::default(), report).await
+}
+
+/// Stops the link being fetched. Nothing has been queued yet, so nothing is left behind.
+#[tauri::command]
+pub async fn cancel_url(state: State<'_, AppState>) -> Res<()> {
+    cancel_link(&state).await;
+    Ok(())
+}
+
+async fn cancel_link(state: &AppState) {
+    if let Some(f) = state.0.lock().await.as_mut().and_then(|a| a.fetch.take()) {
+        let _ = f.cancel.send(());
+    }
+}
+
+/// One link at a time per room. The download is the slow part, so it runs before the entry is
+/// queued: only the member who pasted waits, and the room never waits on a server mid-track.
+async fn enqueue_link(
+    state: &AppState,
+    url: &str,
+    opts: &FetchOptions,
+    mut report: impl FnMut(FetchProgressView) + Send,
+) -> Res<String> {
+    let url = MediaUrl::parse(url).map_err(err)?;
+    let id = NEXT_FETCH.fetch_add(1, Ordering::Relaxed);
+    let (tx, cancelled) = oneshot::channel();
+    let session = {
+        let mut g = state.0.lock().await;
+        let a = g.as_mut().ok_or("You are not in a room.")?;
+        if a.fetch.as_ref().is_some_and(|f| !f.cancel.is_closed()) {
+            return Err("A link is still being added. Wait for it, or cancel it.".into());
+        }
+        // The queue would refuse the track, so do not download it first.
+        let room = a.session.room();
+        may_enqueue(&room.state().borrow(), room.me()).map_err(|r| reject_text(&r))?;
+        a.fetch = Some(Fetching { id, cancel: tx });
+        a.session.clone()
+    };
+    let mut last: Option<(Instant, Option<String>)> = None;
+    let progress = |p: &Progress| {
+        let now = Instant::now();
+        let due = last.as_ref().is_none_or(|(at, title)| {
+            *title != p.title || now.duration_since(*at) >= PROGRESS_EVERY
+        });
+        if due {
+            last = Some((now, p.title.clone()));
+            report(FetchProgressView {
+                title: p.title.clone(),
+                bytes: p.bytes,
+            });
+        }
+    };
+    let fetched = tokio::select! {
+        r = fetch(&url, opts, progress) => r.map_err(err),
+        // A send is the cancel button. A dropped sender is the room closing.
+        c = cancelled => Err(if c.is_ok() { "Cancelled." } else { "You left the room." }.into()),
+    };
+    let here = {
+        let mut g = state.0.lock().await;
+        match g.as_mut() {
+            Some(a) if Arc::ptr_eq(&a.session, &session) => {
+                if a.fetch.as_ref().is_some_and(|f| f.id == id) {
+                    a.fetch = None;
+                }
+                true
+            }
+            _ => false,
+        }
+    };
+    let fetched = fetched?;
+    if !here {
+        return Err("You left the room.".into());
+    }
+    session
+        .enqueue_fetched(fetched)
+        .await
+        .map_err(|e| cause(&e))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -949,6 +1074,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mosh-app-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("song.wav");
+        std::fs::write(&path, silence()).unwrap();
+        (Dir(dir), vec![path.display().to_string(); n])
+    }
+
+    /// 0.1 s of mono silence as a WAV.
+    fn silence() -> Vec<u8> {
         let data = [0u8; 9600];
         let mut wav = Vec::new();
         for part in [
@@ -968,8 +1099,7 @@ mod tests {
         ] {
             wav.extend_from_slice(part);
         }
-        std::fs::write(&path, wav).unwrap();
-        (Dir(dir), vec![path.display().to_string(); n])
+        wav
     }
 
     /// The host's room, and the app's slot holding a guest session in it. No audio device opens.
@@ -1001,6 +1131,7 @@ mod tests {
             share_lock: Arc::default(),
             handoff: Arc::new(handoff),
             tasks: Vec::new(),
+            fetch: None,
         });
         (host, state)
     }
@@ -1048,6 +1179,134 @@ mod tests {
             "{failed:?}"
         );
         assert_eq!(queued + failed.len(), 50);
+        host.leave().await;
+    }
+
+    /// A local web server: `/slow.wav` sends part of a file and stalls, any other path is
+    /// `silence()`. Nothing reaches the internet.
+    async fn serve() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                spawn(async move {
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let wav = silence();
+                    let slow = req.starts_with(b"GET /slow.wav");
+                    let len = if slow { 1 << 20 } else { wav.len() };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&wav).await;
+                    if slow {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    fn offline() -> FetchOptions {
+        FetchOptions {
+            ytdlp: mosh_engine::fetch::YtDlp::Off,
+            proxy: false,
+            ..FetchOptions::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_is_checked_before_anything_is_fetched() {
+        let none = AppState::default();
+        let opts = offline();
+        for (bad, why) in [
+            ("file:///etc/passwd", "http"),
+            ("/home/me/song.mp3", "http"),
+            ("https://example.com/a.mp3", "not in a room"),
+        ] {
+            let e = enqueue_link(&none, bad, &opts, |_| {}).await.unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pasted_link_queues_one_at_a_time_and_can_be_cancelled() {
+        let base = serve().await;
+        let (dir, _) = wavs("link", 0);
+        let (host, state) = guest_in_slot(&dir).await;
+        let opts = offline();
+        let seen = Arc::new(AtomicU64::new(0));
+        let report = {
+            let seen = seen.clone();
+            move |p: FetchProgressView| seen.store(p.bytes, Ordering::Relaxed)
+        };
+        let slow_url = format!("{base}/slow.wav?k=1");
+        let slow = enqueue_link(&state, &slow_url, &opts, report);
+        let other = async {
+            while seen.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let busy = enqueue_link(&state, &format!("{base}/b.wav"), &opts, |_| {}).await;
+            cancel_link(&state).await;
+            busy
+        };
+        let (slow, busy) = tokio::join!(slow, other);
+        assert_eq!(slow.unwrap_err(), "Cancelled.");
+        assert!(busy.unwrap_err().contains("still being added"));
+        assert!(host.state().borrow().queue.is_empty());
+
+        let title = enqueue_link(&state, &format!("{base}/My%20Song.wav"), &opts, |_| {}).await;
+        assert_eq!(title.unwrap(), "My Song");
+        assert_eq!(host.state().borrow().queue[0].title, "My Song");
+        host.leave().await;
+    }
+
+    #[tokio::test]
+    async fn a_link_the_queue_would_refuse_is_not_downloaded() {
+        let (dir, paths) = wavs("link-full", 100);
+        let (host, state) = guest_in_slot(&dir).await;
+        // Two members, so the guest's share is 100 entries.
+        assert_eq!(
+            enqueue_paths(&state, paths).await.unwrap(),
+            Vec::<String>::new()
+        );
+        // Nothing listens on port 9, so a fetch would fail with another message.
+        let e = enqueue_link(&state, "http://127.0.0.1:9/a.mp3", &offline(), |_| {}).await;
+        assert_eq!(e.unwrap_err(), reject_text(&Reject::QueueShareFull));
+        assert_eq!(host.state().borrow().queue.len(), 100);
+        host.leave().await;
+    }
+
+    #[tokio::test]
+    async fn leaving_the_room_stops_the_download() {
+        let base = serve().await;
+        let (dir, _) = wavs("link-leave", 0);
+        let (host, state) = guest_in_slot(&dir).await;
+        let opts = offline();
+        let started = Arc::new(AtomicU64::new(0));
+        let report = {
+            let started = started.clone();
+            move |p: FetchProgressView| started.store(p.bytes, Ordering::Relaxed)
+        };
+        let slow_url = format!("{base}/slow.wav");
+        let slow = enqueue_link(&state, &slow_url, &opts, report);
+        let leave = async {
+            while started.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            drop(state.0.lock().await.take());
+        };
+        let (slow, ()) = tokio::join!(slow, leave);
+        assert_eq!(slow.unwrap_err(), "You left the room.");
         host.leave().await;
     }
 

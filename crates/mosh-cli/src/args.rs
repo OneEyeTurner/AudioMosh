@@ -11,6 +11,7 @@ use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::room::{ModeKind, SourceKind};
 use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
+use mosh_engine::fetch::MediaUrl;
 use mosh_engine::{Listen, Output, Relays};
 
 #[derive(Parser, Debug)]
@@ -68,10 +69,11 @@ pub struct Common {
     /// tone:<hz>, app:<name>, everything or device[:<name>]. Repeatable.
     #[arg(long, value_parser = parse_publish)]
     pub publish: Vec<Publish>,
-    /// An audio file to add to the room's queue once joined. Repeatable, played in order. The
-    /// queue plays when the host runs `--mode queue`.
-    #[arg(long, value_name = "FILE")]
-    pub queue: Vec<PathBuf>,
+    /// An audio file, or an http(s) link that this machine downloads first, to add to the room's
+    /// queue once joined. Repeatable, played in order. The queue plays when the host runs
+    /// `--mode queue`. Links to web pages need yt-dlp on PATH.
+    #[arg(long, value_name = "FILE|URL", value_parser = parse_queue)]
+    pub queue: Vec<QueueItem>,
     /// stage, solo:<member>:<source> or mix.
     #[arg(long, value_parser = parse_listen, default_value = "stage")]
     pub listen: Listen,
@@ -187,6 +189,24 @@ pub fn parse_mode(s: &str) -> Result<ModeKind> {
     })
 }
 
+/// Something to queue: a file on this machine, or a link only this machine fetches.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QueueItem {
+    File(PathBuf),
+    Link(MediaUrl),
+}
+
+pub fn parse_queue(s: &str) -> Result<QueueItem> {
+    let scheme = s
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    match scheme.as_deref() {
+        None => Ok(QueueItem::File(PathBuf::from(s))),
+        Some("http" | "https") => Ok(QueueItem::Link(MediaUrl::parse(s)?)),
+        Some(_) => bail!("only http and https links can be queued"),
+    }
+}
+
 pub fn parse_publish(s: &str) -> Result<Publish> {
     Ok(match s.split_once(':') {
         None if s == "everything" => Publish::Everything,
@@ -235,6 +255,21 @@ pub fn parse_output(s: &str) -> Result<OutputSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_items_are_files_or_web_links() {
+        assert_eq!(
+            parse_queue("song.wav").unwrap(),
+            QueueItem::File(PathBuf::from("song.wav"))
+        );
+        let QueueItem::Link(url) = parse_queue("HTTPS://example.com/a.mp3?sig=x").unwrap() else {
+            panic!()
+        };
+        assert_eq!(url.redacted(), "https://example.com/a.mp3");
+        for bad in ["file:///etc/passwd", "ftp://example.com/a.mp3", "https://"] {
+            assert!(parse_queue(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn modes() {
@@ -384,7 +419,10 @@ mod tests {
         assert_eq!(mode, ModeKind::Queue);
         assert_eq!(
             common.queue,
-            [PathBuf::from("a.wav"), PathBuf::from("b.mp3")]
+            [
+                QueueItem::File(PathBuf::from("a.wav")),
+                QueueItem::File(PathBuf::from("b.mp3"))
+            ]
         );
         let c = Cli::try_parse_from(["mosh", "join", "mosh1abc", "--listen", "mix"]).unwrap();
         let Cmd::Join { ticket, common } = c.cmd else {

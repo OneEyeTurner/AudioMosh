@@ -2,6 +2,7 @@
   import { store } from "./store.svelte";
   import { findMember, fmtDuration } from "./util";
   import Icon from "./Icon.svelte";
+  import LinkBox from "./LinkBox.svelte";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
@@ -23,6 +24,7 @@
       </button>
     </div>
   </div>
+  <LinkBox />
   {#if !live}
     <p class="muted">{v.queue.length ? "These tracks play when the room is in Queue mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it."}</p>
   {/if}
@@ -51,7 +53,7 @@
     <div class="empty" data-testid="queue-empty">
       <Icon name="file" size={22} />
       <p>The queue is empty.</p>
-      <p class="muted">Press Add files, or drop audio files anywhere on this window. WAV, FLAC, MP3, Ogg Vorbis and AAC .m4a work.</p>
+      <p class="muted">Press Add files, drop audio files anywhere on this window, or paste a link above. WAV, FLAC, MP3, Ogg Vorbis and AAC .m4a work.</p>
     </div>
   {/if}
 </section>

@@ -10,11 +10,23 @@ publish.workspace = true
 mosh-core.workspace = true
 mosh-audio.workspace = true
 iroh.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "fs"] }
 bytes.workspace = true
 anyhow.workspace = true
 data-encoding.workspace = true
 rand.workspace = true
 postcard.workspace = true
 serde.workspace = true
+# URL fetching. Every one of these is already in the tree through iroh; ring matches its TLS.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+url = "2"
+percent-encoding = "2"
+tempfile = "3"
 serde_json = "1"
+thiserror.workspace = true
+
+# Ends yt-dlp's process group on cancel. Already in the tree through tempfile.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

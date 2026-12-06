@@ -3450,11 +3450,19 @@ dependencies = [
  "iroh",
  "mosh-audio",
  "mosh-core",
+ "percent-encoding",
  "postcard",
  "rand",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]

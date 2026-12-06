@@ -42,6 +42,7 @@ pub struct FileSource {
     native: Option<(u32, usize)>,
     resample: Option<Resample>,
     title: String,
+    tagged: bool,
     duration_ms: Option<u32>,
     ready: Vec<f32>,
     scratch: Vec<f32>,
@@ -52,9 +53,15 @@ pub struct FileSource {
 impl FileSource {
     /// Opens `path` and decodes up to the first audio, so a file that cannot play fails here.
     pub fn open(path: &Path) -> Result<Self, FileError> {
+        Self::open_as(path, path.extension().and_then(|e| e.to_str()))
+    }
+
+    /// [`FileSource::open`] for a file whose name says nothing, such as a download in a
+    /// temporary file: `ext` is the media's real extension, a hint for the decoder.
+    pub fn open_as(path: &Path, ext: Option<&str>) -> Result<Self, FileError> {
         let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
         let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if let Some(ext) = ext {
             hint.with_extension(ext);
         }
         let mut format = symphonia::default::get_probe().probe(
@@ -91,6 +98,7 @@ impl FileSource {
                 })
             })
             .filter(|t| !t.is_empty());
+        let has_tag = tagged.is_some();
         let title = tagged.unwrap_or_else(|| {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             Some(clean_text(&stem, MAX_TITLE_CHARS))
@@ -104,6 +112,7 @@ impl FileSource {
             native: None,
             resample: None,
             title,
+            tagged: has_tag,
             duration_ms,
             ready: Vec::new(),
             scratch: Vec::new(),
@@ -120,6 +129,11 @@ impl FileSource {
     /// The `TrackTitle` tag, else the file name without its extension. Always a valid wire title.
     pub fn title(&self) -> String {
         self.title.clone()
+    }
+
+    /// Whether [`FileSource::title`] came from a `TrackTitle` tag rather than the file name.
+    pub fn titled_by_tag(&self) -> bool {
+        self.tagged
     }
 
     /// The length the container declares. `None` when it declares none, as some MP3s do not.
@@ -438,9 +452,17 @@ mod tests {
             "tagged-name.wav",
             &wav_bytes(440.0, 0.1, 48_000, 2, Some("My Song")),
         );
-        assert_eq!(FileSource::open(&tagged).unwrap().title(), "My Song");
+        let file = FileSource::open(&tagged).unwrap();
+        assert_eq!(
+            (file.title().as_str(), file.titled_by_tag()),
+            ("My Song", true)
+        );
         let plain = dir.write("Plain Name.v2.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
-        assert_eq!(FileSource::open(&plain).unwrap().title(), "Plain Name.v2");
+        let file = FileSource::open(&plain).unwrap();
+        assert_eq!(
+            (file.title().as_str(), file.titled_by_tag()),
+            ("Plain Name.v2", false)
+        );
     }
 
     #[test]
@@ -460,6 +482,16 @@ mod tests {
         assert_eq!(FileSource::open(&rtl).unwrap().title(), "abc");
         let blank = dir.write("\u{202E}.wav", &wav_bytes(440.0, 0.1, 48_000, 2, None));
         assert_eq!(FileSource::open(&blank).unwrap().title(), TITLE_FALLBACK);
+    }
+
+    #[test]
+    fn a_file_with_no_extension_opens_with_a_hint() {
+        let dir = Dir::new("hint");
+        let path = dir.write("audiomosh-x.part", &wav_bytes(440.0, 0.5, 48_000, 2, None));
+        let mut f = FileSource::open_as(&path, Some("wav")).unwrap();
+        let mut out = Vec::new();
+        while f.read(&mut out) > 0 {}
+        assert_eq!(out.len(), 2 * 24_000);
     }
 
     #[test]
