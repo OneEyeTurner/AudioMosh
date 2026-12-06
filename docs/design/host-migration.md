@@ -11,7 +11,7 @@ Two goals, in this order:
 1. **Graceful hand-off.** The host leaves on purpose (Leave, or closing the app). It names a successor, hands it the room, and tells every guest where to go. Nobody does anything, and audio resumes within a few seconds.
 2. **Fail-over.** The host vanishes without warning. Guests find the successor on their own after a timeout, and the room carries on. A host that comes back later steps down.
 
-Every member already holds the room secret, because each joined with the ticket. So any member can check joiners the way the host does. What a member lacks today is the authority to host: the room state names no host, and guests know only the host's address.
+Every member already holds the room secret, because each joined with the ticket, and the invite design (`invites.md`) lets a member return on its key alone. Either way any member can check a returning member the way the host does. What a member lacks today is the authority to host: the room state names no host, and guests know only the host's address.
 
 ## What the user sees
 
@@ -20,7 +20,7 @@ Every member already holds the room secret, because each joined with the ticket.
 - When the host changes, a notice says "Ada left. Bo is hosting now.", or "Lost Ada. Bo is hosting now." after a fail-over. The new host reads "You are hosting now."
 - While a member looks for the room it shows "Reconnecting…". If it finds nothing within 60 s, the room ends for it with "Lost the connection to the room."
 - In a room of two, the guest of a host that vanished keeps looking for that host for 60 s, then the room ends for it. Graceful hand-off works in a room of two.
-- The invite shown in the room always points at the current host. An invite copied before a host change stops working, and the room says so: copy it again.
+- The invite shown in the room always points at the current host. An invite copied before a host change stops working: copy it again. Once the invite links of `invites.md` ship, links die with the host that made them, and the new host makes new ones.
 
 ## Terms
 
@@ -129,7 +129,7 @@ The moment a member promotes or accepts a Welcome, it drops every dial still in 
 
 ### Promotion is lazy
 
-A member that lost its host accepts connections while it searches. The key of a connection is known once its TLS handshake completes, and the searcher closes any whose key is not in its trusted state before it reads a `Hello`. When a member of its trusted state dials it with the right secret, it promotes itself (`room::promote`, which removes the old host and raises the term) and admits the dialer as the first guest, but only if:
+A member that lost its host accepts connections while it searches. The key of a connection is known once its TLS handshake completes, and the searcher closes any whose key is not in its trusted state before it reads a `Hello`. When a member of its trusted state dials it, with the right secret until invites ship, it promotes itself (`room::promote`, which removes the old host and raises the term) and admits the dialer as the first guest, but only if:
 
 - the dialer is behind it in its own line,
 - in its last round, every candidate ahead of it failed and none refused, and
@@ -184,7 +184,8 @@ If the claim outranks the host's own state (a higher term, or the same term and 
 | Queue | Yes, without the old host's entries. Files stay on their owners' machines. | Yes, as of the successor's last snapshot. |
 | Subscriptions | Each member sends its set again. | Same. |
 | Local volumes, listen mode | Kept by each member. | Same. |
-| Room secret | Same secret. | Same secret. |
+| Room secret | Same secret. Once invites ship, there is none. | Same. |
+| Invites, knocks, kicked devices | Lost: they live on the old host. The new host makes new invites. | Same. |
 | Intent rate limits, drop counters | Start fresh at the new host. | Same. |
 | Invite | Points at the new host. | Same. |
 
@@ -193,7 +194,7 @@ If the claim outranks the host's own state (a higher term, or the same term and 
 The trust model does not change: holding the room secret admits a peer, and admitted members are friends. What is new is that any admitted member may become host.
 
 - **Only a member can become host.** A member accepts a new host only if its key is in the trusted state, and iroh's TLS handshake proves the key. A stranger with no key in that state cannot be dialed by name, cannot pass the handshake at a member's address, and cannot make a member send it the secret.
-- **Only a member can make a member host.** Promotion needs the right secret, checked in constant time, from a member behind the searcher in its trusted line, after the searcher has failed every candidate ahead of it. A searcher closes other keys right after the TLS handshake, before it reads a `Hello`. A kicked member gets nothing.
+- **Only a member can make a member host.** Promotion needs a member behind the searcher in its trusted line, proven by its key, and today also the right secret, checked in constant time, after the searcher has failed every candidate ahead of it. A searcher closes other keys right after the TLS handshake, before it reads a `Hello`. A kicked member gets nothing.
 - **Terms stop old hosts.** A member refuses a host at a lower term than the one it trusts, or one that jumps more than 16 terms. An old host that returns is not in the new room's state, and joins it as a guest when its probes find it.
 - **A guest cannot take a healthy room.** A host steps down only when it has no connected guest, and only for a claim from a member it dialed itself.
 - **The handshake limits stay.** A searcher accepts through the same path as a host: `Hello` or `Probe` within 4 s, at most 64 waiting, the oldest evicted first, the same transport limits. A guest connected to its host still refuses every incoming connection.
@@ -232,14 +233,14 @@ Engine tests shorten these through a test-only timing setting. One test keeps th
 
 ## Wire changes
 
-- `RoomState` and `Member` as above. `GuestMsg::Hello` gains `addr`. `Intent::SetHeir`. `Reject::BadHeir`. The close code `CLOSE_MOVED`. The ALPN becomes `audiomosh/2`.
-- With fail-over: `GuestMsg::Probe { secret }`, `HostMsg::Claim { term }` and `Reject::NotHosting`. The ALPN becomes `audiomosh/3`.
+- `RoomState` and `Member` as above. `GuestMsg::Hello` gains `addr`. `Intent::SetHeir`. `Reject::BadHeir`. The close code `CLOSE_MOVED`. The next ALPN number: `audiomosh/2` if this lands before the invites wire change.
+- With fail-over: `GuestMsg::Probe { secret }`, `HostMsg::Claim { term }` and `Reject::NotHosting`, and the next ALPN number again.
 
 Peers on different versions part at the TLS handshake, as now. Auto-update keeps the bump cheap.
 
 ## Engine shape
 
-`Room` stays one handle for both roles, but its role can now change while it lives. One driver task owns the endpoint, the secret, the state watch, the audio and event channels and the local command queue, and runs one of three modes: host (the current actor), guest (the current guest task), or search. Each mode returns a transition instead of closing the endpoint. One accept loop serves every mode, so a connection that arrives during a swap is not lost.
+`Room` stays one handle for both roles, but its role can now change while it lives. One driver task owns the endpoint, the secret, the state watch, the audio and event channels and the local command queue, and runs one of three modes: host (the current actor), guest (the current guest task), or search. Each mode returns a transition instead of closing the endpoint. Every mode accepts through iroh's cancel-safe `accept`, so a connection that arrives during a swap waits for the next mode instead of being lost.
 
 - **One state watch.** The room handle and every mode publish to the same watch. States are ordered by (term, epoch), not epoch alone, because after a fail-over the successor's epoch can be lower than one a guest already saw. A Welcome always replaces the value. The UI orders states the same way.
 - **The link swaps.** `Room::send_audio` reads the current link through a read lock, because a source thread may send while the link swaps. That thread is a normal thread, not an audio callback, and the callbacks still never lock, allocate or block. The write section only swaps a pointer, and the old connection's tasks are dropped with it.
@@ -252,16 +253,15 @@ Pure logic lives in `mosh-core`: `succession`, `move_target`, `move_host`, `prom
 
 ## Invites
 
-A parallel session is redesigning invites: an https link with the invite in the fragment, expiring and revocable invites, and host approval. A host change moves the address an invite points at, so the two designs must fit. Its `docs/design/invites.md` has not landed yet. These are the constraints host migration puts on it, and what it proposes:
+`docs/design/invites.md` replaces the room secret with invite tokens that only the host checks, adds host approval, and keeps the gate (invites, knocks, and admitted, kicked and denied devices) on the host. It keeps "every invite dies with its host" and leaves persistent rooms for later. The two designs fit like this:
 
-1. **The shared secret is the weak point.** Today the room secret admits anyone who holds it, a kick does not revoke it, and every member holds it so that any of them can host. Host approval, expiry and revocation cannot rest on a secret every member can use to mint tickets.
-2. **Members and strangers should prove different things.** Proposal: a returning member proves itself by its key, which TLS already shows, against the state. Only a stranger presents an invite. Then a successor needs no secret to readmit members.
-3. **Invite state lives in `RoomState`.** Fail-over starts from the successor's last snapshot, so anything the host keeps only in memory is lost when it vanishes. Per-invite tokens go in the state as hashes, with expiry in wall-clock time, because the host clock changes with the host. Revocations go there too. Approvals waiting for an answer may be lost on a host change: the joiner retries.
-4. **Only the host mints.** An invite names the current host and is minted from the state. Showing the current host's invite to members, as this design does, gives them nothing they lack today: the shared secret already admits.
-5. **Old invites die at a host change.** They name the old host. An invite that lists several endpoint keys (the host, then the line) survives one change. Keys only, never member-supplied addresses: a joiner finds each key through iroh's lookup.
-6. **Rotation.** When a kick or a revocation should bite, the host rotates the secret and sends the new one to the remaining members inside their encrypted control streams. A successor takes over with the newest one it got.
-
-Until both designs land, the ticket format does not change, and migration works with today's tickets for everyone already in the room.
+1. **Members return on their key.** Invites decision 6 lets a member rejoin on its key alone, whatever token it brings, because the QUIC handshake proves the key. A new host does the same for every member in its state, and a searcher promotes only for a key in its trusted state. So migration needs no shared secret. Until invites ship, members also send the room secret, and every host checks it as today.
+2. **Invites die at a host change.** The gate is host-only, and every invite names the old host's address. The new host starts with an empty gate. Its members carry over as admitted devices the host vouched for, since a host let each of them in. Guests that were knocking at the old host are closed with `CLOSE_MOVED` like everyone else, and their app says "The host changed. Ask for a new link."
+3. **Only the host invites.** Until invites ship, the room shows every member the current host's ticket, built from the state, as every member holds the ticket today. Once invites ship, guests show none, and the new host makes new links from its invite panel.
+4. **Kicks do not carry over.** Kicked and denied devices are host-only. After a host change a kicked device needs a new invite from the new host, and with approval on by default it has to knock, so the new host sees it. A bounded kicked list in `RoomState` would close that, and is later work.
+5. **One ALPN sequence.** Both designs change the wire. Each PR that does takes the next ALPN number when it lands: if the hand-off lands first it takes `audiomosh/2`, and invites P18 takes `audiomosh/3`.
+6. **`Hello` carries both.** With both landed, `Hello { invite: InviteToken, name, addr: PeerAddr }`.
+7. **Probes need no secret once invites land.** `Probe` then carries nothing, and a host answers a probe only from a key that was a member in a state it trusted in this room. The old host returning is such a key.
 
 ## Adversarial review
 
@@ -282,9 +282,9 @@ A reviewer on another model family attacked the first draft of this design. Each
 | F11 | Should fix. A short host blip moved the room. A relay dial can take over 3 s. | `SETTLE` of 5 s before any promotion. `DIAL` is 4 s, and a `NotHosting` candidate is asked again within it. |
 | F12 | Should fix. A member that rejoins as new keeps state keyed to its old index. | `me` is atomic. On a new index the session drops its file table and gains and publishes again. |
 | F13 | Should fix. Stage and queue stall on away members. | Grace cut to 20 s. Round robin skips away members. The host can Skip an away head. The stage stays, since most away members return within seconds. |
-| F14 | Should fix. A kick does not revoke, and any-member minting defeats approval and revocation. | The Invites section is rewritten around that: members prove keys, tokens in state, only the host mints, rotation on kick. |
+| F14 | Should fix. A kick does not revoke, and any-member minting defeats approval and revocation. | `invites.md` has since landed: tokens stay on the host and die with it, members return on their key, and only the host invites. The Invites section says how migration fits it. |
 | F15 | Nice. A handshake flood can evict the promoting dial. | Searchers close non-member keys after the TLS handshake (see R6). Evicting strangers first is later work, listed as a residual. |
-| F16 | Nice. Engine hazards: lock scope, accept across a mode swap, commands during search, rate limit reset. | One accept loop for every mode, a tiny swap, commands dropped during search with subscriptions and sources replayed, and buckets reset only with the host. |
+| F16 | Nice. Engine hazards: lock scope, accept across a mode swap, commands during search, rate limit reset. | A cancel-safe accept in every mode, a tiny swap, commands dropped during search with subscriptions and sources replayed, and buckets reset only with the host. |
 | F17 | Nice. Stale doc rows and `ARCHITECTURE.md` text. | Failure table redone. `ARCHITECTURE.md` changes (Topology, App shell, Security) land with each implementation PR. |
 
 A second review, of the revised design in the PR, found:
@@ -323,8 +323,8 @@ Its re-review approved the revision and found:
 ## What ships and what follows
 
 1. This design.
-2. `feat(engine): hand the room to a successor when the host leaves`. The state fields, `SetHeir`, `move_host`, `promote`, `accepts`, the driver with host and guest modes, restating sources, `CLOSE_MOVED`, the UI notice, the Leave text, **End room for everyone**, and the invite that follows the host. ALPN `audiomosh/2`. This PR has no search yet, so a guest keeps dialing the new host for 15 s, then leaves the room.
-3. `feat(engine): fail over to the successor when the host vanishes`. The idle timeout, search, lazy promotion, away for dropped guests, probes, the lost list, rank and stepping down. ALPN `audiomosh/3`.
+2. `feat(engine): hand the room to a successor when the host leaves`. The state fields, `SetHeir`, `move_host`, `promote`, `accepts`, the driver with host and guest modes, restating sources, `CLOSE_MOVED`, the UI notice, the Leave text, **End room for everyone**, and the invite that follows the host. The next ALPN. This PR has no search yet, so a guest keeps dialing the new host for 15 s, then leaves the room.
+3. `feat(engine): fail over to the successor when the host vanishes`. The idle timeout, search, lazy promotion, away for dropped guests, probes, the lost list, rank and stepping down. The next ALPN.
 
 Each PR adds its failing tests first: reducer and property tests for the line, terms and rank; engine tests on loopback with real iroh endpoints where the host leaves or is killed and guests end up in one room under the right host with state carried over within a bounded time; and an engine test where a stranger claims to be the host and is refused.
 
