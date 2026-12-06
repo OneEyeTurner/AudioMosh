@@ -506,7 +506,10 @@ impl Actor {
                 }
                 None => Probed::Failed,
             };
-            let _ = found.send(joined).await;
+            if let Err(mpsc::error::SendError(Probed::Joined(c))) = found.send(joined).await {
+                // This host stopped while the join was under way: leave the claimant's room.
+                c.conn.close(CLOSE_LEFT.into(), b"left");
+            }
         }
     }
 
