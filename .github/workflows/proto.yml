@@ -4,7 +4,7 @@ on:
     branches: [claude/epic-rubin-qgt311]
   pull_request:
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 jobs:
   proto:
@@ -21,24 +21,8 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/gh.tgz" "https://github.com/cli/cli/releases/download/$v/gh_${v#v}_linux_amd64.tar.gz"
           tar -xzf "$RUNNER_TEMP/gh.tgz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gh_${v#v}_linux_amd64/bin" >> "$GITHUB_PATH"
-      - name: pipewire
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq pipewire pipewire-pulse wireplumber dbus xvfb ffmpeg sox tesseract-ocr imagemagick >/dev/null
-          export XDG_RUNTIME_DIR=$RUNNER_TEMP/run; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- bash -c '
-            pipewire & pipewire-pulse & wireplumber &
-            for i in $(seq 50); do pw-cli info 0 >/dev/null 2>&1 && break; sleep 0.2; done
-            pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=mosh-null media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
-            sleep 2
-            wpctl status
-            id=$(pw-dump | python3 -c "import json,sys; print(next(o[\"id\"] for o in json.load(sys.stdin) if o.get(\"info\",{}).get(\"props\",{}).get(\"node.name\")==\"mosh-null\"))")
-            wpctl set-default "$id"; sleep 1
-            wpctl inspect @DEFAULT_AUDIO_SINK@ | grep node.name
-            pw-dump | python3 -c "import json,sys; d=json.load(sys.stdin); print(\"discord nodes\", sum(1 for o in d if o.get(\"info\",{}).get(\"props\",{}).get(\"node.name\")==\"discord_capture\"))"
-            pactl info | grep -i "default sink" || true
-            sox --version; tesseract --version | head -1; ffmpeg -version | head -1
-          '
+      - name: tools
+        run: sudo apt-get install -y -qq imagemagick >/dev/null
       - name: attach test
         if: github.event_name == 'pull_request'
         env:
