@@ -79,6 +79,14 @@ impl JitterBuffer {
         self.stats
     }
 
+    /// Sequence numbers from the expected one to the newest, held or still awaited.
+    pub fn pending(&self) -> u32 {
+        if !self.started {
+            return 0;
+        }
+        (dist(self.newest, self.expected) + 1).max(0) as u32
+    }
+
     fn slot(seq: u32) -> usize {
         seq as usize % CAPACITY
     }
@@ -148,7 +156,7 @@ impl JitterBuffer {
         if !self.started {
             return Next::NotYet;
         }
-        let pending = (dist(self.newest, self.expected) + 1).max(0) as u32;
+        let pending = self.pending();
         let total = queued.saturating_add(pending);
         if pending > self.max_delay {
             let head = self.newest.wrapping_add(1).wrapping_sub(self.max_delay);

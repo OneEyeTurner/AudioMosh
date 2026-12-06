@@ -126,13 +126,25 @@ impl StreamPlayer {
     }
 
     /// Adds one 10 ms block (`2 * block_frames` interleaved samples) into `out`.
-    /// Adds nothing until the queue first reaches the target, and again after an underrun.
+    /// Adds nothing until the queue first reaches the target, and again after an underrun. Then starts at the target.
     pub fn render(&mut self, out: &mut [f32]) {
         assert_eq!(out.len(), self.block_frames * CHANNELS, "wrong block size");
         self.decode_ahead();
-        let queued = self.queue.len() / CHANNELS;
+        let mut queued = self.queue.len() / CHANNELS;
         if !self.playing {
             if queued < TARGET_FRAMES {
+                return;
+            }
+            // Packets that came late and together leave more than the target buffered, and drift correction removes
+            // only 5 ms of it per second. Drop the oldest audio instead, which no one has heard.
+            let pending = self.jitter.pending() as usize * FRAME_SAMPLES;
+            let excess = (queued + pending - TARGET_FRAMES).min(queued);
+            self.queue.drain(..excess * CHANNELS);
+            self.decode_ahead();
+            queued = self.queue.len() / CHANNELS;
+            // Count pending sequences here too: one still in flight holds no audio yet, and waiting for the queue
+            // alone would trim again from each newer packet and never start.
+            if queued + self.jitter.pending() as usize * FRAME_SAMPLES < TARGET_FRAMES {
                 return;
             }
             self.playing = true;
@@ -437,6 +449,50 @@ mod tests {
             );
             // A single loss is concealed in place. A long outage drains the queue once.
             assert_eq!(underruns, u64::from(lost > 1), "{lost} lost packets");
+        }
+    }
+
+    #[test]
+    fn a_stream_whose_start_stalls_plays_at_the_baseline_delay() {
+        let bursts: Vec<usize> = (1..10).map(|s| s * 50).collect();
+        let (base, _) = burst_delays(&bursts, 0..0, 0..0);
+        // The 10th packet, which fills the queue to the target, comes 40 to 60 ms late, together with the packets
+        // sent while it waited.
+        for from in [5, 9] {
+            let (got, underruns) = burst_delays(&bursts, 0..0, from..12);
+            let worst = got
+                .iter()
+                .zip(&base)
+                .map(|(g, b)| g - b)
+                .fold(f64::MIN, f64::max);
+            // Packets reach the receiver once per 10 ms block, so the start may slip by one block.
+            assert!(
+                got.len() == base.len() && worst <= 10.0 && underruns == 0,
+                "stalled {from}..12: delays {got:.1?} ms, baseline {base:.1?} ms, underruns {underruns}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_whose_every_other_packet_comes_late_still_starts() {
+        // Sequences still in flight hold no audio yet, so the start must not count them as buffered.
+        for extra in [70.0, 90.0] {
+            let mut pkts = packets(300, 0.0, 0.0, 1);
+            for p in pkts.iter_mut().filter(|p| p.1 % 2 == 0) {
+                p.0 += extra;
+            }
+            pkts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut mixer = keyed_mixer();
+            let out = run(&mut mixer, &pkts, 600);
+            let start_ms = out
+                .iter()
+                .position(|&s| s != 0.0)
+                .map(|i| i * 1000 / RATE as usize);
+            let underruns = mixer.stats()[0].1.underruns;
+            assert!(
+                start_ms.is_some_and(|ms| ms <= 300) && underruns == 0,
+                "even packets {extra} ms late: first sound at {start_ms:?} ms, underruns {underruns}"
+            );
         }
     }
 
