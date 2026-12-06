@@ -121,7 +121,7 @@ pub fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CaptureTarget, default_exclusions, list_apps, open};
+    use super::super::list_apps;
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -137,37 +137,81 @@ mod tests {
         }
     }
 
-    /// Opens a global tap and drops it, to exercise the whole create and teardown path on the CI
-    /// runner. A tap makes macOS ask for permission, so a developer's machine skips this: only
-    /// `CI` is set where no one can be asked. The runner has no audio device or permission, so
-    /// either outcome passes. A crash or a hang fails, and a hang is cut off after 60 s.
+    /// TEMPORARY diagnostic: where does a tap open stop on the CI runner?
     #[test]
-    fn global_tap_opens_or_says_why_on_ci() {
+    fn ci_probe_stages() {
         if std::env::var_os("CI").is_none() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let outcome = open(CaptureTarget::EverythingExcept(default_exclusions()));
-            let report = match outcome {
-                Ok(mut capture) => {
-                    std::thread::sleep(Duration::from_secs(1));
-                    let mut samples = Vec::new();
-                    let read = capture.read(&mut samples);
-                    format!(
-                        "opened, running {}, read {read} samples, dropped {}",
-                        capture.is_running(),
-                        capture.dropped()
-                    )
-                }
-                Err(e) => format!("refused: {e}"),
+            let t0 = std::time::Instant::now();
+            let say = |m: String| {
+                let _ = tx.send(format!("{:>6} ms {m}", t0.elapsed().as_millis()));
             };
-            let _ = tx.send(report);
+            say("start".into());
+            let plan = model::Plan {
+                exclude: true,
+                objects: vec![],
+            };
+            let (tap, uid) = match hal::create_tap(&plan) {
+                Ok(t) => {
+                    say("tap created".into());
+                    t
+                }
+                Err(e) => return say(format!("tap refused: {e}")),
+            };
+            let rate = match hal::tap_rate(&tap) {
+                Ok(r) => {
+                    say(format!("tap rate {r}"));
+                    r
+                }
+                Err(e) => {
+                    say(format!("tap format: {e}"));
+                    48_000.0
+                }
+            };
+            let (ring, rx_ring) = rtrb::RingBuffer::new(96_000);
+            let alive = Arc::new(AtomicBool::new(true));
+            let pipe = match Pipe::new(rate, ring, Arc::default()) {
+                Ok(p) => p,
+                Err(e) => return say(format!("pipe: {e}")),
+            };
+            let state = State::new(IoState {
+                pipe,
+                alive: alive.clone(),
+            });
+            say("starting aggregate and IO".into());
+            match Running::start(tap, &uid, &state) {
+                Ok(running) => {
+                    say("running".into());
+                    std::thread::sleep(Duration::from_secs(2));
+                    say(format!(
+                        "device alive {}, callback alive {}, ring holds {} samples",
+                        running.device_alive(),
+                        alive.load(Ordering::Relaxed),
+                        rx_ring.slots()
+                    ));
+                    drop(running);
+                    say("dropped".into());
+                }
+                Err(e) => say(format!("start failed: {e}")),
+            }
         });
-        let report = rx
-            .recv_timeout(Duration::from_secs(60))
-            .expect("opening a global tap hung");
-        eprintln!("{report}");
+        let mut log = Vec::new();
+        let end = std::time::Instant::now() + Duration::from_secs(40);
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(m) => log.push(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    log.push("HUNG after the last line".into());
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        panic!("probe report:\n{}", log.join("\n"));
     }
 }
 
