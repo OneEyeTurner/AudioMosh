@@ -23,8 +23,12 @@ pub const RESTORE_EMPTY_MS: u64 = 3_000;
 /// While something is held, check this often that it still is, so a player the user resumed by
 /// hand is not resumed again later.
 pub const CHECK_EVERY_MS: u64 = 2_000;
-/// A failed unmute is tried again after this long. A muted app is the unsafe state.
+/// A failed resume or unmute is tried again after this long.
 pub const RETRY_MS: u64 = 2_000;
+/// A resume is tried this many times. A player left paused is safe, and a resume long after the
+/// share came back would surprise. An unmute is tried until it works: a muted app is the unsafe
+/// state.
+pub const RESUME_TRIES: u8 = 3;
 
 /// What the user picked for one share: "When someone else takes the stage".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,9 +113,13 @@ pub enum Outcome {
     /// what is held is still in place.
     Done,
     /// Nothing to change or undo. Pause: a player matched but none was playing. Resume and unmute:
-    /// nothing was left to undo. Check: the user undid the change, or the player or app is gone.
+    /// nothing was left to undo, such as an app with no stream left to unmute: the engine keeps
+    /// the mute in its journal for repair. Check: the user undid the change, or the player or app
+    /// is gone.
     Nothing,
-    /// The platform could not do it. After a failed pause, a mute may follow.
+    /// The platform could not do it. After a failed pause, a mute may follow. A pause or mute
+    /// reports this only when it changed nothing, or when the engine's journal covers what it
+    /// changed: the engine waits for a slow pause or mute to finish rather than give up on it.
     Failed,
 }
 
@@ -139,11 +147,16 @@ pub struct Handoff {
     tried: bool,
     /// A pause failed in this off-stage period, so a pause policy mutes instead.
     pause_failed: bool,
+    /// Since the stage last left, the share was heard, or the stage stayed empty, long enough to
+    /// restore the app: the next off-stage period is a new one.
+    period_over: bool,
     /// The user undid part of a mute: unmute the rest.
     released: bool,
-    pending: Option<Action>,
+    /// The action running, and the setting it started under.
+    pending: Option<(Action, Policy)>,
     check_at_ms: u64,
     retry_at_ms: u64,
+    resume_failures: u8,
     ended: bool,
 }
 
@@ -158,10 +171,12 @@ impl Handoff {
             held: Held::Nothing,
             tried: false,
             pause_failed: false,
+            period_over: false,
             released: false,
             pending: None,
             check_at_ms: 0,
             retry_at_ms: 0,
+            resume_failures: 0,
             ended: false,
         }
     }
@@ -180,19 +195,27 @@ impl Handoff {
         if stage == self.stage {
             return;
         }
-        if stage == Stage::Other {
-            // A new off-stage period: try again, whatever happened in the last one.
+        if self.restore_due(now_ms) {
+            self.period_over = true;
+        }
+        if stage == Stage::Other && self.period_over {
+            // A new off-stage period: try again, whatever happened in the last one. A stage that
+            // left for less than its restore delay, such as the gap between two queued tracks,
+            // keeps the old period, so a player the user resumed by hand stays playing.
             self.tried = false;
             self.pause_failed = false;
+            self.period_over = false;
         }
         self.stage = stage;
         self.since_ms = now_ms;
+        self.resume_failures = 0;
     }
 
     /// The user changed the setting. `Off` undoes what is held at once. Any other choice applies
-    /// at once if the stage is elsewhere and nothing is held. A pause already held stays when the
-    /// user switches to mute: it silences the app too, and keeps the song's place.
-    pub fn set_policy(&mut self, policy: Policy, _now_ms: u64) {
+    /// at once if the stage is elsewhere and nothing is held, even after the user undid the last
+    /// one by hand: they just asked for it. A pause already held stays when the user switches to
+    /// mute: it silences the app too, and keeps the song's place.
+    pub fn set_policy(&mut self, policy: Policy) {
         if policy == self.policy {
             return;
         }
@@ -220,11 +243,7 @@ impl Handoff {
             let restore_at = if self.ended || self.released || self.policy == Policy::Off {
                 Some(0)
             } else {
-                match self.stage {
-                    Stage::Other => None,
-                    Stage::Mine => Some(self.since_ms.saturating_add(RESTORE_ON_STAGE_MS)),
-                    Stage::Empty => Some(self.since_ms.saturating_add(RESTORE_EMPTY_MS)),
-                }
+                self.restore_at()
             };
             return match restore_at.map(|at| at.max(self.retry_at_ms)) {
                 Some(at) if now_ms >= at => self.act(restore),
@@ -252,20 +271,25 @@ impl Handoff {
 
     /// Reports how the action `next` asked for went. An outcome with no pending action is ignored.
     pub fn outcome(&mut self, outcome: Outcome, now_ms: u64) {
-        let Some(action) = self.pending.take() else {
+        let Some((action, started_under)) = self.pending.take() else {
             return;
         };
         match (action, outcome) {
             (Action::Pause, Outcome::Done) => self.hold(Held::Paused, now_ms),
+            (Action::Mute, Outcome::Done) => self.hold(Held::Muted, now_ms),
+            // The user changed the setting while it ran: the new one applies now.
+            (Action::Pause | Action::Mute, _) if self.policy != started_under => {}
             (Action::Pause, Outcome::Failed)
                 if self.policy == Policy::Pause && self.support.mute =>
             {
                 self.pause_failed = true;
             }
-            (Action::Mute, Outcome::Done) => self.hold(Held::Muted, now_ms),
             (Action::Pause | Action::Mute, _) => self.tried = true,
-            // A failed resume leaves the player paused, which is safe, and a resume much later
-            // would surprise the user. So it is not tried again.
+            (Action::Resume, Outcome::Failed) if self.resume_failures + 1 < RESUME_TRIES => {
+                self.resume_failures += 1;
+                self.retry_at_ms = now_ms.saturating_add(RETRY_MS);
+            }
+            // Out of tries, the player stays paused: safe, and the user can press play.
             (Action::Resume, _) | (Action::Unmute, Outcome::Done | Outcome::Nothing) => {
                 self.held = Held::Nothing;
                 self.released = false;
@@ -280,7 +304,7 @@ impl Handoff {
     }
 
     fn act(&mut self, action: Action) -> Step {
-        self.pending = Some(action);
+        self.pending = Some((action, self.policy));
         Step::Act(action)
     }
 
@@ -289,6 +313,20 @@ impl Handoff {
         self.tried = true;
         self.check_at_ms = now_ms.saturating_add(CHECK_EVERY_MS);
         self.retry_at_ms = 0;
+        self.resume_failures = 0;
+    }
+
+    /// When the stage, as it is, brings the app back. `None` while it is elsewhere.
+    fn restore_at(&self) -> Option<u64> {
+        match self.stage {
+            Stage::Other => None,
+            Stage::Mine => Some(self.since_ms.saturating_add(RESTORE_ON_STAGE_MS)),
+            Stage::Empty => Some(self.since_ms.saturating_add(RESTORE_EMPTY_MS)),
+        }
+    }
+
+    fn restore_due(&self, now_ms: u64) -> bool {
+        self.restore_at().is_some_and(|at| now_ms >= at)
     }
 
     /// The first silencing action the policy and the platform allow in this period.
@@ -466,7 +504,7 @@ mod tests {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Other, 0);
         run(&mut h, 1_000, Outcome::Done);
-        h.set_policy(Policy::Off, 1_500);
+        h.set_policy(Policy::Off);
         assert_eq!(run(&mut h, 1_500, Outcome::Done), Some(Action::Resume));
         assert_eq!(h.next(60_000), Step::Idle);
     }
@@ -476,7 +514,7 @@ mod tests {
         let mut h = Handoff::new(Policy::Off, BOTH, 0);
         h.stage(Stage::Other, 0);
         assert_eq!(h.next(30_000), Step::Idle);
-        h.set_policy(Policy::Mute, 30_000);
+        h.set_policy(Policy::Mute);
         assert_eq!(h.next(30_000), Step::Act(Action::Mute));
     }
 
@@ -485,7 +523,7 @@ mod tests {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Other, 0);
         run(&mut h, 1_000, Outcome::Done);
-        h.set_policy(Policy::Mute, 1_500);
+        h.set_policy(Policy::Mute);
         assert_eq!(h.next(1_500), Step::Wait(1_000 + CHECK_EVERY_MS));
         assert_eq!(h.held(), Held::Paused);
     }
@@ -534,24 +572,94 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_unmute_is_retried_and_a_failed_resume_is_not() {
+    fn a_failed_unmute_is_retried_until_it_works() {
         let mut h = Handoff::new(Policy::Mute, BOTH, 0);
         h.stage(Stage::Other, 0);
         run(&mut h, 1_000, Outcome::Done);
         h.stage(Stage::Mine, 5_000);
-        assert_eq!(run(&mut h, 5_250, Outcome::Failed), Some(Action::Unmute));
-        assert_eq!(h.next(5_250), Step::Wait(5_250 + RETRY_MS));
-        assert_eq!(run(&mut h, 7_250, Outcome::Failed), Some(Action::Unmute));
-        assert_eq!(run(&mut h, 9_250, Outcome::Done), Some(Action::Unmute));
+        let mut now = 5_250;
+        for _ in 0..10 {
+            assert_eq!(run(&mut h, now, Outcome::Failed), Some(Action::Unmute));
+            assert_eq!(h.next(now), Step::Wait(now + RETRY_MS));
+            now += RETRY_MS;
+        }
+        assert_eq!(run(&mut h, now, Outcome::Done), Some(Action::Unmute));
         assert_eq!(h.held(), Held::Nothing);
+    }
 
+    #[test]
+    fn a_failed_resume_is_tried_three_times() {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Other, 0);
         run(&mut h, 1_000, Outcome::Done);
         h.stage(Stage::Mine, 5_000);
         assert_eq!(run(&mut h, 5_250, Outcome::Failed), Some(Action::Resume));
-        assert_eq!(h.held(), Held::Nothing, "the player stays paused");
+        assert_eq!(h.held(), Held::Paused);
+        assert_eq!(h.next(5_250), Step::Wait(5_250 + RETRY_MS));
+        assert_eq!(run(&mut h, 7_250, Outcome::Failed), Some(Action::Resume));
+        assert_eq!(run(&mut h, 9_250, Outcome::Failed), Some(Action::Resume));
+        assert_eq!(
+            h.held(),
+            Held::Nothing,
+            "out of tries: the player stays paused"
+        );
         assert_eq!(h.next(60_000), Step::Idle);
+
+        // A retry that works.
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Done);
+        h.end();
+        assert_eq!(run(&mut h, 1_000, Outcome::Failed), Some(Action::Resume));
+        assert_eq!(run(&mut h, 3_000, Outcome::Done), Some(Action::Resume));
+        assert_eq!(h.next(3_000), Step::Finished);
+    }
+
+    #[test]
+    fn a_short_gap_in_the_stage_keeps_a_player_the_user_resumed_playing() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Done);
+        assert_eq!(run(&mut h, 3_000, Outcome::Nothing), Some(Action::Check));
+        // Between two queued tracks, then a share on stage for less than its restore delay.
+        h.stage(Stage::Empty, 10_000);
+        h.stage(Stage::Other, 10_100);
+        assert_eq!(h.next(20_000), Step::Idle);
+        h.stage(Stage::Mine, 20_000);
+        h.stage(Stage::Other, 20_200);
+        assert_eq!(h.next(30_000), Step::Idle);
+        // An empty stage for 3 s ends the period.
+        h.stage(Stage::Empty, 30_000);
+        h.stage(Stage::Other, 33_000);
+        assert_eq!(h.next(34_000), Step::Act(Action::Pause));
+    }
+
+    #[test]
+    fn a_failed_check_keeps_what_is_held_and_checks_again() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Done);
+        assert_eq!(run(&mut h, 3_000, Outcome::Failed), Some(Action::Check));
+        assert_eq!(h.held(), Held::Paused);
+        assert_eq!(h.next(3_000), Step::Wait(3_000 + CHECK_EVERY_MS));
+    }
+
+    #[test]
+    fn a_setting_changed_while_a_pause_runs_applies_when_it_fails() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(h.next(1_000), Step::Act(Action::Pause));
+        h.set_policy(Policy::Mute);
+        h.outcome(Outcome::Nothing, 1_200);
+        assert_eq!(h.next(1_200), Step::Act(Action::Mute));
+
+        // A pause that lands after a switch to Off is undone at once.
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(h.next(1_000), Step::Act(Action::Pause));
+        h.set_policy(Policy::Off);
+        h.outcome(Outcome::Done, 1_200);
+        assert_eq!(h.next(1_200), Step::Act(Action::Resume));
     }
 
     #[test]
@@ -610,6 +718,14 @@ mod tests {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.outcome(Outcome::Done, 0);
         assert_eq!(h.held(), Held::Nothing);
+        // A second report of one action.
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Done);
+        h.stage(Stage::Mine, 2_000);
+        assert_eq!(run(&mut h, 2_250, Outcome::Done), Some(Action::Resume));
+        h.outcome(Outcome::Done, 2_300);
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(h.next(2_300), Step::Idle);
     }
 
     #[derive(Debug, Clone)]
@@ -621,13 +737,15 @@ mod tests {
         End,
     }
 
+    /// Ending and changing the setting are rare, as they are in use: either one restores at once,
+    /// which would hide the timing rules. Most steps are near the debounce and restore delays.
     fn input() -> impl Strategy<Value = Input> {
         prop_oneof![
-            (0u8..3).prop_map(Input::Stage),
-            (0u8..3).prop_map(Input::Policy),
-            any::<u16>().prop_map(Input::Advance),
-            (0u8..3).prop_map(Input::Outcome),
-            Just(Input::End),
+            6 => (0u8..3).prop_map(Input::Stage),
+            2 => (0u8..3).prop_map(Input::Policy),
+            6 => prop_oneof![0u16..400, 0u16..4_000, any::<u16>()].prop_map(Input::Advance),
+            6 => (0u8..3).prop_map(Input::Outcome),
+            1 => Just(Input::End),
         ]
     }
 
@@ -635,73 +753,157 @@ mod tests {
         [Outcome::Done, Outcome::Nothing, Outcome::Failed][usize::from(n % 3)]
     }
 
+    const STAGES: [Stage; 3] = [Stage::Mine, Stage::Other, Stage::Empty];
+    const POLICIES: [Policy; 3] = [Policy::Pause, Policy::Mute, Policy::Off];
+
+    /// The stage as the test set it, and when it last changed.
+    struct Seen {
+        stage: Stage,
+        since: u64,
+        support: Support,
+        pending: Option<Action>,
+    }
+
+    impl Seen {
+        fn stage(&mut self, h: &mut Handoff, stage: Stage, now: u64) {
+            if stage != self.stage {
+                self.stage = stage;
+                self.since = now;
+            }
+            h.stage(stage, now);
+        }
+
+        /// Asks `h` for its next step and checks it against the rules.
+        fn next(&mut self, h: &mut Handoff, now: u64) -> Result<Step, TestCaseError> {
+            let held = h.held();
+            let early = h.ended || h.policy == Policy::Off || h.released;
+            let step = h.next(now);
+            match step {
+                Step::Act(a) => {
+                    prop_assert!(
+                        self.pending.is_none(),
+                        "{a:?} while {:?} runs",
+                        self.pending
+                    );
+                    match a {
+                        Action::Pause | Action::Mute => {
+                            prop_assert_eq!(held, Held::Nothing);
+                            prop_assert_eq!(self.stage, Stage::Other);
+                            prop_assert!(
+                                now >= self.since + SILENCE_AFTER_MS,
+                                "{a:?} {} ms after the stage left",
+                                now - self.since
+                            );
+                            prop_assert!(!h.ended);
+                            prop_assert!(h.policy != Policy::Off);
+                            let can = if a == Action::Pause {
+                                self.support.pause
+                            } else {
+                                self.support.mute
+                            };
+                            prop_assert!(can, "{a:?} is not supported");
+                        }
+                        Action::Resume | Action::Unmute => {
+                            let undoes = if a == Action::Resume {
+                                Held::Paused
+                            } else {
+                                Held::Muted
+                            };
+                            prop_assert_eq!(held, undoes);
+                            let delay = match self.stage {
+                                _ if early => 0,
+                                Stage::Mine => RESTORE_ON_STAGE_MS,
+                                Stage::Empty => RESTORE_EMPTY_MS,
+                                Stage::Other => {
+                                    return Err(TestCaseError::fail(format!(
+                                        "{a:?} while the stage is elsewhere"
+                                    )));
+                                }
+                            };
+                            prop_assert!(
+                                now >= self.since + delay,
+                                "{a:?} {} ms after {:?}",
+                                now - self.since,
+                                self.stage
+                            );
+                        }
+                        Action::Check => prop_assert!(held != Held::Nothing),
+                    }
+                    self.pending = Some(a);
+                }
+                Step::Wait(at) => prop_assert!(at > now),
+                Step::Idle | Step::Finished => {}
+            }
+            Ok(step)
+        }
+    }
+
     proptest! {
-        /// Whatever the stage, the setting and the platform do: it pauses or mutes only while the
-        /// stage is elsewhere and nothing is held, resumes only a pause and unmutes only a mute it
-        /// holds, runs one action at a time, and once the share ends and every restore succeeds
-        /// it finishes.
+        /// Whatever the stage, the setting and the platform do, it pauses or mutes only after the
+        /// stage has been elsewhere for a second, with nothing held, and only as the platform
+        /// allows. It undoes only what it holds, and not before the restore delay unless the share
+        /// ended, the setting is Off or the user undid part of a mute. It runs one action at a
+        /// time. Then, once the share is heard again, turned off or ended, and the platform fails
+        /// at most twice, it holds nothing.
         #[test]
-        fn actions_respect_what_is_held(
+        fn every_action_is_allowed_and_everything_comes_back(
             inputs in prop::collection::vec(input(), 0..200),
             pause in any::<bool>(),
             mute in any::<bool>(),
+            first in 0usize..3,
+            last in 0u8..3,
+            failures in 0usize..3,
         ) {
             let support = Support { pause, mute };
-            let mut h = Handoff::new(Policy::Pause, support, 0);
-            let mut now = 0u64;
-            let mut pending: Option<Action> = None;
+            let mut h = Handoff::new(POLICIES[first], support, 0);
+            let mut seen = Seen { stage: Stage::Empty, since: 0, support, pending: None };
+            let (mut now, mut ended) = (0u64, false);
             for i in inputs {
                 match i {
-                    Input::Stage(n) => {
-                        h.stage([Stage::Mine, Stage::Other, Stage::Empty][usize::from(n)], now)
-                    }
-                    Input::Policy(n) => {
-                        h.set_policy([Policy::Pause, Policy::Mute, Policy::Off][usize::from(n)], now)
-                    }
+                    Input::Stage(n) => seen.stage(&mut h, STAGES[usize::from(n)], now),
+                    Input::Policy(n) => h.set_policy(POLICIES[usize::from(n)]),
                     Input::Advance(ms) => now += u64::from(ms),
                     Input::Outcome(n) => {
                         h.outcome(outcome_of(n), now);
-                        pending = None;
+                        seen.pending = None;
                     }
-                    Input::End => h.end(),
+                    Input::End => {
+                        h.end();
+                        ended = true;
+                    }
                 }
-                let held = h.held();
-                match h.next(now) {
-                    Step::Act(a) => {
-                        prop_assert!(pending.is_none(), "{a:?} while {pending:?} runs");
-                        match a {
-                            Action::Pause | Action::Mute => {
-                                prop_assert_eq!(held, Held::Nothing);
-                                prop_assert_eq!(h.stage, Stage::Other);
-                                prop_assert!(!h.ended);
-                                prop_assert!(h.policy != Policy::Off);
-                                let can = if a == Action::Pause { pause } else { mute };
-                                prop_assert!(can, "{a:?} is not supported");
-                            }
-                            Action::Resume => prop_assert_eq!(held, Held::Paused),
-                            Action::Unmute => prop_assert_eq!(held, Held::Muted),
-                            Action::Check => prop_assert!(held != Held::Nothing),
-                        }
-                        pending = Some(a);
-                    }
-                    Step::Wait(at) => prop_assert!(at > now),
-                    Step::Idle | Step::Finished => {}
+                seen.next(&mut h, now)?;
+            }
+
+            match last {
+                0 => seen.stage(&mut h, Stage::Mine, now),
+                1 => h.set_policy(Policy::Off),
+                _ => {
+                    h.end();
+                    ended = true;
                 }
             }
-            // Drain: report every action as done.
-            if pending.take().is_some() {
-                h.outcome(Outcome::Done, now);
+            let mut failures = failures;
+            let mut report = |h: &mut Handoff, now| {
+                let outcome = if failures > 0 { failures -= 1; Outcome::Failed } else { Outcome::Done };
+                h.outcome(outcome, now);
+            };
+            if seen.pending.take().is_some() {
+                report(&mut h, now);
             }
-            h.end();
-            for _ in 0..4 {
-                match h.next(now) {
-                    Step::Act(_) => h.outcome(Outcome::Done, now),
+            for _ in 0..20 {
+                match seen.next(&mut h, now)? {
+                    Step::Act(_) => {
+                        seen.pending = None;
+                        report(&mut h, now);
+                    }
                     Step::Wait(at) => now = at,
-                    Step::Finished => break,
-                    Step::Idle => prop_assert!(false, "idle after end"),
+                    Step::Idle | Step::Finished => break,
                 }
             }
-            prop_assert_eq!(h.next(now), Step::Finished);
+            prop_assert_eq!(h.held(), Held::Nothing);
+            let rest = if ended { Step::Finished } else { Step::Idle };
+            prop_assert_eq!(h.next(now), rest);
         }
     }
 }
