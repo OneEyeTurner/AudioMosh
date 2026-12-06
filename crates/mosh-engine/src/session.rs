@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
 use mosh_audio::playback::{Playback, PlaybackHandle};
@@ -33,7 +33,7 @@ const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
 /// The WAV header and the stats refresh this often.
 const SYNC_EVERY_BLOCKS: u64 = 10;
-/// How long a source thread waits for the host to accept its `Publish`.
+/// How long `Session::publish` waits for the host to list the source.
 const PUBLISH_WAIT: Duration = Duration::from_secs(3);
 const TONE_AMPLITUDE: f32 = 0.5;
 
@@ -278,27 +278,7 @@ enum Running {
     Capture(Capture),
 }
 
-/// Blocks until the host lists the stream, so the first frames are not dropped as unpublished.
-fn wait_published(room: &Room, key: StreamKey, stop: &AtomicBool) -> bool {
-    let state = room.state();
-    let deadline = Instant::now() + PUBLISH_WAIT;
-    while !state.borrow().is_published(key) {
-        if stop.load(Ordering::Relaxed) || Instant::now() > deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    true
-}
-
 fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, stop: &AtomicBool) {
-    let key = StreamKey {
-        member: room.me(),
-        source,
-    };
-    if !wait_published(room, key, stop) {
-        return;
-    }
     let mut sender = Sender::new(rand::random());
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(source, seq, payload);
@@ -348,7 +328,8 @@ pub struct Session {
     room: Arc<Room>,
     sink: Arc<Sink>,
     listen: watch::Sender<Listen>,
-    sources: Mutex<HashMap<SourceId, Worker>>,
+    /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
+    sources: tokio::sync::Mutex<HashMap<SourceId, Worker>>,
     sent: Arc<AtomicU64>,
     received: Arc<AtomicU64>,
     tasks: [AbortOnDrop; 2],
@@ -378,16 +359,23 @@ impl Session {
             room,
             sink,
             listen,
-            sources: Mutex::default(),
+            sources: Default::default(),
             sent: Arc::default(),
             received,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
         })
     }
 
-    /// Announces the source, then streams `input` from its own thread. Publishing a source that
-    /// already runs replaces it.
-    pub fn publish(&self, source: SourceId, info: SourceInfo, input: SourceInput) -> Result<()> {
+    /// Announces the source and waits until the host lists it, so the first frames are not dropped
+    /// as unpublished, then streams `input` from its own thread. Publishing a source that already
+    /// runs replaces it. Fails, and unpublishes the source again, when the host has not listed it
+    /// within 3 s.
+    pub async fn publish(
+        &self,
+        source: SourceId,
+        info: SourceInfo,
+        input: SourceInput,
+    ) -> Result<()> {
         let running = match input {
             SourceInput::Tone { hz } => {
                 ensure!(
@@ -398,9 +386,26 @@ impl Session {
             }
             SourceInput::Capture(target) => Running::Capture(capture::open(target)?),
         };
-        let mut sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        let key = StreamKey {
+            member: self.room.me(),
+            source,
+        };
+        let mut sources = self.sources.lock().await;
         sources.remove(&source);
         self.room.intent(Intent::Publish(source, info));
+        let mut state = self.room.state();
+        let listed = tokio::time::timeout(PUBLISH_WAIT, state.wait_for(|s| s.is_published(key)))
+            .await
+            .is_ok_and(|r| r.is_ok());
+        if !listed {
+            // A host that lists it late must not keep a source that never sends.
+            self.room.intent(Intent::Unpublish(source));
+            bail!(
+                "the host did not list source {} within {} s",
+                source.0,
+                PUBLISH_WAIT.as_secs()
+            );
+        }
         let (room, sent) = (self.room.clone(), self.sent.clone());
         let worker = Worker::spawn("mosh-source", move |stop| {
             run_source(&room, source, running, &sent, stop)
@@ -409,12 +414,8 @@ impl Session {
         Ok(())
     }
 
-    pub fn unpublish(&self, source: SourceId) {
-        let stopped = self
-            .sources
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&source);
+    pub async fn unpublish(&self, source: SourceId) {
+        let stopped = self.sources.lock().await.remove(&source);
         drop(stopped);
         self.room.intent(Intent::Unpublish(source));
     }

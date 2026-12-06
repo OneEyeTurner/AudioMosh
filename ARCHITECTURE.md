@@ -136,7 +136,7 @@ Fixed format on the wire: 48 kHz, stereo, 20 ms frames (960 samples per channel)
 
 The output callback never locks, allocates or blocks.
 
-**Session.** `mosh-engine::Session` joins a `Room` to this pipeline. A thread per published source (tone or capture) feeds a `Sender` into `Room::send_audio`. One task hands received packets to the output (device, a clock-paced WAV writer, or nothing). Another task derives the subscription set from the listen mode (stage, solo, mix) and the room state, and calls `subscribe` only when the set changes. `Room::recv_audio` and `next_event` take `&self`, so receiving and sending share one `Room`. `capture::discord_share_active()` reports a Discord screen share, which would also broadcast AudioMosh's playback.
+**Session.** `mosh-engine::Session` joins a `Room` to this pipeline. A thread per published source (tone or capture) feeds a `Sender` into `Room::send_audio`. `Session::publish` waits up to 3 s for the host to list the source before that thread starts. If the host does not list it in time, `publish` fails and unpublishes the source again. One task hands received packets to the output (device, a clock-paced WAV writer, or nothing). Another task derives the subscription set from the listen mode (stage, solo, mix) and the room state, and calls `subscribe` only when the set changes. `Room::recv_audio` and `next_event` take `&self`, so receiving and sending share one `Room`. `capture::discord_share_active()` reports a Discord screen share, which would also broadcast AudioMosh's playback.
 
 ## Capture
 

@@ -133,7 +133,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 .collect(),
             kind: p.kind(),
         };
-        session.publish(SourceId(i as u8), info, input)?;
+        session.publish(SourceId(i as u8), info, input).await?;
     }
 
     let mut state = session.room().state();

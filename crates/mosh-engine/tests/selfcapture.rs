@@ -46,6 +46,7 @@ async fn own_playback_is_not_captured() {
         info_for("everything"),
         SourceInput::Capture(CaptureTarget::EverythingExcept(default_exclusions())),
     )
+    .await
     .unwrap();
     guest
         .publish(
@@ -53,6 +54,7 @@ async fn own_playback_is_not_captured() {
             info_for("tone"),
             SourceInput::Tone { hz: 1000.0 },
         )
+        .await
         .unwrap();
     tokio::time::sleep(Duration::from_secs(10)).await;
     let (host_stats, guest_stats) = (host.stats(), guest.stats());
