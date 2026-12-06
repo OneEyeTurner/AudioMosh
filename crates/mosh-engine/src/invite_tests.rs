@@ -557,3 +557,15 @@ async fn copy_link_hands_out_a_live_link_again_until_a_quarter_of_its_life_is_le
     let (g, _) = host.invite(hour, None).await.unwrap();
     assert_ne!(g, f, "invite always makes a new one");
 }
+
+#[tokio::test]
+async fn set_known_returns_once_the_gate_view_shows_the_list() {
+    let (_clock, read) = TestClock::new();
+    let host = host_at(read, vec![]).await;
+    let gate = host.gate().unwrap();
+    let devices = vec![PeerId([7; 32]), PeerId([8; 32])];
+    host.set_known(devices.clone()).await.unwrap();
+    assert_eq!(gate.borrow().known, devices, "the view lags the call");
+    host.set_known(Vec::new()).await.unwrap();
+    assert!(gate.borrow().known.is_empty());
+}

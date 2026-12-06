@@ -95,8 +95,8 @@ export interface Stats { packetsSent: number; packetsReceived: number; underruns
 
 export interface EndedEvent { reason: "left" | "kicked" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
-/** The host left and `to` took over. `ticket` is the new host's invite when `toMe`, else empty:
- * only the host invites. */
+/** The host left and `to` took over. `toMe` when this member hosts now. No invite comes with it:
+ * the new host copies one. */
 export interface HostChangedEvent { from: string; to: string; toMe: boolean }
 export interface HandoffEvent { source: number; held: Held }
 

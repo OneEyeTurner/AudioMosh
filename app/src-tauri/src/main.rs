@@ -96,6 +96,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(commands::AppState::default())
         .manage(commands::Joining::default())
+        .manage(invites::ForgetKnown::default())
         // Rust writes invite links to the clipboard. The webview has no clipboard permission.
         .plugin(tauri_plugin_clipboard_manager::init())
         // Off until setup reads the user's setting, and without a task in a build that has no

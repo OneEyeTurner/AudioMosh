@@ -353,12 +353,33 @@ async fn join(
     let room = join_or_cancel(endpoint, ticket, name, on_knock, cancelled).await?;
     let mut slot = state.0.lock().await;
     // A cancel that crossed the host's welcome wins: the user has already gone back.
-    if !joining.finish(id) || slot.is_some() {
+    if !joining.is(id) || slot.is_some() {
         drop(slot);
         room.leave().await;
         return Err(String::from(CANCELLED).into());
     }
-    Ok(enter(app, &mut slot, room, output).await?)
+    match open_pending(joining, id, enter(app, &mut slot, room, output)).await? {
+        Some(joined) => Ok(joined),
+        None => {
+            let opened = slot.take();
+            drop(slot);
+            if let Some(a) = opened {
+                close_active(a).await;
+            }
+            Err(String::from(CANCELLED).into())
+        }
+    }
+}
+
+/// Opens the room while join `id` still counts as pending, so Cancel, Leave or Quit while it
+/// opens still win: then it returns `None`, and the caller closes what `open` made.
+async fn open_pending<T>(
+    joining: &Joining,
+    id: u64,
+    open: impl std::future::Future<Output = Res<T>>,
+) -> Res<Option<T>> {
+    let opened = open.await?;
+    Ok(joining.finish(id).then_some(opened))
 }
 
 /// A refusal from the host reads as the app's sentence for it. Other errors already end in one
@@ -415,7 +436,12 @@ impl Joining {
         Ok((id, cancelled))
     }
 
-    /// Ends the pending join `id` once the host welcomed it. False when it was cancelled.
+    /// Whether `id` is the pending join, not yet cancelled.
+    pub fn is(&self, id: u64) -> bool {
+        self.slot().as_ref().is_some_and(|(p, _)| *p == id)
+    }
+
+    /// Ends the pending join `id` once its room is open. False when it was cancelled.
     pub fn finish(&self, id: u64) -> bool {
         let mut slot = self.slot();
         if slot.as_ref().is_some_and(|(p, _)| *p == id) {
@@ -1242,6 +1268,32 @@ mod tests {
         assert!(j.start().is_err(), "the new one is still pending");
         assert!(j.finish(b));
         assert!(j.start().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_room_opens_still_wins() {
+        let j = Joining::default();
+        let (id, _heard) = j.start().unwrap();
+        assert!(j.is(id));
+        // The host's welcome came, and Cancel lands while the room opens.
+        let opened = open_pending(&j, id, async {
+            assert!(j.cancel(), "the join is still pending while it opens");
+            Ok("room")
+        })
+        .await
+        .unwrap();
+        assert_eq!(opened, None, "the caller must close the room");
+        let (id, _heard) = j.start().unwrap();
+        let opened = open_pending(&j, id, async { Ok("room") }).await.unwrap();
+        assert_eq!(opened, Some("room"));
+        assert!(!j.cancel(), "a Cancel after the room opened finds nothing");
+        let (id, _heard) = j.start().unwrap();
+        let failed = open_pending(&j, id, async { Err::<(), _>("no output".to_string()) }).await;
+        assert!(failed.is_err());
+        assert!(
+            j.is(id),
+            "the caller's guard ends a join that failed to open"
+        );
     }
 
     #[tokio::test]

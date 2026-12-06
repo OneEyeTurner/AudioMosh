@@ -461,9 +461,12 @@ impl Room {
     }
 
     /// Host only: the devices the host admitted by hand in earlier rooms, as the app saved
-    /// them. They skip the knock through a live invite.
-    pub fn set_known(&self, devices: Vec<PeerId>) -> Result<()> {
-        self.host_cmd(HostCmd::SetKnown(devices))
+    /// them. They skip the knock through a live invite. Returns once the gate view shows the
+    /// list, so a view read after it is never older.
+    pub async fn set_known(&self, devices: Vec<PeerId>) -> Result<()> {
+        let (done, shown) = oneshot::channel();
+        self.host_cmd(HostCmd::SetKnown { devices, done })?;
+        Ok(shown.await?)
     }
 
     /// Host only: the invites, the guests waiting and the known devices. `None` on a guest. A

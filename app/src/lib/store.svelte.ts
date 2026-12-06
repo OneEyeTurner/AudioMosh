@@ -53,6 +53,8 @@ class RoomStore {
   #lastJoin: ((output: string | null) => Promise<api.Joined>) | null = null;
   /** Counts joins, so one the user cancelled cannot touch a newer one. */
   #joinSeq = 0;
+  /** Gate events since the page loaded, so a slower `inviteGate` reply never overwrites one. */
+  #gateEvents = 0;
   /** Invite links the OS handed the app, without their tickets. */
   inbox = $state<InboxView>(EMPTY_INBOX);
   #inboxAt = 0;
@@ -166,6 +168,7 @@ class RoomStore {
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
       },
       gate: (g) => {
+        this.#gateEvents++;
         if (this.phase === "room") this.#setGate(g);
       },
       knocking: (device) => {
@@ -419,10 +422,11 @@ class RoomStore {
   }
   /** Stops the join that is connecting or knocking. The host drops the knock. */
   async cancelJoin() {
-    if (this.phase !== "connecting") return;
+    if (this.phase !== "connecting" || !this.joining) return;
     this.#joinSeq++;
     this.phase = "lobby";
     this.knocking = null;
+    this.#lastJoin = null;
     try {
       await api.cancelJoin();
     } catch (e) {
@@ -449,7 +453,12 @@ class RoomStore {
       await this.refreshOutputs();
       const out = this.output;
       const joined = await go(out);
-      if (seq !== this.#joinSeq || this.phase !== "connecting") return; // cancelled or ended
+      if (seq !== this.#joinSeq || this.phase !== "connecting") {
+        // A Cancel that lost the race to the host's welcome: the room opened after the user went
+        // back. No other join can be under way then, because Rust refuses one while in a room.
+        if (!hosting) void api.leaveRoom().catch(this.#fail);
+        return;
+      }
       this.#openRoom(joined);
       // Settings stays open while connecting, so the output may have changed since.
       if (this.output !== out) void api.setOutput(this.output).catch(this.#fail);
@@ -465,6 +474,8 @@ class RoomStore {
         this.knocking = null;
         this.lobbyError = errText(e);
         this.knockAgain = e instanceof api.JoinError && e.knockAgain;
+        // The pasted ticket stays in memory only while Knock again can use it.
+        if (!this.knockAgain) this.#lastJoin = null;
       }
     }
   }
@@ -478,10 +489,12 @@ class RoomStore {
     this.knockAgain = false;
     this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
     this.phase = "room";
+    this.#lastJoin = null;
     const room = this.#rooms;
-    // A page that reloaded missed the gate's last event.
+    // A page that reloaded missed the gate's last event. An event that comes first is newer.
+    const events = this.#gateEvents;
     api.inviteGate().then((g) => {
-      if (this.#rooms === room && this.phase === "room") this.#setGate(g);
+      if (this.#rooms === room && this.phase === "room" && this.#gateEvents === events) this.#setGate(g);
     }, this.#fail);
     this.#onState(joined.room);
     this.#timers = [setInterval(() => void this.#pollStats(), 1000), setInterval(() => void this.#pollDiscord(), 5000)];
@@ -619,6 +632,9 @@ class RoomStore {
   }
 
   #setGate(g: GateUi) {
+    // The header's warning about open links can wrap and move the cards under the pointer.
+    const open = (x: GateUi) => x.invites.filter((i) => !i.approval).length;
+    if ((open(g) > 0) !== (open(this.gate) > 0)) this.#cardsAt = Date.now();
     this.gate = g;
     this.#settleCards();
   }

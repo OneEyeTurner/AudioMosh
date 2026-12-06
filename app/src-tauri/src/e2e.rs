@@ -55,11 +55,17 @@ pub fn output_override() -> Result<Option<Output>, String> {
     }
 }
 
+/// A ticket for the verify run, which must hand it to its `mosh` peer: the page no longer sees
+/// one. Debug builds register it, and it answers only while an e2e script runs, so a plain
+/// `tauri dev` page cannot take a ticket either.
 #[tauri::command]
 pub async fn e2e_invite_link(
     state: tauri::State<'_, crate::commands::AppState>,
     approval: bool,
 ) -> Result<String, String> {
+    if std::env::var_os("MOSH_E2E_SCRIPT").is_none_or(|s| s.is_empty()) {
+        return Err("Only an e2e run may ask for a ticket.".into());
+    }
     let session = crate::commands::current_session(&state).await?;
     let policy = mosh_core::invite::InvitePolicy {
         approval,

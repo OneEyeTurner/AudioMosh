@@ -17,6 +17,7 @@ use mosh_engine::{GateView, Room, RoomTicket, Session};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tokio::sync::watch;
 
 use crate::commands::{AppState, Res, current_session};
 
@@ -95,8 +96,8 @@ pub struct KnockUi {
     pub device: String,
     pub invite: u32,
     pub invite_label: Option<String>,
-    pub invite_created_ms: u64,
-    pub deadline_ms: u64,
+    /// `None` only if the link's record is gone, which the gate avoids while a knock waits on it.
+    pub invite_created_ms: Option<u64>,
     pub kicked_before: bool,
     /// Another guest or a member has the same name.
     pub same_name: bool,
@@ -140,8 +141,7 @@ pub fn gate_ui(view: &GateView, members: &[&str]) -> GateUi {
                 device: fingerprint(&k.peer),
                 invite: k.invite.0,
                 invite_label: link.and_then(|i| i.label.clone()),
-                invite_created_ms: link.map_or(0, |i| i.created_ms),
-                deadline_ms: k.deadline_ms,
+                invite_created_ms: link.map(|i| i.created_ms),
                 kicked_before: k.kicked_before,
                 same_name: others
                     .map(|o| o.name.as_str())
@@ -167,13 +167,17 @@ pub fn parse_known(text: &str) -> Vec<PeerId> {
     let Ok(file) = serde_json::from_str::<File>(text) else {
         return Vec::new();
     };
+    // A device listed twice keeps its newest place, as the gate keeps it.
+    let mut seen = std::collections::HashSet::new();
     let mut devices: Vec<PeerId> = file
         .devices
         .iter()
+        .rev()
         .filter_map(|d| peer_from_hex(d.as_str()?))
+        .filter(|p| seen.insert(*p))
+        .take(MAX_DEVICES)
         .collect();
-    let extra = devices.len().saturating_sub(MAX_DEVICES);
-    devices.drain(..extra);
+    devices.reverse();
     devices
 }
 
@@ -198,35 +202,68 @@ pub fn known_json(devices: &[PeerId]) -> String {
     serde_json::json!({ "devices": hex }).to_string()
 }
 
-/// Decides when the gate's known devices go to the file. Until the gate has taken the saved list,
-/// its view holds none, and saving that would forget them all.
-pub struct KnownSaver {
-    primed: bool,
-    last: Vec<PeerId>,
+/// Keeps the known-devices file in step with the gate while this member hosts. The follower
+/// hands the gate a list (the saved one when hosting starts, an empty one after **Forget all**)
+/// and saves nothing until the gate took it. From then on it saves each change. A write that
+/// fails is tried again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownSync {
+    /// A list for the gate that it has not taken yet.
+    hand: Option<Vec<PeerId>>,
+    /// What the file holds, as far as this host knows. `None` when it must be written again.
+    saved: Option<Vec<PeerId>>,
 }
 
-impl KnownSaver {
-    pub fn new(loaded: &[PeerId]) -> Self {
-        KnownSaver {
-            primed: loaded.is_empty(),
-            last: loaded.to_vec(),
+impl KnownSync {
+    /// Hosting starts, with `loaded` from the file.
+    pub fn start(loaded: Vec<PeerId>) -> Self {
+        KnownSync {
+            hand: Some(loaded.clone()),
+            saved: Some(loaded),
         }
     }
 
-    /// What to save, given the gate's known devices now. Before any invite exists nothing can
-    /// change the gate's list, so its first non-empty list is the saved one.
-    pub fn next(&mut self, known: &[PeerId]) -> Option<Vec<PeerId>> {
-        if !self.primed {
-            if known.is_empty() {
-                return None;
-            }
-            self.primed = true;
-        }
-        if known == self.last.as_slice() {
+    /// **Forget all**: the gate gets an empty list, then the file is written again. It wins over
+    /// a list the gate has not taken yet.
+    pub fn forget(&mut self) {
+        self.hand = Some(Vec::new());
+        self.saved = None;
+    }
+
+    /// The list for the gate, while it has not taken one.
+    pub fn to_hand(&self) -> Option<Vec<PeerId>> {
+        self.hand.clone()
+    }
+
+    /// The gate took the list, and its view shows it.
+    pub fn handed(&mut self) {
+        self.hand = None;
+    }
+
+    /// What to write, given the gate's known devices now.
+    pub fn to_save(&self, known: &[PeerId]) -> Option<Vec<PeerId>> {
+        if self.hand.is_some() || self.saved.as_deref() == Some(known) {
             return None;
         }
-        self.last = known.to_vec();
-        Some(self.last.clone())
+        Some(known.to_vec())
+    }
+
+    /// The write of `devices` worked or failed. A failed one is tried again.
+    pub fn wrote(&mut self, devices: Vec<PeerId>, ok: bool) {
+        self.saved = ok.then_some(devices);
+    }
+
+    /// How long until the follower should look again with no change from the room: soon while
+    /// the gate has not taken a list (a member that just took over cannot command yet), and
+    /// after `retry` while a write is owed.
+    pub fn wake(&self, retry: Duration) -> Option<Duration> {
+        if self.hand.is_some() {
+            Some(Duration::from_millis(100))
+        } else if self.saved.is_none() {
+            Some(retry)
+        } else {
+            None
+        }
     }
 }
 
@@ -274,74 +311,138 @@ fn load_known(path: &Path) -> Vec<PeerId> {
     std::fs::read_to_string(path).map_or_else(|_| Vec::new(), |t| parse_known(&t))
 }
 
-/// Writes through a temporary file and a rename, so a crash never leaves half a list.
+/// Writes through a temporary file, flushed to disk, and a rename, so a crash never leaves half
+/// a list.
 fn save_known(path: &Path, devices: &[PeerId]) -> std::io::Result<()> {
+    use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, known_json(devices))?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(known_json(devices).as_bytes())?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)
+}
+
+/// How long a follower waits to write the known-devices file again after a write failed.
+const SAVE_RETRY: Duration = Duration::from_secs(5);
+
+/// **Forget all** tells every room's follower through this, so a follower that has not yet
+/// handed the gate its saved list hands it an empty one instead.
+#[derive(Default)]
+pub struct ForgetKnown(watch::Sender<u64>);
+
+/// What a follower touches besides the room: the known-devices file, the window and the page.
+trait Outside {
+    fn load(&self) -> Vec<PeerId>;
+    fn save(&self, devices: &[PeerId]) -> std::io::Result<()>;
+    fn attention(&self);
+    fn show(&self, ui: &GateUi);
+}
+
+struct AppOutside {
+    app: AppHandle,
+    path: Option<PathBuf>,
+}
+
+impl Outside for AppOutside {
+    fn load(&self) -> Vec<PeerId> {
+        self.path.as_deref().map(load_known).unwrap_or_default()
+    }
+
+    fn save(&self, devices: &[PeerId]) -> std::io::Result<()> {
+        match &self.path {
+            Some(p) => save_known(p, devices),
+            None => Ok(()),
+        }
+    }
+
+    fn attention(&self) {
+        if let Some(w) = self.app.get_webview_window("main") {
+            let _ = w.request_user_attention(Some(UserAttentionType::Informational));
+        }
+    }
+
+    fn show(&self, ui: &GateUi) {
+        let _ = self.app.emit("invites://gate", ui);
+    }
 }
 
 /// Sends the UI the gate whenever it or the members change, while this member hosts, and an
 /// empty one otherwise. When this member starts hosting, in a new room or after a host change,
-/// it hands the gate the saved known devices, then saves the list as Admit and kick change it.
-/// A new knock flashes the window.
+/// it hands the gate the saved known devices, then saves the list as Admit, kick and **Forget
+/// all** change it. A new knock flashes the window.
 pub async fn follow(app: AppHandle, session: Arc<Session>) {
-    let room = session.room();
+    let forget = app.state::<ForgetKnown>().0.subscribe();
+    let out = AppOutside {
+        path: known_path(&app),
+        app,
+    };
+    follow_room(session.room(), &out, forget, SAVE_RETRY).await;
+}
+
+async fn follow_room(
+    room: &Room,
+    out: &impl Outside,
+    mut forget: watch::Receiver<u64>,
+    retry: Duration,
+) {
     let mut gate = room.gate_watch();
     let mut state = room.state();
-    let path = known_path(&app);
-    let mut hosting = false;
-    let mut saver = KnownSaver::new(&[]);
+    let mut known: Option<KnownSync> = None;
     let mut attention = Attention::default();
-    // A hand-off snapshot can name this member host a moment before it can take commands.
-    let mut unsent: Option<Vec<PeerId>> = None;
     let mut last: Option<GateUi> = None;
+    forget.borrow_and_update();
     loop {
-        let host_now = room.is_host();
-        if host_now && !hosting {
-            let loaded = path.as_deref().map(load_known).unwrap_or_default();
-            saver = KnownSaver::new(&loaded);
-            attention = Attention::default();
-            unsent = Some(loaded);
+        match (room.is_host(), known.is_some()) {
+            (true, false) => {
+                known = Some(KnownSync::start(out.load()));
+                attention = Attention::default();
+            }
+            (false, true) => known = None,
+            _ => {}
         }
-        if !host_now {
-            unsent = None;
-        }
-        hosting = host_now;
-        if let Some(devices) = &unsent
-            && room.set_known(devices.clone()).is_ok()
+        if let Some(k) = known.as_mut()
+            && let Some(list) = k.to_hand()
+            && room.set_known(list).await.is_ok()
         {
-            unsent = None;
+            k.handed();
         }
-        let ui = match hosting {
-            true => {
+        let ui = match known.as_mut() {
+            Some(k) => {
                 let view = gate.borrow_and_update().clone();
-                if let (Some(save), Some(p)) = (saver.next(&view.known), path.as_deref()) {
-                    let _ = save_known(p, &save);
+                if let Some(save) = k.to_save(&view.known) {
+                    let ok = out.save(&save);
+                    if let Err(e) = &ok {
+                        eprintln!("known devices: could not save ({:?})", e.kind());
+                    }
+                    k.wrote(save, ok.is_ok());
                 }
                 let ids: Vec<u32> = view.knocks.iter().map(|k| k.id.0).collect();
-                if attention.knocks(&ids, now_ms())
-                    && let Some(w) = app.get_webview_window("main")
-                {
-                    let _ = w.request_user_attention(Some(UserAttentionType::Informational));
+                if attention.knocks(&ids, now_ms()) {
+                    out.attention();
                 }
                 let s = state.borrow_and_update();
                 let names: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
                 gate_ui(&view, &names)
             }
-            false => GateUi::default(),
+            None => GateUi::default(),
         };
         if last.as_ref() != Some(&ui) {
-            let _ = app.emit("invites://gate", &ui);
+            out.show(&ui);
             last = Some(ui);
         }
+        let wake = known.as_ref().and_then(|k| k.wake(retry));
         tokio::select! {
             r = gate.changed() => if r.is_err() { return },
             r = state.changed() => if r.is_err() { return },
-            () = tokio::time::sleep(Duration::from_millis(100)), if unsent.is_some() => {}
+            r = forget.changed() => match r {
+                Ok(()) => if let Some(k) = known.as_mut() { k.forget() },
+                Err(_) => return,
+            },
+            () = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => {}
         }
     }
 }
@@ -485,19 +586,15 @@ pub async fn deny_knock(state: State<'_, AppState>, id: u32) -> Res<()> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// **Forget all** known devices: in the file, and in the room this member hosts.
+/// **Forget all** known devices: in the room this member hosts, whose follower empties the gate
+/// and then the file, and in the file now, for the next room.
 #[tauri::command]
-pub async fn forget_known(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
-    if let Some(p) = known_path(&app) {
-        save_known(&p, &[]).map_err(|_| "Could not forget the devices.".to_string())?;
+pub fn forget_known(app: AppHandle, forget: State<'_, ForgetKnown>) -> Res<()> {
+    forget.0.send_modify(|n| *n = n.wrapping_add(1));
+    match known_path(&app) {
+        Some(p) => save_known(&p, &[]).map_err(|_| "Could not forget the devices.".to_string()),
+        None => Ok(()),
     }
-    if let Ok(session) = hosted(&state).await {
-        session
-            .room()
-            .set_known(Vec::new())
-            .map_err(|e| format!("{e:#}"))?;
-    }
-    Ok(())
 }
 
 /// The gate now, for a page that reloaded.
@@ -628,7 +725,7 @@ mod tests {
         assert_eq!(k.len(), 4);
         // A knock through a link that expired since stays, and says which link it was.
         assert_eq!(k[0].invite_label.as_deref(), Some("Ada's link"));
-        assert_eq!(k[0].invite_created_ms, 1_000);
+        assert_eq!(k[0].invite_created_ms, Some(1_000));
         assert_eq!(k[0].device, mosh_core::invite::fingerprint(&peer(5)));
         assert!(k[0].same_name && k[1].same_name, "Ada and ada");
         assert!(k[1].kicked_before);
@@ -659,18 +756,143 @@ mod tests {
     }
 
     #[test]
-    fn known_devices_are_saved_only_once_the_gate_holds_the_saved_list() {
+    fn known_devices_are_saved_once_the_gate_took_its_list_and_a_failed_write_is_retried() {
+        const RETRY: Duration = Duration::from_secs(5);
         let loaded = vec![peer(1), peer(2)];
-        let mut s = KnownSaver::new(&loaded);
-        assert_eq!(s.next(&[]), None, "the gate has not taken the list yet");
-        assert_eq!(s.next(&loaded), None, "nothing new");
+        let mut k = KnownSync::start(loaded.clone());
+        assert_eq!(k.to_hand(), Some(loaded.clone()));
+        assert_eq!(k.to_save(&[]), None, "the gate has not taken the list yet");
+        assert_eq!(k.wake(RETRY), Some(Duration::from_millis(100)));
+        k.handed();
+        assert_eq!(k.to_hand(), None);
+        assert_eq!(k.to_save(&loaded), None, "the file holds it already");
+        assert_eq!(k.wake(RETRY), None);
         let more = vec![peer(1), peer(2), peer(3)];
-        assert_eq!(s.next(&more), Some(more.clone()), "an admit");
-        assert_eq!(s.next(&more), None);
-        assert_eq!(s.next(&[]), Some(vec![]), "a kick of every known device");
-        let mut fresh = KnownSaver::new(&[]);
-        assert_eq!(fresh.next(&[]), None);
-        assert_eq!(fresh.next(&[peer(4)]), Some(vec![peer(4)]));
+        assert_eq!(k.to_save(&more), Some(more.clone()), "an admit");
+        k.wrote(more.clone(), false);
+        assert_eq!(k.wake(RETRY), Some(RETRY), "a failed write is owed");
+        assert_eq!(k.to_save(&more), Some(more.clone()), "and tried again");
+        k.wrote(more.clone(), true);
+        assert_eq!(k.to_save(&more), None);
+        assert_eq!(k.to_save(&[peer(1)]), Some(vec![peer(1)]), "a kick");
+        // Forget all before the gate took the saved list: the empty list wins.
+        let mut k = KnownSync::start(loaded.clone());
+        k.forget();
+        assert_eq!(k.to_hand(), Some(vec![]));
+        assert_eq!(k.to_save(&loaded), None);
+        k.handed();
+        assert_eq!(k.to_save(&[]), Some(vec![]), "the file is written again");
+    }
+
+    #[test]
+    fn a_device_listed_twice_keeps_its_newest_place() {
+        let text = known_json(&[peer(1), peer(2), peer(1)]);
+        assert_eq!(parse_known(&text), vec![peer(2), peer(1)]);
+    }
+
+    /// A follower's world in memory. The next write fails while `fail` is set.
+    #[derive(Default)]
+    struct Fake {
+        file: std::sync::Mutex<Vec<PeerId>>,
+        writes: std::sync::Mutex<Vec<Vec<PeerId>>>,
+        fail: std::sync::atomic::AtomicBool,
+        shown: std::sync::Mutex<Vec<GateUi>>,
+    }
+
+    impl Outside for Fake {
+        fn load(&self) -> Vec<PeerId> {
+            self.file.lock().unwrap().clone()
+        }
+        fn save(&self, devices: &[PeerId]) -> std::io::Result<()> {
+            self.writes.lock().unwrap().push(devices.to_vec());
+            if self.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            *self.file.lock().unwrap() = devices.to_vec();
+            Ok(())
+        }
+        fn attention(&self) {}
+        fn show(&self, ui: &GateUi) {
+            self.shown.lock().unwrap().push(ui.clone());
+        }
+    }
+
+    async fn ep() -> mosh_engine::Endpoint {
+        mosh_engine::bind(SecretKey::generate(), mosh_engine::Relays::Disabled)
+            .await
+            .unwrap()
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let wait = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .unwrap_or_else(|_| panic!("never: {what}"));
+    }
+
+    #[tokio::test]
+    async fn a_hosts_follower_hands_the_gate_its_saved_devices_and_forget_empties_both() {
+        let host = Room::host(ep().await, "host".into()).await.unwrap();
+        let out = Fake::default();
+        *out.file.lock().unwrap() = vec![peer(1), peer(2)];
+        let (forget, heard) = watch::channel(0u64);
+        let gate = host.gate_watch();
+        let test = async {
+            until("the gate holds the saved devices", || {
+                gate.borrow().known == vec![peer(1), peer(2)]
+            })
+            .await;
+            assert!(out.writes.lock().unwrap().is_empty(), "nothing changed");
+            out.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+            forget.send_modify(|n| *n += 1);
+            until("the gate forgets", || gate.borrow().known.is_empty()).await;
+            until("the file forgets", || out.file.lock().unwrap().is_empty()).await;
+            assert_eq!(
+                *out.writes.lock().unwrap(),
+                vec![Vec::<PeerId>::new(), vec![]],
+                "the write that failed was tried again"
+            );
+        };
+        tokio::select! {
+            () = follow_room(&host, &out, heard, Duration::from_millis(50)) => panic!("the follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_that_takes_over_hands_the_gate_its_saved_devices() {
+        let host = Room::host(ep().await, "host".into()).await.unwrap();
+        let (_, ticket) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
+        let ann = Room::join(ep().await, &ticket, "ann".into()).await.unwrap();
+        let out = Fake::default();
+        *out.file.lock().unwrap() = vec![peer(9)];
+        let (_forget, heard) = watch::channel(0u64);
+        let gate = ann.gate_watch();
+        let state = ann.state();
+        let test = async {
+            until("both are in the room", || state.borrow().members.len() == 2).await;
+            assert!(gate.borrow().known.is_empty(), "a guest has no gate");
+            host.leave().await;
+            until("the new host's gate holds its saved devices", || {
+                gate.borrow().known == vec![peer(9)]
+            })
+            .await;
+            let shown = out.shown.lock().unwrap();
+            assert_eq!(
+                shown.first(),
+                Some(&GateUi::default()),
+                "a guest shows no gate"
+            );
+            assert!(out.writes.lock().unwrap().is_empty());
+        };
+        tokio::select! {
+            () = follow_room(&ann, &out, heard, Duration::from_millis(50)) => panic!("the follower stopped"),
+            () = test => {}
+        }
     }
 
     #[test]

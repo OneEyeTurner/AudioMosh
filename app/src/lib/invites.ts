@@ -10,8 +10,8 @@ export interface KnockUi {
   device: string;
   invite: number;
   inviteLabel: string | null;
-  inviteCreatedMs: number;
-  deadlineMs: number;
+  /** null only if the link's record is gone. */
+  inviteCreatedMs: number | null;
   kickedBefore: boolean;
   sameName: boolean;
 }
@@ -47,8 +47,8 @@ export function copiedText(c: CopiedUi, fmt: (ms: number) => string): string {
 }
 
 /** A link's name on a card or in the list. */
-export function linkName(label: string | null, createdMs: number, fmt: (ms: number) => string): string {
-  return label ?? `Link made at ${fmt(createdMs)}`;
+export function linkName(label: string | null, createdMs: number | null, fmt: (ms: number) => string): string {
+  return label ?? (createdMs === null ? "A link that is gone" : `Link made at ${fmt(createdMs)}`);
 }
 
 /** "Ada's link · expires 21:30 · asks you · 2 joined" */

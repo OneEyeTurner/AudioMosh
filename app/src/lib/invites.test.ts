@@ -12,7 +12,6 @@ const knock = (id, name = "Ada") => ({
   invite: 1,
   inviteLabel: null,
   inviteCreatedMs: 0,
-  deadlineMs: 120_000,
   kickedBefore: false,
   sameName: false,
 });
@@ -38,6 +37,7 @@ test("the toast says when the link expires and who may use it", () => {
 test("a link is named by its label or by when it was made", () => {
   assert.equal(linkName("Ada's link", 5, fmt), "Ada's link");
   assert.equal(linkName(null, 5, fmt), "Link made at t5");
+  assert.equal(linkName(null, null, fmt), "A link that is gone");
 });
 
 test("the list line says expiry, approval and uses", () => {

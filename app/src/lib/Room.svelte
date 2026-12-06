@@ -16,6 +16,8 @@
 
 <div class="room">
   <Header />
+  <!-- Nothing that comes and goes sits above the cards, so they do not move under a click. -->
+  <KnockCards />
   {#if store.discord}
     <div class="banner" data-testid="discord-banner" role="status">
       <Icon name="warning" />
@@ -26,7 +28,6 @@
       {/if}
     </div>
   {/if}
-  <KnockCards />
   <div class="body">
     <div class="page">
       <aside class="members" aria-label="Members"><Members /></aside>

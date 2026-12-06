@@ -17,7 +17,18 @@
   let confirmLeave = $state(false);
   let menu = $state(false);
   let menuBox = $state<HTMLElement>();
-  const openLinks = $derived(liveInvites(store.gate, Date.now()).filter((i) => !i.approval).length);
+  let menuButton = $state<HTMLButtonElement>();
+  // An expiry passes without a gate event, so the warning looks at the clock too.
+  let now = $state(Date.now());
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 5000);
+    return () => clearInterval(t);
+  });
+  const openLinks = $derived(liveInvites(store.gate, now).filter((i) => !i.approval).length);
+  function closeMenu(focusButton: boolean) {
+    menu = false;
+    if (focusButton) menuButton?.focus();
+  }
   // A host with someone to take over chooses between handing the room on and ending it.
   function leave() {
     if (store.continuesWith === null) void store.leave();
@@ -27,7 +38,7 @@
 
 <svelte:window
   onclick={(e) => { if (menu && menuBox && !menuBox.contains(e.target as Node)) menu = false; }}
-  onkeydown={(e) => { if (menu && e.key === "Escape") menu = false; }}
+  onkeydown={(e) => { if (menu && e.key === "Escape") closeMenu(true); }}
 />
 
 <header class="header">
@@ -63,11 +74,11 @@
   {#if isHost}
   <div class="invite" bind:this={menuBox}>
     <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" />Copy invite link</button>
-    <button class="btn btn-icon" data-testid="invite-menu" aria-haspopup="menu" aria-expanded={menu} aria-label="More invite options" onclick={() => (menu = !menu)}><Icon name="chevron" /></button>
+    <button class="btn btn-icon" data-testid="invite-menu" aria-expanded={menu} aria-controls="invite-menu-list" aria-label="More invite options" bind:this={menuButton} onclick={() => (menu = !menu)}><Icon name="chevron" /></button>
     {#if menu}
-      <div class="menu card" role="menu" data-testid="invite-menu-list">
-        <button role="menuitem" data-testid="invite-new" onclick={() => { menu = false; void store.copyInvite(true); }}>New link</button>
-        <button role="menuitem" data-testid="invite-panel-open" onclick={() => { menu = false; store.invitePanel = true; }}>Invite links and settings</button>
+      <div class="menu card" id="invite-menu-list" data-testid="invite-menu-list">
+        <button data-testid="invite-new" onclick={() => { closeMenu(true); void store.copyInvite(true); }}>New link</button>
+        <button data-testid="invite-panel-open" onclick={() => { closeMenu(false); store.invitePanel = true; }}>Invite links and settings</button>
       </div>
     {/if}
     {#if openLinks > 0}<span class="chip warn" data-testid="open-links" title="Anyone with one of these links can join without asking">{openLinks === 1 ? "1 link lets anyone in" : `${openLinks} links let anyone in`}</span>{/if}

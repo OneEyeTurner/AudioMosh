@@ -153,7 +153,11 @@ pub(crate) enum HostCmd {
     },
     Admit(KnockId),
     Deny(KnockId),
-    SetKnown(Vec<PeerId>),
+    /// `done` fires once the gate view shows the list.
+    SetKnown {
+        devices: Vec<PeerId>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 struct Ctx {
@@ -433,9 +437,11 @@ impl Actor {
                 }
                 self.gate_dirty = true;
             }
-            HostCmd::SetKnown(devices) => {
+            HostCmd::SetKnown { devices, done } => {
                 self.gate.set_known(devices);
                 self.gate_dirty = true;
+                self.publish_gate();
+                let _ = done.send(());
             }
             HostCmd::Intent {
                 who,
