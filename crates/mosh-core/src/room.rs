@@ -1,24 +1,22 @@
 //! Room state and its reducer: join, leave, apply, tick.
 //!
-//! The host owns a [`RoomState`] and changes it only through [`join`], [`leave`], [`apply`] and
-//! [`tick`]. Each call is atomic (an `Err` leaves the state untouched), bumps `epoch` by exactly
-//! one when the state changed and not at all otherwise, and ends with [`repair`] so `stage` and
-//! every vote point at a published stream or at nothing.
+//! The host owns a [`RoomState`] and changes it only through [`join`], [`leave`], [`apply`],
+//! [`tick`], [`move_host`] and [`promote`]. Each call is atomic (an `Err` leaves the state
+//! untouched), bumps `epoch` by exactly one when the state changed and not at all otherwise, and
+//! ends with [`repair`] so `stage` and every vote point at a published stream or at nothing.
+//!
+//! The state names its host. A host change keeps every member's index and raises `term`.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use crate::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use crate::wire::{
     MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS,
     name_key, text_ok, valid_label, valid_name,
 };
-
-/// The host joins an empty room first, so it always holds index 0 and keeps it: the room ends
-/// when the host leaves. A guest has no other way to learn it, because the wire carries no host field.
-pub const HOST_IDX: MemberIdx = MemberIdx(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceKind {
@@ -40,6 +38,19 @@ pub struct Member {
     pub name: String,
     pub sources: BTreeMap<SourceId, SourceInfo>,
     pub vote: Option<StreamKey>,
+    /// Join order: lower joined earlier. A member who reconnects keeps it.
+    pub joined: u64,
+    /// Where to reach this member if it becomes the host.
+    pub addr: PeerAddr,
+    /// Set, on the host's clock, while the member's connection is down. A member that reconnects
+    /// before then keeps its place. [`tick`] removes it after.
+    pub away_until: Option<u64>,
+}
+
+impl Member {
+    pub fn is_away(&self) -> bool {
+        self.away_until.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -75,12 +86,20 @@ pub struct QueueEntry {
 pub struct RoomState {
     /// Increments by one on every change.
     pub epoch: u64,
+    /// Increments by one on every host change.
+    pub term: u64,
+    /// The member that runs the room. The first host joins an empty room, so it is index 0.
+    pub host: MemberIdx,
+    /// The host's pick for the next host. `None` means the member who joined first.
+    pub heir: Option<MemberIdx>,
     pub members: BTreeMap<MemberIdx, Member>,
     pub mode: Mode,
     /// The stream everyone hears by default.
     pub stage: Option<StreamKey>,
     pub queue: Vec<QueueEntry>,
     pub next_queue_id: u32,
+    /// The join order the next new member gets.
+    pub next_join: u64,
 }
 
 impl RoomState {
@@ -106,6 +125,8 @@ pub enum Intent {
     /// Names the entry its sender saw at the head of the queue.
     Skip(u32),
     TrackEnded(u32),
+    /// Host only: who takes over when the host leaves. `None` means the member who joined first.
+    SetHeir(Option<MemberIdx>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -140,8 +161,10 @@ pub enum Reject {
     NotYours,
     #[error("your share of the queue is full until one of your tracks plays")]
     QueueShareFull,
-    #[error("only the host can change the mode")]
+    #[error("only the host can do that")]
     NotHost,
+    #[error("the next host must be another member who is connected")]
+    BadHeir,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -154,7 +177,8 @@ fn transact<R>(
     match f(s) {
         Ok(r) => {
             if *s != before {
-                s.epoch += 1;
+                // Saturates: a guest promotes from a state a host sent it.
+                s.epoch = s.epoch.saturating_add(1);
             }
             Ok(r)
         }
@@ -165,7 +189,14 @@ fn transact<R>(
     }
 }
 
-pub fn join(state: &mut RoomState, peer: PeerId, name: String) -> Result<MemberIdx, Reject> {
+/// Adds `peer`, or renames it and updates its address when it is a member already. A member that
+/// was away is back.
+pub fn join(
+    state: &mut RoomState,
+    peer: PeerId,
+    name: String,
+    addr: PeerAddr,
+) -> Result<MemberIdx, Reject> {
     let name = name.trim();
     if !valid_name(name) {
         return Err(Reject::BadName);
@@ -180,6 +211,8 @@ pub fn join(state: &mut RoomState, peer: PeerId, name: String) -> Result<MemberI
         }
         if let Some((idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
             m.name = name.to_owned();
+            m.addr = addr;
+            m.away_until = None;
             return Ok(*idx);
         }
         if s.members.len() >= MAX_MEMBERS {
@@ -196,21 +229,104 @@ pub fn join(state: &mut RoomState, peer: PeerId, name: String) -> Result<MemberI
                 name: name.to_owned(),
                 sources: BTreeMap::new(),
                 vote: None,
+                joined: s.next_join,
+                addr,
+                away_until: None,
             },
         );
+        s.next_join = s.next_join.saturating_add(1);
         repair(s);
         Ok(idx)
     })
 }
 
-/// Removes a member with its sources and queue entries. Unknown members are ignored.
+/// Removes a member with its sources and queue entries. Unknown members are ignored, and so is
+/// the host, which leaves through [`move_host`].
 pub fn leave(state: &mut RoomState, who: MemberIdx) {
+    if who == state.host {
+        return;
+    }
     let _ = transact(state, |s| {
-        s.members.remove(&who);
-        s.queue.retain(|e| e.owner != who);
-        repair(s);
+        remove(s, who);
         Ok(())
     });
+}
+
+fn remove(s: &mut RoomState, who: MemberIdx) {
+    s.members.remove(&who);
+    s.queue.retain(|e| e.owner != who);
+    repair(s);
+}
+
+/// Who would host next, in order: the heir, then every other member by join order, oldest first.
+/// Leaves out the host. Away marks do not change it, and joins and leaves never reorder the rest,
+/// so two snapshots of one room order any two members the same way unless their heirs differ.
+pub fn succession(s: &RoomState) -> Vec<MemberIdx> {
+    let eligible = |i: MemberIdx| i != s.host && s.members.contains_key(&i);
+    let heir = s.heir.filter(|&h| eligible(h));
+    let mut line: Vec<MemberIdx> = s
+        .members
+        .keys()
+        .copied()
+        .filter(|&i| eligible(i) && Some(i) != heir)
+        .collect();
+    line.sort_by_key(|i| (s.members[i].joined, *i));
+    line.splice(0..0, heir);
+    line
+}
+
+/// The member a leaving host hands the room to: the first of the line who is not away.
+pub fn move_target(s: &RoomState) -> Option<MemberIdx> {
+    succession(s)
+        .into_iter()
+        .find(|i| s.members.get(i).is_some_and(|m| !m.is_away()))
+}
+
+/// The host leaves and `to` takes over: `term` rises, and the old host goes with its sources and
+/// queue entries. `to` must be another member who is not away.
+pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
+    transact(state, |s| {
+        if to == s.host || s.members.get(&to).is_none_or(Member::is_away) {
+            return Err(Reject::BadHeir);
+        }
+        let old = std::mem::replace(&mut s.host, to);
+        s.term = s.term.saturating_add(1);
+        remove(s, old);
+        Ok(())
+    })
+}
+
+/// `me` starts hosting `state` at `now_ms` on its own clock. Nobody is connected to it yet, so
+/// every other member is away until it reconnects or `away_until` passes. A round-robin turn
+/// restarts, because `next_at_ms` was on the old host's clock. When the state still names another
+/// host (that host vanished instead of handing off), the old host is removed and `term` rises.
+pub fn promote(
+    state: &mut RoomState,
+    me: MemberIdx,
+    now_ms: u64,
+    away_until: u64,
+) -> Result<(), Reject> {
+    transact(state, |s| {
+        if !s.members.contains_key(&me) {
+            return Err(Reject::NotInRoom);
+        }
+        if s.host != me {
+            let old = std::mem::replace(&mut s.host, me);
+            s.term = s.term.saturating_add(1);
+            remove(s, old);
+        }
+        for (&i, m) in s.members.iter_mut() {
+            m.away_until = (i != me).then_some(away_until);
+        }
+        if let Mode::RoundRobin { turn_ms, .. } = s.mode {
+            s.mode = Mode::RoundRobin {
+                turn_ms,
+                next_at_ms: now_ms.saturating_add(turn_ms),
+            };
+        }
+        repair(s);
+        Ok(())
+    })
 }
 
 pub fn apply(
@@ -243,7 +359,7 @@ pub fn apply(
                     }))?;
             }
             Intent::SetMode(kind) => {
-                if from != HOST_IDX {
+                if from != s.host {
                     return Err(Reject::NotHost);
                 }
                 s.mode = match kind {
@@ -296,7 +412,7 @@ pub fn apply(
             Intent::RemoveQueued(id) => {
                 let at = s.queue.iter().position(|e| e.id == id);
                 let at = at.ok_or(Reject::UnknownQueueEntry(id))?;
-                if s.queue[at].owner != from && from != HOST_IDX {
+                if s.queue[at].owner != from && from != s.host {
                     return Err(Reject::NotYours);
                 }
                 s.queue.remove(at);
@@ -319,6 +435,17 @@ pub fn apply(
                 {
                     s.queue.remove(0);
                 }
+            }
+            Intent::SetHeir(heir) => {
+                if from != s.host {
+                    return Err(Reject::NotHost);
+                }
+                let bad =
+                    |h: MemberIdx| h == s.host || s.members.get(&h).is_none_or(Member::is_away);
+                if heir.is_some_and(bad) {
+                    return Err(Reject::BadHeir);
+                }
+                s.heir = heir;
             }
         }
         repair(s);
@@ -360,25 +487,32 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
     queue.len()
 }
 
-/// Advances round robin. Returns whether the state changed.
+/// Advances round robin and removes members who stayed away past their `away_until`. Returns
+/// whether the state changed.
 pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
-    let Mode::RoundRobin {
-        turn_ms,
-        next_at_ms,
-    } = state.mode
-    else {
-        return false;
-    };
-    if now_ms < next_at_ms {
-        return false;
-    }
     let before = state.epoch;
     let _ = transact(state, |s| {
-        s.stage = rr_next(s, s.stage.map(|k| k.member));
-        s.mode = Mode::RoundRobin {
+        let gone: Vec<MemberIdx> = s
+            .members
+            .iter()
+            .filter(|&(&i, m)| i != s.host && m.away_until.is_some_and(|t| t <= now_ms))
+            .map(|(&i, _)| i)
+            .collect();
+        for who in gone {
+            remove(s, who);
+        }
+        if let Mode::RoundRobin {
             turn_ms,
-            next_at_ms: now_ms.saturating_add(turn_ms),
-        };
+            next_at_ms,
+        } = s.mode
+            && now_ms >= next_at_ms
+        {
+            s.stage = rr_next(s, s.stage.map(|k| k.member));
+            s.mode = Mode::RoundRobin {
+                turn_ms,
+                next_at_ms: now_ms.saturating_add(turn_ms),
+            };
+        }
         repair(s);
         Ok(())
     });
@@ -392,8 +526,14 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// friend who starts sharing in an empty room is heard. Elected takes the plurality winner; a tie
 /// keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
 /// votes keeps a still-published stage. RoundRobin keeps a published non-queue stage, else picks
-/// the next publisher. Queue follows the head's queue source.
+/// the next publisher. Queue follows the head's queue source. An heir who left, or who became the
+/// host, is cleared.
 fn repair(s: &mut RoomState) {
+    if s.heir
+        .is_some_and(|h| h == s.host || !s.members.contains_key(&h))
+    {
+        s.heir = None;
+    }
     let stale: Vec<MemberIdx> = s
         .members
         .iter()
@@ -439,11 +579,13 @@ fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
         .or_else(|| tally.keys().copied().find(leads))
 }
 
-/// Lowest non-queue stream of the first publisher after `after`, wrapping around.
+/// Lowest non-queue stream of the first publisher after `after`, wrapping around. Members who are
+/// away are skipped, so a new pick never lands on a friend who may not come back.
 fn rr_next(s: &RoomState, after: Option<MemberIdx>) -> Option<StreamKey> {
     let streams: Vec<StreamKey> = s
         .members
         .iter()
+        .filter(|(_, m)| !m.is_away())
         .filter_map(|(&member, m)| {
             let source = m
                 .sources
@@ -486,7 +628,7 @@ mod tests {
     fn room(n: u8) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..n {
-            join(&mut s, peer(i), format!("m{i}")).unwrap();
+            join(&mut s, peer(i), format!("m{i}"), PeerAddr::default()).unwrap();
         }
         s
     }
@@ -527,11 +669,20 @@ mod tests {
     fn join_assigns_smallest_free_index_and_is_idempotent() {
         let mut s = room(3);
         leave(&mut s, MemberIdx(1));
-        assert_eq!(join(&mut s, peer(9), "new".into()), Ok(MemberIdx(1)));
+        assert_eq!(
+            join(&mut s, peer(9), "new".into(), PeerAddr::default()),
+            Ok(MemberIdx(1))
+        );
         let epoch = s.epoch;
-        assert_eq!(join(&mut s, peer(9), "new".into()), Ok(MemberIdx(1)));
+        assert_eq!(
+            join(&mut s, peer(9), "new".into(), PeerAddr::default()),
+            Ok(MemberIdx(1))
+        );
         assert_eq!(s.epoch, epoch);
-        assert_eq!(join(&mut s, peer(9), "renamed".into()), Ok(MemberIdx(1)));
+        assert_eq!(
+            join(&mut s, peer(9), "renamed".into(), PeerAddr::default()),
+            Ok(MemberIdx(1))
+        );
         assert_eq!(s.members[&MemberIdx(1)].name, "renamed");
         assert_eq!(s.epoch, epoch + 1);
     }
@@ -539,33 +690,48 @@ mod tests {
     #[test]
     fn join_name_rules() {
         let mut s = RoomState::default();
-        assert_eq!(join(&mut s, peer(0), "  ann  ".into()), Ok(MemberIdx(0)));
+        assert_eq!(
+            join(&mut s, peer(0), "  ann  ".into(), PeerAddr::default()),
+            Ok(MemberIdx(0))
+        );
         assert_eq!(s.members[&MemberIdx(0)].name, "ann");
         for bad in ["", "   ", &"x".repeat(33)] {
             assert_eq!(
-                join(&mut s, peer(1), bad.into()),
+                join(&mut s, peer(1), bad.into(), PeerAddr::default()),
                 Err(Reject::BadName),
                 "{bad:?}"
             );
         }
         // 32 chars of 4 bytes each is fine: chars are counted, not bytes.
-        assert!(join(&mut s, peer(1), "😀".repeat(32)).is_ok());
-        assert_eq!(join(&mut s, peer(2), "😀".repeat(33)), Err(Reject::BadName));
-        assert_eq!(join(&mut s, peer(0), String::new()), Err(Reject::BadName));
+        assert!(join(&mut s, peer(1), "😀".repeat(32), PeerAddr::default()).is_ok());
+        assert_eq!(
+            join(&mut s, peer(2), "😀".repeat(33), PeerAddr::default()),
+            Err(Reject::BadName)
+        );
+        assert_eq!(
+            join(&mut s, peer(0), String::new(), PeerAddr::default()),
+            Err(Reject::BadName)
+        );
     }
 
     #[test]
     fn join_rejects_a_name_another_member_holds() {
         let mut s = room(2);
         let epoch = s.epoch;
-        assert_eq!(join(&mut s, peer(5), " M1 ".into()), Err(Reject::NameTaken));
         assert_eq!(
-            join(&mut s, peer(0), "m1".into()),
+            join(&mut s, peer(5), " M1 ".into(), PeerAddr::default()),
+            Err(Reject::NameTaken)
+        );
+        assert_eq!(
+            join(&mut s, peer(0), "m1".into(), PeerAddr::default()),
             Err(Reject::NameTaken),
             "a rename onto a taken name"
         );
         assert_eq!(s.epoch, epoch);
-        assert_eq!(join(&mut s, peer(1), "M1".into()), Ok(MemberIdx(1)));
+        assert_eq!(
+            join(&mut s, peer(1), "M1".into(), PeerAddr::default()),
+            Ok(MemberIdx(1))
+        );
         assert_eq!(s.members[&MemberIdx(1)].name, "M1", "own name, new case");
     }
 
@@ -581,7 +747,7 @@ mod tests {
             "x\u{FFF9}y",
         ] {
             assert_eq!(
-                join(&mut s, peer(1), bad.into()),
+                join(&mut s, peer(1), bad.into(), PeerAddr::default()),
                 Err(Reject::BadName),
                 "{bad:?}"
             );
@@ -596,10 +762,26 @@ mod tests {
             };
             assert_eq!(go(&mut s, 0, enqueue), Err(Reject::BadTitle), "{bad:?}");
         }
-        assert!(join(&mut s, peer(1), "Zoë 🎧 ann-2".into()).is_ok());
-        assert!(join(&mut s, peer(2), "pride 🏳\u{FE0F}\u{200D}🌈".into()).is_ok());
+        assert!(join(&mut s, peer(1), "Zoë 🎧 ann-2".into(), PeerAddr::default()).is_ok());
+        assert!(
+            join(
+                &mut s,
+                peer(2),
+                "pride 🏳\u{FE0F}\u{200D}🌈".into(),
+                PeerAddr::default()
+            )
+            .is_ok()
+        );
         // Persian needs the zero-width non-joiner, and Hebrew text uses the right-to-left mark.
-        assert!(join(&mut s, peer(3), "علی\u{200C}رضا".into()).is_ok());
+        assert!(
+            join(
+                &mut s,
+                peer(3),
+                "علی\u{200C}رضا".into(),
+                PeerAddr::default()
+            )
+            .is_ok()
+        );
         let hebrew = Intent::Enqueue {
             title: "שיר\u{200F} 2".into(),
             duration_ms: None,
@@ -621,14 +803,14 @@ mod tests {
             "m\u{AD}0",
         ] {
             assert_eq!(
-                join(&mut s, peer(1), lookalike.into()),
+                join(&mut s, peer(1), lookalike.into(), PeerAddr::default()),
                 Err(Reject::NameTaken),
                 "{lookalike:?}"
             );
         }
         for blank in ["\u{200D}", "\u{FE0F}", "\u{3164}", "\u{200B} \u{FEFF}"] {
             assert_eq!(
-                join(&mut s, peer(1), blank.into()),
+                join(&mut s, peer(1), blank.into(), PeerAddr::default()),
                 Err(Reject::BadName),
                 "{blank:?}"
             );
@@ -638,19 +820,19 @@ mod tests {
     #[test]
     fn direction_marks_and_spacing_cannot_forge_a_name() {
         let mut s = room(1);
-        join(&mut s, peer(1), "🎧🎸".into()).unwrap();
-        join(&mut s, peer(2), "ann bo".into()).unwrap();
+        join(&mut s, peer(1), "🎧🎸".into(), PeerAddr::default()).unwrap();
+        join(&mut s, peer(2), "ann bo".into(), PeerAddr::default()).unwrap();
         // A direction mark reorders the emoji around it, so the first draws as 🎧🎸.
         for forged in ["\u{200F}🎸🎧\u{200F}", "\u{61C}🎸🎧", "a\u{200E}b"] {
             assert_eq!(
-                join(&mut s, peer(3), forged.into()),
+                join(&mut s, peer(3), forged.into(), PeerAddr::default()),
                 Err(Reject::BadName),
                 "{forged:?}"
             );
         }
         for spaced in ["ann\u{A0}bo", "ann  bo", "ann\u{3000}bo"] {
             assert_eq!(
-                join(&mut s, peer(3), spaced.into()),
+                join(&mut s, peer(3), spaced.into(), PeerAddr::default()),
                 Err(Reject::NameTaken),
                 "{spaced:?}"
             );
@@ -661,10 +843,16 @@ mod tests {
     fn join_full_room() {
         let mut s = room(16);
         let epoch = s.epoch;
-        assert_eq!(join(&mut s, peer(99), "late".into()), Err(Reject::RoomFull));
+        assert_eq!(
+            join(&mut s, peer(99), "late".into(), PeerAddr::default()),
+            Err(Reject::RoomFull)
+        );
         assert_eq!(s.epoch, epoch);
         // an existing peer can still rejoin a full room
-        assert_eq!(join(&mut s, peer(5), "m5".into()), Ok(MemberIdx(5)));
+        assert_eq!(
+            join(&mut s, peer(5), "m5".into(), PeerAddr::default()),
+            Ok(MemberIdx(5))
+        );
     }
 
     #[test]
@@ -937,11 +1125,11 @@ mod tests {
     #[test]
     fn round_robin_repairs_when_the_performer_leaves_and_idles_when_nobody_publishes() {
         let mut s = room(3);
-        publish(&mut s, 0, 0);
+        publish(&mut s, 1, 0);
         publish(&mut s, 2, 0);
         mode(&mut s, rr());
-        assert_eq!(s.stage, Some(key(0, 0)));
-        leave(&mut s, MemberIdx(0));
+        assert_eq!(s.stage, Some(key(1, 0)));
+        leave(&mut s, MemberIdx(1));
         assert_eq!(s.stage, Some(key(2, 0)));
         leave(&mut s, MemberIdx(2));
         assert_eq!(s.stage, None);
@@ -1015,7 +1203,7 @@ mod tests {
         };
         assert_eq!(go(&mut s, 0, over), Err(Reject::QueueFull));
         assert_eq!(s.epoch, epoch);
-        join(&mut s, peer(1), "late".into()).unwrap();
+        join(&mut s, peer(1), "late".into(), PeerAddr::default()).unwrap();
         assert_eq!(go(&mut s, 1, track("t")), Err(Reject::QueueFull));
     }
 
@@ -1030,7 +1218,7 @@ mod tests {
         assert_eq!(s, before);
         enqueue(&mut s, 0, "t");
         // A third member shrinks every share to 66, and the entries already queued stay.
-        join(&mut s, peer(2), "m2".into()).unwrap();
+        join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
         let held = s.queue.iter().filter(|e| e.owner == MemberIdx(1)).count();
         assert_eq!(held, 100);
         assert_eq!(go(&mut s, 1, track("t")), Err(Reject::QueueShareFull));
@@ -1162,12 +1350,259 @@ mod tests {
         assert_eq!(s, before);
     }
 
+    fn addr(relay: &str) -> PeerAddr {
+        PeerAddr {
+            relay: Some(relay.into()),
+            direct: vec![],
+        }
+    }
+
+    #[test]
+    fn join_order_survives_a_reconnect_and_a_freed_index_is_young() {
+        let mut s = room(3);
+        assert_eq!(
+            s.members.values().map(|m| m.joined).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        leave(&mut s, MemberIdx(1));
+        // The newcomer takes index 1 but is the youngest member.
+        join(&mut s, peer(9), "late".into(), PeerAddr::default()).unwrap();
+        assert_eq!(s.members[&MemberIdx(1)].joined, 3);
+        // A member that reconnects keeps its place and updates its address.
+        join(&mut s, peer(2), "m2".into(), addr("https://relay.example")).unwrap();
+        assert_eq!(s.members[&MemberIdx(2)].joined, 2);
+        assert_eq!(s.members[&MemberIdx(2)].addr, addr("https://relay.example"));
+    }
+
+    #[test]
+    fn the_line_is_the_heir_then_join_order_without_the_host() {
+        let mut s = room(4);
+        leave(&mut s, MemberIdx(1));
+        join(&mut s, peer(9), "late".into(), PeerAddr::default()).unwrap();
+        assert_eq!(succession(&s), [MemberIdx(2), MemberIdx(3), MemberIdx(1)]);
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(3)))).unwrap();
+        assert_eq!(succession(&s), [MemberIdx(3), MemberIdx(2), MemberIdx(1)]);
+        s.members.get_mut(&MemberIdx(3)).unwrap().away_until = Some(5);
+        assert_eq!(
+            succession(&s),
+            [MemberIdx(3), MemberIdx(2), MemberIdx(1)],
+            "away marks do not move the line"
+        );
+        assert!(succession(&room(1)).is_empty());
+    }
+
+    #[test]
+    fn a_leaving_host_hands_to_the_first_connected_member_of_the_line() {
+        let mut s = room(4);
+        assert_eq!(move_target(&s), Some(MemberIdx(1)));
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(3)))).unwrap();
+        assert_eq!(move_target(&s), Some(MemberIdx(3)));
+        for i in [3, 1] {
+            s.members.get_mut(&MemberIdx(i)).unwrap().away_until = Some(5);
+        }
+        assert_eq!(move_target(&s), Some(MemberIdx(2)));
+        s.members.get_mut(&MemberIdx(2)).unwrap().away_until = Some(5);
+        assert_eq!(move_target(&s), None, "nobody connected, so the room ends");
+        assert_eq!(move_target(&room(1)), None);
+    }
+
+    #[test]
+    fn round_robin_never_picks_an_away_member_for_a_new_turn() {
+        let mut s = room(4);
+        for i in 1..4 {
+            publish(&mut s, i, 0);
+        }
+        mode(&mut s, rr());
+        assert_eq!(s.stage, Some(key(1, 0)));
+        s.members.get_mut(&MemberIdx(2)).unwrap().away_until = Some(u64::MAX);
+        tick(&mut s, T);
+        assert_eq!(s.stage, Some(key(3, 0)), "member 2 is away, so 3 is next");
+        s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(u64::MAX);
+        tick(&mut s, 2 * T);
+        assert_eq!(
+            s.stage,
+            Some(key(3, 0)),
+            "the only connected publisher keeps it"
+        );
+    }
+
+    #[test]
+    fn only_the_host_picks_the_heir_and_only_a_connected_member() {
+        let mut s = room(3);
+        assert_eq!(
+            go(&mut s, 1, Intent::SetHeir(Some(MemberIdx(2)))),
+            Err(Reject::NotHost)
+        );
+        for bad in [0, 7] {
+            assert_eq!(
+                go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(bad)))),
+                Err(Reject::BadHeir),
+                "{bad}"
+            );
+        }
+        s.members.get_mut(&MemberIdx(2)).unwrap().away_until = Some(1);
+        assert_eq!(
+            go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(2)))),
+            Err(Reject::BadHeir)
+        );
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(1)))).unwrap();
+        assert_eq!(s.heir, Some(MemberIdx(1)));
+        leave(&mut s, MemberIdx(1));
+        assert_eq!(s.heir, None, "an heir who left is cleared");
+        go(&mut s, 0, Intent::SetHeir(None)).unwrap();
+    }
+
+    #[test]
+    fn the_host_cannot_leave_except_by_handing_off() {
+        let mut s = room(2);
+        let before = s.clone();
+        leave(&mut s, MemberIdx(0));
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn a_hand_off_moves_the_host_raises_the_term_and_drops_the_old_host() {
+        let mut s = room(3);
+        publish(&mut s, 0, 0);
+        publish(&mut s, 2, 1);
+        go(&mut s, 2, Intent::TakeStage(key(0, 0))).unwrap();
+        go(&mut s, 1, Intent::Vote(Some(key(0, 0)))).unwrap();
+        enqueue(&mut s, 0, "host's");
+        enqueue(&mut s, 2, "guest's");
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(2)))).unwrap();
+        let epoch = s.epoch;
+        move_host(&mut s, MemberIdx(2)).unwrap();
+        assert_eq!((s.host, s.term, s.epoch), (MemberIdx(2), 1, epoch + 1));
+        assert_eq!(s.heir, None, "the heir is the host now");
+        assert!(!s.members.contains_key(&MemberIdx(0)));
+        assert_eq!(s.stage, Some(key(2, 1)), "the stage left the old host");
+        assert!(s.members.values().all(|m| m.vote.is_none()));
+        let titles: Vec<&str> = s.queue.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["guest's"], "the old host's files go with it");
+        // The new host holds the host's powers, and its index did not change.
+        go(&mut s, 2, Intent::SetMode(ModeKind::Elected)).unwrap();
+        let theirs = s.queue[0].id;
+        go(&mut s, 2, Intent::RemoveQueued(theirs)).unwrap();
+        assert_eq!(
+            go(&mut s, 1, Intent::SetMode(ModeKind::Open)),
+            Err(Reject::NotHost)
+        );
+    }
+
+    #[test]
+    fn a_hand_off_needs_another_connected_member() {
+        let mut s = room(3);
+        s.members.get_mut(&MemberIdx(2)).unwrap().away_until = Some(1);
+        let before = s.clone();
+        for to in [0, 2, 9] {
+            assert_eq!(
+                move_host(&mut s, MemberIdx(to)),
+                Err(Reject::BadHeir),
+                "{to}"
+            );
+        }
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn the_promoted_host_waits_for_everyone_and_restarts_the_turn() {
+        let mut s = room(3);
+        publish(&mut s, 1, 0);
+        publish(&mut s, 2, 0);
+        mode(&mut s, rr());
+        move_host(&mut s, MemberIdx(1)).unwrap();
+        let stage = s.stage;
+        // The new host's clock started recently; the old host's was at 0 when it set the mode.
+        promote(&mut s, MemberIdx(1), 500, 30_500).unwrap();
+        assert_eq!(
+            (s.host, s.term),
+            (MemberIdx(1), 1),
+            "a hand-off already raised it"
+        );
+        assert_eq!(s.members[&MemberIdx(1)].away_until, None);
+        assert_eq!(s.members[&MemberIdx(2)].away_until, Some(30_500));
+        assert!(
+            s.is_published(key(2, 0)),
+            "an away member keeps its sources"
+        );
+        assert_eq!(s.stage, stage);
+        assert_eq!(
+            s.mode,
+            Mode::RoundRobin {
+                turn_ms: T,
+                next_at_ms: 500 + T
+            }
+        );
+        // A member that reconnects is back. One that never does is dropped.
+        join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
+        assert_eq!(s.members[&MemberIdx(2)].away_until, None);
+        assert!(!tick(&mut s, 31_000) || s.members.contains_key(&MemberIdx(2)));
+    }
+
+    #[test]
+    fn promoting_from_a_state_that_names_another_host_takes_over() {
+        let mut s = room(3);
+        publish(&mut s, 0, 0);
+        assert_eq!(promote(&mut s, MemberIdx(7), 0, 1), Err(Reject::NotInRoom));
+        promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
+        assert_eq!((s.host, s.term), (MemberIdx(1), 1));
+        assert!(
+            !s.members.contains_key(&MemberIdx(0)),
+            "the vanished host is gone"
+        );
+        assert_eq!(s.stage, None);
+    }
+
+    #[test]
+    fn a_received_state_at_any_epoch_never_overflows() {
+        // A guest runs `promote` on a state its host sent. The wire caps the epoch, and the
+        // reducer saturates past that, so a hostile epoch can never panic a guest.
+        for epoch in [crate::wire::MAX_COUNT, u64::MAX] {
+            let mut s = room(3);
+            s.epoch = epoch;
+            move_host(&mut s, MemberIdx(1)).unwrap();
+            promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
+            assert!(s.epoch >= epoch);
+        }
+    }
+
+    #[test]
+    fn away_members_drop_when_their_time_runs_out() {
+        let mut s = room(3);
+        enqueue(&mut s, 2, "t");
+        promote(&mut s, MemberIdx(1), 0, 1_000).unwrap();
+        join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
+        // Member 2 came back; nothing expires at the deadline.
+        let epoch = s.epoch;
+        assert!(!tick(&mut s, 1_000));
+        assert_eq!(s.epoch, epoch);
+        s.members.get_mut(&MemberIdx(2)).unwrap().away_until = Some(2_000);
+        assert!(!tick(&mut s, 1_999));
+        assert!(tick(&mut s, 2_000));
+        assert_eq!(s.epoch, epoch + 1, "one tick is one step");
+        assert!(!s.members.contains_key(&MemberIdx(2)));
+        assert!(s.queue.is_empty());
+    }
+
+    #[test]
+    fn an_away_member_keeps_its_name() {
+        let mut s = room(2);
+        s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);
+        assert_eq!(
+            join(&mut s, peer(5), "m1".into(), PeerAddr::default()),
+            Err(Reject::NameTaken)
+        );
+    }
+
     #[derive(Debug, Clone)]
     enum Op {
         Join(u8, String),
         Leave(u8),
         Apply(u8, Intent),
         Tick,
+        MoveHost(u8),
+        Promote(u8),
+        Away(u8),
     }
 
     fn arb_key() -> impl Strategy<Value = StreamKey> {
@@ -1196,6 +1631,7 @@ mod tests {
             (0u32..6).prop_map(Intent::RemoveQueued),
             (0u32..6).prop_map(Intent::Skip),
             (0u32..6).prop_map(Intent::TrackEnded),
+            proptest::option::of((0u8..5).prop_map(MemberIdx)).prop_map(Intent::SetHeir),
         ]
     }
 
@@ -1205,6 +1641,9 @@ mod tests {
             (0u8..5).prop_map(Op::Leave),
             (0u8..5, arb_intent()).prop_map(|(m, i)| Op::Apply(m, i)),
             Just(Op::Tick),
+            (0u8..5).prop_map(Op::MoveHost),
+            (0u8..5).prop_map(Op::Promote),
+            (0u8..5).prop_map(Op::Away),
         ];
         (0u64..12_000, op)
     }
@@ -1222,10 +1661,21 @@ mod tests {
                     _ => None,
                 };
                 let ok = match op {
-                    Op::Join(p, n) => join(&mut s, peer(p), n).is_ok(),
+                    Op::Join(p, n) => join(&mut s, peer(p), n, PeerAddr::default()).is_ok(),
                     Op::Leave(m) => { leave(&mut s, MemberIdx(m)); true }
                     Op::Apply(m, i) => apply(&mut s, MemberIdx(m), i, now).is_ok(),
                     Op::Tick => { tick(&mut s, now); true }
+                    Op::MoveHost(m) => move_host(&mut s, MemberIdx(m)).is_ok(),
+                    Op::Promote(m) => promote(&mut s, MemberIdx(m), now, now + 5_000).is_ok(),
+                    // The host's actor marks a dropped guest; the reducer has no call for it yet.
+                    Op::Away(m) => {
+                        let host = s.host;
+                        if let Some(member) = s.members.get_mut(&MemberIdx(m)).filter(|_| MemberIdx(m) != host) {
+                            member.away_until = Some(now + 5_000);
+                            s.epoch += 1;
+                        }
+                        true
+                    }
                 };
                 let mut same = s.clone();
                 same.epoch = before.epoch;
@@ -1245,6 +1695,24 @@ mod tests {
                     }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
+                // The host is a member and is never away; terms rise only with a new host.
+                prop_assert!(s.members.is_empty() || s.members.get(&s.host).is_some_and(|m| !m.is_away()));
+                prop_assert_eq!(s.term, before.term + u64::from(s.host != before.host));
+                prop_assert!(s.heir.is_none_or(|h| h != s.host && s.members.contains_key(&h)));
+                let line = succession(&s);
+                let mut expect: Vec<MemberIdx> = s.members.keys().copied().filter(|&i| i != s.host).collect();
+                let mut sorted = line.clone();
+                sorted.sort();
+                expect.sort();
+                prop_assert_eq!(&sorted, &expect, "the line holds every guest once");
+                let target = move_target(&s);
+                prop_assert_eq!(target, line.iter().copied().find(|i| !s.members[i].is_away()));
+                let rest = if s.heir.is_some_and(|h| line.first() == Some(&h)) { &line[1..] } else { &line[..] };
+                prop_assert!(rest.windows(2).all(|w| s.members[&w[0]].joined < s.members[&w[1]].joined), "join order");
+                let mut joins: Vec<u64> = s.members.values().map(|m| m.joined).collect();
+                joins.sort();
+                joins.dedup();
+                prop_assert_eq!(joins.len(), s.members.len(), "join order is unique");
                 if let (true, Some(who)) = (ok, enqueuer) {
                     let at = s.queue.iter().position(|e| e.id == before.next_queue_id).unwrap();
                     let mut rest = s.queue.clone();

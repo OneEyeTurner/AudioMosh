@@ -1,6 +1,7 @@
 //! Peer, member, source and stream identifiers.
 
 use std::fmt;
+use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +19,21 @@ impl fmt::Debug for PeerId {
     }
 }
 
-/// Host-assigned compact alias for a [`PeerId`] within one room.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// Host-assigned compact alias for a [`PeerId`] within one room. It stays the same when the host
+/// changes.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct MemberIdx(pub u8);
+
+/// Where to reach a member if it becomes the host: its home relay when it has one, else its direct
+/// addresses. Only a hint: the endpoint is authenticated by its [`PeerId`], so a wrong address
+/// fails the handshake instead of reaching someone else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerAddr {
+    pub relay: Option<String>,
+    pub direct: Vec<SocketAddr>,
+}
 
 /// A member's source slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

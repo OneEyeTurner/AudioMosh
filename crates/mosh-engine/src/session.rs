@@ -809,7 +809,7 @@ async fn follow(
 mod tests {
     use super::*;
     use mosh_audio::receive::TARGET_FRAMES;
-    use mosh_core::ids::PeerId;
+    use mosh_core::ids::{PeerAddr, PeerId};
     use mosh_core::room::{ModeKind, SourceKind, apply, join};
 
     fn key(m: u8, s: u8) -> StreamKey {
@@ -823,7 +823,13 @@ mod tests {
     fn room() -> RoomState {
         let mut s = RoomState::default();
         for i in 0..3 {
-            join(&mut s, PeerId([i; 32]), format!("m{i}")).unwrap();
+            join(
+                &mut s,
+                PeerId([i; 32]),
+                format!("m{i}"),
+                PeerAddr::default(),
+            )
+            .unwrap();
         }
         for (m, src) in [(0, 0), (1, 0), (1, 3), (2, 1)] {
             let info = SourceInfo {

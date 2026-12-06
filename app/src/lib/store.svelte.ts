@@ -20,6 +20,14 @@ const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
 const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// First strong isolate and pop directional isolate, built from code points so no bidi
+// control sits in the source.
+const FSI = String.fromCodePoint(0x2068);
+const PDI = String.fromCodePoint(0x2069);
+/** Bidi-isolates a peer's name inside a sentence. */
+const iso = (name: string) => FSI + name + PDI;
+/** Whether `v` is older than `cur`: snapshots order by (term, epoch). */
+const older = (v: RoomView, cur: RoomView) => v.term < cur.term || (v.term === cur.term && v.epoch < cur.epoch);
 
 class RoomStore {
   phase = $state<"lobby" | "connecting" | "room">("lobby");
@@ -126,6 +134,11 @@ class RoomStore {
         else this.#toLobby(e.reason === "kicked" ? "The host removed you from the room." : "You left the room.");
       },
       rejected: (m) => this.toast(m),
+      hostChanged: (e) => {
+        if (this.phase !== "room") return;
+        this.ticket = e.ticket;
+        this.toast(`${iso(e.from)} left. ${e.toMe ? "You are" : `${iso(e.to)} is`} hosting now.`, "info");
+      },
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
       handoff: (e) => {
         const h = this.handoff[e.source];
@@ -349,17 +362,25 @@ class RoomStore {
     void this.refreshOutputs();
   }
 
-  async leave() {
+  /** Who the room continues with when this member leaves as host, else null. */
+  get continuesWith(): string | null {
+    const v = this.view;
+    if (!v || v.me !== v.host || v.nextHost === null) return null;
+    return findMember(v, v.nextHost)?.name ?? null;
+  }
+
+  async leave(endForEveryone = false) {
     if (this.leaving) return;
+    const next = endForEveryone ? null : this.continuesWith;
     this.leaving = true;
     try {
-      await api.leaveRoom();
+      await api.leaveRoom(endForEveryone);
     } catch (e) {
       this.#fail(e);
     } finally {
       this.leaving = false;
     }
-    this.#toLobby("");
+    this.#toLobby(next === null ? "" : `You left. The room continues with ${iso(next)}.`);
   }
 
   #toLobby(notice: string, detail = "") {
@@ -393,7 +414,7 @@ class RoomStore {
   }
 
   #onState(v: RoomView) {
-    if (this.phase === "lobby" || (this.view && v.epoch < this.view.epoch)) return;
+    if (this.phase === "lobby" || (this.view && older(v, this.view))) return;
     const seen = this.view !== null;
     this.view = v;
     const entry = v.nowPlaying?.entry ?? null;
@@ -501,6 +522,8 @@ class RoomStore {
     if (this.view?.mode.kind === "roundRobin") void this.setMode("roundRobin");
   }
   takeStage = (m: number, s: number) => this.intent({ kind: "takeStage", member: m, source: s });
+  /** Host only: who takes over when the host leaves. Null goes back to join order. */
+  setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });
   vote(m: number, s: number) {
     const mine = findMember(this.view, this.view?.me ?? -1)?.vote;
     return this.intent({ kind: "vote", key: sameKey(mine, m, s) ? null : { member: m, source: s } });

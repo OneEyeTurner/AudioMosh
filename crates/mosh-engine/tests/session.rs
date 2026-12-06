@@ -7,7 +7,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use common::*;
-use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, apply, join};
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_SOURCES_PER_MEMBER, RoomSecret, encode_frame,
@@ -124,7 +124,13 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
             .unwrap();
         let (mut send, mut recv) = conn.accept_bi().await.unwrap();
         let mut state = RoomState::default();
-        let host = join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
+        let host = join(
+            &mut state,
+            PeerId([0; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         apply(
             &mut state,
             host,
@@ -133,7 +139,13 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
         )
         .unwrap();
         let stage = state.stage.expect("Open mode stages the only stream");
-        let you = join(&mut state, PeerId(*conn.remote_id().as_bytes()), "g".into()).unwrap();
+        let you = join(
+            &mut state,
+            PeerId(*conn.remote_id().as_bytes()),
+            "g".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         let welcome = HostMsg::Welcome { you, state };
         send.write_all(&encode_frame(&welcome)).await.unwrap();
         read_rx.await.unwrap();
@@ -392,8 +404,20 @@ async fn leaving_while_a_publish_waits_still_says_goodbye() {
             .unwrap();
         let (mut send, mut recv) = conn.accept_bi().await.unwrap();
         let mut state = RoomState::default();
-        join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
-        let you = join(&mut state, PeerId(*conn.remote_id().as_bytes()), "g".into()).unwrap();
+        join(
+            &mut state,
+            PeerId([0; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let you = join(
+            &mut state,
+            PeerId(*conn.remote_id().as_bytes()),
+            "g".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         send.write_all(&encode_frame(&HostMsg::Welcome { you, state }))
             .await
             .unwrap();

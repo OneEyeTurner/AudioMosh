@@ -366,8 +366,18 @@ struct Ended {
     detail: String,
 }
 
+/// A host hands the room to the next member in line, unless `end_for_everyone` is set.
 #[tauri::command]
-pub async fn leave_room(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+pub async fn leave_room(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    end_for_everyone: Option<bool>,
+) -> Res<()> {
+    if end_for_everyone == Some(true)
+        && let Some(a) = state.0.lock().await.as_ref()
+    {
+        a.session.room().end_on_leave(true);
+    }
     close_room(&state).await;
     let _ = app.emit(
         "room://ended",
@@ -402,6 +412,44 @@ struct Rejected {
     message: String,
 }
 
+/// The host left and another member took over. Names are a peer's words.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct HostChanged {
+    from: String,
+    to: String,
+    to_me: bool,
+    /// An invite to the new host.
+    ticket: String,
+}
+
+/// Points the remembered invite at the new host and tells the UI who hosts now.
+async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: String) {
+    let room = session.room();
+    let ticket = room.ticket().to_string();
+    let (to, to_me) = {
+        let s = room.state();
+        let s = s.borrow();
+        let to = s.members.get(&s.host).map(|m| m.name.clone());
+        (to.unwrap_or_default(), s.host == room.me())
+    };
+    let state = app.state::<AppState>();
+    if let Some(a) = state.0.lock().await.as_mut()
+        && Arc::ptr_eq(&a.session, session)
+    {
+        a.ticket = ticket.clone();
+    }
+    let _ = app.emit(
+        "room://host-changed",
+        HostChanged {
+            from,
+            to,
+            to_me,
+            ticket,
+        },
+    );
+}
+
 #[derive(Serialize, Clone)]
 struct ShareStopped {
     source: u8,
@@ -412,9 +460,10 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
     let state = spawn({
         let (app, session) = (app.clone(), session.clone());
         async move {
-            let me = session.room().me();
             let mut rx = session.room().state();
             loop {
+                // A guest that follows the room to a new host can get a new index.
+                let me = session.room().me();
                 let view = room_view(&rx.borrow_and_update(), me);
                 let _ = app.emit("room://state", view);
                 if rx.changed().await.is_err() {
@@ -435,6 +484,9 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
                                 message: reject_text(&r),
                             },
                         );
+                    }
+                    Some(RoomEvent::HostChanged { from }) => {
+                        host_changed(&app, &session, from).await;
                     }
                     Some(RoomEvent::Kicked) => {
                         return room_ended(&app, &session, "kicked", String::new()).await;
@@ -876,6 +928,10 @@ pub enum IntentSpec {
     Skip {
         id: u32,
     },
+    /// Host only: who takes over when the host leaves. `None` goes back to join order.
+    SetHeir {
+        member: Option<u8>,
+    },
     RemoveQueued {
         id: u32,
     },
@@ -891,6 +947,7 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
         IntentSpec::Vote { key } => Intent::Vote(key.map(Into::into)),
         IntentSpec::Skip { id } => Intent::Skip(id),
         IntentSpec::RemoveQueued { id } => Intent::RemoveQueued(id),
+        IntentSpec::SetHeir { member } => Intent::SetHeir(member.map(MemberIdx)),
     };
     let (session, _) = current(&state).await?;
     session.room().intent(intent);
@@ -1168,7 +1225,8 @@ mod tests {
     async fn a_batch_stops_at_the_first_entry_the_host_never_lists() {
         let (dir, paths) = wavs("unlisted", 3);
         let (host, state) = guest_in_slot(&dir).await;
-        host.leave().await;
+        // Leaving would hand the room to the guest, which then lists its own entries.
+        host.end().await;
         let start = std::time::Instant::now();
         let failed = enqueue_paths(&state, paths).await.unwrap();
         assert!(failed[0].contains("did not list"), "{failed:?}");

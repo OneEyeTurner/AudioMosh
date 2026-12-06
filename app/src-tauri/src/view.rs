@@ -4,7 +4,7 @@
 
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::room::{HOST_IDX, Mode, ModeKind, Reject, RoomState, SourceKind};
+use mosh_core::room::{Mode, ModeKind, Reject, RoomState, SourceKind, move_target};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +123,12 @@ pub struct NowPlayingView {
 pub struct RoomView {
     pub me: u8,
     pub host: u8,
+    /// Who takes over when the host leaves, if anyone can.
+    pub next_host: Option<u8>,
+    /// The member the host picked to take over, if it picked one.
+    pub heir: Option<u8>,
+    /// Snapshots order by (term, epoch). A new host's epoch can be lower than its last host's.
+    pub term: u64,
     pub epoch: u64,
     pub mode: ModeView,
     pub stage: Option<KeyView>,
@@ -173,7 +179,10 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
 pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
     RoomView {
         me: me.0,
-        host: HOST_IDX.0,
+        host: s.host.0,
+        next_host: move_target(s).map(|m| m.0),
+        heir: s.heir.map(|m| m.0),
+        term: s.term,
         epoch: s.epoch,
         mode: match s.mode {
             Mode::Open => ModeView::Open,
@@ -259,14 +268,26 @@ pub fn reject_text(r: &Reject) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::ids::SourceId;
+    use mosh_core::ids::{PeerAddr, SourceId};
     use mosh_core::room::{Intent, SourceInfo, apply, join};
 
     #[test]
     fn the_view_has_the_documented_shape() {
         let mut s = RoomState::default();
-        let host = join(&mut s, PeerId([0xab; 32]), "host".into()).unwrap();
-        let guest = join(&mut s, PeerId([0x01; 32]), "guest".into()).unwrap();
+        let host = join(
+            &mut s,
+            PeerId([0xab; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let guest = join(
+            &mut s,
+            PeerId([0x01; 32]),
+            "guest".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         let info = SourceInfo {
             label: "tone".into(),
             kind: SourceKind::Device,
@@ -281,6 +302,11 @@ mod tests {
         .unwrap();
         let v = serde_json::to_value(room_view(&s, guest)).unwrap();
         assert_eq!((v["me"].as_u64(), v["host"].as_u64()), (Some(1), Some(0)));
+        assert_eq!(
+            (v["nextHost"].as_u64(), v["heir"].as_u64()),
+            (Some(1), None)
+        );
+        assert_eq!(v["term"], 0);
         assert_eq!(
             v["mode"],
             serde_json::json!({"kind": "roundRobin", "turnMs": 30_000})
@@ -314,8 +340,20 @@ mod tests {
     #[test]
     fn a_queued_track_shows_its_full_title_and_length() {
         let mut s = RoomState::default();
-        let host = join(&mut s, PeerId([0xab; 32]), "host".into()).unwrap();
-        let guest = join(&mut s, PeerId([0x01; 32]), "guest".into()).unwrap();
+        let host = join(
+            &mut s,
+            PeerId([0xab; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let guest = join(
+            &mut s,
+            PeerId([0x01; 32]),
+            "guest".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         apply(&mut s, host, Intent::SetMode(ModeKind::Queue), 0).unwrap();
         let title = "t".repeat(100);
         let duration_ms = Some(61_000);
@@ -359,10 +397,15 @@ mod tests {
     }
 
     #[test]
-    fn the_host_is_the_first_member() {
+    fn the_host_is_whoever_the_state_names() {
         let mut s = RoomState::default();
-        let host = join(&mut s, PeerId([9; 32]), "h".into()).unwrap();
-        assert_eq!(host, HOST_IDX);
+        join(&mut s, PeerId([9; 32]), "h".into(), PeerAddr::default()).unwrap();
+        let a = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
+        let b = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
+        mosh_core::room::move_host(&mut s, a).unwrap();
+        let v = room_view(&s, b);
+        assert_eq!((v.host, v.next_host, v.term), (a.0, Some(b.0), 1));
+        assert!(v.members.iter().all(|m| m.idx != 0), "the old host is gone");
     }
 
     #[test]

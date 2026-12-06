@@ -19,6 +19,10 @@
           <span class="name trunc"><bdi>{m.name}</bdi></span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
+          {#if m.idx === v.nextHost && v.me === v.host}<span class="chip" data-testid={`next-host-${m.idx}`} title="Hosts the room when you leave">Next host</span>{/if}
+          {#if v.me === v.host && m.idx !== v.me && m.idx !== v.nextHost}
+            <button class="icon-btn" data-testid={`make-next-host-${m.idx}`} aria-label={`Make ${m.name} the next host`} title="Make next host" onclick={() => void store.setHeir(m.idx)}><Icon name="crown" /></button>
+          {/if}
           {#if v.me === v.host && m.idx !== v.me}
             <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => (confirming = m.idx)}><Icon name="kick" /></button>
           {/if}

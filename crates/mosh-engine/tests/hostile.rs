@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use iroh::endpoint::{ConnectionError, QuicTransportConfig, presets};
 use iroh::{Endpoint, RelayMode};
-use mosh_core::ids::{PeerId, SourceId};
+use mosh_core::ids::{PeerAddr, PeerId, SourceId};
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, join};
 use mosh_core::wire::{
     ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_CONTROL_FRAME, RoomSecret, encode_frame,
@@ -117,6 +117,7 @@ async fn removal_closes_a_guest_that_stopped_reading() {
     let hello = GuestMsg::Hello {
         secret: ticket.secret,
         name: "trudy".into(),
+        addr: PeerAddr::default(),
     };
     quitter.send_msg(&hello).await;
     wait_state(&host, |s| s.members.len() == 1).await;
@@ -325,9 +326,15 @@ async fn leave_ends_a_guest_whose_host_withholds_credit() {
             .unwrap();
         let (mut send, recv) = conn.accept_bi().await.unwrap();
         let mut state = RoomState::default();
-        join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
+        join(
+            &mut state,
+            PeerId([0; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         let guest = PeerId(*conn.remote_id().as_bytes());
-        let you = join(&mut state, guest, "ann".into()).unwrap();
+        let you = join(&mut state, guest, "ann".into(), PeerAddr::default()).unwrap();
         let welcome = HostMsg::Welcome { you, state };
         send.write_all(&encode_frame(&welcome)).await.unwrap();
         // `recv` is never read again, so the guest's writes stall at the window.
@@ -382,9 +389,15 @@ async fn a_close_with_the_kicked_code_reads_as_kicked() {
             .unwrap();
         let (mut send, recv) = conn.accept_bi().await.unwrap();
         let mut state = RoomState::default();
-        join(&mut state, PeerId([0; 32]), "host".into()).unwrap();
+        join(
+            &mut state,
+            PeerId([0; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         let guest = PeerId(*conn.remote_id().as_bytes());
-        let you = join(&mut state, guest, "ann".into()).unwrap();
+        let you = join(&mut state, guest, "ann".into(), PeerAddr::default()).unwrap();
         let welcome = HostMsg::Welcome { you, state };
         send.write_all(&encode_frame(&welcome)).await.unwrap();
         wait_joined.await.unwrap();
@@ -413,6 +426,7 @@ async fn a_kick_keeps_its_close_code_when_the_writer_is_backed_up() {
     let hello = GuestMsg::Hello {
         secret: ticket.secret,
         name: "slow".into(),
+        addr: PeerAddr::default(),
     };
     send.write_all(&encode_frame(&hello)).await.unwrap();
     let mut dec = FrameDecoder::<HostMsg>::new();

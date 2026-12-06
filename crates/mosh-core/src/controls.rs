@@ -7,7 +7,7 @@
 //! tracks only: they add a flag here and a control in the bar.
 
 use crate::ids::{MemberIdx, SourceId, StreamKey};
-use crate::room::{HOST_IDX, Mode, RoomState};
+use crate::room::{Mode, RoomState};
 
 /// What kind of stream is on stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
     };
     let role = if key.member == me {
         Role::Owner
-    } else if me == HOST_IDX {
+    } else if me == state.host {
         Role::Host
     } else {
         Role::Guest
@@ -81,7 +81,7 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::PeerId;
+    use crate::ids::{PeerAddr, PeerId};
     use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join, leave, tick};
     use proptest::prelude::*;
 
@@ -120,7 +120,13 @@ mod tests {
     fn room() -> RoomState {
         let mut s = RoomState::default();
         for i in 0..3 {
-            join(&mut s, PeerId([i; 32]), format!("m{i}")).unwrap();
+            join(
+                &mut s,
+                PeerId([i; 32]),
+                format!("m{i}"),
+                PeerAddr::default(),
+            )
+            .unwrap();
         }
         s
     }
@@ -260,7 +266,7 @@ mod tests {
             for (dt, op) in ops {
                 now += dt;
                 match op {
-                    Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}")); }
+                    Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}"), PeerAddr::default()); }
                     Op::Leave(m) => leave(&mut s, MemberIdx(m)),
                     Op::Apply(m, i) => { let _ = apply(&mut s, MemberIdx(m), i, now); }
                     Op::Tick => { tick(&mut s, now); }

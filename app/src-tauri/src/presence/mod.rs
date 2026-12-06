@@ -320,8 +320,11 @@ async fn run(
 mod tests {
     use super::ipc::fake::{Peer, Server, addr};
     use super::*;
-    use mosh_core::ids::PeerId;
-    use mosh_core::room::{HOST_IDX, Intent, ModeKind, apply, join};
+    use mosh_core::ids::{PeerAddr, PeerId};
+    use mosh_core::room::{Intent, ModeKind, apply, join};
+
+    /// The first member to join hosts.
+    const HOST: MemberIdx = MemberIdx(0);
     use serde_json::Value;
 
     const APP: &str = "1234567890123456789";
@@ -345,7 +348,13 @@ mod tests {
     fn room(n: u8) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..n {
-            join(&mut s, PeerId([i + 1; 32]), format!("member{i}")).unwrap();
+            join(
+                &mut s,
+                PeerId([i + 1; 32]),
+                format!("member{i}"),
+                PeerAddr::default(),
+            )
+            .unwrap();
         }
         s
     }
@@ -373,7 +382,7 @@ mod tests {
         let mut server = Server::bind(addr("follow"));
         let p = start(server.addr(), FAST);
         p.set_enabled(true);
-        let guard = p.enter(HOST_IDX, &room(2));
+        let guard = p.enter(HOST, &room(2));
         let mut peer = connected(&mut server).await;
         let first = peer.activity().await;
         let first_at = Instant::now();
@@ -383,7 +392,7 @@ mod tests {
         guard.follow(&room(3));
         guard.follow(&room(4));
         let mut queue = room(4);
-        apply(&mut queue, HOST_IDX, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        apply(&mut queue, HOST, Intent::SetMode(ModeKind::Queue), 0).unwrap();
         guard.follow(&queue);
         let next = peer.activity().await;
         // Without the gap it would come within milliseconds.
@@ -423,8 +432,8 @@ mod tests {
         let mut server = Server::bind(addr("rooms"));
         let p = start(server.addr(), FAST);
         // The setting goes on last, so the task never sees the old room.
-        let old = p.enter(HOST_IDX, &room(2));
-        let new = p.enter(HOST_IDX, &room(5));
+        let old = p.enter(HOST, &room(2));
+        let new = p.enter(HOST, &room(5));
         drop(old);
         assert!(p.tx.borrow().room.is_some(), "the new room was cleared");
         p.set_enabled(true);
@@ -440,7 +449,7 @@ mod tests {
         let mut server = Server::bind(addr("restart"));
         let p = start(server.addr(), FAST);
         p.set_enabled(true);
-        let _guard = p.enter(HOST_IDX, &room(3));
+        let _guard = p.enter(HOST, &room(3));
         let mut peer = connected(&mut server).await;
         let before = peer.activity().await;
         drop(peer);
@@ -454,7 +463,7 @@ mod tests {
         let at = addr("late");
         let p = start(at.clone(), FAST);
         p.set_enabled(true);
-        let _guard = p.enter(HOST_IDX, &room(2));
+        let _guard = p.enter(HOST, &room(2));
         // A few failed tries pass first, and nothing breaks.
         tokio::time::sleep(FAST.retry * 4).await;
         let mut server = Server::bind(at);
@@ -467,7 +476,7 @@ mod tests {
     async fn nothing_connects_while_the_setting_is_off() {
         let mut server = Server::bind(addr("off"));
         let p = start(server.addr(), FAST);
-        let _guard = p.enter(HOST_IDX, &room(2));
+        let _guard = p.enter(HOST, &room(2));
         assert!(server.try_accept(FAST.gap).await.is_none());
         p.set_enabled(true);
         let mut peer = connected(&mut server).await;
@@ -480,7 +489,7 @@ mod tests {
         let mut server = Server::bind(addr("close"));
         let p = start(server.addr(), FAST);
         p.set_enabled(true);
-        let _guard = p.enter(HOST_IDX, &room(2));
+        let _guard = p.enter(HOST, &room(2));
         let mut peer = connected(&mut server).await;
         peer.activity().await;
         close_with(&p, &mut peer).await;
@@ -491,7 +500,7 @@ mod tests {
         let mut server = Server::bind(addr("refuse"));
         let p = start(server.addr(), FAST);
         p.set_enabled(true);
-        let guard = p.enter(HOST_IDX, &room(2));
+        let guard = p.enter(HOST, &room(2));
         let mut peer = connected(&mut server).await;
         peer.refuse().await;
         // Not again on its own, even after the gap has passed.
@@ -506,7 +515,7 @@ mod tests {
         let mut server = Server::bind(addr("hung"));
         let p = start(server.addr(), IMPATIENT);
         p.set_enabled(true);
-        let _guard = p.enter(HOST_IDX, &room(2));
+        let _guard = p.enter(HOST, &room(2));
         let mut hung = connected(&mut server).await;
         // The activity arrives and is never answered, so the client gives up and hangs up.
         assert!(matches!(hung.read().await, Some((1, _))));
@@ -521,7 +530,7 @@ mod tests {
         let mut server = Server::bind(addr("hungclose"));
         let p = start(server.addr(), IMPATIENT);
         p.set_enabled(true);
-        let _guard = p.enter(HOST_IDX, &room(2));
+        let _guard = p.enter(HOST, &room(2));
         let mut peer = connected(&mut server).await;
         peer.activity().await;
         // The clear is read and never answered.
@@ -551,7 +560,7 @@ mod tests {
         let p = Presence::start_with(None, Vec::new, FAST);
         assert!(p.task.lock().unwrap().is_none());
         p.set_enabled(true);
-        drop(p.enter(HOST_IDX, &room(2)));
+        drop(p.enter(HOST, &room(2)));
         p.close().await;
         assert!(!available(), "the placeholder must keep presence off");
     }
