@@ -343,22 +343,6 @@ mod tests {
         ));
     }
 
-    /// Panics when another app captures every new output stream. Discord's screen share with
-    /// audio creates `discord_capture` nodes that link to each new stream, including streams on a
-    /// null sink, so a test stream would reach the owner's Discord call.
-    #[cfg(target_os = "linux")]
-    fn assert_no_foreign_capture() {
-        let dump = std::process::Command::new("pw-dump")
-            .output()
-            .expect("pw-dump");
-        let dump = String::from_utf8_lossy(&dump.stdout);
-        assert!(
-            !dump.contains("\"discord_capture\""),
-            "refusing to play test audio: a Discord screen share with audio is capturing every \
-             output stream (discord_capture nodes exist). Stop the share and rerun."
-        );
-    }
-
     /// Opens the device named by `MOSH_TEST_DEVICE`, waits 6 s so a caller can check the routing, then streams 6 s of
     /// a 440 Hz tone through the mixer. The tone plays only if `MOSH_TEST_TONE` is set, otherwise it is silence.
     /// Point the device at something that cannot reach the speakers, for example `PULSE_SINK=<null sink>` with `alsa:pulse`.
@@ -366,8 +350,13 @@ mod tests {
     #[ignore]
     fn live_tone() {
         // Before anything opens a device: cpal opens each ALSA PCM to list the output devices.
-        #[cfg(target_os = "linux")]
-        assert_no_foreign_capture();
+        // Discord's screen share with audio links `discord_capture` nodes to every new stream,
+        // null-sink streams included, so a test stream would reach the owner's Discord call.
+        assert!(
+            !crate::capture::discord_share_active(),
+            "refusing to play test audio: a Discord screen share with audio is capturing every \
+             output stream (discord_capture nodes exist). Stop the share and rerun."
+        );
         let Ok(device) = std::env::var("MOSH_TEST_DEVICE") else {
             println!(
                 "skipped: set MOSH_TEST_DEVICE to a silent output device, one of {:?}",
@@ -375,11 +364,6 @@ mod tests {
             );
             return;
         };
-        assert!(
-            !crate::capture::discord_share_active(),
-            "refusing to play test audio: a Discord screen share with audio is capturing every \
-             output stream. Stop the share and rerun."
-        );
         let (_playback, handle) = Playback::start(Some(&device)).unwrap();
         let key = StreamKey {
             member: MemberIdx(1),
