@@ -19,10 +19,11 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P9 | `feat(engine): macOS process-tap capture` | P5 | `main` after P5 |
 | P10 | `feat(engine): Windows process-loopback capture` | P5 | `main` after P5 |
 | P11 | `feat(engine): file sources and queue playback` | P6 | `main` after P6 |
+| P11b | `feat(app): queue local files from the app` | P7, P11 | `main` after P7 and P11 |
 | P12 | `ci(release): build AppImage, dmg and exe on tags` | P7 | `main` after P7 |
-| P13 | `feat(engine): send-side effects` | P5 | `main` after P5 |
+| P13 | `feat(engine): send-side effects` | P5 | deferred |
 
-P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P9, P10, P11 and P13 are independent of each other. P7 changes the interaction and waits for the owner's review before merge.
+P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
 ## P1: Tauri app and CI
 
@@ -95,6 +96,76 @@ P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parall
 - [ ] Live, guarded: with real playback into a null sink and `--publish everything`, AudioMosh's own playback is not captured. Runs only when `discord_share_active()` is false.
 - [ ] Perf: end-to-end delay from send to WAV output between 150 ms and 250 ms, measured with timed tone bursts.
 
-## P7 to P13
+## P7: room UI on the engine
 
-Sections are written when each PR's dependencies land, using the same boxes.
+- [ ] Depends on: P1, P6.
+- [ ] Files: `app/**`, `crates/mosh-engine/src/session.rs` and its tests, `ARCHITECTURE.md` (Session, App shell).
+- [ ] Change: Tauri commands over `Session` for hosting, joining, leaving, publishing, unpublishing, the listen mode, per-stream volume, the output device, room intents (mode, take stage, vote, skip, remove queued), kicking, app and device lists, stats and the Discord share check. Room state and room events reach the UI as Tauri events. The Svelte UI has a lobby (name, host, join) and a room view (members and their sources, the stage, the listen mode, mode controls, the queue, your shares, the invite, status). `Session` gains per-stream gain, output switching and a signal when a source stops, and runs its blocking calls off the async worker threads. `Output::None` subscribes to nothing. The capability list holds only what the UI uses. A hook that exists only in debug builds runs a JavaScript file in the webview and prints what it reports, for P8.
+- [ ] Result: two friends on Linux host and join from the app and hear each other's shared apps.
+- [ ] Unit: session tests for gain, output switching, a stopped source, and `Output::None` subscribing to nothing. `npm run build` type-checks the frontend.
+- [ ] Live: the app hosts and shares a test tone, and `mosh join` records it to WAV at 440 Hz within 1 Hz. The app joins a `mosh host --publish tone:440` room with its output in a null sink, and its stats show packets played with no underruns. Screenshots of the lobby and the room. Runs only while `discord_share_active()` is false.
+- [ ] Perf: n/a, the UI adds no audio path.
+
+## P8: project verification skill
+
+- [ ] Depends on: P6, P7.
+- [ ] Files: `.claude/skills/verify/**`.
+- [ ] Change: a project skill that builds the app and the CLI, routes playback into a null sink, refuses to run while a Discord share is live, drives the app through the P7 debug hook against a `mosh` peer, records what the app hears, and screenshots the app window.
+- [ ] Result: one documented run proves host, join, share and hear on this machine.
+- [ ] Unit: n/a.
+- [ ] Live: the skill's own run, with its report quoted in the PR.
+- [ ] Perf: n/a.
+
+## P9: macOS process-tap capture
+
+- [ ] Depends on: P5.
+- [ ] Files: `crates/mosh-audio/src/capture/macos.rs` (a `macos/` folder if it grows), `crates/mosh-audio/Cargo.toml` (macOS-only dependencies), `ARCHITECTURE.md` (Capture).
+- [ ] Change: list apps from Core Audio process objects. Capture chosen apps with a `CATapDescription` stereo mixdown, or everything except the excluded apps and AudioMosh with a global tap, through a private aggregate device, into the SPSC ring at 48 kHz stereo. Before macOS 14.2, return the unsupported error. Input devices are P10's.
+- [ ] Result: on macOS 14.2 or later, samples from a chosen app arrive through the ring.
+- [ ] Unit: process-to-`AppInfo` mapping and the exclusion of AudioMosh, on the macOS CI runner.
+- [ ] Live: an ignored test captures an `afplay` tone and checks 440 Hz. The owner runs it on a Mac. It cannot run on the Linux machine.
+- [ ] Perf: n/a, the capture rate is set by Core Audio.
+
+## P10: Windows process-loopback capture
+
+- [ ] Depends on: P5.
+- [ ] Files: `crates/mosh-audio/src/capture/windows.rs` (a `windows/` folder if it grows), `crates/mosh-audio/src/capture/device.rs` (new), `crates/mosh-audio/src/capture/mod.rs` (dispatch), `crates/mosh-audio/Cargo.toml` (Windows-only dependencies), `ARCHITECTURE.md` (Capture).
+- [ ] Change: list apps from the audio sessions of the default render endpoint. Capture each chosen app with WASAPI process loopback (include the process tree) and mix them, or capture everything except AudioMosh with one exclude-tree loopback. Before Windows 10 build 20348, return the unsupported error. Input devices on macOS and Windows go through `cpal` in `device.rs`.
+- [ ] Result: on Windows 10 build 20348 or later, samples from a chosen app arrive through the ring.
+- [ ] Unit: session-to-`AppInfo` mapping and the mix of per-process buffers, on the Windows CI runner.
+- [ ] Live: an ignored test captures a tone. Friends run it. It cannot run on the Linux machine.
+- [ ] Perf: n/a, the capture rate is set by WASAPI.
+
+## P11: file sources and queue playback
+
+- [ ] Depends on: P6.
+- [ ] Files: `crates/mosh-audio/src/file.rs` (new), `crates/mosh-audio/Cargo.toml` (`symphonia`), `crates/mosh-engine/src/session.rs` and its tests, `crates/mosh-cli/src/main.rs`, `ARCHITECTURE.md` (Audio pipeline).
+- [ ] Change: decode a local file (WAV, FLAC, MP3, Ogg Vorbis, AAC in MP4) to 48 kHz stereo, paced by the monotonic clock. `Session::enqueue(path)` sends `Enqueue` with the file's title and duration and keeps the path on this machine. When the head of the queue is mine and the room is in Queue mode, the session publishes queue source 255, plays the file on it, and sends `TrackEnded` at the end. A skip or a removal stops it. The CLI gains a repeatable `--queue <file>` on `host` and `join`.
+- [ ] Result: in Queue mode, each member's queued files play to the room in order.
+- [ ] Unit: a generated WAV decodes to 440 Hz at 48 kHz. The title comes from the tags, else the file name. Queue entries map back to local paths. Playback stops on a skip.
+- [ ] Live: `mosh host --mode queue --queue a.wav --queue b.wav --output none` and `mosh join - --output wav:<file>`. The recording holds both tones in order.
+- [ ] Perf: decoding stays ahead of real time by at least 20 times for an MP3 on this machine.
+
+## P11b: queue local files from the app
+
+- [ ] Depends on: P7, P11.
+- [ ] Files: `app/**`, `ARCHITECTURE.md` (App shell).
+- [ ] Change: add files to the queue from a file dialog or by dropping them on the window. The queue panel shows each entry's owner, title and duration, and lets the owner remove it.
+- [ ] Result: a friend drops songs on the window and the room hears them in turn.
+- [ ] Unit: `npm run build`.
+- [ ] Live: through the P8 skill, the app queues a WAV file in Queue mode and a `mosh` guest records it.
+- [ ] Perf: n/a.
+
+## P12: release builds
+
+- [ ] Depends on: P7.
+- [ ] Files: `.github/workflows/release.yml` (new), `app/src-tauri/tauri.conf.json` (bundle targets, macOS `Info.plist` and minimum version), `README.md` (download and first launch).
+- [ ] Change: on a `v*` tag, build an AppImage on Ubuntu 22.04, a `.dmg` for Apple Silicon, and an NSIS `.exe`, and attach them to a draft release. A manual run uploads them as workflow artifacts only. The AppImage uses the host's PipeWire client library instead of bundling one.
+- [ ] Result: each friend downloads one file for their OS and runs it.
+- [ ] Unit: n/a.
+- [ ] Live: a manual run produces the three files, and the AppImage starts on this machine.
+- [ ] Perf: n/a.
+
+## P13: send-side effects
+
+Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
