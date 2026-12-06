@@ -1,4 +1,4 @@
-// The app hosts a room and shares a 440 Hz tone. A `mosh join` peer records it.
+// The app hosts a room and shares a 523 Hz tone. A `mosh join` peer records it.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
@@ -13,7 +13,7 @@
     await report("TICKET " + cur.ticket);
     await click("share-button");
     await click("share-tab-tone");
-    await type("tone-hz", "440");
+    await type("tone-hz", "523");
     await click("share-submit");
     const mine = await wait("my-share-0", 10000);
     await report("SHARED state=" + mine.dataset.state);

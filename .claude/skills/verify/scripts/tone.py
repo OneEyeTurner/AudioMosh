@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tone.py <wav> <hz>: check that a WAV holds a clean tone at <hz> within 1 Hz.
 
-Prints one line, `freq=... hz rms=... purity=... seconds=...`, and exits 0 on a pass, 1 on a fail.
+Prints one line, `freq=... hz min_rms_1s=... purity=... seconds=...`, and exits 0 on a pass, 1 on a fail.
 Reads PCM16 and float32 WAV, which is what `Output::Wav` writes.
 """
 import struct
@@ -41,7 +41,9 @@ def main():
     seconds = len(x) / rate
     # Skip the first second (join, jitter fill) and look at up to 8 s.
     seg = x[rate : rate * 9] if len(x) > rate * 2 else x
-    rms = float(np.sqrt(np.mean(seg**2))) if len(seg) else 0.0
+    # Every whole second must clear the floor, so a tone that stops or only bursts fails.
+    wins = seg[: len(seg) // rate * rate].reshape(-1, rate)
+    rms = float(np.sqrt(np.mean(wins**2, axis=1)).min()) if len(wins) else 0.0
     ok = seconds >= 3 and rms > 0.01
     freq = purity = 0.0
     if ok:
@@ -53,7 +55,7 @@ def main():
         near = abs(np.arange(len(spec)) * rate / n - freq) <= 20
         purity = float(spec[near].sum() / spec.sum())
         ok = abs(freq - want) <= TOL_HZ and purity > 0.8
-    print(f"freq={freq:.2f} hz rms={rms:.3f} purity={purity:.2f} seconds={seconds:.1f}")
+    print(f"freq={freq:.2f} hz min_rms_1s={rms:.3f} purity={purity:.2f} seconds={seconds:.1f}")
     sys.exit(0 if ok else 1)
 
 

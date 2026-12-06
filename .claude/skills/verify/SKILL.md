@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Prove AudioMosh host, join, share and hear on the Linux dev machine. Builds the Tauri app and the `mosh` CLI, drives the real app window through the debug e2e hook against a `mosh` peer in both directions, measures the 440 Hz tone, and screenshots the window. Use after any change to the app, engine, audio or CLI, and before a PR.
+description: Prove AudioMosh host, join, share and hear on the Linux dev machine. Builds the Tauri app and the `mosh` CLI, drives the real app window through the debug e2e hook against a `mosh` peer in both directions, measures the tones, and screenshots the window. Use after any change to the app, engine, audio or CLI, and before a PR.
 ---
 
 # Verify AudioMosh
@@ -8,23 +8,26 @@ description: Prove AudioMosh host, join, share and hear on the Linux dev machine
 One command runs everything. It needs Linux with PipeWire, an X display (`:1`, or set `VERIFY_DISPLAY`), `python3` with numpy, and ImageMagick (`import`, `identify`).
 
 ```bash
-.claude/skills/verify/scripts/verify.sh          # build, run both directions, print the report (about 1 min)
-.claude/skills/verify/scripts/verify.sh doctor   # read-only checks only
+.claude/skills/verify/scripts/verify.sh          # build, run both directions, print the report (about 1 min when built, see below)
+.claude/skills/verify/scripts/verify.sh doctor   # read-only checks, writes only target/verify/doctor.txt
 ```
 
-Run it from the worktree you changed. Outputs land in that worktree's `target/verify/` and survive the run. Exit 0 means every check passed. `report.txt` there holds the same lines the script prints.
+Run it from the worktree you changed. The script takes the repo from the current directory, prints it as `root` in the report header, and refuses when it is not the script's own repo. A fresh worktree compiles Tauri and iroh first, which takes many minutes: give the command a 10-minute timeout or run it in the background. Outputs land in `target/verify/` and survive the run. Exit 0 means every check passed. `report.txt` there holds the same lines the script prints.
 
 ## What it proves
 
-- **A, the app hosts and shares.** The app window hosts, shares `tone:440` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 440 Hz within 1 Hz.
+- **A, the app hosts and shares.** The app window hosts, shares `tone:523` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 523 Hz within 1 Hz.
 - **B, the app joins.** `mosh host --publish tone:440 --output none` hosts, the app joins from the lobby with `MOSH_E2E_OUTPUT=wav:`. Checks: packets received, zero underruns, one stream, stage `playing`, a clean leave, the recording holds 440 Hz within 1 Hz.
 - Screenshots of the lobby and the room, one pair per direction, checked for more than 10 colors so a blank window fails.
 
 ## Safety, enforced by the script
 
 - **Discord.** It refuses to start while a `discord_capture` PipeWire node exists, the same test as `mosh_audio::capture::discord_share_active()`. An unreadable PipeWire counts as live. The e2e scripts check `discord_share` again inside the app. A `discord_capture` client without nodes is normal and does not block.
-- **No sound.** The app output is `none` or `wav:`, the CLI output is `none` or `wav:`. Nothing opens a real device. Do not add a `device` output.
+- **No sound.** Without an output, the app (`MOSH_E2E_OUTPUT` unset) and the `mosh` CLI (`--output` unset) both default to a real audio device. So the script starts them only through `launch_app` and `launch_mosh`, which take the output as a required argument and refuse anything but `none` or `wav:<path>`. A new journey must use them.
 - **No secrets.** Ticket lines on stdout go through `strip` into `target/verify/.secret/` (mode 700), logs show `<redacted>`, and the directory is deleted on exit. The join script is generated there with the ticket and deleted too. The last check greps `target/verify` for any `mosh1...` string. Never `set -x` the script and never echo a ticket.
+
+- **App data.** The app runs with `XDG_DATA_HOME=target/verify/xdg`, cleared at run start, so the WebKit profile (the saved name) never touches the owner's `~/.local/share/dev.audiomosh.desktop/`.
+- **Display.** No Xvfb is installed, so test windows open on the owner's live desktop (`:1`, or `VERIFY_DISPLAY`). A Discord video share would show them. `import -window AudioMosh` can also capture another AudioMosh window.
 
 ## Doctor
 
@@ -41,11 +44,11 @@ The debug binary embeds `app/dist` only when built with `--features tauri/custom
 - `no Discord share live` fails: a share is on. Stop it, do not bypass the guard.
 - A lobby wait times out: read `a-app.err` or `b-app.err`, check `build.log`.
 - `mosh join` or the app never connects: read `a-join.err`, `b-host.err`. The CLI peers use `--relays disabled`, so they need a direct path on localhost.
-- Tone fails: `tone.py` prints frequency, RMS and purity. Low RMS means silence reached the WAV.
+- Tone fails: `tone.py` prints frequency, RMS and purity. `min_rms_1s` is the quietest whole second of the window and must clear 0.01, so a tone that stops or only bursts fails. Low means silence reached the WAV.
 
 ## Cleanup
 
-The script kills only the PIDs it started and deletes the secret directory on any exit. If you kill it with SIGKILL, remove `target/verify/.secret` by hand. Evidence is never deleted until the next run starts.
+The script kills only the PIDs it started and deletes the secret directory on any exit. If you kill it with SIGKILL, remove `target/verify/.secret` by hand. Evidence is deleted only when the next run starts, never by `doctor`.
 
 ## Features
 

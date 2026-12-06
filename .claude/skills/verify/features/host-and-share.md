@@ -11,11 +11,11 @@ The app creates a room, shows the invite, and publishes a source other members h
 
 ## How to get to it (user POV)
 
-Open the app, type a name, press Host. In the room press Share, pick the Tone tab, set 440, submit. "Your audio" then lists the tone as Live. Invite copies the ticket.
+Open the app, type a name, press Host. In the room press Share, pick the Tone tab, set 523, submit. "Your audio" then lists the tone as Live. Invite copies the ticket.
 
 ## Driving it with the e2e hook
 
-`scripts/e2e/host.js` after `lib.js`, launched with `MOSH_E2E_SCRIPT` and `MOSH_E2E_OUTPUT=none`. Handles: `name-input`, `host-button`, `invite-button`, `share-button`, `share-tab-tone`, `tone-hz`, `share-submit`, `my-share-0` (`data-state`), `member-1`. The script reports `TICKET` (stripped by `verify.sh`), `SHARED`, `GUEST_JOINED`, `STATS`, `READY`. A `mosh join --listen solo:0:0 --output wav:<file>` peer records the tone. Proof: `a-join.wav` holds 440 Hz within 1 Hz, `my-share-0` is `live`, the app's `tx` counter is above 0.
+`scripts/e2e/host.js` after `lib.js`, launched with `MOSH_E2E_SCRIPT` and `MOSH_E2E_OUTPUT=none`. Handles: `name-input`, `host-button`, `invite-button`, `share-button`, `share-tab-tone`, `tone-hz`, `share-submit`, `my-share-0` (`data-state`), `member-1`. The script reports `TICKET` (stripped by `verify.sh`), `SHARED`, `GUEST_JOINED`, `STATS`, `READY`. A `mosh join --listen solo:0:0 --output wav:<file>` peer records the tone. Proof: `a-join.wav` holds 523 Hz within 1 Hz, `my-share-0` is `live`, the app's `tx` counter is above 0.
 
 ## Gotchas
 
