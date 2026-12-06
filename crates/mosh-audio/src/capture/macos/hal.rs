@@ -22,6 +22,11 @@ use objc2_core_audio::{
     kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
 };
+use objc2_core_audio::{
+    kAudioAggregateDeviceMainSubDeviceKey, kAudioAggregateDeviceSubDeviceListKey,
+    kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDevices, kAudioSubDeviceUIDKey,
+};
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
 };
@@ -102,9 +107,9 @@ fn get_u32(object: Object, selector: u32, qualifier: Option<i32>) -> Result<u32,
     unsafe { get(object, selector, qualifier) }
 }
 
-/// Every process object, including the ones that play nothing.
-pub fn process_objects() -> Result<Vec<Object>, i32> {
-    let mut addr = address(kAudioHardwarePropertyProcessObjectList);
+/// The objects a property of the system object lists.
+fn system_objects(selector: u32) -> Result<Vec<Object>, i32> {
+    let mut addr = address(selector);
     let mut size = 0u32;
     // SAFETY: `addr` and `size` are live locals, and there is no qualifier.
     check(unsafe {
@@ -116,7 +121,7 @@ pub fn process_objects() -> Result<Vec<Object>, i32> {
             NonNull::from(&mut size),
         )
     })?;
-    // A process can start between the two calls, so leave room for it.
+    // An object can appear between the two calls, so leave room for it.
     let mut objects = vec![0; size as usize / size_of::<Object>() + 16];
     let mut size = (objects.len() * size_of::<Object>()) as u32;
     // SAFETY: the buffer holds `size` bytes, and the call reports how many it filled in `size`.
@@ -134,6 +139,11 @@ pub fn process_objects() -> Result<Vec<Object>, i32> {
     Ok(objects)
 }
 
+/// Every process object, including the ones that play nothing.
+pub fn process_objects() -> Result<Vec<Object>, i32> {
+    system_objects(kAudioHardwarePropertyProcessObjectList)
+}
+
 /// None when the process has gone since it was listed.
 pub fn process_pid(object: Object) -> Option<u32> {
     // SAFETY: every bit pattern is an `i32`.
@@ -145,8 +155,9 @@ pub fn process_running_output(object: Object) -> bool {
     get_u32(object, kAudioProcessPropertyIsRunningOutput, None).is_ok_and(|v| v != 0)
 }
 
-pub fn process_bundle_id(object: Object) -> Option<String> {
-    let mut addr = address(kAudioProcessPropertyBundleID);
+/// A CFString property, which the HAL hands over retained.
+fn get_string(object: Object, selector: u32) -> Option<String> {
+    let mut addr = address(selector);
     let mut string: *mut NSString = ptr::null_mut();
     let mut size = size_of::<*mut NSString>() as u32;
     // SAFETY: `string` is a live pointer-sized out slot.
@@ -167,6 +178,25 @@ pub fn process_bundle_id(object: Object) -> Option<String> {
     // are toll-free bridged), and `Retained` takes over the release. A null gives `None`.
     let string = unsafe { Retained::from_raw(string) }?;
     Some(string.to_string()).filter(|s| !s.is_empty())
+}
+
+pub fn process_bundle_id(object: Object) -> Option<String> {
+    get_string(object, kAudioProcessPropertyBundleID)
+}
+
+/// The UID of the device audio plays to, if there is one.
+#[allow(dead_code)]
+pub fn default_output_uid() -> Option<String> {
+    let device = get_u32(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, None)
+        .ok()
+        .filter(|&device| device != 0)?;
+    get_string(device, kAudioDevicePropertyDeviceUID)
+}
+
+/// How many audio devices exist, for the diagnostic.
+#[allow(dead_code)]
+pub fn device_count() -> usize {
+    system_objects(kAudioHardwarePropertyDevices).map_or(0, |d| d.len())
 }
 
 /// The process object of `pid`, if that process has talked to Core Audio yet.
@@ -291,8 +321,19 @@ fn key(name: &CStr) -> Retained<NSString> {
     NSString::from_str(&name.to_string_lossy())
 }
 
-/// A private device with the tap as its only member. It starts the tap when IO starts.
-fn create_aggregate(tap_uid: &NSString) -> Result<Aggregate, CaptureError> {
+/// What gives the aggregate device its clock.
+#[allow(dead_code)]
+pub enum Clock {
+    /// Only the tap.
+    Tap,
+    /// An explicit empty sub-device list and no main sub-device.
+    Empty,
+    /// The audio device with this UID, as the main and only sub-device.
+    Device(String),
+}
+
+/// A private device with the tap as a member. It starts the tap when IO starts.
+pub fn create_aggregate(tap_uid: &NSString, clock: &Clock) -> Result<Aggregate, CaptureError> {
     pooled(|| {
         let yes = NSNumber::new_bool(true);
         let no = NSNumber::new_bool(false);
@@ -306,17 +347,43 @@ fn create_aggregate(tap_uid: &NSString) -> Result<Aggregate, CaptureError> {
         let taps = NSArray::from_retained_slice(&[sub_tap]);
         let uid = NSUUID::new().UUIDString();
         let name = ns_string!("AudioMosh capture");
-        let description = NSDictionary::<NSString, AnyObject>::from_slices(
-            &[
-                &*key(kAudioAggregateDeviceNameKey),
-                &*key(kAudioAggregateDeviceUIDKey),
-                &*key(kAudioAggregateDeviceIsPrivateKey),
-                &*key(kAudioAggregateDeviceIsStackedKey),
-                &*key(kAudioAggregateDeviceTapAutoStartKey),
-                &*key(kAudioAggregateDeviceTapListKey),
-            ],
-            &[name, &*uid, &*yes, &*no, &*yes, &*taps],
-        );
+        let mut keys = vec![
+            key(kAudioAggregateDeviceNameKey),
+            key(kAudioAggregateDeviceUIDKey),
+            key(kAudioAggregateDeviceIsPrivateKey),
+            key(kAudioAggregateDeviceIsStackedKey),
+            key(kAudioAggregateDeviceTapAutoStartKey),
+            key(kAudioAggregateDeviceTapListKey),
+        ];
+        let mut values: Vec<&AnyObject> = vec![name, &uid, &yes, &no, &yes, &taps];
+        let no_main = NSNumber::new_u32(0);
+        let empty = NSArray::<AnyObject>::from_slice(&[]);
+        let device_uid;
+        let device_entry;
+        let device_list;
+        match clock {
+            Clock::Tap => {}
+            Clock::Empty => {
+                keys.push(key(kAudioAggregateDeviceSubDeviceListKey));
+                values.push(&empty);
+                keys.push(key(kAudioAggregateDeviceMainSubDeviceKey));
+                values.push(&no_main);
+            }
+            Clock::Device(uid) => {
+                device_uid = NSString::from_str(uid);
+                device_entry = NSDictionary::<NSString, AnyObject>::from_slices(
+                    &[&*key(kAudioSubDeviceUIDKey)],
+                    &[&*device_uid],
+                );
+                device_list = NSArray::from_retained_slice(&[device_entry]);
+                keys.push(key(kAudioAggregateDeviceSubDeviceListKey));
+                values.push(&device_list);
+                keys.push(key(kAudioAggregateDeviceMainSubDeviceKey));
+                values.push(&device_uid);
+            }
+        }
+        let keys: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+        let description = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
         let mut id: Object = 0;
         // SAFETY: an NSDictionary is a CFDictionary (toll-free bridged) and stays alive through the
         // call, and `id` is a live out slot.
@@ -435,7 +502,7 @@ pub struct Io {
 }
 
 impl Io {
-    fn start(device: Object, state: &State) -> Result<Self, CaptureError> {
+    pub fn start(device: Object, state: &State) -> Result<Self, CaptureError> {
         let mut proc_id: AudioDeviceIOProcID = None;
         // SAFETY: `io_proc` matches the IO proc signature, the state pointer stays valid until
         // `Drop` has removed the proc, and `proc_id` is a live out slot.
@@ -478,8 +545,13 @@ pub struct Running {
 }
 
 impl Running {
-    pub fn start(tap: Tap, tap_uid: &NSString, state: &State) -> Result<Self, CaptureError> {
-        let aggregate = create_aggregate(tap_uid)?;
+    pub fn start(
+        tap: Tap,
+        tap_uid: &NSString,
+        clock: &Clock,
+        state: &State,
+    ) -> Result<Self, CaptureError> {
+        let aggregate = create_aggregate(tap_uid, clock)?;
         let io = Io::start(aggregate.id, state)?;
         Ok(Self {
             _io: io,

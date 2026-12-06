@@ -100,7 +100,7 @@ pub fn open(
         pipe: Pipe::new(hal::tap_rate(&tap)?, ring, dropped)?,
         alive: alive.clone(),
     });
-    let mut running = Running::start(tap, &uid, &state)?;
+    let mut running = Running::start(tap, &uid, &hal::Clock::Tap, &state)?;
 
     // AudioMosh has no process object until it first talks to Core Audio, and the calls above
     // did. If it had none when the plan was made, the global tap lacks it, so build it again with
@@ -110,7 +110,7 @@ pub fn open(
     {
         drop(running);
         let (tap, uid) = hal::create_tap(&plan)?;
-        running = Running::start(tap, &uid, &state)?;
+        running = Running::start(tap, &uid, &hal::Clock::Tap, &state)?;
     }
     Ok(Handle {
         running,
@@ -137,78 +137,79 @@ mod tests {
         }
     }
 
-    /// TEMPORARY diagnostic: where does a tap open stop on the CI runner?
+    /// TEMPORARY diagnostic: which aggregate device works on the CI runner, and where do the others stop?
     #[test]
     fn ci_probe_stages() {
         if std::env::var_os("CI").is_none() {
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let t0 = std::time::Instant::now();
-            let say = |m: String| {
-                let _ = tx.send(format!("{:>6} ms {m}", t0.elapsed().as_millis()));
-            };
-            say("start".into());
-            let plan = model::Plan {
-                exclude: true,
-                objects: vec![],
-            };
-            let (tap, uid) = match hal::create_tap(&plan) {
-                Ok(t) => {
-                    say("tap created".into());
-                    t
-                }
-                Err(e) => return say(format!("tap refused: {e}")),
-            };
-            let rate = match hal::tap_rate(&tap) {
-                Ok(r) => {
-                    say(format!("tap rate {r}"));
-                    r
-                }
-                Err(e) => {
-                    say(format!("tap format: {e}"));
-                    48_000.0
-                }
-            };
-            let (ring, rx_ring) = rtrb::RingBuffer::new(96_000);
-            let alive = Arc::new(AtomicBool::new(true));
-            let pipe = match Pipe::new(rate, ring, Arc::default()) {
-                Ok(p) => p,
-                Err(e) => return say(format!("pipe: {e}")),
-            };
-            let state = State::new(IoState {
-                pipe,
-                alive: alive.clone(),
+        use std::time::Instant;
+        let mut log = vec![format!(
+            "devices {}, default output {:?}",
+            hal::device_count(),
+            hal::default_output_uid()
+        )];
+        let mut variants = vec![("empty", hal::Clock::Empty), ("tap", hal::Clock::Tap)];
+        if let Some(uid) = hal::default_output_uid() {
+            variants.insert(0, ("device", hal::Clock::Device(uid)));
+        }
+        for (label, clock) in variants {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                let say = |m: String| {
+                    let _ = tx.send(format!("{label}: {:>6} ms {m}", t0.elapsed().as_millis()));
+                };
+                let plan = model::Plan {
+                    exclude: true,
+                    objects: vec![],
+                };
+                let (tap, uid) = match hal::create_tap(&plan) {
+                    Ok(t) => t,
+                    Err(e) => return say(format!("tap refused: {e}")),
+                };
+                say("tap created".into());
+                let (ring, rx_ring) = rtrb::RingBuffer::new(96_000);
+                let alive = Arc::new(AtomicBool::new(true));
+                let rate = hal::tap_rate(&tap).unwrap_or(48_000.0);
+                let Ok(pipe) = Pipe::new(rate, ring, Arc::default()) else {
+                    return say("pipe".into());
+                };
+                let state = State::new(IoState {
+                    pipe,
+                    alive: alive.clone(),
+                });
+                let aggregate = match hal::create_aggregate(&uid, &clock) {
+                    Ok(a) => a,
+                    Err(e) => return say(format!("aggregate refused: {e}")),
+                };
+                say("aggregate created".into());
+                let io = match hal::Io::start(aggregate.id, &state) {
+                    Ok(io) => io,
+                    Err(e) => return say(format!("io refused: {e}")),
+                };
+                say("io started".into());
+                std::thread::sleep(Duration::from_secs(2));
+                say(format!(
+                    "callback alive {}, ring holds {} samples",
+                    alive.load(Ordering::Relaxed),
+                    rx_ring.slots()
+                ));
+                drop(io);
+                say("io stopped".into());
+                drop(aggregate);
+                say("aggregate destroyed".into());
             });
-            say("starting aggregate and IO".into());
-            match Running::start(tap, &uid, &state) {
-                Ok(running) => {
-                    say("running".into());
-                    std::thread::sleep(Duration::from_secs(2));
-                    say(format!(
-                        "device alive {}, callback alive {}, ring holds {} samples",
-                        running.device_alive(),
-                        alive.load(Ordering::Relaxed),
-                        rx_ring.slots()
-                    ));
-                    drop(running);
-                    say("dropped".into());
+            let end = Instant::now() + Duration::from_secs(15);
+            loop {
+                match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    Ok(m) => log.push(m),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        log.push(format!("{label}: HUNG after the last line"));
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-                Err(e) => say(format!("start failed: {e}")),
-            }
-        });
-        let mut log = Vec::new();
-        let end = std::time::Instant::now() + Duration::from_secs(40);
-        loop {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            match rx.recv_timeout(left) {
-                Ok(m) => log.push(m),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    log.push("HUNG after the last line".into());
-                    break;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         panic!("probe report:\n{}", log.join("\n"));
