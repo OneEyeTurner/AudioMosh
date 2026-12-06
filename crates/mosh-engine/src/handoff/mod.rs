@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mosh_audio::control::{self, ControlError, Muted, PauseResult, Paused, Target};
+use mosh_audio::control::{self, ControlError, Muted, PauseResult, Paused, ResumeResult, Target};
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::room::RoomState;
@@ -38,9 +38,15 @@ const END_DEADLINE: Duration = Duration::from_secs(10);
 pub trait Control: Send + Sync + 'static {
     fn support(&self, target: &Target) -> Support;
     fn pause(&self, target: &Target) -> Result<PauseResult, ControlError>;
-    fn resume(&self, paused: &Paused) -> Result<usize, ControlError>;
+    fn resume(&self, paused: &Paused) -> Result<ResumeResult, ControlError>;
     fn check_paused(&self, paused: &mut Paused) -> Result<bool, ControlError>;
-    fn mute(&self, target: &Target) -> Result<Muted, ControlError>;
+    /// Calls `record` with what it will mute before it changes anything, and mutes nothing when
+    /// `record` returns false.
+    fn mute(
+        &self,
+        target: &Target,
+        record: &mut dyn FnMut(&Muted) -> bool,
+    ) -> Result<Muted, ControlError>;
     fn check_muted(&self, muted: &mut Muted) -> Result<bool, ControlError>;
     fn unmute(&self, muted: &Muted) -> Result<usize, ControlError>;
 }
@@ -55,14 +61,18 @@ impl Control for System {
     fn pause(&self, target: &Target) -> Result<PauseResult, ControlError> {
         control::pause(target)
     }
-    fn resume(&self, paused: &Paused) -> Result<usize, ControlError> {
+    fn resume(&self, paused: &Paused) -> Result<ResumeResult, ControlError> {
         control::resume(paused)
     }
     fn check_paused(&self, paused: &mut Paused) -> Result<bool, ControlError> {
         control::check_paused(paused)
     }
-    fn mute(&self, target: &Target) -> Result<Muted, ControlError> {
-        control::mute(target)
+    fn mute(
+        &self,
+        target: &Target,
+        record: &mut dyn FnMut(&Muted) -> bool,
+    ) -> Result<Muted, ControlError> {
+        control::mute(target, record)
     }
     fn check_muted(&self, muted: &mut Muted) -> Result<bool, ControlError> {
         control::check_muted(muted)
@@ -82,8 +92,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 /// Runs a pause or mute on a blocking thread and waits for it however long it takes. Given up on,
 /// one that finished late would leave a player paused with no record, or streams muted outside
-/// the journal. Each D-Bus call has its own timeout, and the calls that have none, connecting to
-/// the bus and a PipeWire roundtrip, run before anything changes. `None` when it panicked.
+/// the journal. Each D-Bus call and PipeWire roundtrip has its own timeout, and connecting to the
+/// session bus gives up after 2 s. Only connecting to PipeWire has no limit, and it runs before
+/// anything changes. `None` when it panicked.
 async fn to_the_end<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
 }
@@ -331,19 +342,19 @@ async fn run(mut r: Run) {
             Step::Act(action) => {
                 let outcome = act(action, &r, &mut holding).await;
                 h.outcome(outcome, now(r.clock));
+                if h.held() == Held::Nothing {
+                    // Given up on, or restored: nothing is left to undo.
+                    holding.paused = None;
+                    if let Some((_, id)) = holding.muted.take() {
+                        r.journal.orphan(id);
+                    }
+                }
                 if h.held() != held {
                     held = h.held();
-                    let mut shares = r.shares();
-                    // A later share of the same source speaks for it now.
-                    let replaced = shares
-                        .running
-                        .get(&r.key.source)
-                        .is_some_and(|s| s.generation != r.generation);
-                    if let Some(s) = shares.get(r.key.source, r.generation) {
+                    // Untracked or replaced, the task no longer speaks for the source: the UI let
+                    // go of it, or a later share holds it now.
+                    if let Some(s) = r.shares().get(r.key.source, r.generation) {
                         s.held = held;
-                    }
-                    drop(shares);
-                    if !replaced {
                         let _ = r.events.send(HandoffEvent {
                             source: r.key.source,
                             held,
@@ -405,35 +416,54 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
             };
             let p = paused.clone();
             match blocking(move || c.resume(&p)).await {
-                Some(Ok(n)) if n > 0 => Outcome::Done,
-                Some(Ok(_)) => Outcome::Nothing,
+                Some(Ok(ResumeResult::Resumed)) => Outcome::Done,
+                Some(Ok(ResumeResult::Nothing)) => Outcome::Nothing,
+                // Only the players still paused are tried again.
+                Some(Ok(ResumeResult::Failed(rest))) => {
+                    holding.paused = Some(rest);
+                    Outcome::Failed
+                }
                 _ => {
-                    // Kept for the next try.
                     holding.paused = Some(paused);
                     Outcome::Failed
                 }
             }
         }
         Action::Mute => {
-            let Target::Apps(apps) = &r.target else {
+            if !matches!(r.target, Target::Apps(_)) {
                 return Outcome::Failed;
-            };
-            // Recorded before it happens, so a crash during the mute still leaves a record.
-            let id = r.journal.begin(&Muted {
-                apps: apps.clone(),
-                ours: Vec::new(),
-                theirs: Vec::new(),
-            });
-            let target = r.target.clone();
-            match to_the_end(move || c.mute(&target)).await {
-                Some(Ok(m)) => {
+            }
+            // The plan, with the streams the user muted already, is recorded before anything
+            // changes, so a crash during the mute leaves a record, and a mute that cannot be
+            // recorded does not happen. A panic still leaves the id here.
+            let slot: Arc<Mutex<Option<u64>>> = Arc::default();
+            let (journal, target, recorded) = (r.journal.clone(), r.target.clone(), slot.clone());
+            let result = to_the_end(move || {
+                c.mute(&target, &mut |plan| {
+                    let id = journal.begin(plan);
+                    *recorded.lock().unwrap_or_else(|e| e.into_inner()) = id;
+                    id.is_some()
+                })
+            })
+            .await;
+            let id = *slot.lock().unwrap_or_else(|e| e.into_inner());
+            match (result, id) {
+                (Some(Ok(m)), Some(id)) => {
                     r.journal.update(id, &m);
                     holding.muted = Some((m, id));
                     Outcome::Done
                 }
-                _ => {
+                (Some(Ok(m)), None) => {
+                    // A control that broke its word and muted with no record: undo it now.
+                    let c = r.control.clone();
+                    let _ = blocking(move || c.unmute(&m)).await;
+                    Outcome::Failed
+                }
+                (_, id) => {
                     // Part of it may have happened: repair undoes it.
-                    r.journal.orphan(id);
+                    if let Some(id) = id {
+                        r.journal.orphan(id);
+                    }
                     Outcome::Failed
                 }
             }

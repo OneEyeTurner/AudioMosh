@@ -40,8 +40,8 @@ pub trait Procs {
 const COMM_LEN: usize = 15;
 
 /// The names a player goes by: its bus name without the prefix and without the `.instance<n>`
-/// suffix that browsers add, its `Identity`, its `DesktopEntry` and that entry's last dotted
-/// part (`com.spotify.Client` gives `Client`, which matches nothing useful, and `spotify`).
+/// suffix that browsers add, its `Identity` and its whole `DesktopEntry`. Not the entry's last
+/// dotted part: `Client` or `Music` would match any app with that generic name.
 fn player_names(p: &PlayerInfo) -> Vec<&str> {
     let mut names = Vec::new();
     if let Some(rest) = p.name.strip_prefix(PREFIX) {
@@ -49,10 +49,7 @@ fn player_names(p: &PlayerInfo) -> Vec<&str> {
         names.push(base);
     }
     names.extend(p.identity.as_deref());
-    if let Some(entry) = p.desktop_entry.as_deref() {
-        names.push(entry);
-        names.extend(entry.rsplit('.').next());
-    }
+    names.extend(p.desktop_entry.as_deref());
     names.retain(|n| !n.is_empty());
     names
 }
@@ -94,6 +91,56 @@ fn owns(player: u32, pid: u32, prog: &str, procs: &impl Procs) -> bool {
     false
 }
 
+/// Players, AudioMosh's own left out, whose process plays one of the streams `apps`, or is an
+/// ancestor of one that runs the same program.
+fn by_pid<'p>(
+    players: &'p [PlayerInfo],
+    apps: &[AppInfo],
+    procs: &impl Procs,
+    own_pid: u32,
+) -> Vec<&'p PlayerInfo> {
+    let trusted: Vec<(u32, String)> = apps
+        .iter()
+        .filter(|a| a.pid != Some(own_pid))
+        .filter_map(|a| trusted_pid(a, procs))
+        .collect();
+    players
+        .iter()
+        .filter(|p| p.pid != Some(own_pid))
+        .filter(|p| {
+            p.pid
+                .is_some_and(|pp| trusted.iter().any(|(pid, exe)| owns(pp, *pid, exe, procs)))
+        })
+        .collect()
+}
+
+/// Players, AudioMosh's own left out, with a name equal to a stream's name or binary or to one
+/// of `wanted`.
+fn by_name<'p>(
+    players: &'p [PlayerInfo],
+    apps: &[AppInfo],
+    wanted: &[AppMatch],
+    own_pid: u32,
+) -> Vec<&'p PlayerInfo> {
+    let mut known: Vec<&str> = Vec::new();
+    for a in apps.iter().filter(|a| a.pid != Some(own_pid)) {
+        known.push(&a.name);
+        known.extend(a.binary.as_deref());
+    }
+    known.extend(wanted.iter().map(|m| match m {
+        AppMatch::Binary(s) | AppMatch::Name(s) => s.as_str(),
+    }));
+    players
+        .iter()
+        .filter(|p| p.pid != Some(own_pid))
+        .filter(|p| {
+            player_names(p)
+                .iter()
+                .any(|n| known.iter().any(|k| same(n, k)))
+        })
+        .collect()
+}
+
 /// The players of a shared app, AudioMosh's own left out: those that match one of its streams
 /// `apps` by pid, or if none does, those whose name matches a stream's name or binary or one of
 /// `wanted`, the names the share was made with. A paused player may have closed its stream.
@@ -104,50 +151,26 @@ pub fn for_apps<'p>(
     procs: &impl Procs,
     own_pid: u32,
 ) -> Vec<&'p PlayerInfo> {
-    let players: Vec<&PlayerInfo> = players.iter().filter(|p| p.pid != Some(own_pid)).collect();
-    let trusted: Vec<(u32, String)> = apps
-        .iter()
-        .filter(|a| a.pid != Some(own_pid))
-        .filter_map(|a| trusted_pid(a, procs))
-        .collect();
-    let by_pid: Vec<&PlayerInfo> = players
-        .iter()
-        .copied()
-        .filter(|p| {
-            p.pid
-                .is_some_and(|pp| trusted.iter().any(|(pid, exe)| owns(pp, *pid, exe, procs)))
-        })
-        .collect();
-    if !by_pid.is_empty() {
-        return by_pid;
+    let pid = by_pid(players, apps, procs, own_pid);
+    if pid.is_empty() {
+        by_name(players, apps, wanted, own_pid)
+    } else {
+        pid
     }
-    let mut known: Vec<&str> = Vec::new();
-    for a in apps.iter().filter(|a| a.pid != Some(own_pid)) {
-        known.push(&a.name);
-        known.extend(a.binary.as_deref());
-    }
-    known.extend(wanted.iter().map(|m| match m {
-        AppMatch::Binary(s) | AppMatch::Name(s) => s.as_str(),
-    }));
-    players
-        .into_iter()
-        .filter(|p| {
-            player_names(p)
-                .iter()
-                .any(|n| known.iter().any(|k| same(n, k)))
-        })
-        .collect()
 }
 
-/// Every player but AudioMosh's own and those of the streams of `excluded` apps, for a share of
-/// everything.
+/// Every player but AudioMosh's own and those of the excluded apps, for a share of everything.
+/// An excluded app's player is skipped when it matches by pid or by name, so one with no stream
+/// right now is skipped too.
 pub fn all_but<'p>(
     players: &'p [PlayerInfo],
     excluded: &[AppInfo],
+    except: &[AppMatch],
     procs: &impl Procs,
     own_pid: u32,
 ) -> Vec<&'p PlayerInfo> {
-    let skip = for_apps(players, excluded, &[], procs, own_pid);
+    let mut skip = by_pid(players, excluded, procs, own_pid);
+    skip.extend(by_name(players, excluded, except, own_pid));
     players
         .iter()
         .filter(|p| p.pid != Some(own_pid) && !skip.contains(p))
@@ -308,7 +331,7 @@ mod tests {
         let players = [player("audiomosh", OWN)];
         let apps = [app("audiomosh", Some("audiomosh"), Some(OWN))];
         assert!(for_apps(&players, &apps, &[], &tree(), OWN).is_empty());
-        assert!(all_but(&players, &[], &tree(), OWN).is_empty());
+        assert!(all_but(&players, &[], &[], &tree(), OWN).is_empty());
     }
 
     #[test]
@@ -316,7 +339,32 @@ mod tests {
         let players = [player("spotify", 300), player("vesktop", 9_000)];
         let excluded = [app("vesktop", Some("vesktop"), None)];
         assert_eq!(
-            names(&all_but(&players, &excluded, &tree(), OWN)),
+            names(&all_but(&players, &excluded, &[], &tree(), OWN)),
+            ["spotify"]
+        );
+        // An excluded app with no stream right now, beside one matched by pid.
+        let players = [
+            player("chromium.instance200", 200),
+            player("vesktop", 9_000),
+            player("spotify", 300),
+        ];
+        let excluded = [app("chromium", Some("chromium"), Some(201))];
+        let except = [AppMatch::Binary("Vesktop".into())];
+        assert_eq!(
+            names(&all_but(&players, &excluded, &except, &tree(), OWN)),
+            ["spotify"]
+        );
+    }
+
+    #[test]
+    fn a_generic_last_part_of_a_desktop_entry_matches_nothing() {
+        let mut spotify = player("spotify", 9_000);
+        spotify.desktop_entry = Some("com.spotify.Client".into());
+        let players = [spotify];
+        assert!(for_apps(&players, &[app("Client", None, None)], &[], &tree(), OWN).is_empty());
+        let whole = app("com.spotify.Client", None, None);
+        assert_eq!(
+            names(&for_apps(&players, &[whole], &[], &tree(), OWN)),
             ["spotify"]
         );
     }

@@ -524,9 +524,10 @@ pub async fn share(
         SourceInput::Capture(c) => Target::of(c),
         SourceInput::Tone { .. } => None,
     };
-    let policy = match &target {
-        Some(t) => Some(handoff::policy_for(hand.support(t), handoff)?),
-        None => None,
+    let policy = match (&target, handoff) {
+        (Some(t), asked) => Some(handoff::policy_for(hand.support(t), asked)?),
+        (None, None | Some(PolicyName::Off)) => None,
+        (None, Some(_)) => return Err("This share has no app to pause or mute.".into()),
     };
     let _one_at_a_time = lock.lock().await;
     let me = session.room().me();

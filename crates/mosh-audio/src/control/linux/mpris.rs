@@ -12,7 +12,7 @@ use zbus::names::BusName;
 use zbus::proxy::CacheProperties;
 
 use super::super::players::{PREFIX, PlayerInfo};
-use super::super::{ControlError, PauseResult, Paused, PlayerRef};
+use super::super::{ControlError, PauseResult, Paused, PlayerRef, ResumeResult};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
@@ -56,7 +56,11 @@ pub fn pause(bus: &impl Bus, players: &[&PlayerInfo]) -> PauseResult {
         }
         match bus.status(&p.name) {
             Some(Status::Playing) => {
-                if bus.can(&p.name, "CanPause") && bus.call(&p.name, "Pause").is_ok() {
+                // A call that timed out may still have paused it: then it is ours to resume.
+                let asked = bus.can(&p.name, "CanPause")
+                    && (bus.call(&p.name, "Pause").is_ok()
+                        || bus.status(&p.name) == Some(Status::Paused));
+                if asked {
                     paused.push(PlayerRef {
                         name: p.name.clone(),
                         owner: p.owner.clone(),
@@ -79,18 +83,38 @@ pub fn pause(bus: &impl Bus, players: &[&PlayerInfo]) -> PauseResult {
 }
 
 /// Plays each player of `paused` that is still the same connection and still paused. A player
-/// the user resumed, stopped or quit is left alone. Returns how many it resumed.
-pub fn resume(bus: &impl Bus, paused: &Paused) -> usize {
-    paused
-        .players
-        .iter()
-        .filter(|r| {
-            still_owned(bus, &r.name, &r.owner)
-                && bus.status(&r.name) == Some(Status::Paused)
-                && bus.can(&r.name, "CanPlay")
-                && bus.call(&r.name, "Play").is_ok()
-        })
-        .count()
+/// the user resumed, stopped or quit is let go. One that is still paused and did not answer, or
+/// would not play, comes back in `Failed`, to try again.
+pub fn resume(bus: &impl Bus, paused: &Paused) -> ResumeResult {
+    let mut resumed = false;
+    let mut failed = Vec::new();
+    for r in &paused.players {
+        if !still_owned(bus, &r.name, &r.owner) {
+            continue;
+        }
+        match bus.status(&r.name) {
+            Some(Status::Paused) => {
+                // A call that timed out may still have started it.
+                let played = bus.can(&r.name, "CanPlay")
+                    && (bus.call(&r.name, "Play").is_ok()
+                        || bus.status(&r.name) == Some(Status::Playing));
+                if played {
+                    resumed = true;
+                } else {
+                    failed.push(r.clone());
+                }
+            }
+            Some(Status::Playing | Status::Stopped) => {}
+            None => failed.push(r.clone()),
+        }
+    }
+    if !failed.is_empty() {
+        ResumeResult::Failed(Paused { players: failed })
+    } else if resumed {
+        ResumeResult::Resumed
+    } else {
+        ResumeResult::Nothing
+    }
 }
 
 /// Forgets each player of `paused` that the user resumed or stopped, or that quit. A player that
@@ -231,6 +255,9 @@ mod tests {
     struct Fake {
         players: RefCell<HashMap<String, FakePlayer>>,
         calls: RefCell<Vec<String>>,
+        /// Calls such as "Play a" that fail, and whether each still lands, as a call that
+        /// timed out after the player acted does.
+        failing: RefCell<HashMap<String, bool>>,
     }
 
     impl Fake {
@@ -245,6 +272,9 @@ mod tests {
         }
         fn set(&self, name: &str, status: Status) {
             self.players.borrow_mut().get_mut(name).unwrap().1 = Some(status);
+        }
+        fn fail(&self, call: &str, lands: bool) {
+            self.failing.borrow_mut().insert(call.into(), lands);
         }
         fn info(&self, name: &str) -> PlayerInfo {
             PlayerInfo {
@@ -275,14 +305,21 @@ mod tests {
             if property == "CanPause" { p.2 } else { p.3 }
         }
         fn call(&self, name: &str, method: &str) -> Result<(), ControlError> {
-            self.calls.borrow_mut().push(format!("{method} {name}"));
-            let next = if method == "Pause" {
-                Status::Paused
-            } else {
-                Status::Playing
-            };
-            self.set(name, next);
-            Ok(())
+            let call = format!("{method} {name}");
+            self.calls.borrow_mut().push(call.clone());
+            let failing = self.failing.borrow().get(&call).copied();
+            if failing != Some(false) {
+                let next = if method == "Pause" {
+                    Status::Paused
+                } else {
+                    Status::Playing
+                };
+                self.set(name, next);
+            }
+            match failing {
+                Some(_) => Err(ControlError::Backend("no answer".into())),
+                None => Ok(()),
+            }
         }
     }
 
@@ -303,7 +340,7 @@ mod tests {
         };
         assert_eq!(paused.players.len(), 1);
         assert_eq!(paused.players[0].name, "a");
-        assert_eq!(resume(&bus, &paused), 1);
+        assert_eq!(resume(&bus, &paused), ResumeResult::Resumed);
         assert_eq!(*bus.calls.borrow(), ["Pause a", "Play a"]);
         assert_eq!(
             bus.status("b"),
@@ -347,7 +384,7 @@ mod tests {
         bus.players.borrow_mut().get_mut("c").unwrap().0 = ":new".into();
         assert!(check(&bus, &mut paused));
         assert_eq!(paused.players.len(), 1);
-        assert_eq!(resume(&bus, &paused), 1);
+        assert_eq!(resume(&bus, &paused), ResumeResult::Resumed);
         bus.set("b", Status::Stopped);
         assert!(!check(&bus, &mut paused));
     }
@@ -360,8 +397,52 @@ mod tests {
             panic!("nothing paused");
         };
         bus.set("a", Status::Playing);
-        assert_eq!(resume(&bus, &paused), 0);
+        assert_eq!(resume(&bus, &paused), ResumeResult::Nothing);
         assert_eq!(*bus.calls.borrow(), ["Pause a"]);
+    }
+
+    #[test]
+    fn a_player_that_would_not_play_comes_back_to_try_again() {
+        let bus = Fake::with(&[
+            ("a", Some(Status::Playing), true),
+            ("b", Some(Status::Playing), true),
+        ]);
+        let infos = refs(&bus, &["a", "b"]);
+        let matched: Vec<&PlayerInfo> = infos.iter().collect();
+        let PauseResult::Paused(paused) = pause(&bus, &matched) else {
+            panic!("nothing paused");
+        };
+        bus.fail("Play a", false);
+        let ResumeResult::Failed(rest) = resume(&bus, &paused) else {
+            panic!("a failure was not reported");
+        };
+        assert_eq!(rest.players.len(), 1);
+        assert_eq!(rest.players[0].name, "a");
+        assert_eq!(bus.status("b"), Some(Status::Playing));
+        bus.failing.borrow_mut().clear();
+        assert_eq!(resume(&bus, &rest), ResumeResult::Resumed);
+        assert_eq!(bus.status("a"), Some(Status::Playing));
+    }
+
+    #[test]
+    fn a_call_that_timed_out_after_it_landed_counts() {
+        let bus = Fake::with(&[("a", Some(Status::Playing), true)]);
+        let infos = refs(&bus, &["a"]);
+        bus.fail("Pause a", true);
+        let PauseResult::Paused(paused) = pause(&bus, &[&infos[0]]) else {
+            panic!("a pause that landed was not recorded");
+        };
+        bus.fail("Play a", true);
+        assert_eq!(resume(&bus, &paused), ResumeResult::Resumed);
+    }
+
+    #[test]
+    fn a_pause_that_did_not_land_is_unable() {
+        let bus = Fake::with(&[("a", Some(Status::Playing), true)]);
+        let infos = refs(&bus, &["a"]);
+        bus.fail("Pause a", false);
+        assert_eq!(pause(&bus, &[&infos[0]]), PauseResult::Unable);
+        assert_eq!(bus.status("a"), Some(Status::Playing));
     }
 
     /// A fake MPRIS player, served on a private bus.
@@ -527,7 +608,7 @@ mod tests {
             };
             assert_eq!(*status.lock().unwrap(), "Paused");
             assert!(check(&bus, &mut paused));
-            assert_eq!(resume(&bus, &paused), 1);
+            assert_eq!(resume(&bus, &paused), ResumeResult::Resumed);
             assert_eq!(*status.lock().unwrap(), "Playing");
             // Resumed: a check now finds it playing and lets it go.
             assert!(!check(&bus, &mut paused));

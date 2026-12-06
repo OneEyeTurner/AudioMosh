@@ -7,13 +7,15 @@ use mosh_audio::control::PlayerRef;
 use mosh_core::ids::PeerId;
 use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, join};
 
-/// Records every call. `pause_result` and `unmute_seen` steer the answers.
+/// Records every call. The counters and `unmute_seen` steer the answers.
 struct Fake {
     calls: Mutex<Vec<&'static str>>,
     support: Support,
     playing: Mutex<bool>,
     muted: Mutex<bool>,
+    /// Resumes that time out, and resumes the player would not do.
     resume_fails: Mutex<u32>,
+    resume_refused: Mutex<u32>,
     unmute_fails: Mutex<u32>,
     unmute_seen: Mutex<usize>,
 }
@@ -26,6 +28,7 @@ impl Fake {
             playing: Mutex::new(true),
             muted: Mutex::new(false),
             resume_fails: Mutex::new(0),
+            resume_refused: Mutex::new(0),
             unmute_fails: Mutex::new(0),
             unmute_seen: Mutex::new(1),
         })
@@ -56,33 +59,50 @@ impl Control for Fake {
             }],
         }))
     }
-    fn resume(&self, _: &Paused) -> Result<usize, ControlError> {
+    fn resume(&self, paused: &Paused) -> Result<ResumeResult, ControlError> {
         self.log("resume");
         let mut fails = self.resume_fails.lock().unwrap();
         if *fails > 0 {
             *fails -= 1;
             return Err(ControlError::Backend("busy".into()));
         }
+        let mut refused = self.resume_refused.lock().unwrap();
+        if *refused > 0 {
+            *refused -= 1;
+            return Ok(ResumeResult::Failed(paused.clone()));
+        }
         let mut playing = self.playing.lock().unwrap();
         let was = !*playing;
         *playing = true;
-        Ok(usize::from(was))
+        Ok(if was {
+            ResumeResult::Resumed
+        } else {
+            ResumeResult::Nothing
+        })
     }
     fn check_paused(&self, _: &mut Paused) -> Result<bool, ControlError> {
         self.log("check");
         Ok(!*self.playing.lock().unwrap())
     }
-    fn mute(&self, target: &Target) -> Result<Muted, ControlError> {
+    fn mute(
+        &self,
+        target: &Target,
+        record: &mut dyn FnMut(&Muted) -> bool,
+    ) -> Result<Muted, ControlError> {
         self.log("mute");
-        *self.muted.lock().unwrap() = true;
         let Target::Apps(apps) = target else {
             return Err(ControlError::Unsupported);
         };
-        Ok(Muted {
+        let muted = Muted {
             apps: apps.clone(),
             ours: vec![7],
             theirs: vec![],
-        })
+        };
+        if !record(&muted) {
+            return Err(ControlError::Backend("not recorded".into()));
+        }
+        *self.muted.lock().unwrap() = true;
+        Ok(muted)
     }
     fn check_muted(&self, _: &mut Muted) -> Result<bool, ControlError> {
         self.log("check");
@@ -183,6 +203,8 @@ async fn stopping_the_share_unmutes_at_once() {
     assert!(!*fake.muted.lock().unwrap());
     assert!(journal.leftovers().is_empty());
     assert!(h.status().is_empty());
+    // The UI let go of the share: no event follows.
+    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -290,6 +312,95 @@ async fn a_failed_resume_is_tried_again() {
         fake.calls()
     );
     assert!(*fake.playing.lock().unwrap());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_player_that_will_not_play_is_tried_three_times_then_let_go() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    *fake.resume_refused.lock().unwrap() = 1;
+    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    take_stage(&tx, 0);
+    assert_eq!(next_event(&mut events).await.held, Held::Paused);
+    take_stage(&tx, 1);
+    assert_eq!(next_event(&mut events).await.held, Held::Nothing);
+    assert_eq!(fake.calls().iter().filter(|c| **c == "resume").count(), 2);
+    assert!(*fake.playing.lock().unwrap(), "the second try played it");
+
+    // Refused every time: three tries, then nothing is held and nothing is tried again.
+    *fake.resume_refused.lock().unwrap() = 3;
+    take_stage(&tx, 0);
+    assert_eq!(next_event(&mut events).await.held, Held::Paused);
+    take_stage(&tx, 1);
+    assert_eq!(next_event(&mut events).await.held, Held::Nothing);
+    assert_eq!(fake.calls().iter().filter(|c| **c == "resume").count(), 5);
+    h.close().await;
+    assert_eq!(fake.calls().iter().filter(|c| **c == "resume").count(), 5);
+}
+
+#[tokio::test]
+async fn a_mute_the_journal_cannot_record_does_not_happen() {
+    let blocker = std::env::temp_dir().join(format!("mosh-handoff-blocked-{}", std::process::id()));
+    std::fs::write(&blocker, b"").unwrap();
+    let journal = Journal::open(blocker.join("handoff.json"));
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    let (h, mut events) = Handoff::start(ME, state, fake.clone(), journal);
+    h.track(MINE, spotify(), Policy::Mute);
+    take_stage(&tx, 0);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !fake.calls().contains(&"mute") {
+        assert!(Instant::now() < deadline, "no mute was tried");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!*fake.muted.lock().unwrap());
+    assert!(events.try_recv().is_err(), "nothing is held");
+    h.close().await;
+    std::fs::remove_file(blocker).unwrap();
+}
+
+#[tokio::test]
+async fn repair_leaves_a_live_mute_of_the_same_app_alone() {
+    let journal = Journal::in_memory();
+    // A mute an earlier share could not undo: the app had no stream then.
+    let old = journal
+        .begin(&Muted {
+            apps: vec![AppMatch::Name("Spotify".into())],
+            ours: vec![3],
+            theirs: vec![],
+        })
+        .unwrap();
+    journal.orphan(old);
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    *fake.unmute_seen.lock().unwrap() = 0;
+    let control: Arc<dyn Control> = fake.clone();
+    let (h, mut events) = Handoff::start(ME, state, fake.clone(), journal.clone());
+    h.track(MINE, spotify(), Policy::Mute);
+    take_stage(&tx, 0);
+    assert_eq!(next_event(&mut events).await.held, Held::Muted);
+    let unmutes = || fake.calls().iter().filter(|c| **c == "unmute").count();
+    assert_eq!(unmutes(), 0);
+
+    // The app has a stream now. Repair must wait for the share.
+    *fake.unmute_seen.lock().unwrap() = 1;
+    let repairing = tokio::spawn(repair(journal.clone(), control));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(unmutes(), 0, "{:?}", fake.calls());
+    assert!(*fake.muted.lock().unwrap());
+
+    take_stage(&tx, 1);
+    assert_eq!(next_event(&mut events).await.held, Held::Nothing);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !journal.leftovers().is_empty() {
+        assert!(Instant::now() < deadline, "the old mute was never repaired");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(unmutes(), 2, "the share's unmute, then the repair");
+    repairing.abort();
     h.close().await;
 }
 

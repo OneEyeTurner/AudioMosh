@@ -511,13 +511,23 @@ pub(crate) fn fresh_graph() -> Rc<RefCell<Graph>> {
 }
 
 fn snapshot() -> Result<Graph, CaptureError> {
+    snapshot_within(None)
+}
+
+/// `None` waits for the server as long as it takes.
+fn snapshot_within(limit: Option<std::time::Duration>) -> Result<Graph, CaptureError> {
     let conn = Conn::new()?;
     let graph = fresh_graph();
     let _watch = watch(&conn.core, &graph)?;
     // The first roundtrip lists the globals, the second brings the info of those it bound.
-    conn.roundtrip()?;
-    conn.roundtrip()?;
+    conn.sync(limit)?;
+    conn.sync(limit)?;
     Ok(graph.take())
+}
+
+/// The apps, as `list_apps` gives them, from a server that answers within `limit`.
+pub(crate) fn apps_within(limit: std::time::Duration) -> Result<Vec<AppInfo>, CaptureError> {
+    Ok(snapshot_within(Some(limit))?.apps())
 }
 
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {

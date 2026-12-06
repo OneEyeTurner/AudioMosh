@@ -5,10 +5,11 @@ mod mpris;
 mod mute;
 
 use std::path::Path;
+use std::time::Duration;
 
 use super::super::capture::{self, AppInfo, AppMatch, CaptureTarget, selected};
 use super::players::{self, Procs};
-use super::{ControlError, Muted, PauseResult, Paused, Support, Target};
+use super::{ControlError, Muted, PauseResult, Paused, ResumeResult, Support, Target};
 use mpris::{Bus, ZBus};
 use mute::Pw;
 
@@ -42,9 +43,13 @@ impl Procs for ProcFs {
     }
 }
 
+/// A PipeWire server that does not answer within this is given up on.
+const PW_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The streams of the apps `matches` picks, AudioMosh's own left out.
 fn streams_of(matches: &[AppMatch]) -> Result<Vec<AppInfo>, ControlError> {
-    let apps = capture::list_apps().map_err(|e| ControlError::Backend(e.to_string()))?;
+    let apps = capture::linux::apps_within(PW_TIMEOUT)
+        .map_err(|e| ControlError::Backend(e.to_string()))?;
     let picked = selected(
         &apps,
         &CaptureTarget::Apps(matches.to_vec()),
@@ -64,12 +69,14 @@ pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
         Target::Apps(matches) => {
             players::for_apps(&all, &streams_of(matches)?, matches, &ProcFs, own)
         }
-        Target::Everything { except } => players::all_but(&all, &streams_of(except)?, &ProcFs, own),
+        Target::Everything { except } => {
+            players::all_but(&all, &streams_of(except)?, except, &ProcFs, own)
+        }
     };
     Ok(mpris::pause(&bus, &matched))
 }
 
-pub fn resume(paused: &Paused) -> Result<usize, ControlError> {
+pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {
     Ok(mpris::resume(&ZBus::session()?, paused))
 }
 
@@ -77,9 +84,12 @@ pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
     Ok(mpris::check(&ZBus::session()?, paused))
 }
 
-pub fn mute(target: &Target) -> Result<Muted, ControlError> {
+pub fn mute(
+    target: &Target,
+    record: &mut dyn FnMut(&Muted) -> bool,
+) -> Result<Muted, ControlError> {
     match target {
-        Target::Apps(matches) => mute::mute(&Pw, matches, std::process::id()),
+        Target::Apps(matches) => mute::mute(&Pw, matches, std::process::id(), record),
         Target::Everything { .. } => Err(ControlError::Unsupported),
     }
 }

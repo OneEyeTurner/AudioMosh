@@ -46,17 +46,28 @@ fn streams_of(
 }
 
 /// Mutes every stream of `apps` that is not muted. Streams the user muted already are noted as
-/// theirs, so an unmute leaves them muted.
-pub fn mute(mixer: &impl Mixer, apps: &[AppMatch], own_pid: u32) -> Result<Muted, ControlError> {
+/// theirs, so an unmute leaves them muted. `record` gets the plan before anything changes, and
+/// stops it by returning false.
+pub fn mute(
+    mixer: &impl Mixer,
+    apps: &[AppMatch],
+    own_pid: u32,
+    record: &mut dyn FnMut(&Muted) -> bool,
+) -> Result<Muted, ControlError> {
     let streams = streams_of(mixer, apps, own_pid)?;
     let (theirs, ours): (Vec<_>, Vec<_>) = streams.into_iter().partition(|(_, muted)| *muted);
-    let ours: Vec<u32> = ours.into_iter().map(|(n, _)| n).collect();
-    mixer.set_mute(&ours.iter().map(|&n| (n, true)).collect::<Vec<_>>())?;
-    Ok(Muted {
+    let muted = Muted {
         apps: apps.to_vec(),
-        ours,
+        ours: ours.into_iter().map(|(n, _)| n).collect(),
         theirs: theirs.into_iter().map(|(n, _)| n).collect(),
-    })
+    };
+    if !record(&muted) {
+        return Err(ControlError::Backend(
+            "the mute could not be recorded, so it did not happen".into(),
+        ));
+    }
+    mixer.set_mute(&muted.ours.iter().map(|&n| (n, true)).collect::<Vec<_>>())?;
+    Ok(muted)
 }
 
 /// Keeps `muted` in place: mutes the streams the app opened since and takes them as ours, since
@@ -310,7 +321,7 @@ mod tests {
             (2, "Spotify", true),
             (3, "Game", false),
         ]);
-        let muted = mute(&m, &spotify(), OWN).unwrap();
+        let muted = mute(&m, &spotify(), OWN, &mut |_| true).unwrap();
         assert_eq!(
             (muted.ours.as_slice(), muted.theirs.as_slice()),
             (&[1][..], &[2][..])
@@ -328,7 +339,7 @@ mod tests {
         m.streams
             .borrow_mut()
             .push((app(OWN, "Spotify", OWN), false));
-        let muted = mute(&m, &spotify(), OWN).unwrap();
+        let muted = mute(&m, &spotify(), OWN, &mut |_| true).unwrap();
         assert_eq!(muted.ours, [1]);
         assert!(!m.muted(OWN));
     }
@@ -336,7 +347,7 @@ mod tests {
     #[test]
     fn new_streams_are_muted_and_a_hand_unmute_releases() {
         let m = Fake::with(&[(1, "Spotify", false)]);
-        let mut muted = mute(&m, &spotify(), OWN).unwrap();
+        let mut muted = mute(&m, &spotify(), OWN, &mut |_| true).unwrap();
         // A new stream, and one WirePlumber muted with the app's stored mute.
         m.streams.borrow_mut().push((app(4, "Spotify", 4), false));
         m.streams.borrow_mut().push((app(5, "Spotify", 5), true));
@@ -351,6 +362,24 @@ mod tests {
         assert!(!check(&m, &mut muted, OWN).unwrap());
         assert_eq!(unmute(&m, &muted, OWN).unwrap(), 2);
         assert!(!m.muted(5));
+    }
+
+    #[test]
+    fn the_plan_is_recorded_first_and_a_failed_record_mutes_nothing() {
+        let m = Fake::with(&[(1, "Spotify", false), (2, "Spotify", true)]);
+        let mut seen = None;
+        let muted = mute(&m, &spotify(), OWN, &mut |plan| {
+            assert!(!m.muted(1), "muted before the record");
+            seen = Some(plan.clone());
+            true
+        })
+        .unwrap();
+        assert_eq!(seen, Some(muted));
+
+        let m = Fake::with(&[(1, "Spotify", false)]);
+        assert!(mute(&m, &spotify(), OWN, &mut |_| false).is_err());
+        assert!(!m.muted(1));
+        assert!(m.changes.borrow().is_empty());
     }
 
     #[test]

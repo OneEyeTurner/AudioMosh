@@ -77,6 +77,17 @@ pub struct Muted {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeResult {
+    /// Each player left to resume plays again.
+    Resumed,
+    /// None was left: the user resumed, stopped or quit each one.
+    Nothing,
+    /// These players are still paused, and did not answer or would not play. The others were
+    /// resumed or let go. Try these again.
+    Failed(Paused),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PauseResult {
     Paused(Paused),
     /// A player of the app was found, and none of them was playing.
@@ -94,9 +105,8 @@ pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     sys::pause(target)
 }
 
-/// Plays the players of `paused` that are still paused and still the same process. Returns how
-/// many it resumed.
-pub fn resume(paused: &Paused) -> Result<usize, ControlError> {
+/// Plays the players of `paused` that are still paused and still the same process.
+pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {
     sys::resume(paused)
 }
 
@@ -106,9 +116,14 @@ pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
     sys::check_paused(paused)
 }
 
-/// Mutes the target app's streams. Refuses a share of everything.
-pub fn mute(target: &Target) -> Result<Muted, ControlError> {
-    sys::mute(target)
+/// Mutes the target app's streams. Refuses a share of everything. Before anything changes,
+/// `record` gets the mute about to happen: the streams it mutes and those the user had muted
+/// already. When `record` returns false, nothing is muted.
+pub fn mute(
+    target: &Target,
+    record: &mut dyn FnMut(&Muted) -> bool,
+) -> Result<Muted, ControlError> {
+    sys::mute(target, record)
 }
 
 /// Mutes the streams the app opened since. Returns false when the user unmuted one that
