@@ -1,0 +1,104 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export type SourceKind = "apps" | "system" | "device" | "file";
+export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
+
+export interface SourceView { id: number; label: string; kind: SourceKind }
+export interface KeyView { member: number; source: number }
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null }
+export type ModeView =
+  | { kind: "open" }
+  | { kind: "elected" }
+  | { kind: "roundRobin"; turnMs: number }
+  | { kind: "queue" };
+export interface QueueView { id: number; owner: number; title: string; durationMs: number | null }
+export interface RoomView {
+  me: number;
+  host: number;
+  epoch: number;
+  mode: ModeView;
+  stage: KeyView | null;
+  members: MemberView[];
+  queue: QueueView[];
+}
+
+export interface AppInfo { defaultName: string; os: string; discordShare: boolean }
+export interface AppEntry { name: string; binary: string | null }
+export interface Joined { ticket: string; room: RoomView }
+export interface Resumed extends Joined {
+  listen: ListenMode;
+  volumes: { member: number; source: number; gain: number }[];
+}
+
+export interface AppPick { name: string; binary: string | null }
+
+export type ShareSpec =
+  | { kind: "apps"; apps: AppPick[] }
+  | { kind: "everything" }
+  | { kind: "device"; device: string | null }
+  | { kind: "tone"; hz: number };
+
+export type ListenMode = { kind: "stage" } | { kind: "solo"; member: number; source: number } | { kind: "mix" };
+
+export type Intent =
+  | { kind: "setMode"; mode: ModeKind; turnMs?: number }
+  | { kind: "takeStage"; member: number; source: number }
+  | { kind: "vote"; key: KeyView | null }
+  | { kind: "skip" }
+  | { kind: "removeQueued"; id: number };
+
+export interface StreamStats {
+  member: number; source: number; received: number; lost: number; late: number; underruns: number; errorMs: number;
+}
+export interface Drops { malformed: number; unpublished: number; rateLimited: number; sendFailed: number; localFull: number }
+export interface Stats { packetsSent: number; packetsReceived: number; underruns: number; streams: StreamStats[]; drops: Drops }
+
+export interface EndedEvent { reason: "left" | "kicked" | "disconnected"; detail: string }
+export interface ShareStoppedEvent { source: number; reason: string }
+
+/** Tauri rejects with a bare string; callers always get an Error. */
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    throw e instanceof Error ? e : new Error(String(e));
+  }
+}
+
+export const appInfo = () => call<AppInfo>("app_info");
+export const discordShare = () => call<boolean>("discord_share");
+export const listApps = () => call<AppEntry[]>("list_apps");
+export const listInputDevices = () => call<string[]>("list_input_devices");
+export const listOutputDevices = () => call<string[]>("list_output_devices");
+export const currentRoom = () => call<Resumed | null>("current_room");
+export const hostRoom = (name: string, output: string | null) => call<Joined>("host_room", { name, output });
+export const joinRoom = (ticket: string, name: string, output: string | null) =>
+  call<Joined>("join_room", { ticket, name, output });
+export const leaveRoom = () => call<void>("leave_room");
+export const share = (spec: ShareSpec, label: string) => call<number>("share", { spec, label });
+export const stopShare = (source: number) => call<void>("stop_share", { source });
+export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
+export const setVolume = (member: number, source: number, gain: number) =>
+  call<void>("set_volume", { member, source, gain });
+export const setOutput = (device: string | null) => call<void>("set_output", { device });
+export const roomIntent = (intent: Intent) => call<void>("room_intent", { intent });
+export const kick = (member: number) => call<void>("kick", { member });
+export const stats = () => call<Stats>("stats");
+
+export interface RoomEvents {
+  state(view: RoomView): void;
+  ended(e: EndedEvent): void;
+  rejected(message: string): void;
+  shareStopped(e: ShareStoppedEvent): void;
+}
+
+export async function subscribe(h: RoomEvents): Promise<() => void> {
+  const offs = await Promise.all([
+    listen<RoomView>("room://state", (e) => h.state(e.payload)),
+    listen<EndedEvent>("room://ended", (e) => h.ended(e.payload)),
+    listen<{ message: string }>("room://rejected", (e) => h.rejected(e.payload.message)),
+    listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
+  ]);
+  return () => offs.forEach((off) => off());
+}

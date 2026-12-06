@@ -1,8 +1,63 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod commands;
+#[cfg(debug_assertions)]
+mod e2e;
+mod view;
+
+use std::time::Duration;
+
+use tauri::{Manager, RunEvent};
+
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+
+/// `invoke_handler` replaces any earlier handler, so debug builds add their hooks to this one list.
+macro_rules! handler {
+    ($($extra:path),*) => {
+        tauri::generate_handler![
+            commands::app_info,
+            commands::discord_share,
+            commands::list_apps,
+            commands::list_input_devices,
+            commands::list_output_devices,
+            commands::current_room,
+            commands::host_room,
+            commands::join_room,
+            commands::leave_room,
+            commands::share,
+            commands::stop_share,
+            commands::set_listen,
+            commands::set_volume,
+            commands::set_output,
+            commands::room_intent,
+            commands::kick,
+            commands::stats,
+            $($extra),*
+        ]
+    };
+}
+
 fn main() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("error while running AudioMosh");
+    let builder = tauri::Builder::default().manage(commands::AppState::default());
+    #[cfg(debug_assertions)]
+    let builder = builder
+        .on_page_load(e2e::on_page_load)
+        .invoke_handler(handler![e2e::e2e_report]);
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(handler![]);
+
+    builder
+        .build(tauri::generate_context!())
+        .expect("error while building AudioMosh")
+        .run(|app, event| {
+            // Say goodbye to the room, so the host does not wait for an idle timeout. A host or
+            // join that is still connecting holds the room slot for up to 25 s, so give up early.
+            if let RunEvent::Exit = event {
+                let state = app.state::<commands::AppState>();
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(EXIT_WAIT, commands::close_room(&state)).await;
+                });
+            }
+        });
 }

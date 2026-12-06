@@ -1,32 +1,852 @@
-//! Not implemented yet. Every entry point reports `Unsupported` so the crate builds in CI.
+//! WASAPI process loopback, on build 20348 and later (Windows 11 and Windows Server 2022).
+//!
+//! `list_apps` reads the audio sessions of the default render endpoint. `open` activates one
+//! loopback `IAudioClient` per chosen process (its whole process tree), or a single one that
+//! excludes AudioMosh's own tree, and one thread drains them all into a `loopback::Mixer` that
+//! feeds the ring. Input devices are not here: `device` takes them through `cpal`.
+//!
+//! All the unsafe code of Windows capture is in this file.
 
-use super::{AppInfo, CaptureError, CaptureTarget};
-use std::sync::{Arc, atomic::AtomicU64};
+use super::convert::write_ring;
+use super::loopback::{self, Mixer, Session};
+use super::{AppInfo, CaptureError, CaptureTarget, selected};
+use rtrb::Producer;
+use std::collections::HashMap;
+use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use windows::Wdk::System::SystemServices::RtlGetVersion;
+use windows::Win32::Foundation::{
+    E_POINTER, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_FOUND, ERROR_TIMEOUT,
+    HANDLE, S_OK, WAIT_FAILED, WAIT_OBJECT_0,
+};
+use windows::Win32::Media::Audio::{
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
+    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, AudioSessionStateExpired,
+    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
+    IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDeviceEnumerator,
+    MMDeviceEnumerator, PROCESS_LOOPBACK_MODE, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+    WAVEFORMATEX, eMultimedia, eRender,
+};
+use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+};
+use windows::Win32::System::Com::{
+    BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+use windows::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
+};
+use windows::Win32::System::Variant::VT_BLOB;
+use windows::core::{HRESULT, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement, w};
 
-pub struct Handle;
+/// Process loopback needs this build, which is Windows Server 2022 and Windows 11 and later.
+const MIN_BUILD: u32 = 20_348;
+/// `WaitForMultipleObjects` waits on 64 handles at most, and each client has one event.
+const MAX_CLIENTS: usize = 64;
+/// Also bounds how late a stop is noticed.
+const POLL_MS: u32 = 20;
+const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(5);
 
-impl Handle {
-    pub fn is_running(&self) -> bool {
-        false
+fn step(what: &'static str) -> impl FnOnce(windows::core::Error) -> CaptureError {
+    move |e| CaptureError::Backend(format!("{what}: {e}"))
+}
+
+/// Declare it before any COM object on the thread: `CoUninitialize` unloads the thread's COM
+/// DLLs, so objects must be released first.
+struct Com(PhantomData<*const ()>);
+
+impl Com {
+    fn init() -> Result<Com, CaptureError> {
+        // SAFETY: no pointers are passed. `Drop` pairs this call with `CoUninitialize` on the
+        // same thread, because `Com` is not `Send`.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .map_err(step("initialize COM"))?;
+        Ok(Com(PhantomData))
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        // SAFETY: `init` succeeded on this thread.
+        unsafe { CoUninitialize() }
+    }
+}
+
+/// Registers the thread with the multimedia scheduler. A loopback client buffers about 30 ms in
+/// event mode, so a thread that a busy CPU holds off longer loses audio.
+struct Boost(HANDLE);
+
+impl Boost {
+    fn new() -> Option<Boost> {
+        let mut task = 0u32;
+        // SAFETY: `task` is valid for the call, and `Drop` reverts the handle it returns.
+        unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }
+            .ok()
+            .map(Boost)
+    }
+}
+
+impl Drop for Boost {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `AvSetMmThreadCharacteristicsW` on this thread.
+        let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
+    }
+}
+
+fn check_version() -> Result<(), CaptureError> {
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a valid OSVERSIONINFOW with its size set, which RtlGetVersion fills in.
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status.is_ok() && info.dwBuildNumber < MIN_BUILD {
+        return Err(CaptureError::OsTooOld(
+            "Windows 11, or Windows Server 2022 build 20348 or later",
+        ));
+    }
+    Ok(())
+}
+
+/// # Safety
+/// `p` is null or a string from `CoTaskMemAlloc` that nothing else frees.
+unsafe fn take_string(p: PWSTR) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    // SAFETY: the caller's contract: `p` is a NUL-terminated string that is ours to free.
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0.cast_const().cast()));
+        s
+    }
+}
+
+fn image_path(pid: u32) -> Option<String> {
+    // SAFETY: the handle is ours and `Owned` closes it. `buf` and `len` describe the same
+    // 1024 `u16`s, and the call writes at most `len` of them and sets `len` to the count.
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        QueryFullProcessImageNameW(
+            *process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+fn session(list: &IAudioSessionEnumerator, i: i32) -> Option<Session> {
+    // SAFETY: COM is initialized on this thread, `list` is a live enumerator, and each method
+    // is called on an interface it returned. GetDisplayName's string is ours to free.
+    let (pid, display_name) = unsafe {
+        let control = list.GetSession(i).ok()?;
+        if control.GetState().ok()? == AudioSessionStateExpired {
+            return None;
+        }
+        let control2: IAudioSessionControl2 = control.cast().ok()?;
+        if control2.IsSystemSoundsSession() == S_OK {
+            return None;
+        }
+        (
+            control2.GetProcessId().ok()?,
+            take_string(control.GetDisplayName().ok()?),
+        )
+    };
+    Some(Session {
+        pid,
+        display_name,
+        exe: image_path(pid),
+    })
+}
+
+// shortcut: lists only the default render device's sessions, though process loopback captures
+// any device; enumerate every render endpoint if apps on other devices go missing.
+fn sessions(_com: &Com) -> Result<Vec<Session>, CaptureError> {
+    // SAFETY: `_com` has COM initialized on this thread, and each method is called on an
+    // interface it returned.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None::<&IUnknown>, CLSCTX_ALL)
+                .map_err(step("create the device enumerator"))?;
+        let device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+            Ok(device) => device,
+            // No output device, or the audio service is not running: nothing is playing.
+            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => return Ok(Vec::new()),
+            Err(e) => return Err(step("find the default output device")(e)),
+        };
+        let manager: IAudioSessionManager2 = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(step("open the session manager"))?;
+        let list = manager
+            .GetSessionEnumerator()
+            .map_err(step("list the sessions"))?;
+        let count = list.GetCount().map_err(step("count the sessions"))?;
+        Ok((0..count).filter_map(|i| session(&list, i)).collect())
     }
 }
 
 pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
-    Err(CaptureError::Unsupported)
+    check_version()?;
+    let own = std::process::id();
+    // A thread of its own, because the caller's may be an STA, and COM refuses to switch it.
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let com = Com::init()?;
+            sessions(&com).map(|ss| loopback::apps(&ss, own))
+        })
+        .join()
+    })
+    .unwrap_or_else(|_| {
+        Err(CaptureError::Backend(
+            "listing the sessions panicked".into(),
+        ))
+    })
 }
 
-pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
-    Err(CaptureError::Unsupported)
+/// There is no known way to see a Discord screen share on Windows.
+pub fn discord_share_active() -> Result<bool, CaptureError> {
+    Ok(false)
+}
+
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct Activated(mpsc::Sender<()>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(
+        &self,
+        _operation: Ref<IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+/// A process-loopback client has no mix format, so the caller must initialize it with an
+/// explicit one.
+fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> windows::core::Result<IAudioClient> {
+    let mut params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: pid,
+                ProcessLoopbackMode: mode,
+            },
+        },
+    });
+    // A blob that points at `params`. It is never dropped: dropping a PROPVARIANT frees its
+    // blob, and `params` is not COM's to free.
+    let variant = Box::new(ManuallyDrop::new(PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_BLOB,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: PROPVARIANT_0_0_0 {
+                    blob: BLOB {
+                        cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                        pBlobData: (&raw mut *params).cast::<u8>(),
+                    },
+                },
+            }),
+        },
+    }));
+    let (tx, rx) = mpsc::channel();
+    let handler: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
+    // SAFETY: `params` and `variant` are on the heap and outlive Windows' use of them: they are
+    // freed only after the call fails or Windows calls back, and never if it does not call back
+    // in time. `handler` is a live COM object.
+    let operation = unsafe {
+        ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some(std::ptr::from_ref(&**variant)),
+            &handler,
+        )?
+    };
+    if rx.recv_timeout(ACTIVATE_TIMEOUT).is_err() {
+        // Windows may still read them.
+        std::mem::forget((params, variant));
+        return Err(windows::core::Error::from(ERROR_TIMEOUT.to_hresult()));
+    }
+    let mut result = HRESULT(0);
+    let mut client: Option<IUnknown> = None;
+    // SAFETY: both out pointers are valid for the call.
+    unsafe { operation.GetActivateResult(&mut result, &mut client)? };
+    result.ok()?;
+    client
+        .ok_or_else(|| windows::core::Error::from(E_POINTER))?
+        .cast::<IAudioClient>()
+}
+
+/// A started loopback client of 48 kHz stereo `f32`, and the event it signals.
+fn connect(
+    pid: u32,
+    mode: PROCESS_LOOPBACK_MODE,
+) -> Result<(IAudioClient, IAudioCaptureClient, Owned<HANDLE>), CaptureError> {
+    // SAFETY: the event is an open handle that `Owned` closes. It is created before `audio`, so
+    // it is closed after `audio` is released, here and in `Client` (field order).
+    let event = unsafe {
+        Owned::new(
+            CreateEventW(None, false, false, PCWSTR::null()).map_err(step("create an event"))?,
+        )
+    };
+    let audio = activate(pid, mode).map_err(step("activate process loopback"))?;
+    let format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+        nChannels: 2,
+        nSamplesPerSec: 48_000,
+        nAvgBytesPerSec: 48_000 * 8,
+        nBlockAlign: 8,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    };
+    // SAFETY: COM is initialized on this thread, and `format` is valid for the call.
+    let capture = unsafe {
+        // Event-driven shared mode takes no buffer length or period: the engine picks them.
+        audio
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK
+                    | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                    | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                    | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                0,
+                0,
+                &format,
+                None,
+            )
+            .map_err(step("initialize the loopback client"))?;
+        audio
+            .SetEventHandle(*event)
+            .map_err(step("set the event"))?;
+        let capture = audio
+            .GetService::<IAudioCaptureClient>()
+            .map_err(step("get the capture client"))?;
+        audio.Start().map_err(step("start the capture"))?;
+        capture
+    };
+    Ok((audio, capture, event))
+}
+
+fn exited(process: &Owned<HANDLE>) -> bool {
+    // SAFETY: the handle is open as long as `process` is.
+    WAIT_OBJECT_0 == unsafe { WaitForSingleObject(**process, 0) }
+}
+
+struct Client {
+    audio: IAudioClient,
+    capture: IAudioCaptureClient,
+    event: Owned<HANDLE>,
+    process: Option<Owned<HANDLE>>,
+    ended: bool,
+}
+
+impl Client {
+    /// `None` when process `pid` has exited, so there is nothing of it to capture.
+    fn start(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<Option<Client>, CaptureError> {
+        // Opened first, so the pid cannot pass to a new process before the capture starts.
+        let process = if mode == PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE {
+            // SAFETY: the handle is ours and `Owned` closes it.
+            match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).map(|h| Owned::new(h)) } {
+                Ok(process) => Some(process),
+                Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(None),
+                Err(e) => return Err(step("open the app's process")(e)),
+            }
+        } else {
+            None
+        };
+        match connect(pid, mode) {
+            Ok((audio, capture, event)) => Ok(Some(Client {
+                audio,
+                capture,
+                event,
+                process,
+                ended: false,
+            })),
+            Err(_) if process.as_ref().is_some_and(exited) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn drain(&mut self, out: &mut Vec<f32>) -> windows::core::Result<()> {
+        // SAFETY: GetBuffer hands out `frames` frames of 8 bytes each, valid until the matching
+        // ReleaseBuffer. A silent packet's bytes are undefined, so they are never read.
+        unsafe {
+            while self.capture.GetNextPacketSize()? > 0 {
+                let mut data = std::ptr::null_mut();
+                let (mut frames, mut flags) = (0u32, 0u32);
+                self.capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                let frames_len = frames as usize;
+                if data.is_null() || flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
+                    out.resize(out.len() + frames_len * 2, 0.0);
+                } else {
+                    let bytes = std::slice::from_raw_parts(data, frames_len * 8);
+                    out.extend(
+                        bytes
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|b| f32::from_le_bytes(*b)),
+                    );
+                }
+                self.capture.ReleaseBuffer(frames)?;
+                if frames == 0 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn process_exited(&self) -> bool {
+        self.process.as_ref().is_some_and(exited)
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // SAFETY: COM is initialized on this thread, the one that created the client.
+        let _ = unsafe { self.audio.Stop() };
+    }
+}
+
+fn parents() -> Result<HashMap<u32, u32>, CaptureError> {
+    // SAFETY: the snapshot handle is ours and `Owned` closes it. `entry` is a PROCESSENTRY32W
+    // with its size set, which both calls fill in.
+    unsafe {
+        let snapshot = Owned::new(
+            CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(step("list the processes"))?,
+        );
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        Process32FirstW(*snapshot, &mut entry).map_err(step("read the process list"))?;
+        let mut parents = HashMap::new();
+        loop {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            // A partial map could miss an ancestor of AudioMosh and let it be captured.
+            match Process32NextW(*snapshot, &mut entry) {
+                Ok(()) => {}
+                Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(parents),
+                Err(e) => return Err(step("read the process list")(e)),
+            }
+        }
+    }
+}
+
+fn jobs(
+    com: &Com,
+    target: &CaptureTarget,
+) -> Result<Vec<(u32, PROCESS_LOOPBACK_MODE)>, CaptureError> {
+    let own = std::process::id();
+    // Windows excludes one process tree at most, so Discord stays in.
+    if let CaptureTarget::EverythingExcept(_) = target {
+        return Ok(vec![(
+            own,
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+        )]);
+    }
+    let picked = selected(&loopback::apps(&sessions(com)?, own), target, own);
+    let roots = loopback::roots(&picked, &parents()?, own);
+    if roots.is_empty() {
+        return Err(CaptureError::Backend(if picked.is_empty() {
+            "no app that plays audio matches, and apps that start later are not followed".into()
+        } else {
+            "every app that matches is left out: an ancestor of AudioMosh, such as the terminal \
+             that started it, would capture AudioMosh's own playback"
+                .into()
+        }));
+    }
+    if roots.len() > MAX_CLIENTS {
+        return Err(CaptureError::Backend(format!(
+            "shortcut: at most {MAX_CLIENTS} apps at once, because one thread waits on one event each; give each its own thread to go past WaitForMultipleObjects' limit"
+        )));
+    }
+    Ok(roots
+        .into_iter()
+        .map(|pid| (pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE))
+        .collect())
+}
+
+fn capture(
+    clients: &mut [Client],
+    ring: &mut Producer<f32>,
+    dropped: &AtomicU64,
+    stop: &AtomicBool,
+) {
+    let events: Vec<HANDLE> = clients.iter().map(|c| *c.event).collect();
+    let (start, mut mixer) = (Instant::now(), Mixer::new(clients.len()));
+    let (mut packet, mut mixed) = (Vec::new(), Vec::new());
+    while !stop.load(Ordering::Relaxed) {
+        // SAFETY: `events` holds open event handles that `clients` owns and keeps open.
+        if unsafe { WaitForMultipleObjects(&events, false, POLL_MS) } == WAIT_FAILED {
+            break;
+        }
+        let now = start.elapsed().as_millis() as u64;
+        for (i, client) in clients.iter_mut().enumerate().filter(|(_, c)| !c.ended) {
+            packet.clear();
+            let drained = client.drain(&mut packet);
+            mixer.push(i, &packet, now);
+            if drained.is_err() || client.process_exited() {
+                client.ended = true;
+                mixer.end(i);
+            }
+        }
+        mixer.mix(now, &mut mixed);
+        write_ring(ring, dropped, &mixed);
+        mixed.clear();
+        if clients.iter().all(|c| c.ended) {
+            break;
+        }
+    }
+}
+
+fn run(
+    target: &CaptureTarget,
+    mut ring: Producer<f32>,
+    dropped: &AtomicU64,
+    stop: &AtomicBool,
+    ready: &mpsc::Sender<Result<(), CaptureError>>,
+) -> Result<(), CaptureError> {
+    let com = Com::init()?;
+    let _boost = Boost::new();
+    let mut clients = Vec::new();
+    for (pid, mode) in jobs(&com, target)? {
+        if let Some(client) = Client::start(pid, mode)? {
+            clients.push(client);
+        }
+    }
+    if clients.is_empty() {
+        return Err(CaptureError::Backend(
+            "every matching app quit before its capture started".into(),
+        ));
+    }
+    let _ = ready.send(Ok(()));
+    capture(&mut clients, &mut ring, dropped, stop);
+    Ok(())
+}
+
+pub struct Handle {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    pub fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 pub fn open(
-    _target: CaptureTarget,
-    _ring: rtrb::Producer<f32>,
-    _dropped: Arc<AtomicU64>,
+    target: CaptureTarget,
+    ring: Producer<f32>,
+    dropped: Arc<AtomicU64>,
 ) -> Result<Handle, CaptureError> {
-    Err(CaptureError::Unsupported)
+    check_version()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("mosh-capture".into())
+        .spawn({
+            let stop = stop.clone();
+            move || {
+                if let Err(e) = run(&target, ring, &dropped, &stop, &ready_tx) {
+                    let _ = ready_tx.send(Err(e));
+                }
+            }
+        })
+        .map_err(|e| CaptureError::Backend(e.to_string()))?;
+    let handle = Handle {
+        stop,
+        thread: Some(thread),
+    };
+    ready_rx
+        .recv()
+        .map_err(|_| CaptureError::Backend("capture thread exited".into()))??;
+    Ok(handle)
 }
 
-pub fn discord_share_active() -> Result<bool, CaptureError> {
-    Ok(false)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_apps_does_not_panic_and_never_lists_audiomosh_or_system_sounds() {
+        // A CI runner has no sound card, so an empty list or an error is as good as a list.
+        if let Ok(apps) = list_apps() {
+            let own = std::process::id();
+            assert!(apps.iter().all(|a| a.pid != Some(own) && a.pid != Some(0)));
+        }
+    }
+
+    #[test]
+    fn everything_except_excludes_exactly_our_own_tree() {
+        let t = CaptureTarget::EverythingExcept(super::super::default_exclusions());
+        assert_eq!(
+            jobs(&Com::init().unwrap(), &t).unwrap(),
+            [(
+                std::process::id(),
+                PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+            )]
+        );
+    }
+
+    #[test]
+    fn our_own_parent_is_in_the_process_list() {
+        let parents = parents().unwrap();
+        let ours = parents[&std::process::id()];
+        assert!(parents.contains_key(&ours), "parent {ours} is not listed");
+    }
+
+    /// Process loopback streams even when nothing plays, so this runs on a CI runner with no
+    /// sound card. A real tone is the `live` tests' job.
+    #[test]
+    fn everything_except_audiomosh_streams_and_stops_on_drop() {
+        let target = CaptureTarget::EverythingExcept(super::super::default_exclusions());
+        let mut cap = match super::super::open(target) {
+            Ok(cap) => cap,
+            Err(CaptureError::OsTooOld(_)) => return,
+            Err(e) => panic!("{e}"),
+        };
+        let (mut got, end) = (Vec::new(), Instant::now() + Duration::from_secs(5));
+        while got.len() < 48_000 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+            cap.read(&mut got);
+        }
+        assert!(got.len() >= 48_000, "only {} samples", got.len());
+        assert!(cap.is_running());
+        assert_eq!(cap.dropped(), 0);
+        let dropping = Instant::now();
+        drop(cap);
+        assert!(dropping.elapsed() < Duration::from_secs(2));
+    }
+
+    mod live {
+        use super::super::super::{AppMatch, CaptureTarget, open};
+        use super::super::list_apps;
+        use crate::codec::testutil::{left, peak};
+        use std::process::{Child, Command};
+        use std::time::{Duration, Instant};
+
+        fn tone_wav(hz: f64) -> Vec<u8> {
+            let frames = 48_000u32 * 10;
+            let data_len = frames * 4;
+            let mut wav = Vec::new();
+            wav.extend(b"RIFF");
+            wav.extend((36 + data_len).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            wav.extend([1, 0, 2, 0]); // PCM, stereo
+            wav.extend(48_000u32.to_le_bytes());
+            wav.extend((48_000u32 * 4).to_le_bytes());
+            wav.extend([4, 0, 16, 0]);
+            wav.extend(b"data");
+            wav.extend(data_len.to_le_bytes());
+            for i in 0..frames {
+                let s = ((f64::from(i) * hz * std::f64::consts::TAU / 48_000.0).sin()
+                    * 0.5
+                    * 32_767.0) as i16;
+                wav.extend(s.to_le_bytes());
+                wav.extend(s.to_le_bytes());
+            }
+            wav
+        }
+
+        fn quoted(s: &str) -> String {
+            format!("'{}'", s.replace('\'', "''"))
+        }
+
+        fn powershell(script: &str) -> Command {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+            c
+        }
+
+        /// A PowerShell script that plays `hz` for 10 s.
+        fn player(hz: f64) -> String {
+            let path = std::env::temp_dir().join(format!("audiomosh-p10-{hz}.wav"));
+            std::fs::write(&path, tone_wav(hz)).unwrap();
+            format!(
+                "(New-Object System.Media.SoundPlayer {}).PlaySync()",
+                quoted(&path.display().to_string())
+            )
+        }
+
+        /// Players in AudioMosh's process tree are its children. WMI starts the others, so their
+        /// parent is WmiPrvSE.
+        struct Players {
+            ours: Vec<Child>,
+            outside: Vec<u32>,
+        }
+
+        impl Players {
+            fn start(ours: &[f64], outside: &[f64]) -> Self {
+                let mut players = Players {
+                    ours: Vec::new(),
+                    outside: Vec::new(),
+                };
+                for &hz in ours {
+                    players
+                        .ours
+                        .push(powershell(&player(hz)).spawn().expect("powershell"));
+                }
+                for &hz in outside {
+                    let create = format!(
+                        "$e = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes({})); \
+                         $r = Invoke-CimMethod Win32_Process -MethodName Create -Arguments \
+                         @{{CommandLine = $PSHOME + '\\powershell.exe -NoProfile -NonInteractive \
+                         -EncodedCommand ' + $e}}; '' + $r.ReturnValue + ' ' + $r.ProcessId",
+                        quoted(&player(hz))
+                    );
+                    let out = powershell(&create).output().expect("powershell");
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    match text.split_whitespace().collect::<Vec<_>>()[..] {
+                        ["0", pid] => players.outside.push(pid.parse().unwrap()),
+                        _ => panic!(
+                            "Win32_Process.Create failed: {text} {}",
+                            String::from_utf8_lossy(&out.stderr)
+                        ),
+                    }
+                }
+                let end = Instant::now() + Duration::from_secs(15);
+                loop {
+                    let apps = list_apps().unwrap();
+                    let sessions = apps
+                        .iter()
+                        .filter(|a| a.binary.as_deref() == Some("powershell"))
+                        .count();
+                    println!("{sessions} powershell sessions among {apps:?}");
+                    if sessions >= ours.len() + outside.len() {
+                        return players;
+                    }
+                    assert!(Instant::now() < end, "powershell never played a sound");
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        }
+
+        impl Drop for Players {
+            fn drop(&mut self) {
+                for p in &mut self.ours {
+                    let _ = p.kill();
+                    let _ = p.wait();
+                }
+                for pid in &self.outside {
+                    let _ = Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/F"])
+                        .output();
+                }
+            }
+        }
+
+        /// The pitch and level heard near each tone, ours first. `None` without `MOSH_TEST_TONE`.
+        fn hear(target: CaptureTarget, ours: &[f64], outside: &[f64]) -> Option<Vec<(f64, f64)>> {
+            if std::env::var_os("MOSH_TEST_TONE").is_none() {
+                println!("skipped: set MOSH_TEST_TONE=1 to play the test tones");
+                return None;
+            }
+            let _players = Players::start(ours, outside);
+            let mut cap = open(target).unwrap();
+            let (mut all, start) = (Vec::new(), Instant::now());
+            let end = start + Duration::from_secs(10);
+            while all.len() < 48_000 * 2 * 3 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+                cap.read(&mut all);
+            }
+            println!(
+                "{} samples in {:?}, dropped {}, running {}",
+                all.len(),
+                start.elapsed(),
+                cap.dropped(),
+                cap.is_running()
+            );
+            assert!(all.len() >= 48_000 * 2 * 3, "only {} samples", all.len());
+            let mono = left(&all[48_000..48_000 * 2 * 3]);
+            let heard: Vec<_> = ours
+                .iter()
+                .chain(outside)
+                .map(|hz| peak(&mono, 48_000.0, hz - 4.0, hz + 4.0))
+                .collect();
+            for (tone, (hz, amp)) in ours.iter().chain(outside).zip(&heard) {
+                println!("{tone} Hz tone: heard {hz:.1} Hz at {amp:.3}");
+            }
+            Some(heard)
+        }
+
+        fn assert_heard(tones: &[f64], heard: &[(f64, f64)]) {
+            for (tone, (hz, amp)) in tones.iter().zip(heard) {
+                assert!(
+                    (hz - tone).abs() <= 1.0 && *amp > 0.05,
+                    "{tone} Hz: {hz} Hz at {amp}"
+                );
+            }
+        }
+
+        #[test]
+        #[ignore = "plays tones aloud: stop any screen share with audio, then run with MOSH_TEST_TONE=1 and -- --ignored --test-threads=1"]
+        fn captures_one_app_by_its_binary() {
+            let target = CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]);
+            let Some(heard) = hear(target, &[440.0], &[]) else {
+                return;
+            };
+            assert_heard(&[440.0], &heard);
+        }
+
+        #[test]
+        #[ignore = "plays tones aloud: stop any screen share with audio, then run with MOSH_TEST_TONE=1 and -- --ignored --test-threads=1"]
+        fn everything_except_audiomosh_leaves_out_its_child_and_hears_another_app() {
+            let target = CaptureTarget::EverythingExcept(vec![]);
+            let Some(heard) = hear(target, &[440.0], &[660.0]) else {
+                return;
+            };
+            let (_, child) = heard[0];
+            assert!(child < 0.01, "captured AudioMosh's own child at {child}");
+            assert_heard(&[660.0], &heard[1..]);
+        }
+
+        #[test]
+        #[ignore = "plays tones aloud: stop any screen share with audio, then run with MOSH_TEST_TONE=1 and -- --ignored --test-threads=1"]
+        fn mixes_two_apps() {
+            let target = CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]);
+            let Some(heard) = hear(target, &[440.0, 660.0], &[]) else {
+                return;
+            };
+            assert_heard(&[440.0, 660.0], &heard);
+        }
+    }
 }

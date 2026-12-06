@@ -70,10 +70,6 @@ pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
         .collect())
 }
 
-pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
-    Err(CaptureError::Unsupported)
-}
-
 /// There is no way to tell on macOS.
 pub fn discord_share_active() -> Result<bool, CaptureError> {
     Ok(false)

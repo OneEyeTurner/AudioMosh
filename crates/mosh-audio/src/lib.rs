@@ -4,4 +4,5 @@ pub mod capture;
 pub mod codec;
 pub mod playback;
 pub mod receive;
+mod resample;
 pub mod send;

@@ -11,3 +11,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+mosh-core.workspace = true
+mosh-audio.workspace = true
+mosh-engine.workspace = true
+serde.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+serde_json = "1"

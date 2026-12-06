@@ -5,8 +5,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(any(not(target_os = "linux"), test))]
+mod convert;
+#[cfg(not(target_os = "linux"))]
+mod device;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "windows", test))]
+mod loopback;
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(target_os = "macos")]
@@ -20,7 +26,7 @@ use macos as sys;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-use windows as sys;
+use self::windows as sys;
 
 /// 500 ms of interleaved stereo at 48 kHz.
 const RING_SAMPLES: usize = 48_000;
@@ -29,6 +35,8 @@ const RING_SAMPLES: usize = 48_000;
 pub enum CaptureError {
     #[error("audio capture is not implemented on this platform yet")]
     Unsupported,
+    #[error("app capture needs {0}")]
+    OsTooOld(&'static str),
     #[error("no input device named {0:?}")]
     DeviceNotFound(String),
     #[error("audio backend: {0}")]
@@ -83,8 +91,9 @@ pub fn default_exclusions() -> Vec<AppMatch> {
         .into()
 }
 
-/// Node ids of the apps `target` selects. Never includes a node of `own_pid`, so AudioMosh
-/// cannot capture its own playback in any mode.
+/// Node ids of the apps `target` selects. Never includes a node of `own_pid`. Where a node is
+/// one stream, as on Linux, that keeps AudioMosh's own playback out. On Windows a node is a
+/// whole process tree, so `loopback::roots` also drops AudioMosh's ancestors.
 pub fn selected(nodes: &[AppInfo], target: &CaptureTarget, own_pid: u32) -> Vec<u32> {
     let hit = |n: &AppInfo, ms: &[AppMatch]| ms.iter().any(|m| m.matches(n));
     nodes
@@ -115,14 +124,29 @@ pub fn discord_share_active() -> bool {
     sys::discord_share_active().unwrap_or(true)
 }
 
+/// On macOS and Windows these are the IDs that `playback::list_output_devices` uses, and `open`
+/// takes them in `CaptureTarget::Device`.
 pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
-    sys::list_input_devices()
+    #[cfg(target_os = "linux")]
+    {
+        sys::list_input_devices()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        device::list_input_devices()
+    }
 }
 
 pub fn open(target: CaptureTarget) -> Result<Capture, CaptureError> {
     let (producer, rx) = rtrb::RingBuffer::new(RING_SAMPLES);
     let dropped = Arc::new(AtomicU64::new(0));
-    let handle = sys::open(target, producer, dropped.clone())?;
+    let handle = match target {
+        #[cfg(not(target_os = "linux"))]
+        CaptureTarget::Device(name) => {
+            Handle::Device(device::open(name.as_deref(), producer, dropped.clone())?)
+        }
+        target => Handle::Sys(sys::open(target, producer, dropped.clone())?),
+    };
     Ok(Capture {
         rx,
         dropped,
@@ -130,11 +154,27 @@ pub fn open(target: CaptureTarget) -> Result<Capture, CaptureError> {
     })
 }
 
+enum Handle {
+    Sys(sys::Handle),
+    #[cfg(not(target_os = "linux"))]
+    Device(device::Handle),
+}
+
+impl Handle {
+    fn is_running(&self) -> bool {
+        match self {
+            Handle::Sys(h) => h.is_running(),
+            #[cfg(not(target_os = "linux"))]
+            Handle::Device(h) => h.is_running(),
+        }
+    }
+}
+
 /// A running capture. Dropping it stops the capture and removes every link it made.
 pub struct Capture {
     rx: rtrb::Consumer<f32>,
     dropped: Arc<AtomicU64>,
-    handle: sys::Handle,
+    handle: Handle,
 }
 
 impl Capture {
@@ -159,7 +199,7 @@ impl Capture {
         self.handle.is_running()
     }
 
-    /// Samples (not frames) discarded because the ring was full.
+    /// Samples (not frames) discarded because the ring was full or a resample failed.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
