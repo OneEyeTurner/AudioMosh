@@ -18,7 +18,7 @@ use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 
-use crate::view::{KeyView, ModeName, RoomView, room_view};
+use crate::view::{KeyView, ModeName, RoomView, reject_text, room_view};
 
 const MAX_TEXT: usize = 256;
 const MAX_APPS: usize = 64;
@@ -30,9 +30,10 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
 }
 
-/// The room the user is in. One at a time.
 pub struct Active {
     session: Arc<Session>,
+    /// The ticket this room was hosted or joined with, so a reloaded UI can show it again.
+    ticket: String,
     /// Serializes `share` and `stop_share`, so two shares never pick the same source id.
     share_lock: Arc<Mutex<()>>,
     tasks: Vec<JoinHandle<()>>,
@@ -47,7 +48,6 @@ async fn current(state: &AppState) -> Res<(Arc<Session>, Arc<Mutex<()>>)> {
     Ok((a.session.clone(), a.share_lock.clone()))
 }
 
-/// Runs a blocking audio call off the async threads.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res<T> {
     spawn_blocking(f).await.map_err(err)
 }
@@ -59,8 +59,6 @@ fn text(what: &str, s: &str) -> Res<()> {
     Ok(())
 }
 
-/// The output for `device`. Debug builds let `MOSH_E2E_OUTPUT` replace it, so a script can hear
-/// without a device.
 fn output(device: Option<String>) -> Res<Output> {
     #[cfg(debug_assertions)]
     if let Some(o) = crate::e2e::output_override()? {
@@ -81,8 +79,6 @@ fn name(name: &str) -> Res<String> {
     }
     Ok(name.to_owned())
 }
-
-// ---- app and devices ----
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,7 +123,7 @@ fn capture_err(e: CaptureError) -> String {
     }
 }
 
-/// One entry per app name: an app with several output streams lists once.
+/// An app with several output streams would otherwise list once per stream.
 fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
     let mut out: Vec<AppEntry> = Vec::new();
     for a in apps {
@@ -159,8 +155,6 @@ pub async fn list_output_devices() -> Res<Vec<String>> {
     blocking(playback::list_output_devices).await?.map_err(err)
 }
 
-// ---- joining and leaving ----
-
 #[derive(Serialize)]
 pub struct Joined {
     ticket: String,
@@ -188,24 +182,25 @@ async fn endpoint(app: &AppHandle) -> Res<mosh_engine::Endpoint> {
     bind(key, Relays::Default).await.map_err(err)
 }
 
-/// Starts the session on `room`, forwards its changes to the UI and stores it as the active room.
 async fn enter(
     app: &AppHandle,
     slot: &mut Option<Active>,
     room: Room,
+    ticket: String,
     device: Option<String>,
-) -> Res<RoomView> {
+) -> Res<Joined> {
     let out = output(device)?;
     let me = room.me();
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
-    let view = room_view(&session.room().state().borrow(), me);
+    let room = room_view(&session.room().state().borrow(), me);
     let tasks = forward(app, &session);
     *slot = Some(Active {
         session,
+        ticket: ticket.clone(),
         share_lock: Arc::default(),
         tasks,
     });
-    Ok(view)
+    Ok(Joined { ticket, room })
 }
 
 #[tauri::command]
@@ -221,11 +216,7 @@ pub async fn host_room(
         return Err("You are already in a room.".into());
     }
     let (room, ticket) = Room::host(endpoint(&app).await?, name).await.map_err(err)?;
-    let room = enter(&app, &mut slot, room, output).await?;
-    Ok(Joined {
-        ticket: ticket.to_string(),
-        room,
-    })
+    enter(&app, &mut slot, room, ticket.to_string(), output).await
 }
 
 #[tauri::command]
@@ -237,7 +228,7 @@ pub async fn join_room(
     output: Option<String>,
 ) -> Res<Joined> {
     let name = self::name(&name)?;
-    // The parse error names no part of the ticket, so a typo never echoes it.
+    // A fixed message, so no part of the ticket, which carries the room secret, reaches the UI.
     let parsed: RoomTicket = ticket
         .trim()
         .parse()
@@ -249,14 +240,50 @@ pub async fn join_room(
     let room = Room::join(endpoint(&app).await?, &parsed, name)
         .await
         .map_err(err)?;
-    let room = enter(&app, &mut slot, room, output).await?;
-    Ok(Joined {
-        ticket: parsed.to_string(),
-        room,
-    })
+    enter(&app, &mut slot, room, parsed.to_string(), output).await
 }
 
-/// Stops the forwarders and leaves the room.
+#[derive(Serialize)]
+struct VolumeView {
+    member: u8,
+    source: u8,
+    gain: f32,
+}
+
+/// What a reloaded UI needs to pick the room up again.
+#[derive(Serialize)]
+pub struct Resumed {
+    #[serde(flatten)]
+    joined: Joined,
+    listen: ListenSpec,
+    volumes: Vec<VolumeView>,
+}
+
+#[tauri::command]
+pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
+    let slot = state.0.lock().await;
+    let Some(a) = slot.as_ref() else {
+        return Ok(None);
+    };
+    let s = &a.session;
+    Ok(Some(Resumed {
+        joined: Joined {
+            ticket: a.ticket.clone(),
+            room: room_view(&s.room().state().borrow(), s.room().me()),
+        },
+        listen: s.listening().into(),
+        volumes: s
+            .gains()
+            .into_iter()
+            .map(|(k, gain)| VolumeView {
+                member: k.member.0,
+                source: k.source.0,
+                gain,
+            })
+            .collect(),
+    }))
+}
+
 async fn close_active(a: Active) {
     for t in &a.tasks {
         t.abort();
@@ -264,10 +291,7 @@ async fn close_active(a: Active) {
     for t in a.tasks {
         let _ = t.await;
     }
-    // A command that still holds the session keeps it, and dropping the last handle tears it down.
-    if let Ok(s) = Arc::try_unwrap(a.session) {
-        s.close().await;
-    }
+    Session::close_shared(a.session).await;
 }
 
 pub async fn close_room(state: &AppState) {
@@ -296,7 +320,7 @@ pub async fn leave_room(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     Ok(())
 }
 
-/// The room ended without the user asking: drop it, then tell the UI.
+/// Acts only while `session` still holds the slot, so a room the user already left never ends twice.
 async fn room_ended(app: &AppHandle, session: &Arc<Session>, reason: &'static str, detail: String) {
     let state = app.state::<AppState>();
     let taken = {
@@ -309,7 +333,7 @@ async fn room_ended(app: &AppHandle, session: &Arc<Session>, reason: &'static st
     };
     if let Some(a) = taken {
         let _ = app.emit("room://ended", Ended { reason, detail });
-        // This task is one of `a.tasks`, so another one waits for it.
+        // `close_active` aborts and awaits `a.tasks`, this task among them, so it runs on its own task.
         spawn(close_active(a));
     }
 }
@@ -349,7 +373,7 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
                         let _ = app.emit(
                             "room://rejected",
                             Rejected {
-                                message: r.to_string(),
+                                message: reject_text(&r),
                             },
                         );
                     }
@@ -375,7 +399,8 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
     let stopped = spawn({
         let (app, session) = (app.clone(), session.clone());
         async move {
-            while let Some(s) = session.next_stopped().await {
+            loop {
+                let s = session.next_stopped().await;
                 let _ = app.emit(
                     "share://stopped",
                     ShareStopped {
@@ -389,15 +414,34 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
     vec![state, events, stopped]
 }
 
-// ---- sharing ----
-
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ShareSpec {
-    Apps { apps: Vec<String> },
+    Apps { apps: Vec<AppPick> },
     Everything,
     Device { device: Option<String> },
     Tone { hz: f32 },
+}
+
+/// An app as the share sheet lists it. `binary` is `None` when the system names none.
+#[derive(Deserialize)]
+pub struct AppPick {
+    name: String,
+    binary: Option<String>,
+}
+
+/// Each app matches by its name, and by its binary only when it has a real one.
+fn app_matches(apps: Vec<AppPick>) -> Res<Vec<AppMatch>> {
+    let mut matches = Vec::new();
+    for a in apps {
+        text("An app name", &a.name)?;
+        matches.push(AppMatch::Name(a.name));
+        if let Some(b) = a.binary.filter(|b| !b.is_empty()) {
+            text("An app binary", &b)?;
+            matches.push(AppMatch::Binary(b));
+        }
+    }
+    Ok(matches)
 }
 
 impl ShareSpec {
@@ -407,16 +451,8 @@ impl ShareSpec {
                 if apps.is_empty() || apps.len() > MAX_APPS {
                     return Err(format!("Pick 1 to {MAX_APPS} apps."));
                 }
-                for a in &apps {
-                    text("An app name", a)?;
-                }
-                // The UI knows an app by one string, so match it as a binary or as a name.
-                let matches = apps
-                    .into_iter()
-                    .flat_map(|a| [AppMatch::Binary(a.clone()), AppMatch::Name(a)])
-                    .collect();
                 (
-                    SourceInput::Capture(CaptureTarget::Apps(matches)),
+                    SourceInput::Capture(CaptureTarget::Apps(app_matches(apps)?)),
                     SourceKind::Apps,
                 )
             }
@@ -484,14 +520,25 @@ pub async fn stop_share(state: State<'_, AppState>, source: u8) -> Res<()> {
     Ok(())
 }
 
-// ---- listening ----
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ListenSpec {
     Stage,
     Solo { member: u8, source: u8 },
     Mix,
+}
+
+impl From<Listen> for ListenSpec {
+    fn from(l: Listen) -> Self {
+        match l {
+            Listen::Stage => ListenSpec::Stage,
+            Listen::Solo(k) => ListenSpec::Solo {
+                member: k.member.0,
+                source: k.source.0,
+            },
+            Listen::Mix => ListenSpec::Mix,
+        }
+    }
 }
 
 #[tauri::command]
@@ -521,8 +568,6 @@ pub async fn set_output(state: State<'_, AppState>, device: Option<String>) -> R
     let (session, _) = current(&state).await?;
     session.set_output(out).await.map_err(err)
 }
-
-// ---- the room ----
 
 #[derive(Deserialize)]
 #[serde(
@@ -570,8 +615,6 @@ pub async fn kick(state: State<'_, AppState>, member: u8) -> Res<()> {
     session.room().kick(MemberIdx(member)).map_err(err)
 }
 
-// ---- stats ----
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamStatsView {
@@ -599,7 +642,6 @@ pub struct DropsView {
 pub struct StatsView {
     packets_sent: u64,
     packets_received: u64,
-    /// The output device's plus every stream's.
     underruns: u64,
     streams: Vec<StreamStatsView>,
     drops: DropsView,
@@ -659,18 +701,47 @@ mod tests {
         assert_eq!(names, ["Firefox", "mpv"]);
     }
 
+    fn pick(name: &str, binary: Option<&str>) -> AppPick {
+        AppPick {
+            name: name.into(),
+            binary: binary.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn an_app_matches_by_name_and_by_a_real_binary_only() {
+        let matches = app_matches(vec![
+            pick("Firefox", Some("firefox")),
+            pick("mpv", None),
+            pick("Spotify", Some("")),
+        ])
+        .unwrap();
+        assert_eq!(
+            matches,
+            [
+                AppMatch::Name("Firefox".into()),
+                AppMatch::Binary("firefox".into()),
+                AppMatch::Name("mpv".into()),
+                AppMatch::Name("Spotify".into()),
+            ]
+        );
+    }
+
     #[test]
     fn share_arguments_are_checked() {
         let bad = [
             ShareSpec::Apps { apps: vec![] },
             ShareSpec::Apps {
-                apps: vec!["".into()],
+                apps: vec![pick("", None)],
             },
             ShareSpec::Apps {
-                apps: vec!["a\u{1b}b".into()],
+                apps: vec![pick("a\u{1b}b", None)],
             },
             ShareSpec::Apps {
-                apps: vec!["x".into(); MAX_APPS + 1],
+                apps: vec![pick("mpv", Some("a\u{1b}b"))],
+            },
+            ShareSpec::Apps {
+                apps: (0..=MAX_APPS).map(|_| pick("x", None)).collect(),
             },
             ShareSpec::Device {
                 device: Some(String::new()),
@@ -688,7 +759,9 @@ mod tests {
 
     #[test]
     fn the_ui_payloads_parse() {
-        let spec: ShareSpec = serde_json::from_str(r#"{"kind":"apps","apps":["mpv"]}"#).unwrap();
+        let spec: ShareSpec =
+            serde_json::from_str(r#"{"kind":"apps","apps":[{"name":"mpv","binary":null}]}"#)
+                .unwrap();
         assert!(matches!(spec, ShareSpec::Apps { .. }));
         let intent: IntentSpec =
             serde_json::from_str(r#"{"kind":"setMode","mode":"roundRobin","turnMs":30000}"#)

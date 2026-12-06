@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "list_apps",
     "list_input_devices",
     "list_output_devices",
+    "current_room",
     "host_room",
     "join_room",
     "leave_room",
@@ -17,7 +18,8 @@ const COMMANDS: &[&str] = &[
     "room_intent",
     "kick",
     "stats",
-    // Debug builds only register it. It sits here so the capability file has one shape.
+    // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
+    // Tauri rejects a capability that names an unknown permission.
     "e2e_report",
 ];
 

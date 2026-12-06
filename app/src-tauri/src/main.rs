@@ -6,9 +6,13 @@ mod commands;
 mod e2e;
 mod view;
 
+use std::time::Duration;
+
 use tauri::{Manager, RunEvent};
 
-/// The command list, once. Debug builds add their test hooks.
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+
+/// `invoke_handler` replaces any earlier handler, so debug builds add their hooks to this one list.
 macro_rules! handler {
     ($($extra:path),*) => {
         tauri::generate_handler![
@@ -17,6 +21,7 @@ macro_rules! handler {
             commands::list_apps,
             commands::list_input_devices,
             commands::list_output_devices,
+            commands::current_room,
             commands::host_room,
             commands::join_room,
             commands::leave_room,
@@ -46,10 +51,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building AudioMosh")
         .run(|app, event| {
-            // Say goodbye to the room, so the host does not wait for an idle timeout.
+            // Say goodbye to the room, so the host does not wait for an idle timeout. A host or
+            // join that is still connecting holds the room slot for up to 25 s, so give up early.
             if let RunEvent::Exit = event {
                 let state = app.state::<commands::AppState>();
-                tauri::async_runtime::block_on(commands::close_room(&state));
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(EXIT_WAIT, commands::close_room(&state)).await;
+                });
             }
         });
 }

@@ -248,7 +248,8 @@ mod tests {
 
     #[test]
     fn a_peer_close_reason_cannot_drive_the_terminal() {
-        let e = anyhow::anyhow!("closed by peer: \x1b]0;pwned\x07\x1b[2J").context("disconnected");
+        let why = "closed by peer: \x1b]0;pwned\x07\x1b[2J";
+        let e = anyhow::anyhow!("disconnected: {why}");
         let out = report(&e);
         assert!(!out.contains(['\x1b', '\x07']), "{out:?}");
         assert!(

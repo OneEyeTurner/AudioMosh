@@ -3,7 +3,7 @@
 //! Every string here came from a peer. The UI draws each one isolated.
 
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::room::{Mode, ModeKind, RoomState, SourceKind};
+use mosh_core::room::{Mode, ModeKind, Reject, RoomState, SourceKind};
 use serde::{Deserialize, Serialize};
 
 /// The host joins an empty room first, so it always holds index 0 and keeps it: the room ends
@@ -51,11 +51,12 @@ pub struct SourceView {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct MemberView {
     pub idx: u8,
     pub name: String,
     /// The first 8 hex characters of the peer id.
-    pub peer: String,
+    pub peer_short: String,
     pub sources: Vec<SourceView>,
     pub vote: Option<KeyView>,
 }
@@ -94,7 +95,7 @@ pub struct RoomView {
     pub queue: Vec<QueueView>,
 }
 
-fn peer_short(p: &PeerId) -> String {
+fn short_id(p: &PeerId) -> String {
     p.0[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -116,7 +117,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
             .map(|(idx, m)| MemberView {
                 idx: idx.0,
                 name: m.name.clone(),
-                peer: peer_short(&m.peer),
+                peer_short: short_id(&m.peer),
                 sources: m
                     .sources
                     .iter()
@@ -147,7 +148,6 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
     }
 }
 
-/// The mode a member asks for, as the UI names it.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ModeName {
@@ -172,6 +172,20 @@ impl ModeName {
                 ModeKind::RoundRobin { turn_ms: ms }
             }
         })
+    }
+}
+
+/// The host's refusal in words for the UI. Most of `Reject`'s own messages read well already.
+pub fn reject_text(r: &Reject) -> String {
+    match r {
+        Reject::UnknownStream(_) => "That stream is no longer shared.".into(),
+        Reject::UnknownQueueEntry(_) => "That queue entry is gone.".into(),
+        r => {
+            let mut s = r.to_string();
+            s[..1].make_ascii_uppercase();
+            s.push('.');
+            s
+        }
     }
 }
 
@@ -204,13 +218,28 @@ mod tests {
             v["mode"],
             serde_json::json!({"kind": "roundRobin", "turnMs": 30_000})
         );
-        assert_eq!(v["members"][0]["peer"], "abababab");
+        assert_eq!(v["members"][0]["peerShort"], "abababab");
         assert_eq!(
             v["members"][1]["sources"][0],
             serde_json::json!({"id": 3, "label": "tone", "kind": "device"})
         );
         assert_eq!(v["stage"], serde_json::json!({"member": 1, "source": 3}));
         assert_eq!(v["queue"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_refusal_reads_as_a_sentence() {
+        let key = StreamKey {
+            member: MemberIdx(1),
+            source: mosh_core::ids::SourceId(0),
+        };
+        let gone = reject_text(&Reject::UnknownStream(key));
+        assert_eq!(gone, "That stream is no longer shared.");
+        assert_eq!(
+            reject_text(&Reject::WrongMode),
+            "Not allowed in the current mode."
+        );
+        assert!(!reject_text(&Reject::UnknownQueueEntry(4)).contains('4'));
     }
 
     #[test]

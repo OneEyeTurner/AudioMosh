@@ -39,8 +39,8 @@ pub fn e2e_report(app: AppHandle, line: String) {
     }
 }
 
-/// `MOSH_E2E_OUTPUT`, when set. Anything but `none` or `wav:<path>` is an error, so a typo cannot
-/// play on a real device.
+/// `MOSH_E2E_OUTPUT`, when set. Any value but `none` or `wav:<path>` is an error, so a typo never
+/// plays on a real device.
 pub fn output_override() -> Result<Option<Output>, String> {
     let Some(spec) = std::env::var_os("MOSH_E2E_OUTPUT") else {
         return Ok(None);

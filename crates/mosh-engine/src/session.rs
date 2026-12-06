@@ -543,6 +543,16 @@ impl Session {
         self.listen.send_replace(listen);
     }
 
+    pub fn listening(&self) -> Listen {
+        self.listen.borrow().clone()
+    }
+
+    /// The volumes set so far, for streams that are still published.
+    pub fn gains(&self) -> Vec<(StreamKey, f32)> {
+        let gains = self.gains.lock().unwrap_or_else(|e| e.into_inner());
+        gains.iter().map(|(&k, &g)| (k, g)).collect()
+    }
+
     /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
     /// across subscription changes and output switches until the stream is unpublished.
     pub fn set_gain(&self, stream: StreamKey, gain: f32) {
