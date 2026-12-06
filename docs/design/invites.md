@@ -409,6 +409,8 @@ A re-review of the fixes found no MUST-FIX, 3 SHOULD-FIX and 3 NIT, all from the
 
 Every merge to `main` ships to AudioMosh Dev, so each step leaves a working app. After P18 the app and the CLI host with one invite with no expiry and no approval, as strong as today's ticket, and the app copies it as it copies the ticket today. After P19 links open the app and fill the join form, still against that one invite. P20 brings the panel, approval by default, and tickets out of the webview.
 
+Host migration (`host-migration.md`, section Invites) also changes the wire, twice. Whichever PR lands next takes the next free `audiomosh/N`, so P18's number and ticket prefix may move up. P18 must also let a promoted host vouch for every member of the state it promoted from, the host it took over from and its lost list, and close knocks with `CLOSE_MOVED` when the host hands off. Its tests cover both.
+
 ## What the owner must do
 
 - **Enable GitHub Pages** once P19 merges: repo Settings, Pages, "Build and deployment", Source: **GitHub Actions**. The workflow publishes `site/` to `https://oneeyeturner.github.io/AudioMosh/`.
