@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Settings } from "./settings";
 import { listen } from "@tauri-apps/api/event";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
@@ -126,6 +127,13 @@ export const urlSupport = () => call<UrlSupport>("url_support");
 export interface UrlSupport { ytdlp: boolean }
 /** A link download in progress. `title` is the site's, once yt-dlp has named it. */
 export interface FetchProgress { title: string | null; bytes: number }
+
+export interface SettingsView { settings: Settings; notice: string | null }
+export const getSettings = () => call<SettingsView>("get_settings");
+export const saveSettings = (settings: Settings) => call<Settings>("set_settings", { settings });
+export const resetSettings = () => call<Settings>("reset_settings");
+/** Opens a page in the browser. The app knows the URLs: `releases` is this channel's. */
+export const openPage = (page: "releases" | "repo") => call<void>("open_page", { page });
 
 export interface RoomEvents {
   state(view: RoomView): void;

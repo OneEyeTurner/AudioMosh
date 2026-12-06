@@ -16,7 +16,8 @@
 
   let dlg: HTMLDialogElement;
   let tab = $state<Tab>("apps");
-  let checked = $state<string[]>([]);
+  // The apps shared last time, if Settings remembers them. Apps not playing now stay unticked.
+  let checked = $state<string[]>(store.settings.rememberShare ? [...store.settings.lastApps] : []);
   let device = $state("");
   let hz = $state(440);
   let label = $state("");
@@ -81,6 +82,7 @@
     error = "";
     try {
       await store.startShare(spec, label.trim() || defaultLabel, support ? handoff : null);
+      if (spec.kind === "apps" && store.settings.rememberShare) void store.saveSettings({ lastApps: picks.map((p) => p.name) }, false);
       onclose();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);

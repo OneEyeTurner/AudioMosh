@@ -74,5 +74,5 @@
   .eq.on i:nth-child(6) { animation-duration: 1.2s; animation-delay: -0.2s; }
   .eq.on i:nth-child(7) { animation-duration: 0.75s; animation-delay: -0.4s; }
   @keyframes bounce { from { transform: scaleY(0.15); } to { transform: scaleY(1); } }
-  @media (prefers-reduced-motion: reduce) { .eq.on i { transform: scaleY(0.7); } }
+  :global(:root[data-motion="reduce"]) .eq.on i { transform: scaleY(0.7); }
 </style>

@@ -1,0 +1,88 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import * as api from "./api";
+  import { store } from "./store.svelte";
+  import { updater } from "./updater.svelte";
+  import Icon from "./Icon.svelte";
+
+  let confirming = $state(false);
+  let resetting = $state(false);
+  let resetBtn = $state<HTMLButtonElement>();
+  let cancelBtn = $state<HTMLButtonElement>();
+
+  async function open(page: "releases" | "repo") {
+    try {
+      await api.openPage(page);
+    } catch (e) {
+      store.toast(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function ask() {
+    confirming = true;
+    await tick();
+    cancelBtn?.focus();
+  }
+  async function settle(reset: boolean) {
+    if (reset) {
+      resetting = true;
+      const ok = await store.resetSettings();
+      resetting = false;
+      if (ok) store.toast("Settings are back to their defaults.", "info");
+    }
+    confirming = false;
+    await tick();
+    resetBtn?.focus();
+  }
+</script>
+
+<dl>
+  <dt>App</dt>
+  <dd data-testid="settings-app">{updater.name}</dd>
+  <dt>Version</dt>
+  <dd class="num" data-testid="settings-version">{updater.version || "Unknown"}</dd>
+  <dt>Channel</dt>
+  <dd data-testid="settings-channel">
+    {#if updater.channel === "dev"}
+      Dev <span class="muted">· follows every change merged to main, and joins rooms only with other dev builds</span>
+    {:else}
+      Release <span class="muted">· follows published releases</span>
+    {/if}
+  </dd>
+</dl>
+
+<div class="actions">
+  <button type="button" class="btn btn-sm" data-testid="settings-releases" onclick={() => void open("releases")}>
+    <Icon name="external" size={14} />Releases
+  </button>
+  <button type="button" class="btn btn-sm" data-testid="settings-repo" onclick={() => void open("repo")}>
+    <Icon name="external" size={14} />Source code
+  </button>
+</div>
+
+{#if confirming}
+  <div class="confirm" role="group" aria-labelledby="settings-reset-q">
+    <p id="settings-reset-q">Put every setting back to its default? This includes your name, audio defaults and appearance.</p>
+    <div class="actions">
+      <button type="button" class="btn btn-sm btn-danger solid" data-testid="settings-reset-confirm" disabled={resetting} onclick={() => void settle(true)}>
+        {resetting ? "Resetting…" : "Reset"}
+      </button>
+      <button type="button" class="btn btn-sm" data-testid="settings-reset-cancel" bind:this={cancelBtn} disabled={resetting} onclick={() => void settle(false)}>Cancel</button>
+    </div>
+  </div>
+{:else}
+  <div class="actions">
+    <button type="button" class="btn btn-sm btn-danger" data-testid="settings-reset" bind:this={resetBtn} onclick={() => void ask()}>Reset all settings…</button>
+  </div>
+{/if}
+
+<style>
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 13px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .confirm {
+    display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; font-size: 13px;
+    border: 1px solid var(--red); border-radius: var(--radius-sm); background: var(--surface-2);
+  }
+</style>

@@ -215,7 +215,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ModeName {
     Open,

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the AudioMosh window may call: its own commands, event listening, its version, the file dialog, the updater and a restart, nothing else",
+  "description": "What the AudioMosh window may call: its own commands, event listening, its version, its zoom, the file dialog, the updater and a restart, nothing else",
   "windows": [
     "main"
   ],
@@ -9,6 +9,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:app:allow-version",
+    "core:webview:allow-set-webview-zoom",
     "allow-app-info",
     "allow-discord-share",
     "allow-list-apps",
@@ -32,6 +33,10 @@
     "allow-enqueue-url",
     "allow-cancel-url",
     "allow-url-support",
+    "allow-get-settings",
+    "allow-set-settings",
+    "allow-reset-settings",
+    "allow-open-page",
     "dialog:allow-open",
     "updater:default",
     "process:allow-restart",

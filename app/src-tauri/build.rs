@@ -24,6 +24,10 @@ const COMMANDS: &[&str] = &[
     "enqueue_url",
     "cancel_url",
     "url_support",
+    "get_settings",
+    "set_settings",
+    "reset_settings",
+    "open_page",
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.
     "e2e_report",
