@@ -2,7 +2,7 @@
   import { store } from "./store.svelte";
 </script>
 
-<!-- The Discord section of Settings, which shows it only when store.presenceAvailable. -->
+<!-- The body of the Discord section in Settings.svelte. -->
 <div class="presence">
   <label class="toggle">
     <input

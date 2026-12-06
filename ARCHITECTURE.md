@@ -219,7 +219,7 @@ Later controls add a flag to `StageControls` and a control to the bar, and the f
 
 ## Discord Rich Presence
 
-A member who turns on "Show AudioMosh on my Discord profile" shows on Discord as moshing with friends. The setting is off by default. The webview keeps it in local storage and sends it at every start, and the Settings panel shows it. `app/src-tauri/src/presence` holds the rest.
+A member who turns on "Show AudioMosh on my Discord profile" shows on Discord as moshing with friends. The setting is off by default. The webview keeps it in local storage and sends it at every start. Settings shows it in a Discord section, and hides that section while the app id is the placeholder. `app/src-tauri/src/presence` holds the rest.
 
 `activity.rs` is pure: from the setting and the room it builds Discord's activity, or `None` to show nothing. The activity has the fixed details "Moshing with friends", a state that names the role (Hosting for the host, Listening for anyone else) and what plays (Queue in Queue mode, Live in the others), the time the member joined, the art asset `logo`, the party size as members against `MAX_MEMBERS`, and one button, "Get AudioMosh", to the latest release. Every string in it is a constant except the party id, 128 random bits drawn when the member enters a room. So no ticket, room secret, peer id, name, label or title has a field to go into. There is no join secret and no "Ask to join", which would put a way into the room in Discord's hands. Better invites may bring a join button later.
 

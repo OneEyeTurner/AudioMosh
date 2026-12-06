@@ -8,6 +8,7 @@
   import AudioSettings from "./AudioSettings.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
+  import PresenceSetting from "./PresenceSetting.svelte";
 
   let dlg: HTMLDialogElement;
 
@@ -74,6 +75,14 @@
     <h3 id="settings-updates" class="card-title">Updates</h3>
     <UpdateSettings />
   </section>
+
+  <!-- Hidden while the app id is the placeholder, since presence cannot run then. -->
+  {#if store.presenceAvailable}
+    <section aria-labelledby="settings-discord">
+      <h3 id="settings-discord" class="card-title">Discord</h3>
+      <PresenceSetting />
+    </section>
+  {/if}
 
   <section aria-labelledby="settings-about">
     <h3 id="settings-about" class="card-title">About</h3>
