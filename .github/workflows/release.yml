@@ -19,14 +19,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Installed apps install only updates signed by the key whose public half is in tauri.conf.json.
+  # Stop before any build when the key is missing or the public key is still the placeholder, so
+  # an unsigned release never goes out. See docs/releasing.md.
+  signing:
+    name: check the updater signing key
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the signing secret and the public key
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: .github/scripts/check-signing.sh
+
   build:
     name: build (${{ matrix.os }})
+    needs: signing
     runs-on: ${{ matrix.os }}
     env:
       # ubuntu-24.04 is the oldest runner whose PipeWire headers build the pipewire crate. 22.04 ships
-      # 0.3.48, and libspa 0.10 fails to compile against it.
-      BUNDLE: ${{ fromJSON('{"ubuntu-24.04":"appimage","macos-latest":"dmg","windows-latest":"nsis"}')[matrix.os] }}
-      EXT: ${{ fromJSON('{"ubuntu-24.04":"AppImage","macos-latest":"dmg","windows-latest":"exe"}')[matrix.os] }}
+      # 0.3.48, and libspa 0.10 fails to compile against it. macOS builds the .app too, because the
+      # updater archive is made from it and a dmg-only build skips it.
+      BUNDLES: ${{ fromJSON('{"ubuntu-24.04":"appimage","macos-latest":"app,dmg","windows-latest":"nsis"}')[matrix.os] }}
     strategy:
       fail-fast: false
       matrix:
@@ -66,11 +81,16 @@ jobs:
         run: choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y --no-progress
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build ${{ env.BUNDLE }}
+      # The Tauri CLI signs each updater file and writes its .sig, with the app version in the
+      # signature's trusted comment. Only this step sees the key.
+      - name: Build ${{ env.BUNDLES }}
         working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           npm ci
-          npm run tauri build -- --bundles ${{ env.BUNDLE }}
+          npm run tauri build -- --bundles ${{ env.BUNDLES }}
       # linuxdeploy's built-in excludelist keeps libpipewire-0.3 and libasound out of the AppImage.
       # PipeWire's client library and SPA plugins must come from the host, next to the daemon
       # of the same version, so fail the build if a future linuxdeploy bundles them.
@@ -86,16 +106,65 @@ jobs:
             echo "::error::the AppImage bundles PipeWire files"
             exit 1
           fi
+      # One flat folder per OS: what friends download, plus each updater file and its .sig. Apps
+      # update from the AppImage, the NSIS installer and the macOS .app archive.
+      - name: Collect the release files
+        shell: bash
+        run: |
+          b=target/release/bundle
+          mkdir release
+          case "$RUNNER_OS" in
+            Linux) cp "$b"/appimage/*.AppImage "$b"/appimage/*.AppImage.sig release/ ;;
+            Windows) cp "$b"/nsis/*-setup.exe "$b"/nsis/*-setup.exe.sig release/ ;;
+            macOS)
+              cp "$b"/dmg/*.dmg release/
+              # Tauri names the archive AudioMosh.app.tar.gz. Name it like the dmg, so every
+              # release file carries its version and architecture.
+              name=$(basename "$b"/dmg/*.dmg .dmg)
+              cp "$b"/macos/AudioMosh.app.tar.gz "release/$name.app.tar.gz"
+              cp "$b"/macos/AudioMosh.app.tar.gz.sig "release/$name.app.tar.gz.sig" ;;
+          esac
+          ls -l release
       - uses: actions/upload-artifact@v4
         with:
-          name: AudioMosh-${{ env.BUNDLE }}
-          path: target/release/bundle/${{ env.BUNDLE }}/*.${{ env.EXT }}
+          name: AudioMosh-${{ matrix.os }}
+          path: release/*
           if-no-files-found: error
 
-  # A tag attaches the files to a draft release. A manual run stops after the artifacts above.
+  # Verifies every signature against the public key, and that each names this version, then
+  # writes latest.json. Apps fetch it from releases/latest/download/latest.json, which serves the
+  # newest published release, so a draft changes nothing until the owner publishes it.
+  manifest:
+    name: updater manifest
+    needs: build
+    if: github.event_name == 'push' || inputs.os == 'all'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: AudioMosh-*
+          path: dist
+          merge-multiple: true
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - name: Verify the signatures and write latest.json
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml)
+          .github/scripts/updater-manifest.sh dist "$GITHUB_REPOSITORY" "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: latest-json
+          path: dist/latest.json
+          if-no-files-found: error
+
+  # A tag attaches the files and latest.json to a draft release. A manual run stops after the
+  # artifacts above.
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, manifest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -107,4 +176,6 @@ jobs:
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "AudioMosh $GITHUB_REF_NAME"
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "AudioMosh $GITHUB_REF_NAME"

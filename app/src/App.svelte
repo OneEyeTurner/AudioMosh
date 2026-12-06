@@ -1,15 +1,29 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { store } from "./lib/store.svelte";
+  import { updater } from "./lib/updater.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
   import Toasts from "./lib/Toasts.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
 
   onMount(() => {
     const off = store.init();
-    return () => void off.then((f) => f());
+    const stopUpdates = updater.start();
+    return () => {
+      stopUpdates();
+      void off.then((f) => f());
+    };
   });
 </script>
 
-{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}
+<div class="shell">
+  <UpdateBanner />
+  <div class="view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
+</div>
 <Toasts />
+
+<style>
+  .shell { height: 100%; display: flex; flex-direction: column; }
+  .view { flex: 1; min-height: 0; }
+</style>

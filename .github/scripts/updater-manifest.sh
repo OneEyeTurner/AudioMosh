@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Verifies each updater file in a release folder against the public key in tauri.conf.json, then
+# writes latest.json beside them. Installed apps fetch that file from
+# https://github.com/<repo>/releases/latest/download/latest.json, pick their platform's URL, and
+# install the download only if its signature checks out against the same key.
+# Needs jq and minisign. Usage: updater-manifest.sh <folder> <owner/repo> <version>
+set -euo pipefail
+shopt -s inherit_errexit
+
+dir=$1
+repo=$2
+version=$3
+conf=${CONF:-app/src-tauri/tauri.conf.json}
+tag="v$version"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+jq -re '.plugins.updater.pubkey' "$conf" | base64 -d > "$work/updater.pub"
+
+fail() {
+  echo "::error::$1" >&2
+  exit 1
+}
+
+# The one file in the folder that matches a pattern.
+one() {
+  local matches=("$dir"/$1)
+  [ "${#matches[@]}" = 1 ] && [ -f "${matches[0]}" ] || fail "expected one $1 in $dir, found: ${matches[*]}"
+  printf '%s' "${matches[0]}"
+}
+
+# Checks a file's signature and that the signature names this version. Apps set
+# requireSignedVersion, so they refuse a file signed for any other version.
+verify() {
+  local file=$1 name comment field signed=""
+  name=$(basename "$file")
+  [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || fail "$name would need escaping in its download URL"
+  [ -f "$file.sig" ] || fail "$name has no .sig, so the build did not sign it"
+  base64 -d < "$file.sig" > "$work/$name.minisig"
+  comment=$(minisign -V -Q -p "$work/updater.pub" -m "$file" -x "$work/$name.minisig") ||
+    fail "$name does not verify against plugins.updater.pubkey: another key signed it, or it changed after signing"
+  IFS=$'\t' read -ra fields <<< "$comment"
+  for field in "${fields[@]}"; do
+    [ "$field" = "version:$version" ] && signed=yes
+  done
+  [ -n "$signed" ] || fail "$name is signed without version:$version in its trusted comment ($comment)"
+  echo "verified $name ($comment)" >&2
+}
+
+entry() {
+  verify "$1"
+  jq -n --arg url "https://github.com/$repo/releases/download/$tag/$(basename "$1")" \
+    --arg signature "$(tr -d '[:space:]' < "$1.sig")" '{signature: $signature, url: $url}'
+}
+
+# Each step is its own assignment, so the first failed check stops the script.
+file=$(one "*_${version}_x64-setup.exe")
+windows=$(entry "$file")
+file=$(one "*_${version}_amd64.AppImage")
+linux=$(entry "$file")
+file=$(one "*_${version}_aarch64.app.tar.gz")
+macos=$(entry "$file")
+
+jq -n \
+  --arg version "$version" \
+  --arg notes "https://github.com/$repo/releases/tag/$tag" \
+  --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --argjson windows "$windows" \
+  --argjson linux "$linux" \
+  --argjson macos "$macos" \
+  '{version: $version, notes: $notes, pub_date: $date, platforms: {
+    "windows-x86_64": $windows, "linux-x86_64": $linux, "darwin-aarch64": $macos}}' \
+  > "$dir/latest.json"
+cat "$dir/latest.json"
