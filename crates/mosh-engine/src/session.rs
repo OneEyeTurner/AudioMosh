@@ -21,7 +21,7 @@ use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::room::{Intent, RoomState, SourceInfo};
-use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE};
+use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label};
 use tokio::sync::watch;
 use tokio::task::JoinHandle as TaskHandle;
 
@@ -316,6 +316,11 @@ fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, s
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
+                if !cap.is_running() {
+                    // It reads nothing more, and a listed source would hold the stage in silence.
+                    room.intent(Intent::Unpublish(source));
+                    return;
+                }
                 cap.read(&mut samples);
                 sender.push(&samples, &mut emit);
                 samples.clear();
@@ -375,6 +380,11 @@ impl Session {
         info: SourceInfo,
         input: SourceInput,
     ) -> Result<()> {
+        // A guest that sends a label the host cannot decode is dropped for breaking the protocol.
+        ensure!(
+            valid_label(&info.label),
+            "a source label must be 1 to 64 characters, with no control or bidi override characters"
+        );
         let running = match input {
             SourceInput::Tone { hz } => {
                 ensure!(
@@ -393,10 +403,10 @@ impl Session {
         sources.remove(&source);
         self.room.intent(Intent::Publish(source, info));
         let mut state = self.room.state();
-        let listed = tokio::time::timeout(PUBLISH_WAIT, state.wait_for(|s| s.is_published(key)))
-            .await
-            .is_ok_and(|r| r.is_ok());
-        if !listed {
+        let listed = tokio::time::timeout(PUBLISH_WAIT, state.wait_for(|s| s.is_published(key)));
+        if let Ok(r) = listed.await {
+            r.map_err(|_| anyhow!("the room closed"))?;
+        } else {
             // A host that lists it late must not keep a source that never sends.
             self.room.intent(Intent::Unpublish(source));
             bail!(

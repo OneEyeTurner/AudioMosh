@@ -6,7 +6,9 @@ use std::time::Duration;
 use common::*;
 use mosh_core::ids::{MemberIdx, PeerId, SourceId};
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, apply, join};
-use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, RoomSecret, encode_frame};
+use mosh_core::wire::{
+    FrameDecoder, GuestMsg, HostMsg, MAX_SOURCES_PER_MEMBER, RoomSecret, encode_frame,
+};
 use mosh_engine::{Listen, Output, Room, RoomTicket, Session, SourceInput};
 
 // shortcut: assumes loopback settles within 300 ms, raise it if these tests flake on a loaded CI runner.
@@ -43,11 +45,36 @@ async fn publish_returns_once_the_host_lists_the_source_and_then_sends() {
 }
 
 #[tokio::test]
+async fn publish_refuses_a_bad_label_before_sending_it() {
+    let (room, _ticket) = host().await;
+    let s = Session::start(room, Output::None).unwrap();
+    for bad in ["", "tab\there"] {
+        let r = tokio::time::timeout(SETTLE, s.publish(SourceId(1), label(bad), TONE)).await;
+        assert!(
+            r.is_ok_and(|r| r.is_err()),
+            "{bad:?} was not refused at once"
+        );
+    }
+    tokio::time::sleep(SETTLE).await;
+    assert!(
+        s.room().state().borrow().members[&s.room().me()]
+            .sources
+            .is_empty()
+    );
+    s.close().await;
+}
+
+#[tokio::test]
 async fn publish_fails_when_the_host_never_lists_the_source() {
     let (room, _ticket) = host().await;
     let s = Session::start(room, Output::None).unwrap();
-    // The reducer refuses an empty label.
-    assert!(s.publish(SourceId(1), label(""), TONE).await.is_err());
+    for i in 0..MAX_SOURCES_PER_MEMBER as u8 {
+        s.publish(SourceId(i), label("tone"), TONE).await.unwrap();
+    }
+    // The reducer refuses a member's source past the limit.
+    let extra = SourceId(MAX_SOURCES_PER_MEMBER as u8);
+    let e = s.publish(extra, label("tone"), TONE).await.unwrap_err();
+    assert!(e.to_string().contains("did not list"), "{e}");
     s.close().await;
 }
 

@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::wire::{
-    MAX_LABEL_CHARS, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
-    MIN_TURN_MS, name_key, text_ok, valid_name,
+    MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS,
+    name_key, text_ok, valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +214,7 @@ pub fn apply(
         let member = s.members.get_mut(&from).ok_or(Reject::NotInRoom)?;
         match intent {
             Intent::Publish(id, info) => {
-                if !text_ok(&info.label, MAX_LABEL_CHARS) {
+                if !valid_label(&info.label) {
                     return Err(Reject::BadLabel);
                 }
                 if !member.sources.contains_key(&id)

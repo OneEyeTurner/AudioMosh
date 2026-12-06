@@ -97,7 +97,12 @@ fn name(c: &Common) -> String {
 }
 
 fn config_dir() -> Result<PathBuf> {
-    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    // The XDG spec ignores a relative path, and an empty one would put the key in the working directory.
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
     let dir = if cfg!(target_os = "windows") {
         var("APPDATA")
     } else if cfg!(target_os = "macos") {
@@ -156,11 +161,9 @@ async fn run(room: Room, c: Common) -> Result<()> {
     }
 
     let mut state = session.room().state();
-    eprintln!(
-        "joined as member {}: {}",
-        session.room().me().0,
-        describe(&state.borrow())
-    );
+    // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
+    let line = describe(&state.borrow_and_update());
+    eprintln!("joined as member {}: {line}", session.room().me().0);
     let mut sleep = std::pin::pin!(async {
         match c.duration {
             Some(d) => tokio::time::sleep(d).await,
@@ -181,7 +184,8 @@ async fn run(room: Room, c: Common) -> Result<()> {
             },
             r = state.changed() => {
                 if r.is_err() { break }
-                eprintln!("{}", describe(&state.borrow_and_update()));
+                let line = describe(&state.borrow_and_update());
+                eprintln!("{line}");
             }
         }
     }
