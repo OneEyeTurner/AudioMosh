@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       os:
-        description: Runner to build on. A single OS saves macOS minutes when checking one platform.
+        description: Runner to build on. A single OS checks one build quickly.
         type: choice
         options: [all, ubuntu-24.04, macos-latest, windows-latest]
         default: all
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS minutes bill at 10x on private repos, so a manual run can pick one OS.
+        # A manual run can pick one OS to check a single build quickly.
         os: ${{ (github.event_name == 'workflow_dispatch' && inputs.os != 'all') && fromJSON(format('["{0}"]', inputs.os)) || fromJSON('["ubuntu-24.04","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
