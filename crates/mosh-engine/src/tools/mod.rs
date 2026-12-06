@@ -523,9 +523,9 @@ impl Tools {
 
     /// Moves checked files into place and records them, while no fetch runs them. Runs to its end
     /// on a blocking thread even if the caller stops waiting, and records what moved in the file
-    /// and in memory there, so the manifest always matches the files. A program that did not move
-    /// keeps its copy and is due again within the hour. Returns the manifest written and the
-    /// error that stopped it, if one did.
+    /// and in memory there, so the manifest always matches the files. Each program moves on its
+    /// own: one that cannot (a locked file on Windows) keeps its copy and is due again within the
+    /// hour, and the other still moves. Returns the manifest written and the first error.
     async fn commit(
         &self,
         staged: Vec<(Repo, Staged, String)>,
@@ -538,23 +538,24 @@ impl Tools {
         let (ytdlp, deno) = self.paths(p);
         let done = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let mut rest = staged.into_iter();
-            while let Some((repo, s, tag)) = rest.next() {
+            let mut error = None;
+            for (repo, s, tag) in staged {
                 let to = if repo == Repo::YtDlp { &ytdlp } else { &deno };
-                if let Err(e) = persist(s.file, to) {
-                    for r in std::iter::once(repo).chain(rest.map(|(r, ..)| r)) {
-                        *m.due_at(r) = Some(next_due(now_ms, false, every(r)));
+                match persist(s.file, to) {
+                    Ok(()) => {
+                        *m.program(repo) = Some(Program {
+                            version: tag,
+                            sha256: hex(&s.sha256),
+                        })
                     }
-                    let _ = record(&dir, &shared, &m);
-                    return (m, Some(e.into()));
+                    Err(e) => {
+                        *m.due_at(repo) = Some(next_due(now_ms, false, every(repo)));
+                        error.get_or_insert(ToolsError::from(e));
+                    }
                 }
-                *m.program(repo) = Some(Program {
-                    version: tag,
-                    sha256: hex(&s.sha256),
-                });
             }
-            let error = record(&dir, &shared, &m);
-            (m, error)
+            let written = record(&dir, &shared, &m);
+            (m, error.or(written))
         })
         .await;
         done.unwrap_or_else(|e| {
@@ -586,16 +587,17 @@ impl Tools {
         cancel: impl Future<Output = ()> + Send,
     ) -> Result<Versions, ToolsError> {
         let p = self.platform.ok_or(ToolsError::Unsupported)?;
-        let _op = self.op.lock().await;
+        // Waiting for another operation counts as staging, so a cancel stops that wait too.
         let staging = async {
+            let op = self.op.lock().await;
             self.prepare_dir().await?;
             let ytdlp_tag = download::latest_tag(&self.source, Repo::YtDlp).await?;
             let ytdlp = self.stage_ytdlp(p, &ytdlp_tag, &mut progress).await?;
             let deno_tag = download::latest_tag(&self.source, Repo::Deno).await?;
             let deno = self.stage_deno(p, &deno_tag, &mut progress).await?;
-            Ok::<_, ToolsError>((ytdlp_tag, ytdlp, deno_tag, deno))
+            Ok::<_, ToolsError>((op, ytdlp_tag, ytdlp, deno_tag, deno))
         };
-        let (ytdlp_tag, ytdlp, deno_tag, deno) = tokio::select! {
+        let (_op, ytdlp_tag, ytdlp, deno_tag, deno) = tokio::select! {
             biased;
             () = cancel => return Err(ToolsError::Cancelled),
             staged = staging => staged?,
@@ -711,7 +713,7 @@ impl Tools {
             if m != self.manifest() {
                 let (dir, shared) = (self.dir.clone(), self.manifest.clone());
                 if let Some(e) = blocking(move || Ok(record(&dir, &shared, &m))).await? {
-                    eprintln!("mosh: YouTube links: {e}");
+                    eprintln!("mosh: YouTube links: {e:?}");
                 }
             }
         } else {
@@ -722,6 +724,7 @@ impl Tools {
             });
             if let (mut written, Some(e)) = self.commit(staged, m, now_ms).await {
                 // A program that did not move keeps its working copy.
+                let mut reported = false;
                 for (repo, out) in [Repo::YtDlp, Repo::Deno]
                     .into_iter()
                     .zip(outcomes.iter_mut())
@@ -730,7 +733,12 @@ impl Tools {
                         && written.program(repo).as_ref().map(|p| &p.version) != Some(to)
                     {
                         *out = Outcome::Failed(e.to_string());
+                        reported = true;
                     }
+                }
+                if !reported {
+                    // Both moved, but the manifest could not be written.
+                    eprintln!("mosh: YouTube links: {e:?}");
                 }
             }
         }

@@ -24,6 +24,8 @@ pub struct ManagedTools {
     tools: Option<Arc<Tools>>,
     /// Which yt-dlp fetches look for: the user's own first, then AudioMosh's.
     choice: YtDlp,
+    /// An install runs. Set for the whole install, so a second one never starts.
+    installing: AtomicBool,
     /// Stops the install in progress.
     cancel: Mutex<Option<oneshot::Sender<()>>>,
     /// A timed update check is running.
@@ -53,6 +55,7 @@ impl ManagedTools {
         ManagedTools {
             tools,
             choice,
+            installing: AtomicBool::new(false),
             cancel: Mutex::new(None),
             updating: Arc::new(AtomicBool::new(false)),
         }
@@ -99,7 +102,7 @@ impl ManagedTools {
                             let _ = app.emit("tools://changed", ());
                         }
                     }
-                    Err(e) => eprintln!("mosh: YouTube links update: {e}"),
+                    Err(e) => eprintln!("mosh: YouTube links update: {e:?}"),
                 }
             }
             flag.store(false, Ordering::Release);
@@ -261,14 +264,12 @@ pub async fn install_tools(
     tools: State<'_, ManagedTools>,
 ) -> Res<Option<ToolsView>> {
     let t = tools.tools()?.clone();
-    let (tx, cancelled) = oneshot::channel();
-    {
-        let mut slot = tools.cancel.lock().await;
-        if slot.as_ref().is_some_and(|s| !s.is_closed()) {
-            return Err("yt-dlp is already being installed.".into());
-        }
-        *slot = Some(tx);
+    if tools.installing.swap(true, Ordering::AcqRel) {
+        return Err("yt-dlp is already being installed.".into());
     }
+    let _installing = Clear(&tools.installing);
+    let (tx, cancelled) = oneshot::channel();
+    *tools.cancel.lock().await = Some(tx);
     let mut last: Option<(Instant, Step)> = None;
     let progress = |p: Progress| {
         let now = Instant::now();
@@ -298,9 +299,18 @@ pub async fn install_tools(
         Ok(_) => Ok(Some(view(&tools).await?)),
         Err(ToolsError::Cancelled) => Ok(None),
         Err(e) => {
-            eprintln!("mosh: installing yt-dlp and Deno: {e}");
+            eprintln!("mosh: installing yt-dlp and Deno: {e:?}");
             Err(e.to_string())
         }
+    }
+}
+
+/// Clears the flag when the install ends, however it ends.
+struct Clear<'a>(&'a AtomicBool);
+
+impl Drop for Clear<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 

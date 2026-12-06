@@ -420,6 +420,78 @@ async fn a_failed_swap_keeps_the_copy_and_tries_again_within_the_hour() {
 }
 
 #[tokio::test]
+async fn an_update_whose_ytdlp_cannot_move_still_moves_deno() {
+    let rel = Releases::new(linux());
+    let home = tempfile::tempdir().unwrap();
+    let tools = rel.tools(home.path());
+    tools.install(T0, |_| {}).await.unwrap();
+    rel.ytdlp("2026.12.07", FAKE_YTDLP);
+    rel.deno("v2.9.9", b"fake deno 2.9.9");
+    // Once both are checked, something takes yt-dlp's name, as a locked yt-dlp.exe would.
+    let at = home.path().join("yt-dlp");
+    let mut taken = false;
+    let now = T0 + WEEK_MS;
+    let r = tools
+        .update(now, true, move |p| {
+            if p.step == Step::Install && !taken {
+                taken = true;
+                std::fs::remove_file(&at).unwrap();
+                std::fs::create_dir(&at).unwrap();
+                std::fs::write(at.join("busy"), b"").unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    assert!(matches!(r.ytdlp, Outcome::Failed(_)), "{r:?}");
+    assert_eq!(
+        r.deno,
+        Outcome::Updated {
+            from: "v2.9.8".into(),
+            to: "v2.9.9".into()
+        }
+    );
+    let m = read_manifest(home.path());
+    assert_eq!(m.ytdlp.as_ref().unwrap().version, "2026.12.06");
+    assert_eq!(m.ytdlp_due, Some(now + HOUR_MS));
+    assert_eq!(m.deno.as_ref().unwrap().version, "v2.9.9");
+    assert_eq!(m.deno_due, Some(now + WEEK_MS));
+    assert_eq!(
+        std::fs::read(home.path().join("deno")).unwrap(),
+        b"fake deno 2.9.9"
+    );
+    assert_eq!(tools.manifest(), m);
+    assert!(leftovers(home.path()).is_empty());
+}
+
+#[tokio::test]
+async fn a_caller_that_stops_waiting_mid_swap_still_sees_the_programs() {
+    let rel = Releases::new(linux());
+    let home = tempfile::tempdir().unwrap();
+    let tools = rel.tools(home.path());
+    let p = tools.platform.unwrap();
+    tools.prepare_dir().await.unwrap();
+    let ytdlp = tools
+        .stage_ytdlp(p, "2026.12.06", &mut |_: Progress| {})
+        .await
+        .unwrap();
+    let deno = tools
+        .stage_deno(p, "v2.9.8", &mut |_: Progress| {})
+        .await
+        .unwrap();
+    let staged = vec![
+        (Repo::YtDlp, ytdlp, "2026.12.06".to_owned()),
+        (Repo::Deno, deno, "v2.9.8".to_owned()),
+    ];
+    // One poll starts the swap on a blocking thread, then the caller goes away.
+    let swap = tools.commit(staged, Manifest::default(), T0);
+    let _ = tokio::time::timeout(Duration::ZERO, swap).await;
+    // The swap holds the files until it has recorded what moved.
+    drop(tools.files.write().await);
+    assert_eq!(tools.status().installed, versions("2026.12.06", "v2.9.8"));
+    assert_eq!(read_manifest(home.path()), tools.manifest());
+}
+
+#[tokio::test]
 async fn a_check_that_finds_nothing_new_does_not_wait_for_a_fetch() {
     let rel = Releases::new(linux());
     let home = tempfile::tempdir().unwrap();
