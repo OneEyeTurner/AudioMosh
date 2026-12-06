@@ -5,8 +5,7 @@ name: dev
 # prerelease is never the latest release. See docs/releasing.md.
 on:
   push:
-    # TEMPORARY: proves this workflow on its PR branch before it exists on main. Remove before merge.
-    branches: [main, claude/vibrant-tesla-nm5f0a]
+    branches: [main]
   workflow_dispatch:
     inputs:
       os:

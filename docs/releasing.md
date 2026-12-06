@@ -47,11 +47,12 @@ Every push to `main` runs `dev.yml`. It builds AudioMosh Dev version `X.Y.(Z+1)-
 - **Rooms.** A dev build carries the protocol version (ALPN) that `main` has. Once `main` changes it, dev builds and releases cannot join each other's rooms, so testers stay on dev together until the next release.
 - **Never latest.** The `dev` release is always a prerelease and never marked latest, so AudioMosh never sees it. `dev.yml` checks this after each publish. If it ever fails, open the newest `vX.Y.Z` release and set it as the latest.
 - **Branches.** Running `dev.yml` on any other branch (`gh workflow run dev.yml --ref <branch> -f os=all`) builds, signs and verifies, and leaves the result as the `AudioMosh-dev` artifact. Only `main` moves the tag or touches the release.
-- **A bad dev build.** Push the fix to `main`. The updater never downgrades, so a revert gets a new, higher dev version like any other push.
+- **A bad dev build.** Push the fix to `main`. The updater never downgrades, so a revert gets a new, higher dev version like any other push. Re-running an older run cannot replace a newer dev build: the publish refuses.
+- **Versions.** Dev builds need a plain `X.Y.Z` in `Cargo.toml`. With a prerelease version there, such as `0.3.0-rc.1`, `dev.yml` stops at its prepare job until `main` is back on `X.Y.Z`.
 
 ## A bad release
 
-Turn it back into a draft or mark it as a pre-release. `releases/latest` then serves the previous release, and apps that have not updated yet see nothing newer. Apps that already updated stay on the bad version, because the updater never downgrades. Fix forward with a higher version.
+Turn it back into a draft or mark it as a pre-release. `releases/latest` then serves the previous release, and apps that have not updated yet see nothing newer. Apps that already updated stay on the bad version, because the updater never downgrades. Fix forward with a higher version. An app that had already downloaded the bad version, and is waiting for the user to restart, can still install it.
 
 ## A lost or leaked key
 

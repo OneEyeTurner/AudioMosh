@@ -23,6 +23,14 @@ version=$(jq -re .version "$dir/latest.json")
 mapfile -t files < <(find "$dir" -maxdepth 1 -type f ! -name latest.json | sort)
 [ "${#files[@]}" -gt 0 ] || fail "no release files in $dir"
 
+# A re-run of an older run must not put an older build back in front of new testers. The same
+# version again is fine: that retries a publish that failed partway.
+live=$(curl -fsSL "https://github.com/$repo/releases/download/dev/latest.json" | jq -r .version) || live=""
+if [ -n "$live" ] && [ "$live" != "$version" ] &&
+  [ "$(printf '%s\n' "$live" "$version" | sort -V | tail -n 1)" = "$live" ]; then
+  fail "the dev channel already serves $live, newer than this run's $version. Run the newest build instead."
+fi
+
 # Move the dev tag to this commit, or create it the first time.
 if gh api "repos/$repo/git/ref/tags/dev" > /dev/null 2>&1; then
   gh api -X PATCH "repos/$repo/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true > /dev/null
@@ -55,11 +63,15 @@ gh api "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | "\(.id) \(.nam
 [ "$(gh api "repos/$repo/releases/$id" --jq .prerelease)" = true ] || fail "the dev release is not a prerelease"
 latest=$(gh api "repos/$repo/releases/latest" --jq .tag_name 2>/dev/null || true)
 [ "$latest" != dev ] || fail "the dev prerelease became the latest release. Mark the newest vX.Y.Z release as the latest."
+# GitHub's download redirect can lag, so a stale answer only warns: the upload itself succeeded.
 served=""
-for _ in 1 2 3 4 5; do
+for _ in $(seq 12); do
   served=$(curl -fsSL "https://github.com/$repo/releases/download/dev/latest.json" | jq -r .version) || served=""
   [ "$served" = "$version" ] && break
   sleep 10
 done
-[ "$served" = "$version" ] || fail "releases/download/dev/latest.json serves ${served:-nothing}, not $version"
-echo "AudioMosh Dev $version is live. The latest release is ${latest:-none}."
+if [ "$served" = "$version" ]; then
+  echo "AudioMosh Dev $version is live. The latest release is ${latest:-none}."
+else
+  echo "::warning::releases/download/dev/latest.json still serves ${served:-nothing}, not $version. It should catch up within minutes."
+fi

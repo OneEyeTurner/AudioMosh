@@ -2,8 +2,8 @@
 # Prints the version and release tag of a build as GitHub step outputs (version=..., tag=...).
 #   prod: the workspace version in Cargo.toml, tag vX.Y.Z. A tag run must match it.
 #   dev:  X.Y.(Z+1)-dev.N, where N is the workflow run number, tag dev. It sorts above every
-#         release up to X.Y.Z and below X.Y.(Z+1), and each run above the last, so AudioMosh Dev
-#         takes every build. Nothing commits it: the build reads it from a --config file.
+#         release up to X.Y.Z, and each run above the last, so AudioMosh Dev takes every build.
+#         Nothing commits it: the build reads it from a --config file.
 # Usage: CHANNEL=prod|dev RUN_NUMBER=N channel-version.sh   (reads GITHUB_REF_TYPE, GITHUB_REF_NAME)
 set -euo pipefail
 shopt -s inherit_errexit

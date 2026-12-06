@@ -11,14 +11,15 @@
   const pct = $derived(phase.kind === "downloading" ? percent(phase.received, phase.total) : null);
   let bar = $state<HTMLProgressElement>();
   let now = $state<HTMLButtonElement>();
+  let box = $state<HTMLElement>();
 
   // Each step removes the control that has focus, so put focus where the user can carry on
-  // instead of dropping it on the page: the progress bar during the download, the button again
-  // when the banner asks again.
+  // instead of dropping it on the page: the progress bar during the download, the banner while a
+  // downloaded update installs, the button again when the banner asks again.
   async function update() {
     const done = updater.install();
     await tick();
-    bar?.focus();
+    (bar ?? box)?.focus();
     await done;
     await tick();
     if (!document.activeElement || document.activeElement === document.body) now?.focus();
@@ -36,7 +37,7 @@
 <p class="sr-only" role="status">{announcement(phase, inRoom, updater.name)}</p>
 
 {#if visible(phase)}
-  <section class="update" aria-label="App update" data-testid="update-banner" data-phase={phase.kind}>
+  <section class="update" aria-label="App update" data-testid="update-banner" data-phase={phase.kind} tabindex="-1" bind:this={box}>
     <Icon name="download" />
     {#if phase.kind === "ready"}
       <p class="text">
@@ -50,11 +51,12 @@
     {:else if phase.kind === "downloading"}
       <p class="text">Downloading {updater.name} {phase.version}…</p>
       <div class="actions">
+        <!-- One element for both, so focus stays on it once the size is known. Without a value it
+             shows that the size is unknown. -->
+        <progress bind:this={bar} tabindex="-1" max="100" value={pct} aria-label="Download progress"></progress>
         {#if pct === null}
-          <progress bind:this={bar} tabindex="-1" aria-label="Download progress"></progress>
           <span class="num muted" aria-hidden="true">{megabytes(phase.received)}</span>
         {:else}
-          <progress bind:this={bar} tabindex="-1" max="100" value={pct} aria-label="Download progress"></progress>
           <span class="num muted pct" aria-hidden="true">{pct}%</span>
         {/if}
       </div>
@@ -82,6 +84,6 @@
   }
   progress::-webkit-progress-bar { background: var(--surface-2); border-radius: 999px; }
   progress::-webkit-progress-value { background: var(--live); border-radius: 999px; }
-  progress:focus { outline: none; }
+  progress:focus, .update:focus { outline: none; }
   progress:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>

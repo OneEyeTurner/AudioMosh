@@ -4,11 +4,13 @@
   import Wordmark from "./Wordmark.svelte";
 
   let ticket = $state("");
-  const busy = $derived(store.phase === "connecting");
+  // An installing update restarts the app in a moment, which would cut a new room short.
+  const installing = $derived(updater.state.phase.kind === "installing");
+  const busy = $derived(store.phase === "connecting" || installing);
 </script>
 
 <div class="lobby">
-  <form class="card panel" onsubmit={(e) => { e.preventDefault(); void store.join(ticket); }}>
+  <form class="card panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>
     <div class="brand">
       <Wordmark large />
       {#if updater.channel === "dev"}<span class="chip dev" data-testid="dev-badge" title="AudioMosh Dev follows main. It joins rooms only with other dev builds.">Dev</span>{/if}
@@ -21,7 +23,7 @@
     </label>
 
     <button type="button" class="btn btn-primary big" data-testid="host-button" disabled={busy} onclick={() => void store.host()}>
-      {#if busy}<span class="spinner"></span> Connecting{:else}Host a room{/if}
+      {#if store.phase === "connecting"}<span class="spinner"></span> Connecting{:else}Host a room{/if}
     </button>
 
     <div class="or"><span>or join a friend</span></div>
