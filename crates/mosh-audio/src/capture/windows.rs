@@ -611,6 +611,10 @@ mod tests {
     mod live {
         use super::super::super::{AppMatch, CaptureTarget, open};
         use super::super::list_apps;
+        use super::super::{
+            CLSCTX_ALL, CoCreateInstance, Com, IMMDeviceEnumerator, IUnknown, MMDeviceEnumerator,
+            eMultimedia, eRender,
+        };
         use crate::codec::testutil::{left, peak};
         use std::process::{Child, Command};
         use std::time::{Duration, Instant};
@@ -671,7 +675,15 @@ mod tests {
                     if sessions >= tones.len() {
                         return players;
                     }
-                    assert!(Instant::now() < end, "powershell never played a sound");
+                    assert!(
+                        Instant::now() < end,
+                        "powershell never played a sound ({:?})",
+                        players
+                            .0
+                            .iter_mut()
+                            .map(|p| p.try_wait())
+                            .collect::<Vec<_>>()
+                    );
                     std::thread::sleep(Duration::from_millis(500));
                 }
             }
@@ -764,13 +776,47 @@ mod tests {
             two_apps();
         }
 
-        /// TEMPORARY, removed before the PR: runs the live tests on the runner, which has an
-        /// audio device, and fails with the report.
+        /// TEMPORARY: what the runner has for audio.
+        fn diag() -> String {
+            let out = Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Start-Service Audiosrv; Start-Sleep 2; (Get-Service Audiosrv).Status; \
+                     Get-CimInstance Win32_SoundDevice | Format-List Name,Status; \
+                     Get-PnpDevice -Class AudioEndpoint | Format-List FriendlyName,Status",
+                ])
+                .output()
+                .expect("powershell");
+            let endpoint = std::thread::spawn(|| {
+                let _com = Com::init().unwrap();
+                // SAFETY: COM is initialized on this thread, and the call is on an interface it returned.
+                unsafe {
+                    let e: IMMDeviceEnumerator =
+                        CoCreateInstance(&MMDeviceEnumerator, None::<&IUnknown>, CLSCTX_ALL)
+                            .unwrap();
+                    format!(
+                        "{:?}",
+                        e.GetDefaultAudioEndpoint(eRender, eMultimedia)
+                            .map(|_| "present")
+                    )
+                }
+            })
+            .join();
+            format!(
+                "{}{}\nendpoint: {endpoint:?}\n",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        }
+
+        /// TEMPORARY, removed before the PR: runs the live tests on the runner and fails with the report.
         #[test]
         fn probe_live() {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let mut r = String::new();
+                let mut r = diag();
                 for (name, f) in [
                     ("one app", one_app as fn()),
                     ("everything except", everything_except_audiomosh as fn()),
