@@ -76,7 +76,7 @@ for g in "$dir"/*.gif; do
   b=$(basename "$g" .gif)
   # mpdecimate drops frames that barely differ from the one before, so a long static stretch costs one OCR.
   ffmpeg -nostdin -loglevel error -i "$g" -vf mpdecimate -fps_mode vfr "$tmp/frames/$b-%05d.png" || fail=1
-  compgen -G "$tmp/frames/$b-*.png" >/dev/null || { echo "FAIL no frames from $b.gif"; fail=1; }
+  compgen -G "$tmp/frames/$b-[0-9][0-9][0-9][0-9][0-9].png" >/dev/null || { echo "FAIL no frames from $b.gif"; fail=1; }
 done
 for f in "$tmp"/frames/*.png; do [ -e "$f" ] && { echo "$f" >>"$tmp/list"; want=$((want + 1)); }; done
 res=$(ocr_all "$tmp/list")
