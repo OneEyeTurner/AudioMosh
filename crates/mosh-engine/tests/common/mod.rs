@@ -1,0 +1,147 @@
+//! Shared helpers for the integration tests.
+#![allow(dead_code)]
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use bytes::Bytes;
+use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, presets};
+use iroh::{Endpoint, RelayMode, SecretKey};
+use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
+use mosh_core::wire::{
+    ALPN, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
+};
+use mosh_engine::{Relays, Room, RoomTicket, bind};
+
+pub const WAIT: Duration = Duration::from_secs(5);
+
+pub async fn endpoint() -> Endpoint {
+    bind(SecretKey::generate(), Relays::Disabled).await.unwrap()
+}
+
+/// A loopback endpoint that grants each peer stream only `window` bytes of credit, like a peer
+/// that withholds flow-control credit.
+pub async fn stingy_endpoint(window: u32) -> Endpoint {
+    let cfg = QuicTransportConfig::builder()
+        .stream_receive_window(window.into())
+        .build();
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .transport_config(cfg)
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap()
+}
+
+pub async fn host() -> (Room, RoomTicket) {
+    Room::host(endpoint().await, "host".into()).await.unwrap()
+}
+
+pub async fn guest(ticket: &RoomTicket, name: &str) -> Room {
+    Room::join(endpoint().await, ticket, name.into())
+        .await
+        .unwrap()
+}
+
+pub fn info() -> Intent {
+    Intent::Publish(
+        SourceId(1),
+        SourceInfo {
+            label: "tone".into(),
+            kind: SourceKind::System,
+        },
+    )
+}
+
+pub fn key(member: MemberIdx, source: u8) -> StreamKey {
+    StreamKey {
+        member,
+        source: SourceId(source),
+    }
+}
+
+pub async fn wait_state(room: &Room, mut pred: impl FnMut(&RoomState) -> bool) -> RoomState {
+    let mut rx = room.state();
+    tokio::time::timeout(WAIT, rx.wait_for(|s| pred(s)))
+        .await
+        .expect("state never matched")
+        .unwrap()
+        .clone()
+}
+
+/// A hand-rolled guest that can send forged datagrams and drop its connection abruptly.
+pub struct RawGuest {
+    pub conn: Connection,
+    pub me: MemberIdx,
+    pub state: RoomState,
+    _ep: Endpoint,
+    _send: iroh::endpoint::SendStream,
+    _recv: RecvStream,
+}
+
+impl RawGuest {
+    pub async fn join(ticket: &RoomTicket, name: &str) -> RawGuest {
+        RawGuest::join_on(endpoint().await, ticket, name).await
+    }
+
+    pub async fn join_on(ep: Endpoint, ticket: &RoomTicket, name: &str) -> RawGuest {
+        let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let hello = GuestMsg::Hello {
+            secret: ticket.secret,
+            name: name.into(),
+        };
+        send.write_all(&encode_frame(&hello)).await.unwrap();
+        let mut dec = FrameDecoder::<HostMsg>::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            if let Some(msg) = dec.next_msg().unwrap() {
+                let HostMsg::Welcome { you, state } = msg else {
+                    panic!("not a welcome")
+                };
+                return RawGuest {
+                    conn,
+                    me: you,
+                    state,
+                    _ep: ep,
+                    _send: send,
+                    _recv: recv,
+                };
+            }
+            let n = recv
+                .read(&mut buf)
+                .await
+                .unwrap()
+                .expect("closed before welcome");
+            dec.push(&buf[..n]);
+        }
+    }
+
+    pub async fn send_msg(&mut self, msg: &GuestMsg) {
+        assert!(
+            self.try_send(&encode_frame(msg)).await,
+            "control stream write failed"
+        );
+    }
+
+    /// Writes raw bytes to the control stream. False once the host has closed it.
+    pub async fn try_send(&mut self, bytes: &[u8]) -> bool {
+        self._send.write_all(bytes).await.is_ok()
+    }
+
+    pub fn send_raw_audio(&self, claimed: MemberIdx, source: u8, seq: u32, payload: &[u8]) {
+        let header = AudioHeader {
+            member: claimed,
+            source: SourceId(source),
+            seq,
+        };
+        let mut buf = Vec::new();
+        encode_datagram(&header, payload, &mut buf).unwrap();
+        self.conn.send_datagram(Bytes::from(buf)).unwrap();
+    }
+}

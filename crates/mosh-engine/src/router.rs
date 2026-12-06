@@ -1,0 +1,204 @@
+//! The host's forwarding table. One code path serves remote guests and the host's own member.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Instant;
+
+use bytes::Bytes;
+use iroh::endpoint::Connection;
+use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::room::RoomState;
+use mosh_core::wire::{AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, encode_datagram};
+use tokio::sync::{mpsc, watch};
+
+use crate::AudioIn;
+
+pub(crate) const RATE_PER_SEC: f64 = 100.0;
+pub(crate) const BURST: f64 = 20.0;
+
+/// Token bucket for one (member, source).
+pub(crate) struct Bucket {
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new(now: Instant) -> Self {
+        Self {
+            tokens: BURST,
+            last: now,
+        }
+    }
+
+    pub(crate) fn take(&mut self, now: Instant) -> bool {
+        let dt = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + dt * RATE_PER_SEC).min(BURST);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(crate) enum Out {
+    Conn(Connection),
+    Local(mpsc::Sender<AudioIn>),
+}
+
+pub(crate) struct Sink {
+    pub out: Out,
+    /// Control-stream side channel (rejections, kick). `None` for the host's own member.
+    pub ctrl: Option<mpsc::Sender<HostMsg>>,
+    pub subs: HashSet<StreamKey>,
+    /// Distinguishes a reconnect of the same peer from its stale connection. Host-local is 0.
+    pub session: u64,
+}
+
+/// Packets the router refused to forward, by reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DropStats {
+    pub malformed: u64,
+    pub unpublished: u64,
+    pub rate_limited: u64,
+    pub send_failed: u64,
+    pub local_full: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    malformed: AtomicU64,
+    unpublished: AtomicU64,
+    rate_limited: AtomicU64,
+    send_failed: AtomicU64,
+    local_full: AtomicU64,
+}
+
+pub(crate) struct Router {
+    pub state: watch::Sender<RoomState>,
+    pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
+    buckets: Mutex<HashMap<StreamKey, Bucket>>,
+    drops: Counters,
+}
+
+impl Router {
+    pub fn new(state: RoomState) -> Self {
+        Self {
+            state: watch::channel(state).0,
+            sinks: RwLock::default(),
+            buckets: Mutex::default(),
+            drops: Counters::default(),
+        }
+    }
+
+    pub fn drops(&self) -> DropStats {
+        let c = &self.drops;
+        DropStats {
+            malformed: c.malformed.load(Relaxed),
+            unpublished: c.unpublished.load(Relaxed),
+            rate_limited: c.rate_limited.load(Relaxed),
+            send_failed: c.send_failed.load(Relaxed),
+            local_full: c.local_full.load(Relaxed),
+        }
+    }
+
+    pub fn count_malformed(&self) {
+        self.drops.malformed.fetch_add(1, Relaxed);
+    }
+
+    pub fn forget_member(&self, who: MemberIdx) {
+        self.buckets.lock().unwrap().retain(|k, _| k.member != who);
+    }
+
+    /// Validates and forwards one packet from `from`. `from` is the sender's real index, taken from
+    /// its connection and never from the datagram. Never blocks: every failure is a counted drop.
+    pub fn forward(
+        &self,
+        from: MemberIdx,
+        session: u64,
+        source: SourceId,
+        seq: u32,
+        payload: &[u8],
+    ) {
+        let sinks = self.sinks.read().unwrap();
+        if sinks.get(&from).is_none_or(|s| s.session != session) {
+            return;
+        }
+        let key = StreamKey {
+            member: from,
+            source,
+        };
+        if !self.state.borrow().is_published(key) {
+            self.drops.unpublished.fetch_add(1, Relaxed);
+            return;
+        }
+        let allowed = self
+            .buckets
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| Bucket::new(Instant::now()))
+            .take(Instant::now());
+        if !allowed {
+            self.drops.rate_limited.fetch_add(1, Relaxed);
+            return;
+        }
+        let header = AudioHeader {
+            member: from,
+            source,
+            seq,
+        };
+        let mut buf = Vec::with_capacity(DATAGRAM_HEADER_LEN + payload.len());
+        if encode_datagram(&header, payload, &mut buf).is_err() {
+            self.drops.malformed.fetch_add(1, Relaxed);
+            return;
+        }
+        let datagram = Bytes::from(buf);
+        for (idx, sink) in sinks.iter() {
+            if *idx == from || !sink.subs.contains(&key) {
+                continue;
+            }
+            match &sink.out {
+                Out::Conn(conn) => {
+                    if conn.send_datagram(datagram.clone()).is_err() {
+                        self.drops.send_failed.fetch_add(1, Relaxed);
+                    }
+                }
+                Out::Local(tx) => {
+                    let audio = AudioIn {
+                        stream: key,
+                        seq,
+                        payload: datagram.slice(DATAGRAM_HEADER_LEN..),
+                    };
+                    if tx.try_send(audio).is_err() {
+                        self.drops.local_full.fetch_add(1, Relaxed);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn bucket_allows_burst_then_rate() {
+        let t0 = Instant::now();
+        let mut b = Bucket::new(t0);
+        let burst = (0..500).filter(|_| b.take(t0)).count();
+        assert_eq!(burst, BURST as usize);
+        // 100 ms refills 10 tokens.
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!((0..50).filter(|_| b.take(t1)).count(), 10);
+        // Idle time never banks more than the burst.
+        let t2 = t1 + Duration::from_secs(60);
+        assert_eq!((0..500).filter(|_| b.take(t2)).count(), BURST as usize);
+    }
+}

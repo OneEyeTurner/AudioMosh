@@ -1,0 +1,18 @@
+[package]
+name = "mosh-engine"
+description = "AudioMosh I/O: iroh endpoint, host router and guest client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mosh-core.workspace = true
+iroh.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+anyhow.workspace = true
+data-encoding.workspace = true
+rand.workspace = true
+postcard.workspace = true
+serde.workspace = true
