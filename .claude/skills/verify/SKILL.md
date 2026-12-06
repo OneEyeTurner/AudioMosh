@@ -17,7 +17,7 @@ Run it from the worktree you changed. The script takes the repo from the current
 ## What it proves
 
 - **A, the app hosts and shares.** The app window hosts, shares `tone:523` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 523 Hz within 1 Hz.
-- **B, the app joins.** `mosh host --publish tone:440 --output none` hosts, the app joins from the lobby with `MOSH_E2E_OUTPUT=wav:`. Checks: the guest sees the mode buttons disabled with the reason, the host refuses the guest's `SetMode` with a toast and the mode stays Open, packets received, zero underruns, one stream, stage `playing`, a clean leave, the recording holds 440 Hz within 1 Hz.
+- **B, the app joins.** `mosh host --publish tone:440 --output none` hosts, the app joins from the lobby with `MOSH_E2E_OUTPUT=wav:`. Checks: the ticket field masks the ticket before the paste, the guest sees the mode buttons disabled with the reason, the host refuses the guest's `SetMode` with a toast and the mode stays Open, packets received, zero underruns, one stream, stage `playing`, a clean leave, the recording holds 440 Hz within 1 Hz.
 - **C, the app queues a file.** The app hosts, queues a generated 660 Hz WAV three times through `enqueue_files` (the real dialog cannot be scripted), then switches to Queue mode. A folder and a missing file must come back as errors. `mosh join --queue <the WAV> --listen stage --output wav:` queues one track and records the stage. Checks: Skip is disabled until Queue mode, the queue panel marks the head on stage, the guest's track lands behind the host's next one (owners take turns), the host removes the guest's entry, two Skip presses before the state comes back skip one track, the stage plays, the queue source is hidden from "Your audio", the owner removes the two entries left and the keyboard focus lands on the queue heading, the recording holds 660 Hz within 1 Hz.
 - Screenshots of the lobby and the room, one pair per direction, checked for more than 10 colors so a blank window fails.
 
@@ -28,7 +28,36 @@ Run it from the worktree you changed. The script takes the repo from the current
 - **No secrets.** Ticket lines on stdout go through `strip` into `target/verify/.secret/` (mode 700), logs show `<redacted>`, and the directory is deleted on exit. The join script is generated there with the ticket and deleted too. The last check greps `target/verify` for any `mosh1...` string. Never `set -x` the script and never echo a ticket.
 
 - **App data.** The app runs with `XDG_DATA_HOME=target/verify/xdg`, cleared at run start, so the WebKit profile (the saved name) never touches the owner's `~/.local/share/dev.audiomosh.desktop/`.
-- **Display.** No Xvfb is installed, so test windows open on the owner's live desktop (`:1`, or `VERIFY_DISPLAY`). A Discord video share would show them. `import -window AudioMosh` can also capture another AudioMosh window.
+- **Display.** No Xvfb is installed on the dev machine, so test windows open on the owner's live desktop (`:1`, or `VERIFY_DISPLAY`). A Discord video share would show them. `import -window AudioMosh` can also capture another AudioMosh window. CI runs on its own Xvfb, below.
+
+## In CI: the proof gallery
+
+Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.yml`. It downloads the debug app and `mosh` that `build-app` built, and runs `scripts/ci.sh` inside `dbus-run-session`. `ci.sh` refuses to run outside CI. It starts a private PipeWire whose only sink is the null sink `mosh-null`, made the default, and Xvfb `:99` at the window's 1100x720, then runs `VERIFY_CI=1 verify.sh`.
+
+`VERIFY_CI=1` changes three things and no guard. It skips the build and refuses when `target/debug/mosh` or `audiomosh-app` is missing. Doctor also requires `ffmpeg` and `mosh-null` as the default sink. Each journey is recorded with `ffmpeg -f x11grab` into `target/verify/<a|b|c>.mkv`. The Discord guard, the `none` or `wav:` output rule, ticket stripping, the final ticket grep and `XDG_DATA_HOME` run as they do locally.
+
+`ci.sh` then writes the gallery to `target/verify/proof/`:
+
+- per journey the lobby and room screenshots (C has only its room, `c-queue.png`), metadata stripped
+- `<j>.gif`: the recording in real time, two-pass `palettegen`/`paletteuse`, at most 5 MB. It drops from 8 frames per second down to 2 to fit, never the size, so the scan reads its text at the size the canary proves
+- `<j>-spec.png`: `sox` spectrogram from 0 to 2 kHz of the recorded WAV, with `tone.py`'s line as caption, and `<j>-wave.png` from `showwavespic`
+- `checks.txt`: the report without its header line, which names the checkout's path
+- `proof.json`: the manifest, completed with URLs by `.github/scripts/proof.sh prepare`, which also writes `comment.md`
+
+`.github/scripts/proof-scan.sh` must pass before anything leaves the runner. It greps every file, binaries included, for ticket text and local paths, and OCRs every PNG and every distinct GIF frame. It first OCRs a canary image with a fake ticket at UI size, so a broken OCR fails the scan. The pictures cannot show a ticket in the first place: the header masks it (`maskTicket`), and `join.js` pastes only into a masked password field and stops otherwise (`B the ticket field masks the pasted ticket`). Then `proof.sh publish` pushes the gallery to the orphan branch `proof` and edits the PR's sticky comment. `docs/releasing.md` (Proof galleries) covers the branch, the comment and their limits.
+
+`ci.sh gallery` rebuilds only the gallery from an existing `target/verify` and starts nothing. A new journey needs a line in `ci.sh`'s `JOURNEYS`, and `rec_start`/`rec_stop` around its app in `verify.sh`.
+
+`proof.json`, under 2 KB, is what tools read instead of the images:
+
+```json
+{"v":1,"pr":46,"commit":"abc1234","result":"RESULT OK","base":"https://raw.githubusercontent.com/OneEyeTurner/AudioMosh/proof/pr-46/abc1234/",
+ "before":"https://raw.githubusercontent.com/OneEyeTurner/AudioMosh/proof/main/def5678/","run":"https://github.com/.../actions/runs/1",
+ "journeys":[{"id":"A","what":"app hosts and shares a 523 Hz tone, mosh join records it","pass":true,"hz":523,"freq":523.0,"rms":0.212,"purity":1.0,
+   "files":[["a-lobby.png","lobby as the app opens"],["a-room.png","room while the tone plays"],["a.gif","recording of the whole journey"],["a-spec.png","..."],["a-wave.png","..."]]}]}
+```
+
+A file's URL is `base` plus its name. `pr` is null on `main`, and `before` is null until `main` has a gallery.
 
 ## Doctor
 

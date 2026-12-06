@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# proof.sh prepare|publish: the proof job's manifest, comment and upload (.github/workflows/ci.yml).
+#   prepare  completes target/verify/proof/proof.json with the PR, commit and URLs, and writes
+#            comment.md. Reads only public URLs. Run proof-scan.sh after it, before publish.
+#   publish  pushes the gallery to the orphan branch `proof`, under pr-<N>/<short sha>/ or
+#            main/<short sha>/, then creates or edits the PR's sticky comment. Needs GH_TOKEN.
+# The branch is always one parentless commit, force-pushed, so old galleries leave no history behind.
+# It keeps the newest gallery of each open PR, main's last 3 and those open PRs compare against, and
+# drops closed PRs' folders.
+# Env: PROOF_REPO (owner/name), PROOF_SHA (the PR's head commit, or main's), PROOF_PR (empty on main),
+#      PROOF_RUN (the run's URL).
+set -euo pipefail
+# A failed command substitution, such as a gh api call, stops the script too.
+shopt -s inherit_errexit
+
+cd "$(git rev-parse --show-toplevel)"
+P=$PWD/target/verify/proof
+BRANCH=proof
+MARK='<!-- audiomosh-proof -->'
+KEEP_MAIN=3
+
+[[ $PROOF_REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "bad PROOF_REPO" >&2; exit 2; }
+[[ $PROOF_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "bad PROOF_SHA" >&2; exit 2; }
+[[ ${PROOF_PR:-} =~ ^[0-9]*$ ]] || { echo "bad PROOF_PR" >&2; exit 2; }
+PR=${PROOF_PR:-}
+SHORT=${PROOF_SHA:0:7}
+if [ -n "$PR" ]; then DEST=pr-$PR/$SHORT; else DEST=main/$SHORT; fi
+RAW=https://raw.githubusercontent.com/$PROOF_REPO/$BRANCH
+BASE=$RAW/$DEST/
+GIT_URL=https://github.com/$PROOF_REPO.git
+
+# img <url> <alt> <width>
+img() { printf '<img src="%s" alt="%s" width="%s">' "$1" "$2" "$3"; }
+
+prepare() {
+  [ -s "$P/proof.json" ] || { echo "no $P/proof.json: ci.sh did not finish" >&2; exit 1; }
+  # main's newest gallery, for the before and after. Absent until main has published one.
+  local latest before='' main_json='{}'
+  latest=$(curl -fsSL "$RAW/main/LATEST" 2>/dev/null | head -c 7 || true)
+  if [[ $latest =~ ^[0-9a-f]{7}$ ]] && [ "$latest" != "$SHORT" ]; then
+    before=$RAW/main/$latest/
+    main_json=$(curl -fsSL "${before}proof.json" 2>/dev/null || echo '{}')
+    jq -e . >/dev/null 2>&1 <<<"$main_json" || main_json='{}'
+  fi
+  jq -c --arg pr "$PR" --arg commit "$SHORT" --arg base "$BASE" --arg before "$before" --arg run "$PROOF_RUN" \
+    '{v, pr: ($pr | tonumber? // null), commit: $commit, result, base: $base,
+      before: (if $before == "" then null else $before end), run: $run, journeys}' \
+    "$P/proof.json" >"$P/proof.json.tmp"
+  mv "$P/proof.json.tmp" "$P/proof.json"
+  echo "proof.json: $(wc -c <"$P/proof.json") bytes"
+
+  local result ok icon
+  result=$(jq -r .result "$P/proof.json")
+  ok=$([ "$result" = "RESULT OK" ] && echo 1 || echo 0)
+  icon=$([ "$ok" = 1 ] && echo "✅" || echo "❌")
+  {
+    echo "$MARK"
+    echo "### $icon Proof gallery for \`$SHORT\`: ${result#RESULT }"
+    echo
+    echo "The app's three journeys, run in CI on the build of this commit merged into main, with sound only into a null sink."
+    echo "[proof.json](${BASE}proof.json) · [checks](${BASE}checks.txt) · [run]($PROOF_RUN) · [all files](https://github.com/$PROOF_REPO/tree/$BRANCH/$DEST)"
+    echo
+    if [ -n "$before" ]; then
+      echo "**Before and after:** the room on main \`$latest\` and in this PR."
+      echo
+      echo "| | main \`$latest\` | this PR \`$SHORT\` |"
+      echo "|---|---|---|"
+      jq -r '.journeys[] | [.id, ([.files[][0] | select(test("-(room|queue)\\.png$"))][0] // "")] | @tsv' "$P/proof.json" |
+        while IFS=$'\t' read -r id f; do
+          m="none" t="none"
+          [ -n "$f" ] && t=$(img "$BASE$f" "$id in this PR" 400)
+          [ -n "$f" ] && jq -e --arg f "$f" '[.journeys[]?.files[]?[0]] | index($f)' >/dev/null <<<"$main_json" &&
+            m=$(img "$before$f" "$id on main" 400)
+          echo "| $id | $m | $t |"
+        done
+      echo
+    else
+      echo "_No gallery from main yet, so no before and after._"
+      echo
+    fi
+    local n i
+    n=$(jq '.journeys | length' "$P/proof.json")
+    for ((i = 0; i < n; i++)); do
+      jq -r --argjson i "$i" '.journeys[$i] |
+        "#### \(if .pass then "✅" else "❌" end) \(.id): \(.what)\n",
+        (if .freq then "Heard \(.freq) Hz (sent \(.hz) Hz) · quietest second RMS \(.rms) · purity \(.purity)\n" else "No tone was measured.\n" end)' \
+        "$P/proof.json"
+      jq -r --argjson i "$i" '.journeys[$i].files[] | @tsv' "$P/proof.json" |
+        while IFS=$'\t' read -r f cap; do
+          case $f in
+            *.gif) printf '\n\n%s\n\n' "$(img "$BASE$f" "$cap" 720)" ;;
+            *-spec.png | *-wave.png) printf '%s ' "$(img "$BASE$f" "$cap" 440)" ;;
+            *) printf '%s ' "$(img "$BASE$f" "$cap" 360)" ;;
+          esac
+        done
+      printf '\n\n'
+    done
+    echo "<details><summary>All checks</summary>"
+    echo
+    echo '```text'
+    cat "$P/checks.txt"
+    echo '```'
+    echo "</details>"
+  } >"$P/comment.md"
+  echo "comment.md: $(wc -c <"$P/comment.md") bytes"
+}
+
+# All open PR numbers, one per line.
+open_prs() {
+  local page=1 got
+  while :; do
+    # A failed call must stop the publish: a short list would delete open PRs' galleries.
+    got=$(gh api "repos/$PROOF_REPO/pulls?state=open&per_page=100&page=$page" --jq '.[].number') || return 1
+    [ -n "$got" ] || break
+    echo "$got"; page=$((page + 1))
+  done
+}
+
+publish() {
+  if [ -n "$PR" ]; then
+    # A newer push replaces this gallery. Never let a late run overwrite it.
+    local head
+    head=$(gh api "repos/$PROOF_REPO/pulls/$PR" --jq .head.sha)
+    [ "$head" = "$PROOF_SHA" ] || { echo "PR #$PR moved on to ${head:0:7}; not publishing $SHORT"; return 0; }
+  fi
+  local open main_head work old attempt
+  open=$(open_prs) || { echo "could not list open PRs; not publishing" >&2; exit 1; }
+  main_head=$(gh api "repos/$PROOF_REPO/commits/main" --jq .sha)
+  work=$(mktemp -d)
+  # Git reads the token through gh, so it never sits in a URL or the git config.
+  local g=(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c user.name='github-actions[bot]'
+    -c user.email='41898282+github-actions[bot]@users.noreply.github.com' -C "$work/w")
+  for attempt in 1 2 3 4 5; do
+    rm -r -f -- "$work/w"; git init -q "$work/w"
+    old=$("${g[@]}" ls-remote "$GIT_URL" "refs/heads/$BRANCH" | cut -f1)
+    if [ -n "$old" ]; then
+      "${g[@]}" fetch -q --depth=1 "$GIT_URL" "$old"
+      "${g[@]}" checkout -q "$old" -- .
+    fi
+    (
+      cd "$work/w"
+      for d in pr-*/; do
+        [ -d "$d" ] || continue
+        n=${d#pr-}; n=${n%/}
+        grep -qx "$n" <<<"$open" || rm -r -f -- "$d"
+      done
+      if [ -n "$PR" ]; then
+        rm -r -f -- "pr-$PR"
+      else
+        { echo "$SHORT"; grep -vx "$SHORT" main/HISTORY 2>/dev/null || true; } | head -n "$KEEP_MAIN" >"$work/history"
+        mkdir -p main; mv "$work/history" main/HISTORY
+        # A main run that finishes after a newer push never takes LATEST back.
+        [ "$PROOF_SHA" = "$main_head" ] && echo "$SHORT" >main/LATEST
+      fi
+      mkdir -p "$DEST"
+      cp "$P"/* "$DEST"/
+      # Keep main's last KEEP_MAIN galleries, the one LATEST names, and each one an open PR shows as its before.
+      keep=$({
+        cat main/HISTORY main/LATEST 2>/dev/null || true
+        for j in pr-*/*/proof.json; do
+          if [ -e "$j" ]; then jq -r '.before // empty' "$j" | sed -nE 's#.*/main/([0-9a-f]{7})/$#\1#p'; fi
+        done
+      })
+      for d in main/*/; do
+        [ -d "$d" ] || continue
+        s=${d#main/}; s=${s%/}
+        grep -qx "$s" <<<"$keep" || rm -r -f -- "$d"
+      done
+      cat >README.md <<EOF
+# AudioMosh proof galleries
+
+Written by the \`proof\` job of \`.github/workflows/ci.yml\`; see \`docs/releasing.md\`. Do not commit here.
+Each push replaces this branch with one commit. \`pr-<N>/<sha>/\` holds the newest gallery of each open PR,
+\`main/<sha>/\` the last $KEEP_MAIN of main and those open PRs compare against, and \`main/LATEST\` names main's newest. Each folder has \`proof.json\`.
+EOF
+    )
+    "${g[@]}" add -A
+    "${g[@]}" commit -q -m "proof: $DEST"
+    if "${g[@]}" push -q --force-with-lease="refs/heads/$BRANCH:$old" "$GIT_URL" "HEAD:refs/heads/$BRANCH"; then
+      echo "published $DEST"; break
+    fi
+    [ "$attempt" = 5 ] && { echo "could not push $BRANCH after 5 attempts" >&2; exit 1; }
+    sleep $((attempt * 3))
+  done
+  rm -r -f -- "$work"
+
+  [ -n "$PR" ] || return 0
+  # The sticky comment: the bot's last comment that holds the marker. Edited in place, so it stays put.
+  local id='' page=1 got found
+  while :; do
+    got=$(gh api "repos/$PROOF_REPO/issues/$PR/comments?per_page=100&page=$page")
+    [ "$(jq length <<<"$got")" -gt 0 ] || break
+    found=$(jq -r --arg m "$MARK" '.[] | select(.user.login == "github-actions[bot]" and (.body | contains($m))) | .id' <<<"$got" | tail -n1)
+    [ -n "$found" ] && id=$found
+    page=$((page + 1))
+  done
+  if [ -n "$id" ]; then
+    gh api -X PATCH "repos/$PROOF_REPO/issues/comments/$id" -F "body=@$P/comment.md" --jq .html_url
+  else
+    gh api "repos/$PROOF_REPO/issues/$PR/comments" -F "body=@$P/comment.md" --jq .html_url
+  fi
+}
+
+case ${1:-} in
+  prepare) prepare ;;
+  publish) publish ;;
+  *) echo "usage: proof.sh prepare|publish" >&2; exit 2 ;;
+esac
