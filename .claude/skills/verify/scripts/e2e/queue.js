@@ -17,7 +17,7 @@
     await report("BAD_FILES " + bad.length);
     const failed = await invoke("enqueue_files", { paths: ["__TRACK__", "__TRACK__", "__TRACK__"] });
     await report("QUEUED failed=" + failed.length);
-    // Skip pops the head in any mode, so the panel offers it only in Queue mode.
+    // The host refuses Skip outside Queue mode, so the panel enables it only there.
     await wait("queue-count");
     const skipOutside = q("queue-skip").disabled;
     await click("mode-queue");

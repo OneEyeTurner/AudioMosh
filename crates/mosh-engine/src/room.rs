@@ -8,7 +8,7 @@ use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
-use mosh_core::room::{Intent, Reject, RoomState, join};
+use mosh_core::room::{HOST_IDX, Intent, Reject, RoomState, join};
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, RoomSecret, encode_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -66,6 +66,8 @@ impl Room {
         let mut state = RoomState::default();
         let host = PeerId(*endpoint.id().as_bytes());
         let me = join(&mut state, host, name)?;
+        // The reducer grants the host's powers to this index, so the host must hold it.
+        debug_assert_eq!(me, HOST_IDX);
         // A ticket without a relay only works on a LAN, so give the home relay a moment to connect.
         // A loopback-only endpoint (`Relays::Disabled`) has no relay to wait for.
         if !endpoint
