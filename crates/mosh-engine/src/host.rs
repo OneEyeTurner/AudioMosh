@@ -543,9 +543,34 @@ impl Actor {
         self.gate_dirty = true;
         // The handshake closes the host's own key first. If one got here, its join would take
         // over the host's own member.
-        // Stub: every connection walks in.
-        let _ = (invite, now, members);
-        let answer = self.add(peer, name, addr, conn, ctrl, None);
+        let answer = if peer == self.host {
+            Answer::Unknown
+        } else {
+            match self.gate.enter(&invite, peer, &members, now) {
+                Err(r) => r.into(),
+                Ok(Door::Rejoin) => self.add(peer, name, addr, conn, ctrl, None),
+                Ok(Door::Join(id)) => self.add(peer, name, addr, conn, ctrl, Some(id)),
+                Ok(Door::Knock(id)) => match self.gate.knock(peer, name, id, now) {
+                    Err(r) => r.into(),
+                    Ok((knock, replaced)) => {
+                        if let Some(old) = replaced {
+                            self.answer_knock(old.id, Answer::Replaced);
+                        }
+                        let (tx, rx) = oneshot::channel();
+                        self.waiting.insert(
+                            knock,
+                            Waiting {
+                                addr,
+                                conn,
+                                ctrl,
+                                reply: tx,
+                            },
+                        );
+                        Answer::Knocking(knock, rx)
+                    }
+                },
+            }
+        };
         // The handshake task waits for this answer, so it is gone only if it panicked.
         if let Err(answer) = reply.send(answer) {
             self.undo(answer);
@@ -801,9 +826,12 @@ async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<Greeted> {
         conn.close(CLOSE_PROTOCOL.into(), b"expected hello");
         bail!("first message was not Hello");
     };
-    // Stub: the door lets everyone through.
-    let _ = (ctx, &peer);
-    let checked: Result<(), Refusal> = Ok(());
+    let checked = if peer == ctx.host {
+        Err(Refusal::Unknown)
+    } else {
+        let now = (ctx.clock)();
+        ctx.door.borrow().check(&invite, &peer, now)
+    };
     if let Err(refusal) = checked {
         match refusal.reject() {
             Some(reject) => refuse(&conn, &mut send, reject).await,
