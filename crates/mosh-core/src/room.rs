@@ -16,6 +16,10 @@ use crate::wire::{
     name_key, text_ok, valid_label, valid_name,
 };
 
+/// The host joins an empty room first, so it always holds index 0 and keeps it: the room ends
+/// when the host leaves. A guest has no other way to learn it, because the wire carries no host field.
+pub const HOST_IDX: MemberIdx = MemberIdx(0);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceKind {
     Apps,
@@ -133,6 +137,8 @@ pub enum Reject {
     UnknownQueueEntry(u32),
     #[error("another member already uses that name")]
     NameTaken,
+    #[error("only its owner or the host may remove a queue entry")]
+    NotYours,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -284,9 +290,17 @@ pub fn apply(
             }
             Intent::RemoveQueued(id) => {
                 let at = s.queue.iter().position(|e| e.id == id);
-                s.queue.remove(at.ok_or(Reject::UnknownQueueEntry(id))?);
+                let at = at.ok_or(Reject::UnknownQueueEntry(id))?;
+                if s.queue[at].owner != from && from != HOST_IDX {
+                    return Err(Reject::NotYours);
+                }
+                s.queue.remove(at);
             }
+            // Outside Queue mode nothing plays, so the head is only the next entry waiting.
             Intent::Skip => {
+                if s.mode != Mode::Queue {
+                    return Err(Reject::WrongMode);
+                }
                 if s.queue.is_empty() {
                     return Err(Reject::QueueEmpty);
                 }
@@ -961,6 +975,34 @@ mod tests {
         };
         assert_eq!(go(&mut s, 0, over), Err(Reject::QueueFull));
         assert_eq!(s.epoch, epoch);
+    }
+
+    #[test]
+    fn only_the_owner_or_the_host_removes_a_queue_entry() {
+        let mut s = room(3);
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 1, "b");
+        let before = s.clone();
+        assert_eq!(
+            go(&mut s, 2, Intent::RemoveQueued(a)),
+            Err(Reject::NotYours)
+        );
+        assert_eq!(s, before);
+        go(&mut s, 1, Intent::RemoveQueued(a)).unwrap();
+        go(&mut s, 0, Intent::RemoveQueued(b)).unwrap();
+        assert!(s.queue.is_empty());
+    }
+
+    #[test]
+    fn skip_only_in_queue_mode() {
+        for k in [ModeKind::Open, ModeKind::Elected, rr()] {
+            let mut s = room(2);
+            enqueue(&mut s, 1, "a");
+            mode(&mut s, k);
+            let before = s.clone();
+            assert_eq!(go(&mut s, 0, Intent::Skip), Err(Reject::WrongMode), "{k:?}");
+            assert_eq!(s, before);
+        }
     }
 
     #[test]
