@@ -441,6 +441,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_whose_start_stalls_plays_at_the_baseline_delay() {
+        let bursts: Vec<usize> = (1..10).map(|s| s * 50).collect();
+        let (base, _) = burst_delays(&bursts, 0..0, 0..0);
+        // The 10th packet, which fills the queue to the target, comes 40 to 60 ms late, together with the packets
+        // sent while it waited.
+        for from in [5, 9] {
+            let (got, underruns) = burst_delays(&bursts, 0..0, from..12);
+            let worst = got
+                .iter()
+                .zip(&base)
+                .map(|(g, b)| g - b)
+                .fold(f64::MIN, f64::max);
+            // Packets reach the receiver once per 10 ms block, so the start may slip by one block.
+            assert!(
+                got.len() == base.len() && worst <= 10.0 && underruns == 0,
+                "stalled {from}..12: delays {got:.1?} ms, baseline {base:.1?} ms, underruns {underruns}"
+            );
+        }
+    }
+
+    #[test]
     fn playout_delay_returns_near_baseline_after_a_stall_flush() {
         const END: usize = 120;
         let settled = END + 30 + TRIM_AFTER as usize;
