@@ -21,7 +21,7 @@ use mosh_core::room::{Intent, Mode, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{MAX_LABEL_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
 
-use super::{AbortOnDrop, PUBLISH_WAIT, Worker};
+use super::{AbortOnDrop, PUBLISH_WAIT, Worker, retire};
 use crate::Room;
 
 const FRAME: Duration = Duration::from_millis(20);
@@ -215,7 +215,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>) {
             && !matches!(&head, Head::Play(t) if t.id == *id)
         {
             if let Some((_, worker)) = playing.take() {
-                worker.stop().await;
+                retire(worker).await;
             }
             continue; // the room may have moved on while the thread stopped
         }

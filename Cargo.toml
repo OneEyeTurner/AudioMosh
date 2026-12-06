@@ -22,3 +22,8 @@ mosh-core = { path = "crates/mosh-core" }
 mosh-audio = { path = "crates/mosh-audio" }
 mosh-engine = { path = "crates/mosh-engine" }
 clap = { version = "4", features = ["derive"] }
+
+# The WAV output and the playback mixer resample through rubato on a 10 ms clock. Unoptimized it
+# costs about 1.27 ms a block, so debug test builds fall behind on loaded CI runners.
+[profile.dev.package.rubato]
+opt-level = 3

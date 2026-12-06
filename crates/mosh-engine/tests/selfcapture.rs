@@ -34,10 +34,14 @@ async fn own_playback_is_not_captured() {
         "refusing to play test audio: set PULSE_SINK to a null sink"
     );
     let (host_room, ticket) = host().await;
-    let host = Session::start(host_room, Output::Device(Some(device))).unwrap();
+    let host = Session::start(host_room, Output::Device(Some(device)))
+        .await
+        .unwrap();
     let guest_room = guest(&ticket, "g").await;
     let path = std::env::temp_dir().join(format!("mosh-self-{}.wav", std::process::id()));
-    let guest = Session::start(guest_room, Output::Wav(path.clone())).unwrap();
+    let guest = Session::start(guest_room, Output::Wav(path.clone()))
+        .await
+        .unwrap();
 
     host.listen(Listen::Solo(key(guest.room().me(), 0)));
     guest.listen(Listen::Solo(key(host.room().me(), 0)));

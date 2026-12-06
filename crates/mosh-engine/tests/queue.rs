@@ -37,7 +37,7 @@ impl Drop for Dir {
 
 async fn queue_session() -> (Session, RoomTicket) {
     let (room, ticket) = host().await;
-    let s = Session::start(room, Output::None).unwrap();
+    let s = Session::start(room, Output::None).await.unwrap();
     s.room().intent(Intent::SetMode(ModeKind::Queue));
     (s, ticket)
 }
@@ -165,7 +165,7 @@ async fn removing_the_playing_entry_plays_my_next_one() {
 async fn a_queue_outside_queue_mode_waits_and_plays_when_the_mode_changes() {
     let dir = Dir::new("mode");
     let (room, _t) = host().await;
-    let s = Session::start(room, Output::None).unwrap();
+    let s = Session::start(room, Output::None).await.unwrap();
     s.enqueue(dir.tone("wait.wav", 440.0, 30.0)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(sent(&s).await, 0, "played in Open mode");
@@ -191,9 +191,14 @@ async fn a_queue_outside_queue_mode_waits_and_plays_when_the_mode_changes() {
 async fn a_guests_file_plays_to_the_host_and_the_path_stays_home() {
     let dir = Dir::new("guest");
     let (room, ticket) = host().await;
-    let h = Session::start(room, Output::None).unwrap();
+    // `Output::None` subscribes to nothing, so the host would hear nothing.
+    let h = Session::start(room, Output::Wav(dir.0.join("host.wav")))
+        .await
+        .unwrap();
     h.room().intent(Intent::SetMode(ModeKind::Queue));
-    let g = Session::start(guest(&ticket, "guest").await, Output::None).unwrap();
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
     let path = dir.tone("guest song.wav", 440.0, 0.6);
     g.enqueue(&path).await.unwrap();
     let st = wait_state(h.room(), |st| st.next_queue_id > 0).await;
@@ -249,10 +254,12 @@ async fn a_member_with_8_sources_skips_its_track_at_once() {
 async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
     let dir = Dir::new("owner");
     let (room, ticket) = host().await;
-    let h = Session::start(room, Output::None).unwrap();
+    let h = Session::start(room, Output::None).await.unwrap();
     h.room().intent(Intent::SetMode(ModeKind::Queue));
     let wav = dir.0.join("owner.wav");
-    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone())).unwrap();
+    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
     g.listen(Listen::Mix);
     let live = SourceInfo {
         label: "my apps".into(),

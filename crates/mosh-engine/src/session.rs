@@ -4,7 +4,7 @@
 //! playback device). Two tasks do the rest: one reads audio from the room and hands it to the
 //! output, one keeps the subscription set in step with the listen mode and the room state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,7 +22,7 @@ use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::room::{Intent, RoomState, SourceInfo};
 use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label};
-use tokio::sync::watch;
+use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
 use self::queue::Queue;
@@ -36,15 +36,19 @@ const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
 /// The WAV header and the stats refresh this often.
 const SYNC_EVERY_BLOCKS: u64 = 10;
+const WAV_MAX_LAG: Duration = Duration::from_secs(5);
 const SUBSCRIBE_RETRY: Duration = Duration::from_millis(100);
 const PUBLISH_WAIT: Duration = Duration::from_secs(3);
 const TONE_AMPLITUDE: f32 = 0.5;
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const CLOSE_POLL: Duration = Duration::from_millis(25);
 
 pub enum Output {
     /// An ID from `mosh_audio::playback::list_output_devices`, or the default device.
     Device(Option<String>),
     /// 16-bit stereo 48 kHz, rendered on a 10 ms clock, silence included.
     Wav(PathBuf),
+    /// Plays nothing and subscribes to nothing, so the host forwards this member no audio.
     None,
 }
 
@@ -70,6 +74,13 @@ pub struct SessionStats {
     pub packets_received: u64,
     /// Host router drops. All zero on a guest.
     pub drops: DropStats,
+}
+
+/// A published source that stopped for good: its capture died and it unpublished itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceStopped {
+    pub source: SourceId,
+    pub reason: String,
 }
 
 /// The streams to subscribe to for `listen`, in `StreamKey` order. Of my own streams, only my
@@ -130,13 +141,6 @@ impl Worker {
     }
 }
 
-impl Worker {
-    /// Stops the thread and waits for it on the blocking pool, so no async thread blocks.
-    async fn stop(self) {
-        let _ = tokio::task::spawn_blocking(move || drop(self)).await;
-    }
-}
-
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -158,6 +162,17 @@ impl Drop for AbortOnDrop {
 enum Cmd {
     Packet(StreamKey, u32, Vec<u8>),
     Subscribe(Vec<StreamKey>),
+    Gain(StreamKey, f32),
+}
+
+/// Local volume per stream. The mixer resets a stream to gain 1 when it subscribes, so the
+/// session sends these again after every subscribe and every output switch. Lock order: a
+/// guard on the sink watch first, then this.
+type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
+
+struct Arrived {
+    at: Instant,
+    cmd: Cmd,
 }
 
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
@@ -170,7 +185,7 @@ enum Sink {
         _worker: Worker,
     },
     Wav {
-        tx: mpsc::Sender<Cmd>,
+        tx: mpsc::Sender<Arrived>,
         stats: SharedStats,
         _worker: Worker,
     },
@@ -212,7 +227,7 @@ impl Sink {
                 let worker = {
                     let stats = stats.clone();
                     Worker::spawn("mosh-wav", move |stop| {
-                        wav_loop(mixer, rx, wav, &stats, stop)
+                        wav_loop(mixer, rx, wav, &stats, stop, Instant::now())
                     })?
                 };
                 Ok(Sink::Wav {
@@ -224,12 +239,32 @@ impl Sink {
         }
     }
 
+    fn plays(&self) -> bool {
+        !matches!(self, Sink::None)
+    }
+
+    fn set_gain(&self, stream: StreamKey, gain: f32) {
+        match self {
+            Sink::None => {}
+            Sink::Device { handle, .. } => handle.set_gain(stream, gain),
+            Sink::Wav { tx, .. } => {
+                let _ = tx.send(Arrived {
+                    at: Instant::now(),
+                    cmd: Cmd::Gain(stream, gain),
+                });
+            }
+        }
+    }
+
     fn packet(&self, stream: StreamKey, seq: u32, payload: Vec<u8>) {
         match self {
             Sink::None => {}
             Sink::Device { handle, .. } => handle.push_packet(stream, seq, payload),
             Sink::Wav { tx, .. } => {
-                let _ = tx.send(Cmd::Packet(stream, seq, payload));
+                let _ = tx.send(Arrived {
+                    at: Instant::now(),
+                    cmd: Cmd::Packet(stream, seq, payload),
+                });
             }
         }
     }
@@ -239,7 +274,10 @@ impl Sink {
             Sink::None => {}
             Sink::Device { handle, .. } => handle.subscribe(keep),
             Sink::Wav { tx, .. } => {
-                let _ = tx.send(Cmd::Subscribe(keep.to_vec()));
+                let _ = tx.send(Arrived {
+                    at: Instant::now(),
+                    cmd: Cmd::Subscribe(keep.to_vec()),
+                });
             }
         }
     }
@@ -260,16 +298,19 @@ impl Sink {
     }
 }
 
-/// Renders 10 ms blocks on a monotonic clock, so the file has real time in it, silence included.
+/// Renders 10 ms blocks on a monotonic clock from `start`, so the file has real time in it,
+/// silence included. Each block gets the commands that arrived by its time, so a thread that fell
+/// behind renders the blocks it missed as an on-time thread would have, up to `WAV_MAX_LAG`.
 fn wav_loop(
     mut mixer: Mixer,
-    rx: Receiver<Cmd>,
+    rx: Receiver<Arrived>,
     mut wav: WavWriter,
     stats: &SharedStats,
     stop: &AtomicBool,
+    start: Instant,
 ) {
     let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
-    let start = Instant::now();
+    let mut waiting = VecDeque::new();
     let mut n = 0u32;
     let finish = |wav: &mut WavWriter| {
         if let Err(e) = wav.sync() {
@@ -277,11 +318,18 @@ fn wav_loop(
         }
     };
     while !stop.load(Ordering::Relaxed) {
-        thread::sleep((start + MIX_BLOCK * n).saturating_duration_since(Instant::now()));
-        while let Ok(cmd) = rx.try_recv() {
+        let due = start + MIX_BLOCK * n;
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        waiting.extend(rx.try_iter());
+        let cutoff = Instant::now()
+            .checked_sub(WAV_MAX_LAG)
+            .map_or(due, |old| due.max(old));
+        let ready = waiting.iter().take_while(|a| a.at <= cutoff).count();
+        for Arrived { cmd, .. } in waiting.drain(..ready) {
             match cmd {
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
+                Cmd::Gain(k, g) => mixer.set_gain(k, g),
             }
         }
         mixer.render(&mut block);
@@ -295,12 +343,34 @@ fn wav_loop(
     finish(&mut wav);
 }
 
-enum Running {
-    Tone(f32),
-    Capture(Capture),
+/// What a capture thread reads. A trait so tests can stop a capture without an audio device.
+trait Feed: Send {
+    fn read(&mut self, out: &mut Vec<f32>);
+    fn is_running(&self) -> bool;
 }
 
-fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, stop: &AtomicBool) {
+impl Feed for Capture {
+    fn read(&mut self, out: &mut Vec<f32>) {
+        Capture::read(self, out);
+    }
+    fn is_running(&self) -> bool {
+        Capture::is_running(self)
+    }
+}
+
+enum Running {
+    Tone(f32),
+    Feed(Box<dyn Feed>),
+}
+
+fn run_source(
+    room: &Room,
+    source: SourceId,
+    input: Running,
+    sent: &AtomicU64,
+    stopped: &tmpsc::UnboundedSender<SourceStopped>,
+    stop: &AtomicBool,
+) {
     let mut sender = Sender::new(rand::random());
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(source, seq, payload);
@@ -329,7 +399,7 @@ fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, s
                 sender.push(&frame, &mut emit);
             }
         }
-        Running::Capture(mut cap) => {
+        Running::Feed(mut cap) => {
             let mut samples = Vec::new();
             cap.read(&mut samples); // audio from before the stream was listed is stale
             samples.clear();
@@ -341,6 +411,10 @@ fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, s
                 if !cap.is_running() {
                     // It reads nothing more, and a listed source would hold the stage in silence.
                     room.intent(Intent::Unpublish(source));
+                    let _ = stopped.send(SourceStopped {
+                        source,
+                        reason: "the capture stopped".into(),
+                    });
                     return;
                 }
                 cap.read(&mut samples);
@@ -353,42 +427,64 @@ fn run_source(room: &Room, source: SourceId, input: Running, sent: &AtomicU64, s
 
 pub struct Session {
     room: Arc<Room>,
-    sink: Arc<Sink>,
+    sink: watch::Sender<Arc<Sink>>,
+    gains: Gains,
     listen: watch::Sender<Listen>,
     /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
     sources: tokio::sync::Mutex<HashMap<SourceId, Worker>>,
+    stopped_tx: tmpsc::UnboundedSender<SourceStopped>,
+    stopped: tokio::sync::Mutex<tmpsc::UnboundedReceiver<SourceStopped>>,
     sent: Arc<AtomicU64>,
     received: Arc<AtomicU64>,
     tasks: [AbortOnDrop; 2],
     queue: Queue,
 }
 
+/// Joins a thread-backed value without holding up a tokio worker.
+async fn retire<T: Send + 'static>(v: T) {
+    let _ = tokio::task::spawn_blocking(move || drop(v)).await;
+}
+
 impl Session {
-    /// Must run inside a tokio runtime. Listens to the stage until [`Session::listen`] says otherwise.
-    pub fn start(room: Room, output: Output) -> Result<Session> {
+    /// Must run inside a tokio runtime. Opens the output on a blocking thread. Listens to the
+    /// stage until [`Session::listen`] says otherwise.
+    pub async fn start(room: Room, output: Output) -> Result<Session> {
         let room = Arc::new(room);
-        let sink = Arc::new(Sink::open(output)?);
+        let sink = tokio::task::spawn_blocking(move || Sink::open(output))
+            .await
+            .context("the audio thread died")??;
+        let (sink, sink_rx) = watch::channel(Arc::new(sink));
+        let gains = Gains::default();
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let received = Arc::new(AtomicU64::new(0));
         let sent = Arc::<AtomicU64>::default();
         let queue = Queue::start(room.clone(), sent.clone());
-        let follow = tokio::spawn(follow(room.clone(), listen_rx, sink.clone()));
+        let follow = tokio::spawn(follow(
+            room.clone(),
+            listen_rx,
+            sink_rx.clone(),
+            gains.clone(),
+        ));
         let receive = tokio::spawn({
-            let (room, sink, received) = (room.clone(), sink.clone(), received.clone());
+            let (room, sink, received) = (room.clone(), sink_rx, received.clone());
             async move {
                 while let Some(a) = room.recv_audio().await {
                     received.fetch_add(1, Ordering::Relaxed);
                     // The sink takes packets and subscriptions in one ordered queue, so a packet
                     // that outlives its subscription makes no player.
-                    sink.packet(a.stream, a.seq, a.payload.to_vec());
+                    sink.borrow().packet(a.stream, a.seq, a.payload.to_vec());
                 }
             }
         });
+        let (stopped_tx, stopped) = tmpsc::unbounded_channel();
         Ok(Session {
             room,
             sink,
+            gains,
             listen,
             sources: Default::default(),
+            stopped_tx,
+            stopped: stopped.into(),
             sent,
             received,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
@@ -420,14 +516,28 @@ impl Session {
                 );
                 Running::Tone(hz)
             }
-            SourceInput::Capture(target) => Running::Capture(capture::open(target)?),
+            SourceInput::Capture(target) => {
+                let cap = tokio::task::spawn_blocking(move || capture::open(target))
+                    .await
+                    .context("the capture thread died")??;
+                Running::Feed(Box::new(cap))
+            }
         };
+        self.publish_running(source, info, running).await
+    }
+
+    async fn publish_running(
+        &self,
+        source: SourceId,
+        info: SourceInfo,
+        running: Running,
+    ) -> Result<()> {
         let key = StreamKey {
             member: self.room.me(),
             source,
         };
         let mut sources = self.sources.lock().await;
-        sources.remove(&source);
+        retire(sources.remove(&source)).await;
         self.room.intent(Intent::Publish(source, info));
         let mut state = self.room.state();
         let listed = tokio::time::timeout(PUBLISH_WAIT, state.wait_for(|s| s.is_published(key)));
@@ -436,15 +546,20 @@ impl Session {
         } else {
             // A host that lists it late must not keep a source that never sends.
             self.room.intent(Intent::Unpublish(source));
+            retire(running).await;
             bail!(
                 "the host did not list source {} within {} s",
                 source.0,
                 PUBLISH_WAIT.as_secs()
             );
         }
-        let (room, sent) = (self.room.clone(), self.sent.clone());
+        let (room, sent, stopped) = (
+            self.room.clone(),
+            self.sent.clone(),
+            self.stopped_tx.clone(),
+        );
         let worker = Worker::spawn("mosh-source", move |stop| {
-            run_source(&room, source, running, &sent, stop)
+            run_source(&room, source, running, &sent, &stopped, stop)
         })?;
         sources.insert(source, worker);
         Ok(())
@@ -454,7 +569,7 @@ impl Session {
     pub async fn unpublish(&self, source: SourceId) -> Result<()> {
         not_queue(source)?;
         let mut sources = self.sources.lock().await;
-        drop(sources.remove(&source));
+        retire(sources.remove(&source)).await;
         self.room.intent(Intent::Unpublish(source));
         Ok(())
     }
@@ -466,8 +581,52 @@ impl Session {
         self.queue.enqueue(&self.room, path.into()).await
     }
 
+    /// Resolves when a published source stops for good: its capture died and the source
+    /// unpublished itself. One caller at a time.
+    pub async fn next_stopped(&self) -> SourceStopped {
+        // `stopped_tx` lives as long as the session, so the channel never closes.
+        self.stopped
+            .lock()
+            .await
+            .recv()
+            .await
+            .expect("the session holds a sender")
+    }
+
     pub fn listen(&self, listen: Listen) {
         self.listen.send_replace(listen);
+    }
+
+    pub fn listening(&self) -> Listen {
+        self.listen.borrow().clone()
+    }
+
+    /// The volumes set so far, for streams that are still published.
+    pub fn gains(&self) -> Vec<(StreamKey, f32)> {
+        let gains = self.gains.lock().unwrap_or_else(|e| e.into_inner());
+        gains.iter().map(|(&k, &g)| (k, g)).collect()
+    }
+
+    /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
+    /// across subscription changes and output switches until the stream is unpublished.
+    pub fn set_gain(&self, stream: StreamKey, gain: f32) {
+        self.gains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(stream, gain);
+        self.sink.borrow().set_gain(stream, gain);
+    }
+
+    /// Switches where received audio plays while the session runs. The new output opens on a
+    /// blocking thread before the old one closes, so a failure leaves the old one playing.
+    pub async fn set_output(&self, output: Output) -> Result<()> {
+        let sink = tokio::task::spawn_blocking(move || Sink::open(output))
+            .await
+            .context("the audio thread died")??;
+        // `follow` subscribes the new sink and sends it the gains.
+        let old = self.sink.send_replace(Arc::new(sink));
+        retire(old).await;
+        Ok(())
     }
 
     pub fn room(&self) -> &Room {
@@ -475,9 +634,10 @@ impl Session {
     }
 
     pub fn stats(&self) -> SessionStats {
+        let sink = self.sink.borrow();
         SessionStats {
-            streams: self.sink.streams(),
-            device_underruns: self.sink.device_underruns(),
+            streams: sink.streams(),
+            device_underruns: sink.device_underruns(),
             packets_sent: self.sent.load(Ordering::Relaxed),
             packets_received: self.received.load(Ordering::Relaxed),
             drops: self.room.drops(),
@@ -494,43 +654,83 @@ impl Session {
             queue,
             ..
         } = self;
-        drop(sources);
         queue.stop().await;
         for mut task in tasks {
             task.0.abort();
             let _ = (&mut task.0).await;
         }
-        drop(sink);
+        retire((sources, sink)).await;
         // The tasks and source threads held the other `Arc`s. If one lingers, dropping the
         // last handle still tears the room down.
         if let Ok(room) = Arc::try_unwrap(room) {
             room.leave().await;
         }
     }
+
+    /// [`Session::close`] for a session that calls may still hold, such as a `publish` that waits
+    /// for the host. Nothing takes a new handle once the owner passes this one in, so the others
+    /// only let go. Waits up to 5 s for that, then drops the handle. The last holder to finish
+    /// then tears the session down on a tokio worker, and the room still says goodbye unless the
+    /// process exits first.
+    pub async fn close_shared(mut session: Arc<Session>) {
+        let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+        loop {
+            match Arc::try_unwrap(session) {
+                Ok(s) => return s.close().await,
+                Err(shared) => session = shared,
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(CLOSE_POLL).await;
+        }
+    }
 }
 
-/// Subscribes to `subscription_set` whenever the listen mode or the room state changes it.
-async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<Sink>) {
+async fn follow(
+    room: Arc<Room>,
+    mut listen: watch::Receiver<Listen>,
+    mut sink: watch::Receiver<Arc<Sink>>,
+    gains: Gains,
+) {
     let mut state = room.state();
     let mut applied = Vec::new();
+    // A new sink knows no subscriptions yet.
+    let mut new_sink = true;
     loop {
-        let want = subscription_set(
-            &listen.borrow_and_update(),
-            &state.borrow_and_update(),
-            room.me(),
-        );
         let mut pending = false;
-        if want != applied {
-            if room.subscribe(want.clone()) {
-                sink.subscribe(&want);
-                applied = want;
+        {
+            let sink = sink.borrow_and_update();
+            let state = state.borrow_and_update();
+            let want = if sink.plays() {
+                subscription_set(&listen.borrow_and_update(), &state, room.me())
             } else {
-                pending = true;
+                Vec::new()
+            };
+            gains
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|k, _| state.is_published(*k));
+            if want != applied || new_sink {
+                if room.subscribe(want.clone()) {
+                    let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
+                    sink.subscribe(&want);
+                    for k in &want {
+                        if let Some(&g) = gains.get(k) {
+                            sink.set_gain(*k, g);
+                        }
+                    }
+                    applied = want;
+                    new_sink = false;
+                } else {
+                    pending = true;
+                }
             }
         }
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
+            r = sink.changed() => if r.is_err() { return } else { new_sink = true },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }
@@ -539,6 +739,7 @@ async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mosh_audio::receive::TARGET_FRAMES;
     use mosh_core::ids::PeerId;
     use mosh_core::room::{ModeKind, SourceKind, apply, join};
 
@@ -664,6 +865,128 @@ mod tests {
         drop(sink);
         std::fs::remove_file(&path).unwrap();
         assert!(gone && streams.is_empty(), "the late packet made a player");
+    }
+
+    struct DyingFeed {
+        reads: u32,
+    }
+
+    impl Feed for DyingFeed {
+        fn read(&mut self, out: &mut Vec<f32>) {
+            self.reads = self.reads.saturating_sub(1);
+            out.extend_from_slice(&[0.0; 2 * 480]);
+        }
+        fn is_running(&self) -> bool {
+            self.reads > 0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_source_whose_capture_dies_unpublishes_and_says_so() {
+        let endpoint = crate::bind(iroh::SecretKey::generate(), crate::Relays::Disabled)
+            .await
+            .unwrap();
+        let (room, _ticket) = Room::host(endpoint, "host".into()).await.unwrap();
+        let s = Session::start(room, Output::None).await.unwrap();
+        let info = SourceInfo {
+            label: "app".into(),
+            kind: SourceKind::Apps,
+        };
+        let running = Running::Feed(Box::new(DyingFeed { reads: 5 }));
+        s.publish_running(SourceId(2), info, running).await.unwrap();
+        let stopped = tokio::time::timeout(Duration::from_secs(2), s.next_stopped())
+            .await
+            .expect("no stop signal");
+        assert_eq!(stopped.source, SourceId(2));
+        assert!(!stopped.reason.is_empty());
+        let key = StreamKey {
+            member: s.room().me(),
+            source: SourceId(2),
+        };
+        let mut state = s.room().state();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            state.wait_for(|st| !st.is_published(key)),
+        )
+        .await
+        .expect("the dead source stayed listed")
+        .unwrap();
+        s.close().await;
+    }
+
+    const BURST_AT_MS: u32 = 1_000;
+
+    fn late_wav_onset(lag: Duration) -> Option<f64> {
+        let path = std::env::temp_dir().join(format!(
+            "mosh-lag-{}-{}.wav",
+            std::process::id(),
+            lag.as_millis()
+        ));
+        let start = Instant::now() - lag;
+        let stream = key(1, 0);
+        let (tx, rx) = mpsc::channel();
+        let cmd = Cmd::Subscribe(vec![stream]);
+        tx.send(Arrived { at: start, cmd }).unwrap();
+        let mut sender = Sender::new(0);
+        for k in 0..lag.as_millis() as u32 / 20 {
+            let at = start + Duration::from_millis(20) * k;
+            let gain = if k * 20 == BURST_AT_MS { 0.5 } else { 0.0 };
+            let pcm: Vec<f32> = (0..FRAME_SAMPLES)
+                .flat_map(|i| {
+                    let phase = i as f32 * 440.0 / SAMPLE_RATE as f32 * std::f32::consts::TAU;
+                    [phase.sin() * gain; CHANNELS]
+                })
+                .collect();
+            sender.push(&pcm, |seq, p| {
+                let cmd = Cmd::Packet(stream, seq, p.to_vec());
+                tx.send(Arrived { at, cmd }).unwrap()
+            });
+        }
+        let (wav, mixer) = (
+            WavWriter::create(&path).unwrap(),
+            Mixer::new(SAMPLE_RATE).unwrap(),
+        );
+        let worker = Worker::spawn("test-wav", move |stop| {
+            wav_loop(mixer, rx, wav, &SharedStats::default(), stop, start)
+        })
+        .unwrap();
+        // 1.5 s of audio, which the thread writes while it catches up.
+        let want = 44 + 3 * u64::from(SAMPLE_RATE) * 2 * CHANNELS as u64 / 2;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::metadata(&path).unwrap().len() < want {
+            assert!(Instant::now() < deadline, "the WAV never reached 1.5 s");
+            thread::sleep(MIX_BLOCK);
+        }
+        drop(worker);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        bytes[44..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .position(|f| i16::from_le_bytes([f[0], f[1]]).unsigned_abs() > 5_000)
+            .map(|i| i as f64 * 1000.0 / f64::from(SAMPLE_RATE))
+    }
+
+    #[test]
+    fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
+        // The clock started 2 s ago, so the thread renders its first 200 blocks at once.
+        let onset = late_wav_onset(Duration::from_secs(2));
+        let on_time =
+            f64::from(BURST_AT_MS) + TARGET_FRAMES as f64 * 1_000.0 / f64::from(SAMPLE_RATE);
+        assert!(
+            onset.is_some_and(|ms| (ms - on_time).abs() <= 50.0),
+            "burst sent at {BURST_AT_MS} ms played at {onset:?} ms"
+        );
+    }
+
+    #[test]
+    fn a_wav_thread_far_behind_its_clock_stops_holding_packets_back() {
+        let onset = late_wav_onset(WAV_MAX_LAG + Duration::from_secs(2));
+        assert_eq!(
+            onset, None,
+            "the writer held back a burst older than WAV_MAX_LAG until {onset:?} ms"
+        );
     }
 
     #[test]

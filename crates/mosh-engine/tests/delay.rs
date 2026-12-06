@@ -20,12 +20,14 @@ const HZ: f64 = 440.0;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn burst_delay_is_inside_the_playout_target() {
     let (host_room, ticket) = host().await;
-    let host = Session::start(host_room, Output::None).unwrap();
+    let host = Session::start(host_room, Output::None).await.unwrap();
     let guest_room = guest(&ticket, "g").await;
     let path = std::env::temp_dir().join(format!("mosh-delay-{}.wav", std::process::id()));
     // The WAV thread starts a few hundred microseconds after this instant.
     let t0 = Instant::now();
-    let guest = Session::start(guest_room, Output::Wav(path.clone())).unwrap();
+    let guest = Session::start(guest_room, Output::Wav(path.clone()))
+        .await
+        .unwrap();
 
     host.room().intent(info());
     let key = key(host.room().me(), 1);
@@ -40,10 +42,8 @@ async fn burst_delay_is_inside_the_playout_target() {
         let start = Instant::now();
         let mut frame = vec![0.0; FRAME_LEN];
         for n in 0..(BURSTS + 1) * SAMPLE_RATE as u64 / FRAME {
-            std::thread::sleep(
-                (start + Duration::from_millis(20) * n as u32)
-                    .saturating_duration_since(Instant::now()),
-            );
+            let due = start + Duration::from_millis(20) * n as u32;
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
             let first = n * FRAME;
             for (i, pair) in frame.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let s = first + i as u64;
@@ -57,14 +57,18 @@ async fn burst_delay_is_inside_the_playout_target() {
                 pair.fill(v);
             }
             if first >= SAMPLE_RATE as u64 && first.is_multiple_of(SAMPLE_RATE as u64) {
-                onsets.push(Instant::now());
+                // Audio is as old as its frame, as a capture device records it. A sender that
+                // wakes late sends it late, and the receiver's buffer absorbs the wait.
+                onsets.push(due);
             }
             sender.push(&frame, |seq, p| room.send_audio(SourceId(1), seq, p));
         }
         onsets
     });
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let underruns: u64 = guest.stats().streams.iter().map(|s| s.1.underruns).sum();
+    let streams = guest.stats().streams;
+    let underruns: u64 = streams.iter().map(|s| s.1.underruns).sum();
+    let late: u64 = streams.iter().map(|s| s.1.jitter.late).sum();
     guest.close().await;
     host.close().await;
 
@@ -79,7 +83,9 @@ async fn burst_delay_is_inside_the_playout_target() {
             .expect("burst missing from the WAV");
         delays.push(((from + at) as f64 / wavcheck::RATE - (sent - t0).as_secs_f64()) * 1000.0);
     }
-    println!("delay per burst (ms): {delays:.1?}, underruns {underruns}");
+    println!(
+        "delay per burst (ms): {delays:.1?}, underruns {underruns} (1 is the stream's end), late {late} (backlog skips on loopback)"
+    );
     std::fs::remove_file(path).unwrap();
     assert_eq!(delays.len() as u64, BURSTS);
     for d in &delays {
