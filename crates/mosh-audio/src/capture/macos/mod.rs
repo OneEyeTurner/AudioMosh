@@ -130,6 +130,12 @@ mod tests {
         }
     }
 
+    /// macOS cannot see a Discord screen share, so the guard must assume one may be live.
+    #[test]
+    fn an_unknowable_discord_share_counts_as_a_share() {
+        assert!(crate::capture::discord_share_active());
+    }
+
     #[test]
     fn tap_calls_resolve_where_the_os_has_them() {
         let (major, minor) = hal::os_version();
