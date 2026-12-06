@@ -148,7 +148,8 @@ enum Sink {
         _worker: Worker,
     },
     Wav {
-        tx: mpsc::Sender<Cmd>,
+        /// Each command carries the time it arrived.
+        tx: mpsc::Sender<(Instant, Cmd)>,
         stats: SharedStats,
         _worker: Worker,
     },
@@ -190,7 +191,7 @@ impl Sink {
                 let worker = {
                     let stats = stats.clone();
                     Worker::spawn("mosh-wav", move |stop| {
-                        wav_loop(mixer, rx, wav, &stats, stop)
+                        wav_loop(mixer, rx, wav, &stats, stop, Instant::now())
                     })?
                 };
                 Ok(Sink::Wav {
@@ -207,7 +208,7 @@ impl Sink {
             Sink::None => {}
             Sink::Device { handle, .. } => handle.push_packet(stream, seq, payload),
             Sink::Wav { tx, .. } => {
-                let _ = tx.send(Cmd::Packet(stream, seq, payload));
+                let _ = tx.send((Instant::now(), Cmd::Packet(stream, seq, payload)));
             }
         }
     }
@@ -217,7 +218,7 @@ impl Sink {
             Sink::None => {}
             Sink::Device { handle, .. } => handle.subscribe(keep),
             Sink::Wav { tx, .. } => {
-                let _ = tx.send(Cmd::Subscribe(keep.to_vec()));
+                let _ = tx.send((Instant::now(), Cmd::Subscribe(keep.to_vec())));
             }
         }
     }
@@ -238,16 +239,17 @@ impl Sink {
     }
 }
 
-/// Renders 10 ms blocks on a monotonic clock, so the file has real time in it, silence included.
+/// Renders 10 ms blocks on a monotonic clock from `start`, so the file has real time in it,
+/// silence included.
 fn wav_loop(
     mut mixer: Mixer,
-    rx: Receiver<Cmd>,
+    rx: Receiver<(Instant, Cmd)>,
     mut wav: WavWriter,
     stats: &SharedStats,
     stop: &AtomicBool,
+    start: Instant,
 ) {
     let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
-    let start = Instant::now();
     let mut n = 0u32;
     let finish = |wav: &mut WavWriter| {
         if let Err(e) = wav.sync() {
@@ -256,7 +258,7 @@ fn wav_loop(
     };
     while !stop.load(Ordering::Relaxed) {
         thread::sleep((start + MIX_BLOCK * n).saturating_duration_since(Instant::now()));
-        while let Ok(cmd) = rx.try_recv() {
+        while let Ok((_, cmd)) = rx.try_recv() {
             match cmd {
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
@@ -602,6 +604,59 @@ mod tests {
         drop(sink);
         std::fs::remove_file(&path).unwrap();
         assert!(gone && streams.is_empty(), "the late packet made a player");
+    }
+
+    #[test]
+    fn a_wav_thread_that_runs_late_renders_what_an_on_time_one_would() {
+        // The clock started 2 s ago, so the thread renders its first 200 blocks at once. Packets
+        // arrived one per 20 ms over those 2 s, with a 440 Hz burst in the one at 1 s.
+        let path = std::env::temp_dir().join(format!("mosh-lag-{}.wav", std::process::id()));
+        let start = Instant::now() - Duration::from_secs(2);
+        let stream = key(1, 0);
+        let (tx, rx) = mpsc::channel();
+        tx.send((start, Cmd::Subscribe(vec![stream]))).unwrap();
+        let mut sender = Sender::new(0);
+        for k in 0..100u32 {
+            let at = start + Duration::from_millis(20) * k;
+            let pcm: Vec<f32> = (0..FRAME_SAMPLES)
+                .flat_map(|i| {
+                    let phase = i as f32 * 440.0 / SAMPLE_RATE as f32 * std::f32::consts::TAU;
+                    [if k == 50 { phase.sin() * 0.5 } else { 0.0 }; CHANNELS]
+                })
+                .collect();
+            sender.push(&pcm, |seq, p| {
+                tx.send((at, Cmd::Packet(stream, seq, p.to_vec()))).unwrap()
+            });
+        }
+        let (wav, mixer) = (
+            WavWriter::create(&path).unwrap(),
+            Mixer::new(SAMPLE_RATE).unwrap(),
+        );
+        let worker = Worker::spawn("test-wav", move |stop| {
+            wav_loop(mixer, rx, wav, &SharedStats::default(), stop, start)
+        })
+        .unwrap();
+        // 1.5 s of audio, which the thread writes while it catches up.
+        let want = 44 + 3 * u64::from(SAMPLE_RATE) * 2 * CHANNELS as u64 / 2;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::metadata(&path).unwrap().len() < want {
+            assert!(Instant::now() < deadline, "the WAV never reached 1.5 s");
+            thread::sleep(MIX_BLOCK);
+        }
+        drop(worker);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let onset = bytes[44..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .position(|f| i16::from_le_bytes([f[0], f[1]]).unsigned_abs() > 5_000)
+            .map(|i| i as f64 * 1000.0 / f64::from(SAMPLE_RATE));
+        // On time, the burst plays after the 200 ms prebuffer.
+        assert!(
+            onset.is_some_and(|ms| (1_150.0..=1_250.0).contains(&ms)),
+            "burst sent at 1000 ms played at {onset:?} ms"
+        );
     }
 
     #[test]
