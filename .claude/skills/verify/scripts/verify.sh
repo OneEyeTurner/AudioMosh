@@ -178,6 +178,7 @@ run_app_hosts() {
   check "A app exit 0" "$rc" "exit $rc"
   check "A mosh join exit 0" "$prc" "exit $prc"
   grep -q '^E2E SHARED state=live' "$log"; check "A share is live in the UI" $?
+  grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
   tone "A mosh join heard the app" "$OUT/a-join.wav" 523

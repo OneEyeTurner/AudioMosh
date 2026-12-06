@@ -10,6 +10,8 @@
   import YourAudio from "./YourAudio.svelte";
   import StatusBar from "./StatusBar.svelte";
   import Icon from "./Icon.svelte";
+  import KnockCards from "./KnockCards.svelte";
+  import InvitePanel from "./InvitePanel.svelte";
 </script>
 
 <div class="room">
@@ -24,6 +26,7 @@
       {/if}
     </div>
   {/if}
+  <KnockCards />
   <div class="body">
     <div class="page">
       <aside class="members" aria-label="Members"><Members /></aside>
@@ -38,6 +41,7 @@
   </div>
   <StatusBar />
   {#if store.dragging}<DropTarget />{/if}
+  {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
 </div>
 
 <style>

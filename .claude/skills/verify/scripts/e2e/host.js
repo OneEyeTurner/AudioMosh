@@ -8,15 +8,22 @@
     await sleep(1500);
     await type("name-input", "ada");
     await click("host-button");
-    await wait("invite-button", 30000);
-    const cur = await invoke("current_room");
-    await report("TICKET " + cur.ticket);
+    await wait("copy-invite", 30000);
+    // The UI never shows a link. The debug hook hands one to verify.sh, which files it away.
+    await report("TICKET " + (await invoke("e2e_invite_link", { approval: true })));
     await click("share-button");
     await click("share-tab-tone");
     await type("tone-hz", "523");
     await click("share-submit");
     const mine = await wait("my-share-0", 10000);
     await report("SHARED state=" + mine.dataset.state);
+    // The link asks first, so the guest knocks and waits for Admit.
+    let knock = null;
+    for (let i = 0; i < 300 && !knock; i++) { knock = document.querySelector('[data-testid^="knock-admit-"]'); if (!knock) await sleep(100); }
+    if (!knock) throw new Error("timeout waiting for a knock");
+    const card = knock.closest('[role="group"]');
+    await report("KNOCK name=" + card.querySelector("bdi").textContent.trim() + " device=" + (card.querySelector("code")?.textContent.trim().length ?? 0));
+    knock.click();
     await wait("member-1", 30000);
     await report("GUEST_JOINED");
     await sleep(5000);

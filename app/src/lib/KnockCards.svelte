@@ -1,0 +1,42 @@
+<script lang="ts">
+  import { store } from "./store.svelte";
+  import { linkName, type KnockUi } from "./invites";
+  import { clock } from "./invite";
+</script>
+
+{#snippet card(k: KnockUi, live: boolean)}
+  <div class="knock card" class:gone={!live} role={live ? "group" : undefined} aria-label={live ? `${k.name} wants to join` : undefined} aria-hidden={live ? undefined : "true"} inert={!live} data-testid={live ? `knock-${k.id}` : undefined}>
+    <p><b><bdi>{k.name}</bdi></b> wants to join · device <code class="mono" data-testid={live ? `knock-device-${k.id}` : undefined}>{k.device}</code> · <bdi>{linkName(k.inviteLabel, k.inviteCreatedMs, clock)}</bdi></p>
+    {#if k.kickedBefore || k.sameName}
+      <p class="flags">
+        {#if k.kickedBefore}<span class="chip warn" data-testid={live ? `knock-kicked-${k.id}` : undefined}>was kicked</span>{/if}
+        {#if k.sameName}<span class="chip warn" data-testid={live ? `knock-same-${k.id}` : undefined}>same name as someone else</span>{/if}
+      </p>
+    {/if}
+    <div class="row">
+      <button class="btn btn-sm btn-primary" data-testid={live ? `knock-admit-${k.id}` : undefined} onclick={() => store.admitKnock(k.id)}>Admit</button>
+      <button class="btn btn-sm" data-testid={live ? `knock-deny-${k.id}` : undefined} onclick={() => store.denyKnock(k.id)}>Deny</button>
+      <button class="btn btn-sm btn-danger" data-testid={live ? `knock-off-${k.id}` : undefined} onclick={() => store.turnOffKnockLink(k.invite)}>Turn off this link</button>
+    </div>
+  </div>
+{/snippet}
+
+{#if store.cards.length}
+  <section class="knocks" aria-label="People asking to join" data-testid="knock-cards">
+    {#each store.cards as c (c.id)}
+      {@const k = c.knock ?? c.was}
+      {#if k}{@render card(k, c.knock !== null)}{/if}
+    {/each}
+  </section>
+{/if}
+
+<style>
+  .knocks { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .knock { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--accent); font-size: 13px; }
+  .knock p { margin: 0; }
+  .knock code { white-space: nowrap; }
+  .gone { visibility: hidden; }
+  .flags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .warn { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
+</style>

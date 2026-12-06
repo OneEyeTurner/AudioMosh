@@ -4,12 +4,21 @@
 //! A link never reaches the webview. Rust makes it and writes it to the clipboard, and the UI
 //! gets only metadata: ids, labels, times, counts and device fingerprints.
 
-use mosh_core::ids::PeerId;
-use mosh_core::invite::InvitePolicy;
-use mosh_engine::{GateView, RoomTicket};
-use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
-use crate::commands::Res;
+use mosh_core::ids::PeerId;
+use mosh_core::invite::{
+    InviteId, InvitePolicy, InviteStatus, KnockId, MAX_DEVICES, MAX_LABEL_CHARS, fingerprint,
+};
+use mosh_core::wire::same_name;
+use mosh_engine::{GateView, Room, RoomTicket, Session};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+
+use crate::commands::{AppState, Res, current_session};
 
 /// The expiry choices for new links, in minutes. `None` lasts until the room closes.
 pub const EXPIRY_CHOICES_MIN: [u32; 3] = [15, 60, 480];
@@ -31,14 +40,36 @@ pub struct LinkSettings {
 impl LinkSettings {
     /// The core's policy and label, or a sentence saying what is wrong.
     pub fn policy(&self) -> Res<(InvitePolicy, Option<String>)> {
-        Ok((InvitePolicy::OPEN, None))
+        let ttl_ms = match self.expires_min {
+            None => None,
+            Some(m) if EXPIRY_CHOICES_MIN.contains(&m) => Some(u64::from(m) * 60_000),
+            Some(_) => {
+                return Err("Pick 15 minutes, 1 hour, 8 hours or until the room closes.".into());
+            }
+        };
+        let label = self.label.trim();
+        if label.chars().count() > MAX_LABEL_CHARS || label.chars().any(char::is_control) {
+            return Err(format!(
+                "A label is at most {MAX_LABEL_CHARS} characters, with no control characters."
+            ));
+        }
+        let policy = InvitePolicy {
+            ttl_ms,
+            max_uses: self.one_person.then_some(1),
+            approval: self.approval,
+        };
+        Ok((policy, (!label.is_empty()).then(|| label.to_owned())))
     }
 }
 
 /// What goes on the clipboard: the page link, or for Discord a masked link that shows words.
 pub fn link_text(ticket: &RoomTicket, dev: bool, discord: bool) -> String {
-    let _ = (ticket, dev, discord);
-    String::new()
+    let link = ticket.page_link(dev);
+    match discord {
+        // The angle brackets stop Discord from showing a preview of the page.
+        true => format!("[Join my AudioMosh room](<{link}>)"),
+        false => link,
+    }
 }
 
 /// A live invite, as the panel lists it.
@@ -83,20 +114,88 @@ pub struct GateUi {
 
 /// The gate as the UI shows it. `members` are the names in the room.
 pub fn gate_ui(view: &GateView, members: &[&str]) -> GateUi {
-    let _ = (view, members);
-    GateUi::default()
+    let invites = view
+        .invites
+        .iter()
+        .filter(|i| i.status == InviteStatus::Live)
+        .map(|i| InviteUi {
+            id: i.id.0,
+            label: i.label.clone(),
+            created_ms: i.created_ms,
+            expires_ms: i.expires_ms,
+            one_person: i.max_uses == Some(1),
+            uses: i.uses,
+            approval: i.approval,
+        })
+        .collect();
+    let knocks = view
+        .knocks
+        .iter()
+        .map(|k| {
+            let link = view.invites.iter().find(|i| i.id == k.invite);
+            let others = view.knocks.iter().filter(|o| o.id != k.id);
+            KnockUi {
+                id: k.id.0,
+                name: k.name.clone(),
+                device: fingerprint(&k.peer),
+                invite: k.invite.0,
+                invite_label: link.and_then(|i| i.label.clone()),
+                invite_created_ms: link.map_or(0, |i| i.created_ms),
+                deadline_ms: k.deadline_ms,
+                kicked_before: k.kicked_before,
+                same_name: others
+                    .map(|o| o.name.as_str())
+                    .chain(members.iter().copied())
+                    .any(|n| same_name(n, &k.name)),
+            }
+        })
+        .collect();
+    GateUi {
+        invites,
+        knocks,
+        known: view.known.len(),
+    }
 }
 
 /// The known devices in a saved file. A file that does not parse holds none, and an entry that
 /// is not a key is skipped.
 pub fn parse_known(text: &str) -> Vec<PeerId> {
-    let _ = text;
-    Vec::new()
+    #[derive(Deserialize)]
+    struct File {
+        devices: Vec<serde_json::Value>,
+    }
+    let Ok(file) = serde_json::from_str::<File>(text) else {
+        return Vec::new();
+    };
+    let mut devices: Vec<PeerId> = file
+        .devices
+        .iter()
+        .filter_map(|d| peer_from_hex(d.as_str()?))
+        .collect();
+    let extra = devices.len().saturating_sub(MAX_DEVICES);
+    devices.drain(..extra);
+    devices
 }
 
+fn peer_from_hex(s: &str) -> Option<PeerId> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (i, b) in key.iter_mut().enumerate() {
+        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(PeerId(key))
+}
+
+/// The file the known devices are saved in: full keys, oldest first. No names: the panel shows
+/// only how many there are.
 pub fn known_json(devices: &[PeerId]) -> String {
-    let _ = devices;
-    String::new()
+    let hex: Vec<String> = devices
+        .iter()
+        .map(|p| p.0.iter().map(|b| format!("{b:02x}")).collect())
+        .collect();
+    serde_json::json!({ "devices": hex }).to_string()
 }
 
 /// Decides when the gate's known devices go to the file. Until the gate has taken the saved list,
@@ -109,15 +208,25 @@ pub struct KnownSaver {
 impl KnownSaver {
     pub fn new(loaded: &[PeerId]) -> Self {
         KnownSaver {
-            primed: true,
+            primed: loaded.is_empty(),
             last: loaded.to_vec(),
         }
     }
 
-    /// What to save, given the gate's known devices now.
+    /// What to save, given the gate's known devices now. Before any invite exists nothing can
+    /// change the gate's list, so its first non-empty list is the saved one.
     pub fn next(&mut self, known: &[PeerId]) -> Option<Vec<PeerId>> {
-        let _ = (known, self.primed, &self.last);
-        None
+        if !self.primed {
+            if known.is_empty() {
+                return None;
+            }
+            self.primed = true;
+        }
+        if known == self.last.as_slice() {
+            return None;
+        }
+        self.last = known.to_vec();
+        Some(self.last.clone())
     }
 }
 
@@ -131,9 +240,278 @@ pub struct Attention {
 impl Attention {
     /// Whether to flash now, given the ids of the knocks waiting.
     pub fn knocks(&mut self, ids: &[u32], now_ms: u64) -> bool {
-        let _ = (ids, now_ms, &self.seen, self.last_ms);
-        false
+        let new = ids.iter().any(|id| !self.seen.contains(id));
+        self.seen = ids.to_vec();
+        let due = self
+            .last_ms
+            .is_none_or(|t| now_ms.saturating_sub(t) >= ATTENTION_GAP_MS);
+        if new && due {
+            self.last_ms = Some(now_ms);
+        }
+        new && due
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// `known.json` in the config folder, or `<MOSH_IDENTITY>.known.json` beside a test identity.
+fn known_path(app: &AppHandle) -> Option<PathBuf> {
+    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
+        p.push(".known.json");
+        return Some(p.into());
+    }
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("known.json"))
+}
+
+fn load_known(path: &Path) -> Vec<PeerId> {
+    std::fs::read_to_string(path).map_or_else(|_| Vec::new(), |t| parse_known(&t))
+}
+
+/// Writes through a temporary file and a rename, so a crash never leaves half a list.
+fn save_known(path: &Path, devices: &[PeerId]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, known_json(devices))?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Sends the UI the gate whenever it or the members change, while this member hosts, and an
+/// empty one otherwise. When this member starts hosting, in a new room or after a host change,
+/// it hands the gate the saved known devices, then saves the list as Admit and kick change it.
+/// A new knock flashes the window.
+pub async fn follow(app: AppHandle, session: Arc<Session>) {
+    let room = session.room();
+    let mut gate = room.gate_watch();
+    let mut state = room.state();
+    let path = known_path(&app);
+    let mut hosting = false;
+    let mut saver = KnownSaver::new(&[]);
+    let mut attention = Attention::default();
+    // A hand-off snapshot can name this member host a moment before it can take commands.
+    let mut unsent: Option<Vec<PeerId>> = None;
+    let mut last: Option<GateUi> = None;
+    loop {
+        let host_now = room.is_host();
+        if host_now && !hosting {
+            let loaded = path.as_deref().map(load_known).unwrap_or_default();
+            saver = KnownSaver::new(&loaded);
+            attention = Attention::default();
+            unsent = Some(loaded);
+        }
+        if !host_now {
+            unsent = None;
+        }
+        hosting = host_now;
+        if let Some(devices) = &unsent
+            && room.set_known(devices.clone()).is_ok()
+        {
+            unsent = None;
+        }
+        let ui = match hosting {
+            true => {
+                let view = gate.borrow_and_update().clone();
+                if let (Some(save), Some(p)) = (saver.next(&view.known), path.as_deref()) {
+                    let _ = save_known(p, &save);
+                }
+                let ids: Vec<u32> = view.knocks.iter().map(|k| k.id.0).collect();
+                if attention.knocks(&ids, now_ms())
+                    && let Some(w) = app.get_webview_window("main")
+                {
+                    let _ = w.request_user_attention(Some(UserAttentionType::Informational));
+                }
+                let s = state.borrow_and_update();
+                let names: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
+                gate_ui(&view, &names)
+            }
+            false => GateUi::default(),
+        };
+        if last.as_ref() != Some(&ui) {
+            let _ = app.emit("invites://gate", &ui);
+            last = Some(ui);
+        }
+        tokio::select! {
+            r = gate.changed() => if r.is_err() { return },
+            r = state.changed() => if r.is_err() { return },
+            () = tokio::time::sleep(Duration::from_millis(100)), if unsent.is_some() => {}
+        }
+    }
+}
+
+/// What the toast says once a link is on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiedView {
+    pub id: u32,
+    pub expires_ms: Option<u64>,
+    pub approval: bool,
+    pub one_person: bool,
+    pub discord: bool,
+}
+
+/// The room, if this member hosts it.
+async fn hosted(state: &AppState) -> Res<Arc<Session>> {
+    let session = current_session(state).await?;
+    if !session.room().is_host() {
+        return Err("Only the host can do that.".into());
+    }
+    Ok(session)
+}
+
+/// Puts `ticket`'s link on the clipboard and says what it was.
+async fn copy(
+    app: &AppHandle,
+    room: &Room,
+    id: InviteId,
+    ticket: &RoomTicket,
+    discord: bool,
+) -> Res<CopiedView> {
+    let text = link_text(ticket, crate::invite_link::is_dev(app), discord);
+    app.clipboard()
+        .write_text(text)
+        .map_err(|_| "Could not copy the link to the clipboard.".to_string())?;
+    // The host replies before it publishes the gate, so the new invite may be a moment behind.
+    let mut gate = room.gate_watch();
+    let info = tokio::time::timeout(
+        Duration::from_secs(2),
+        gate.wait_for(|g| g.invites.iter().any(|i| i.id == id)),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|g| g.invites.iter().find(|i| i.id == id).cloned())
+    .ok_or("The link was copied, but the room did not list it.")?;
+    Ok(CopiedView {
+        id: id.0,
+        expires_ms: info.expires_ms,
+        approval: info.approval,
+        one_person: info.max_uses == Some(1),
+        discord,
+    })
+}
+
+/// **Copy invite link**: the newest live link with these settings that has a quarter of its
+/// life left, else a new one. `fresh` always makes a new one, as every one-person link is.
+#[tauri::command]
+pub async fn copy_invite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: LinkSettings,
+    fresh: bool,
+    discord: bool,
+) -> Res<CopiedView> {
+    let (policy, label) = settings.policy()?;
+    let session = hosted(&state).await?;
+    let room = session.room();
+    let made = match fresh {
+        true => room.invite(policy, label).await,
+        false => room.copy_link(policy, label).await,
+    };
+    let (id, ticket) = made.map_err(|e| format!("{e:#}"))?;
+    copy(&app, room, id, &ticket, discord).await
+}
+
+/// **Copy** on a live link in the panel: the same invite, with the host's current address.
+#[tauri::command]
+pub async fn copy_invite_again(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: u32,
+    discord: bool,
+) -> Res<CopiedView> {
+    let session = hosted(&state).await?;
+    let room = session.room();
+    let ticket = room
+        .invite_link(InviteId(id))
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .ok_or("That link no longer works.")?;
+    copy(&app, room, InviteId(id), &ticket, discord).await
+}
+
+/// **Turn off**: the link admits nobody new, and its knocks are turned away.
+#[tauri::command]
+pub async fn revoke_invite(state: State<'_, AppState>, id: u32) -> Res<()> {
+    hosted(&state)
+        .await?
+        .room()
+        .revoke_invite(InviteId(id))
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn revoke_all_invites(state: State<'_, AppState>) -> Res<()> {
+    hosted(&state)
+        .await?
+        .room()
+        .revoke_all_invites()
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// The **Ask me** switch on a link already sent.
+#[tauri::command]
+pub async fn set_invite_approval(state: State<'_, AppState>, id: u32, approval: bool) -> Res<()> {
+    let session = hosted(&state).await?;
+    session
+        .room()
+        .set_invite_approval(InviteId(id), approval)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// **Admit** on a card. The id names that knock, so a replaced knock is never let in by it.
+#[tauri::command]
+pub async fn admit_knock(state: State<'_, AppState>, id: u32) -> Res<()> {
+    hosted(&state)
+        .await?
+        .room()
+        .admit(KnockId(id))
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn deny_knock(state: State<'_, AppState>, id: u32) -> Res<()> {
+    hosted(&state)
+        .await?
+        .room()
+        .deny(KnockId(id))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// **Forget all** known devices: in the file, and in the room this member hosts.
+#[tauri::command]
+pub async fn forget_known(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    if let Some(p) = known_path(&app) {
+        save_known(&p, &[]).map_err(|_| "Could not forget the devices.".to_string())?;
+    }
+    if let Ok(session) = hosted(&state).await {
+        session
+            .room()
+            .set_known(Vec::new())
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+/// The gate now, for a page that reloaded.
+#[tauri::command]
+pub async fn invite_gate(state: State<'_, AppState>) -> Res<GateUi> {
+    let Ok(session) = hosted(&state).await else {
+        return Ok(GateUi::default());
+    };
+    let room = session.room();
+    let view = room.gate_watch().borrow().clone();
+    let s = room.state();
+    let s = s.borrow();
+    let names: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
+    Ok(gate_ui(&view, &names))
 }
 
 #[cfg(test)]

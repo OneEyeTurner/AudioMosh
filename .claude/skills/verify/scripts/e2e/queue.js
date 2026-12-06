@@ -9,9 +9,9 @@
     await sleep(1500);
     await type("name-input", "ada");
     await click("host-button");
-    await wait("invite-button", 30000);
-    const cur = await invoke("current_room");
-    await report("TICKET " + cur.ticket);
+    await wait("copy-invite", 30000);
+    // This link lets the guest straight in, so the run does not stop for a knock.
+    await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
     // A folder and a missing file must come back as readable lines, not queue anything.
     const bad = await invoke("enqueue_files", { paths: ["/", "/no/such/file.wav"] });
     await report("BAD_FILES " + bad.length);

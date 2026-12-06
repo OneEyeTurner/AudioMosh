@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
 import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
+import type { CopiedUi, GateUi, LinkSettings } from "./invites";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -61,7 +62,7 @@ export interface AppInfo {
   discordPresence: boolean;
 }
 export interface AppEntry { name: string; binary: string | null }
-export interface Joined { ticket: string; room: RoomView }
+export interface Joined { room: RoomView }
 export interface Resumed extends Joined {
   listen: ListenMode;
   volumes: { member: number; source: number; gain: number }[];
@@ -96,7 +97,7 @@ export interface EndedEvent { reason: "left" | "kicked" | "disconnected"; detail
 export interface ShareStoppedEvent { source: number; reason: string }
 /** The host left and `to` took over. `ticket` is the new host's invite when `toMe`, else empty:
  * only the host invites. */
-export interface HostChangedEvent { from: string; to: string; toMe: boolean; ticket: string }
+export interface HostChangedEvent { from: string; to: string; toMe: boolean }
 export interface HandoffEvent { source: number; held: Held }
 
 /** Tauri rejects with a bare string; callers always get an Error. */
@@ -104,6 +105,29 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
+    throw e instanceof Error ? e : new Error(String(e));
+  }
+}
+
+/** A join that failed. `knockAgain`: the host let the knock time out, so the lobby offers to
+ * knock again. */
+export class JoinError extends Error {
+  knockAgain: boolean;
+  constructor(message: string, knockAgain: boolean) {
+    super(message);
+    this.knockAgain = knockAgain;
+  }
+}
+
+/** The join commands reject with `{ message, knockAgain }`. */
+async function callJoin(cmd: string, args: Record<string, unknown>): Promise<Joined> {
+  try {
+    return await invoke<Joined>(cmd, args);
+  } catch (e) {
+    if (e && typeof e === "object" && "message" in e) {
+      const f = e as { message: unknown; knockAgain?: unknown };
+      throw new JoinError(String(f.message), f.knockAgain === true);
+    }
     throw e instanceof Error ? e : new Error(String(e));
   }
 }
@@ -116,10 +140,23 @@ export const listOutputDevices = () => call<string[]>("list_output_devices");
 export const currentRoom = () => call<Resumed | null>("current_room");
 export const hostRoom = (name: string, output: string | null) => call<Joined>("host_room", { name, output });
 export const joinRoom = (ticket: string, name: string, output: string | null) =>
-  call<Joined>("join_room", { ticket, name, output });
+  callJoin("join_room", { ticket, name, output });
 /** Joins with the invite a link brought. `id` must still name the pending invite. */
 export const joinInvite = (id: number, name: string, output: string | null) =>
-  call<Joined>("join_invite", { id, name, output });
+  callJoin("join_invite", { id, name, output });
+/** Stops the join that is connecting or knocking. */
+export const cancelJoin = () => call<void>("cancel_join");
+/** The host's invites. Rust puts the link on the clipboard and returns only what the toast says. */
+export const copyInvite = (settings: LinkSettings, fresh: boolean, discord: boolean) =>
+  call<CopiedUi>("copy_invite", { settings, fresh, discord });
+export const copyInviteAgain = (id: number, discord: boolean) => call<CopiedUi>("copy_invite_again", { id, discord });
+export const revokeInvite = (id: number) => call<void>("revoke_invite", { id });
+export const revokeAllInvites = () => call<void>("revoke_all_invites");
+export const setInviteApproval = (id: number, approval: boolean) => call<void>("set_invite_approval", { id, approval });
+export const admitKnock = (id: number) => call<void>("admit_knock", { id });
+export const denyKnock = (id: number) => call<void>("deny_knock", { id });
+export const forgetKnown = () => call<void>("forget_known");
+export const inviteGate = () => call<GateUi>("invite_gate");
 export const pendingInvite = () => call<InboxView>("pending_invite");
 /** Keeps the invite `id` names when a second link asked which one to use. */
 export const chooseInvite = (id: number) => call<InboxView>("choose_invite", { id });
@@ -167,6 +204,8 @@ export interface RoomEvents {
   handoff(e: HandoffEvent): void;
   fetchProgress(p: FetchProgress): void;
   link(e: LinkEvent): void;
+  gate(g: GateUi): void;
+  knocking(device: string): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -179,6 +218,8 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
     listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),
     listen<LinkEvent>("invite://link", (e) => h.link(e.payload)),
+    listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),
+    listen<{ device: string }>("room://knocking", (e) => h.knocking(e.payload.device)),
   ]);
   return () => offs.forEach((off) => off());
 }

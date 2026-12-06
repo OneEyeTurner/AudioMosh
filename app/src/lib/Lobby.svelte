@@ -26,10 +26,24 @@
     </label>
 
     <button type="button" class="btn btn-primary big" data-testid="host-button" disabled={busy} onclick={() => void store.host()}>
-      {#if store.phase === "connecting"}<span class="spinner"></span> Connecting{:else}Host a room{/if}
+      {#if store.phase === "connecting" && !store.joining}<span class="spinner"></span> Connecting{:else}Host a room{/if}
     </button>
 
     <div class="or"><span>or join a friend</span></div>
+
+    {#if store.phase === "connecting" && store.joining}
+      <div class="waiting" role="status" data-testid="join-waiting">
+        {#if store.knocking}
+          <p class="ask">Waiting for the host to let you in</p>
+          <p class="small">Your device code <code class="mono" data-testid="own-device">{store.knocking}</code>. The host sees the same code on your request.</p>
+        {:else}
+          <p><span class="spinner"></span> Connecting to the room</p>
+        {/if}
+        <div class="row">
+          <button type="button" class="btn" data-testid="join-cancel" onclick={() => void store.cancelJoin()}>Cancel</button>
+        </div>
+      </div>
+    {/if}
 
     {#if store.inbox.pending}
       {@const p = store.inbox.pending}
@@ -68,6 +82,7 @@
     <button class="btn big" data-testid="join-button" disabled={busy || !ticket.trim()}>Join a room</button>
 
     {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
+    {#if store.knockAgain && store.phase === "lobby"}<button type="button" class="btn" data-testid="knock-again" onclick={() => void store.knockAgainNow()}>Knock again</button>{/if}
     {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
     {#if updater.version}<p class="version muted" data-testid="app-version">Version {updater.version}</p>{/if}
   </form>
@@ -91,6 +106,10 @@
   .dev { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 4px 0; }
   .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  .waiting { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); font-size: 13px; }
+  .waiting p { margin: 0; }
+  .waiting .ask { font-weight: 600; }
+  .waiting code { white-space: nowrap; }
   .invite-link { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--accent); font-size: 13px; }
   .invite-link p { margin: 0; }
   .invite-link .ask { font-weight: 600; }

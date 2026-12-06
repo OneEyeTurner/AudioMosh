@@ -207,8 +207,7 @@ pub fn valid_name(name: &str) -> bool {
 /// Whether two names clash, as `room::join` decides `NameTaken`. The host's knock cards mark a
 /// guest whose name matches someone else's.
 pub fn same_name(a: &str, b: &str) -> bool {
-    let _ = (a, b);
-    false
+    name_key(a) == name_key(b)
 }
 
 fn check_name(name: &str) -> Result<(), WireError> {

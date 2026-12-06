@@ -407,7 +407,7 @@ impl Room {
         policy: InvitePolicy,
         label: Option<String>,
     ) -> Result<(InviteId, RoomTicket)> {
-        self.make_invite(policy, label, false).await
+        self.make_invite(policy, label, true).await
     }
 
     async fn make_invite(
@@ -475,7 +475,7 @@ impl Room {
     /// The gate view whether or not this member hosts: empty while it does not. An app watches it
     /// from the start and sees the gate of a room it takes over.
     pub fn gate_watch(&self) -> watch::Receiver<GateView> {
-        watch::channel(GateView::default()).1
+        self.gate.clone()
     }
 
     fn host_cmd(&self, cmd: HostCmd) -> Result<()> {
