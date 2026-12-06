@@ -219,6 +219,8 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
     let sender = Arc::new(Mutex::new(Sender::new(rand::random())));
     let mut playing: Option<(u32, Worker)> = None;
     let mut label: Option<String> = None;
+    // The entry the sources-full message last named, so a resent end does not print it again.
+    let mut warned_full = None;
     loop {
         let (orphans, head, sources_full) = {
             let s = state.borrow_and_update();
@@ -249,9 +251,11 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
             }
             Head::Play(_) if playing.is_some() => {}
             Head::Play(t) if sources_full => {
-                eprintln!(
-                    "mosh: skipping a queued track: {MAX_SOURCES_PER_MEMBER} sources are published already, the most a member may have"
-                );
+                if warned_full.replace(t.id) != Some(t.id) {
+                    eprintln!(
+                        "mosh: skipping a queued track: {MAX_SOURCES_PER_MEMBER} sources are published already, the most a member may have"
+                    );
+                }
                 room.intent(Intent::TrackEnded(t.id));
             }
             Head::Play(t) if label.as_deref() != Some(&t.label) => {
@@ -310,6 +314,8 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
             () = stop.notified() => break,
             r = state.changed() => if r.is_err() { break },
             // Rechecks my head, so the queue moves on even when an intent that ends it was lost.
+            // It runs while my track plays too: nothing else wakes the task when the thread
+            // finishes, and the thread's own `TrackEnded` may be the one that was lost.
             () = tokio::time::sleep(END_RETRY), if mine => {}
         }
     }

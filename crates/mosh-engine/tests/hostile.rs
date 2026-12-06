@@ -201,23 +201,43 @@ async fn host_commands_get_through_a_guest_intent_flood() {
     floods.iter().for_each(|f| f.abort());
 }
 
+fn labeled(label: String) -> Intent {
+    let info = SourceInfo {
+        label,
+        kind: SourceKind::System,
+    };
+    Intent::Publish(SourceId(1), info)
+}
+
+/// Every label is new, so each intent the host lets through changes the state once, and nothing
+/// else in these tests bumps the epoch meanwhile.
+fn frames(tag: &str, ids: std::ops::Range<u64>) -> Vec<u8> {
+    ids.flat_map(|i| encode_frame(&GuestMsg::Intent(labeled(format!("{tag}{i}")))))
+        .collect()
+}
+
+/// Waits until the host has applied or dropped `sent` intents since `epoch`, and returns how many
+/// it applied.
+async fn handled(host: &Room, epoch: u64, limited_before: u64, sent: u64) -> u64 {
+    let counts = || {
+        let passed = host.state().borrow().epoch - epoch;
+        (passed, host.drops().intents_rate_limited - limited_before)
+    };
+    tokio::time::timeout(WAIT, async {
+        while counts().0 + counts().1 < sent {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the host never handled the flood");
+    counts().0
+}
+
 /// Each intent the host applies sends a snapshot to every member, so a guest's intents are cut to
 /// 20 a second after a burst of 250. The host's own intents are never limited.
 #[tokio::test]
 async fn a_guests_intent_flood_is_cut_to_its_rate() {
     const FLOOD: u64 = 2000;
-    let labeled = |label: String| {
-        let info = SourceInfo {
-            label,
-            kind: SourceKind::System,
-        };
-        Intent::Publish(SourceId(1), info)
-    };
-    // Every label is new, so each intent the host lets through changes the state once.
-    let frames = |ids: std::ops::Range<u64>| -> Vec<u8> {
-        ids.flat_map(|i| encode_frame(&GuestMsg::Intent(labeled(format!("g{i}")))))
-            .collect()
-    };
     let (host, ticket) = host().await;
     let mut raw = RawGuest::join(&ticket, "mallory").await;
     let epoch = wait_state(&host, |s| s.members.contains_key(&raw.me))
@@ -225,27 +245,18 @@ async fn a_guests_intent_flood_is_cut_to_its_rate() {
         .epoch;
     let start = Instant::now();
     // Half at once to spend the burst, then the rest over a second, where only the rate refills.
-    assert!(raw.try_send(&frames(0..FLOOD / 2)).await);
+    assert!(raw.try_send(&frames("g", 0..FLOOD / 2)).await);
     for first in (FLOOD / 2..FLOOD).step_by(50) {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(raw.try_send(&frames(first..first + 50)).await);
+        assert!(raw.try_send(&frames("g", first..first + 50)).await);
     }
-    let counts = || {
-        let passed = host.state().borrow().epoch - epoch;
-        (passed, host.drops().intents_rate_limited)
-    };
-    tokio::time::timeout(WAIT, async {
-        while counts().0 + counts().1 < FLOOD {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the host never handled the flood");
-    let (passed, limited) = counts();
+    let passed = handled(&host, epoch, 0, FLOOD).await;
+    let limited = host.drops().intents_rate_limited;
     let allowed = 250.0 + 20.0 * start.elapsed().as_secs_f64();
-    // The spread half arrives over at least 0.95 s, which refills about 19 tokens.
+    // The bucket refills by the host's clock, so a runner that stalls the host and then applies
+    // the flood at once may refill nothing beyond the burst. `Bucket`'s own test covers the rate.
     assert!(
-        passed >= 265 && passed as f64 <= allowed.ceil(),
+        passed >= 250 && passed as f64 <= allowed.ceil(),
         "passed {passed} of {FLOOD}, allowed {allowed:.0}"
     );
 
@@ -266,6 +277,33 @@ async fn a_guests_intent_flood_is_cut_to_its_rate() {
         300,
         "the host's own intents were limited"
     );
+    assert_eq!(host.drops().intents_rate_limited, limited);
+}
+
+/// A guest that drained its intent bucket and left must not hand the empty bucket to the next
+/// peer that gets its index.
+#[tokio::test]
+async fn a_new_peer_at_a_freed_index_starts_with_a_full_intent_burst() {
+    let (host, ticket) = host().await;
+    let mut mallory = RawGuest::join(&ticket, "mallory").await;
+    let idx = mallory.me;
+    let epoch = wait_state(&host, |s| s.members.contains_key(&idx))
+        .await
+        .epoch;
+    assert!(mallory.try_send(&frames("m", 0..400)).await);
+    handled(&host, epoch, 0, 400).await;
+    let limited = host.drops().intents_rate_limited;
+    assert!(limited > 0, "the flood never reached the limit");
+    mallory.send_msg(&GuestMsg::Bye).await;
+    wait_state(&host, |s| !s.members.contains_key(&idx)).await;
+
+    let mut ann = RawGuest::join(&ticket, "ann").await;
+    assert_eq!(ann.me, idx, "the index is reused");
+    let epoch = wait_state(&host, |s| s.members.contains_key(&idx))
+        .await
+        .epoch;
+    assert!(ann.try_send(&frames("a", 0..200)).await);
+    assert_eq!(handled(&host, epoch, limited, 200).await, 200);
     assert_eq!(host.drops().intents_rate_limited, limited);
 }
 
