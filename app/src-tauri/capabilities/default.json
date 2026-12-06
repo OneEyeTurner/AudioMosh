@@ -27,7 +27,7 @@
     "allow-kick",
     "allow-stats",
     "allow-enqueue-files",
-    "allow-update-blocker",
+    "allow-update-info",
     "dialog:allow-open",
     "updater:default",
     "process:allow-restart",

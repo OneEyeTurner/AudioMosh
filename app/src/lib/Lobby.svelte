@@ -9,7 +9,10 @@
 
 <div class="lobby">
   <form class="card panel" onsubmit={(e) => { e.preventDefault(); void store.join(ticket); }}>
-    <Wordmark large />
+    <div class="brand">
+      <Wordmark large />
+      {#if updater.channel === "dev"}<span class="chip dev" data-testid="dev-badge" title="AudioMosh Dev follows main. It joins rooms only with other dev builds.">Dev</span>{/if}
+    </div>
     <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>
 
     <label class="field">
@@ -57,6 +60,8 @@
   .big { min-height: 40px; }
   .mono { font-family: var(--mono); }
   .version { font-size: 12px; text-align: center; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .dev { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 4px 0; }
   .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
   .notice {

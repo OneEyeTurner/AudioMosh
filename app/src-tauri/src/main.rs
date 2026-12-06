@@ -35,7 +35,7 @@ macro_rules! handler {
             commands::kick,
             commands::stats,
             commands::enqueue_files,
-            update::update_blocker,
+            update::update_info,
             $($extra),*
         ]
     };

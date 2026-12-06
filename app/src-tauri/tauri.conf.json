@@ -34,7 +34,7 @@
   "plugins": {
     "updater": {
       "endpoints": ["https://github.com/OneEyeTurner/AudioMosh/releases/latest/download/latest.json"],
-      "pubkey": "PLACEHOLDER_UPDATER_PUBKEY_paste_the_public_key_from_tauri_signer_generate",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVENDI4RDREODFFNkM2RTQKUldUa3h1YUJUWTFDN1kvTWZYaW9Nb1ZuTHFPNWV0TXU3RVN4SkZGTXY3WWdhaDF4NzhrYXQyeXAK",
       "requireSignedVersion": true,
       "windows": { "installMode": "passive" }
     }

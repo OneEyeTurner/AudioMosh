@@ -19,7 +19,7 @@
 
 <div class="shell">
   <UpdateBanner />
-  <div class="view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
+  <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>
 <Toasts />
 

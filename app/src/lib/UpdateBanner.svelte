@@ -2,52 +2,64 @@
   import { tick } from "svelte";
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
-  import { actionLabel, announcement, megabytes, percent } from "./update";
+  import { actionLabel, announcement, megabytes, percent, visible } from "./update";
   import Icon from "./Icon.svelte";
 
   const phase = $derived(updater.state.phase);
-  const inRoom = $derived(store.phase === "room");
+  // Entering a room counts: a restart would cut the join short.
+  const inRoom = $derived(store.phase !== "lobby");
   const pct = $derived(phase.kind === "downloading" ? percent(phase.received, phase.total) : null);
   let bar = $state<HTMLProgressElement>();
+  let now = $state<HTMLButtonElement>();
 
-  // The buttons go away once the download starts, so move focus to the progress bar instead of
-  // dropping it on the page.
+  // Each step removes the control that has focus, so put focus where the user can carry on
+  // instead of dropping it on the page: the progress bar during the download, the button again
+  // when the banner asks again.
   async function update() {
     const done = updater.install();
     await tick();
     bar?.focus();
     await done;
+    await tick();
+    if (!document.activeElement || document.activeElement === document.body) now?.focus();
+  }
+
+  // The banner goes away, so focus moves on to the first control of the lobby or the room.
+  async function later() {
+    updater.later();
+    await tick();
+    document.querySelector<HTMLElement>("#main-view :is(button, input, select, textarea, a[href]):not(:disabled)")?.focus();
   }
 </script>
 
 <!-- Always in the page, so the screen reader hears each change. -->
-<p class="sr-only" role="status">{announcement(phase, inRoom)}</p>
+<p class="sr-only" role="status">{announcement(phase, inRoom, updater.name)}</p>
 
-{#if phase.kind !== "none"}
+{#if visible(phase)}
   <section class="update" aria-label="App update" data-testid="update-banner" data-phase={phase.kind}>
     <Icon name="download" />
     {#if phase.kind === "ready"}
       <p class="text">
-        <b>AudioMosh {phase.version} is ready</b>
+        <b>{updater.name} {phase.version} is ready</b>
         {#if phase.error}<span class="error" data-testid="update-error"><bdi>{phase.error}</bdi></span>{/if}
       </p>
       <div class="actions">
-        <button class="btn btn-primary btn-sm" data-testid="update-now" onclick={update}>{actionLabel(inRoom)}</button>
-        <button class="btn btn-sm" data-testid="update-later" onclick={() => updater.later()}>Later</button>
+        <button class="btn btn-primary btn-sm" data-testid="update-now" bind:this={now} onclick={update}>{actionLabel(inRoom)}</button>
+        <button class="btn btn-sm" data-testid="update-later" onclick={later}>Later</button>
       </div>
     {:else if phase.kind === "downloading"}
-      <p class="text">Downloading AudioMosh {phase.version}…</p>
+      <p class="text">Downloading {updater.name} {phase.version}…</p>
       <div class="actions">
         {#if pct === null}
-          <progress bind:this={bar} tabindex="-1" aria-label={`Downloading AudioMosh ${phase.version}`}></progress>
+          <progress bind:this={bar} tabindex="-1" aria-label="Download progress"></progress>
           <span class="num muted" aria-hidden="true">{megabytes(phase.received)}</span>
         {:else}
-          <progress bind:this={bar} tabindex="-1" max="100" value={pct} aria-label={`Downloading AudioMosh ${phase.version}`}></progress>
+          <progress bind:this={bar} tabindex="-1" max="100" value={pct} aria-label="Download progress"></progress>
           <span class="num muted pct" aria-hidden="true">{pct}%</span>
         {/if}
       </div>
-    {:else}
-      <p class="text"><span class="spinner" aria-hidden="true"></span>Installing AudioMosh {phase.version}. It restarts in a moment.</p>
+    {:else if phase.kind === "installing"}
+      <p class="text"><span class="spinner" aria-hidden="true"></span>Installing {updater.name} {phase.version}. It restarts in a moment.</p>
     {/if}
   </section>
 {/if}

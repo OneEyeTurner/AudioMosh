@@ -1,0 +1,55 @@
+name: dev
+
+# AudioMosh Dev: each push to main replaces the rolling `dev` prerelease, which AudioMosh Dev
+# updates from. It installs beside AudioMosh, and AudioMosh never sees a dev build, because a
+# prerelease is never the latest release. See docs/releasing.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner to build on. A single OS checks one build quickly.
+        type: choice
+        options: [all, ubuntu-24.04, macos-latest, windows-latest]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    # A newer push cancels the build in progress. Each branch has its own group.
+    concurrency:
+      group: dev-bundle-${{ github.ref }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/bundle.yml
+    with:
+      channel: dev
+      os: ${{ inputs.os || 'all' }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  # Only main moves the `dev` tag and replaces the prerelease. A run on any other branch stops at
+  # its AudioMosh-dev artifact, so it proves a build without touching what testers install. A
+  # publish that has started finishes: a newer one waits for it.
+  publish:
+    if: github.ref == 'refs/heads/main' && (inputs.os || 'all') == 'all'
+    needs: bundle
+    concurrency:
+      group: dev-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AudioMosh-dev
+          path: dist
+      - name: Replace the dev prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/publish-dev.sh dist

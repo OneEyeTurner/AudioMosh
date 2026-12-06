@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Verifies each updater file in a release folder against the public key in tauri.conf.json, then
-# writes latest.json beside them. Installed apps fetch that file from
-# https://github.com/<repo>/releases/latest/download/latest.json, pick their platform's URL, and
-# install the download only if its signature checks out against the same key.
-# Needs jq and minisign. Usage: updater-manifest.sh <folder> <owner/repo> <version>
+# writes latest.json beside them, with download URLs under the release tag. AudioMosh fetches it
+# from releases/latest/download/latest.json, AudioMosh Dev from releases/download/dev/latest.json.
+# Each picks its platform's URL and installs the download only if its signature checks out
+# against the same key.
+# With PARTIAL=1 it verifies whatever updater files the folder holds and writes no latest.json,
+# which must name all three platforms.
+# Needs jq and minisign. Usage: updater-manifest.sh <folder> <owner/repo> <version> <tag>
 set -euo pipefail
 shopt -s inherit_errexit
 
 dir=$1
 repo=$2
 version=$3
+tag=$4
 conf=${CONF:-app/src-tauri/tauri.conf.json}
-tag="v$version"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -35,7 +38,7 @@ verify() {
   local file=$1 name comment field signed=""
   name=$(basename "$file")
   [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || fail "$name would need escaping in its download URL"
-  [ -f "$file.sig" ] || fail "$name has no .sig, so the build did not sign it"
+  [ -f "$file.sig" ] || fail "$name has no .sig, so nothing signed it"
   base64 -d < "$file.sig" > "$work/$name.minisig"
   comment=$(minisign -V -Q -p "$work/updater.pub" -m "$file" -x "$work/$name.minisig") ||
     fail "$name does not verify against plugins.updater.pubkey: another key signed it, or it changed after signing"
@@ -52,6 +55,17 @@ entry() {
   jq -n --arg url "https://github.com/$repo/releases/download/$tag/$(basename "$1")" \
     --arg signature "$(tr -d '[:space:]' < "$1.sig")" '{signature: $signature, url: $url}'
 }
+
+if [ "${PARTIAL:-}" = 1 ]; then
+  shopt -s nullglob
+  files=("$dir"/*.AppImage "$dir"/*-setup.exe "$dir"/*.app.tar.gz)
+  [ "${#files[@]}" -gt 0 ] || fail "no updater files in $dir"
+  for file in "${files[@]}"; do
+    verify "$file"
+  done
+  echo "latest.json must name all three platforms, so a partial run writes none." >&2
+  exit 0
+fi
 
 # Each step is its own assignment, so the first failed check stops the script.
 file=$(one "*_${version}_x64-setup.exe")
