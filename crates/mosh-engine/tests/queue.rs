@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind};
+use mosh_core::room::{Intent, ModeKind, Reject, SourceInfo, SourceKind};
 use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
 
@@ -236,20 +236,29 @@ async fn a_lost_track_end_is_sent_again() {
     g.close().await;
 }
 
-/// The app queues up to `MAX_QUEUE` files in one go, each once the host lists the one before. On
-/// loopback that pace is the fastest a batch goes, and the host's intent limit must pass it all.
+/// The app queues up to `MAX_QUEUE` files in one go, each once the host lists the one before, and
+/// stops at the first refusal. A guest alone with the host has the largest share of the queue,
+/// half of it. On loopback that pace is the fastest a batch goes, and the host's intent limit must
+/// pass the whole share.
 #[tokio::test]
-async fn a_full_batch_of_files_gets_past_the_intent_limit() {
+async fn a_full_share_of_files_gets_past_the_intent_limit() {
     let dir = Dir::new("batch");
     let (h, ticket) = host().await;
     let g = Session::start(guest(&ticket, "guest").await, Output::None)
         .await
         .unwrap();
     let path = dir.tone("tiny.wav", 440.0, 0.05);
-    for _ in 0..MAX_QUEUE {
+    let share = MAX_QUEUE / 2;
+    for _ in 0..share {
         g.enqueue(&path).await.unwrap();
     }
-    assert_eq!(h.state().borrow().queue.len(), MAX_QUEUE);
+    let full = g.enqueue(&path).await.unwrap_err();
+    assert_eq!(
+        full.downcast_ref(),
+        Some(&Reject::QueueShareFull),
+        "{full:#}"
+    );
+    assert_eq!(h.state().borrow().queue.len(), share);
     assert_eq!(h.drops().intents_rate_limited, 0);
     g.close().await;
 }

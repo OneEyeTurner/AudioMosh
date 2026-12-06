@@ -30,7 +30,8 @@ const CLOSE_PROTOCOL: u32 = 2;
 pub(crate) const CLOSE_KICKED: u32 = 3;
 const CLOSE_ROOM_ENDED: u32 = 4;
 const CLOSE_REPLACED: u32 = 5;
-// The burst fits a MAX_QUEUE batch (~800/s on loopback); 20/s outpaces clicks and queue playback.
+// The burst holds more than a guest's largest share of the queue, MAX_QUEUE / 2, which the app
+// enqueues at about 800 a second on loopback. 20 a second outpaces clicks and queue playback.
 const INTENT_RATE: f64 = 20.0;
 const INTENT_BURST: f64 = MAX_QUEUE as f64 + 50.0;
 
