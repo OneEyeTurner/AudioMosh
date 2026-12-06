@@ -18,8 +18,8 @@ Run it from the worktree you changed. The script takes the repo from the current
 
 - **A, the app hosts and shares.** The app window hosts, shares `tone:523` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 523 Hz within 1 Hz.
 - **B, the app joins.** `mosh host --publish tone:440 --output none` hosts, the app joins from the lobby with `MOSH_E2E_OUTPUT=wav:`. Checks: the ticket field masks the ticket before the paste, the guest sees the mode buttons disabled with the reason, the host refuses the guest's `SetMode` with a toast and the mode stays Open, packets received, zero underruns, one stream, stage `playing`, a clean leave, the recording holds 440 Hz within 1 Hz.
-- **C, the app queues a file.** The app hosts, queues a generated 660 Hz WAV three times through `enqueue_files` (the real dialog cannot be scripted), then switches to Queue mode. A folder and a missing file must come back as errors. `mosh join --queue <the WAV> --listen stage --output wav:` queues one track and records the stage. Checks: Skip is disabled until Queue mode, the queue panel marks the head on stage, the guest's track lands behind the host's next one (owners take turns), the host removes the guest's entry, two Skip presses before the state comes back skip one track, the stage plays, the queue source is hidden from "Your audio", the owner removes the two entries left and the keyboard focus lands on the queue heading, the recording holds 660 Hz within 1 Hz.
-- Screenshots of the lobby and the room, one pair per direction, checked for more than 10 colors so a blank window fails.
+- **C, the app queues a file.** The app hosts, queues a generated 660 Hz WAV three times through `enqueue_files` (the real dialog cannot be scripted), then switches to Queue mode. A folder and a missing file must come back as errors. `mosh join --queue <the WAV> --listen stage --output wav:` queues one track and records the stage. Checks: Skip is disabled until Queue mode, the queue panel marks the head on stage, the guest's track lands behind the host's next one (owners take turns), the host removes the guest's entry, two Skip presses before the state comes back skip one track, the stage plays, the queue source is hidden from "Your audio", the owner removes the two entries left and the keyboard focus lands on the queue heading, the recording holds 660 Hz within 1 Hz. Then YouTube links, with no network: `tools_fixture` builds a folder that stands in for the yt-dlp and Deno releases on GitHub (yt-dlp's checksums signed with the engine's test key, a fake yt-dlp they list, a Deno zip and its checksum), and the debug-only `MOSH_E2E_TOOLS` points the app at it. Checks: the queue panel offers "Enable YouTube links" with the terms notice and the install commands closed, one click installs both through the real checksum and signature checks and moves focus to the paste box, Settings shows the versions, Update now finds both current, Remove deletes them from the app's folder and the button comes back.
+- Screenshots of the lobby and the room, one pair per direction, plus C's YouTube links steps (`c-youtube`, `c-youtube-on`, `c-youtube-settings`), checked for more than 10 colors so a blank window fails.
 
 ## Safety, enforced by the script
 
@@ -38,7 +38,7 @@ Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.
 
 `ci.sh` then writes the gallery to `target/verify/proof/`:
 
-- per journey the lobby and room screenshots (C has only its room, `c-queue.png`), metadata stripped
+- per journey the lobby and room screenshots (C has no lobby: its room is `c-queue.png`), and the extra screenshots `SHOTS` lists (C's YouTube links steps), metadata stripped
 - `<j>.gif`: the recording in real time, two-pass `palettegen`/`paletteuse`, at most 5 MB. It drops from 8 frames per second down to 2 to fit, never the size, so the scan reads its text at the size the canary proves
 - `<j>-spec.png`: `sox` spectrogram from 0 to 2 kHz of the recorded WAV, with `tone.py`'s line as caption, and `<j>-wave.png` from `showwavespic`
 - `checks.txt`: the report without its header line, which names the checkout's path
@@ -46,7 +46,7 @@ Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.
 
 `.github/scripts/proof-scan.sh` must pass before anything leaves the runner. It greps every file, binaries included, for ticket text and local paths, and OCRs every PNG and every distinct GIF frame. It first OCRs a canary image with a fake ticket at UI size, so a broken OCR fails the scan. The pictures cannot show a ticket in the first place: the header masks it (`maskTicket`), and `join.js` pastes only into a masked password field and stops otherwise (`B the ticket field masks the pasted ticket`). Then `proof.sh publish` pushes the gallery to the orphan branch `proof` and edits the PR's sticky comment. `docs/releasing.md` (Proof galleries) covers the branch, the comment and their limits.
 
-`ci.sh gallery` rebuilds only the gallery from an existing `target/verify` and starts nothing. A new journey needs a line in `ci.sh`'s `JOURNEYS`, and `rec_start`/`rec_stop` around its app in `verify.sh`.
+`ci.sh gallery` rebuilds only the gallery from an existing `target/verify` and starts nothing. A new journey needs a line in `ci.sh`'s `JOURNEYS`, and `rec_start`/`rec_stop` around its app in `verify.sh`. A new screenshot past the lobby and the room needs a line in `SHOTS`.
 
 `proof.json`, under 2 KB, is what tools read instead of the images:
 
@@ -65,7 +65,7 @@ A file's URL is `base` plus its name. `pr` is null on `main`, and `before` is nu
 
 ## Driving the app yourself
 
-The debug hook, from `app/src-tauri/src/e2e.rs`: `MOSH_E2E_SCRIPT=<file>` runs a JavaScript file in the webview, `e2e_report` prints `E2E <line>` and `EXIT <code>` exits the app, `MOSH_E2E_OUTPUT` sets the output, `MOSH_IDENTITY` picks a key file so two instances run side by side. Scripts are `scripts/e2e/lib.js` (helpers: `wait`, `click`, `type` by `data-testid`) plus `host.js` or `join.js`. To add a journey, write a new script and call it from `verify.sh` the same way. Use `data-testid` handles, never coordinates.
+The debug hook, from `app/src-tauri/src/e2e.rs`: `MOSH_E2E_SCRIPT=<file>` runs a JavaScript file in the webview, `e2e_report` prints `E2E <line>` and `EXIT <code>` exits the app, `MOSH_E2E_OUTPUT` sets the output, `MOSH_IDENTITY` picks a key file so two instances run side by side (AudioMosh's yt-dlp and Deno then live in `<key>.tools`), `MOSH_E2E_TOOLS=<absolute dir>` replaces GitHub with a folder laid out as `tools_fixture` makes it and ignores any yt-dlp installed on the machine. Scripts are `scripts/e2e/lib.js` (helpers: `wait`, `click`, `type` by `data-testid`) plus `host.js` or `join.js`. To add a journey, write a new script and call it from `verify.sh` the same way. Use `data-testid` handles, never coordinates.
 
 The script builds the app through the Tauri CLI (`npm --prefix app run tauri build -- --debug --no-bundle`), the way CI's `build-app` job does. The CLI builds the frontend and embeds `app/dist`, and it fails when an npm package and its Rust crate differ in minor version, such as `@tauri-apps/plugin-dialog` and `tauri-plugin-dialog`. A plain `cargo build` skips that check, and without `--features tauri/custom-protocol` it points the window at `localhost:1420`, so the lobby never appears.
 

@@ -9,6 +9,7 @@
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
+  import YouTubeSettings from "./YouTubeSettings.svelte";
 
   let dlg: HTMLDialogElement;
 
@@ -78,6 +79,11 @@
   {:else}
     <p class="muted" role="status">Loading settings…</p>
   {/if}
+
+  <section aria-labelledby="settings-youtube">
+    <h3 id="settings-youtube" class="card-title">YouTube links</h3>
+    <YouTubeSettings />
+  </section>
 
   <section aria-labelledby="settings-updates">
     <h3 id="settings-updates" class="card-title">Updates</h3>

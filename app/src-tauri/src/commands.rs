@@ -13,7 +13,7 @@ use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::invite::{InvitePolicy, InviteStatus};
 use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
-use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, fetch, find_ytdlp};
+use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::{
     Listen, NotListed, Output, Relays, Room, RoomEvent, Session, SourceInput, bind,
@@ -807,20 +807,6 @@ fn cause(e: &anyhow::Error) -> String {
         .map_or_else(|| e.to_string(), ToString::to_string)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UrlSupportView {
-    ytdlp: bool,
-}
-
-/// Whether links to web pages can be queued. Looked up at each call, so installing `yt-dlp`
-/// needs no restart.
-#[tauri::command]
-pub async fn url_support() -> Res<UrlSupportView> {
-    let ytdlp = blocking(|| find_ytdlp().is_some()).await?;
-    Ok(UrlSupportView { ytdlp })
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchProgressView {
@@ -835,11 +821,23 @@ static NEXT_FETCH: AtomicU64 = AtomicU64::new(0);
 /// Queues a pasted link. Only this machine fetches it, and the URL never goes on the wire: the
 /// track downloads to a temporary file and is queued like a local file. Returns its title.
 #[tauri::command]
-pub async fn enqueue_url(app: AppHandle, state: State<'_, AppState>, url: String) -> Res<String> {
+pub async fn enqueue_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tools: State<'_, crate::tools::ManagedTools>,
+    url: String,
+) -> Res<String> {
+    let page = MediaUrl::parse(&url).is_ok_and(|u| u.route() == Route::Site);
+    let emitter = app.clone();
     let report = move |p: FetchProgressView| {
-        let _ = app.emit("queue://fetch", p);
+        let _ = emitter.emit("queue://fetch", p);
     };
-    enqueue_link(&state, &url, &FetchOptions::default(), report).await
+    let queued = enqueue_link(&state, &url, &tools.fetch_options(), report).await;
+    // A link to a page used yt-dlp, maybe AudioMosh's: check for a newer one while nothing runs.
+    if page {
+        tools.check_for_updates(&app);
+    }
+    queued
 }
 
 /// Stops the link being fetched. Nothing has been queued yet, so nothing is left behind.
