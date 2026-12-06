@@ -213,9 +213,9 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 
 - [x] Depends on: the design in `docs/design/invites.md`.
 - [x] Files: `crates/mosh-core/src/{lib,invite}.rs`, `crates/mosh-core/src/invite/tests.rs`, `ARCHITECTURE.md` (Invites).
-- [x] Change: a pure `Gate` holds the host's invites (random tokens with expiry, use limit, approval and label), knocks, and the admitted, known, kicked and denied devices. It answers each arrival with join, knock or a refusal, and gives the handshake a `DoorList` that runs the same checks. No wire change.
+- [x] Change: a pure `Gate` holds the host's invites (random tokens with expiry, use limit, approval and label), knocks, and the admitted, known, kicked and denied devices. It answers each arrival with join, knock or a refusal, and gives the handshake a `DoorList` that runs the same checks. `Gate::vouch` lets a host that took over a room admit its members on their keys (`host-migration.md`). No wire change.
 - [ ] Result: the engine can enforce expiry, revocation, use limits and approval with no rule of its own.
-- [x] Unit: 42 tests, one per rule in the design's plan, and a property test against a model over random operations, with the clock stepping back. 20,000 cases pass locally.
+- [x] Unit: 49 tests, one per rule in the design's plan, and a property test against a model over random operations, with the clock stepping back, floods that reach the table's caps and pruning, and the door list checked both ways. 20,000 cases pass locally.
 - [x] Live: n/a.
 - [x] Perf: n/a, at most 64 records, 8 knocks and 256 devices per set, each scanned linearly.
 

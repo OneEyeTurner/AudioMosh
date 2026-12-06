@@ -345,7 +345,8 @@ impl<T> Devices<T> {
 
 #[derive(Debug, Clone, Copy)]
 struct Admitted {
-    via: InviteId,
+    /// The invite that let it in. `None` for a device vouched for with [`Gate::vouch`].
+    via: Option<InviteId>,
     /// The host admitted it by hand, now or in an earlier room: it was known when it joined.
     vouched: bool,
 }
@@ -446,7 +447,7 @@ impl Gate {
         };
         r.revoked = true;
         self.admitted
-            .retain(|p, a| a.via != id || members.contains(p));
+            .retain(|p, a| a.via != Some(id) || members.contains(p));
         self.take_knocks(|k| k.invite == id)
     }
 
@@ -469,7 +470,7 @@ impl Gate {
         r.policy.approval = approval;
         if approval {
             self.admitted
-                .retain(|p, a| a.via != id || a.vouched || members.contains(p));
+                .retain(|p, a| a.via != Some(id) || a.vouched || members.contains(p));
         }
         true
     }
@@ -612,7 +613,7 @@ impl Gate {
         let vouched = self.known.contains(&peer);
         let before = self.admitted.remove(&peer);
         let fresh = match (before, via) {
-            (Some(a), Some(id)) if a.via != id => Some(id),
+            (Some(a), Some(id)) if a.via != Some(id) => Some(id),
             (None, Some(id)) => Some(id),
             _ => None,
         };
@@ -622,7 +623,7 @@ impl Gate {
                 vouched: a.vouched || vouched,
             },
             (before, Some(id)) => Admitted {
-                via: id,
+                via: Some(id),
                 vouched: before.is_some_and(|a| a.vouched) || vouched,
             },
             (None, None) => return gone,
@@ -650,6 +651,29 @@ impl Gate {
         self.admitted.remove(&peer);
         self.known.remove(&peer);
         self.kicked.insert(peer, ());
+    }
+
+    /// Admits `devices` as if the host had vouched for each: they rejoin on their keys alone,
+    /// with any token, until a kick or [`Gate::revoke_all`] forgets them. A host that took over
+    /// a room calls it before it accepts anyone, with the members of the state it took over,
+    /// the host it took over from and the members it lost (`docs/design/host-migration.md`).
+    /// Unlike [`Gate::admit`] it does not make them known, so the app does not save them. A
+    /// device this gate has kicked is skipped.
+    pub fn vouch(&mut self, devices: impl IntoIterator<Item = PeerId>) {
+        for peer in devices {
+            if self.kicked.contains(&peer) {
+                continue;
+            }
+            let entry = Admitted {
+                via: self.admitted.get(&peer).and_then(|a| a.via),
+                vouched: true,
+            };
+            self.admitted.remove(&peer);
+            if self.admitted.0.len() >= MAX_DEVICES {
+                self.evict_admitted();
+            }
+            self.admitted.insert(peer, entry);
+        }
     }
 
     /// Replaces the known devices, as the host's app loaded them. Keeps the last
@@ -792,7 +816,7 @@ impl Gate {
         }
         self.records
             .iter()
-            .find(|r| r.id == a.via && !r.revoked)
+            .find(|r| Some(r.id) == a.via && !r.revoked)
             .map(Record::expires_ms)
     }
 
