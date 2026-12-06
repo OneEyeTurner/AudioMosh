@@ -265,8 +265,15 @@ dependencies = [
 name = "audiomosh-app"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "mosh-audio",
+ "mosh-core",
+ "mosh-engine",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "tokio",
 ]
 
 [[package]]

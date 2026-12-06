@@ -1,0 +1,40 @@
+<script lang="ts">
+  const PATHS = {
+    apps: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+    system: "M3 5h18v11H3z M8 20h8 M12 16v4",
+    device: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z M5 11a7 7 0 0 0 14 0 M12 18v3",
+    file: "M9 18V5l12-2v13 M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 13a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    solo: "M3 18v-6a9 9 0 0 1 18 0v6 M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z",
+    stage: "M6 4l14 8-14 8z",
+    check: "M5 12l5 5L20 7",
+    kick: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M8.5 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M17 8l5 5 M22 8l-5 5",
+    copy: "M9 9h11v11H9z M5 15H4V4h11v1",
+    leave: "M9 21H5V3h4 M16 17l5-5-5-5 M21 12H9",
+    upload: "M12 16V4 M7 9l5-5 5 5 M4 20h16",
+    refresh: "M20 11a8 8 0 1 0-2.3 5.7 M20 4v7h-7",
+    stop: "M6 6h12v12H6z",
+    close: "M6 6l12 12 M18 6L6 18",
+    skip: "M5 5l10 7-10 7z M19 5v14",
+    trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13",
+    warning: "M12 3l10 18H2z M12 10v5 M12 18v.01",
+    speaker: "M4 9v6h4l5 4V5L8 9z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",
+    crown: "M3 8l4 4 5-7 5 7 4-4-2 11H5z",
+  } as const;
+
+  let { name, size = 16 }: { name: keyof typeof PATHS; size?: number } = $props();
+</script>
+
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+  focusable="false"
+>
+  <path d={PATHS[name]} />
+</svg>

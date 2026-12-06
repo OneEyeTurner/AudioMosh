@@ -1,0 +1,263 @@
+//! What the UI sees: the room state in camelCase, built in one place from [`RoomState`].
+//!
+//! Every string here came from a peer. The UI draws each one isolated.
+
+use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+use mosh_core::room::{Mode, ModeKind, Reject, RoomState, SourceKind};
+use serde::{Deserialize, Serialize};
+
+/// The host joins an empty room first, so it always holds index 0 and keeps it: the room ends
+/// when the host leaves. A guest has no other way to learn it, because the wire carries no host field.
+pub const HOST_IDX: MemberIdx = MemberIdx(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyView {
+    pub member: u8,
+    pub source: u8,
+}
+
+impl From<StreamKey> for KeyView {
+    fn from(k: StreamKey) -> Self {
+        Self {
+            member: k.member.0,
+            source: k.source.0,
+        }
+    }
+}
+
+impl From<KeyView> for StreamKey {
+    fn from(k: KeyView) -> Self {
+        Self {
+            member: MemberIdx(k.member),
+            source: mosh_core::ids::SourceId(k.source),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum KindView {
+    Apps,
+    System,
+    Device,
+    File,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SourceView {
+    pub id: u8,
+    pub label: String,
+    pub kind: KindView,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberView {
+    pub idx: u8,
+    pub name: String,
+    /// The first 8 hex characters of the peer id.
+    pub peer_short: String,
+    pub sources: Vec<SourceView>,
+    pub vote: Option<KeyView>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ModeView {
+    Open,
+    Elected,
+    RoundRobin { turn_ms: u64 },
+    Queue,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueView {
+    pub id: u32,
+    pub owner: u8,
+    pub title: String,
+    pub duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomView {
+    pub me: u8,
+    pub host: u8,
+    pub epoch: u64,
+    pub mode: ModeView,
+    pub stage: Option<KeyView>,
+    pub members: Vec<MemberView>,
+    pub queue: Vec<QueueView>,
+}
+
+fn short_id(p: &PeerId) -> String {
+    p.0[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
+    RoomView {
+        me: me.0,
+        host: HOST_IDX.0,
+        epoch: s.epoch,
+        mode: match s.mode {
+            Mode::Open => ModeView::Open,
+            Mode::Elected => ModeView::Elected,
+            Mode::RoundRobin { turn_ms, .. } => ModeView::RoundRobin { turn_ms },
+            Mode::Queue => ModeView::Queue,
+        },
+        stage: s.stage.map(Into::into),
+        members: s
+            .members
+            .iter()
+            .map(|(idx, m)| MemberView {
+                idx: idx.0,
+                name: m.name.clone(),
+                peer_short: short_id(&m.peer),
+                sources: m
+                    .sources
+                    .iter()
+                    .map(|(id, info)| SourceView {
+                        id: id.0,
+                        label: info.label.clone(),
+                        kind: match info.kind {
+                            SourceKind::Apps => KindView::Apps,
+                            SourceKind::System => KindView::System,
+                            SourceKind::Device => KindView::Device,
+                            SourceKind::File => KindView::File,
+                        },
+                    })
+                    .collect(),
+                vote: m.vote.map(Into::into),
+            })
+            .collect(),
+        queue: s
+            .queue
+            .iter()
+            .map(|e| QueueView {
+                id: e.id,
+                owner: e.owner.0,
+                title: e.title.clone(),
+                duration_ms: e.duration_ms,
+            })
+            .collect(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModeName {
+    Open,
+    Elected,
+    RoundRobin,
+    Queue,
+}
+
+impl ModeName {
+    pub fn kind(self, turn_ms: Option<u64>) -> Result<ModeKind, String> {
+        Ok(match self {
+            ModeName::Open => ModeKind::Open,
+            ModeName::Elected => ModeKind::Elected,
+            ModeName::Queue => ModeKind::Queue,
+            ModeName::RoundRobin => {
+                let ms = turn_ms.ok_or("round robin needs a turn length")?;
+                let range = mosh_core::wire::MIN_TURN_MS..=mosh_core::wire::MAX_TURN_MS;
+                if !range.contains(&ms) {
+                    return Err("turn length must be 10 seconds to 60 minutes".into());
+                }
+                ModeKind::RoundRobin { turn_ms: ms }
+            }
+        })
+    }
+}
+
+/// The host's refusal in words for the UI. Most of `Reject`'s own messages read well already.
+pub fn reject_text(r: &Reject) -> String {
+    match r {
+        Reject::UnknownStream(_) => "That stream is no longer shared.".into(),
+        Reject::UnknownQueueEntry(_) => "That queue entry is gone.".into(),
+        r => {
+            let mut s = r.to_string();
+            s[..1].make_ascii_uppercase();
+            s.push('.');
+            s
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mosh_core::ids::SourceId;
+    use mosh_core::room::{Intent, SourceInfo, apply, join};
+
+    #[test]
+    fn the_view_has_the_documented_shape() {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([0xab; 32]), "host".into()).unwrap();
+        let guest = join(&mut s, PeerId([0x01; 32]), "guest".into()).unwrap();
+        let info = SourceInfo {
+            label: "tone".into(),
+            kind: SourceKind::Device,
+        };
+        apply(&mut s, guest, Intent::Publish(SourceId(3), info), 0).unwrap();
+        apply(
+            &mut s,
+            host,
+            Intent::SetMode(ModeKind::RoundRobin { turn_ms: 30_000 }),
+            0,
+        )
+        .unwrap();
+        let v = serde_json::to_value(room_view(&s, guest)).unwrap();
+        assert_eq!((v["me"].as_u64(), v["host"].as_u64()), (Some(1), Some(0)));
+        assert_eq!(
+            v["mode"],
+            serde_json::json!({"kind": "roundRobin", "turnMs": 30_000})
+        );
+        assert_eq!(v["members"][0]["peerShort"], "abababab");
+        assert_eq!(
+            v["members"][1]["sources"][0],
+            serde_json::json!({"id": 3, "label": "tone", "kind": "device"})
+        );
+        assert_eq!(v["stage"], serde_json::json!({"member": 1, "source": 3}));
+        assert_eq!(v["queue"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_refusal_reads_as_a_sentence() {
+        let key = StreamKey {
+            member: MemberIdx(1),
+            source: mosh_core::ids::SourceId(0),
+        };
+        let gone = reject_text(&Reject::UnknownStream(key));
+        assert_eq!(gone, "That stream is no longer shared.");
+        assert_eq!(
+            reject_text(&Reject::WrongMode),
+            "Not allowed in the current mode."
+        );
+        assert!(!reject_text(&Reject::UnknownQueueEntry(4)).contains('4'));
+    }
+
+    #[test]
+    fn the_host_is_the_first_member() {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([9; 32]), "h".into()).unwrap();
+        assert_eq!(host, HOST_IDX);
+    }
+
+    #[test]
+    fn a_round_robin_turn_is_checked() {
+        assert!(ModeName::RoundRobin.kind(None).is_err());
+        assert!(ModeName::RoundRobin.kind(Some(9_999)).is_err());
+        assert!(ModeName::RoundRobin.kind(Some(3_600_001)).is_err());
+        assert_eq!(
+            ModeName::RoundRobin.kind(Some(60_000)),
+            Ok(ModeKind::RoundRobin { turn_ms: 60_000 })
+        );
+        assert_eq!(ModeName::Queue.kind(None), Ok(ModeKind::Queue));
+    }
+}

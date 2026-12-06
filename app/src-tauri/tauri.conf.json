@@ -9,7 +9,16 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "AudioMosh", "width": 900, "height": 640 }],
+    "windows": [
+      {
+        "label": "main",
+        "title": "AudioMosh",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 640,
+        "minHeight": 520
+      }
+    ],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost",
       "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420"
