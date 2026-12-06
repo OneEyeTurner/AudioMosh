@@ -444,14 +444,49 @@ mod tests {
     }
 
     #[test]
-    fn newest_follows_in_order_flow() {
-        // A lagging `newest` flips sign against `expected` after 2^31 frames and stops `Lost` detection.
+    fn a_loss_after_long_in_order_flow_is_still_reported() {
+        // Loss detection measures from the newest packet, so the newest must follow in-order flow, across the wrap.
+        let start = u32::MAX - 500;
         let mut jb = JitterBuffer::new(MAX);
-        for s in 0..1000 {
+        for k in 0..1000 {
+            let s = start.wrapping_add(k);
             jb.push(s, p(s));
             assert_eq!(jb.pop(0), Next::Packet(p(s)));
         }
-        assert_eq!(jb.newest, 999);
+        let gone = start.wrapping_add(1000);
+        for s in (1..=REORDER_WINDOW).map(|k| gone.wrapping_add(k)) {
+            jb.push(s, p(s));
+        }
+        assert_eq!(jb.pop(0), Next::Lost);
+        assert_eq!(jb.pop(0), Next::Packet(p(gone.wrapping_add(1))));
+    }
+
+    #[test]
+    fn a_backlog_is_trimmed_only_past_the_target_plus_slack() {
+        // The receiver may run up to MAX + TRIM_SLACK frames behind, counting what it has queued. Past that, it
+        // skips back to MAX frames in all.
+        for queued in [0, 4] {
+            let limit = MAX + TRIM_SLACK - queued;
+            for backlog in [limit, limit + 1] {
+                let mut jb = JitterBuffer::new(MAX);
+                jb.push(0, p(0));
+                assert_eq!(jb.pop(queued), Next::Packet(p(0)));
+                for s in 1..=backlog {
+                    jb.push(s, p(s));
+                }
+                let kept = if backlog > limit {
+                    MAX - queued
+                } else {
+                    backlog
+                };
+                let first = backlog - kept + 1;
+                assert_eq!(
+                    (jb.pop(queued), jb.stats().late),
+                    (Next::Packet(p(first)), u64::from(backlog - kept)),
+                    "{queued} queued, {backlog} pending"
+                );
+            }
+        }
     }
 
     #[test]

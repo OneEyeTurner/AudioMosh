@@ -326,9 +326,13 @@ mod tests {
         let (mut mix, mut ring) = RingBuffer::<f32>::new(ring_capacity(frames));
         let depth = ring_depth(Some(2048), frames).unwrap();
         let (mut block, mut period) = (vec![0.0; frames * CHANNELS], vec![0.0f32; 2048 * CHANNELS]);
-        // The mix thread tops the ring up between callbacks.
+        // The mix thread tops the ring up between callbacks. The ring holds `depth` samples, so that bounds the blocks.
         for _ in 0..10 {
-            while mix_block(&mut mixer, &mut mix, &mut block, depth) {}
+            let mut blocks = 0;
+            while mix_block(&mut mixer, &mut mix, &mut block, depth) {
+                blocks += 1;
+                assert!(blocks <= depth / block.len(), "the ring never filled");
+            }
             assert!(
                 fill(&mut period, CHANNELS, &mut ring),
                 "a 2048-frame callback ran dry"
