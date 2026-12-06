@@ -9,4 +9,12 @@ Planned features:
 - Solo or mix any streams locally, with per-stream volume.
 - Send-side effects such as pitch and EQ.
 
+## Download and first launch
+
+Take the file for your OS from the latest release.
+
+- **Linux:** `AudioMosh_<version>_amd64.AppImage`. Run `chmod +x AudioMosh_*.AppImage`, then `./AudioMosh_*.AppImage`. It needs PipeWire, which most current distributions run already.
+- **macOS (Apple Silicon):** `AudioMosh_<version>_aarch64.dmg`. Open it and drag AudioMosh to Applications. The app is unsigned, so on the first launch right-click it and choose Open. macOS asks once for permission to capture audio. Sharing a single app needs macOS 14.2 or later.
+- **Windows:** `AudioMosh_<version>_x64-setup.exe`. Run it. SmartScreen may warn about an unsigned app. Choose More info, then Run anyway.
+
 Status: early development. See `ARCHITECTURE.md` for the design and `docs/plan.md` for progress.
