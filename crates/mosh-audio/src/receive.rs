@@ -17,8 +17,9 @@ use crate::codec::{FRAME_LEN, OpusDecoder};
 /// Steady buffer: 200 ms at 48 kHz.
 const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
-/// Device rates the resampler is built for. Blocks are 10 ms, so the rate also bounds the block size.
-const RATE_RANGE: std::ops::RangeInclusive<u32> = 8_000..=384_000;
+/// Device and file rates the resamplers are built for. Blocks are 10 ms, so the rate also bounds
+/// the block size.
+pub(crate) const RATE_RANGE: std::ops::RangeInclusive<u32> = 8_000..=384_000;
 
 #[derive(Debug, Error)]
 pub enum ReceiveError {

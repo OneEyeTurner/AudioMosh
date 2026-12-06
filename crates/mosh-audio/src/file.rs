@@ -4,6 +4,8 @@ use std::fs::File;
 use std::path::Path;
 
 use mosh_core::wire::{CHANNELS, MAX_TITLE_CHARS, SAMPLE_RATE, clean_text};
+
+use crate::receive::RATE_RANGE;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::audio::GenericAudioBufferRef;
@@ -28,6 +30,8 @@ pub enum FileError {
     Format(#[from] DecodeError),
     #[error("the file holds no audio")]
     NoAudio,
+    #[error("the sample rate {0} Hz is outside {lo} to {hi} Hz", lo = RATE_RANGE.start(), hi = RATE_RANGE.end())]
+    Rate(u32),
     #[error("resampler: {0}")]
     Resampler(#[from] rubato::ResamplerConstructionError),
 }
@@ -379,7 +383,13 @@ mod tests {
 
     #[test]
     fn mono_and_other_rates_come_out_48k_stereo_with_the_same_length() {
-        for (rate, channels) in [(44_100, 1), (22_050, 2), (96_000, 1), (8_000, 2)] {
+        for (rate, channels) in [
+            (44_100, 1),
+            (22_050, 2),
+            (96_000, 1),
+            (8_000, 2),
+            (384_000, 2),
+        ] {
             let path = write(
                 &format!("tone{rate}x{channels}.wav"),
                 &wav_bytes(440.0, 2.0, rate, channels, None),
@@ -393,6 +403,18 @@ mod tests {
             );
             let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             assert!((0.45..0.55).contains(&peak), "{rate}: peak {peak}");
+        }
+    }
+
+    #[test]
+    fn a_rate_outside_8_to_384_khz_is_refused_before_it_is_resampled() {
+        for rate in [1, 7_999, 384_001] {
+            let bytes = wav_bytes(440.0, 64.0 / f64::from(rate), rate, 2, None);
+            let err = FileSource::open(&write(&format!("rate{rate}.wav"), &bytes)).err();
+            assert!(
+                matches!(err, Some(FileError::Rate(r)) if r == rate),
+                "{rate} Hz: {err:?}"
+            );
         }
     }
 
