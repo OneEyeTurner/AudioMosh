@@ -96,6 +96,17 @@ fn tone_ok(hz: f32) -> bool {
     (1.0..=21_845.0).contains(&hz)
 }
 
+/// The queue task sends on the queue source. A second sender would interleave its sequence
+/// numbers, and its unpublish would cut the queue task's track.
+fn not_queue(source: SourceId) -> Result<()> {
+    ensure!(
+        source != SourceId::QUEUE,
+        "source {} is reserved for the queue",
+        source.0
+    );
+    Ok(())
+}
+
 /// Stops its thread and waits for it when dropped.
 struct Worker {
     stop: Arc<AtomicBool>,
@@ -387,13 +398,14 @@ impl Session {
     /// Announces the source and waits until the host lists it, so the first frames are not dropped
     /// as unpublished, then streams `input` from its own thread. Publishing a source that already
     /// runs replaces it. Fails, and unpublishes the source again, when the host has not listed it
-    /// within 3 s.
+    /// within 3 s. Refuses the queue source.
     pub async fn publish(
         &self,
         source: SourceId,
         info: SourceInfo,
         input: SourceInput,
     ) -> Result<()> {
+        not_queue(source)?;
         // A guest that sends a label the host cannot decode is dropped for breaking the protocol.
         ensure!(
             valid_label(&info.label),
@@ -437,10 +449,13 @@ impl Session {
         Ok(())
     }
 
-    pub async fn unpublish(&self, source: SourceId) {
+    /// Refuses the queue source.
+    pub async fn unpublish(&self, source: SourceId) -> Result<()> {
+        not_queue(source)?;
         let mut sources = self.sources.lock().await;
         drop(sources.remove(&source));
         self.room.intent(Intent::Unpublish(source));
+        Ok(())
     }
 
     /// Queues a local file: opens it off the async threads, sends its title and length to the
