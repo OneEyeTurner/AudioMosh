@@ -38,12 +38,17 @@ macro_rules! handler {
             commands::enqueue_files,
             update::update_info,
             handoff::set_handoff,
+            commands::enqueue_url,
+            commands::cancel_url,
+            commands::url_support,
             $($extra),*
         ]
     };
 }
 
 fn main() {
+    // Downloads of pasted links that a crash or a kill left behind.
+    std::thread::spawn(mosh_engine::fetch::sweep_stale_downloads);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())

@@ -118,6 +118,14 @@ export const kick = (member: number) => call<void>("kick", { member });
 export const stats = () => call<Stats>("stats");
 /** One readable line per file that did not queue. An empty list means all did. */
 export const enqueueFiles = (paths: string[]) => call<string[]>("enqueue_files", { paths });
+/** Downloads a pasted link on this machine and queues it. Resolves to the queued title. */
+export const enqueueUrl = (url: string) => call<string>("enqueue_url", { url });
+export const cancelUrl = () => call<void>("cancel_url");
+export const urlSupport = () => call<UrlSupport>("url_support");
+
+export interface UrlSupport { ytdlp: boolean }
+/** A link download in progress. `title` is the site's, once yt-dlp has named it. */
+export interface FetchProgress { title: string | null; bytes: number }
 
 export interface RoomEvents {
   state(view: RoomView): void;
@@ -125,6 +133,7 @@ export interface RoomEvents {
   rejected(message: string): void;
   shareStopped(e: ShareStoppedEvent): void;
   handoff(e: HandoffEvent): void;
+  fetchProgress(p: FetchProgress): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -134,6 +143,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<{ message: string }>("room://rejected", (e) => h.rejected(e.payload.message)),
     listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
     listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
+    listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),
   ]);
   return () => offs.forEach((off) => off());
 }

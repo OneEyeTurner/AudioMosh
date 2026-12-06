@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod ctl;
+pub mod fetch;
 mod guest;
 pub mod handoff;
 mod host;

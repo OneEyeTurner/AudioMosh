@@ -22,3 +22,6 @@ tokio.workspace = true
 anyhow.workspace = true
 # `generate_context!` writes the `plugins` config from tauri.conf.json as serde_json values.
 serde_json = "1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util"] }

@@ -1,11 +1,11 @@
 //! Queue playback: the local files behind this member's queue entries.
 //!
-//! The room holds titles and lengths, never paths. `Files` maps this member's entries back to
-//! paths, and one task plays the file of the queue head on the reserved queue source when the
-//! head is mine.
+//! The room holds titles and lengths, never paths or URLs. `Files` maps this member's entries
+//! back to files, local or fetched from a URL, and one task plays the file of the queue head on
+//! the reserved queue source when the head is mine.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -53,11 +53,54 @@ impl std::fmt::Display for NotListed {
 
 impl std::error::Error for NotListed {}
 
+/// The file behind one of my entries. A fetched file is temporary: it is deleted when the last
+/// handle drops, once its entry has left the queue and its playback thread has let go of it.
+pub(super) struct TrackFile {
+    path: PathBuf,
+    /// A decoder hint for a file whose name has no extension, such as a download.
+    ext: Option<String>,
+    _temp: Option<tempfile::TempPath>,
+}
+
+impl TrackFile {
+    pub(super) fn local(path: PathBuf) -> Self {
+        Self {
+            path,
+            ext: None,
+            _temp: None,
+        }
+    }
+
+    pub(super) fn temporary(temp: tempfile::TempPath, ext: Option<String>) -> Self {
+        Self {
+            path: temp.to_path_buf(),
+            ext,
+            _temp: Some(temp),
+        }
+    }
+
+    fn open(&self) -> Result<FileSource, mosh_audio::file::FileError> {
+        match &self.ext {
+            Some(ext) => FileSource::open_as(&self.path, Some(ext)),
+            None => FileSource::open(&self.path),
+        }
+    }
+}
+
+/// How an entry is named. A file's title tag beats `fallback`, and `title` beats both.
+pub(super) struct Naming {
+    /// What the error says it could not queue.
+    pub what: String,
+    pub title: Option<String>,
+    pub fallback: Option<String>,
+    pub duration_ms: Option<u32>,
+}
+
 #[derive(Default)]
 struct Inner {
     next_ticket: u64,
-    pending: VecDeque<(u64, PathBuf)>,
-    my_paths: HashMap<u32, Option<PathBuf>>,
+    pending: VecDeque<(u64, Arc<TrackFile>)>,
+    my_paths: HashMap<u32, Option<Arc<TrackFile>>>,
 }
 
 impl Inner {
@@ -123,10 +166,10 @@ impl Files {
             return Head::NotMine;
         };
         match self.lock().my_paths.get(&entry.id) {
-            Some(Some(path)) => Head::Play(Track {
+            Some(Some(file)) => Head::Play(Track {
                 id: entry.id,
                 label: entry.title.chars().take(MAX_LABEL_CHARS).collect(),
-                path: path.clone(),
+                file: file.clone(),
             }),
             _ => Head::Orphan,
         }
@@ -144,7 +187,7 @@ enum Head {
 struct Track {
     id: u32,
     label: String,
-    path: PathBuf,
+    file: Arc<TrackFile>,
 }
 
 pub(super) struct Queue {
@@ -176,16 +219,30 @@ impl Queue {
         let _ = (&mut self.task.0).await;
     }
 
-    pub(super) async fn enqueue(&self, room: &Room, path: PathBuf) -> Result<()> {
+    /// Returns the title the entry was queued under.
+    pub(super) async fn enqueue(
+        &self,
+        room: &Room,
+        file: TrackFile,
+        naming: Naming,
+    ) -> Result<String> {
+        let file = Arc::new(file);
         let opened = {
-            let path = path.clone();
+            let file = file.clone();
             tokio::task::spawn_blocking(move || {
-                FileSource::open(&path).map(|f| (f.title(), f.duration_ms()))
+                file.open()
+                    .map(|f| (f.title(), f.titled_by_tag(), f.duration_ms()))
             })
         };
-        let (title, duration_ms) = opened
+        let (own, tagged, own_ms) = opened
             .await?
-            .with_context(|| format!("cannot queue {}", path.display()))?;
+            .with_context(|| format!("cannot queue {}", naming.what))?;
+        let title = naming
+            .title
+            .or_else(|| tagged.then(|| own.clone()))
+            .or(naming.fallback)
+            .unwrap_or(own);
+        let duration_ms = naming.duration_ms.or(own_ms).filter(|&ms| ms > 0);
         let _one = self.one_at_a_time.lock().await;
         may_enqueue(&room.state().borrow(), room.me())?;
         let ticket = {
@@ -193,10 +250,13 @@ impl Queue {
             inner.next_ticket += 1;
             let ticket = inner.next_ticket;
             // Before the intent, so an entry never shows up with no path waiting for it.
-            inner.pending.push_back((ticket, path));
+            inner.pending.push_back((ticket, file));
             ticket
         };
-        room.intent(Intent::Enqueue { title, duration_ms });
+        room.intent(Intent::Enqueue {
+            title: title.clone(),
+            duration_ms,
+        });
         let listed = tokio::time::timeout(ENQUEUE_WAIT, self.files.wait_mapped(ticket)).await;
         // shortcut: an Enqueue the host lists after this timeout takes the next pending path,
         // raise ENQUEUE_WAIT or add request ids if hosts that slow show up.
@@ -207,7 +267,7 @@ impl Queue {
                 return Err(NotListed.into());
             }
         }
-        Ok(())
+        Ok(title)
     }
 }
 
@@ -291,9 +351,9 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
             }
             Head::Play(t) => {
                 let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
-                let (id, path) = (t.id, t.path);
+                let (id, file) = (t.id, t.file);
                 match Worker::spawn("mosh-queue", move |stop| {
-                    play(&r, id, &path, &sender, &sent, stop)
+                    play(&r, id, &file, &sender, &sent, stop)
                 }) {
                     Ok(w) => playing = Some((id, w)),
                     Err(e) => {
@@ -345,15 +405,15 @@ fn next_due(due: Instant, now: Instant) -> Instant {
 fn play(
     room: &Room,
     id: u32,
-    path: &Path,
+    track: &TrackFile,
     sender: &Mutex<Sender>,
     sent: &AtomicU64,
     stop: &AtomicBool,
 ) {
-    let mut file = match FileSource::open(path) {
+    let mut file = match track.open() {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("mosh: cannot play {}: {e}", path.display());
+            eprintln!("mosh: cannot play {}: {e}", track.path.display());
             room.intent(Intent::TrackEnded(id));
             return;
         }
@@ -398,6 +458,7 @@ mod tests {
     use super::*;
     use mosh_core::ids::PeerId;
     use mosh_core::room::{ModeKind, QueueEntry, apply, join};
+    use std::path::Path;
 
     fn state(mode: ModeKind, queue: &[(u32, u8)]) -> RoomState {
         let mut s = RoomState::default();
@@ -420,9 +481,17 @@ mod tests {
     fn pending(paths: &[&str]) -> Inner {
         let mut i = Inner::default();
         for (n, p) in paths.iter().enumerate() {
-            i.pending.push_back((n as u64, p.into()));
+            i.pending.push_back((n as u64, local(p)));
         }
         i
+    }
+
+    fn local(p: &str) -> Arc<TrackFile> {
+        Arc::new(TrackFile::local(p.into()))
+    }
+
+    fn path_of(i: &Inner, id: u32) -> Option<&Path> {
+        i.my_paths[&id].as_deref().map(|f| f.path.as_path())
     }
 
     const ME: MemberIdx = MemberIdx(1);
@@ -453,7 +522,7 @@ mod tests {
         let owners: Vec<u8> = s.queue.iter().map(|e| e.owner.0).collect();
         assert_eq!(owners, [0, 0, 1, 0, 1, 0, 1, 0]);
         for (id, path) in [(a, "a"), (b, "b"), (c, "c")] {
-            assert_eq!(i.my_paths[&id].as_deref(), Some(Path::new(path)));
+            assert_eq!(path_of(&i, id), Some(Path::new(path)));
         }
     }
 
@@ -462,14 +531,14 @@ mod tests {
         let mut i = pending(&["a", "b", "c"]);
         let s = state(ModeKind::Queue, &[(4, 0), (5, 1), (6, 2), (7, 1)]);
         assert!(i.sync(&s, ME).is_empty());
-        assert_eq!(i.my_paths[&5].as_deref(), Some(Path::new("a")));
-        assert_eq!(i.my_paths[&7].as_deref(), Some(Path::new("b")));
+        assert_eq!(path_of(&i, 5), Some(Path::new("a")));
+        assert_eq!(path_of(&i, 7), Some(Path::new("b")));
         assert_eq!(i.my_paths.len(), 2);
         assert!(i.sync(&s, ME).is_empty());
         assert_eq!(i.pending.len(), 1, "the same state again takes no path");
         let s = state(ModeKind::Queue, &[(5, 1), (7, 1), (9, 1)]);
         assert!(i.sync(&s, ME).is_empty());
-        assert_eq!(i.my_paths[&9].as_deref(), Some(Path::new("c")));
+        assert_eq!(path_of(&i, 9), Some(Path::new("c")));
     }
 
     #[test]
@@ -493,14 +562,14 @@ mod tests {
     #[test]
     fn only_my_head_in_queue_mode_plays() {
         let files = Files::default();
-        files.lock().pending.push_back((1, "a".into()));
+        files.lock().pending.push_back((1, local("a")));
         let s = state(ModeKind::Queue, &[(5, 1)]);
         files.sync(&s, ME);
         let Head::Play(head) = files.head(&s, ME) else {
             panic!("my head does not play")
         };
         assert_eq!(
-            (head.id, head.label.as_str(), head.path.as_path()),
+            (head.id, head.label.as_str(), head.file.path.as_path()),
             (5, "t5", Path::new("a"))
         );
         assert!(matches!(files.head(&s, MemberIdx(2)), Head::NotMine));
@@ -522,7 +591,7 @@ mod tests {
     #[test]
     fn a_long_title_makes_a_label_the_host_accepts() {
         let files = Files::default();
-        files.lock().pending.push_back((1, "a".into()));
+        files.lock().pending.push_back((1, local("a")));
         let mut s = state(ModeKind::Queue, &[(5, 1)]);
         s.queue[0].title = "é".repeat(128);
         files.sync(&s, ME);
@@ -530,6 +599,21 @@ mod tests {
             panic!("my head does not play")
         };
         assert!(mosh_core::wire::valid_label(&label), "{label}");
+    }
+
+    #[test]
+    fn a_temporary_file_lives_until_its_last_handle_drops() {
+        let temp = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let path = temp.to_path_buf();
+        let mut i = Inner::default();
+        i.pending
+            .push_back((0, Arc::new(TrackFile::temporary(temp, Some("mp3".into())))));
+        i.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
+        let playing = i.my_paths[&5].clone().unwrap();
+        i.sync(&state(ModeKind::Queue, &[]), ME);
+        assert!(path.exists(), "the playback thread still holds it");
+        drop(playing);
+        assert!(!path.exists());
     }
 
     #[test]

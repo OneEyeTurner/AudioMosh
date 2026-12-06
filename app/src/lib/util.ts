@@ -37,6 +37,7 @@ export function fmtDuration(ms: number | null): string {
 
 /** Time played so far, in whole seconds, so it never runs ahead of the track. */
 export const fmtElapsed = (ms: number) => clock(Math.floor(ms / 1000));
+export const fmtMegabytes = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 

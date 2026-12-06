@@ -20,14 +20,15 @@ use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
-use mosh_core::room::{Intent, RoomState, SourceInfo};
+use mosh_core::room::{Intent, Reject, RoomState, SourceInfo};
 use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label};
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
 pub use self::queue::NotListed;
-use self::queue::Queue;
+use self::queue::{Naming, Queue, TrackFile};
 use crate::Room;
+use crate::fetch::Fetched;
 use crate::router::DropStats;
 use crate::wav::WavWriter;
 
@@ -590,7 +591,40 @@ impl Session {
     /// Queue mode the file plays when the entry reaches the head of the queue. Fails with
     /// [`NotListed`] when the host does not list the entry in time.
     pub async fn enqueue(&self, path: impl Into<PathBuf>) -> Result<()> {
-        self.queue.enqueue(&self.room, path.into()).await
+        let path = path.into();
+        let naming = Naming {
+            what: path.display().to_string(),
+            title: None,
+            fallback: None,
+            duration_ms: None,
+        };
+        self.queue
+            .enqueue(&self.room, TrackFile::local(path), naming)
+            .await
+            .map(drop)
+    }
+
+    /// Queues a track that [`crate::fetch::fetch`] downloaded, like a local file. Its title is
+    /// yt-dlp's, else the file's tag, else the URL's file name. The URL never leaves this
+    /// machine, and the temporary file is deleted once the entry leaves the queue. Returns the
+    /// title the entry was queued under.
+    pub async fn enqueue_fetched(&self, fetched: Fetched) -> Result<String> {
+        let undecodable = fetched.undecodable();
+        let naming = Naming {
+            what: fetched.fallback_title.clone(),
+            title: fetched.title,
+            fallback: Some(fetched.fallback_title),
+            duration_ms: fetched.duration_ms,
+        };
+        let file = TrackFile::temporary(fetched.file, fetched.ext);
+        match self.queue.enqueue(&self.room, file, naming).await {
+            // The file did not open, and its format says why. A refusal from the room says it
+            // itself.
+            Err(e) if undecodable && !e.is::<Reject>() && !e.is::<NotListed>() => {
+                bail!("the site gave WebM or Opus audio, which AudioMosh cannot play yet")
+            }
+            queued => queued,
+        }
     }
 
     /// Resolves when a published source stops for good: its capture died and the source

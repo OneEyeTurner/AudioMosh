@@ -1,0 +1,526 @@
+//! Media behind web pages, through a `yt-dlp` the user installed.
+//!
+//! One run gives both the metadata and the media. With `-o -` yt-dlp writes the media to stdout
+//! and sends everything else, `--print` included, to stderr. The arguments are fixed, the URL is
+//! one argument after `--`, and no shell runs.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use mosh_core::wire::{MAX_TITLE_CHARS, clean_text};
+use serde_json::Value;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+use super::tree::Tree;
+use super::{
+    FetchError, FetchOptions, Fetched, MediaUrl, Progress, UNDECODABLE, redact_urls, temp_file,
+};
+
+/// Prefixes the metadata line on stderr, so warnings and errors never pass for it.
+const META: &str = "audiomosh-meta ";
+/// Formats `symphonia` decodes, best first. YouTube offers AAC in M4A for nearly every video.
+/// The last resort takes whatever there is, such as a link with no extension that the server
+/// calls a stream of bytes, and leaves it to the decoder.
+const FORMAT: &str = concat!(
+    // Plain HTTP(S) first: an HLS stream written to stdout can be MPEG-TS, which nothing here reads.
+    "ba[ext=m4a][protocol^=http]/ba[ext=mp3][protocol^=http]/ba[ext=ogg][acodec=vorbis][protocol^=http]/",
+    "ba[ext=flac][protocol^=http]/ba[ext=wav][protocol^=http]/b[ext=mp4][protocol^=http]/",
+    "ba[ext=m4a]/ba[ext=mp3]/ba[ext=ogg][acodec=vorbis]/ba[ext=flac]/ba[ext=wav]/b[ext=mp4]/b[ext=mp3]/ba/b",
+);
+/// A stderr line longer than this is cut; yt-dlp's own lines are far shorter.
+const MAX_LINE: u64 = 16 * 1024;
+const MAX_MESSAGE_CHARS: usize = 300;
+
+#[cfg(windows)]
+const PROGRAM: &str = "yt-dlp.exe";
+#[cfg(not(windows))]
+const PROGRAM: &str = "yt-dlp";
+
+/// The fixed arguments, then `--` and the URL.
+pub(super) fn args(url: &str) -> Vec<String> {
+    let meta = format!(
+        "video:{META}%(.{{title,duration,is_live,playlist_index,filesize,filesize_approx,ext}})j"
+    );
+    [
+        // The user's config could add post-processing or another output and break stdout.
+        "--ignore-config",
+        "--no-playlist",
+        // A playlist link gives its first entry, which the metadata then refuses.
+        "--playlist-items",
+        "1",
+        "--no-progress",
+        "--socket-timeout",
+        "20",
+        "-f",
+        FORMAT,
+        "--no-simulate",
+        "--print",
+        &meta,
+        "-o",
+        "-",
+        "--",
+        url,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Folders a GUI app's `PATH` often lacks: a macOS app started from Finder gets only the
+/// system folders, and Homebrew, pipx and winget install elsewhere.
+fn extra_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos") {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
+    }
+    if cfg!(unix) {
+        dirs.extend(home.map(|h| h.join(".local/bin")));
+    }
+    if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        dirs.extend(local.map(|l| l.join("Microsoft").join("WinGet").join("Links")));
+    }
+    dirs
+}
+
+fn is_program(p: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    meta.is_file()
+}
+
+/// The first `name` in the absolute folders of `path`, then of `extra`. A relative `PATH` entry
+/// would resolve against the current folder, which could hold anything, so it is skipped.
+fn find_program(name: &str, path: Option<&OsStr>, extra: &[PathBuf]) -> Option<PathBuf> {
+    let listed = path.map(std::env::split_paths).into_iter().flatten();
+    listed
+        .chain(extra.iter().cloned())
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .find(|p| is_program(p))
+}
+
+/// The `yt-dlp` the user installed: on `PATH`, else in the usual install folders.
+pub fn find_ytdlp() -> Option<PathBuf> {
+    find_program(PROGRAM, std::env::var_os("PATH").as_deref(), &extra_dirs())
+}
+
+/// `PATH` for yt-dlp itself, so it finds Deno and ffmpeg where it was found.
+fn child_path() -> Option<OsString> {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&current).chain(extra_dirs());
+    std::env::join_paths(dirs).ok()
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Meta {
+    pub title: Option<String>,
+    pub duration_ms: Option<u32>,
+    pub live: bool,
+    pub playlist: bool,
+    pub size: Option<u64>,
+    pub ext: Option<String>,
+}
+
+/// The `--print` line, read leniently: a site may leave out any field or give a number as a
+/// float.
+pub(super) fn parse_meta(line: &str) -> Option<Meta> {
+    let json: Value = serde_json::from_str(line.strip_prefix(META)?.trim()).ok()?;
+    let num = |k: &str| {
+        json.get(k)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n > 0.0)
+    };
+    let title = json
+        .get("title")
+        .and_then(Value::as_str)
+        .map(|t| clean_text(t, MAX_TITLE_CHARS))
+        .filter(|t| !t.is_empty());
+    let ext = json
+        .get("ext")
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(str::to_ascii_lowercase);
+    Some(Meta {
+        title,
+        duration_ms: num("duration").and_then(|s| u32::try_from((s * 1000.0) as u64).ok()),
+        live: json.get("is_live").and_then(Value::as_bool) == Some(true),
+        playlist: json.get("playlist_index").is_some_and(|v| !v.is_null()),
+        size: num("filesize")
+            .or_else(|| num("filesize_approx"))
+            .map(|n| n as u64),
+        ext,
+    })
+}
+
+fn check(meta: &Meta, max_bytes: u64) -> Result<(), FetchError> {
+    if meta.live {
+        return Err(FetchError::Live);
+    }
+    if meta.playlist {
+        return Err(FetchError::Playlist);
+    }
+    if meta.size.is_some_and(|n| n > max_bytes) {
+        return Err(FetchError::TooLarge);
+    }
+    // The last-resort formats can be WebM or Opus. The metadata comes first, so stop now
+    // rather than download the whole file and fail to open it.
+    if meta
+        .ext
+        .as_deref()
+        .is_some_and(|e| UNDECODABLE.contains(&e))
+    {
+        return Err(FetchError::Undecodable);
+    }
+    Ok(())
+}
+
+/// yt-dlp's last error, or warning, in words for the user, with every URL's query removed.
+fn message(error: Option<String>, warning: Option<String>, code: Option<i32>) -> String {
+    let Some(line) = error.or(warning) else {
+        return match code {
+            Some(c) => format!("it stopped with exit code {c}"),
+            None => "it was stopped".into(),
+        };
+    };
+    if line.contains("Requested format is not available") {
+        return "the site offers no format AudioMosh plays (M4A, MP3, Ogg Vorbis, FLAC or WAV). For YouTube, installing Deno lets yt-dlp see every format.".into();
+    }
+    let line = line
+        .trim_start_matches("ERROR:")
+        .trim_start_matches("WARNING:")
+        .trim();
+    clean_text(&redact_urls(line), MAX_MESSAGE_CHARS)
+}
+
+/// Reads stderr to its end: sends the metadata line on, keeps the last error and warning.
+async fn read_stderr(
+    stderr: impl AsyncRead + Unpin,
+    meta: mpsc::Sender<Meta>,
+) -> (Option<String>, Option<String>) {
+    let mut reader = BufReader::new(stderr);
+    let (mut error, mut warning) = (None, None);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut reader)
+            .take(MAX_LINE)
+            .read_until(b'\n', &mut buf)
+            .await
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // A line longer than MAX_LINE is cut: its rest is dropped, not read as a line of its own.
+        let cut = !buf.ends_with(b"\n") && buf.len() as u64 == MAX_LINE;
+        let ended = cut && skip_line(&mut reader).await;
+        let line = String::from_utf8_lossy(&buf);
+        let line = line.trim_end();
+        if let Some(m) = parse_meta(line) {
+            let _ = meta.try_send(m);
+        } else if line.starts_with("ERROR:") {
+            error = Some(line.to_owned());
+        } else if line.starts_with("WARNING:") {
+            warning = Some(line.to_owned());
+        }
+        if ended {
+            break;
+        }
+    }
+    (error, warning)
+}
+
+/// Drops input up to and including the next newline. True at the end of the input.
+async fn skip_line(reader: &mut (impl AsyncBufRead + Unpin)) -> bool {
+    loop {
+        let Ok(chunk) = reader.fill_buf().await else {
+            return true;
+        };
+        if chunk.is_empty() {
+            return true;
+        }
+        let (n, found) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        reader.consume(n);
+        if found {
+            return false;
+        }
+    }
+}
+
+/// Starts yt-dlp. A program that was just written, by `yt-dlp -U` or a test, can be busy for a
+/// moment, so that is tried again.
+async fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 5 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            r => return r,
+        }
+    }
+}
+
+pub(super) async fn download(
+    program: &Path,
+    url: &MediaUrl,
+    opts: &FetchOptions,
+    progress: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Fetched, FetchError> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args(url.as_str()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Dropping the fetch, by cancel, error or timeout, ends yt-dlp too.
+        .kill_on_drop(true);
+    if let Some(path) = child_path() {
+        cmd.env("PATH", path);
+    }
+    // A console program started from a GUI app would open a console window.
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    Tree::prepare(&mut cmd);
+    let mut child = spawn(&mut cmd)
+        .await
+        .map_err(|e| FetchError::YtDlp(format!("cannot start it: {e}")))?;
+    // Declared after `child`, so on an early return it ends the tree before `child` is dropped.
+    let tree = Tree::new(child.id());
+    let (Some(mut stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(FetchError::YtDlp("no output pipes".into()));
+    };
+    let (meta_tx, mut meta_rx) = mpsc::channel(1);
+    // Ends on its own once yt-dlp exits or is killed and the pipe closes.
+    let stderr_task = tokio::spawn(read_stderr(stderr, meta_tx));
+    let file = temp_file()?;
+    let mut out = tokio::fs::File::from_std(file.as_file().try_clone()?);
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut bytes, mut meta, mut meta_open) = (0u64, None::<Meta>, true);
+    loop {
+        tokio::select! {
+            m = meta_rx.recv(), if meta_open => match m {
+                Some(m) => {
+                    check(&m, opts.max_bytes)?;
+                    progress(&Progress { title: m.title.clone(), bytes });
+                    meta = Some(m);
+                }
+                None => meta_open = false,
+            },
+            n = stdout.read(&mut buf) => {
+                let n = n?;
+                if n == 0 {
+                    break;
+                }
+                bytes += n as u64;
+                if bytes > opts.max_bytes {
+                    return Err(FetchError::TooLarge);
+                }
+                out.write_all(&buf[..n]).await?;
+                let title = meta.as_ref().and_then(|m| m.title.clone());
+                progress(&Progress { title, bytes });
+            }
+        }
+    }
+    out.flush().await?;
+    drop(out);
+    let status = child.wait().await?;
+    tree.exited();
+    let (error, warning) = stderr_task.await.unwrap_or_default();
+    // A short download can end before its metadata line was read.
+    if let Ok(m) = meta_rx.try_recv() {
+        meta = Some(m);
+    }
+    if let Some(m) = &meta {
+        check(m, opts.max_bytes)?;
+    }
+    if !status.success() || bytes == 0 {
+        if status.success() && error.is_none() {
+            return Err(FetchError::Empty);
+        }
+        return Err(FetchError::YtDlp(message(error, warning, status.code())));
+    }
+    let meta = meta.unwrap_or_default();
+    Ok(Fetched {
+        file: file.into_temp_path(),
+        ext: meta.ext,
+        title: meta.title,
+        fallback_title: url.fallback_title(),
+        duration_ms: meta.duration_ms,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_url_is_one_argument_after_the_fixed_ones() {
+        let url = "https://www.youtube.com/watch?v=a&list=b;rm -rf ~";
+        let a = args(url);
+        assert_eq!(a[a.len() - 2..], ["--".to_string(), url.to_string()]);
+        assert_eq!(a.iter().filter(|s| *s == "--").count(), 1);
+        for flag in ["--ignore-config", "--no-playlist", "--no-simulate"] {
+            assert!(a.iter().any(|s| s == flag), "{flag}");
+        }
+        let o = a.iter().position(|s| s == "-o").unwrap();
+        assert_eq!(a[o + 1], "-", "media goes to stdout");
+        let f = a.iter().position(|s| s == "-f").unwrap();
+        assert!(
+            a[f + 1].starts_with("ba[ext=m4a][protocol^=http]/"),
+            "{}",
+            a[f + 1]
+        );
+        assert!(a[f + 1].ends_with("/ba/b"), "{}", a[f + 1]);
+        let p = a.iter().position(|s| s == "--print").unwrap();
+        assert!(
+            a[p + 1].starts_with("video:audiomosh-meta %(.{title,"),
+            "{}",
+            a[p + 1]
+        );
+    }
+
+    #[test]
+    fn metadata_is_read_leniently_and_titles_are_cleaned() {
+        let m = parse_meta(&format!(
+            r#"{META}{{"title": "Song\u202e\u0007 name", "duration": 212.5, "ext": "M4A", "filesize": 3500000}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            m,
+            Meta {
+                title: Some("Song name".into()),
+                duration_ms: Some(212_500),
+                live: false,
+                playlist: false,
+                size: Some(3_500_000),
+                ext: Some("m4a".into()),
+            }
+        );
+        let long = format!(r#"{META}{{"title": "{}"}}"#, "é".repeat(300));
+        let t = parse_meta(&long).unwrap().title.unwrap();
+        assert_eq!(t.chars().count(), MAX_TITLE_CHARS);
+        let label: String = t.chars().take(mosh_core::wire::MAX_LABEL_CHARS).collect();
+        assert!(mosh_core::wire::valid_label(&label));
+        let odd = parse_meta(&format!(
+            r#"{META}{{"title": "\u2028", "duration": null, "is_live": true, "playlist_index": 1, "filesize_approx": 9e9, "ext": "../x"}}"#
+        ))
+        .unwrap();
+        assert_eq!(odd.title, None);
+        assert_eq!(
+            (odd.live, odd.playlist, odd.size),
+            (true, true, Some(9_000_000_000))
+        );
+        assert_eq!((odd.duration_ms, odd.ext), (None, None));
+        assert_eq!(parse_meta(r#"{"title": "x"}"#), None, "no marker");
+        assert_eq!(parse_meta("WARNING: audiomosh-meta {}"), None);
+        assert_eq!(parse_meta(&format!("{META}not json")), None);
+    }
+
+    #[test]
+    fn live_playlists_and_big_files_are_refused() {
+        let ok = Meta::default();
+        assert!(check(&ok, 10).is_ok());
+        let live = Meta {
+            live: true,
+            ..Meta::default()
+        };
+        assert!(matches!(check(&live, 10), Err(FetchError::Live)));
+        let list = Meta {
+            playlist: true,
+            ..Meta::default()
+        };
+        assert!(matches!(check(&list, 10), Err(FetchError::Playlist)));
+        let big = Meta {
+            size: Some(11),
+            ..Meta::default()
+        };
+        assert!(matches!(check(&big, 10), Err(FetchError::TooLarge)));
+        let webm = Meta {
+            ext: Some("webm".into()),
+            ..Meta::default()
+        };
+        assert!(matches!(check(&webm, 10), Err(FetchError::Undecodable)));
+    }
+
+    #[tokio::test]
+    async fn a_long_stderr_line_is_cut_and_its_rest_dropped() {
+        let mut input = vec![b'x'; MAX_LINE as usize + 100];
+        input.extend_from_slice(b"ERROR: not a line of its own\n");
+        input.extend_from_slice(b"WARNING: a real one\n");
+        input.extend_from_slice(META.as_bytes());
+        input.extend_from_slice(b"{\"title\": \"T\"}\n");
+        let (tx, mut rx) = mpsc::channel(1);
+        let (error, warning) = read_stderr(&input[..], tx).await;
+        assert_eq!(error, None);
+        assert_eq!(warning.as_deref(), Some("WARNING: a real one"));
+        assert_eq!(rx.recv().await.unwrap().title.as_deref(), Some("T"));
+    }
+
+    #[tokio::test]
+    async fn a_long_last_line_still_counts() {
+        let mut input = b"ERROR: ".to_vec();
+        input.resize(MAX_LINE as usize + 100, b'x');
+        let (tx, _rx) = mpsc::channel(1);
+        let (error, _) = read_stderr(&input[..], tx).await;
+        assert!(error.is_some_and(|e| e.starts_with("ERROR: xxx")));
+    }
+
+    #[test]
+    fn messages_hide_queries_and_explain_missing_formats() {
+        let e = message(
+            Some("ERROR: Unsupported URL: https://x.test/p?token=s3cret".into()),
+            None,
+            Some(1),
+        );
+        assert_eq!(e, "Unsupported URL: https://x.test/p?…");
+        let f = message(
+            Some("ERROR: [youtube] a: Requested format is not available".into()),
+            None,
+            Some(1),
+        );
+        assert!(f.contains("Deno"), "{f}");
+        assert_eq!(message(None, None, Some(2)), "it stopped with exit code 2");
+        assert_eq!(message(None, Some("WARNING: slow".into()), Some(1)), "slow");
+    }
+
+    #[test]
+    fn a_program_is_found_only_in_absolute_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let prog = bin.join(PROGRAM);
+        std::fs::write(&prog, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                find_program(PROGRAM, Some(bin.as_os_str()), &[]),
+                None,
+                "not executable"
+            );
+            std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths([PathBuf::from("bin"), bin.clone()]).unwrap();
+        assert_eq!(find_program(PROGRAM, Some(&path), &[]), Some(prog.clone()));
+        let relative = std::env::join_paths([PathBuf::from("bin")]).unwrap();
+        assert_eq!(find_program(PROGRAM, Some(&relative), &[]), None);
+        assert_eq!(
+            find_program(PROGRAM, None, std::slice::from_ref(&bin)),
+            Some(prog)
+        );
+        assert_eq!(find_program(PROGRAM, None, &[]), None);
+    }
+}

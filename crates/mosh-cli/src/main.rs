@@ -9,10 +9,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use args::{Cli, Cmd, Common};
+use args::{Cli, Cmd, Common, QueueItem};
 use mosh_audio::{capture, playback};
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, RoomState, SourceInfo};
+use mosh_core::room::{Intent, RoomState, SourceInfo, may_enqueue};
+use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::{
     Room, RoomEvent, RoomTicket, Session, SourceInput, bind, load_or_create_identity,
 };
@@ -123,6 +124,21 @@ async fn open_endpoint(c: &Common, default_key: &str) -> Result<mosh_engine::End
     bind(load_or_create_identity(&path)?, c.relays.into()).await
 }
 
+/// Downloads a link on this machine, then queues it like a file. Only the redacted link is shown.
+async fn enqueue_link(session: &Session, url: &MediaUrl) -> Result<()> {
+    // The queue would refuse the track, so do not download it first.
+    let room = session.room();
+    may_enqueue(&room.state().borrow(), room.me())
+        .map_err(|r| anyhow::anyhow!("cannot queue {}: {r}", url.redacted()))?;
+    eprintln!("mosh: fetching {}", url.redacted());
+    let fetched = fetch(url, &FetchOptions::default(), |_| {})
+        .await
+        .with_context(|| format!("cannot fetch {}", url.redacted()))?;
+    let title = session.enqueue_fetched(fetched).await?;
+    eprintln!("mosh: queued {title}");
+    Ok(())
+}
+
 /// Names come from peers, so they are escaped: a hostile host can send any state to a guest.
 fn describe(s: &RoomState) -> String {
     let who = |k: mosh_core::ids::StreamKey| {
@@ -170,11 +186,30 @@ async fn run(room: Room, c: Common) -> Result<()> {
         }
     }
 
-    for path in &c.queue {
-        if let Err(e) = session.enqueue(path).await {
-            session.close().await;
-            return Err(e);
+    let mut stop = std::pin::pin!(stop_signal());
+    if c.queue.iter().any(|q| matches!(q, QueueItem::Link(_))) {
+        std::thread::spawn(mosh_engine::fetch::sweep_stale_downloads);
+    }
+    let queue_all = async {
+        for item in &c.queue {
+            match item {
+                QueueItem::File(path) => session.enqueue(path).await?,
+                QueueItem::Link(url) => enqueue_link(&session, url).await?,
+            }
         }
+        anyhow::Ok(())
+    };
+    // Ctrl-C during a download drops it, which deletes its file and ends yt-dlp.
+    let queued = tokio::select! {
+        r = queue_all => r,
+        () = &mut stop => {
+            session.close().await;
+            return Ok(());
+        }
+    };
+    if let Err(e) = queued {
+        session.close().await;
+        return Err(e);
     }
 
     let mut state = session.room().state();
@@ -187,7 +222,6 @@ async fn run(room: Room, c: Common) -> Result<()> {
             None => std::future::pending().await,
         }
     });
-    let mut stop = std::pin::pin!(stop_signal());
     let mut outcome = Ok(());
     loop {
         tokio::select! {
