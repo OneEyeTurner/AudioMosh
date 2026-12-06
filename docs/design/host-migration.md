@@ -121,9 +121,9 @@ Today a vanished host is noticed after QUIC's 30 s idle timeout. The endpoint ge
 
 A member that lost its host looks for the room for up to 60 s (`SEARCH`). Its candidates, from its trusted state, are the old host first, then the members ahead of it in the line: `migrate::candidates(trusted, me)`. The old host comes first because the commonest cause is the member's own network, and then the old host is still there.
 
-The member dials its candidates in order. A dial is a normal join: `Hello`, then the Welcome is checked as above. Each candidate gets a turn of 4 s (`DIAL`). A candidate that answers `Rejected(NotHosting)`, or that cannot be reached, is dialed again every 250 ms until its turn is up: it may be searching too, and about to host. A guest that is still connected to its host refuses the connection outright, as guests do now, and that ends its turn at once. A candidate fails when its turn ends without a Welcome. So a round costs 4 s per candidate that is gone or searching, and nothing for one that refuses.
+The member dials its candidates in order. A dial is a normal join: `Hello`, then the Welcome is checked as above. Each candidate gets a turn of 4 s (`DIAL`). A candidate that answers `Rejected(NotHosting)`, or that cannot be reached, is dialed again every 250 ms until its turn is up: it may be searching too, and about to host. A guest that is still connected to its host refuses the connection outright, as guests do now, and that ends its turn at once. A refusal is not a failure: it shows that a live host exists somewhere. Any other candidate fails when its turn ends without a Welcome. So a round costs 4 s per candidate that is gone or searching, and nothing for one that refuses.
 
-After a round in which no candidate ahead of it was hosting, the member also dials every member behind it, all at once, for one turn. Those answer only if they host: a member behind it never promotes on its dial (below). This finds a host that a stale heir hid from it. Then it starts the next round, until the search ends.
+After a round in which no candidate ahead of it was hosting, the member also dials every member behind it, all at once, for one turn. Those answer only if they host: a member behind it never promotes on its dial (below). This finds a host that a stale heir hid from it. Then it starts the next round. If the search ends without a host, the room ends for the member with "Lost the connection to the room."
 
 The moment a member promotes or accepts a Welcome, it drops every dial still in flight.
 
@@ -132,7 +132,7 @@ The moment a member promotes or accepts a Welcome, it drops every dial still in 
 A member that lost its host accepts connections while it searches. The key of a connection is known once its TLS handshake completes, and the searcher closes any whose key is not in its trusted state before it reads a `Hello`. When a member of its trusted state dials it with the right secret, it promotes itself (`room::promote`, which removes the old host and raises the term) and admits the dialer as the first guest, but only if:
 
 - the dialer is behind it in its own line,
-- it has dialed every candidate ahead of it and each failed, and
+- in its last round, every candidate ahead of it failed and none refused, and
 - its search has run for at least 5 s (`SETTLE`), longer than the turn on the old host, so a blip at the host does not move the room.
 
 Otherwise it answers `NotHosting`. When two members dial each other at once, which takes snapshots that disagree about the heir, each may see the other as behind it. Then only the one with the lower key may promote, and the other answers `NotHosting` and takes the Welcome its own dial gets. Nobody promotes alone, so a member whose own network dropped never starts a room of one at a higher term.
@@ -317,6 +317,8 @@ Its re-review approved the revision and found:
 | R20 | Nice. A test that a lower term is never accepted. | `accepts_follows_the_term` checks every pair of terms. |
 | R21 | Nice. A member that joined after a searcher's snapshot. | Stated in the failure table. |
 | R22 | Nice. The 13 to 15 s bound assumes members notice within about 3 s of each other. | Stated. |
+| R23 | Should fix. A refusal counted as a failure, so a member could promote beside a live host that a stale heir hid. | A refusal ends the turn but blocks promotion for that round, and the member goes on to the behind round. The fail-over PR tests it. |
+| R24 | Nice. Say what happens when the search runs out. | The room ends for the member. |
 
 ## What ships and what follows
 
