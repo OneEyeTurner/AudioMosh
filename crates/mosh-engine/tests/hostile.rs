@@ -281,7 +281,7 @@ async fn a_close_with_the_kicked_code_reads_as_kicked() {
         conn.close(3u32.into(), b"kicked");
         (fake, conn, send, recv)
     });
-    let mut g = Room::join(endpoint().await, &ticket, "ann".into())
+    let g = Room::join(endpoint().await, &ticket, "ann".into())
         .await
         .unwrap();
     joined.send(()).unwrap();
