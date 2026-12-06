@@ -360,19 +360,17 @@ impl Session {
         let room = Arc::new(room);
         let sink = Arc::new(Sink::open(output)?);
         let (listen, listen_rx) = watch::channel(Listen::Stage);
-        let (set_tx, set_rx) = watch::channel(Vec::new());
         let received = Arc::new(AtomicU64::new(0));
-        let follow = tokio::spawn(follow(room.clone(), listen_rx, set_tx, sink.clone()));
+        let follow = tokio::spawn(follow(room.clone(), listen_rx, sink.clone()));
         let receive = tokio::spawn({
             let (room, sink, received) = (room.clone(), sink.clone(), received.clone());
             async move {
                 while let Some(a) = room.recv_audio().await {
                     received.fetch_add(1, Ordering::Relaxed);
-                    // A packet may outlive its subscription by a moment. Playing it would
-                    // recreate a player that `subscribe` just removed.
-                    if set_rx.borrow().contains(&a.stream) {
-                        sink.packet(a.stream, a.seq, a.payload.to_vec());
-                    }
+                    // A packet can outlive its subscription. The sink gets packets and
+                    // subscriptions in one ordered queue and drops packets for streams outside
+                    // the set it last got, so a late packet makes no player.
+                    sink.packet(a.stream, a.seq, a.payload.to_vec());
                 }
             }
         });
@@ -463,23 +461,19 @@ impl Session {
 }
 
 /// Subscribes to `subscription_set` whenever the listen mode or the room state changes it.
-async fn follow(
-    room: Arc<Room>,
-    mut listen: watch::Receiver<Listen>,
-    set: watch::Sender<Vec<StreamKey>>,
-    sink: Arc<Sink>,
-) {
+async fn follow(room: Arc<Room>, mut listen: watch::Receiver<Listen>, sink: Arc<Sink>) {
     let mut state = room.state();
+    let mut applied = Vec::new();
     loop {
         let want = subscription_set(
             &listen.borrow_and_update(),
             &state.borrow_and_update(),
             room.me(),
         );
-        if want != *set.borrow() {
+        if want != applied {
             room.subscribe(want.clone());
-            set.send_replace(want.clone());
             sink.subscribe(&want);
+            applied = want;
         }
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
@@ -559,6 +553,42 @@ mod tests {
             subscription_set(&Listen::Mix, &s, MemberIdx(1)),
             [key(0, 0), key(2, 1)]
         );
+    }
+
+    /// Polls the sink's per-stream stats for up to 2 s.
+    fn wait_streams(sink: &Sink, done: impl Fn(&[(StreamKey, StreamStats)]) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if done(&sink.streams()) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn a_packet_that_arrives_after_its_unsubscribe_makes_no_player() {
+        let path = std::env::temp_dir().join(format!("mosh-late-{}.wav", std::process::id()));
+        let sink = Sink::open(Output::Wav(path.clone())).unwrap();
+        let mut packets = Vec::new();
+        Sender::new(0).push(&[0.1; 2 * FRAME_LEN], |seq, p| {
+            packets.push((seq, p.to_vec()))
+        });
+        let [(seq0, first), (seq1, late)] = <[_; 2]>::try_from(packets).unwrap();
+        let stream = key(1, 0);
+        sink.subscribe(&[stream]);
+        sink.packet(stream, seq0, first);
+        assert!(wait_streams(&sink, |s| s.len() == 1), "no player");
+        // The receive task read this packet just before the follow task dropped its stream.
+        sink.subscribe(&[]);
+        sink.packet(stream, seq1, late);
+        let gone = wait_streams(&sink, |s| s.is_empty());
+        thread::sleep(3 * MIX_BLOCK * SYNC_EVERY_BLOCKS as u32);
+        let streams = sink.streams();
+        drop(sink);
+        std::fs::remove_file(&path).unwrap();
+        assert!(gone && streams.is_empty(), "the late packet made a player");
     }
 
     #[test]
