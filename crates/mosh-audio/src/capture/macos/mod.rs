@@ -69,9 +69,9 @@ pub fn list_apps() -> Result<Vec<AppInfo>, CaptureError> {
         .collect())
 }
 
-/// There is no way to tell on macOS.
+/// There is no way to tell on macOS, so `capture::discord_share_active` counts a share as live.
 pub fn discord_share_active() -> Result<bool, CaptureError> {
-    Ok(false)
+    Err(CaptureError::Unsupported)
 }
 
 /// The apps are those that have a process object when this runs: a tap holds a fixed list. An app
@@ -128,6 +128,11 @@ mod tests {
             Err(CaptureError::Backend(why)) => assert!(why.contains("audio processes"), "{why}"),
             Err(other) => panic!("{other}"),
         }
+    }
+
+    #[test]
+    fn an_unknowable_discord_share_counts_as_a_share() {
+        assert!(crate::capture::discord_share_active());
     }
 
     #[test]

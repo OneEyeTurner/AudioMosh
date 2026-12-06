@@ -22,8 +22,8 @@ use mosh_engine::{Listen, Output, Session, SourceInput};
 async fn own_playback_is_not_captured() {
     assert!(
         !discord_share_active(),
-        "refusing to play test audio: a Discord screen share with audio is capturing every \
-         output stream. Stop the share and rerun."
+        "refusing to play test audio: a Discord screen share with audio may be capturing \
+         every output stream, or this OS cannot tell. Stop any screen share and rerun."
     );
     let Ok(device) = std::env::var("MOSH_TEST_DEVICE") else {
         println!("skipped: set MOSH_TEST_DEVICE to a silent output device and PULSE_SINK");

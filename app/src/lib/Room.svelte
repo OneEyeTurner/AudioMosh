@@ -17,7 +17,11 @@
   {#if store.discord}
     <div class="banner" data-testid="discord-banner" role="status">
       <Icon name="warning" />
-      <span><b>Discord screen share is live.</b> Discord would also broadcast AudioMosh's playback to the call.</span>
+      {#if store.os === "macos"}
+        <span><b>AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio.</b> If it is, Discord also broadcasts AudioMosh's playback to the call.</span>
+      {:else}
+        <span><b>Discord screen share is live.</b> Discord would also broadcast AudioMosh's playback to the call.</span>
+      {/if}
     </div>
   {/if}
   <div class="body">
