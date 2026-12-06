@@ -424,8 +424,8 @@ impl Session {
     }
 
     pub async fn unpublish(&self, source: SourceId) {
-        let stopped = self.sources.lock().await.remove(&source);
-        drop(stopped);
+        let mut sources = self.sources.lock().await;
+        drop(sources.remove(&source));
         self.room.intent(Intent::Unpublish(source));
     }
 

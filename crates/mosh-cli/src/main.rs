@@ -157,7 +157,11 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 .collect(),
             kind: p.kind(),
         };
-        session.publish(SourceId(i as u8), info, input).await?;
+        if let Err(e) = session.publish(SourceId(i as u8), info, input).await {
+            // Leave with a Bye, so the host does not keep this member until the idle timeout.
+            session.close().await;
+            return Err(e);
+        }
     }
 
     let mut state = session.room().state();
