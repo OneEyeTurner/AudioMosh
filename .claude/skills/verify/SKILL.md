@@ -39,7 +39,7 @@ Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.
 `ci.sh` then writes the gallery to `target/verify/proof/`:
 
 - per journey the lobby and room screenshots (C has only its room, `c-queue.png`), metadata stripped
-- `<j>.gif`: the recording in real time, two-pass `palettegen`/`paletteuse`, at most 5 MB (it steps down from 8 fps at 1100 px)
+- `<j>.gif`: the recording in real time, two-pass `palettegen`/`paletteuse`, at most 5 MB. It drops from 8 frames per second down to 2 to fit, never the size, so the scan reads its text at the size the canary proves
 - `<j>-spec.png`: `sox` spectrogram from 0 to 2 kHz of the recorded WAV, with `tone.py`'s line as caption, and `<j>-wave.png` from `showwavespic`
 - `checks.txt`: the report without its header line, which names the checkout's path
 - `proof.json`: the manifest, completed with URLs by `.github/scripts/proof.sh prepare`, which also writes `comment.md`

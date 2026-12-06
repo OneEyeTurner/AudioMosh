@@ -5,10 +5,13 @@
 #   publish  pushes the gallery to the orphan branch `proof`, under pr-<N>/<short sha>/ or
 #            main/<short sha>/, then creates or edits the PR's sticky comment. Needs GH_TOKEN.
 # The branch is always one parentless commit, force-pushed, so old galleries leave no history behind.
-# It keeps the newest gallery of each open PR and the last 3 of main, and drops closed PRs' folders.
+# It keeps the newest gallery of each open PR, main's last 3 and those open PRs compare against, and
+# drops closed PRs' folders.
 # Env: PROOF_REPO (owner/name), PROOF_SHA (the PR's head commit, or main's), PROOF_PR (empty on main),
 #      PROOF_RUN (the run's URL).
 set -euo pipefail
+# A failed command substitution, such as a gh api call, stops the script too.
+shopt -s inherit_errexit
 
 cd "$(git rev-parse --show-toplevel)"
 P=$PWD/target/verify/proof
@@ -62,12 +65,13 @@ prepare() {
       echo
       echo "| | main \`$latest\` | this PR \`$SHORT\` |"
       echo "|---|---|---|"
-      jq -r '.journeys[] | [.id, (.files[] | select(.[0] | test("-(room|queue)\\.png$")) | .[0])] | @tsv' "$P/proof.json" |
+      jq -r '.journeys[] | [.id, ([.files[][0] | select(test("-(room|queue)\\.png$"))][0] // "")] | @tsv' "$P/proof.json" |
         while IFS=$'\t' read -r id f; do
-          m="none"
-          jq -e --arg f "$f" '[.journeys[]?.files[]?[0]] | index($f)' >/dev/null <<<"$main_json" &&
+          m="none" t="none"
+          [ -n "$f" ] && t=$(img "$BASE$f" "$id in this PR" 400)
+          [ -n "$f" ] && jq -e --arg f "$f" '[.journeys[]?.files[]?[0]] | index($f)' >/dev/null <<<"$main_json" &&
             m=$(img "$before$f" "$id on main" 400)
-          echo "| $id | $m | $(img "$BASE$f" "$id in this PR" 400) |"
+          echo "| $id | $m | $t |"
         done
       echo
     else
@@ -105,7 +109,8 @@ prepare() {
 open_prs() {
   local page=1 got
   while :; do
-    got=$(gh api "repos/$PROOF_REPO/pulls?state=open&per_page=100&page=$page" --jq '.[].number')
+    # A failed call must stop the publish: a short list would delete open PRs' galleries.
+    got=$(gh api "repos/$PROOF_REPO/pulls?state=open&per_page=100&page=$page" --jq '.[].number') || return 1
     [ -n "$got" ] || break
     echo "$got"; page=$((page + 1))
   done
@@ -119,7 +124,7 @@ publish() {
     [ "$head" = "$PROOF_SHA" ] || { echo "PR #$PR moved on to ${head:0:7}; not publishing $SHORT"; return 0; }
   fi
   local open main_head work old attempt
-  open=$(open_prs)
+  open=$(open_prs) || { echo "could not list open PRs; not publishing" >&2; exit 1; }
   main_head=$(gh api "repos/$PROOF_REPO/commits/main" --jq .sha)
   work=$(mktemp -d)
   # Git reads the token through gh, so it never sits in a URL or the git config.
@@ -144,22 +149,29 @@ publish() {
       else
         { echo "$SHORT"; grep -vx "$SHORT" main/HISTORY 2>/dev/null || true; } | head -n "$KEEP_MAIN" >"$work/history"
         mkdir -p main; mv "$work/history" main/HISTORY
-        for d in main/*/; do
-          [ -d "$d" ] || continue
-          s=${d#main/}; s=${s%/}
-          grep -qx "$s" main/HISTORY || [ "$s" = "$SHORT" ] || rm -r -f -- "$d"
-        done
         # A main run that finishes after a newer push never takes LATEST back.
         [ "$PROOF_SHA" = "$main_head" ] && echo "$SHORT" >main/LATEST
       fi
       mkdir -p "$DEST"
       cp "$P"/* "$DEST"/
+      # Keep main's last KEEP_MAIN galleries, the one LATEST names, and each one an open PR shows as its before.
+      keep=$({
+        cat main/HISTORY main/LATEST 2>/dev/null || true
+        for j in pr-*/*/proof.json; do
+          if [ -e "$j" ]; then jq -r '.before // empty' "$j" | sed -nE 's#.*/main/([0-9a-f]{7})/$#\1#p'; fi
+        done
+      })
+      for d in main/*/; do
+        [ -d "$d" ] || continue
+        s=${d#main/}; s=${s%/}
+        grep -qx "$s" <<<"$keep" || rm -r -f -- "$d"
+      done
       cat >README.md <<EOF
 # AudioMosh proof galleries
 
 Written by the \`proof\` job of \`.github/workflows/ci.yml\`; see \`docs/releasing.md\`. Do not commit here.
 Each push replaces this branch with one commit. \`pr-<N>/<sha>/\` holds the newest gallery of each open PR,
-\`main/<sha>/\` the last $KEEP_MAIN of main, and \`main/LATEST\` names main's newest. Each folder has \`proof.json\`.
+\`main/<sha>/\` the last $KEEP_MAIN of main and those open PRs compare against, and \`main/LATEST\` names main's newest. Each folder has \`proof.json\`.
 EOF
     )
     "${g[@]}" add -A

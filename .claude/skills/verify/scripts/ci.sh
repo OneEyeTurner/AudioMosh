@@ -43,15 +43,17 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
-# gif <mkv> <out>: two-pass palette GIF in real time, smaller steps until it fits GIF_MAX.
+# gif <mkv> <out>: two-pass palette GIF in real time at the window's full size, at fewer frames per
+# second until it fits GIF_MAX. It never shrinks the picture, so proof-scan.sh reads text at the size
+# its canary proves. On failure it leaves no GIF behind.
 gif() {
-  local fps w pal=$OUT/palette.png
-  for step in "8 1100" "6 900" "5 720" "4 600"; do
-    read -r fps w <<<"$step"
-    ffmpeg -nostdin -loglevel error -i "$1" -vf "fps=$fps,scale=$w:-1:flags=lanczos,palettegen=stats_mode=diff" -y "$pal" &&
+  local fps pal=$OUT/palette.png
+  for fps in 8 6 4 3 2; do
+    if ! { ffmpeg -nostdin -loglevel error -i "$1" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
       ffmpeg -nostdin -loglevel error -i "$1" -i "$pal" \
-        -lavfi "fps=$fps,scale=$w:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$2" ||
-      return 1
+        -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$2"; }; then
+      break
+    fi
     [ "$(stat -c %s "$2")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
   done
   rm -f "$2" "$pal"; return 1

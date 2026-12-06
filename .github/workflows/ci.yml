@@ -72,8 +72,8 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
-  # Builds the debug app the way verify.sh does, so the proof job can drive it through the e2e hook.
-  # Each push to main also builds release bundles in dev.yml.
+  # Builds the debug app the way verify.sh does, so the proof job can drive it through the e2e hook,
+  # and checks the release profile. Each push to main also builds release bundles in dev.yml.
   build-app:
     name: build app (ubuntu-latest)
     runs-on: ubuntu-latest
@@ -102,6 +102,9 @@ jobs:
           npm run tauri build -- --debug --no-bundle
       - name: Build mosh CLI
         run: cargo build -p mosh-cli
+      # The debug build skips code under cfg(not(debug_assertions)), so check the release profile too.
+      - name: Check the app in release
+        run: cargo check --release -p audiomosh-app
       - name: Upload binaries for the proof job
         uses: actions/upload-artifact@v4
         with:
