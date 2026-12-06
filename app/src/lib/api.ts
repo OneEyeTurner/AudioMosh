@@ -30,6 +30,12 @@ export interface NowPlayingView {
 export interface RoomView {
   me: number;
   host: number;
+  /** Who takes over when the host leaves, if anyone can. */
+  nextHost: number | null;
+  /** The member the host picked to take over. */
+  heir: number | null;
+  /** Snapshots order by (term, epoch): a new host's epoch can be lower than its last host's. */
+  term: number;
   epoch: number;
   mode: ModeView;
   stage: KeyView | null;
@@ -76,7 +82,8 @@ export type Intent =
   | { kind: "takeStage"; member: number; source: number }
   | { kind: "vote"; key: KeyView | null }
   | { kind: "skip"; id: number }
-  | { kind: "removeQueued"; id: number };
+  | { kind: "removeQueued"; id: number }
+  | { kind: "setHeir"; member: number | null };
 
 export interface StreamStats {
   member: number; source: number; received: number; lost: number; late: number; underruns: number; errorMs: number;
@@ -86,6 +93,8 @@ export interface Stats { packetsSent: number; packetsReceived: number; underruns
 
 export interface EndedEvent { reason: "left" | "kicked" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
+/** The host left and `to` took over. `ticket` invites to the new host. */
+export interface HostChangedEvent { from: string; to: string; toMe: boolean; ticket: string }
 export interface HandoffEvent { source: number; held: Held }
 
 /** Tauri rejects with a bare string; callers always get an Error. */
@@ -106,7 +115,8 @@ export const currentRoom = () => call<Resumed | null>("current_room");
 export const hostRoom = (name: string, output: string | null) => call<Joined>("host_room", { name, output });
 export const joinRoom = (ticket: string, name: string, output: string | null) =>
   call<Joined>("join_room", { ticket, name, output });
-export const leaveRoom = () => call<void>("leave_room");
+/** A host hands the room on unless `endForEveryone` is set. */
+export const leaveRoom = (endForEveryone = false) => call<void>("leave_room", { endForEveryone });
 /** `handoff` applies to app shares and "Everything" only. `null` picks the default. */
 export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | null) =>
   call<number>("share", { spec, label, handoff });
@@ -141,6 +151,7 @@ export interface RoomEvents {
   state(view: RoomView): void;
   ended(e: EndedEvent): void;
   rejected(message: string): void;
+  hostChanged(e: HostChangedEvent): void;
   shareStopped(e: ShareStoppedEvent): void;
   handoff(e: HandoffEvent): void;
   fetchProgress(p: FetchProgress): void;
@@ -151,6 +162,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<RoomView>("room://state", (e) => h.state(e.payload)),
     listen<EndedEvent>("room://ended", (e) => h.ended(e.payload)),
     listen<{ message: string }>("room://rejected", (e) => h.rejected(e.payload.message)),
+    listen<HostChangedEvent>("room://host-changed", (e) => h.hostChanged(e.payload)),
     listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
     listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
     listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),

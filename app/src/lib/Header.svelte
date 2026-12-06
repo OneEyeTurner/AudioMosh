@@ -14,6 +14,12 @@
   ];
   const mode = $derived(store.view?.mode.kind);
   const isHost = $derived(store.view?.me === store.view?.host);
+  let confirmLeave = $state(false);
+  // A host with someone to take over chooses between handing the room on and ending it.
+  function leave() {
+    if (store.continuesWith === null) void store.leave();
+    else confirmLeave = !confirmLeave;
+  }
 </script>
 
 <header class="header">
@@ -60,9 +66,17 @@
       {#each store.outputDevices as d (d)}<option value={d}>{d}</option>{/each}
     </select>
   </label>
-  <button class="btn btn-danger" data-testid="leave-button" disabled={store.leaving} onclick={() => void store.leave()}><Icon name="leave" />{store.leaving ? "Leaving…" : "Leave"}</button>
+  <button class="btn btn-danger" data-testid="leave-button" aria-expanded={store.continuesWith === null ? undefined : confirmLeave} disabled={store.leaving} onclick={leave}><Icon name="leave" />{store.leaving ? "Leaving…" : "Leave"}</button>
   <SettingsButton />
   </div>
+  {#if confirmLeave && store.continuesWith !== null}
+    <div class="confirm" role="group" aria-label="Leave the room" data-testid="leave-confirm">
+      <span>The room continues with <bdi>{store.continuesWith}</bdi>.</span>
+      <button class="btn btn-sm btn-danger solid" data-testid="leave-hand-on" disabled={store.leaving} onclick={() => { confirmLeave = false; void store.leave(); }}>Leave</button>
+      <button class="btn btn-sm btn-danger" data-testid="leave-end" disabled={store.leaving} onclick={() => { confirmLeave = false; void store.leave(true); }}>End for everyone</button>
+      <button class="btn btn-sm" onclick={() => (confirmLeave = false)}>Cancel</button>
+    </div>
+  {/if}
 </header>
 
 <style>
@@ -78,4 +92,5 @@
   .masked { font-family: var(--mono); font-size: 12px; color: var(--muted); }
   .out { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
   .out select { width: 150px; min-height: 34px; }
+  .confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; }
 </style>

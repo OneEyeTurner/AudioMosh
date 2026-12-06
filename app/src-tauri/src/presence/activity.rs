@@ -5,7 +5,7 @@
 //! ticket, room secret, peer id, name, source label or track title has a field to go into.
 
 use mosh_core::ids::MemberIdx;
-use mosh_core::room::{HOST_IDX, Mode, RoomState};
+use mosh_core::room::{Mode, RoomState};
 use mosh_core::wire::MAX_MEMBERS;
 use serde::Serialize;
 
@@ -28,6 +28,8 @@ pub enum Plays {
 pub struct InRoom {
     party: u128,
     joined_ms: u64,
+    me: MemberIdx,
+    /// The host can change while the room lives, so each snapshot says.
     hosting: bool,
     plays: Plays,
     members: usize,
@@ -40,7 +42,8 @@ impl InRoom {
         let mut r = Self {
             party,
             joined_ms,
-            hosting: me == HOST_IDX,
+            me,
+            hosting: false,
             plays: Plays::Live,
             members: 1,
         };
@@ -48,15 +51,17 @@ impl InRoom {
         r
     }
 
-    /// Takes the head count and the mode from a new snapshot. True when either changed.
+    /// Takes the role, the head count and the mode from a new snapshot. True when one changed.
     pub fn follow(&mut self, room: &RoomState) -> bool {
+        let hosting = room.host == self.me;
         let plays = match room.mode {
             Mode::Queue => Plays::Queue,
             Mode::Open | Mode::Elected | Mode::RoundRobin { .. } => Plays::Live,
         };
         // This member counts itself, and the wire format caps a room at MAX_MEMBERS.
         let members = room.members.len().clamp(1, MAX_MEMBERS);
-        let changed = (plays, members) != (self.plays, self.members);
+        let changed = (hosting, plays, members) != (self.hosting, self.plays, self.members);
+        self.hosting = hosting;
         self.plays = plays;
         self.members = members;
         changed
@@ -146,8 +151,11 @@ pub fn is_app_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::ids::{PeerId, SourceId};
-    use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join};
+    use mosh_core::ids::{PeerAddr, PeerId, SourceId};
+    use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join, move_host};
+
+    /// The first member to join hosts.
+    const HOST: MemberIdx = MemberIdx(0);
 
     const PARTY: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
     const JOINED: u64 = 1_765_000_000_000;
@@ -155,8 +163,20 @@ mod tests {
     /// A room whose every peer string is distinctive, so a leak would show in the payload.
     fn room() -> (RoomState, MemberIdx) {
         let mut s = RoomState::default();
-        let host = join(&mut s, PeerId([0xab; 32]), "HostNameAda".into()).unwrap();
-        let guest = join(&mut s, PeerId([0xcd; 32]), "GuestNameBo".into()).unwrap();
+        let host = join(
+            &mut s,
+            PeerId([0xab; 32]),
+            "HostNameAda".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let guest = join(
+            &mut s,
+            PeerId([0xcd; 32]),
+            "GuestNameBo".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         let info = SourceInfo {
             label: "LabelSpotify".into(),
             kind: SourceKind::Apps,
@@ -167,7 +187,7 @@ mod tests {
             duration_ms: Some(1000),
         };
         apply(&mut s, guest, song, 0).unwrap();
-        assert_eq!(host, HOST_IDX);
+        assert_eq!(s.host, host);
         (s, guest)
     }
 
@@ -203,7 +223,7 @@ mod tests {
     #[test]
     fn the_payload_has_the_documented_shape() {
         let (s, _) = room();
-        let r = InRoom::new(PARTY, JOINED, HOST_IDX, &s);
+        let r = InRoom::new(PARTY, JOINED, HOST, &s);
         let v = json(&activity(true, Some(&r)).unwrap());
         assert_eq!(
             v,
@@ -227,18 +247,22 @@ mod tests {
         let mut r = InRoom::new(PARTY, JOINED, guest, &s);
         let state = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["state"].clone();
         assert_eq!(state(&r), "Listening · Live");
-        apply(&mut s, HOST_IDX, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        apply(&mut s, HOST, Intent::SetMode(ModeKind::Queue), 0).unwrap();
         assert!(r.follow(&s));
         assert_eq!(state(&r), "Listening · Queue");
-        let host = InRoom::new(PARTY, JOINED, HOST_IDX, &s);
+        let host = InRoom::new(PARTY, JOINED, HOST, &s);
         assert_eq!(state(&host), "Hosting · Queue");
         // Elected and round robin play live shares too.
-        apply(&mut s, HOST_IDX, Intent::SetMode(ModeKind::Elected), 0).unwrap();
+        apply(&mut s, HOST, Intent::SetMode(ModeKind::Elected), 0).unwrap();
         assert!(r.follow(&s));
         assert_eq!(state(&r), "Listening · Live");
         let rr = ModeKind::RoundRobin { turn_ms: 60_000 };
-        apply(&mut s, HOST_IDX, Intent::SetMode(rr), 0).unwrap();
+        apply(&mut s, HOST, Intent::SetMode(rr), 0).unwrap();
         assert!(!r.follow(&s), "round robin is still live");
+        // The host hands the room to the guest, which hosts from then on.
+        move_host(&mut s, guest).unwrap();
+        assert!(r.follow(&s));
+        assert_eq!(state(&r), "Hosting · Live");
     }
 
     #[test]
@@ -247,7 +271,13 @@ mod tests {
         let mut r = InRoom::new(PARTY, JOINED, guest, &s);
         let size = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["party"]["size"].clone();
         assert_eq!(size(&r), serde_json::json!([2, 16]));
-        join(&mut s, PeerId([0x11; 32]), "third".into()).unwrap();
+        join(
+            &mut s,
+            PeerId([0x11; 32]),
+            "third".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
         assert!(r.follow(&s));
         assert_eq!(size(&r), serde_json::json!([3, 16]));
         // A snapshot that changes only names, labels or the queue changes nothing shown.
@@ -263,7 +293,7 @@ mod tests {
     fn no_peer_string_or_id_reaches_the_payload() {
         let (s, guest) = room();
         let ticketish = "mosh1abcdefghijklmnop";
-        for me in [HOST_IDX, guest] {
+        for me in [HOST, guest] {
             let r = InRoom::new(PARTY, JOINED, me, &s);
             let a = activity(true, Some(&r)).unwrap();
             let text = serde_json::to_string(&a).unwrap();

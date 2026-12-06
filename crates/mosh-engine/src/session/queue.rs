@@ -456,14 +456,20 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::ids::PeerId;
+    use mosh_core::ids::{PeerAddr, PeerId};
     use mosh_core::room::{ModeKind, QueueEntry, apply, join};
     use std::path::Path;
 
     fn state(mode: ModeKind, queue: &[(u32, u8)]) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..3 {
-            join(&mut s, PeerId([i; 32]), format!("m{i}")).unwrap();
+            join(
+                &mut s,
+                PeerId([i; 32]),
+                format!("m{i}"),
+                PeerAddr::default(),
+            )
+            .unwrap();
         }
         apply(&mut s, MemberIdx(0), Intent::SetMode(mode), 0).unwrap();
         s.queue = queue

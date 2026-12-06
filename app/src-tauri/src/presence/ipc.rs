@@ -477,16 +477,16 @@ mod tests {
     use super::fake::{Peer, Server, addr};
     use super::*;
     use crate::presence::activity::{self, InRoom};
-    use mosh_core::ids::PeerId;
-    use mosh_core::room::{HOST_IDX, RoomState, join};
+    use mosh_core::ids::{MemberIdx, PeerAddr, PeerId};
+    use mosh_core::room::{RoomState, join};
 
     const APP: &str = "1234567890123456789";
     const OP: Duration = Duration::from_secs(5);
 
     fn shown() -> Activity {
         let mut s = RoomState::default();
-        join(&mut s, PeerId([1; 32]), "ada".into()).unwrap();
-        activity::activity(true, Some(&InRoom::new(7, 1_000, HOST_IDX, &s))).unwrap()
+        join(&mut s, PeerId([1; 32]), "ada".into(), PeerAddr::default()).unwrap();
+        activity::activity(true, Some(&InRoom::new(7, 1_000, MemberIdx(0), &s))).unwrap()
     }
 
     async fn pair(test: &str) -> (Conn, Peer, Server) {

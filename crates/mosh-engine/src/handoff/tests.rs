@@ -4,7 +4,7 @@
 use super::*;
 use mosh_audio::capture::AppMatch;
 use mosh_audio::control::PlayerRef;
-use mosh_core::ids::PeerId;
+use mosh_core::ids::{PeerAddr, PeerId};
 use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, join};
 
 /// Records every call. The counters and `unmute_seen` steer the answers.
@@ -135,7 +135,13 @@ fn spotify() -> Target {
 fn room() -> RoomState {
     let mut s = RoomState::default();
     for i in 0..2 {
-        join(&mut s, PeerId([i; 32]), format!("m{i}")).unwrap();
+        join(
+            &mut s,
+            PeerId([i; 32]),
+            format!("m{i}"),
+            PeerAddr::default(),
+        )
+        .unwrap();
     }
     for m in [1, 0] {
         let info = SourceInfo {

@@ -7,12 +7,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
-use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::room::{Intent, Reject, RoomState, apply, join, leave, tick};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, StreamKey};
+use mosh_core::room::{
+    Intent, Reject, RoomState, apply, join, leave, move_host, move_target, tick,
+};
 use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, MAX_QUEUE, RoomSecret, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
+use crate::room::Shared;
 use crate::router::{Bucket, Out, Router, Sink};
 use crate::{RoomEvent, now_ms_since};
 
@@ -30,6 +33,10 @@ const CLOSE_PROTOCOL: u32 = 2;
 pub(crate) const CLOSE_KICKED: u32 = 3;
 const CLOSE_ROOM_ENDED: u32 = 4;
 const CLOSE_REPLACED: u32 = 5;
+/// The host handed the room to another member. The reason bytes hold that member's index.
+pub const CLOSE_MOVED: u32 = 6;
+/// How long a leaving host waits for its guests to read the hand-off and close.
+const MOVE_WAIT: Duration = Duration::from_secs(2);
 // The burst holds more than a guest's largest share of the queue, MAX_QUEUE / 2, which the app
 // enqueues back to back. 20 a second outpaces clicks and queue playback.
 const INTENT_RATE: f64 = 20.0;
@@ -41,6 +48,7 @@ pub(crate) const LOCAL_SESSION: u64 = 0;
 pub(crate) struct JoinReq {
     peer: PeerId,
     name: String,
+    addr: PeerAddr,
     conn: Connection,
     ctrl: mpsc::Sender<HostMsg>,
     reply: oneshot::Sender<Result<(MemberIdx, u64), Reject>>,
@@ -85,6 +93,7 @@ pub(crate) struct Actor {
     /// The host's own commands, kept apart so that guests cannot fill their queue.
     pub local_rx: mpsc::UnboundedReceiver<HostCmd>,
     pub events: mpsc::Sender<RoomEvent>,
+    pub shared: Arc<Shared>,
     pub started: Instant,
     pub next_session: u64,
     /// Guests' intent limits, by index and the peer that holds it. See `take_intent_token`.
@@ -92,7 +101,9 @@ pub(crate) struct Actor {
 }
 
 impl Actor {
-    pub async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+    /// Runs until `stop` fires or its sender goes. Then the host hands the room to the next member
+    /// in line, or ends it for everyone when the handle asked for that or nobody can take over.
+    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) {
         let ctx = Arc::new(Ctx {
             secret: self.secret,
             host: self.host,
@@ -106,7 +117,7 @@ impl Actor {
         loop {
             let now_ms = now_ms_since(self.started);
             tokio::select! {
-                _ = &mut stop => break,
+                _ = &mut *stop => break,
                 _ = ticker.tick() => { tick(&mut self.state, now_ms); }
                 incoming = self.endpoint.accept() => {
                     let Some(incoming) = incoming else { break };
@@ -130,17 +141,66 @@ impl Actor {
             }
             self.publish();
         }
+        let moved = match self.shared.ends_on_leave() {
+            true => None,
+            false => self.hand_off().await,
+        };
         for sink in self.router.sinks.write().unwrap().drain().map(|(_, s)| s) {
-            if let Out::Conn(c) = sink.out {
+            if let Out::Conn(c) = sink.out
+                && moved.is_none()
+            {
                 c.close(CLOSE_ROOM_ENDED.into(), b"room ended");
             }
         }
-        self.endpoint.close().await;
+        // A joiner still waiting for its Welcome has no state to follow, so it stops. The close
+        // code tells it why.
+        self.cmd_rx.close();
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            if let HostCmd::Join(req) = cmd {
+                match moved {
+                    Some(to) => req.conn.close(CLOSE_MOVED.into(), &[to.0]),
+                    None => req.conn.close(CLOSE_ROOM_ENDED.into(), b"room ended"),
+                }
+            }
+        }
     }
 
-    fn publish(&self) {
+    /// Hands the room to the first connected member of the line. Every guest gets the snapshot
+    /// that names the new host and closes once it has read it, since a close from this side could
+    /// discard a snapshot the guest has not read yet. A guest that has not closed after
+    /// `MOVE_WAIT` is closed with `CLOSE_MOVED` and the new host's index. Returns the new host, or
+    /// `None` when nobody can take over.
+    async fn hand_off(&mut self) -> Option<MemberIdx> {
+        let to = move_target(&self.state)?;
+        move_host(&mut self.state, to).ok()?;
+        let conns: Vec<Connection> = self
+            .router
+            .sinks
+            .read()
+            .unwrap()
+            .values()
+            .filter_map(|s| match &s.out {
+                Out::Conn(c) => Some(c.clone()),
+                Out::Local(_) => None,
+            })
+            .collect();
+        self.publish();
+        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
+        for c in &conns {
+            let _ = tokio::time::timeout_at(deadline, c.closed()).await;
+        }
+        for c in &conns {
+            if c.close_reason().is_none() {
+                c.close(CLOSE_MOVED.into(), &[to.0]);
+            }
+        }
+        Some(to)
+    }
+
+    /// States are ordered by (term, epoch): a new host's epoch can be lower than its last host's.
+    pub(crate) fn publish(&self) {
         self.router.state.send_if_modified(|s| {
-            let changed = s.epoch != self.state.epoch;
+            let changed = (s.term, s.epoch) != (self.state.term, self.state.epoch);
             if changed {
                 *s = self.state.clone();
             }
@@ -257,7 +317,7 @@ impl Actor {
     }
 
     fn handle_join(&mut self, req: JoinReq) {
-        let result = join(&mut self.state, req.peer, req.name).map(|idx| {
+        let result = join(&mut self.state, req.peer, req.name, req.addr).map(|idx| {
             let mut sinks = self.router.sinks.write().unwrap();
             self.next_session += 1;
             let session = self.next_session;
@@ -291,6 +351,7 @@ struct Greeted {
     dec: FrameDecoder<GuestMsg>,
     peer: PeerId,
     name: String,
+    addr: PeerAddr,
 }
 
 /// Only the `Hello` runs under the deadline and can be evicted. Once `Join` is queued the task
@@ -307,6 +368,7 @@ async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiv
         dec,
         peer,
         name,
+        addr,
     })) = greeted
     else {
         return;
@@ -316,6 +378,7 @@ async fn handshake(accepting: Accepting, ctx: Arc<Ctx>, evicted: oneshot::Receiv
     let join = JoinReq {
         peer,
         name,
+        addr,
         conn: conn.clone(),
         ctrl,
         reply,
@@ -352,7 +415,7 @@ async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<Greeted> {
     let peer = PeerId(*conn.remote_id().as_bytes());
     let (send, mut recv) = conn.accept_bi().await?;
     let mut dec = FrameDecoder::<GuestMsg>::new();
-    let Some(GuestMsg::Hello { secret, name }) = read_msg(&mut recv, &mut dec).await? else {
+    let Some(GuestMsg::Hello { secret, name, addr }) = read_msg(&mut recv, &mut dec).await? else {
         conn.close(CLOSE_PROTOCOL.into(), b"expected hello");
         bail!("first message was not Hello");
     };
@@ -367,6 +430,7 @@ async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<Greeted> {
         dec,
         peer,
         name,
+        addr,
     })
 }
 
@@ -463,10 +527,14 @@ mod tests {
         let guest_ep = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
         let secret = RoomSecret([1; 16]);
         let (cmd, mut cmd_rx) = mpsc::channel(1);
+        let host = PeerId(*host_ep.id().as_bytes());
+        // A Welcome only parses when its state names a host that is in the room.
+        let mut state = RoomState::default();
+        join(&mut state, host, "host".into(), PeerAddr::default()).unwrap();
         let ctx = Arc::new(Ctx {
             secret,
-            host: PeerId(*host_ep.id().as_bytes()),
-            router: Arc::new(Router::new(RoomState::default())),
+            host,
+            router: Arc::new(Router::new(watch::channel(state).0)),
             cmd,
         });
         let addr = host_ep.addr();
@@ -481,6 +549,7 @@ mod tests {
         let hello = GuestMsg::Hello {
             secret,
             name: "ann".into(),
+            addr: PeerAddr::default(),
         };
         write_msg(&mut send, &hello).await.unwrap();
         let Some(HostCmd::Join(req)) = cmd_rx.recv().await else {

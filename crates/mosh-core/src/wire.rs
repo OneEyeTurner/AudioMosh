@@ -9,10 +9,10 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use crate::ids::{MemberIdx, SourceId, StreamKey};
+use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
-pub const ALPN: &[u8] = b"audiomosh/1";
+pub const ALPN: &[u8] = b"audiomosh/2";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -28,7 +28,16 @@ pub const MAX_QUEUE: usize = 200;
 pub const MAX_SOURCES_PER_MEMBER: usize = 8;
 pub const MAX_SUBSCRIPTIONS: usize = MAX_MEMBERS * MAX_SOURCES_PER_MEMBER;
 pub const MIN_TURN_MS: u64 = 10_000;
+/// A relay URL in a member's address, in ASCII characters.
+pub const MAX_RELAY_URL_CHARS: usize = 256;
+/// Direct addresses in a member's address.
+pub const MAX_DIRECT_ADDRS: usize = 8;
 pub const MAX_TURN_MS: u64 = 60 * 60 * 1000;
+/// The largest epoch, term or join order in a state. An honest room stays far below it, and
+/// every value up to it is exact as a JavaScript number, so the UI orders snapshots right. A
+/// guest may run the reducer on a state it received, so the cap also keeps its counters from
+/// overflowing.
+pub const MAX_COUNT: u64 = (1 << 53) - 1;
 
 /// First byte of every audio datagram.
 pub const DATAGRAM_KIND: u8 = 0x01;
@@ -78,7 +87,12 @@ impl std::fmt::Debug for RoomSecret {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GuestMsg {
-    Hello { secret: RoomSecret, name: String },
+    /// `addr` is where the sender can be reached if it becomes the host.
+    Hello {
+        secret: RoomSecret,
+        name: String,
+        addr: PeerAddr,
+    },
     Intent(Intent),
     Subscribe(Vec<StreamKey>),
     Bye,
@@ -109,7 +123,7 @@ impl Message for GuestMsg {
         match self {
             // `join` checks the name, so a bad one gets a typed `BadName` instead of a dropped
             // connection.
-            GuestMsg::Hello { .. } => Ok(()),
+            GuestMsg::Hello { addr, .. } => check_addr(addr),
             GuestMsg::Intent(i) => validate_intent(i),
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
@@ -247,6 +261,22 @@ fn check_turn(turn_ms: u64) -> Result<(), WireError> {
     }
 }
 
+/// A member's address: a relay URL of printable ASCII and a few direct addresses.
+pub fn valid_addr(addr: &PeerAddr) -> bool {
+    let relay_ok = addr.relay.as_ref().is_none_or(|r| {
+        (1..=MAX_RELAY_URL_CHARS).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_graphic())
+    });
+    relay_ok && addr.direct.len() <= MAX_DIRECT_ADDRS
+}
+
+fn check_addr(addr: &PeerAddr) -> Result<(), WireError> {
+    if valid_addr(addr) {
+        Ok(())
+    } else {
+        Err(WireError::Limit("bad address"))
+    }
+}
+
 fn check_info(info: &SourceInfo) -> Result<(), WireError> {
     check_label(&info.label)
 }
@@ -260,11 +290,27 @@ pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
     }
 }
 
-/// Checks every limit, plus that the stage, votes and queue owners point at things that exist.
+/// Checks every limit, plus that the host, the heir, the stage, votes and queue owners point at
+/// things that exist.
 pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     use crate::room::Mode;
     if state.members.len() > MAX_MEMBERS {
         return Err(WireError::Limit("too many members"));
+    }
+    if [state.epoch, state.term, state.next_join]
+        .into_iter()
+        .any(|n| n > MAX_COUNT)
+    {
+        return Err(WireError::Limit("counter too large"));
+    }
+    if state.members.get(&state.host).is_none_or(|m| m.is_away()) {
+        return Err(WireError::Limit("host is not a connected member"));
+    }
+    if state
+        .heir
+        .is_some_and(|h| h == state.host || !state.members.contains_key(&h))
+    {
+        return Err(WireError::Limit("heir is not another member"));
     }
     if state.queue.len() > MAX_QUEUE {
         return Err(WireError::Limit("queue too long"));
@@ -278,6 +324,7 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
         if !names.insert(name_key(&m.name)) {
             return Err(WireError::Limit("two members share a name"));
         }
+        check_addr(&m.addr)?;
         if m.sources.len() > MAX_SOURCES_PER_MEMBER {
             return Err(WireError::Limit("too many sources"));
         }
@@ -422,6 +469,7 @@ mod tests {
     use super::*;
     use crate::ids::PeerId;
     use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
+    use std::net::{Ipv6Addr, SocketAddr};
 
     fn info(label: &str) -> SourceInfo {
         SourceInfo {
@@ -447,8 +495,10 @@ mod tests {
 
     fn sample_state() -> RoomState {
         let mut s = RoomState::default();
-        join(&mut s, PeerId([1; 32]), "ann".into()).unwrap();
-        join(&mut s, PeerId([2; 32]), "bo".into()).unwrap();
+        join(&mut s, PeerId([1; 32]), "ann".into(), PeerAddr::default()).unwrap();
+        join(&mut s, PeerId([2; 32]), "bo".into(), relay()).unwrap();
+        s.heir = Some(MemberIdx(1));
+        s.term = 3;
         let m = s.members.get_mut(&MemberIdx(1)).unwrap();
         m.sources.insert(SourceId(0), info("music"));
         m.vote = Some(key(1, 0));
@@ -466,13 +516,22 @@ mod tests {
     fn secret() -> RoomSecret {
         RoomSecret([7; 16])
     }
+    fn relay() -> PeerAddr {
+        PeerAddr {
+            relay: Some("https://relay.example/".into()),
+            direct: vec![SocketAddr::from(([127, 0, 0, 1], 4433))],
+        }
+    }
 
     fn guest_msgs() -> Vec<GuestMsg> {
         vec![
             GuestMsg::Hello {
                 secret: secret(),
                 name: "ann".into(),
+                addr: relay(),
             },
+            GuestMsg::Intent(Intent::SetHeir(Some(MemberIdx(2)))),
+            GuestMsg::Intent(Intent::SetHeir(None)),
             GuestMsg::Intent(Intent::Publish(SourceId(1), info("x"))),
             GuestMsg::Intent(Intent::Unpublish(SourceId(1))),
             GuestMsg::Intent(Intent::SetMode(ModeKind::RoundRobin { turn_ms: 20_000 })),
@@ -498,7 +557,7 @@ mod tests {
                 state: sample_state(),
             },
             HostMsg::State(sample_state()),
-            HostMsg::State(RoomState::default()),
+            HostMsg::Rejected(Reject::BadHeir),
             HostMsg::Rejected(Reject::RoomFull),
             HostMsg::Rejected(Reject::UnknownStream(key(1, 2))),
             HostMsg::Kicked,
@@ -593,6 +652,17 @@ mod tests {
             turn_ms: 5,
         })));
         rejected(&GuestMsg::Subscribe(vec![key(0, 0); MAX_SUBSCRIPTIONS + 1]));
+        let hello = |addr| GuestMsg::Hello {
+            secret: secret(),
+            name: "ann".into(),
+            addr,
+        };
+        let mut wide = relay();
+        wide.direct = vec![wide.direct[0]; MAX_DIRECT_ADDRS + 1];
+        rejected(&hello(wide));
+        let mut control = relay();
+        control.relay = Some("https://relay\n.example/".into());
+        rejected(&hello(control));
     }
 
     #[test]
@@ -602,6 +672,9 @@ mod tests {
             name: name.into(),
             sources: Default::default(),
             vote: None,
+            joined: 0,
+            addr: PeerAddr::default(),
+            away_until: None,
         };
         let mut s = sample_state();
         for i in 2..=16 {
@@ -643,6 +716,26 @@ mod tests {
                 next_at_ms: 0,
             }
         });
+        mutate(|s| s.host = MemberIdx(7));
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().away_until = Some(1));
+        mutate(|s| s.heir = Some(MemberIdx(0)));
+        mutate(|s| s.heir = Some(MemberIdx(7)));
+        mutate(|s| s.epoch = MAX_COUNT + 1);
+        mutate(|s| s.term = u64::MAX);
+        mutate(|s| s.next_join = MAX_COUNT + 1);
+        mutate(|s| s.members.get_mut(&MemberIdx(1)).unwrap().addr.relay = Some(String::new()));
+        mutate(|s| s.members.get_mut(&MemberIdx(1)).unwrap().addr.relay = Some("x".repeat(257)));
+        mutate(|s| {
+            s.members.get_mut(&MemberIdx(1)).unwrap().addr.relay = Some("https://a b/".into())
+        });
+        mutate(|s| {
+            let direct = &mut s.members.get_mut(&MemberIdx(1)).unwrap().addr.direct;
+            *direct = vec![direct[0]; MAX_DIRECT_ADDRS + 1];
+        });
+        // An away guest is fine; only the host must be connected.
+        let mut s = sample_state();
+        s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);
+        assert!(validate_state(&s).is_ok());
     }
 
     #[test]
@@ -703,12 +796,15 @@ mod tests {
     fn largest_valid_state_fits_one_frame() {
         let wide = |n: usize| "\u{1D11E}".repeat(n);
         let mut s = RoomState {
-            epoch: u64::MAX,
+            epoch: MAX_COUNT,
             mode: Mode::RoundRobin {
                 turn_ms: MAX_TURN_MS,
                 next_at_ms: u64::MAX,
             },
             next_queue_id: u32::MAX,
+            term: MAX_COUNT,
+            heir: Some(MemberIdx(1)),
+            next_join: MAX_COUNT,
             ..RoomState::default()
         };
         for m in 0..MAX_MEMBERS as u8 {
@@ -725,6 +821,16 @@ mod tests {
                 ),
                 sources,
                 vote: Some(key(m, 200)),
+                joined: u64::MAX - u64::from(m),
+                addr: PeerAddr {
+                    relay: Some("r".repeat(MAX_RELAY_URL_CHARS)),
+                    direct: vec![
+                        SocketAddr::from((Ipv6Addr::from(u128::MAX), u16::MAX));
+                        MAX_DIRECT_ADDRS
+                    ],
+                },
+                // Every guest is away; the host must not be.
+                away_until: (m != 0).then_some(u64::MAX),
             };
             s.members.insert(MemberIdx(m), member);
         }

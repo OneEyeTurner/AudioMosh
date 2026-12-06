@@ -93,9 +93,11 @@ pub(crate) struct Router {
 }
 
 impl Router {
-    pub fn new(state: RoomState) -> Self {
+    /// `state` is the room handle's own watch, so every host the handle runs publishes to the
+    /// same receivers.
+    pub fn new(state: watch::Sender<RoomState>) -> Self {
         Self {
-            state: watch::channel(state).0,
+            state,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
             drops: Counters::default(),

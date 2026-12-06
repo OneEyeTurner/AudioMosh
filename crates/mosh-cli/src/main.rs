@@ -147,7 +147,17 @@ fn describe(s: &RoomState) -> String {
     };
     let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
     let stage = s.stage.map_or("none".into(), who);
-    format!("members {members:?}, mode {:?}, stage {stage}", s.mode)
+    let host = host_name(s);
+    format!(
+        "host {host:?}, members {members:?}, mode {:?}, stage {stage}",
+        s.mode
+    )
+}
+
+fn host_name(s: &RoomState) -> String {
+    s.members
+        .get(&s.host)
+        .map_or_else(String::new, |m| m.name.clone())
 }
 
 async fn run(room: Room, c: Common) -> Result<()> {
@@ -229,6 +239,10 @@ async fn run(room: Room, c: Common) -> Result<()> {
             _ = &mut sleep => break,
             ev = session.room().next_event() => match ev {
                 Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
+                Some(RoomEvent::HostChanged { from }) => {
+                    let host = host_name(&state.borrow());
+                    eprintln!("{:?} left. {host:?} is hosting now.", from);
+                }
                 Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
                 Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
                 None => break,
@@ -279,6 +293,9 @@ mod tests {
                     name: name.into(),
                     sources: Default::default(),
                     vote: None,
+                    joined: 0,
+                    addr: Default::default(),
+                    away_until: None,
                 },
             )]
             .into(),

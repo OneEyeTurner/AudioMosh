@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream, presets};
 use iroh::{Endpoint, RelayMode, SecretKey};
-use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
     ALPN, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
@@ -92,11 +92,22 @@ impl RawGuest {
     }
 
     pub async fn join_on(ep: Endpoint, ticket: &RoomTicket, name: &str) -> RawGuest {
+        RawGuest::join_with(ep, ticket, name, PeerAddr::default()).await
+    }
+
+    /// Joins with `addr` as the address hint in its `Hello`.
+    pub async fn join_with(
+        ep: Endpoint,
+        ticket: &RoomTicket,
+        name: &str,
+        addr: PeerAddr,
+    ) -> RawGuest {
         let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         let hello = GuestMsg::Hello {
             secret: ticket.secret,
             name: name.into(),
+            addr,
         };
         send.write_all(&encode_frame(&hello)).await.unwrap();
         let mut dec = FrameDecoder::<HostMsg>::new();
