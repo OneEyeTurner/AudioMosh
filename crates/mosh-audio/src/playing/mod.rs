@@ -57,7 +57,8 @@ pub struct Found {
 /// Where a player keeps the art of what it plays. Each comes from this machine's own player.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ArtRef {
-    /// Image bytes the player handed over.
+    /// Image bytes the player handed over, or put in a `data:image/…;base64,` URL as mpv-mpris
+    /// does for a cover embedded in the file.
     Bytes(Vec<u8>),
     /// An image file the player wrote, from a `file://` URL.
     File(PathBuf),
@@ -132,9 +133,29 @@ pub(crate) fn art_ref(url: &str) -> Option<ArtRef> {
         Some(ArtRef::Https(url.to_owned()))
     } else if lower.starts_with("file://") {
         file_url_path(url).map(ArtRef::File)
+    } else if lower.starts_with("data:image/") {
+        data_url(url).map(ArtRef::Bytes)
     } else {
         None
     }
+}
+
+/// The bytes of a `data:image/…;base64,` URL, at most [`MAX_ART_SOURCE`]. The engine decodes
+/// them only as JPEG, PNG or WebP, whatever type the URL names.
+fn data_url(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let (head, body) = url.split_once(',')?;
+    if !head.to_ascii_lowercase().ends_with(";base64") {
+        return None;
+    }
+    // Base64 holds 3 bytes in every 4 characters: refuse a longer URL before decoding it.
+    if body.len() > MAX_ART_SOURCE.div_ceil(3) * 4 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .ok()?;
+    (!bytes.is_empty() && bytes.len() <= MAX_ART_SOURCE).then_some(bytes)
 }
 
 /// The absolute path of a `file:` URL on this machine: no host or `localhost`, percent-decoded,
@@ -258,10 +279,27 @@ mod tests {
             art_ref("file://localhost/home/ada/cover.png"),
             Some(ArtRef::File("/home/ada/cover.png".into()))
         );
+        // mpv-mpris hands over an embedded cover this way.
+        assert_eq!(
+            art_ref("data:image/jpeg;base64,/9j/4AAQ"),
+            Some(ArtRef::Bytes(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]))
+        );
+        assert_eq!(
+            art_ref("DATA:image/png;BASE64,iVBORw0KGgo="),
+            Some(ArtRef::Bytes(b"\x89PNG\r\n\x1a\n".to_vec()))
+        );
+        let too_big = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_ART_SOURCE / 3 * 4 + 8)
+        );
+        assert_eq!(art_ref(&too_big), None);
         for no in [
             "http://example.com/a.jpg",
             "https://",
-            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/png,rawbytes",
+            "data:image/png;base64,",
+            "data:image/png;base64,not base64!",
+            "data:text/html;base64,PGI+",
             "file://server/share/a.jpg",
             "file:relative.jpg",
             "file:///a%2",
