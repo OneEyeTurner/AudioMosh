@@ -134,34 +134,55 @@ pub fn candidates(target: &Target, apps: &[AppInfo]) -> Vec<&'static Player> {
         .collect()
 }
 
+/// Why a script gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// It did not end in time.
+    Late,
+    /// It failed, said too much, or did not start. A player the user has not let AudioMosh
+    /// control fails every time.
+    Failed(String),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Late => f.write_str("the player did not answer in time"),
+            RunError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
 /// The song of the first of `players` that plays, asked in order within one `budget`; `ask` gets
 /// what is left of it. A player that fails is skipped, so one the user has not let AudioMosh
-/// control does not hide the others. The read fails only when every player asked failed or the
-/// time ran out before any answered, and then what shows stays.
+/// control does not hide the others. When none plays, a player that did not answer in time makes
+/// the read fail, so what shows stays and a slow player does not make the song flicker; so does
+/// every player failing.
 pub fn first_song(
     players: &[&'static Player],
     budget: std::time::Duration,
-    mut ask: impl FnMut(&'static Player, std::time::Duration) -> Result<Option<Found>, String>,
-) -> Result<Option<Found>, String> {
+    mut ask: impl FnMut(&'static Player, std::time::Duration) -> Result<Option<Found>, RunError>,
+) -> Result<Option<Found>, RunError> {
     let deadline = std::time::Instant::now() + budget;
-    let mut answered = false;
-    let mut failed = None;
+    let (mut answered, mut late, mut failed) = (false, false, None);
     for p in players {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            failed.get_or_insert_with(|| "the players did not answer in time".to_owned());
+            late = true;
             break;
         }
         match ask(p, left) {
             Ok(Some(song)) => return Ok(Some(song)),
             Ok(None) => answered = true,
-            Err(e) => {
+            Err(RunError::Late) => late = true,
+            Err(RunError::Failed(e)) => {
                 failed.get_or_insert(e);
             }
         }
     }
     match failed {
-        Some(e) if !answered => Err(e),
+        _ if late => Err(RunError::Late),
+        Some(e) if !answered => Err(RunError::Failed(e)),
         _ => Ok(None),
     }
 }
@@ -175,7 +196,7 @@ pub fn run(
     input: &str,
     timeout: std::time::Duration,
     max: usize,
-) -> Result<String, String> {
+) -> Result<String, RunError> {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -186,11 +207,11 @@ pub fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("{program}: {e}"))?;
+        .map_err(|e| RunError::Failed(format!("{program}: {e}")))?;
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("{program}: no pipes"));
+        return Err(RunError::Failed(format!("{program}: no pipes")));
     };
     let input = input.to_owned();
     std::thread::spawn(move || {
@@ -210,21 +231,22 @@ pub fn run(
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{program} did not answer in time"));
+                return Err(RunError::Late);
             }
         }
     };
+    let failed = |e: String| RunError::Failed(format!("{program}: {e}"));
     let out = reader
         .join()
-        .map_err(|_| format!("{program}: the reader panicked"))?
-        .map_err(|e| format!("{program}: {e}"))?;
+        .map_err(|_| failed("the reader panicked".into()))?
+        .map_err(|e| failed(e.to_string()))?;
     if out.len() > max {
-        return Err(format!("{program} said too much"));
+        return Err(failed("said too much".into()));
     }
     if !status.success() {
-        return Err(format!("{program} failed: {status}"));
+        return Err(failed(format!("failed: {status}")));
     }
-    String::from_utf8(out).map_err(|_| format!("{program} wrote no text"))
+    String::from_utf8(out).map_err(|_| failed("wrote no text".into()))
 }
 
 #[cfg(test)]
@@ -246,25 +268,32 @@ mod tests {
     fn a_player_that_fails_does_not_hide_the_next() {
         let both = [SPOTIFY, MUSIC];
         let budget = std::time::Duration::from_secs(4);
-        let denied = |p: &Player| p.bundle == SPOTIFY.bundle;
-        let playing = first_song(&both, budget, |p, _| {
-            if denied(p) {
-                Err("not allowed".into())
-            } else {
-                Ok(Some(song("Music's")))
-            }
-        });
+        let spotify_then = |spotify: RunError, music: Option<Found>| {
+            first_song(&both, budget, move |p, _| {
+                if p.bundle == SPOTIFY.bundle {
+                    Err(spotify.clone())
+                } else {
+                    Ok(music.clone())
+                }
+            })
+        };
+        let denied = || RunError::Failed("not allowed".into());
+        let playing = spotify_then(denied(), Some(song("Music's")));
         assert_eq!(playing.unwrap().unwrap().title, "Music's");
-        let paused = first_song(&both, budget, |p, _| {
-            if denied(p) {
-                Err("not allowed".into())
-            } else {
-                Ok(None)
-            }
-        });
-        assert_eq!(paused, Ok(None), "an answer of nothing clears the song");
-        let all = first_song(&both, budget, |_, _| Err("no".into()));
-        assert_eq!(all, Err("no".into()), "no answer keeps what shows");
+        assert_eq!(
+            spotify_then(denied(), None),
+            Ok(None),
+            "an answer of nothing clears the song"
+        );
+        assert_eq!(
+            spotify_then(RunError::Late, None),
+            Err(RunError::Late),
+            "a slow player keeps what shows"
+        );
+        let late_but_playing = spotify_then(RunError::Late, Some(song("Music's")));
+        assert_eq!(late_but_playing.unwrap().unwrap().title, "Music's");
+        let all = first_song(&both, budget, |_, _| Err(denied()));
+        assert_eq!(all, Err(denied()), "no answer keeps what shows");
         assert_eq!(first_song(&[], budget, |_, _| unreachable!()), Ok(None));
     }
 
@@ -276,10 +305,10 @@ mod tests {
             assert!(left <= budget);
             asked.push(p.bundle);
             std::thread::sleep(budget);
-            Err("timed out".into())
+            Ok(None)
         });
         assert_eq!(asked, [SPOTIFY.bundle], "no time was left for Music");
-        assert!(r.is_err());
+        assert_eq!(r, Err(RunError::Late), "Music was never asked");
     }
 
     #[test]
@@ -416,19 +445,23 @@ mod tests {
             "got it\n"
         );
         let start = Instant::now();
-        assert!(sh("sleep 5", 200, 100).is_err());
+        assert_eq!(sh("sleep 5", 200, 100), Err(RunError::Late));
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "killed at the timeout"
         );
         let start = Instant::now();
-        assert!(sh("yes", 10_000, 1_000).is_err(), "over the cap");
+        assert!(
+            matches!(sh("yes", 10_000, 1_000), Err(RunError::Failed(_))),
+            "over the cap"
+        );
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "the cap ends it early"
         );
-        assert!(sh("exit 3", 5_000, 100).is_err());
-        assert!(run("/nonexistent/osascript", &[], "", Duration::from_secs(1), 1).is_err());
+        assert!(matches!(sh("exit 3", 5_000, 100), Err(RunError::Failed(_))));
+        let missing = run("/nonexistent/osascript", &[], "", Duration::from_secs(1), 1);
+        assert!(matches!(missing, Err(RunError::Failed(_))));
     }
 
     #[test]

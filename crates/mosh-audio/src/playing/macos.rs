@@ -43,7 +43,7 @@ pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
         )?;
         Ok(osa::parse_now(&out, p))
     })
-    .map_err(PlayingError::Backend)
+    .map_err(|e| PlayingError::Backend(e.to_string()))
 }
 
 pub fn script_art(bundle: &str) -> Result<Vec<u8>, PlayingError> {
@@ -53,7 +53,7 @@ pub fn script_art(bundle: &str) -> Result<Vec<u8>, PlayingError> {
     // Hex, two characters a byte, in `«data XXXX…»`.
     let max = MAX_ART_SOURCE * 2 + 64;
     let out = osa::run(OSASCRIPT, &[], &osa::art_script(bundle), TIMEOUT, max)
-        .map_err(PlayingError::Backend)?;
+        .map_err(|e| PlayingError::Backend(e.to_string()))?;
     osa::parse_data(&out, MAX_ART_SOURCE)
         .ok_or_else(|| PlayingError::Backend("the player gave no artwork".into()))
 }

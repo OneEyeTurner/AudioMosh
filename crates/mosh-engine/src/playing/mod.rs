@@ -66,8 +66,8 @@ pub type Announce =
 
 struct Share {
     show: watch::Sender<bool>,
-    /// Held while the switch changes and while the task checks it and tells the room, so no song
-    /// leaves once `set_show(false)` has returned.
+    /// Held while the switch changes or goes and while the task checks it and tells the room, so
+    /// no song leaves once `set_show(false)`, `untrack` or a `track` that replaces it returned.
     gate: Arc<Mutex<()>>,
     task: JoinHandle<()>,
 }
@@ -100,6 +100,11 @@ impl Watcher {
     /// Starts reading what `target` plays for the share `source`, shown while `show` is on. A
     /// share tracked already is replaced. Call it on a tokio runtime.
     pub fn track(&self, source: SourceId, target: Target, show: bool) {
+        let mut shares = self.shares();
+        // The old task goes first, so nothing it says can follow the new task's first word.
+        if let Some(old) = shares.remove(&source) {
+            old.retire();
+        }
         let (tx, rx) = watch::channel(show);
         let gate = Arc::new(Mutex::new(()));
         let task = tokio::spawn(watch_share(
@@ -118,9 +123,7 @@ impl Watcher {
             gate,
             task,
         };
-        if let Some(old) = self.shares().insert(source, share) {
-            old.task.abort();
-        }
+        shares.insert(source, share);
     }
 
     /// Turns a share's switch on or off. Off takes effect at once: once this returns, nothing the
@@ -145,14 +148,26 @@ impl Watcher {
     /// Stops reading for the share. Unpublishing it clears its song in the room.
     pub fn untrack(&self, source: SourceId) {
         if let Some(s) = self.shares().remove(&source) {
-            s.task.abort();
+            s.retire();
         }
     }
 
     pub fn close(&self) {
         for (_, s) in self.shares().drain() {
-            s.task.abort();
+            s.retire();
         }
+    }
+}
+
+impl Share {
+    /// Stops the share's task. An abort does not stop a task that runs on another thread right
+    /// now, so the switch's sender goes while the gate is held: once this returns, the task
+    /// finds the share gone at the gate and says nothing more.
+    fn retire(self) {
+        let Share { show, gate, task } = self;
+        task.abort();
+        let _gate = lock(&gate);
+        drop(show);
     }
 }
 
@@ -223,6 +238,10 @@ async fn watch_share(
         };
         {
             let _gate = lock(&switch.gate);
+            if switch.show.has_changed().is_err() {
+                // The watcher let go of the share.
+                return;
+            }
             let song = if *switch.show.borrow() {
                 song
             } else {

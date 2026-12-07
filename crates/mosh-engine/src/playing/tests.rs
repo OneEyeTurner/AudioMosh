@@ -97,6 +97,10 @@ impl Room {
 const POLL_MS: u64 = 20;
 
 fn setup() -> (Arc<Fake>, Arc<Room>, Watcher) {
+    setup_with(Duration::from_millis(POLL_MS))
+}
+
+fn setup_with(poll: Duration) -> (Arc<Fake>, Arc<Room>, Watcher) {
     let fake = Arc::new(Fake::default());
     let room = Arc::new(Room::default());
     let heard = room.clone();
@@ -107,11 +111,7 @@ fn setup() -> (Arc<Fake>, Arc<Room>, Watcher) {
         heard.heard.lock().unwrap().push((source, song));
         Ok(())
     });
-    let w = Watcher::with_poll(
-        Arc::new(fake.clone()),
-        announce,
-        Duration::from_millis(POLL_MS),
-    );
+    let w = Watcher::with_poll(Arc::new(fake.clone()), announce, poll);
     (fake, room, w)
 }
 
@@ -213,6 +213,27 @@ async fn turning_the_switch_off_drops_a_read_or_art_in_flight() {
     assert!(started.elapsed() < Duration::from_secs(2));
     settle().await;
     assert_eq!(room.titles(), [None, Some("Secret".into()), None]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_replaced_with_its_switch_off_says_nothing_more() {
+    let (fake, room, w) = setup_with(Duration::from_millis(1));
+    let source = SourceId(4);
+    fake.play("Old", None);
+    for i in 0..300u64 {
+        w.track(source, spotify(), true);
+        tokio::time::sleep(Duration::from_millis(i % 3)).await;
+        w.track(source, spotify(), false);
+        let mark = room.heard.lock().unwrap().len();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let heard = room.heard.lock().unwrap();
+        let late: Vec<_> = heard[mark..].iter().filter(|(_, p)| p.is_some()).collect();
+        assert!(
+            late.is_empty(),
+            "round {i}: the old task spoke after track: {late:?}"
+        );
+    }
+    until(|| room.last() == Some(None)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
