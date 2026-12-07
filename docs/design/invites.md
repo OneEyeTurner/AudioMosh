@@ -103,7 +103,7 @@ Approval belongs to each invite, and the host keeps the policy, so it can change
 
 Limits:
 
-- At most 8 knocks wait at once, and at most 4 through any one invite, so a link that leaked into a big channel cannot use up the slots a friend's own link needs. One more is refused with `TooManyKnocks`, not admitted in place of the oldest, so a flood cannot push out a friend who already waits. The host's answer to a flood is to turn the link off, which drops all of its knocks at once.
+- At most 8 knocks wait at once, and at most 4 through any one invite, so a link that leaked into a big channel cannot use up the slots a friend's own link needs. Invites that share knocks (`InvitePolicy::shared_knocks`, set by every Discord Ask to Join invite) hold 4 together. One more is refused with `TooManyKnocks`, not admitted in place of the oldest, so a flood cannot push out a friend who already waits. The host's answer to a flood is to turn the link off, which drops all of its knocks at once.
 - A knock waits at most 2 minutes. Then the guest gets `KnockTimeout`, and its app offers **Knock again**.
 - One knock per device. A second knock from the same device replaces the first: the host closes the first connection and answers its task, and the new knock gets a new id, so an Admit aimed at the old card fails instead of letting the replacement in.
 - A device the host denied cannot knock again for 10 minutes. It gets `NotAdmitted` at once. A troll who wants to keep knocking needs a new key each time, and each knock still needs a live link.

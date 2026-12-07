@@ -16,6 +16,7 @@ fn policy(ttl_ms: Option<u64>, max_uses: Option<u16>, approval: bool) -> InviteP
         max_uses,
         approval,
         always_ask: false,
+        shared_knocks: false,
     }
 }
 fn open_for(ttl: u64) -> InvitePolicy {
@@ -26,6 +27,7 @@ const ASK: InvitePolicy = InvitePolicy {
     max_uses: None,
     approval: true,
     always_ask: false,
+    shared_knocks: false,
 };
 fn make(g: &mut Gate, t: u8, p: InvitePolicy) -> InviteId {
     g.create(tok(t), p, None, T0).unwrap()
@@ -815,6 +817,39 @@ fn knocks_are_capped_in_all_and_per_invite() {
         Err(Refusal::TooManyKnocks)
     );
     assert!(g.knocks().iter().any(|k| k.id == new));
+}
+
+#[test]
+fn invites_that_share_knocks_hold_one_invites_share_together() {
+    let shared = InvitePolicy {
+        always_ask: true,
+        shared_knocks: true,
+        ..ASK
+    };
+    let mut g = Gate::default();
+    let old = make(&mut g, 1, shared);
+    let new = make(&mut g, 2, shared);
+    let link = make(&mut g, 3, ASK);
+    for i in 0..2 {
+        g.knock(peer(i), format!("old{i}"), old, T0).unwrap();
+        g.knock(peer(10 + i), format!("new{i}"), new, T0).unwrap();
+    }
+    assert_eq!(
+        g.knock(peer(20), "more".into(), new, T0),
+        Err(Refusal::TooManyKnocks),
+        "two shown codes hold 4 knocks together, not 8"
+    );
+    assert_eq!(
+        g.knock(peer(21), "more".into(), old, T0),
+        Err(Refusal::TooManyKnocks)
+    );
+    // The room's other links keep their slots.
+    for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
+        g.knock(peer(30 + i), format!("link{i}"), link, T0).unwrap();
+    }
+    assert_eq!(g.knocks().len(), MAX_KNOCKS);
+    // A device already knocking through one of them may move its knock to the other.
+    g.knock(peer(0), "old0 again".into(), new, T0 + 1).unwrap();
 }
 
 #[test]

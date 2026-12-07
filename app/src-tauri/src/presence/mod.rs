@@ -26,7 +26,6 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use activity::{Activity, InRoom};
 use ipc::{Conn, Event, Failure};
-use mosh_core::invite::InvitePolicy;
 use offer::{Offers, Step};
 
 /// The AudioMosh application id from the Discord Developer Portal. It is a public client id, not
@@ -255,19 +254,22 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
             (i.offering(), i.offer_gen)
         };
         let want = offering_on && room.is_host();
-        let invites = gate.borrow_and_update().invites.clone();
+        let (invites, knocks) = {
+            let g = gate.borrow_and_update();
+            (g.invites.clone(), g.knocks.clone())
+        };
         let now = now_ms();
         let mut steps = Vec::with_capacity(2);
         // The offer went off and on again since the last look: end the old one first.
         if generation != seen_gen {
             seen_gen = generation;
             retry_at = None;
-            steps.push(offers.step(false, &invites, now, offering.rotate_ms));
+            steps.push(offers.step(false, &invites, &knocks, now, offering.rotate_ms));
         }
         // After a failed invite, wait before the next try. Stopping never waits.
         if !want || retry_at.is_none_or(|t| Instant::now() >= t) {
             retry_at = None;
-            steps.push(offers.step(want, &invites, now, offering.rotate_ms));
+            steps.push(offers.step(want, &invites, &knocks, now, offering.rotate_ms));
         }
         let mut wake = None;
         for step in steps {
@@ -279,15 +281,16 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
                         let _ = room.revoke_invite(id);
                     }
                 }
+                Step::Retire(ids) => {
+                    for id in ids {
+                        let _ = room.revoke_invite(id);
+                    }
+                }
                 Step::Mint => {
-                    let policy = InvitePolicy {
-                        ttl_ms: Some(offer::TTL_MS),
-                        max_uses: None,
-                        approval: true,
-                        // A device the host knows from another room knocks here too.
-                        always_ask: true,
-                    };
-                    match room.invite(policy, Some(offer::DISCORD_LABEL.into())).await {
+                    match room
+                        .invite(offer::POLICY, Some(offer::DISCORD_LABEL.into()))
+                        .await
+                    {
                         Ok((id, ticket)) => {
                             offers.minted(id, now);
                             guard.set_join(Some(ticket.join_code()));
@@ -1011,12 +1014,18 @@ mod tests {
                 shown_code(&p).is_some_and(|c| c != first)
             })
             .await;
+            // Once the gate lists the fresh one, the old one is turned off.
+            until("one live code", || {
+                let live = discord_invites(&host)
+                    .into_iter()
+                    .filter(|i| i.status == InviteStatus::Live)
+                    .count();
+                live == 1
+            })
+            .await;
             let two = discord_invites(&host);
             assert!(two.len() >= 2);
-            assert!(
-                two.iter().all(|i| i.status == InviteStatus::Live),
-                "the old one lives on"
-            );
+            assert!(two.iter().any(|i| i.status == InviteStatus::Revoked));
             // Off takes the code away and turns every Discord invite off.
             p.set_ask(false);
             until("no code", || shown_code(&p).is_none()).await;

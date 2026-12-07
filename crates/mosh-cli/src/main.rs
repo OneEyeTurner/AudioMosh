@@ -74,6 +74,7 @@ async fn cli() -> Result<()> {
                 max_uses: invite_uses,
                 approval: false,
                 always_ask: false,
+                shared_knocks: false,
             };
             let (_, ticket) = room.invite(policy, None).await?;
             println!("ticket: {ticket}");
