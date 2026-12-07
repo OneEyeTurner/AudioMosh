@@ -78,6 +78,10 @@ pub struct Common {
     /// tone:<hz>, app:<name>, everything or device[:<name>]. Repeatable.
     #[arg(long, value_parser = parse_publish)]
     pub publish: Vec<Publish>,
+    /// Show the room what each `app:` and `everything` share's player plays: its title, artist
+    /// and art. Off by default.
+    #[arg(long)]
+    pub show_playing: bool,
     /// An audio file, or an http(s) link that this machine downloads first, to add to the room's
     /// queue once joined. Repeatable, played in order. The queue plays when the host runs
     /// `--mode queue`. Links to web pages need yt-dlp on PATH.

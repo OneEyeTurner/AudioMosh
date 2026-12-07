@@ -4,17 +4,19 @@
 //! Every call has a 1 s timeout, so a player that hangs cannot hold the hand-off, and connecting
 //! gives up after 2 s.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection, Proxy, connection, proxy};
 use zbus::names::BusName;
 use zbus::proxy::CacheProperties;
+use zbus::zvariant::OwnedValue;
 
 use super::super::players::{PREFIX, PlayerInfo};
 use super::super::{ControlError, PauseResult, Paused, PlayerRef, ResumeResult};
 
-const PATH: &str = "/org/mpris/MediaPlayer2";
+pub(crate) const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -181,6 +183,11 @@ impl ZBus {
             .cache_properties(CacheProperties::No)
             .build()
             .ok()
+    }
+
+    /// The player's `Metadata`, or `None` when it has none or does not answer.
+    pub fn metadata(&self, name: &str) -> Option<HashMap<String, OwnedValue>> {
+        self.proxy(name, PLAYER)?.get_property("Metadata").ok()
     }
 }
 
@@ -448,8 +455,7 @@ mod tests {
     /// A fake MPRIS player, served on a private bus.
     mod private_bus {
         use super::super::*;
-        use std::io::{BufRead, BufReader};
-        use std::process::{Child, Command, Stdio};
+        use crate::control::linux::testbus::daemon;
         use std::sync::{Arc, Mutex};
 
         const NAME: &str = "org.mpris.MediaPlayer2.mosh_test";
@@ -490,74 +496,6 @@ mod tests {
             fn can_play(&self) -> bool {
                 true
             }
-        }
-
-        /// A bus daemon of its own, listening in a temporary dir. Killed on drop.
-        struct Daemon {
-            child: Child,
-            address: String,
-            dir: std::path::PathBuf,
-        }
-
-        impl Drop for Daemon {
-            fn drop(&mut self) {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                let _ = std::fs::remove_dir_all(&self.dir);
-            }
-        }
-
-        /// `None` where no `dbus-daemon` is installed, except on CI, which must have one.
-        fn daemon() -> Option<Daemon> {
-            let dir = std::env::temp_dir().join(format!("mosh-dbus-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let conf = dir.join("bus.conf");
-            std::fs::write(
-                &conf,
-                format!(
-                    r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <type>session</type>
-  <listen>unix:path={}/bus</listen>
-  <auth>EXTERNAL</auth>
-  <policy context="default">
-    <allow send_destination="*"/>
-    <allow receive_sender="*"/>
-    <allow own="*"/>
-  </policy>
-</busconfig>"#,
-                    dir.display()
-                ),
-            )
-            .unwrap();
-            let spawned = Command::new("dbus-daemon")
-                .arg(format!("--config-file={}", conf.display()))
-                .args(["--nofork", "--print-address=1"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            let mut child = match spawned {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(&dir);
-                    assert!(
-                        std::env::var_os("CI").is_none(),
-                        "no dbus-daemon on CI: {e}"
-                    );
-                    eprintln!("skipped: no dbus-daemon ({e})");
-                    return None;
-                }
-            };
-            let mut address = String::new();
-            BufReader::new(child.stdout.take().unwrap())
-                .read_line(&mut address)
-                .unwrap();
-            Some(Daemon {
-                child,
-                address: address.trim().to_owned(),
-                dir,
-            })
         }
 
         /// zbus waits without a timeout while it connects, so the test runs on a thread and fails

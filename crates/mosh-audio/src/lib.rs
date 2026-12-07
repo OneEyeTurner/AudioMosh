@@ -5,6 +5,7 @@ pub mod codec;
 pub mod control;
 pub mod file;
 pub mod playback;
+pub mod playing;
 pub mod receive;
 mod resample;
 pub mod send;

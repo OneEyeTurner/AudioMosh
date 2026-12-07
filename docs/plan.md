@@ -276,13 +276,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 
 ## P23: read what's playing from the shared player
 
-- [ ] Depends on: P22.
-- [ ] Files: `crates/mosh-audio/src/playing/` (new), `crates/mosh-engine/src/playing/` (new), `crates/mosh-cli/src/*`, `ARCHITECTURE.md`.
-- [ ] Change: MPRIS on Linux, SMTC on Windows and AppleScript for Spotify and Music on macOS, matched to the shared app; the art scaled and re-encoded on the sharer; one watcher per share.
-- [ ] Result: `mosh host --share-app spotify --show-playing` puts Spotify's song in the room.
-- [ ] Unit: matching players to shares, parsing each OS's answers, the art pipeline, a fake MPRIS player on a private bus.
+- [x] Depends on: P22.
+- [x] Files: `crates/mosh-audio/src/playing/` (new), `crates/mosh-audio/src/control/linux/`, `crates/mosh-engine/src/playing/` (new), `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/watching.rs`, `crates/mosh-cli/src/*`, `app/src-tauri/Info.plist`, `ARCHITECTURE.md`, `docs/design/now-playing.md`.
+- [x] Change: MPRIS on Linux, SMTC on Windows and AppleScript for Spotify and Music on macOS, matched to the shared app; the art scaled and re-encoded on the sharer; one watcher per share.
+- [ ] Result: `mosh host --publish app:spotify --show-playing` puts Spotify's song in the room.
+- [x] Unit: matching players to shares, parsing each OS's answers, the art pipeline, a fake MPRIS player on a private bus.
 - [ ] Live: the owner shares Spotify on Linux and macOS, and a friend on Windows.
-- [ ] Perf: n/a.
+- [x] Perf: n/a.
 
 ## P24: show what's playing
 

@@ -15,15 +15,20 @@ rtrb = "0.3"
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "ogg", "vorbis", "mp3", "isomp4", "aac", "id3v2", "id3v1"] }
 thiserror.workspace = true
 serde.workspace = true
+# Art a player hands over in a `data:` URL (mpv-mpris, for a cover embedded in the file).
+base64 = "0.22"
 
 # `windows-core` is named on its own because `#[implement]` expands to `::windows_core` paths.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
+    "Media_Control",
+    "Storage_Streams",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_Multimedia",
     "Win32_Security",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_SystemInformation",

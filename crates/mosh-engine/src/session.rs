@@ -692,6 +692,12 @@ impl Session {
         &self.room
     }
 
+    /// Tells the room what this member's shares play, for a [`crate::playing::Watcher`].
+    pub fn announce_playing(&self) -> crate::playing::Announce {
+        let room = self.room.clone();
+        Arc::new(move |source, song| room.set_playing(source, song))
+    }
+
     pub fn stats(&self) -> SessionStats {
         let sink = self.sink.borrow();
         SessionStats {

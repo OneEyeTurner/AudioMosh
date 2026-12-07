@@ -1,0 +1,397 @@
+//! What the shared player plays, for "Show what's playing". See `docs/design/now-playing.md`.
+//!
+//! [`read`] asks the players of a share what they play, on the sharer's machine only. It reports
+//! a player only while it plays, and only one the share captures: an app share takes only the
+//! shared apps' players, a share of everything any player but AudioMosh's and the excluded
+//! apps'. The text is raw: the engine cleans it, and fetches, scales and encodes the art. Every
+//! call blocks, for up to a few seconds, so callers on an async runtime use a blocking thread.
+
+use std::path::{Path, PathBuf};
+
+pub use crate::control::Target;
+
+use crate::capture::AppMatch;
+
+#[cfg(any(target_os = "windows", test))]
+mod aumid;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod osa;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+mod unsupported;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "windows")]
+use self::windows as sys;
+#[cfg(target_os = "linux")]
+use linux as sys;
+#[cfg(target_os = "macos")]
+use macos as sys;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+use unsupported as sys;
+
+/// The most art a player may hand over or name in a file, before it is scaled down.
+pub const MAX_ART_SOURCE: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlayingError {
+    #[error("reading what plays is not supported on this system")]
+    Unsupported,
+    #[error("{0}")]
+    Backend(String),
+}
+
+/// What a playing player says it plays, as it said it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub title: String,
+    /// Empty when the player names none. Several artists are joined with ", ".
+    pub artist: String,
+    pub art: Option<ArtRef>,
+}
+
+/// Where a player keeps the art of what it plays. Each comes from this machine's own player.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ArtRef {
+    /// Image bytes the player handed over, or put in a `data:image/…;base64,` URL as mpv-mpris
+    /// does for a cover embedded in the file.
+    Bytes(Vec<u8>),
+    /// An image file the player wrote, from a `file://` URL.
+    File(PathBuf),
+    /// An `https` URL the player named. The engine fetches it; nothing here does networking.
+    Https(String),
+    /// The current track's artwork in the app with this bundle id, through AppleScript.
+    AppleScript(&'static str),
+}
+
+/// What the share's player plays now, or `None` when none of its players plays.
+pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
+    sys::read(target)
+}
+
+/// The bytes of `art`, at most [`MAX_ART_SOURCE`]. Refuses [`ArtRef::Https`], which the engine
+/// fetches.
+pub fn load_art(art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
+    match art {
+        ArtRef::Bytes(b) if b.len() <= MAX_ART_SOURCE => Ok(b.clone()),
+        ArtRef::Bytes(_) => Err(PlayingError::Backend("the art is too large".into())),
+        ArtRef::File(path) => read_capped(path),
+        ArtRef::Https(_) => Err(PlayingError::Backend("https art is the engine's".into())),
+        ArtRef::AppleScript(bundle) => sys::script_art(bundle),
+    }
+}
+
+/// Apps whose share shows its song by default: music players, whose titles are songs. A browser
+/// or a video player would show whatever its tab or file is called.
+pub fn known_player(app: &AppMatch) -> bool {
+    const KNOWN: [&str; 6] = [
+        "spotify",
+        "music",
+        "apple music",
+        "applemusic",
+        "itunes",
+        "cider",
+    ];
+    let (AppMatch::Binary(s) | AppMatch::Name(s)) = app;
+    KNOWN.iter().any(|k| s.trim().eq_ignore_ascii_case(k))
+}
+
+/// Metadata in the shape MPRIS gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Meta {
+    pub title: Option<String>,
+    pub artists: Vec<String>,
+    pub art_url: Option<String>,
+}
+
+/// A song from metadata, or `None` when it has no title.
+pub(crate) fn found(meta: Meta) -> Option<Found> {
+    let title = meta.title.filter(|t| !t.trim().is_empty())?;
+    let artists: Vec<&str> = meta
+        .artists
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .collect();
+    Some(Found {
+        title,
+        artist: artists.join(", "),
+        art: meta.art_url.as_deref().and_then(art_ref),
+    })
+}
+
+/// A `file://` URL becomes the file, an `https://` URL stays a URL for the engine, anything else
+/// has no art.
+pub(crate) fn art_ref(url: &str) -> Option<ArtRef> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") && url.len() > "https://".len() {
+        Some(ArtRef::Https(url.to_owned()))
+    } else if lower.starts_with("file://") {
+        file_url_path(url).map(ArtRef::File)
+    } else if lower.starts_with("data:image/") {
+        data_url(url).map(ArtRef::Bytes)
+    } else {
+        None
+    }
+}
+
+/// The bytes of a `data:image/…;base64,` URL, at most [`MAX_ART_SOURCE`]. The engine decodes
+/// them only as JPEG, PNG or WebP, whatever type the URL names.
+fn data_url(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let (head, body) = url.split_once(',')?;
+    if !head.to_ascii_lowercase().ends_with(";base64") {
+        return None;
+    }
+    // Base64 holds 3 bytes in every 4 characters: refuse a longer URL before decoding it.
+    if body.len() > MAX_ART_SOURCE.div_ceil(3) * 4 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .ok()?;
+    (!bytes.is_empty() && bytes.len() <= MAX_ART_SOURCE).then_some(bytes)
+}
+
+/// The absolute path of a `file:` URL on this machine: no host or `localhost`, percent-decoded,
+/// with no query or fragment.
+fn file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = &url["file://".len()..];
+    let rest = rest
+        .strip_prefix("localhost")
+        .filter(|r| r.starts_with('/'))
+        .unwrap_or(rest);
+    if !rest.starts_with('/') || rest.contains(['?', '#']) {
+        return None;
+    }
+    let bytes = percent_decode(rest)?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    path_from_bytes(bytes)
+}
+
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+#[cfg(not(unix))]
+fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
+    String::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+/// A regular file of at most [`MAX_ART_SOURCE`] bytes. On Unix it opens without blocking, so a
+/// FIFO named as art cannot hold the reader.
+fn read_capped(path: &Path) -> Result<Vec<u8>, PlayingError> {
+    use std::io::Read;
+    let fail = |e: std::io::Error| PlayingError::Backend(format!("art file: {e}"));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(fail)?;
+    let meta = file.metadata().map_err(fail)?;
+    if !meta.is_file() {
+        return Err(PlayingError::Backend(
+            "the art is not a regular file".into(),
+        ));
+    }
+    if meta.len() > MAX_ART_SOURCE as u64 {
+        return Err(PlayingError::Backend("the art file is too large".into()));
+    }
+    let mut out = Vec::new();
+    file.take(MAX_ART_SOURCE as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(fail)?;
+    if out.len() > MAX_ART_SOURCE {
+        return Err(PlayingError::Backend("the art file is too large".into()));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(title: Option<&str>, artists: &[&str], art: Option<&str>) -> Meta {
+        Meta {
+            title: title.map(Into::into),
+            artists: artists.iter().map(|a| (*a).into()).collect(),
+            art_url: art.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_song_needs_a_title_and_joins_its_artists() {
+        assert_eq!(found(meta(None, &["a"], None)), None);
+        assert_eq!(found(meta(Some("  "), &["a"], None)), None);
+        let f = found(meta(Some("Song"), &["Ann", " ", "Bo "], None)).unwrap();
+        assert_eq!(f.title, "Song");
+        assert_eq!(f.artist, "Ann, Bo");
+        assert_eq!(f.art, None);
+        assert_eq!(found(meta(Some("Song"), &[], None)).unwrap().artist, "");
+    }
+
+    #[test]
+    fn art_urls_become_files_or_stay_https() {
+        assert_eq!(
+            art_ref("https://i.scdn.co/image/ab67616d0000b273"),
+            Some(ArtRef::Https(
+                "https://i.scdn.co/image/ab67616d0000b273".into()
+            ))
+        );
+        assert_eq!(
+            art_ref("HTTPS://example.com/a.jpg"),
+            Some(ArtRef::Https("HTTPS://example.com/a.jpg".into()))
+        );
+        assert_eq!(
+            art_ref("file:///tmp/.org.chromium.Chromium.a%20b"),
+            Some(ArtRef::File("/tmp/.org.chromium.Chromium.a b".into()))
+        );
+        assert_eq!(
+            art_ref("file://localhost/home/ada/cover.png"),
+            Some(ArtRef::File("/home/ada/cover.png".into()))
+        );
+        // mpv-mpris hands over an embedded cover this way.
+        assert_eq!(
+            art_ref("data:image/jpeg;base64,/9j/4AAQ"),
+            Some(ArtRef::Bytes(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]))
+        );
+        assert_eq!(
+            art_ref("DATA:image/png;BASE64,iVBORw0KGgo="),
+            Some(ArtRef::Bytes(b"\x89PNG\r\n\x1a\n".to_vec()))
+        );
+        let too_big = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_ART_SOURCE / 3 * 4 + 8)
+        );
+        assert_eq!(art_ref(&too_big), None);
+        for no in [
+            "http://example.com/a.jpg",
+            "https://",
+            "data:image/png,rawbytes",
+            "data:image/png;base64,",
+            "data:image/png;base64,not base64!",
+            "data:text/html;base64,PGI+",
+            "file://server/share/a.jpg",
+            "file:relative.jpg",
+            "file:///a%2",
+            "file:///a%zz",
+            "file:///a%00b",
+            "file:///a.jpg?x=1",
+            "/home/ada/cover.jpg",
+            "ftp://example.com/a.jpg",
+            "",
+        ] {
+            assert_eq!(art_ref(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn known_music_players_by_name_or_binary() {
+        for yes in [
+            "Spotify",
+            "spotify",
+            "Music",
+            "Apple Music",
+            "iTunes",
+            "Cider",
+            " cider ",
+        ] {
+            assert!(known_player(&AppMatch::Name(yes.into())), "{yes}");
+            assert!(known_player(&AppMatch::Binary(yes.into())), "{yes}");
+        }
+        for no in [
+            "Firefox",
+            "chrome",
+            "vlc",
+            "mpv",
+            "Discord",
+            "Spotify Helper",
+            "",
+        ] {
+            assert!(!known_player(&AppMatch::Name(no.into())), "{no}");
+        }
+    }
+
+    /// What this machine's players play, for a share of everything, with the size of its art.
+    /// Reads only and plays no sound. On macOS the first run asks to control each running player.
+    #[test]
+    #[ignore = "reads this machine's real players"]
+    fn live_reads_what_this_machine_plays() {
+        let everything = Target::Everything {
+            except: crate::capture::default_exclusions(),
+        };
+        match read(&everything) {
+            Ok(Some(found)) => {
+                let art = found.art.as_ref().map(|a| match a {
+                    ArtRef::Https(_) => "an https URL".to_owned(),
+                    other => load_art(other)
+                        .map_or_else(|e| e.to_string(), |b| format!("{} bytes", b.len())),
+                });
+                eprintln!("{:?} by {:?}, art: {art:?}", found.title, found.artist);
+            }
+            Ok(None) => eprintln!("nothing plays"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn art_files_are_read_within_the_cap() {
+        let dir = std::env::temp_dir().join(format!("mosh-art-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = dir.join("small.jpg");
+        std::fs::write(&small, b"\xFF\xD8hello").unwrap();
+        assert_eq!(
+            load_art(&ArtRef::File(small)).unwrap(),
+            b"\xFF\xD8hello".to_vec()
+        );
+        let big = dir.join("big.jpg");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_ART_SOURCE as u64 + 1).unwrap();
+        assert!(load_art(&ArtRef::File(big)).is_err());
+        assert!(load_art(&ArtRef::File(dir.clone())).is_err(), "a folder");
+        assert!(load_art(&ArtRef::File(dir.join("missing"))).is_err());
+        #[cfg(unix)]
+        {
+            let fifo = dir.join("fifo");
+            let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            assert!(
+                load_art(&ArtRef::File(fifo)).is_err(),
+                "a FIFO, without blocking"
+            );
+        }
+        assert!(load_art(&ArtRef::Https("https://a/b".into())).is_err());
+        assert!(load_art(&ArtRef::Bytes(vec![0; MAX_ART_SOURCE + 1])).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
