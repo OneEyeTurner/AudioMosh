@@ -223,6 +223,12 @@ pub fn valid_name(name: &str) -> bool {
         && !name_key(name).is_empty()
 }
 
+/// Whether two names clash, as `room::join` decides `NameTaken`. The host's knock cards mark a
+/// guest whose name matches someone else's.
+pub fn same_name(a: &str, b: &str) -> bool {
+    name_key(a) == name_key(b)
+}
+
 fn check_name(name: &str) -> Result<(), WireError> {
     if valid_name(name) {
         Ok(())
@@ -471,6 +477,16 @@ mod tests {
     use super::*;
     use crate::ids::PeerId;
     use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
+
+    #[test]
+    fn same_name_matches_what_join_calls_taken() {
+        assert!(same_name("Ada", "ada"));
+        assert!(same_name(" Ada ", "Ada"));
+        assert!(same_name("A\u{200B}da", "Ada"));
+        assert!(same_name("Ada  Lovelace", "ada lovelace"));
+        assert!(!same_name("Ada", "Adam"));
+        assert!(!same_name("Ada", "Bob"));
+    }
     use std::net::{Ipv6Addr, SocketAddr};
 
     fn info(label: &str) -> SourceInfo {

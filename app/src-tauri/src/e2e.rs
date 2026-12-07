@@ -3,6 +3,8 @@
 //! - `MOSH_E2E_SCRIPT=<file>`: after the page loads, run the file's JavaScript in the webview.
 //! - `e2e_report(line)`: prints `E2E <line>`. The line `EXIT <code>` exits the app with that code.
 //! - `MOSH_E2E_OUTPUT=wav:<path>|none`: replaces the output the UI picks (see `commands::output`).
+//! - `e2e_invite_link(approval)`: the host makes an invite with no expiry and returns its ticket,
+//!   for the `mosh` peer. The release UI never sees a ticket; links go to the clipboard.
 //! - `MOSH_E2E_TOOLS=<dir>`: "Enable YouTube links" installs from this folder, laid out as
 //!   `mosh_engine::tools::Source::Dir` describes, instead of GitHub, and fetches ignore any
 //!   yt-dlp the user installed. The proof journey installs fakes this way without the network.
@@ -55,6 +57,30 @@ pub fn output_override() -> Result<Option<Output>, String> {
         Some(("wav", p)) if !p.is_empty() => Ok(Some(Output::Wav(p.into()))),
         _ => Err("MOSH_E2E_OUTPUT must be none or wav:<path>".into()),
     }
+}
+
+/// A ticket for the verify run, which must hand it to its `mosh` peer: the page no longer sees
+/// one. Debug builds register it, and it answers only while an e2e script runs, so a plain
+/// `tauri dev` page cannot take a ticket either.
+#[tauri::command]
+pub async fn e2e_invite_link(
+    state: tauri::State<'_, crate::commands::AppState>,
+    approval: bool,
+) -> Result<String, String> {
+    if std::env::var_os("MOSH_E2E_SCRIPT").is_none_or(|s| s.is_empty()) {
+        return Err("Only an e2e run may ask for a ticket.".into());
+    }
+    let session = crate::commands::current_session(&state).await?;
+    let policy = mosh_core::invite::InvitePolicy {
+        approval,
+        ..mosh_core::invite::InvitePolicy::OPEN
+    };
+    let (_, ticket) = session
+        .room()
+        .invite(policy, None)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(ticket.to_string())
 }
 
 /// `MOSH_E2E_TOOLS`, when set to an absolute folder.

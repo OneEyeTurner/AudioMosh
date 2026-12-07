@@ -6,6 +6,7 @@ mod commands;
 mod e2e;
 mod handoff;
 mod invite_link;
+mod invites;
 mod links;
 mod presence;
 mod settings;
@@ -39,6 +40,16 @@ macro_rules! handler {
             invite_link::choose_invite,
             invite_link::forget_invite,
             invite_link::before_relaunch,
+            commands::cancel_join,
+            invites::copy_invite,
+            invites::copy_invite_again,
+            invites::revoke_invite,
+            invites::revoke_all_invites,
+            invites::set_invite_approval,
+            invites::admit_knock,
+            invites::deny_knock,
+            invites::forget_known,
+            invites::invite_gate,
             commands::leave_room,
             commands::share,
             commands::stop_share,
@@ -90,6 +101,10 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .manage(commands::AppState::default())
+        .manage(commands::Joining::default())
+        .manage(invites::ForgetKnown::default())
+        // Rust writes invite links to the clipboard. The webview has no clipboard permission.
+        .plugin(tauri_plugin_clipboard_manager::init())
         // Off until setup reads the user's setting, and without a task in a build that has no
         // Discord application id. Managed here, before any command can ask for it.
         .manage(presence::Presence::start())
@@ -129,7 +144,7 @@ fn main() {
     #[cfg(debug_assertions)]
     let builder = builder
         .on_page_load(e2e::on_page_load)
-        .invoke_handler(handler![e2e::e2e_report]);
+        .invoke_handler(handler![e2e::e2e_report, e2e::e2e_invite_link]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handler![]);
 
@@ -146,6 +161,8 @@ fn main() {
             // Say goodbye to the room, so the host does not wait for an idle timeout. A host or
             // join that is still connecting holds the room slot for up to 25 s, so give up early.
             if let RunEvent::Exit = event {
+                // A join that is connecting or knocking closes its endpoint as it stops.
+                app.state::<commands::Joining>().cancel();
                 let state = app.state::<commands::AppState>();
                 let presence = app.try_state::<presence::Presence>();
                 tauri::async_runtime::block_on(async {

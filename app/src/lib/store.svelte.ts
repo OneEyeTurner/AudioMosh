@@ -4,7 +4,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
 import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
-import { EMPTY_INBOX, INVALID_LINK, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
+import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
+import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso } from "./notice";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
@@ -28,14 +29,33 @@ const older = (v: RoomView, cur: RoomView) => v.term < cur.term || (v.term === c
 class RoomStore {
   phase = $state<"lobby" | "connecting" | "room">("lobby");
   view = $state<RoomView | null>(null);
-  ticket = $state("");
+  /** The host's door: live links, guests waiting and how many devices are known. Empty on a
+   * guest. Never a link or a token. */
+  gate = $state<GateUi>(EMPTY_GATE);
+  /** The knock cards, in the order they showed, with a moment's placeholder for one that went. */
+  cards = $state<Slot[]>([]);
+  #cardsAt = 0;
+  #cardTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The invite panel's settings for new links. Each room starts with approval on. */
+  linkSettings = $state<LinkSettings>({ ...DEFAULT_LINK_SETTINGS });
+  invitePanel = $state(false);
+  /** The lobby is connecting to join a room, not to host one. */
+  joining = $state(false);
+  /** While a join waits for the host: this device's code, which the host compares. */
+  knocking = $state<string | null>(null);
+  /** The host let the last knock time out, so the lobby offers to knock again. */
+  knockAgain = $state(false);
+  #lastJoin: ((output: string | null) => Promise<api.Joined>) | null = null;
+  /** Counts joins, so one the user cancelled cannot touch a newer one. */
+  #joinSeq = 0;
+  /** Gate events since the page loaded, so a slower `inviteGate` reply never overwrites one. */
+  #gateEvents = 0;
   /** Invite links the OS handed the app, without their tickets. */
   inbox = $state<InboxView>(EMPTY_INBOX);
   #inboxAt = 0;
   #lapseTimer: ReturnType<typeof setTimeout> | undefined;
   /** The connection to the host dropped, and the room is being looked for. */
   reconnecting = $state(false);
-  copied = $state(false);
   leaving = $state(false);
 
   /** The lobby's name field. It starts as the name in settings. */
@@ -130,20 +150,28 @@ class RoomStore {
     await this.#loadSettings();
     const off = await api.subscribe({
       state: (v) => this.#onState(v),
+      // A Leave sends no event: `leave` goes to the lobby itself.
       ended: (e) => {
-        if (e.reason === "left" && this.phase === "lobby") return;
         if (e.reason === "disconnected") this.#toLobby("Disconnected", e.detail);
-        else this.#toLobby(e.reason === "kicked" ? "The host removed you from the room." : "You left the room.");
+        else this.#toLobby("The host removed you from the room.");
       },
       rejected: (m) => this.toast(m),
       hostChanged: (e) => {
         if (this.phase !== "room") return;
-        this.ticket = e.ticket;
         this.reconnecting = false;
-        this.toast(hostChangedText(e), "info");
+        this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
+        // Settings for new links start over with the new host.
+        if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
       },
       reconnecting: (on) => {
         if (this.phase === "room") this.reconnecting = on;
+      },
+      gate: (g) => {
+        this.#gateEvents++;
+        if (this.phase === "room") this.#setGate(g);
+      },
+      knocking: (device) => {
+        if (this.phase === "connecting") this.knocking = device;
       },
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
       handoff: (e) => {
@@ -382,7 +410,27 @@ class RoomStore {
       this.lobbyError = "Paste a ticket first.";
       return Promise.resolve();
     }
-    return this.#enter((out) => api.joinRoom(t, this.name.trim(), out), false);
+    const name = this.name.trim();
+    return this.#enter((out) => api.joinRoom(t, name, out), false);
+  }
+  /** After the host let a knock time out: the same join again. */
+  knockAgainNow() {
+    const again = this.#lastJoin;
+    if (!again || !this.knockAgain) return Promise.resolve();
+    return this.#enter(again, false);
+  }
+  /** Stops the join that is connecting or knocking. The host drops the knock. */
+  async cancelJoin() {
+    if (this.phase !== "connecting" || !this.joining) return;
+    this.#joinSeq++;
+    this.phase = "lobby";
+    this.knocking = null;
+    this.#lastJoin = null;
+    try {
+      await api.cancelJoin();
+    } catch (e) {
+      this.#fail(e);
+    }
   }
 
   async #enter(go: (output: string | null) => Promise<api.Joined>, hosting: boolean) {
@@ -394,26 +442,39 @@ class RoomStore {
     this.lobbyError = "";
     this.lobbyNotice = "";
     this.lobbyDetail = "";
+    this.knockAgain = false;
+    this.joining = !hosting;
+    this.#lastJoin = hosting ? null : go;
     this.#reset();
     this.phase = "connecting";
+    const seq = ++this.#joinSeq;
     try {
       await this.refreshOutputs();
       const out = this.output;
       const joined = await go(out);
-      if (this.phase !== "connecting") return; // ended while connecting
+      if (seq !== this.#joinSeq || this.phase !== "connecting") {
+        // A Cancel that lost the race to the host's welcome: the room opened after the user went
+        // back. No other join can be under way then, because Rust refuses one while in a room.
+        void api.leaveRoom().catch(this.#fail);
+        return;
+      }
       this.#openRoom(joined);
       // Settings stays open while connecting, so the output may have changed since.
       if (this.output !== out) void api.setOutput(this.output).catch(this.#fail);
       // The room took the name, so it is valid: the lobby offers it next time.
       const name = this.name.trim();
       if (name !== this.settings.name) void this.saveSettings({ name }, false);
-      // Nobody has the ticket yet, so nobody sees the room open before it changes mode.
+      // No invite exists yet, so nobody sees the room open before it changes mode.
       const mode = hosting ? hostIntent(this.settings) : null;
       if (mode) void this.intent(mode);
     } catch (e) {
-      if (this.phase === "connecting") {
+      if (seq === this.#joinSeq && this.phase === "connecting") {
         this.phase = "lobby";
+        this.knocking = null;
         this.lobbyError = errText(e);
+        this.knockAgain = e instanceof api.JoinError && e.knockAgain;
+        // The pasted ticket stays in memory only while Knock again can use it.
+        if (!this.knockAgain) this.#lastJoin = null;
       }
     }
   }
@@ -423,8 +484,17 @@ class RoomStore {
     // Rust forgets pending invites once the app is in a room. Its next view is no older.
     clearTimeout(this.#lapseTimer);
     this.inbox = { ...EMPTY_INBOX, version: this.inbox.version };
-    this.ticket = joined.ticket;
+    this.knocking = null;
+    this.knockAgain = false;
+    this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
     this.phase = "room";
+    this.#lastJoin = null;
+    const room = this.#rooms;
+    // A page that reloaded missed the gate's last event. An event that comes first is newer.
+    const events = this.#gateEvents;
+    api.inviteGate().then((g) => {
+      if (this.#rooms === room && this.phase === "room" && this.#gateEvents === events) this.#setGate(g);
+    }, this.#fail);
     this.#onState(joined.room);
     this.#timers = [setInterval(() => void this.#pollStats(), 1000), setInterval(() => void this.#pollDiscord(), 5000)];
     void this.refreshOutputs();
@@ -470,9 +540,11 @@ class RoomStore {
     this.#fetchSeq++;
     this.fetching = null;
     this.linkError = this.linkAdded = "";
-    this.ticket = "";
+    this.gate = EMPTY_GATE;
+    this.cards = [];
+    clearTimeout(this.#cardTimer);
+    this.invitePanel = false;
     this.reconnecting = false;
-    this.copied = false;
     this.listen = { kind: "stage" };
     this.soloPick = null;
     this.volumes = {};
@@ -559,15 +631,67 @@ class RoomStore {
     }
   }
 
-  async copyTicket() {
+  /** Something above the cards moved them: a click in the next moment is not aimed at them. */
+  cardsMoved() {
+    this.#cardsAt = Date.now();
+  }
+  #setGate(g: GateUi) {
+    this.gate = g;
+    this.#settleCards();
+  }
+  /** Lays the cards out again, and once more when a placeholder's moment is up. */
+  #settleCards() {
+    const now = Date.now();
+    const next = settleCards(this.cards, this.gate.knocks, now);
+    const changed = next.length !== this.cards.length || next.some((s, i) => s.id !== this.cards[i].id || (s.knock === null) !== (this.cards[i].knock === null));
+    this.cards = next;
+    if (changed) this.#cardsAt = now;
+    clearTimeout(this.#cardTimer);
+    const wait = nextSettle(next, now);
+    if (wait !== null) this.#cardTimer = setTimeout(() => this.#settleCards(), wait + 10);
+  }
+
+  /** **Copy invite link**, **New link** and the panel's copy buttons. Rust writes the link to
+   * the clipboard; the toast says when it expires and who may use it. */
+  async copyInvite(fresh = false, discord = false) {
     try {
-      await navigator.clipboard.writeText(this.ticket);
-    } catch {
-      this.toast("Could not copy the ticket to the clipboard.");
-      return;
+      const c = await api.copyInvite($state.snapshot(this.linkSettings), fresh, discord);
+      this.toast(copiedText(c, clock), "info");
+    } catch (e) {
+      this.#fail(e);
     }
-    this.copied = true;
-    setTimeout(() => (this.copied = false), 2000);
+  }
+  async copyInviteAgain(id: number, discord = false) {
+    try {
+      this.toast(copiedText(await api.copyInviteAgain(id, discord), clock), "info");
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
+  revokeInvite = (id: number) => api.revokeInvite(id).catch(this.#fail);
+  revokeAllInvites = () => api.revokeAllInvites().catch(this.#fail);
+  setInviteApproval = (id: number, approval: boolean) => api.setInviteApproval(id, approval).catch(this.#fail);
+  async forgetKnown() {
+    try {
+      await api.forgetKnown();
+      this.toast("AudioMosh forgot every device you let in. They will ask again.", "info");
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
+  /** Card buttons ignore clicks for a moment after the cards change, so nothing swaps under the
+   * pointer. Each names its knock's id, so a knock that was replaced is never let in by it. */
+  admitKnock(id: number) {
+    if (tooSoon(this.#cardsAt, Date.now())) return;
+    void api.admitKnock(id).catch(this.#fail);
+  }
+  denyKnock(id: number) {
+    if (tooSoon(this.#cardsAt, Date.now())) return;
+    void api.denyKnock(id).catch(this.#fail);
+  }
+  turnOffKnockLink(invite: number) {
+    if (tooSoon(this.#cardsAt, Date.now())) return;
+    void this.revokeInvite(invite);
   }
 
   async intent(i: Intent) {

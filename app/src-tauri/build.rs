@@ -14,6 +14,16 @@ const COMMANDS: &[&str] = &[
     "choose_invite",
     "forget_invite",
     "before_relaunch",
+    "cancel_join",
+    "copy_invite",
+    "copy_invite_again",
+    "revoke_invite",
+    "revoke_all_invites",
+    "set_invite_approval",
+    "admit_knock",
+    "deny_knock",
+    "forget_known",
+    "invite_gate",
     "leave_room",
     "share",
     "stop_share",
@@ -41,6 +51,7 @@ const COMMANDS: &[&str] = &[
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.
     "e2e_report",
+    "e2e_invite_link",
 ];
 
 fn main() {

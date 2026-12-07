@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
-use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::invite::{InvitePolicy, InviteStatus};
+use mosh_core::ids::{MemberIdx, PeerId, SourceId};
+#[cfg(test)]
+use mosh_core::invite::InvitePolicy;
+use mosh_core::invite::fingerprint;
 use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
@@ -39,8 +41,6 @@ fn err(e: impl std::fmt::Display) -> String {
 
 pub struct Active {
     session: Arc<Session>,
-    /// The ticket this room was hosted or joined with, so a reloaded UI can show it again.
-    ticket: String,
     /// Serializes `share` and `stop_share`, so two shares never pick the same source id.
     share_lock: Arc<Mutex<()>>,
     /// Pauses or mutes each shared app while someone else holds the stage.
@@ -57,6 +57,10 @@ struct Fetching {
 
 #[derive(Default)]
 pub struct AppState(Mutex<Option<Active>>);
+
+pub(crate) async fn current_session(state: &AppState) -> Res<Arc<Session>> {
+    Ok(current(state).await?.0)
+}
 
 async fn current(state: &AppState) -> Res<(Arc<Session>, Arc<Mutex<()>>)> {
     let g = state.0.lock().await;
@@ -206,9 +210,10 @@ pub async fn list_output_devices() -> Res<Vec<String>> {
     blocking(playback::list_output_devices).await?.map_err(err)
 }
 
+/// A room the app entered. No ticket: only the host's invite panel makes links, and those go
+/// to the clipboard from Rust.
 #[derive(Serialize)]
 pub struct Joined {
-    ticket: String,
     room: RoomView,
 }
 
@@ -237,7 +242,6 @@ async fn enter(
     app: &AppHandle,
     slot: &mut Option<Active>,
     room: Room,
-    ticket: String,
     device: Option<String>,
 ) -> Res<Joined> {
     let out = output(device)?;
@@ -253,46 +257,48 @@ async fn enter(
     app.state::<crate::invite_link::Links>().clear();
     *slot = Some(Active {
         session,
-        ticket: ticket.clone(),
         share_lock: Arc::default(),
         handoff,
         tasks,
         fetch: None,
     });
-    Ok(Joined { ticket, room })
+    Ok(Joined { room })
 }
 
+/// Opens a room with no invite. The host makes links with **Copy invite link**.
 #[tauri::command]
 pub async fn host_room(
     app: AppHandle,
     state: State<'_, AppState>,
+    joining: State<'_, Joining>,
     name: String,
     output: Option<String>,
 ) -> Res<Joined> {
     let name = self::name(&name)?;
+    if joining.pending() {
+        return Err("Stop joining first.".into());
+    }
     let mut slot = state.0.lock().await;
     if slot.is_some() {
         return Err("You are already in a room.".into());
     }
     let room = Room::host(endpoint(&app).await?, name).await.map_err(err)?;
-    // Until the invite panel lands, the room has one invite with no expiry and no approval, as
-    // strong as the ticket it replaces.
-    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.map_err(err)?;
-    enter(&app, &mut slot, room, ticket.to_string(), output).await
+    enter(&app, &mut slot, room, output).await
 }
 
 #[tauri::command]
 pub async fn join_room(
     app: AppHandle,
     state: State<'_, AppState>,
+    joining: State<'_, Joining>,
     ticket: String,
     name: String,
     output: Option<String>,
-) -> Res<Joined> {
+) -> Result<Joined, JoinFailed> {
     let name = self::name(&name)?;
     // A fixed message, so no part of the ticket, which carries the invite, reaches the UI.
     let parsed = parse_invite(&ticket).map_err(|e| e.to_string())?;
-    join(&app, &state, &parsed, name, output).await
+    join(&app, &state, &joining, &parsed, name, output).await
 }
 
 /// Joins with the invite a link brought, if `id` still names the pending one. The ticket never
@@ -301,51 +307,91 @@ pub async fn join_room(
 pub async fn join_invite(
     app: AppHandle,
     state: State<'_, AppState>,
+    joining: State<'_, Joining>,
     links: State<'_, crate::invite_link::Links>,
     id: u64,
     name: String,
     output: Option<String>,
-) -> Res<Joined> {
+) -> Result<Joined, JoinFailed> {
     let name = self::name(&name)?;
     let ticket = crate::invite_link::ticket(&links, id)?;
-    join(&app, &state, &ticket, name, output).await
+    join(&app, &state, &joining, &ticket, name, output).await
 }
 
+/// Stops the join that is connecting or knocking. The host drops the knock at once.
+#[tauri::command]
+pub fn cancel_join(joining: State<'_, Joining>) {
+    joining.cancel();
+}
+
+/// What the lobby shows while the host decides: this device's code, for the host to compare.
+#[derive(Serialize, Clone)]
+struct Knocking {
+    device: String,
+}
+
+/// Connects, and knocks if the host asks first, without the room slot: Leave and Quit stay
+/// responsive through a 2-minute knock. The join takes the slot when the host welcomes it.
 async fn join(
     app: &AppHandle,
     state: &AppState,
+    joining: &Joining,
     ticket: &mosh_engine::RoomTicket,
     name: String,
     output: Option<String>,
-) -> Res<Joined> {
-    let mut slot = state.0.lock().await;
-    if slot.is_some() {
-        return Err("You are already in a room.".into());
+) -> Result<Joined, JoinFailed> {
+    let (id, mut cancelled) = joining.start()?;
+    let _unregister = Unregister(joining, id);
+    // A room the user gave up on holds the slot while it closes. Cancel still wins meanwhile.
+    if or_cancel(state.0.lock(), &mut cancelled).await?.is_some() {
+        return Err(String::from("You are already in a room.").into());
     }
-    let room = join_unless_knocking(endpoint(app).await?, ticket, name).await?;
-    // Only the host invites, so a guest keeps no ticket and shows no invite button.
-    enter(app, &mut slot, room, String::new(), output).await
+    let endpoint = endpoint(app).await?;
+    let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
+    let on_knock = move || {
+        let _ = app.emit("room://knocking", Knocking { device });
+    };
+    let room = join_or_cancel(endpoint, ticket, name, on_knock, cancelled).await?;
+    // The slot stays locked while a room the user gave up on closes, so Quit, which takes the
+    // lock next, waits for its goodbye.
+    let mut slot = state.0.lock().await;
+    // A cancel that crossed the host's welcome wins: the user has already gone back.
+    if !joining.is(id) || slot.is_some() {
+        room.leave().await;
+        return Err(String::from(CANCELLED).into());
+    }
+    match open_pending(joining, id, enter(app, &mut slot, room, output)).await? {
+        Some(joined) => Ok(joined),
+        None => {
+            if let Some(a) = slot.take() {
+                close_active(a).await;
+            }
+            Err(String::from(CANCELLED).into())
+        }
+    }
 }
 
-/// Until the invite panel lands, no AudioMosh host can let anyone in by hand.
-const MUST_KNOCK: &str =
-    "The host has to let you in, and this version of AudioMosh cannot ask yet.";
-
-/// Joins, or gives up once the host puts us in its waiting list. Waiting there would hold the
-/// room slot, and Leave with it, until the knock times out.
-async fn join_unless_knocking(
-    endpoint: mosh_engine::Endpoint,
-    ticket: &mosh_engine::RoomTicket,
-    name: String,
-) -> Res<Room> {
-    let (knocking, knocked) = oneshot::channel();
+/// Waits for `wait` unless the join is cancelled first.
+async fn or_cancel<T>(
+    wait: impl std::future::Future<Output = T>,
+    cancelled: &mut oneshot::Receiver<()>,
+) -> Res<T> {
     tokio::select! {
-        joined = Room::join_knocking(endpoint, ticket, name, Some(knocking)) => {
-            joined.map_err(join_error)
-        }
-        // Dropping the join closes its endpoint, which takes the knock away.
-        Ok(()) = knocked => Err(MUST_KNOCK.into()),
+        biased;
+        _ = cancelled => Err(CANCELLED.into()),
+        v = wait => Ok(v),
     }
+}
+
+/// Opens the room while join `id` still counts as pending, so Cancel, Leave or Quit while it
+/// opens still win: then it returns `None`, and the caller closes what `open` made.
+async fn open_pending<T>(
+    joining: &Joining,
+    id: u64,
+    open: impl std::future::Future<Output = Res<T>>,
+) -> Res<Option<T>> {
+    let opened = open.await?;
+    Ok(joining.finish(id).then_some(opened))
 }
 
 /// A refusal from the host reads as the app's sentence for it. Other errors already end in one
@@ -354,6 +400,126 @@ fn join_error(e: anyhow::Error) -> String {
     match e.downcast_ref::<Reject>() {
         Some(r) => reject_text(r),
         None => err(e),
+    }
+}
+
+/// A join command's error. `knock_again` is set when the host let the knock time out, so the
+/// lobby offers to knock again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinFailed {
+    pub message: String,
+    pub knock_again: bool,
+}
+
+impl From<String> for JoinFailed {
+    fn from(message: String) -> Self {
+        JoinFailed {
+            message,
+            knock_again: false,
+        }
+    }
+}
+
+const CANCELLED: &str = "You stopped joining.";
+
+/// The one join that may be connecting or knocking. It holds no room slot until the host
+/// welcomes it, so Leave, Quit and an update can cancel it while it waits.
+#[derive(Default)]
+pub struct Joining {
+    next: AtomicU64,
+    pending: std::sync::Mutex<Option<(u64, oneshot::Sender<()>)>>,
+}
+
+impl Joining {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(u64, oneshot::Sender<()>)>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts the one pending join, or refuses a second.
+    pub fn start(&self) -> Res<(u64, oneshot::Receiver<()>)> {
+        let mut slot = self.slot();
+        if slot.is_some() {
+            return Err("You are already joining a room.".into());
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (cancel, cancelled) = oneshot::channel();
+        *slot = Some((id, cancel));
+        Ok((id, cancelled))
+    }
+
+    /// Whether `id` is the pending join, not yet cancelled.
+    pub fn is(&self, id: u64) -> bool {
+        self.slot().as_ref().is_some_and(|(p, _)| *p == id)
+    }
+
+    /// Ends the pending join `id` once its room is open. False when it was cancelled.
+    pub fn finish(&self, id: u64) -> bool {
+        let mut slot = self.slot();
+        if slot.as_ref().is_some_and(|(p, _)| *p == id) {
+            *slot = None;
+            return true;
+        }
+        false
+    }
+
+    /// Cancels the pending join, if there is one.
+    pub fn cancel(&self) -> bool {
+        match self.slot().take() {
+            Some((_, cancel)) => {
+                let _ = cancel.send(());
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.slot().is_some()
+    }
+}
+
+/// Ends the pending join `id` when the join gives up, whichever way it leaves.
+struct Unregister<'a>(&'a Joining, u64);
+
+impl Drop for Unregister<'_> {
+    fn drop(&mut self) {
+        self.0.finish(self.1);
+    }
+}
+
+/// Joins through `ticket`, calling `on_knock` once the host puts the join in its waiting list,
+/// until `cancel` fires. Dropping the join closes its endpoint, so the host drops the knock at
+/// once.
+async fn join_or_cancel(
+    endpoint: mosh_engine::Endpoint,
+    ticket: &mosh_engine::RoomTicket,
+    name: String,
+    on_knock: impl FnOnce(),
+    mut cancel: oneshot::Receiver<()>,
+) -> Result<Room, JoinFailed> {
+    let (knocking, mut knocked) = oneshot::channel();
+    let join = Room::join_knocking(endpoint, ticket, name, Some(knocking));
+    tokio::pin!(join);
+    let mut on_knock = Some(on_knock);
+    loop {
+        tokio::select! {
+            joined = &mut join => return joined.map_err(join_failed),
+            Ok(()) = &mut knocked, if on_knock.is_some() => {
+                if let Some(f) = on_knock.take() {
+                    f();
+                }
+            }
+            // Dropping the join closes its endpoint, which takes the knock away.
+            _ = &mut cancel => return Err(CANCELLED.to_owned().into()),
+        }
+    }
+}
+
+fn join_failed(e: anyhow::Error) -> JoinFailed {
+    JoinFailed {
+        knock_again: matches!(e.downcast_ref::<Reject>(), Some(Reject::KnockTimeout)),
+        message: join_error(e),
     }
 }
 
@@ -383,7 +549,6 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
     let s = &a.session;
     Ok(Some(Resumed {
         joined: Joined {
-            ticket: a.ticket.clone(),
             room: room_view(&s.room().state().borrow(), s.room().me()),
         },
         listen: s.listening().into(),
@@ -431,19 +596,15 @@ pub async fn leave_room(
     state: State<'_, AppState>,
     end_for_everyone: Option<bool>,
 ) -> Res<()> {
+    app.state::<Joining>().cancel();
     if end_for_everyone == Some(true)
         && let Some(a) = state.0.lock().await.as_ref()
     {
         a.session.room().end_on_leave(true);
     }
+    // The page goes to the lobby itself once this returns. An event here could arrive after the
+    // page had entered a newer room, and send that room to the lobby.
     close_room(&state).await;
-    let _ = app.emit(
-        "room://ended",
-        Ended {
-            reason: "left",
-            detail: String::new(),
-        },
-    );
     Ok(())
 }
 
@@ -480,32 +641,11 @@ struct HostChanged {
     to_me: bool,
     /// The old host vanished instead of handing the room on.
     lost: bool,
-    /// The new host's invite when this member took over, else empty: only the host invites.
-    ticket: String,
 }
 
-/// The host's newest live open invite, or a new one. Two host changes in a row both reach this
-/// member as host, and the second must not leave the first one's invite behind.
-async fn open_invite(room: &Room) -> Option<String> {
-    let live = room.gate().and_then(|g| {
-        let v = g.borrow();
-        let i = v.invites.iter().rev();
-        i.filter(|i| i.status == InviteStatus::Live && !i.approval && i.expires_ms.is_none())
-            .find(|i| i.max_uses.is_none())
-            .map(|i| i.id)
-    });
-    if let Some(id) = live
-        && let Ok(Some(ticket)) = room.invite_link(id).await
-    {
-        return Some(ticket.to_string());
-    }
-    let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.ok()?;
-    Some(ticket.to_string())
-}
-
-/// Tells the UI who hosts now. Invites die with the host that made them, so only a member
-/// that took over has one: until the invite panel lands, it makes one as `host_room` does.
-async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
+/// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
+/// over starts with none and makes its own from the header.
+fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
     let room = session.room();
     let (to, to_me) = {
         let s = room.state();
@@ -513,16 +653,6 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<Stri
         let to = s.members.get(&s.host).map(|m| m.name.clone());
         (to.unwrap_or_default(), s.host == room.me())
     };
-    let ticket = match to_me {
-        true => open_invite(room).await.unwrap_or_default(),
-        false => String::new(),
-    };
-    let state = app.state::<AppState>();
-    if let Some(a) = state.0.lock().await.as_mut()
-        && Arc::ptr_eq(&a.session, session)
-    {
-        a.ticket = ticket.clone();
-    }
     let _ = app.emit(
         "room://host-changed",
         HostChanged {
@@ -530,7 +660,6 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<Stri
             to,
             to_me,
             lost,
-            ticket,
         },
     );
 }
@@ -571,7 +700,7 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
                         );
                     }
                     Some(RoomEvent::HostChanged { from, lost }) => {
-                        host_changed(&app, &session, from, lost).await;
+                        host_changed(&app, &session, from, lost);
                     }
                     Some(RoomEvent::Reconnecting) => {
                         let _ = app.emit("room://reconnecting", true);
@@ -621,7 +750,8 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
             }
         }
     });
-    vec![state, events, stopped]
+    let gate = spawn(crate::invites::follow(app.clone(), session.clone()));
+    vec![state, events, stopped, gate]
 }
 
 #[derive(Deserialize)]
@@ -1127,9 +1257,7 @@ pub async fn stats(state: State<'_, AppState>) -> Res<StatsView> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_join_the_host_must_approve_gives_up_and_takes_its_knock_away() {
-        let ep = || bind(mosh_engine::SecretKey::generate(), Relays::Disabled);
+    async fn ask_host() -> (Room, mosh_engine::RoomTicket) {
         let host = Room::host(ep().await.unwrap(), "host".into())
             .await
             .unwrap();
@@ -1138,22 +1266,129 @@ mod tests {
             ..InvitePolicy::OPEN
         };
         let (_, ticket) = host.invite(ask, None).await.unwrap();
-        let joined = tokio::time::timeout(
-            Duration::from_secs(5),
-            join_unless_knocking(ep().await.unwrap(), &ticket, "ann".into()),
-        )
+        (host, ticket)
+    }
+
+    async fn ep() -> anyhow::Result<mosh_engine::Endpoint> {
+        bind(mosh_engine::SecretKey::generate(), Relays::Disabled).await
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn one_join_at_a_time_and_a_cancel_reaches_it() {
+        let j = Joining::default();
+        let (a, mut heard) = j.start().unwrap();
+        assert!(j.start().is_err(), "a second join");
+        assert!(j.cancel());
+        assert!(heard.try_recv().is_ok(), "the join hears the cancel");
+        assert!(!j.cancel(), "nothing left to cancel");
+        assert!(!j.finish(a), "a cancelled join does not enter the room");
+        let (b, _heard) = j.start().unwrap();
+        assert_ne!(a, b);
+        assert!(!j.finish(a), "the old join cannot end the new one");
+        assert!(j.start().is_err(), "the new one is still pending");
+        assert!(j.finish(b));
+        assert!(j.start().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_room_opens_still_wins() {
+        let j = Joining::default();
+        let (id, _heard) = j.start().unwrap();
+        assert!(j.is(id));
+        // The host's welcome came, and Cancel lands while the room opens.
+        let opened = open_pending(&j, id, async {
+            assert!(j.cancel(), "the join is still pending while it opens");
+            Ok("room")
+        })
         .await
-        .expect("the join waited for the host");
-        assert_eq!(joined.err().as_deref(), Some(MUST_KNOCK));
-        let mut gate = host.gate().unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            gate.wait_for(|g| g.knocks.is_empty()),
-        )
-        .await
-        .expect("the knock stayed")
         .unwrap();
+        assert_eq!(opened, None, "the caller must close the room");
+        let (id, _heard) = j.start().unwrap();
+        let opened = open_pending(&j, id, async { Ok("room") }).await.unwrap();
+        assert_eq!(opened, Some("room"));
+        assert!(!j.cancel(), "a Cancel after the room opened finds nothing");
+        let (id, _heard) = j.start().unwrap();
+        let failed = open_pending(&j, id, async { Err::<(), _>("no output".to_string()) }).await;
+        assert!(failed.is_err());
+        assert!(
+            j.is(id),
+            "the caller's guard ends a join that failed to open"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_last_room_still_closes_wins() {
+        let j = Joining::default();
+        let slot = tokio::sync::Mutex::new(());
+        let (_, mut cancelled) = j.start().unwrap();
+        // A room the user gave up on holds the slot while it says goodbye.
+        let closing = slot.lock().await;
+        let waited = async { or_cancel(slot.lock(), &mut cancelled).await.map(drop) };
+        let cancel = async {
+            tokio::task::yield_now().await;
+            assert!(j.cancel(), "the join is pending while it waits");
+        };
+        let (waited, ()) = tokio::join!(waited, cancel);
+        assert_eq!(waited, Err(CANCELLED.to_string()));
+        drop(closing);
+        let (_, mut cancelled) = j.start().unwrap();
+        assert!(or_cancel(slot.lock(), &mut cancelled).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_knocking_join_says_so_and_a_cancel_takes_the_knock_away() {
+        let (host, ticket) = ask_host().await;
+        let (knocked_tx, knocked) = oneshot::channel();
+        let (cancel, cancelled) = oneshot::channel();
+        let join = tokio::spawn(async move {
+            let on_knock = move || {
+                let _ = knocked_tx.send(());
+            };
+            let ep = ep().await.unwrap();
+            join_or_cancel(ep, &ticket, "ann".into(), on_knock, cancelled)
+                .await
+                .map(|_| ())
+        });
+        tokio::time::timeout(WAIT, knocked)
+            .await
+            .expect("never told it was knocking")
+            .unwrap();
+        let mut gate = host.gate().unwrap();
+        assert_eq!(gate.borrow().knocks.len(), 1);
+        cancel.send(()).unwrap();
+        let joined = tokio::time::timeout(WAIT, join).await.unwrap().unwrap();
+        assert_eq!(joined.unwrap_err().message, CANCELLED);
+        tokio::time::timeout(WAIT, gate.wait_for(|g| g.knocks.is_empty()))
+            .await
+            .expect("the knock stayed")
+            .unwrap();
         assert_eq!(host.state().borrow().members.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_admitted_knock_joins() {
+        let (host, ticket) = ask_host().await;
+        let (_cancel, cancelled) = oneshot::channel();
+        let join = tokio::spawn(async move {
+            let ep = ep().await.unwrap();
+            join_or_cancel(ep, &ticket, "ann".into(), || {}, cancelled).await
+        });
+        let mut gate = host.gate().unwrap();
+        let knock = tokio::time::timeout(WAIT, gate.wait_for(|g| !g.knocks.is_empty()))
+            .await
+            .expect("no knock")
+            .unwrap()
+            .knocks[0]
+            .id;
+        host.admit(knock).unwrap();
+        let room = tokio::time::timeout(WAIT, join)
+            .await
+            .expect("the join never ended")
+            .unwrap()
+            .expect("admitted");
+        assert_eq!(room.state().borrow().members.len(), 2);
     }
 
     #[test]
@@ -1339,7 +1574,6 @@ mod tests {
         );
         *state.0.lock().await = Some(Active {
             session: Arc::new(session),
-            ticket: String::new(),
             share_lock: Arc::default(),
             handoff: Arc::new(handoff),
             tasks: Vec::new(),

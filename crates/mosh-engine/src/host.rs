@@ -93,6 +93,9 @@ pub struct GateView {
     /// The devices the host admitted by hand, in this room or an earlier one, for the app to
     /// save.
     pub known: Vec<PeerId>,
+    /// Set in every view a live host publishes. The empty view left when hosting ends has it
+    /// unset, so the app never saves that view's empty `known` as the host's list.
+    pub hosting: bool,
 }
 
 /// A connection whose `Hello` passed the door list, handed to the actor.
@@ -161,6 +164,8 @@ pub(crate) enum HostCmd {
     Invite {
         policy: InvitePolicy,
         label: Option<String>,
+        /// Hand out the newest live invite with these settings when it has life left.
+        reuse: bool,
         reply: oneshot::Sender<Result<(InviteId, RoomTicket), InviteError>>,
     },
     InviteLink {
@@ -175,7 +180,11 @@ pub(crate) enum HostCmd {
     },
     Admit(KnockId),
     Deny(KnockId),
-    SetKnown(Vec<PeerId>),
+    /// `done` fires once the gate view shows the list.
+    SetKnown {
+        devices: Vec<PeerId>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 /// A member whose grace ran out, kept for probing.
@@ -592,6 +601,7 @@ impl Actor {
             invites: self.gate.invites((self.clock)()),
             knocks: self.gate.knocks().to_vec(),
             known: self.gate.known(),
+            hosting: true,
         };
         self.gate_view
             .send_if_modified(|v| replace_if_changed(v, view));
@@ -639,8 +649,19 @@ impl Actor {
             HostCmd::Invite {
                 policy,
                 label,
+                reuse,
                 reply,
             } => {
+                let now = (self.clock)();
+                let reused = reuse
+                    .then(|| self.gate.reusable(policy, label.as_deref(), now))
+                    .flatten()
+                    .and_then(|id| Some((id, self.gate.token(id, now)?)));
+                if let Some((id, token)) = reused {
+                    let _ =
+                        reply.send(Ok((id, RoomTicket::for_host(&self.endpoint.addr(), token))));
+                    return;
+                }
                 // Followers dial a new host with the all-zero token, so no invite ever has it.
                 let token = loop {
                     let t: [u8; 16] = rand::random();
@@ -688,9 +709,11 @@ impl Actor {
                 }
                 self.gate_dirty = true;
             }
-            HostCmd::SetKnown(devices) => {
+            HostCmd::SetKnown { devices, done } => {
                 self.gate.set_known(devices);
                 self.gate_dirty = true;
+                self.publish_gate();
+                let _ = done.send(());
             }
             HostCmd::Intent {
                 who,

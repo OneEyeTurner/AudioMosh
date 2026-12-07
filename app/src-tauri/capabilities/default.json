@@ -23,6 +23,16 @@
     "allow-choose-invite",
     "allow-forget-invite",
     "allow-before-relaunch",
+    "allow-cancel-join",
+    "allow-copy-invite",
+    "allow-copy-invite-again",
+    "allow-revoke-invite",
+    "allow-revoke-all-invites",
+    "allow-set-invite-approval",
+    "allow-admit-knock",
+    "allow-deny-knock",
+    "allow-forget-known",
+    "allow-invite-gate",
     "allow-leave-room",
     "allow-share",
     "allow-stop-share",
@@ -50,6 +60,7 @@
     "dialog:allow-open",
     "updater:default",
     "process:allow-restart",
-    "allow-e2e-report"
+    "allow-e2e-report",
+    "allow-e2e-invite-link"
   ]
 }

@@ -312,6 +312,13 @@ fn take_marker(p: &Path) -> bool {
     fresh
 }
 
+/// Whether this build is AudioMosh Dev, whose links open the page with `?dev`.
+pub fn is_dev<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app_schemes(app)
+        .iter()
+        .any(|s| s == mosh_engine::DEV_SCHEME)
+}
+
 fn app_schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     let plugins = serde_json::to_value(&app.config().plugins).unwrap_or_default();
     schemes(&plugins)
