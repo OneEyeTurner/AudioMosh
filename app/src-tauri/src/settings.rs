@@ -203,7 +203,7 @@ pub fn parse(text: &str) -> Option<Settings> {
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
         discord_presence: field(&obj, "discordPresence", |_: &bool| true)
             .unwrap_or(d.discord_presence),
-        discord_join: d.discord_join,
+        discord_join: field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
     })
 }
 

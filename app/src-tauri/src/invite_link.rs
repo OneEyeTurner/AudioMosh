@@ -51,14 +51,13 @@ pub fn link_in_args<'a>(args: &'a [String], schemes: &[String]) -> Option<&'a st
 /// The scheme Discord opens the app with, to join a friend who let Discord friends ask to join.
 /// Both builds register it, and the one registered last wins.
 pub fn discord_scheme() -> String {
-    String::new()
+    format!("discord-{}", crate::presence::DISCORD_APP_ID)
 }
 
 /// Whether `link` is Discord opening the app to join a friend. Such a link carries nothing: the
 /// friend's join code comes over Discord's own connection, once the app asks for it.
 pub fn is_discord_link(link: &str) -> bool {
-    let _ = link;
-    false
+    has_scheme(link, &[discord_scheme()])
 }
 
 /// Whether `s` is a URL with one of `schemes`, in either case.
@@ -139,17 +138,7 @@ pub struct Inbox {
 impl Inbox {
     /// Takes a ticket that Discord handed over, as [`Inbox::receive`] takes a link.
     pub fn receive_ticket(&mut self, ticket: RoomTicket, now_ms: u64, wall_ms: u64) -> Arrived {
-        let _ = (ticket, now_ms, wall_ms);
-        Arrived::Invalid
-    }
-
-    /// Takes a link. It never replaces the pending invite: a second link is offered, and a third
-    /// replaces only the offer, whose new id makes a choice aimed at the old one fail.
-    pub fn receive(&mut self, link: &str, now_ms: u64, wall_ms: u64) -> Arrived {
         self.lapse(now_ms);
-        let Ok(ticket) = parse_invite(link) else {
-            return Arrived::Invalid;
-        };
         let text = ticket.to_string();
         let same = |i: &Option<Invite>| i.as_ref().is_some_and(|i| i.ticket.to_string() == text);
         if same(&self.pending) || same(&self.offered) {
@@ -169,6 +158,16 @@ impl Inbox {
         } else {
             self.offered = Some(invite);
             Arrived::Offered
+        }
+    }
+
+    /// Takes a link. It never replaces the pending invite: a second link is offered, and a third
+    /// replaces only the offer, whose new id makes a choice aimed at the old one fail.
+    pub fn receive(&mut self, link: &str, now_ms: u64, wall_ms: u64) -> Arrived {
+        self.lapse(now_ms);
+        match parse_invite(link) {
+            Ok(ticket) => self.receive_ticket(ticket, now_ms, wall_ms),
+            Err(_) => Arrived::Invalid,
         }
     }
 
@@ -346,8 +345,25 @@ fn app_schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
 /// A second instance's arguments.
 pub fn from_args<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
     if let Some(link) = link_in_args(args, &app_schemes(app)) {
-        arrive(app, link);
+        opened(app, link);
     }
+}
+
+/// A link with one of this app's schemes. Discord's carries nothing: the app asks Discord for the
+/// friend's join code instead.
+fn opened<R: Runtime>(app: &AppHandle<R>, link: &str) {
+    if is_discord_link(link) {
+        if let Some(p) = app.try_state::<crate::presence::Presence>() {
+            p.listen();
+        }
+        return;
+    }
+    arrive(app, |i, now, wall| i.receive(link, now, wall));
+}
+
+/// A friend's room the user chose in Discord: it fills the join form as a link does.
+pub fn from_discord<R: Runtime>(app: &AppHandle<R>, ticket: RoomTicket) {
+    arrive(app, |i, now, wall| i.receive_ticket(ticket, now, wall));
 }
 
 /// This process's own arguments, unless it is an update's relaunch, which repeats them.
@@ -361,7 +377,7 @@ pub fn from_launch<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
 #[cfg(target_os = "macos")]
 pub fn from_url<R: Runtime>(app: &AppHandle<R>, url: &str) {
     if has_scheme(url, &app_schemes(app)) {
-        arrive(app, url);
+        opened(app, url);
     }
 }
 
@@ -372,11 +388,11 @@ struct LinkEvent {
     inbox: InboxView,
 }
 
-fn arrive<R: Runtime>(app: &AppHandle<R>, link: &str) {
+fn arrive<R: Runtime>(app: &AppHandle<R>, take: impl FnOnce(&mut Inbox, u64, u64) -> Arrived) {
     let links = app.state::<Links>();
     let wall = wall_ms();
     let (arrived, inbox, raise) =
-        links.with(|i, now| (i.receive(link, now, wall), i.view(now), i.raise(now)));
+        links.with(|i, now| (take(i, now, wall), i.view(now), i.raise(now)));
     if raise && let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -535,7 +551,7 @@ mod tests {
             format!("{}://", d.to_uppercase()),
         ] {
             assert!(is_discord_link(&l), "{l}");
-            assert!(link_in_args(&s(&["app", &l]), &[d.clone()]).is_some());
+            assert!(link_in_args(&s(&["app", &l]), std::slice::from_ref(&d)).is_some());
         }
         for l in [
             link(1),

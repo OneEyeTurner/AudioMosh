@@ -54,6 +54,11 @@ impl LinkSettings {
                 "A label is at most {MAX_LABEL_CHARS} characters, with no control characters."
             ));
         }
+        if crate::presence::offer::is_discord_label(label) {
+            return Err(
+                "The label Discord is kept for Discord's Ask to Join. Pick another.".into(),
+            );
+        }
         let policy = InvitePolicy {
             ttl_ms,
             max_uses: self.one_person.then_some(1),
@@ -66,8 +71,16 @@ impl LinkSettings {
 /// Refuses `what` on the invite `id` if it is the one Discord shows: it always asks the host
 /// first, and its code is only for Discord.
 pub fn not_discord(view: &GateView, id: u32, what: &str) -> Res<()> {
-    let _ = (view, id, what);
-    Ok(())
+    let discord = view
+        .invites
+        .iter()
+        .any(|i| i.id.0 == id && crate::presence::offer::is_discord(i));
+    match discord {
+        true => Err(format!(
+            "Discord's invite can't {what}. Turn off \"Let Discord friends ask to join\" instead."
+        )),
+        false => Ok(()),
+    }
 }
 
 /// What goes on the clipboard: the page link, or for Discord a masked link that shows words.
@@ -125,7 +138,7 @@ pub fn gate_ui(view: &GateView, members: &[&str]) -> GateUi {
     let invites = view
         .invites
         .iter()
-        .filter(|i| i.status == InviteStatus::Live)
+        .filter(|i| i.status == InviteStatus::Live && !crate::presence::offer::is_discord(i))
         .map(|i| InviteUi {
             id: i.id.0,
             label: i.label.clone(),
@@ -577,6 +590,7 @@ pub async fn copy_invite_again(
 ) -> Res<CopiedView> {
     let session = hosted(&state).await?;
     let room = session.room();
+    not_discord(&room.gate_watch().borrow(), id, "be copied")?;
     let ticket = room
         .invite_link(InviteId(id))
         .await
@@ -608,6 +622,11 @@ pub async fn revoke_all_invites(state: State<'_, AppState>) -> Res<()> {
 #[tauri::command]
 pub async fn set_invite_approval(state: State<'_, AppState>, id: u32, approval: bool) -> Res<()> {
     let session = hosted(&state).await?;
+    not_discord(
+        &session.room().gate_watch().borrow(),
+        id,
+        "skip your approval",
+    )?;
     session
         .room()
         .set_invite_approval(InviteId(id), approval)

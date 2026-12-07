@@ -25,7 +25,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use activity::{Activity, InRoom};
-use ipc::{Conn, Failure};
+use ipc::{Conn, Event, Failure};
+use mosh_core::invite::InvitePolicy;
+use offer::{Offers, Step};
 
 /// The AudioMosh application id from the Discord Developer Portal. It is a public client id, not
 /// a secret. A build whose id is not a snowflake hides the setting and never starts presence.
@@ -73,9 +75,30 @@ struct Inputs {
     /// "Let Discord friends ask to join".
     ask: bool,
     room: Option<InRoom>,
-    /// Discord opened the app to join a friend: wait for the join code until then.
+    /// When Discord last opened the app to join a friend. The task waits for the join code for
+    /// [`Timing::listen`] from then.
     listen: Option<Instant>,
+    /// Grows each time the offer of a join code turns on, so a follower that missed a quick off
+    /// and on still starts afresh.
+    offer_gen: u64,
     closing: bool,
+}
+
+impl Inputs {
+    /// Whether a host offers Discord friends a join code: both settings are on.
+    fn offering(&self) -> bool {
+        self.enabled && self.ask
+    }
+
+    /// Applies `change`, and counts the offer turning on. True when anything changed.
+    fn set(&mut self, change: impl FnOnce(&mut Self) -> bool) -> bool {
+        let before = self.offering();
+        let changed = change(self);
+        if !before && self.offering() {
+            self.offer_gen = self.offer_gen.wrapping_add(1);
+        }
+        changed
+    }
 }
 
 /// Join codes Discord handed over, kept while the app is busy. More are dropped.
@@ -115,17 +138,20 @@ impl Presence {
     /// The user's setting, "Show AudioMosh on my Discord profile".
     pub fn set_enabled(&self, on: bool) {
         self.tx
-            .send_if_modified(|i| std::mem::replace(&mut i.enabled, on) != on);
+            .send_if_modified(|i| i.set(|i| std::mem::replace(&mut i.enabled, on) != on));
     }
 
     /// The user's setting, "Let Discord friends ask to join".
     pub fn set_ask(&self, on: bool) {
-        let _ = on;
+        self.tx
+            .send_if_modified(|i| i.set(|i| std::mem::replace(&mut i.ask, on) != on));
     }
 
     /// Discord opened the app to join a friend's room. The task connects, even outside a room
     /// and with presence off, and waits for the friend's join code for [`Timing::listen`].
-    pub fn listen(&self) {}
+    pub fn listen(&self) {
+        self.tx.send_modify(|i| i.listen = Some(Instant::now()));
+    }
 
     /// The join codes Discord hands over, once: the app forwards them to its invite inbox.
     pub fn joins(&self) -> Option<mpsc::Receiver<RoomTicket>> {
@@ -177,7 +203,10 @@ impl RoomGuard {
     /// Sets the join code Discord shows for this room while it is the presence's room, or takes
     /// it away with `None`.
     pub fn set_join(&self, code: Option<String>) {
-        let _ = code;
+        self.tx.send_if_modified(|i| match &mut i.room {
+            Some(r) if r.party() == self.party => r.set_join(code),
+            _ => false,
+        });
     }
 }
 
@@ -207,12 +236,85 @@ pub fn follow(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
     })
 }
 
+/// How long the follower waits before it tries again when the room would not make an invite,
+/// as when the host already has the most live links.
+const MINT_RETRY: Duration = Duration::from_secs(30);
+
 async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
-    let _ = offering;
-    let mut rx = room.state();
-    let guard = presence.enter(room.me(), &rx.borrow_and_update());
-    while rx.changed().await.is_ok() {
-        guard.follow(&rx.borrow_and_update());
+    let mut state = room.state();
+    let guard = presence.enter(room.me(), &state.borrow_and_update());
+    let mut inputs = presence.tx.subscribe();
+    let mut gate = room.gate_watch();
+    let start = Instant::now();
+    let now_ms = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mut offers = Offers::default();
+    let mut seen_gen = inputs.borrow().offer_gen;
+    let mut retry_at: Option<Instant> = None;
+    loop {
+        let (offering_on, generation) = {
+            let i = inputs.borrow_and_update();
+            (i.offering(), i.offer_gen)
+        };
+        let want = offering_on && room.is_host();
+        let invites = gate.borrow_and_update().invites.clone();
+        let now = now_ms();
+        let mut steps = Vec::with_capacity(2);
+        // The offer went off and on again since the last look: end the old one first.
+        if generation != seen_gen {
+            seen_gen = generation;
+            retry_at = None;
+            steps.push(offers.step(false, &invites, now, offering.rotate_ms));
+        }
+        // After a failed invite, wait before the next try. Stopping never waits.
+        if !want || retry_at.is_none_or(|t| Instant::now() >= t) {
+            retry_at = None;
+            steps.push(offers.step(want, &invites, now, offering.rotate_ms));
+        }
+        let mut wake = None;
+        for step in steps {
+            match step {
+                Step::Withdraw(ids) => {
+                    guard.set_join(None);
+                    for id in ids {
+                        // Only fails once this member no longer hosts, and the invite died then.
+                        let _ = room.revoke_invite(id);
+                    }
+                }
+                Step::Mint => {
+                    let policy = InvitePolicy {
+                        ttl_ms: Some(offer::TTL_MS),
+                        max_uses: None,
+                        approval: true,
+                    };
+                    match room.invite(policy, Some(offer::DISCORD_LABEL.into())).await {
+                        Ok((id, ticket)) => {
+                            offers.minted(id, now);
+                            guard.set_join(Some(ticket.join_code()));
+                            // The host answers before it publishes the gate. Until the gate lists
+                            // the new invite, the rules would think it gone and make another.
+                            let listed = gate.wait_for(|g| g.invites.iter().any(|i| i.id == id));
+                            let _ = timeout(Duration::from_secs(2), listed).await;
+                            wake = Some(Instant::now());
+                        }
+                        // A code already shown keeps working until its invite expires.
+                        Err(_) => retry_at = Some(Instant::now() + MINT_RETRY),
+                    }
+                }
+                Step::Wait(at) => {
+                    let at = at.map(|ms| start + Duration::from_millis(ms));
+                    wake = wake.or(at);
+                }
+            }
+        }
+        tokio::select! {
+            changed = state.changed() => match changed {
+                Ok(()) => guard.follow(&state.borrow_and_update()),
+                Err(_) => break,
+            },
+            changed = inputs.changed() => if changed.is_err() { break },
+            _ = gate.changed() => {}
+            () = sleep_until_some(wake.or(retry_at)) => {}
+        }
     }
 }
 
@@ -243,6 +345,8 @@ struct Discord<A> {
     conn: Option<Conn>,
     /// What Discord shows from the current connection, as far as this side knows.
     shown: Option<Activity>,
+    /// Whether the current connection asked for friends' join requests.
+    requests: bool,
     /// When the last activity went out, for Discord's rate limit.
     last_set: Option<Instant>,
     /// No connection attempt before this.
@@ -257,19 +361,56 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
         self.next_try = Instant::now() + self.t.retry;
     }
 
+    /// Runs one command on the connection, within [`Timing::op`]. A refusal leaves the connection
+    /// up; anything else drops it.
+    async fn call<F>(&mut self, what: &str, f: F) -> Result<(), ()>
+    where
+        F: AsyncFnOnce(&mut Conn) -> Result<(), Failure>,
+    {
+        let Some(conn) = self.conn.as_mut() else {
+            return Err(());
+        };
+        match timeout(self.t.op, f(conn)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(Failure::Refused(why))) => {
+                debug_note!("Discord refused {what}: {why}");
+                Err(())
+            }
+            Ok(Err(Failure::Lost(why))) => {
+                self.lost(&why);
+                Err(())
+            }
+            Err(_) => {
+                self.lost("Discord did not answer in time");
+                Err(())
+            }
+        }
+    }
+
     /// Moves Discord one step toward `want`: at most one connection attempt and one update.
-    /// Returns when to take the next step, if one is waiting for time to pass.
-    async fn step(&mut self, want: Option<&Activity>) -> Option<Instant> {
-        let Some(want) = want else {
+    /// `listen` keeps a connection up even with nothing to show, to hear a join code. Returns
+    /// when to take the next step, if one is waiting for time to pass.
+    async fn step(&mut self, want: Option<&Activity>, listen: bool) -> Option<Instant> {
+        if want.is_none() && !listen {
             self.clear().await;
             return None;
-        };
+        }
         if self.conn.is_none() {
             if Instant::now() < self.next_try {
                 return Some(self.next_try);
             }
             match ipc::connect(&(self.addrs)(), &self.app_id, self.t.op).await {
-                Ok(c) => self.conn = Some(c),
+                Ok(c) => {
+                    self.conn = Some(c);
+                    self.requests = false;
+                    // First, so a Join clicked while the app runs reaches it.
+                    let joins = self.call("the join subscription", async |c: &mut Conn| {
+                        c.subscribe(ipc::ACTIVITY_JOIN).await
+                    });
+                    if joins.await.is_err() && self.conn.is_none() {
+                        return Some(self.next_try);
+                    }
+                }
                 // No Discord is the usual case. Stay quiet and try again later.
                 Err(_) => {
                     self.next_try = Instant::now() + self.t.retry;
@@ -277,24 +418,50 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
                 }
             }
         }
+        let Some(want) = want else {
+            // Listening only: show nothing, at once.
+            if self.shown.take().is_some() {
+                let _ = self
+                    .call("the clear", async |c: &mut Conn| c.set_activity(None).await)
+                    .await;
+            }
+            return self.conn.is_none().then_some(self.next_try);
+        };
         if self.shown.as_ref() == Some(want) {
             return None;
         }
         let now = Instant::now();
         if let Some(due) = self.last_set.map(|t| t + self.t.gap).filter(|d| *d > now) {
+            // A join code taken away cannot wait out the gap. Hanging up clears the profile at
+            // once, and the next connection shows the rest once the gap has passed.
+            let withdrawn = self.shown.as_ref().is_some_and(|s| s.join().is_some());
+            if withdrawn && want.join().is_none() {
+                debug_note!("hanging up to take the join code away");
+                self.conn = None;
+                self.shown = None;
+                self.next_try = now;
+                return Some(now);
+            }
             return Some(due);
         }
         self.last_set = Some(now);
-        let conn = self.conn.as_mut()?;
-        match timeout(self.t.op, conn.set_activity(Some(want))).await {
-            Ok(Ok(())) => self.shown = Some(want.clone()),
-            // Sending it again would be refused again. The next change tries anew.
-            Ok(Err(Failure::Refused(why))) => {
-                debug_note!("Discord refused the activity: {why}");
-                self.shown = Some(want.clone());
-            }
-            Ok(Err(Failure::Lost(why))) => self.lost(&why),
-            Err(_) => self.lost("Discord did not answer in time"),
+        let sent = self
+            .call("the activity", async |c: &mut Conn| {
+                c.set_activity(Some(want)).await
+            })
+            .await;
+        if self.conn.is_none() {
+            return Some(self.next_try);
+        }
+        // Sending a refused activity again would be refused again. The next change tries anew.
+        self.shown = Some(want.clone());
+        if sent.is_ok() && want.join().is_some() && !self.requests {
+            self.requests = self
+                .call("the join request subscription", async |c: &mut Conn| {
+                    c.subscribe(ipc::ACTIVITY_JOIN_REQUEST).await
+                })
+                .await
+                .is_ok();
         }
         self.conn.is_none().then_some(self.next_try)
     }
@@ -329,6 +496,31 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
             self.lost(&why);
         }
     }
+
+    /// Handles the events Discord sent: a join code goes to the app's inbox, and a friend who
+    /// asks to join is let through to the host's door while Discord shows a join code, else
+    /// turned away. True when a join code arrived.
+    async fn on_events(&mut self, joins: &mpsc::Sender<RoomTicket>) -> bool {
+        let mut joined = false;
+        while let Some(e) = self.conn.as_mut().and_then(Conn::take_event) {
+            match e {
+                Event::Join(ticket) => {
+                    // A full queue drops it: the user clicked Join more often than the app reads.
+                    let _ = joins.try_send(ticket);
+                    joined = true;
+                }
+                Event::JoinRequest(user) => {
+                    let yes = self.shown.as_ref().is_some_and(|a| a.join().is_some());
+                    let _ = self
+                        .call("the answer", async |c: &mut Conn| {
+                            c.answer(&user, yes).await
+                        })
+                        .await;
+                }
+            }
+        }
+        joined
+    }
 }
 
 async fn sleep_until_some(at: Option<Instant>) {
@@ -346,31 +538,48 @@ async fn run(
     t: Timing,
     joins: mpsc::Sender<RoomTicket>,
 ) {
-    let _ = &joins;
     let mut d = Discord {
         app_id,
         addrs,
         t,
         conn: None,
         shown: None,
+        requests: false,
         last_set: None,
         next_try: Instant::now(),
     };
+    // The listen request that a join code already answered.
+    let mut heard: Option<Instant> = None;
     loop {
-        let (want, closing) = {
+        let (want, asked, closing) = {
             let i = rx.borrow_and_update();
-            (
-                activity::activity(i.enabled, i.ask, i.room.as_ref()),
-                i.closing,
-            )
+            let want = activity::activity(i.enabled, i.ask, i.room.as_ref());
+            (want, i.listen, i.closing)
         };
         if closing {
             break;
         }
-        let wake = d.step(want.as_ref()).await;
+        let until = asked
+            .filter(|at| Some(*at) != heard)
+            .map(|at| at + t.listen)
+            .filter(|end| Instant::now() < *end);
+        let mut wake = d.step(want.as_ref(), until.is_some()).await;
+        if d.on_events(&joins).await {
+            heard = asked;
+            wake = Some(Instant::now());
+        }
+        let wake = match (wake, until) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         tokio::select! {
             changed = rx.changed() => if changed.is_err() { break },
-            f = d.next_frame() => d.on_frame(f).await,
+            f = d.next_frame() => {
+                d.on_frame(f).await;
+                if d.on_events(&joins).await {
+                    heard = asked;
+                }
+            }
             () = sleep_until_some(wake) => {}
         }
     }
@@ -625,11 +834,12 @@ mod tests {
     async fn a_host_that_lets_friends_ask_shows_its_code_and_lets_each_friend_knock() {
         let mut server = Server::bind(addr("ask"));
         let p = start(server.addr(), FAST);
-        p.set_enabled(true);
+        // The setting goes on last, so the first activity already carries the code.
         p.set_ask(true);
         let guard = p.enter(HOST, &room(2));
         let (code, _) = code(3);
         guard.set_join(Some(code.clone()));
+        p.set_enabled(true);
         let mut peer = connected(&mut server).await;
         let shown = peer.activity().await;
         assert_eq!(shown["secrets"]["join"], code.as_str());
@@ -663,10 +873,10 @@ mod tests {
     async fn a_friend_who_asks_once_the_code_is_gone_is_turned_away() {
         let mut server = Server::bind(addr("late-ask"));
         let p = start(server.addr(), FAST);
-        p.set_enabled(true);
         p.set_ask(true);
         let guard = p.enter(HOST, &room(2));
         guard.set_join(Some(code(4).0));
+        p.set_enabled(true);
         let mut peer = connected(&mut server).await;
         peer.activity().await;
         peer.command().await;
@@ -715,7 +925,7 @@ mod tests {
         let mut joins = p.joins().unwrap();
         p.listen();
         let mut peer = connected(&mut server).await;
-        let full = code(7).1.to_string();
+        let full = ipc::tests::full_ticket(&code(7).1);
         peer.dispatch(ipc::ACTIVITY_JOIN, serde_json::json!({ "secret": full }))
             .await;
         // The window ends and the app hangs up, with nothing for the inbox.

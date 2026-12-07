@@ -49,3 +49,27 @@ async fn audio_flows_between_guests_through_the_n0_relays() {
             .is_err()
     );
 }
+
+/// A join code, the ticket Discord carries, has no address: the guest finds the host by its id
+/// through the n0 address lookup that the host publishes to.
+#[tokio::test]
+#[ignore = "needs the internet and the n0 address lookup"]
+async fn a_join_code_finds_the_host_by_its_id_alone() {
+    let ep = |_| async { bind(SecretKey::generate(), Relays::Default).await.unwrap() };
+    let host = Room::host(ep(0).await, "host".into()).await.unwrap();
+    let (_, ticket) = host.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let code = mosh_engine::parse_join_code(&ticket.join_code()).unwrap();
+    assert!(code.addr.addrs.is_empty());
+    // The host publishes its address a moment after it binds.
+    let joined = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            match Room::join(ep(1).await, &code, "a".into()).await {
+                Ok(room) => return room,
+                Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
+            }
+        }
+    })
+    .await
+    .expect("never found the host by its id");
+    assert_eq!(joined.state().borrow().members.len(), 2);
+}

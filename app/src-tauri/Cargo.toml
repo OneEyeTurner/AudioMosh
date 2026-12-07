@@ -37,3 +37,5 @@ tauri-plugin-single-instance = "~2.5"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
+# Tickets with addresses, which a join code must not carry.
+iroh.workspace = true

@@ -118,6 +118,15 @@ fn main() {
                 presence::show(app.handle(), s.discord_presence, s.discord_join);
             }
             app.manage(store);
+            // Friends' rooms the user chose in Discord fill the join form, as links do.
+            if let Some(mut joins) = app.state::<presence::Presence>().joins() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    while let Some(ticket) = joins.recv().await {
+                        invite_link::from_discord(&handle, ticket);
+                    }
+                });
+            }
             app.manage(tools::ManagedTools::open(app.handle()));
             handoff::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.

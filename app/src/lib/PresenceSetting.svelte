@@ -15,9 +15,24 @@
     <span class="help">Friends see that you are in a room and how many people are in it, never the invite, names or songs.</span>
   </span>
 </label>
+<label class="check" class:off={!store.settings.discordPresence}>
+  <input
+    type="checkbox"
+    data-testid="presence-join-toggle"
+    disabled={!store.settings.discordPresence}
+    checked={store.settings.discordJoin}
+    onchange={(e) => void store.saveSettings({ discordJoin: e.currentTarget.checked })}
+  />
+  <span>
+    <span class="setting-label">Let Discord friends ask to join</span>
+    <span class="help">While you host, your profile gets an Ask to Join button. Every friend who uses it still knocks, and you choose Admit or Deny. Turning this off takes the button away at once.</span>
+  </span>
+</label>
 
 <style>
   .check { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; cursor: pointer; }
   .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
   .check > span { display: flex; flex-direction: column; gap: 2px; }
+  .check + .check { margin-top: 12px; }
+  .check.off { opacity: 0.55; cursor: default; }
 </style>

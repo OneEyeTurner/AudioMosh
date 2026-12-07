@@ -8,7 +8,7 @@ With the setting "Show AudioMosh on my Discord profile" on, a member's Discord p
 - the AudioMosh logo
 - a **Get AudioMosh** button that opens the latest release. Discord shows buttons to other people only, never on your own profile.
 
-It never shows the room ticket, the room secret, a node id, an invite, names or track titles, and it has no "Ask to join" button. The setting is off until each member turns it on. `ARCHITECTURE.md` (Discord Rich Presence) has the design.
+It never shows the room ticket, the room secret, an address, names or track titles. The setting is off until each member turns it on. A host can also turn on **Let Discord friends ask to join** (below), which swaps the button for Discord's own **Ask to Join**. `ARCHITECTURE.md` (Discord Rich Presence) has the design.
 
 Presence needs a Discord application. Until its id is in the code, builds hide the setting and never talk to Discord.
 
@@ -27,7 +27,7 @@ Presence needs a Discord application. Until its id is in the code, builds hide t
 
 7. Merge that through a PR. The next AudioMosh Dev build shows the setting, and the next release does too.
 
-The app needs nothing else: no secret, no OAuth, no redirect URL. Leave **Rich Presence Invite Image** empty, because AudioMosh sends no join secret.
+The app needs nothing else: no secret, no OAuth, no redirect URL. **Rich Presence Invite Image** is optional: Discord shows it when someone sends an invite to join in a chat. `docs/discord-logo.png` works there too.
 
 ## Check by hand
 
@@ -38,7 +38,7 @@ Do this on each OS with the Discord desktop app running and signed in. A second 
 3. Have a friend join. Within about 15 s the count reads 2 of 16, and on the friend's profile (with the setting on) "Listening · Live (2 of 16)".
 4. Switch the room to Queue mode. Within about 15 s the state reads "Hosting · Queue".
 5. Ask the friend to check that your profile shows the **Get AudioMosh** button and that it opens the latest release.
-6. Check that nothing on the profile shows the ticket, a name, a song title or an "Ask to join" button.
+6. Check that nothing on the profile shows the ticket, a name or a song title, and, with the next setting off, no **Ask to Join** button.
 7. Turn the setting off. The presence goes within a second or two. Turn it on again, and it comes back.
 8. Leave the room. The presence goes.
 9. Rejoin, then quit Discord and start it again. The presence comes back within about 30 s of Discord finishing its start.
@@ -46,6 +46,34 @@ Do this on each OS with the Discord desktop app running and signed in. A second 
 11. With Discord not running at all, host a room. AudioMosh starts and plays as usual.
 
 Linux: test the Discord `.deb` or `.tar.gz`, and the Flatpak (`com.discordapp.Discord`) if you can. A Snap build is looked for too. The Flatpak socket is found only when the Flatpak shares it in `$XDG_RUNTIME_DIR/app/com.discordapp.Discord/`, as it does by default.
+
+## Let Discord friends ask to join
+
+Off by default, and only while **Show AudioMosh on my Discord profile** is on. While the member hosts, the app makes an invite labelled `Discord` that always asks first, and puts its **join code** on the profile as Discord's join secret. Discord then shows **Ask to Join** instead of **Get AudioMosh**.
+
+1. A friend clicks **Ask to Join** on the host's profile. Discord asks the host's AudioMosh, which says yes at once: the real gate is the knock.
+2. The friend clicks **Join** in Discord. Discord opens their AudioMosh through `discord-1579251998383939636://`, and hands it the join code over its local socket.
+3. The friend's join form fills, as with a link, with the host device's fingerprint, and joins only on their click.
+4. The friend knocks. The host sees a card that says the knock came through `Discord`, and picks **Admit** or **Deny**.
+
+What Discord gets: the join code alone, which is a `mosh2` ticket with the host's id and the invite's token and no IP address or relay (at most 128 characters, Discord's limit). The friend's app finds the host by its id through iroh's address lookup. The code is no room secret: every friend who uses it still knocks, unless the host admitted their device before, as with any ask-first link. It admits new people for 15 minutes, a fresh one replaces it every 10, and the old one keeps working until it expires. Turning the setting off, turning presence off, the room ending or this member no longer hosting takes the code off the profile at once and turns every Discord invite off. If the 15 s rate limit blocks the update, the app hangs up instead, which makes Discord clear the profile, and shows the room again once the gap has passed. **Turn off all links** turns the Discord invite off too, and the app makes no new one until the setting goes off and on. The invite panel never lists the Discord invite, refuses the label `Discord` for other links, and refuses to copy it or to make it skip approval.
+
+**What the local socket can do.** From Discord's own client library (`discord-rpc`), whose protocol the app speaks: `SET_ACTIVITY` takes `secrets.join` (at most 128 bytes) beside a `party` with an id and a size; `SUBSCRIBE` to `ACTIVITY_JOIN` brings the join secret when the user clicks Join on a friend's profile or invite, and to `ACTIVITY_JOIN_REQUEST` brings the user id of a friend who asks; `SEND_ACTIVITY_JOIN_INVITE` and `CLOSE_ACTIVITY_JOIN_REQUEST` answer a request. Discord opens an app that is not running through the scheme `discord-<application id>://`, and hands the secret over only once the app connects and subscribes, so the app waits 60 s for it. No Social SDK is needed for this, as long as Discord still honours join secrets from the local socket; the owner's test below settles that. If **Ask to Join** never shows, the Social SDK is the next step. Not documented: whether Discord shows custom buttons beside a join secret, so the app sends no button while it offers a code.
+
+**The scheme.** Both builds register `discord-1579251998383939636`, and the one installed or started last owns it on Linux, as on Windows and macOS. Release and Dev share the Discord application, so a friend with both gets the join in the one that owns the scheme. A link with that scheme carries nothing, so anyone who opens one only makes the app ask Discord for a join code for a minute.
+
+### Test Ask to Join by hand
+
+You need two Discord accounts that are friends, on two computers (or one computer and a friend). Use AudioMosh Dev on both.
+
+1. On the host, turn on **Show AudioMosh on my Discord profile** and **Let Discord friends ask to join**, then host a room.
+2. On the friend's Discord, open the host's profile. It shows **Ask to Join**, not **Get AudioMosh**. If it shows the button, Discord ignores the join secret: stop and report it.
+3. Click **Ask to Join**. With AudioMosh closed on the friend's computer, Discord shows **Join** after a moment; click it. AudioMosh opens, and the lobby shows "Invite link opened" with a host device fingerprint. Check it against the host's.
+4. Click **Join this room**. The host sees a knock card through `Discord`. Click **Admit**. The friend is in.
+5. Repeat with AudioMosh already open on the friend's computer. The form fills in the open window.
+6. On the host, turn **Let Discord friends ask to join** off. Within a second or two the friend sees **Get AudioMosh** again (or no activity for up to 15 s). A Join clicked from an older Discord message now fails with a turned-off invite.
+7. Turn it on, then click **Turn off all links** in the invite panel. The profile drops **Ask to Join**. It comes back only after the setting goes off and on.
+8. Leave the room. The profile clears.
 
 ## If it does not show
 

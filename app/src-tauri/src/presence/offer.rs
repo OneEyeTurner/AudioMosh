@@ -19,8 +19,7 @@ pub const ROTATE_MS: u64 = 10 * 60_000;
 
 /// Whether `label` is the one kept for Discord's invites, in any case and with spaces around it.
 pub fn is_discord_label(label: &str) -> bool {
-    let _ = label;
-    false
+    label.trim().eq_ignore_ascii_case(DISCORD_LABEL)
 }
 
 /// Whether `invite` is one of the Discord invites.
@@ -58,13 +57,43 @@ impl Offers {
         now_ms: u64,
         rotate_ms: u64,
     ) -> Step {
-        let _ = (want, invites, now_ms, rotate_ms);
-        Step::Wait(None)
+        let live = || {
+            invites
+                .iter()
+                .filter(|i| is_discord(i) && i.status == InviteStatus::Live)
+                .map(|i| i.id)
+                .collect::<Vec<_>>()
+        };
+        if !want {
+            self.stopped = false;
+            let live = live();
+            return match self.current.take().is_some() || !live.is_empty() {
+                true => Step::Withdraw(live),
+                false => Step::Wait(None),
+            };
+        }
+        if self.stopped {
+            return Step::Wait(None);
+        }
+        let Some((id, made)) = self.current else {
+            return Step::Mint;
+        };
+        let rotate_at = made.saturating_add(rotate_ms);
+        match invites.iter().find(|i| i.id == id).map(|i| i.status) {
+            Some(InviteStatus::Revoked) => {
+                self.current = None;
+                self.stopped = true;
+                Step::Withdraw(live())
+            }
+            Some(InviteStatus::Live) if now_ms < rotate_at => Step::Wait(Some(rotate_at)),
+            // Time to rotate, or it expired or was used up, or the gate forgot it.
+            _ => Step::Mint,
+        }
     }
 
     /// The invite `id` was made at `now_ms`, and Discord shows its code from now on.
     pub fn minted(&mut self, id: InviteId, now_ms: u64) {
-        let _ = (id, now_ms);
+        self.current = Some((id, now_ms));
     }
 }
 

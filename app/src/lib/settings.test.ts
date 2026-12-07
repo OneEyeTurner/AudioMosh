@@ -65,5 +65,6 @@ test("the defaults match the Rust defaults", () => {
     motion: "system",
     textSize: "normal",
     discordPresence: false,
+    discordJoin: false,
   });
 });

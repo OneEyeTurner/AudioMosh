@@ -49,8 +49,23 @@ pub enum Event {
 /// The event in a frame from Discord, if it is one of the two this app reads and it parses.
 /// Anything else, malformed or oversized, is no event.
 fn event(body: &[u8]) -> Option<Event> {
-    let _ = body;
-    None
+    let v: Value = serde_json::from_slice(body).ok()?;
+    if v.get("cmd")?.as_str()? != "DISPATCH" {
+        return None;
+    }
+    let data = v.get("data")?;
+    match v.get("evt")?.as_str()? {
+        ACTIVITY_JOIN => {
+            let secret = data.get("secret")?.as_str()?;
+            mosh_engine::parse_join_code(secret).ok().map(Event::Join)
+        }
+        ACTIVITY_JOIN_REQUEST => {
+            let id = data.get("user")?.get("id")?.as_str()?;
+            let snowflake = (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
+            snowflake.then(|| Event::JoinRequest(id.to_owned()))
+        }
+        _ => None,
+    }
 }
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -170,7 +185,7 @@ impl Conn {
     }
 
     /// Answers a frame that arrived while nothing was asked: a PING gets its PONG, and a CLOSE
-    /// ends the connection. Events are ignored.
+    /// ends the connection. An event is kept for [`Conn::take_event`].
     pub async fn idle(&mut self, f: Frame) -> Result<(), Failure> {
         match f.op {
             OP_PING => {
@@ -178,7 +193,20 @@ impl Conn {
                 Ok(self.send(OP_PONG, &body).await?)
             }
             OP_CLOSE => Err(Failure::Lost(close_reason(&f.body))),
+            OP_FRAME => {
+                self.keep(&f.body);
+                Ok(())
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// Keeps the event in `body`, if it is one, while fewer than [`MAX_EVENTS`] wait.
+    fn keep(&mut self, body: &[u8]) {
+        if self.events.len() < MAX_EVENTS
+            && let Some(e) = event(body)
+        {
+            self.events.push_back(e);
         }
     }
 
@@ -212,27 +240,44 @@ impl Conn {
 
     /// Asks Discord to send `evt` (`ACTIVITY_JOIN` or `ACTIVITY_JOIN_REQUEST`) from now on.
     pub async fn subscribe(&mut self, evt: &str) -> Result<(), Failure> {
-        let _ = evt;
-        Ok(())
+        self.command("SUBSCRIBE", Some(evt), None).await
     }
 
     /// Lets the friend `user` in (`yes`), which hands them the join code, or turns them away.
     pub async fn answer(&mut self, user: &str, yes: bool) -> Result<(), Failure> {
-        let _ = (user, yes);
-        Ok(())
+        let cmd = match yes {
+            true => "SEND_ACTIVITY_JOIN_INVITE",
+            false => "CLOSE_ACTIVITY_JOIN_REQUEST",
+        };
+        self.command(cmd, None, Some(json!({ "user_id": user })))
+            .await
     }
 
     /// Shows `activity`, or clears what this connection shows with `None`, and waits for
     /// Discord's answer.
     pub async fn set_activity(&mut self, activity: Option<&Activity>) -> Result<(), Failure> {
+        let args = json!({ "pid": std::process::id(), "activity": activity });
+        self.command("SET_ACTIVITY", None, Some(args)).await
+    }
+
+    /// Sends one command and waits for the answer with its nonce. Events that come meanwhile are
+    /// kept.
+    async fn command(
+        &mut self,
+        cmd: &str,
+        evt: Option<&str>,
+        args: Option<Value>,
+    ) -> Result<(), Failure> {
         self.nonce += 1;
         let nonce = self.nonce.to_string();
-        let cmd = json!({
-            "cmd": "SET_ACTIVITY",
-            "args": { "pid": std::process::id(), "activity": activity },
-            "nonce": nonce,
-        });
-        self.send(OP_FRAME, &cmd).await?;
+        let mut body = json!({ "cmd": cmd, "nonce": nonce });
+        if let Some(evt) = evt {
+            body["evt"] = json!(evt);
+        }
+        if let Some(args) = args {
+            body["args"] = args;
+        }
+        self.send(OP_FRAME, &body).await?;
         loop {
             let f = self.next_frame().await?;
             if f.op != OP_FRAME {
@@ -241,6 +286,7 @@ impl Conn {
             }
             let r = reply(&f.body)?;
             if r.nonce.as_deref() != Some(nonce.as_str()) {
+                self.keep(&f.body);
                 continue;
             }
             return match r.evt.as_deref() {
@@ -540,7 +586,7 @@ pub mod fake {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::fake::{Peer, Server, addr};
     use super::*;
     use crate::presence::activity::{self, InRoom};
@@ -589,6 +635,14 @@ mod tests {
         (ticket.join_code(), ticket)
     }
 
+    /// A full ticket, with an address, as no join code has.
+    pub(crate) fn full_ticket(ticket: &RoomTicket) -> String {
+        let ip = iroh::TransportAddr::Ip("192.0.2.1:4433".parse().unwrap());
+        let mut t = ticket.clone();
+        t.addr.addrs.insert(ip);
+        t.to_string()
+    }
+
     fn dispatch(evt: &str, data: Value) -> Vec<u8> {
         json!({ "cmd": "DISPATCH", "evt": evt, "data": data, "nonce": null })
             .to_string()
@@ -603,7 +657,7 @@ mod tests {
             panic!("a good code is not a join");
         };
         assert_eq!((t.addr.id, t.invite), (ticket.addr.id, ticket.invite));
-        let full = ticket.to_string();
+        let full = full_ticket(&ticket);
         let long = "a".repeat(10_000);
         for bad in [
             json!({ "secret": full }),

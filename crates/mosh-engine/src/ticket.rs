@@ -89,7 +89,11 @@ impl RoomTicket {
     /// The join code a host hands Discord as its join secret: this ticket with no addresses, so
     /// no IP address or relay goes to Discord, and the friend's app finds the host by its id.
     pub fn join_code(&self) -> String {
-        String::new()
+        RoomTicket {
+            addr: EndpointAddr::from_parts(self.addr.id, None),
+            invite: self.invite,
+        }
+        .to_string()
     }
 
     /// The link to post in Discord. `dev` makes the page open AudioMosh Dev.
@@ -170,8 +174,14 @@ pub fn parse_invite(input: &str) -> Result<RoomTicket, InviteParseError> {
 /// Reads a join code that Discord handed back: a bare ticket with no addresses, in either case,
 /// at most [`MAX_JOIN_CODE_CHARS`]. Nothing around it is accepted, not even spaces.
 pub fn parse_join_code(code: &str) -> Result<RoomTicket, InviteParseError> {
-    let _ = code;
-    Err(InviteParseError::Invalid)
+    if code.len() > MAX_JOIN_CODE_CHARS {
+        return Err(InviteParseError::Invalid);
+    }
+    let ticket: RoomTicket = code.parse()?;
+    if !ticket.addr.addrs.is_empty() {
+        return Err(InviteParseError::Invalid);
+    }
+    Ok(ticket)
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {

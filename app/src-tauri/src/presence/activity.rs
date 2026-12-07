@@ -77,14 +77,16 @@ impl InRoom {
     }
 
     /// The join code Discord gets, if any.
+    #[cfg(test)]
     pub fn join(&self) -> Option<&str> {
-        None
+        self.join.as_deref()
     }
 
     /// Sets the join code Discord gets, or takes it away with `None`. True when it changed.
     pub fn set_join(&mut self, code: Option<String>) -> bool {
-        let _ = code;
-        false
+        let changed = self.join != code;
+        self.join = code;
+        changed
     }
 }
 
@@ -97,7 +99,25 @@ pub struct Activity {
     timestamps: Timestamps,
     assets: Assets,
     party: Party,
-    buttons: [Button; 1],
+    /// Only for a host that lets Discord friends ask to join. Discord then shows its own Ask to
+    /// Join button, and none of ours: a button with a join secret is not documented to work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secrets: Option<Secrets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buttons: Option<[Button; 1]>,
+}
+
+impl Activity {
+    /// The join code it carries, so friends may ask to join.
+    pub fn join(&self) -> Option<&str> {
+        self.secrets.as_ref().map(|s| s.join.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Secrets {
+    /// The join code of the host's Discord invite.
+    join: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -137,8 +157,16 @@ fn state_text(hosting: bool, plays: Plays) -> &'static str {
 /// The activity to show, or `None` to show nothing: the setting is off, or there is no room.
 /// `ask` is "Let Discord friends ask to join".
 pub fn activity(enabled: bool, ask: bool, room: Option<&InRoom>) -> Option<Activity> {
-    let _ = ask;
     let room = room.filter(|_| enabled)?;
+    let secrets = room
+        .join
+        .clone()
+        .filter(|_| ask && room.hosting)
+        .map(|join| Secrets { join });
+    let buttons = secrets.is_none().then_some([Button {
+        label: BUTTON_LABEL,
+        url: BUTTON_URL,
+    }]);
     Some(Activity {
         details: DETAILS,
         state: state_text(room.hosting, room.plays),
@@ -153,10 +181,8 @@ pub fn activity(enabled: bool, ask: bool, room: Option<&InRoom>) -> Option<Activ
             id: format!("{:032x}", room.party),
             size: [room.members, MAX_MEMBERS],
         },
-        buttons: [Button {
-            label: BUTTON_LABEL,
-            url: BUTTON_URL,
-        }],
+        secrets,
+        buttons,
     })
 }
 

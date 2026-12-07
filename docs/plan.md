@@ -33,6 +33,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P22 | `feat(room): carry what each share plays` | design | `main` | |
 | P23 | `feat(share): read what's playing from the shared player` | P22 | `main` after P22 | |
 | P24 | `feat(app): show what's playing` | P23 | `main` after P23 | |
+| P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
@@ -292,3 +293,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [ ] Unit: the view, the defaults, art re-encoded before the webview.
 - [ ] Live: the e2e hook shares a fake MPRIS player and screenshots the stage card.
 - [ ] Perf: n/a.
+
+## P25: let Discord friends ask to join
+
+- [x] Depends on: P20.
+- [x] Files: `crates/mosh-engine/src/{ticket.rs,lib.rs}`, `crates/mosh-engine/tests/live.rs`, `app/src-tauri/{Cargo.toml,tauri.conf.json,tauri.dev.conf.json}`, `app/src-tauri/src/{presence/*,invite_link.rs,invites.rs,settings.rs,main.rs}`, `app/src/lib/{settings.ts,settings.test.ts,PresenceSetting.svelte}`, `ARCHITECTURE.md` (Discord Rich Presence, App shell, Settings), `docs/discord.md`.
+- [x] Change: a host setting, off by default, puts the address-less join code of an ask-first `Discord` invite on the profile, so friends get Ask to Join. It rotates every 10 minutes and is revoked when the setting, presence or the host role goes, or the room ends. Discord's Join opens the friend's app through `discord-<app id>://`, and the code fills the join form like a link. No wire change.
+- [ ] Result: a friend clicks Ask to Join on the host's profile, then Join, and the host sees the knock card.
+- [x] Unit: the join code and its parse limits, the activity's secret, the IPC events, subscribe and answers, the offer's mint, rotate and withdraw rules, the task's ask, decline and listen flows, the follower over a real host, the reserved label, the scheme, the setting.
+- [ ] Live: the owner's steps in `docs/discord.md`, and `cargo test -p mosh-engine --test live -- --ignored` for the dial by id alone.
+- [x] Perf: n/a.
