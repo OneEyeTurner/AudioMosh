@@ -49,4 +49,4 @@ Linux is tested on the development machine. The owner tests macOS. Windows is bu
 - Work on a branch, one change per PR. Title: `type(scope): subject`.
 - PR body headings, in order, empty ones dropped: `## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`. 40 lines at most.
 - Commits use the repo-local git identity. Never commit with a work email.
-- Development follows pstack (`/poteto-mode`). Verification uses the project skill in `.claude/skills/verify/` once it exists.
+- Development follows pstack (`/poteto-mode`). `.claude/settings.json` enables the pstack plugin from its marketplace, so cloud sessions load it too. Verification uses the project skill in `.claude/skills/verify/` once it exists.
