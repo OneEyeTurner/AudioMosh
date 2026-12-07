@@ -7,15 +7,17 @@ use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, Transp
 use iroh::{Endpoint, EndpointAddr};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
+use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
-use mosh_core::room::RoomState;
+use mosh_core::room::{Reject, RoomState};
 use mosh_core::wire::{ALPN, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::host::{
-    CLOSE_KICKED, CLOSE_MOVED, CLOSE_REPLACED, CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE,
+    CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
+    CLOSE_UNKNOWN_INVITE,
 };
 use crate::{AudioIn, RoomEvent, RoomTicket};
 
@@ -27,6 +29,7 @@ pub(crate) const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS +
 /// How long a guest whose control stream ended waits to learn the host's close code.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const BYE_TIMEOUT: Duration = Duration::from_secs(1);
+const ENDED: &str = "The host ended the room.";
 /// TLS alert 120, `no_application_protocol`: the host speaks another ALPN, so another version.
 const OTHER_VERSION: u8 = 120;
 
@@ -78,6 +81,7 @@ pub(crate) async fn dial(
         Err(e) if other_version(&e) => bail!("the host runs another version of AudioMosh"),
         Err(e) => return Err(anyhow::Error::new(e).context("could not connect to the host")),
     };
+    let mut leave = LeaveOnDrop(Some(conn.clone()));
     // Taken once the connection is up, so a freshly bound endpoint has found its home relay.
     let hint = crate::addr::own_hint(endpoint);
     let mut deadline = Instant::now() + WELCOME_TIMEOUT;
@@ -108,6 +112,7 @@ pub(crate) async fn dial(
         };
         match msg {
             Ok(Some(HostMsg::Welcome { you, state })) if state.members.contains_key(&you) => {
+                leave.0 = None;
                 return Ok(Connected {
                     conn,
                     me: you,
@@ -134,6 +139,18 @@ pub(crate) async fn dial(
                     .unwrap_or_else(|| anyhow!("host closed the connection")));
             }
             Err(e) => return Err(why_closed(&conn).await.unwrap_or(e)),
+        }
+    }
+}
+
+/// Closes a join's connection as a leave when the join fails or is dropped. The host may have
+/// let the guest in already, and any other close would keep it in the room as away.
+struct LeaveOnDrop(Option<Connection>);
+
+impl Drop for LeaveOnDrop {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take() {
+            conn.close(CLOSE_LEFT.into(), b"left");
         }
     }
 }
@@ -175,6 +192,25 @@ fn moved_to(conn: &Connection) -> Option<MemberIdx> {
     }
 }
 
+/// What a failed dial in a search came to. A member that is a guest refuses the connection, and a
+/// searcher answers `NotHosting`.
+pub(crate) fn answer_of(e: &anyhow::Error) -> Answer {
+    let refused = e.chain().any(|e| {
+        matches!(
+            e.downcast_ref::<ConnectionError>(),
+            Some(ConnectionError::ConnectionClosed(c))
+                if c.error_code == TransportErrorCode::CONNECTION_REFUSED
+        )
+    });
+    if refused {
+        Answer::Refused
+    } else if e.downcast_ref::<Reject>() == Some(&Reject::NotHosting) {
+        Answer::NotHosting
+    } else {
+        Answer::Failed
+    }
+}
+
 fn other_version(e: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(e), |e| e.source()).any(|e| {
         matches!(
@@ -205,7 +241,7 @@ pub(crate) async fn datagram_reader(conn: Connection, audio: mpsc::Sender<AudioI
 
 /// How a guest's time with one host ended.
 pub(crate) enum GuestEnd {
-    /// Left, kicked or lost. The task already sent the event.
+    /// Left, kicked, or the room ended. The task already sent the event.
     Done,
     /// The host handed the room to `to`. `trusted` is the last state it sent, `from` its name,
     /// and `old_host` its key, which a hand-off removes from the state.
@@ -215,6 +251,8 @@ pub(crate) enum GuestEnd {
         from: String,
         old_host: Option<PeerId>,
     },
+    /// The connection failed without a word from the host: search for the room.
+    Lost { trusted: RoomState, from: String },
 }
 
 pub(crate) struct Task<'a> {
@@ -292,17 +330,32 @@ impl Task<'_> {
                     }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     Ok(Some(HostMsg::Kicked)) => break Some(Lost::Event(RoomEvent::Kicked)),
+                    Ok(Some(HostMsg::Ended)) => break Some(Lost::Event(RoomEvent::Disconnected(ENDED.into()))),
                     Ok(Some(HostMsg::Welcome { .. })) => break Some(Lost::Event(RoomEvent::Disconnected("host sent a second Welcome".into()))),
                     Ok(Some(HostMsg::Knocking)) => break Some(Lost::Event(RoomEvent::Disconnected("host sent Knocking after its Welcome".into()))),
-                    Ok(None) => break Some(lost(&conn, state_tx, "host ended the room")),
+                    Ok(Some(HostMsg::Claim { .. })) => break Some(Lost::Event(RoomEvent::Disconnected("host sent an unexpected message".into()))),
+                    Ok(None) => {
+                        // Only a host that removed us ends the stream. Its close says why.
+                        let _ = tokio::time::timeout(BYE_TIMEOUT, conn.closed()).await;
+                        break Some(match lost(&conn, state_tx, ENDED) {
+                            Lost::End(GuestEnd::Lost { .. }) => {
+                                Lost::Event(RoomEvent::Disconnected(ENDED.into()))
+                            }
+                            end => end,
+                        });
+                    }
                     Err(e) => break Some(lost(&conn, state_tx, e)),
                 },
             }
         };
-        conn.close(0u32.into(), b"bye");
+        match end {
+            // Left: the code tells the host even when this close overtakes the Bye.
+            None => conn.close(CLOSE_LEFT.into(), b"left"),
+            Some(_) => conn.close(0u32.into(), b"bye"),
+        }
         match end {
             None => GuestEnd::Done,
-            Some(Lost::Moved(m)) => m,
+            Some(Lost::End(end)) => end,
             Some(Lost::Event(ev)) => {
                 let _ = events.send(ev).await;
                 GuestEnd::Done
@@ -327,7 +380,7 @@ fn show(shown: &watch::Sender<Shown>, state: &RoomState, key: StreamKey, song: O
 
 enum Lost {
     Event(RoomEvent),
-    Moved(GuestEnd),
+    End(GuestEnd),
 }
 
 fn host_name(s: &RoomState) -> String {
@@ -344,22 +397,40 @@ fn host_key(s: &RoomState) -> Option<PeerId> {
 /// What a failed connection means. A host that handed off closes with `CLOSE_MOVED` and the new
 /// host's index, so a guest that missed the snapshot still follows. The host closes a removed
 /// guest after a grace period, and on a slow link that close can arrive before `Kicked` does, so
-/// the close code decides.
+/// the close code decides. A host that ended the room, removed us or refused us says so with its
+/// close code. Anything else, a timeout above all, means the host is gone: search.
 fn lost(conn: &Connection, state: &watch::Sender<RoomState>, e: impl std::fmt::Display) -> Lost {
-    if let Some(to) = moved_to(conn) {
-        let trusted = state.borrow().clone();
-        if to != trusted.host && trusted.members.contains_key(&to) {
-            let from = host_name(&trusted);
-            let old_host = host_key(&trusted);
-            return Lost::Moved(GuestEnd::Moved {
-                trusted,
-                to,
-                from,
-                old_host,
-            });
-        }
+    let trusted = state.borrow().clone();
+    if let Some(to) = moved_to(conn)
+        && to != trusted.host
+        && trusted.members.contains_key(&to)
+    {
+        let from = host_name(&trusted);
+        let old_host = host_key(&trusted);
+        return Lost::End(GuestEnd::Moved {
+            trusted,
+            to,
+            from,
+            old_host,
+        });
     }
-    Lost::Event(kicked_or(conn, e))
+    let ended = matches!(
+        conn.close_reason(),
+        Some(ConnectionError::ApplicationClosed(c)) if [
+            CLOSE_UNKNOWN_INVITE,
+            CLOSE_PROTOCOL,
+            CLOSE_KICKED,
+            CLOSE_ROOM_ENDED,
+            CLOSE_REPLACED,
+        ]
+        .iter()
+        .any(|&code| c.error_code == code.into())
+    );
+    if ended {
+        return Lost::Event(kicked_or(conn, e));
+    }
+    let from = host_name(&trusted);
+    Lost::End(GuestEnd::Lost { trusted, from })
 }
 
 fn kicked_or(conn: &Connection, e: impl std::fmt::Display) -> RoomEvent {

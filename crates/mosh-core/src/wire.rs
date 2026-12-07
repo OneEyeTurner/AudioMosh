@@ -15,7 +15,7 @@ use crate::playing::{self, Playing};
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/4";
+pub const ALPN: &[u8] = b"audiomosh/5";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -24,6 +24,8 @@ pub const MAX_CONTROL_FRAME: usize = 256 * 1024;
 pub const MAX_OPUS_PAYLOAD: usize = 1100;
 
 pub const MAX_MEMBERS: usize = 16;
+/// Former hosts a room remembers, so each host after them lets them back in on their keys.
+pub const MAX_FORMER: usize = 4;
 pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_LABEL_CHARS: usize = 64;
 pub const MAX_TITLE_CHARS: usize = 128;
@@ -78,6 +80,10 @@ pub enum GuestMsg {
     Intent(Intent),
     Subscribe(Vec<StreamKey>),
     Bye,
+    /// From a host that lost every guest, to a member it knew: is this endpoint hosting the room?
+    /// The first message of a connection, like `Hello`. It carries nothing: the receiver answers
+    /// only a key it knows, which the TLS handshake proved.
+    Probe,
     /// What one of the sender's live shares plays now, or `None` to show nothing.
     Playing(SourceId, Option<Playing>),
 }
@@ -94,6 +100,12 @@ pub enum HostMsg {
     /// The invite needs the host's approval: wait for `Welcome` or `Rejected`. Sent at most
     /// once, and only as the first message.
     Knocking,
+    /// The answer to a `Probe` from an endpoint that hosts the room, at `term`.
+    Claim {
+        term: u64,
+    },
+    /// The host ended the room for everyone. The last message, like `Kicked`.
+    Ended,
     /// What a share plays now, or `None` to show nothing. After `Welcome`, one for each share
     /// that shows something, then one whenever that changes.
     Playing(StreamKey, Option<Playing>),
@@ -114,7 +126,7 @@ impl Message for GuestMsg {
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
             }
-            GuestMsg::Subscribe(_) | GuestMsg::Bye => Ok(()),
+            GuestMsg::Subscribe(_) | GuestMsg::Bye | GuestMsg::Probe => Ok(()),
             GuestMsg::Playing(_, p) => check_playing(p),
         }
     }
@@ -124,7 +136,14 @@ impl Message for HostMsg {
     fn validate(&self) -> Result<(), WireError> {
         match self {
             HostMsg::Welcome { state, .. } | HostMsg::State(state) => validate_state(state),
-            HostMsg::Rejected(_) | HostMsg::Kicked | HostMsg::Knocking => Ok(()),
+            HostMsg::Claim { term } if *term > MAX_COUNT => {
+                Err(WireError::Limit("counter too large"))
+            }
+            HostMsg::Rejected(_)
+            | HostMsg::Kicked
+            | HostMsg::Knocking
+            | HostMsg::Ended
+            | HostMsg::Claim { .. } => Ok(()),
             HostMsg::Playing(_, p) => check_playing(p),
         }
     }
@@ -307,6 +326,9 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     }
     if state.queue.len() > MAX_QUEUE {
         return Err(WireError::Limit("queue too long"));
+    }
+    if state.former.len() > MAX_FORMER {
+        return Err(WireError::Limit("too many former hosts"));
     }
     if let Mode::RoundRobin { turn_ms, .. } = state.mode {
         check_turn(turn_ms)?;
@@ -541,6 +563,7 @@ mod tests {
             GuestMsg::Intent(Intent::TrackEnded(3)),
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
+            GuestMsg::Probe,
             GuestMsg::Playing(SourceId(0), Some(song())),
             GuestMsg::Playing(SourceId(1), None),
         ]
@@ -565,10 +588,13 @@ mod tests {
             HostMsg::Rejected(Reject::BadHeir),
             HostMsg::Rejected(Reject::RoomFull),
             HostMsg::Rejected(Reject::UnknownStream(key(1, 2))),
+            HostMsg::Rejected(Reject::NotHosting),
             HostMsg::Kicked,
             HostMsg::Knocking,
             HostMsg::Rejected(Reject::InviteExpired),
             HostMsg::Rejected(Reject::TooManyKnocks),
+            HostMsg::Claim { term: MAX_COUNT },
+            HostMsg::Ended,
             HostMsg::Playing(key(1, 0), Some(song())),
             HostMsg::Playing(key(1, 0), None),
         ]
@@ -745,6 +771,7 @@ mod tests {
         });
         mutate(|s| s.queue[0].title = "x".repeat(129));
         mutate(|s| s.queue = vec![s.queue[0].clone(); MAX_QUEUE + 1]);
+        mutate(|s| s.former = vec![PeerId([7; 32]); MAX_FORMER + 1]);
         mutate(|s| s.stage = Some(key(5, 5)));
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
@@ -770,6 +797,10 @@ mod tests {
             let direct = &mut s.members.get_mut(&MemberIdx(1)).unwrap().addr.direct;
             *direct = vec![direct[0]; MAX_DIRECT_ADDRS + 1];
         });
+        let claim = HostMsg::Claim {
+            term: MAX_COUNT + 1,
+        };
+        assert_eq!(claim.validate(), Err(WireError::Limit("counter too large")));
         // An away guest is fine; only the host must be connected.
         let mut s = sample_state();
         s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);
@@ -862,6 +893,9 @@ mod tests {
             s.members.insert(MemberIdx(m), member);
         }
         s.stage = Some(key(0, 200));
+        s.former = (0..MAX_FORMER as u8)
+            .map(|i| PeerId([0xf0 + i; 32]))
+            .collect();
         for i in 0..MAX_QUEUE as u32 {
             s.queue.push(QueueEntry {
                 id: u32::MAX - i,

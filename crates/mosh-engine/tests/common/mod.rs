@@ -88,6 +88,7 @@ pub struct RawGuest {
     _ep: Endpoint,
     _send: iroh::endpoint::SendStream,
     _recv: RecvStream,
+    dec: FrameDecoder<HostMsg>,
 }
 
 impl RawGuest {
@@ -128,6 +129,7 @@ impl RawGuest {
                     _ep: ep,
                     _send: send,
                     _recv: recv,
+                    dec,
                 };
             }
             let n = recv
@@ -136,6 +138,18 @@ impl RawGuest {
                 .unwrap()
                 .expect("closed before welcome");
             dec.push(&buf[..n]);
+        }
+    }
+
+    /// The next message on the control stream, or `None` once the stream or connection ends.
+    pub async fn next_msg(&mut self) -> Option<HostMsg> {
+        let mut buf = [0u8; 4096];
+        loop {
+            if let Some(msg) = self.dec.next_msg().ok()? {
+                return Some(msg);
+            }
+            let n = self._recv.read(&mut buf).await.ok()??;
+            self.dec.push(&buf[..n]);
         }
     }
 

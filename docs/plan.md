@@ -256,7 +256,7 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 
 - [x] Depends on: the design in `docs/design/now-playing.md`.
 - [x] Files: `crates/mosh-core/src/{lib,playing,wire}.rs`, `crates/mosh-engine/src/{host,guest,room,router}.rs`, `crates/mosh-engine/tests/playing.rs`, `ARCHITECTURE.md` (Core types, Wire protocol, What's playing, Security), `docs/design/now-playing.md`.
-- [x] Change: ALPN `audiomosh/4`. `GuestMsg::Playing` and `HostMsg::Playing` carry a share's song (title, artist, a JPEG of at most 128 × 128 and 24 KiB), checked at decode on both sides. The host's `Board` takes songs only from a share's owner for a listed live share, at most one change per share every 2 s with the last one landing, and each writer sends only what changed, after the state that lists the share. `Room::set_playing` and `Room::playing`, restated to every new host.
+- [x] Change: ALPN `audiomosh/5`. `GuestMsg::Playing` and `HostMsg::Playing` carry a share's song (title, artist, a JPEG of at most 128 × 128 and 24 KiB), checked at decode on both sides. The host's `Board` takes songs only from a share's owner for a listed live share, at most one change per share every 2 s with the last one landing, and each writer sends only what changed, after the state that lists the share. `Room::set_playing` and `Room::playing`, restated to every new host.
 - [ ] Result: once the readers and the UI land, every member sees the song on a share.
 - [x] Unit: the limits and the JPEG check, URLs, paths and other formats refused, the board's rate limit, both messages round-trip and refuse over-limit songs, and loopback tests for forwarding, the limit, clears, late joiners, refusals and a host change.
 - [x] Live: n/a, no reader yet.

@@ -1,8 +1,10 @@
 //! The `Room` handle and the driver task behind it.
 //!
-//! One driver task per room owns the endpoint and runs the room as host or as guest. Its role can
-//! change while the room lives: a guest whose host hands off either becomes the host or moves to
-//! the new one. See `docs/design/host-migration.md`.
+//! One driver task per room owns the endpoint and runs the room as host, as guest, or searching
+//! for the room. Its role can change while the room lives: a guest whose host hands off becomes
+//! the host or moves to the new one, a guest that loses its host searches for the room, and a host
+//! that lost every guest steps down when it finds a host that outranks it. See
+//! `docs/design/host-migration.md`.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
@@ -15,40 +17,43 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
-use mosh_core::migrate::accepts;
 use mosh_core::playing::{self, Playing, Shown};
-use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, join, promote};
+use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, join, move_host, promote};
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::guest::{Connected, GuestEnd};
-use crate::host::{Actor, Clock, GateView, HostCmd, LOCAL_SESSION, wall_clock};
+use crate::host::{
+    AWAY_GRACE, Actor, Clock, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
+};
 use crate::router::{DropStats, Out, Router, Sink};
+use crate::search::{Found, Searcher};
 use crate::{RoomTicket, addr, guest};
 
 const AUDIO_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 16;
 const CMD_QUEUE: usize = 256;
 const HOME_RELAY_WAIT: Duration = Duration::from_secs(5);
-/// How long a promoted host keeps the members that have not reconnected yet.
-const AWAY_GRACE: Duration = Duration::from_secs(20);
-/// How long a guest keeps dialing the member its host handed the room to. Fail-over will search
-/// after a shorter wait instead.
-const MOVE_DIAL: Duration = Duration::from_secs(15);
-/// One dial to the new host. It refuses connections until it has switched, so most tries fail
-/// fast.
-const MOVE_ATTEMPT: Duration = Duration::from_secs(4);
-const MOVE_RETRY: Duration = Duration::from_millis(250);
-/// How a guest that could not follow the room is told.
+/// How a member that could not find the room is told.
 const LOST: &str = "Lost the connection to the room.";
-/// The token a member brings when it follows the room to a new host. The new host lets the
-/// members it knows in on their keys, whatever token they bring, so no invite is needed.
-const ON_KEY: InviteToken = InviteToken([0; 16]);
+/// The token a member brings when it follows the room to a new host, comes back after its
+/// connection dropped, or a host that stepped down brings to the one it yields to. A host lets
+/// the members it knows in on their keys, whatever token they bring, so no invite is needed.
+pub(crate) const ON_KEY: InviteToken = InviteToken([0; 16]);
+
+/// Who gets back in on their keys alone when this member takes over `state`, before any invite
+/// exists: every member, and every former host, the one it took over from among them. Invites
+/// die with the host that made them.
+fn comeback(state: &RoomState) -> impl Iterator<Item = PeerId> + '_ {
+    let members = state.members.values().map(|m| m.peer);
+    members.chain(state.former.iter().copied())
+}
 
 /// Closes an endpoint in the background when a join fails or is dropped. An endpoint that is
-/// only dropped never sends its close, so the host would hold the guest's knock, or a member it
-/// had just admitted, until the connection timed out.
+/// only dropped never sends its close, so the host would hold the guest's knock until the
+/// connection timed out. The join closes its connection as a leave first (`guest::dial`), so a
+/// member the host had just admitted is removed at once.
 struct CloseOnDrop(Option<Endpoint>);
 
 impl Drop for CloseOnDrop {
@@ -81,11 +86,17 @@ pub enum RoomEvent {
     },
     Kicked,
     Disconnected(String),
-    /// The host named `from` left and handed the room on. The state names the new host, which
-    /// may be us.
+    /// The room has a new host, which the state names and which may be us. `from` hosted before,
+    /// or `None` when we did and stepped down. `lost` is set when the old host vanished instead of
+    /// handing the room on.
     HostChanged {
-        from: String,
+        from: Option<String>,
+        lost: bool,
     },
+    /// The connection to the host dropped, and this member is looking for the room.
+    Reconnecting,
+    /// Back with the same host after `Reconnecting`.
+    Reconnected,
 }
 
 /// Where the handle sends intents, subscriptions and audio right now.
@@ -197,6 +208,7 @@ impl Shared {
 
 pub struct Room {
     shared: Arc<Shared>,
+    peer: PeerId,
     state: watch::Receiver<RoomState>,
     /// What each share plays, as the host shows it to the room.
     playing: watch::Receiver<Shown>,
@@ -236,7 +248,8 @@ impl Room {
             state: state.clone(),
             started: Instant::now(),
             vouched: vouched.into_iter().collect(),
-            from: None,
+            changed: None,
+            first: Vec::new(),
         };
         Ok(Room::start(endpoint, name, me, state, first, clock))
     }
@@ -277,10 +290,11 @@ impl Room {
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
         let (stop, stop_rx) = oneshot::channel();
         let shared = Arc::new(Shared::new(me));
+        let peer = PeerId(*endpoint.id().as_bytes());
         let driver = Driver {
             endpoint: endpoint.clone(),
             name,
-            peer: PeerId(*endpoint.id().as_bytes()),
+            peer,
             shared: shared.clone(),
             state_tx,
             playing_tx,
@@ -293,6 +307,7 @@ impl Room {
         let first = driver.ready(first);
         Room {
             shared,
+            peer,
             state: state_rx,
             playing: playing_rx,
             gate,
@@ -305,6 +320,11 @@ impl Room {
 
     pub fn me(&self) -> MemberIdx {
         self.shared.me()
+    }
+
+    /// This member's key, which stays the same when its index changes.
+    pub fn peer(&self) -> PeerId {
+        self.peer
     }
 
     pub fn state(&self) -> watch::Receiver<RoomState> {
@@ -553,21 +573,30 @@ impl Room {
 /// What the driver runs next.
 enum Next {
     /// `vouched` get in on their keys alone: the members of the room a promoted host took over.
-    /// `from` names the host it took over from.
+    /// `changed` is told once the link is up. `first` holds the connections to admit as soon as
+    /// hosting starts: the dial that promoted this member.
     Host {
         state: RoomState,
         started: Instant,
         vouched: Vec<PeerId>,
-        from: Option<String>,
+        changed: Option<RoomEvent>,
+        first: Vec<Greeted>,
     },
     Guest(Connected),
+    /// Look for the room that `trusted` describes. `from` names the host that left or was lost.
+    Search {
+        trusted: RoomState,
+        from: String,
+        handed_off: bool,
+    },
     Done,
 }
 
-/// A role whose link is already up.
+/// A role whose link is already up. A search has none.
 enum Ready {
     Host(Box<Actor>),
     Guest(Box<Connected>, mpsc::Receiver<GuestMsg>),
+    Search(RoomState, String, bool),
     Done,
 }
 
@@ -590,11 +619,14 @@ impl Driver {
         let mut ready = first;
         loop {
             let next = match ready {
-                Ready::Host(actor) => {
-                    actor.run(&mut stop).await;
-                    Next::Done
-                }
+                Ready::Host(actor) => match actor.run(&mut stop).await {
+                    Some(c) => self.stepped_down(*c),
+                    None => Next::Done,
+                },
                 Ready::Guest(c, cmd_rx) => self.guest(*c, cmd_rx, &mut stop).await,
+                Ready::Search(trusted, from, handed_off) => {
+                    self.search(trusted, from, handed_off, &mut stop).await
+                }
                 Ready::Done => break,
             };
             self.shared.set_link(Link::Down);
@@ -610,8 +642,14 @@ impl Driver {
                 state,
                 started,
                 vouched,
+                changed,
+                first,
+            } => Ready::Host(Box::new(self.host(state, started, vouched, changed, first))),
+            Next::Search {
+                trusted,
                 from,
-            } => Ready::Host(Box::new(self.host(state, started, vouched, from))),
+                handed_off,
+            } => Ready::Search(trusted, from, handed_off),
             Next::Guest(c) => {
                 // Each host shows its own board, which starts empty. Cleared before `replay` is
                 // taken, so a caller that holds a borrow of `playing` while it calls in cannot
@@ -645,7 +683,8 @@ impl Driver {
         state: RoomState,
         started: Instant,
         vouched: Vec<PeerId>,
-        from: Option<String>,
+        changed: Option<RoomEvent>,
+        first: Vec<Greeted>,
     ) -> Actor {
         let me = self.shared.me();
         let mut gate = Gate::default();
@@ -704,13 +743,17 @@ impl Driver {
             gate_view: self.gate_view.clone(),
             gate_dirty: true,
             door_members: Vec::new(),
+            first,
+            name: self.name.clone(),
+            lost: Default::default(),
+            heard: Default::default(),
             board: Default::default(),
         };
         actor.publish();
         actor.publish_playing();
         // Told once the link is up and the state names this member, so the handle can invite.
-        if let Some(from) = from {
-            let _ = self.events.try_send(RoomEvent::HostChanged { from });
+        if let Some(changed) = changed {
+            let _ = self.events.try_send(changed);
         }
         actor
     }
@@ -738,76 +781,116 @@ impl Driver {
                 to,
                 from,
                 old_host,
-            } => self.follow(trusted, to, from, old_host, stop).await,
+            } => self.moved(trusted, to, from, old_host).await,
+            GuestEnd::Lost { trusted, from } => Next::Search {
+                trusted,
+                from,
+                handed_off: false,
+            },
         }
     }
 
-    /// The host handed the room to `to`: take it over, or dial it until it answers.
-    async fn follow(
+    /// The host handed the room to `to`: take it over, or look for it there first.
+    async fn moved(
         &self,
         mut trusted: RoomState,
         to: MemberIdx,
         from: String,
         old_host: Option<PeerId>,
-        stop: &mut oneshot::Receiver<()>,
     ) -> Next {
         let me = self.shared.me();
         if to == me {
             let started = Instant::now();
-            // The old host and every member get back in on their keys, before any invite
-            // exists. Invites die with the host that made them.
-            let vouched = trusted.members.values().map(|m| m.peer).chain(old_host);
-            let vouched = vouched.collect();
             if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
                 return self.lost().await;
             }
+            let vouched = comeback(&trusted).chain(old_host).collect();
             return Next::Host {
                 state: trusted,
                 started,
                 vouched,
-                from: Some(from),
+                changed: Some(RoomEvent::HostChanged {
+                    from: Some(from),
+                    lost: false,
+                }),
+                first: Vec::new(),
             };
         }
-        let Some((peer, addr)) = trusted
-            .members
-            .get(&to)
-            .and_then(|m| Some((m.peer, addr::dial_addr(&self.endpoint, m.peer, &m.addr)?)))
-        else {
-            return self.lost().await;
+        // A guest that read the close before the hand-off state names the new host itself.
+        if trusted.host != to {
+            let _ = move_host(&mut trusted, to);
+        }
+        Next::Search {
+            trusted,
+            from,
+            handed_off: true,
+        }
+    }
+
+    /// Looks for the room, and joins or hosts it. See `search`.
+    async fn search(
+        &self,
+        mut trusted: RoomState,
+        from: String,
+        handed_off: bool,
+        stop: &mut oneshot::Receiver<()>,
+    ) -> Next {
+        let me = self.shared.me();
+        let searcher = Searcher {
+            endpoint: &self.endpoint,
+            name: &self.name,
+            me,
+            trusted: &trusted,
+            handed_off,
+            events: &self.events,
         };
-        let deadline = tokio::time::Instant::now() + MOVE_DIAL;
-        loop {
-            let attempt = guest::dial(
-                &self.endpoint,
-                addr.clone(),
-                ON_KEY,
-                self.name.clone(),
-                MOVE_ATTEMPT,
-                None,
-            );
-            let dialed = tokio::select! {
-                _ = &mut *stop => return Next::Done,
-                r = tokio::time::timeout_at(deadline, attempt) => r,
-            };
-            match dialed {
-                Ok(Ok(c)) if accepts(&trusted, peer, self.peer, c.me, &c.state) => {
-                    self.shared.me.store(c.me.0, Relaxed);
-                    self.state_tx.send_replace(c.state.clone());
-                    let _ = self.events.try_send(RoomEvent::HostChanged { from });
-                    return Next::Guest(c);
+        let changed = RoomEvent::HostChanged {
+            from: Some(from),
+            lost: !handed_off,
+        };
+        match searcher.run(stop).await {
+            Found::Joined(c) => {
+                let host_key = |s: &RoomState| s.members.get(&s.host).map(|m| m.peer);
+                let same = !handed_off
+                    && host_key(&trusted) == host_key(&c.state)
+                    && trusted.term == c.state.term;
+                self.shared.me.store(c.me.0, Relaxed);
+                self.state_tx.send_replace(c.state.clone());
+                let _ = self.events.try_send(if same {
+                    RoomEvent::Reconnected
+                } else {
+                    changed
+                });
+                Next::Guest(*c)
+            }
+            Found::Host(greeted) => {
+                let started = Instant::now();
+                if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
+                    return self.lost().await;
                 }
-                Ok(Ok(c)) => c.conn.close(0u32.into(), b"not the room"),
-                Ok(Err(_)) => {}
-                Err(_) => return self.lost().await,
+                let vouched = comeback(&trusted).collect();
+                Next::Host {
+                    state: trusted,
+                    started,
+                    vouched,
+                    changed: Some(changed),
+                    first: vec![*greeted],
+                }
             }
-            tokio::select! {
-                _ = &mut *stop => return Next::Done,
-                _ = tokio::time::sleep(MOVE_RETRY) => {}
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return self.lost().await;
-            }
+            Found::Lost => self.lost().await,
+            Found::Stopped => Next::Done,
         }
+    }
+
+    /// This member hosted alone, and joined a host that outranks it. It may have a new index.
+    fn stepped_down(&self, c: Connected) -> Next {
+        self.shared.me.store(c.me.0, Relaxed);
+        self.state_tx.send_replace(c.state.clone());
+        let _ = self.events.try_send(RoomEvent::HostChanged {
+            from: None,
+            lost: true,
+        });
+        Next::Guest(c)
     }
 
     async fn lost(&self) -> Next {

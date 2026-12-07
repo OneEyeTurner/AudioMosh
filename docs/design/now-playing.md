@@ -29,7 +29,7 @@ GuestMsg::Playing(SourceId, Option<Playing>)    // what one of my live shares pl
 HostMsg::Playing(StreamKey, Option<Playing>)    // what a share plays, or None
 ```
 
-It adds a variant to both enums. A peer on the old protocol cannot decode it and would drop the connection, so the ALPN moves from `audiomosh/3` to `audiomosh/4`. Nothing after `audiomosh/1` has shipped in a release (v0.2.0 speaks `audiomosh/1`), so the version bumps for invites, fail-over and this can land in any order: whichever merges later takes the next number.
+It adds a variant to both enums. A peer on the old protocol cannot decode it and would drop the connection, so the ALPN moves from `audiomosh/4`, which fail-over took, to `audiomosh/5`. Nothing after `audiomosh/1` has shipped in a release (v0.2.0 speaks `audiomosh/1`), so the order of these bumps only matters to dev builds.
 
 **Limits, checked when a frame is decoded, by the host and by every guest** (`mosh_core::playing::check`):
 
@@ -113,7 +113,7 @@ The rule that matters is the last one in the problem: never report a player the 
 
 ## What ships and what follows
 
-1. `feat(room)`: this document, `mosh_core::playing`, the wire messages and `audiomosh/4`, the host's board and the guest's record, `Room::set_playing` and `Room::playing`.
+1. `feat(room)`: this document, `mosh_core::playing`, the wire messages and `audiomosh/5`, the host's board and the guest's record, `Room::set_playing` and `Room::playing`.
 2. `feat(share)`: the readers, the art pipeline and the per-share watcher, and `mosh host --show-playing` to check it from a terminal.
 3. `feat(app)`: the stage card, the control bar and the switch.
 
