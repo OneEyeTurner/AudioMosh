@@ -125,7 +125,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  # Runs the verify skill's three journeys on the build-app binaries, with sound only into a null sink,
+  # Runs the verify skill's journeys on the build-app binaries, with sound only into a null sink,
   # and posts what they show as one sticky PR comment. Not a required check. See docs/releasing.md.
   proof:
     name: proof gallery

@@ -291,7 +291,7 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Change: the stage card and the control bar show the song, and each app or everything share has a "Show what's playing" switch, on by default only for known music players.
 - [ ] Result: every member sees the song on the stage and it changes with the track.
 - [x] Unit: the view, the defaults, art re-encoded before the webview.
-- [ ] Live: journey D shares mpv through mpv-mpris, a real MPRIS player, and screenshots the stage card before and after a track change.
+- [x] Live: journey D shares mpv through mpv-mpris, a real MPRIS player, and screenshots the stage card before and after a track change.
 - [x] Perf: n/a.
 
 ## P25: let Discord friends ask to join

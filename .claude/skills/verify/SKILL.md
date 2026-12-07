@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Prove AudioMosh host, join, share and hear on the Linux dev machine. Builds the Tauri app and the `mosh` CLI, drives the real app window through the debug e2e hook against a `mosh` peer in all three journeys, measures the tones, and screenshots the window. Use after any change to the app, engine, audio or CLI, and before a PR.
+description: Prove AudioMosh host, join, share and hear on the Linux dev machine. Builds the Tauri app and the `mosh` CLI, drives the real app window through the debug e2e hook against a `mosh` peer in all four journeys, measures the tones, and screenshots the window. Use after any change to the app, engine, audio or CLI, and before a PR.
 ---
 
 # Verify AudioMosh
