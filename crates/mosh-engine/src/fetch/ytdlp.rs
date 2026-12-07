@@ -1,4 +1,4 @@
-//! Media behind web pages, through a `yt-dlp` the user installed.
+//! Media behind web pages, through `yt-dlp`: one the user installed, else AudioMosh's own.
 //!
 //! One run gives both the metadata and the media. With `-o -` yt-dlp writes the media to stdout
 //! and sends everything else, `--print` included, to stderr. The arguments are fixed, the URL is
@@ -15,8 +15,10 @@ use tokio::sync::mpsc;
 
 use super::tree::Tree;
 use super::{
-    FetchError, FetchOptions, Fetched, MediaUrl, Progress, UNDECODABLE, redact_urls, temp_file,
+    FetchError, FetchOptions, Fetched, MediaUrl, Progress, UNDECODABLE, YtDlp, redact_urls,
+    temp_file,
 };
+use crate::tools::Managed;
 
 /// Prefixes the metadata line on stderr, so warnings and errors never pass for it.
 const META: &str = "audiomosh-meta ";
@@ -38,12 +40,70 @@ const PROGRAM: &str = "yt-dlp.exe";
 #[cfg(not(windows))]
 const PROGRAM: &str = "yt-dlp";
 
-/// The fixed arguments, then `--` and the URL.
-pub(super) fn args(url: &str) -> Vec<String> {
+/// The yt-dlp a fetch runs.
+pub(crate) struct Program {
+    pub(crate) path: PathBuf,
+    /// AudioMosh's own copy, with the Deno it runs YouTube's scripts on. Held for the fetch.
+    managed: Option<Managed>,
+}
+
+impl Program {
+    pub(super) async fn choose(opts: &FetchOptions) -> Option<Program> {
+        let found = match opts.ytdlp {
+            YtDlp::Find => find_ytdlp(),
+            _ => None,
+        };
+        Program::choose_with(opts, found).await
+    }
+
+    /// The yt-dlp the user installed, `found` on `PATH` or in the usual folders, wins, as it did
+    /// before AudioMosh could install one. Else AudioMosh's own, if it is installed.
+    pub(crate) async fn choose_with(
+        opts: &FetchOptions,
+        found: Option<PathBuf>,
+    ) -> Option<Program> {
+        let managed = || async {
+            let m = opts.managed.as_ref()?.program().await?;
+            Some(Program {
+                path: m.ytdlp.clone(),
+                managed: Some(m),
+            })
+        };
+        let user = |path| Program {
+            path,
+            managed: None,
+        };
+        match &opts.ytdlp {
+            YtDlp::Off => None,
+            YtDlp::At(p) => Some(user(p.clone())),
+            YtDlp::Managed => managed().await,
+            YtDlp::Find => match found {
+                Some(p) => Some(user(p)),
+                None => managed().await,
+            },
+        }
+    }
+
+    pub(crate) fn deno(&self) -> Option<&Path> {
+        self.managed.as_ref().map(|m| m.deno.as_path())
+    }
+}
+
+/// The fixed arguments, then `--` and the URL. With `deno`, yt-dlp runs YouTube's scripts on
+/// that Deno and no other runtime, so it needs no Deno on `PATH`. A yt-dlp the user installed
+/// gets no runtime option, because one older than 2025.11 would refuse it.
+pub(super) fn args(url: &str, deno: Option<&Path>) -> Vec<OsString> {
     let meta = format!(
         "video:{META}%(.{{title,duration,is_live,playlist_index,filesize,filesize_approx,ext}})j"
     );
-    [
+    let mut runtime: Vec<OsString> = Vec::new();
+    if let Some(d) = deno {
+        // yt-dlp splits `deno:<path>` at the first colon, so a Windows drive letter stays whole.
+        let mut spec = OsString::from("deno:");
+        spec.push(d);
+        runtime.extend(["--no-js-runtimes".into(), "--js-runtimes".into(), spec]);
+    }
+    let fixed = [
         // The user's config could add post-processing or another output and break stdout.
         "--ignore-config",
         "--no-playlist",
@@ -60,11 +120,13 @@ pub(super) fn args(url: &str) -> Vec<String> {
         &meta,
         "-o",
         "-",
-        "--",
-        url,
     ]
-    .map(String::from)
-    .to_vec()
+    .map(OsString::from);
+    fixed
+        .into_iter()
+        .chain(runtime)
+        .chain(["--".into(), url.into()])
+        .collect()
 }
 
 /// Folders a GUI app's `PATH` often lacks: a macOS app started from Finder gets only the
@@ -185,7 +247,13 @@ fn check(meta: &Meta, max_bytes: u64) -> Result<(), FetchError> {
 }
 
 /// yt-dlp's last error, or warning, in words for the user, with every URL's query removed.
-fn message(error: Option<String>, warning: Option<String>, code: Option<i32>) -> String {
+/// `with_deno` is set for AudioMosh's own copy, which always has Deno.
+fn message(
+    error: Option<String>,
+    warning: Option<String>,
+    code: Option<i32>,
+    with_deno: bool,
+) -> String {
     let Some(line) = error.or(warning) else {
         return match code {
             Some(c) => format!("it stopped with exit code {c}"),
@@ -193,7 +261,12 @@ fn message(error: Option<String>, warning: Option<String>, code: Option<i32>) ->
         };
     };
     if line.contains("Requested format is not available") {
-        return "the site offers no format AudioMosh plays (M4A, MP3, Ogg Vorbis, FLAC or WAV). For YouTube, installing Deno lets yt-dlp see every format.".into();
+        let plays = "the site offers no format AudioMosh plays (M4A, MP3, Ogg Vorbis, FLAC or WAV)";
+        return if with_deno {
+            format!("{plays}.")
+        } else {
+            format!("{plays}. For YouTube, installing Deno lets yt-dlp see every format.")
+        };
     }
     let line = line
         .trim_start_matches("ERROR:")
@@ -275,13 +348,13 @@ async fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::proc
 }
 
 pub(super) async fn download(
-    program: &Path,
+    program: &Program,
     url: &MediaUrl,
     opts: &FetchOptions,
     progress: &mut (impl FnMut(&Progress) + Send),
 ) -> Result<Fetched, FetchError> {
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args(url.as_str()))
+    let mut cmd = tokio::process::Command::new(&program.path);
+    cmd.args(args(url.as_str(), program.deno()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -350,7 +423,12 @@ pub(super) async fn download(
         if status.success() && error.is_none() {
             return Err(FetchError::Empty);
         }
-        return Err(FetchError::YtDlp(message(error, warning, status.code())));
+        return Err(FetchError::YtDlp(message(
+            error,
+            warning,
+            status.code(),
+            program.deno().is_some(),
+        )));
     }
     let meta = meta.unwrap_or_default();
     Ok(Fetched {
@@ -366,15 +444,23 @@ pub(super) async fn download(
 mod tests {
     use super::*;
 
+    fn strings(a: Vec<OsString>) -> Vec<String> {
+        a.into_iter().map(|s| s.into_string().unwrap()).collect()
+    }
+
     #[test]
     fn the_url_is_one_argument_after_the_fixed_ones() {
         let url = "https://www.youtube.com/watch?v=a&list=b;rm -rf ~";
-        let a = args(url);
+        let a = strings(args(url, None));
         assert_eq!(a[a.len() - 2..], ["--".to_string(), url.to_string()]);
         assert_eq!(a.iter().filter(|s| *s == "--").count(), 1);
         for flag in ["--ignore-config", "--no-playlist", "--no-simulate"] {
             assert!(a.iter().any(|s| s == flag), "{flag}");
         }
+        assert!(
+            !a.iter().any(|s| s.contains("js-runtimes")),
+            "a user's yt-dlp may predate it"
+        );
         let o = a.iter().position(|s| s == "-o").unwrap();
         assert_eq!(a[o + 1], "-", "media goes to stdout");
         let f = a.iter().position(|s| s == "-f").unwrap();
@@ -390,6 +476,29 @@ mod tests {
             "{}",
             a[p + 1]
         );
+    }
+
+    #[test]
+    fn the_managed_ytdlp_runs_scripts_on_the_managed_deno_only() {
+        let url = "https://youtu.be/abc";
+        let deno =
+            Path::new(r"C:\Users\Ada Lovelace\AppData\Local\dev.audiomosh.desktop\tools\deno.exe");
+        let a = strings(args(url, Some(deno)));
+        let without = strings(args(url, None));
+        assert_eq!(a.len(), without.len() + 3);
+        let r = a.iter().position(|s| s == "--no-js-runtimes").unwrap();
+        assert_eq!(a[r + 1], "--js-runtimes");
+        assert_eq!(
+            a[r + 2],
+            format!("deno:{}", deno.display()),
+            "one argument, spaces and all"
+        );
+        assert_eq!(
+            a[a.len() - 2..],
+            ["--".to_string(), url.to_string()],
+            "the URL stays last"
+        );
+        assert!(r < a.len() - 2);
     }
 
     #[test]
@@ -484,16 +593,26 @@ mod tests {
             Some("ERROR: Unsupported URL: https://x.test/p?token=s3cret".into()),
             None,
             Some(1),
+            false,
         );
         assert_eq!(e, "Unsupported URL: https://x.test/p?…");
-        let f = message(
-            Some("ERROR: [youtube] a: Requested format is not available".into()),
-            None,
-            Some(1),
+        let missing = Some("ERROR: [youtube] a: Requested format is not available".to_owned());
+        let f = message(missing.clone(), None, Some(1), false);
+        assert!(f.contains("installing Deno"), "{f}");
+        // AudioMosh's own copy runs with Deno, so the hint would mislead.
+        let f = message(missing, None, Some(1), true);
+        assert!(
+            f.starts_with("the site offers no format") && !f.contains("Deno"),
+            "{f}"
         );
-        assert!(f.contains("Deno"), "{f}");
-        assert_eq!(message(None, None, Some(2)), "it stopped with exit code 2");
-        assert_eq!(message(None, Some("WARNING: slow".into()), Some(1)), "slow");
+        assert_eq!(
+            message(None, None, Some(2), false),
+            "it stopped with exit code 2"
+        );
+        assert_eq!(
+            message(None, Some("WARNING: slow".into()), Some(1), false),
+            "slow"
+        );
     }
 
     #[test]

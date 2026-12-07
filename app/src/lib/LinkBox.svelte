@@ -1,27 +1,27 @@
 <script lang="ts">
   import { store } from "./store.svelte";
+  import { youtube } from "./youtube.svelte";
+  import { offer } from "./youtube";
   import { fmtMegabytes } from "./util";
   import Icon from "./Icon.svelte";
-
-  /** How to install yt-dlp, and Deno, which yt-dlp needs for YouTube. Nothing is run for the user. */
-  const INSTALL: Record<string, { lead: string; commands: string[] }> = {
-    macos: { lead: "With Homebrew:", commands: ["brew install yt-dlp deno"] },
-    windows: { lead: "In a terminal:", commands: ["winget install yt-dlp.yt-dlp", "winget install DenoLand.Deno"] },
-    linux: { lead: "From your package manager, or with pipx, plus Deno from deno.com:", commands: ['pipx install "yt-dlp[default]"'] },
-  };
+  import InstallYourself from "./InstallYourself.svelte";
+  import YouTubeOptIn from "./YouTubeOptIn.svelte";
 
   let url = $state("");
   let input: HTMLInputElement;
   const busy = $derived(store.fetching !== null);
-  const install = $derived(INSTALL[store.os] ?? INSTALL.linux);
+  const shown = $derived(offer(youtube.view));
 
   $effect(() => {
-    void store.checkUrlSupport();
+    void youtube.refresh(true);
   });
 
   async function add() {
     if (busy || !url.trim()) return;
+    youtube.justEnabled = false;
     if (await store.enqueueUrl(url)) url = "";
+    // The error may be yt-dlp missing, or the user may just have installed it.
+    else if (store.linkError) void youtube.refresh(true);
     input?.focus();
   }
 
@@ -29,10 +29,11 @@
     void store.cancelUrl();
   }
 
-  let hint: HTMLDetailsElement | undefined = $state();
-  // Opens for `FetchError::NeedYtDlp` ("... need yt-dlp ..."), and never closes against the user.
+  let hintOpen = $state(false);
+  // Where AudioMosh cannot install yt-dlp, the commands open for `FetchError::NeedYtDlp`
+  // ("... need yt-dlp ..."), and never close against the user.
   $effect(() => {
-    if (hint && store.linkError.includes("need yt-dlp")) hint.open = true;
+    if (store.linkError.includes("need yt-dlp")) hintOpen = true;
   });
 </script>
 
@@ -48,7 +49,7 @@
       data-testid="queue-link-input"
       type="text"
       inputmode="url"
-      placeholder={store.ytdlp === false ? "Paste a link to an audio file" : "Paste a link to a song or video"}
+      placeholder={youtube.ytdlp === false ? "Paste a link to an audio file" : "Paste a link to a song or video"}
       autocomplete="off"
       spellcheck="false"
       maxlength="4096"
@@ -56,7 +57,10 @@
       aria-invalid={store.linkError ? "true" : undefined}
       bind:value={url}
       bind:this={input}
-      oninput={() => (store.linkError = store.linkAdded = "")}
+      oninput={() => {
+        store.linkError = store.linkAdded = "";
+        youtube.justEnabled = false;
+      }}
       readonly={busy}
     />
     <!-- One button that turns into Cancel, so focus stays on it while the link downloads. -->
@@ -74,29 +78,30 @@
       {#if store.fetching.title}Downloading <bdi>{store.fetching.title}</bdi>{:else}Getting the link{/if}
     {:else if store.linkAdded}
       Added <bdi>{store.linkAdded}</bdi> to the queue.
+    {:else if youtube.justEnabled}
+      YouTube links are on.
     {/if}
   </p>
-  {#if store.fetching || store.linkAdded}
+  {#if store.fetching || store.linkAdded || youtube.justEnabled}
     <div class="status muted" aria-hidden="true" data-testid="queue-link-status">
       {#if store.fetching}
         {@const f = store.fetching}
         <span class="spinner"></span>
         {#if !f.bytes && !f.title}Getting the link…{:else}Downloading{#if f.title}<span class="trunc name"><bdi>{f.title}</bdi></span>{/if}{#if f.bytes}<span class="num">· {fmtMegabytes(f.bytes)}</span>{/if}{/if}
-      {:else}
+      {:else if store.linkAdded}
         <Icon name="check" size={14} />Added<span class="trunc name"><bdi>{store.linkAdded}</bdi></span>to the queue.
+      {:else}
+        <span class="on" data-testid="youtube-on"><Icon name="check" size={14} />YouTube links are on. Paste a link to a video.</span>
       {/if}
     </div>
   {/if}
   {#if store.linkError}
     <p class="inline-error" role="alert" data-testid="queue-link-error"><bdi>{store.linkError}</bdi></p>
   {/if}
-  {#if store.ytdlp === false}
-    <details class="hint" data-testid="queue-link-ytdlp" bind:this={hint}>
-      <summary>YouTube and other sites need yt-dlp</summary>
-      <p>{install.lead}</p>
-      {#each install.commands as c (c)}<code>{c}</code>{/each}
-      <p>Then add the link again. Direct links to MP3, M4A, FLAC, Ogg Vorbis and WAV files work without it.</p>
-    </details>
+  {#if shown === "enable"}
+    <YouTubeOptIn />
+  {:else if shown === "commands"}
+    <InstallYourself summary="YouTube and other sites need yt-dlp" bind:open={hintOpen} />
   {/if}
 </div>
 
@@ -109,8 +114,5 @@
   .status { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; white-space: nowrap; }
   .status .name { color: var(--text); }
   .status .num, .status .spinner { flex: none; }
-  .hint { font-size: 12px; color: var(--muted); }
-  .hint summary { cursor: pointer; width: fit-content; }
-  .hint p { margin-top: 4px; }
-  .hint code { font-family: var(--mono); display: block; width: fit-content; margin-top: 4px; padding: 2px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); color: var(--text); user-select: all; }
+  .on { display: inline-flex; align-items: center; gap: 6px; color: var(--green-text); }
 </style>

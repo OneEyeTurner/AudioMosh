@@ -5,8 +5,12 @@
 //! - `MOSH_E2E_OUTPUT=wav:<path>|none`: replaces the output the UI picks (see `commands::output`).
 //! - `e2e_invite_link(approval)`: the host makes an invite with no expiry and returns its ticket,
 //!   for the `mosh` peer. The release UI never sees a ticket; links go to the clipboard.
+//! - `MOSH_E2E_TOOLS=<dir>`: "Enable YouTube links" installs from this folder, laid out as
+//!   `mosh_engine::tools::Source::Dir` describes, instead of GitHub, and fetches ignore any
+//!   yt-dlp the user installed. The proof journey installs fakes this way without the network.
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mosh_engine::Output;
@@ -77,4 +81,14 @@ pub async fn e2e_invite_link(
         .await
         .map_err(|e| format!("{e:#}"))?;
     Ok(ticket.to_string())
+}
+
+/// `MOSH_E2E_TOOLS`, when set to an absolute folder.
+pub fn tools_override() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("MOSH_E2E_TOOLS")?);
+    if !dir.is_absolute() {
+        eprintln!("E2E MOSH_E2E_TOOLS must be an absolute folder; ignoring it");
+        return None;
+    }
+    Some(dir)
 }

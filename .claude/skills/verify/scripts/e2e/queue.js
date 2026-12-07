@@ -1,6 +1,8 @@
 // The app hosts, queues a WAV through the `enqueue_files` command, then switches to Queue mode.
 // A `mosh join` peer queues one track, listens to the stage and records it. verify.sh replaces
-// __TRACK__ with the generated WAV's path.
+// __TRACK__ with the generated WAV's path. Last, YouTube links: verify.sh points MOSH_E2E_TOOLS at
+// a folder that stands in for the yt-dlp and Deno releases on GitHub, so "Enable YouTube links"
+// runs the real download, checksum and signature checks with no network.
 (async () => {
   try {
     await wait("name-input");
@@ -55,6 +57,33 @@
     await report("REMOVABLE " + removed);
     await wait("queue-empty", 10000);
     await report("REMOVED focus=" + document.activeElement?.id);
+    // verify.sh screenshots the window after each YT_ line, so each one waits for that.
+    const shown = async (line) => { await report(line); await sleep(2500); };
+    const optin = await wait("youtube-enable");
+    optin.scrollIntoView({ block: "center" });
+    const hint = q("queue-link-ytdlp");
+    await shown("YT_OFFER notice=" + !!q("youtube-notice") + " commands=" + !!hint + " open=" + hint?.open);
+    await click("youtube-enable");
+    await wait("youtube-on", 30000);
+    await sleep(300); // focus moves to the paste box once the button's block is gone
+    const tools = await invoke("tools_status");
+    q("queue-link-input").scrollIntoView({ block: "center" });
+    await shown("YT_ON offer=" + !!q("youtube-optin") + " ytdlp=" + tools.ytdlp + " versions=" + tools.managed?.ytdlp + "," + tools.managed?.deno + " focus=" + document.activeElement?.id);
+    await click("settings-button");
+    const section = await wait("youtube-settings");
+    await wait("youtube-ytdlp-version");
+    section.scrollIntoView({ block: "center" });
+    await shown("YT_SETTINGS ytdlp=" + q("youtube-ytdlp-version").textContent + " deno=" + q("youtube-deno-version").textContent);
+    await click("youtube-update");
+    for (let i = 0; i < 100 && !q("youtube-result").textContent.trim(); i++) await sleep(100);
+    await report("YT_UPDATE " + q("youtube-result").textContent.trim());
+    await click("youtube-remove");
+    await click("youtube-remove-confirm");
+    for (let i = 0; i < 100 && q("youtube-settings").dataset.installed !== "false"; i++) await sleep(100);
+    await report("YT_REMOVED installed=" + q("youtube-settings").dataset.installed + " left=" + (await invoke("tools_status")).managed);
+    await click("settings-close");
+    await wait("youtube-enable");
+    await report("YT_OFFER_AGAIN");
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

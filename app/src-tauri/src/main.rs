@@ -10,6 +10,7 @@ mod invites;
 mod links;
 mod presence;
 mod settings;
+mod tools;
 mod update;
 mod view;
 
@@ -63,7 +64,12 @@ macro_rules! handler {
             handoff::set_handoff,
             commands::enqueue_url,
             commands::cancel_url,
-            commands::url_support,
+            tools::url_support,
+            tools::tools_status,
+            tools::install_tools,
+            tools::cancel_tools,
+            tools::update_tools,
+            tools::remove_tools,
             settings::get_settings,
             settings::set_settings,
             settings::reset_settings,
@@ -109,6 +115,7 @@ fn main() {
             let store = settings::SettingsStore::load(settings::path(app.handle()), now);
             presence::show(app.handle(), store.get().discord_presence);
             app.manage(store);
+            app.manage(tools::ManagedTools::open(app.handle()));
             handoff::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.
             let args: Vec<String> = std::env::args_os()

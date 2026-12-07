@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
+import type { ToolsView, UpdateView } from "./youtube";
 import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
 import type { CopiedUi, GateUi, LinkSettings } from "./invites";
@@ -183,9 +184,18 @@ export const enqueueFiles = (paths: string[]) => call<string[]>("enqueue_files",
 /** Downloads a pasted link on this machine and queues it. Resolves to the queued title. */
 export const enqueueUrl = (url: string) => call<string>("enqueue_url", { url });
 export const cancelUrl = () => call<void>("cancel_url");
-export const urlSupport = () => call<UrlSupport>("url_support");
+/** Whether links to web pages work. The queue panel asks, which also lets a due update check of
+ * AudioMosh's yt-dlp and Deno start. */
+export const urlSupport = () => call<ToolsView>("url_support");
+/** The same, for Settings, without starting a check. */
+export const toolsStatus = () => call<ToolsView>("tools_status");
+/** Downloads, checks and installs yt-dlp and Deno, with `tools://progress` events. Resolves to
+ * null when `cancelTools` stopped it. */
+export const installTools = () => call<ToolsView | null>("install_tools");
+export const cancelTools = () => call<void>("cancel_tools");
+export const updateTools = () => call<UpdateView>("update_tools");
+export const removeTools = () => call<ToolsView>("remove_tools");
 
-export interface UrlSupport { ytdlp: boolean }
 /** A link download in progress. `title` is the site's, once yt-dlp has named it. */
 export interface FetchProgress { title: string | null; bytes: number }
 
