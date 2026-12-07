@@ -115,7 +115,7 @@ The card shows 64 bits of the device's key as four groups of hex (`3fa2 c1d0 9b7
 
 Approval only stays on if it costs little, so:
 
-- **Known devices.** The host's app remembers every device the host admitted by clicking Admit, in any room, in a file in its config folder (full keys and the name each last used), at most 256, the oldest forgotten first. A known device that arrives through a live link with approval joins without knocking. It still needs a live link, so a known friend cannot drop in on a room uninvited. A kick forgets the device. The invite panel shows how many devices are known, with **Forget all**. Devices that joined through a link without approval are not remembered, because the host never looked at them.
+- **Known devices.** The host's app remembers every device the host admitted by clicking Admit, in any room, in a file in its config folder (full keys only: a name proves nothing, and the card shows the name the device brings), at most 256, the oldest forgotten first. A known device that arrives through a live link with approval joins without knocking. It still needs a live link, so a known friend cannot drop in on a room uninvited. A kick forgets the device. The invite panel shows how many devices are known, with **Forget all**. Devices that joined through a link without approval are not remembered, because the host never looked at them.
 - **Approval resets.** Each new room starts with approval on for new links, even if the host turned it off in the last room. While any live link lets anyone in, the invite panel says so and names those links.
 - **Attention.** A knock flashes the window in the taskbar or dock, at most once every 30 seconds.
 
@@ -247,7 +247,7 @@ Messages for each refusal:
 | `KnockTimeout` | The host did not answer. Try again. |
 | `TooManyKnocks` | Too many people are waiting to join. Try again in a minute. |
 
-The app has one pending join at a time, connecting or knocking. While it is pending, Host and Join are refused, and Leave, Quit and the update banner's restart cancel it, which closes the connection. The join takes the room slot only when `Welcome` arrives. The pending join does not hold the slot's lock while it waits, so those commands stay responsive during a 2-minute knock.
+The app has one pending join at a time, connecting or knocking. While it is pending, Host and Join are refused, and Leave and Quit cancel it, which closes the connection. An update waits for it to end rather than cancel a knock the host may be about to admit. The join takes the room slot only when `Welcome` arrives. The pending join does not hold the slot's lock while it waits, so those commands stay responsive during a 2-minute knock.
 
 ## The page
 

@@ -245,13 +245,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 
 ## P20: invite panel, knocks and admit
 
-- [ ] Depends on: P19.
-- [ ] Files: `app/src-tauri/src/*`, `app/src/lib/*`, `.claude/skills/verify/*`, `ARCHITECTURE.md` (App shell).
-- [ ] Change: the host copies links from Rust, sets expiry, approval and one-person links, turns links off, and admits or denies knocks. A guest waits with Cancel. Tickets no longer reach the UI.
+- [x] Depends on: P19.
+- [x] Files: `crates/mosh-core/src/wire.rs`, `crates/mosh-engine/src/{room.rs,host.rs}`, `app/src-tauri/{Cargo.toml,build.rs,capabilities/default.json,src/*}`, `app/src/lib/*`, `.claude/skills/verify/*`, `ARCHITECTURE.md` (App shell, Invites), `docs/design/invites.md`.
+- [x] Change: the host copies links from Rust, sets expiry, approval and one-person links, turns links off, and admits or denies knocks. A guest waits with Cancel. Tickets no longer reach the UI.
 - [ ] Result: a host shares a link in Discord and lets friends in with one click each, once per device.
-- [ ] Unit: store tests for invites and knock cards, the known-devices file, the pending join.
+- [x] Unit: store tests for invites and knock cards, the known-devices file, the pending join.
 - [ ] Live: the verify skill hosts with an invite and a `mosh` guest joins.
-- [ ] Perf: n/a.
+- [x] Perf: n/a.
 
 ## P21: one-click YouTube support
 

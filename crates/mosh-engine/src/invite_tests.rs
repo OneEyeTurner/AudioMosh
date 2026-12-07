@@ -526,3 +526,59 @@ async fn a_second_knocking_is_a_protocol_error() {
     let why = against_a_fake_host(vec![HostMsg::Knocking, HostMsg::Knocking], 2).await;
     assert!(why.contains("unexpected message"), "{why}");
 }
+
+#[tokio::test]
+async fn copy_link_hands_out_a_live_link_again_until_a_quarter_of_its_life_is_left() {
+    let (clock, read) = TestClock::new();
+    let host = host_at(read, vec![]).await;
+    let hour = InvitePolicy {
+        ttl_ms: Some(60 * MINUTE),
+        ..ASK
+    };
+    let (a, ta) = host.copy_link(hour, None).await.unwrap();
+    let (b, tb) = host.copy_link(hour, None).await.unwrap();
+    assert_eq!(a, b, "the same settings reuse the link");
+    assert_eq!(ta.invite, tb.invite);
+    let (c, _) = host.copy_link(hour, Some("Ada".into())).await.unwrap();
+    assert_ne!(c, a, "another label is another link");
+    let one = InvitePolicy {
+        max_uses: Some(1),
+        ..hour
+    };
+    let (d, _) = host.copy_link(one, None).await.unwrap();
+    let (e, _) = host.copy_link(one, None).await.unwrap();
+    assert_ne!(d, e, "every copy of a one-person link is a new link");
+    clock.advance(45 * MINUTE + 1);
+    let (f, _) = host.copy_link(hour, None).await.unwrap();
+    assert_ne!(
+        f, a,
+        "a link with less than a quarter of its hour left is not handed out"
+    );
+    let (g, _) = host.invite(hour, None).await.unwrap();
+    assert_ne!(g, f, "invite always makes a new one");
+}
+
+#[tokio::test]
+async fn set_known_returns_once_the_gate_view_shows_the_list() {
+    let (_clock, read) = TestClock::new();
+    let host = host_at(read, vec![]).await;
+    let gate = host.gate().unwrap();
+    let devices = vec![PeerId([7; 32]), PeerId([8; 32])];
+    host.set_known(devices.clone()).await.unwrap();
+    assert_eq!(gate.borrow().known, devices, "the view lags the call");
+    host.set_known(Vec::new()).await.unwrap();
+    assert!(gate.borrow().known.is_empty());
+}
+
+#[tokio::test]
+async fn the_view_left_when_hosting_ends_is_marked_as_no_host() {
+    let (_clock, read) = TestClock::new();
+    let host = host_at(read, vec![]).await;
+    let gate = host.gate().unwrap();
+    host.set_known(vec![PeerId([7; 32])]).await.unwrap();
+    assert!(gate.borrow().hosting);
+    host.leave().await;
+    let view = gate.borrow().clone();
+    assert!(!view.hosting, "the app must not save this view");
+    assert!(view.known.is_empty());
+}
