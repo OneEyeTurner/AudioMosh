@@ -692,10 +692,15 @@ impl Session {
         &self.room
     }
 
-    /// Tells the room what this member's shares play, for a [`crate::playing::Watcher`].
+    /// Tells the room what this member's shares play, for a [`crate::playing::Watcher`]. It holds
+    /// the room weakly, so a watcher that outlives the session never keeps [`Session::close`] from
+    /// saying goodbye; close the watcher first, so no announce is under way then.
     pub fn announce_playing(&self) -> crate::playing::Announce {
-        let room = self.room.clone();
-        Arc::new(move |source, song| room.set_playing(source, song))
+        let room = Arc::downgrade(&self.room);
+        Arc::new(move |source, song| match room.upgrade() {
+            Some(room) => room.set_playing(source, song),
+            None => Err("the room closed"),
+        })
     }
 
     pub fn stats(&self) -> SessionStats {

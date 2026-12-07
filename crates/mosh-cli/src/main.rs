@@ -245,11 +245,13 @@ async fn run(room: Room, c: Common) -> Result<()> {
     let queued = tokio::select! {
         r = queue_all => r,
         () = &mut stop => {
+            watcher.close();
             session.close().await;
             return Ok(());
         }
     };
     if let Err(e) = queued {
+        watcher.close();
         session.close().await;
         return Err(e);
     }

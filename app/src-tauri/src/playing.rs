@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -99,13 +100,16 @@ impl Views {
     }
 }
 
-/// Every song the room shows now, for a page that reloaded.
-pub async fn current(session: &Session) -> Vec<SongView> {
-    let shown = session.room().playing().borrow().clone();
+/// Every song in `shown`, for a page that reloaded.
+pub async fn current(shown: Shown) -> Vec<SongView> {
     spawn_blocking(move || Views::new().update(&shown))
         .await
         .unwrap_or_default()
 }
+
+/// The least time between two `room://playing` events. Each carries every song, so a host that
+/// sends songs as fast as it can still reaches the page a few times a second, with the newest.
+const EMIT_GAP: Duration = Duration::from_millis(250);
 
 /// Sends the room's songs to the UI as `room://playing` each time they change.
 pub fn forward(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
@@ -116,17 +120,20 @@ pub fn forward(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
         loop {
             let shown = rx.borrow_and_update().clone();
             // Decoding art takes a moment, so it stays off the async threads.
-            let (back, songs) = match spawn_blocking(move || {
+            let done = spawn_blocking(move || {
                 let songs = views.update(&shown);
                 (views, songs)
             })
-            .await
-            {
-                Ok(done) => done,
-                Err(_) => return,
-            };
-            views = back;
-            let _ = app.emit("room://playing", songs);
+            .await;
+            match done {
+                Ok((back, songs)) => {
+                    views = back;
+                    let _ = app.emit("room://playing", songs);
+                }
+                // A decode that panicked costs the cache, not the updates after it.
+                Err(_) => views = Views::new(),
+            }
+            tokio::time::sleep(EMIT_GAP).await;
             if rx.changed().await.is_err() {
                 return;
             }

@@ -31,6 +31,7 @@ REC_SIZE=1100x720
 REC_PID=
 # The null sink a local run of D loads with pactl, unloaded on exit. CI's mosh-null is ci.sh's.
 NULL_MODULE=
+MPV_DIR= # holds mpv's IPC socket, short enough for the 108-byte limit
 PIDS=()
 FAILS=0
 
@@ -43,6 +44,7 @@ cleanup() {
   local p
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
   if [ -n "$NULL_MODULE" ]; then sleep 0.3; pactl unload-module "$NULL_MODULE" 2>/dev/null; NULL_MODULE=; fi
+  if [ -n "$MPV_DIR" ]; then rm -r -f -- "$MPV_DIR"; MPV_DIR=; fi
   rm -r -f -- "$SECRET"
 }
 trap cleanup EXIT
@@ -186,6 +188,7 @@ sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
 launch_player() {
   local sink=$1 ipc=$2 log=$3; shift 3
   null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
+  if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
   mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
     --ao=pipewire --audio-device="pipewire/$sink" --input-ipc-server="$ipc" --log-file="$log" "$@" \
     </dev/null >/dev/null 2>&1 &
@@ -365,7 +368,9 @@ run_app_shows_playing() {
   media_fixture "$OUT/d-media"; check "D media fixture" $?
   wait_for 10 null_sink "$sink"; check "D $sink is a null sink" $?
   [ -s "$OUT/d-media/2/cover.jpg" ] && null_sink "$sink" || return
-  launch_player "$sink" "$OUT/d-mpv.sock" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  MPV_DIR=$(mktemp -d /tmp/mosh-mpv.XXXXXX) || return
+  local ipc=$MPV_DIR/ipc
+  launch_player "$sink" "$ipc" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
   local player=$LAUNCHED
   cat "$E2E/lib.js" "$E2E/playing.js" >"$OUT/d-script.js"
   rec_start d
@@ -382,7 +387,7 @@ run_app_shows_playing() {
     python3 -I -c '
 import socket, sys
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
-s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$OUT/d-mpv.sock"
+s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
     check "D mpv moved to the second track" $?
     wait_for 40 has_line "$log" SONG2 && shot d-song2
   fi
