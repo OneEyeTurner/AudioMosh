@@ -113,7 +113,10 @@ fn main() {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let store = settings::SettingsStore::load(settings::path(app.handle()), now);
-            presence::show(app.handle(), store.get().discord_presence);
+            {
+                let s = store.get();
+                presence::show(app.handle(), s.discord_presence, s.discord_join);
+            }
             app.manage(store);
             app.manage(tools::ManagedTools::open(app.handle()));
             handoff::setup(app.handle());

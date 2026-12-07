@@ -63,6 +63,13 @@ impl LinkSettings {
     }
 }
 
+/// Refuses `what` on the invite `id` if it is the one Discord shows: it always asks the host
+/// first, and its code is only for Discord.
+pub fn not_discord(view: &GateView, id: u32, what: &str) -> Res<()> {
+    let _ = (view, id, what);
+    Ok(())
+}
+
 /// What goes on the clipboard: the page link, or for Discord a masked link that shows words.
 pub fn link_text(ticket: &RoomTicket, dev: bool, discord: bool) -> String {
     let link = ticket.page_link(dev);
@@ -694,6 +701,40 @@ mod tests {
         assert!(settings(None, &"x".repeat(41)).policy().is_err());
         assert!(settings(None, &"x".repeat(40)).policy().is_ok());
         assert!(settings(None, "a\nb").policy().is_err());
+    }
+
+    #[test]
+    fn the_discord_label_is_kept_for_discords_invite() {
+        for l in ["Discord", " discord ", "DISCORD"] {
+            let e = settings(None, l).policy().unwrap_err();
+            assert!(e.contains("Discord"), "{e}");
+        }
+        assert!(settings(None, "Discord pals").policy().is_ok());
+    }
+
+    #[test]
+    fn the_panel_never_lists_or_loosens_discords_invite() {
+        let view = GateView {
+            invites: vec![
+                invite(1, Some("Discord"), InviteStatus::Live, true),
+                invite(3, Some("Raid"), InviteStatus::Live, true),
+            ],
+            knocks: vec![knock(5, "Ada", 1, false)],
+            known: vec![],
+            hosting: true,
+        };
+        let ui = gate_ui(&view, &[]);
+        let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
+        assert_eq!(ids, [3]);
+        // A friend from Discord still knocks, and the card says so.
+        assert_eq!(ui.knocks[0].invite_label.as_deref(), Some("Discord"));
+        assert!(not_discord(&view, 3, "copy").is_ok());
+        assert!(
+            not_discord(&view, 9, "copy").is_ok(),
+            "unknown ids are the room's to refuse"
+        );
+        let e = not_discord(&view, 1, "copy").unwrap_err();
+        assert!(e.contains("Discord"), "{e}");
     }
 
     fn ticket() -> RoomTicket {

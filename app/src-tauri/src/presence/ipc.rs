@@ -5,13 +5,17 @@
 //! Discord is a local process, but on a shared `/tmp` anyone could own the socket path. So every
 //! frame is size-capped before anything is allocated for it, replies are trusted for nothing, and
 //! only four fields are read from them. The READY reply names the Discord user. None of it is
-//! kept, and reply text is cleaned before a debug build prints it.
+//! kept, and reply text is cleaned before a debug build prints it. Two events are read as well,
+//! and parsed here: a join code (`parse_join_code`) and the user id of a friend who asks to join.
+//! Neither is ever printed.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use mosh_engine::RoomTicket;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
@@ -26,6 +30,28 @@ const OP_PONG: u32 = 4;
 
 /// Discord's largest reply, READY, is about 1 KiB. A frame over this is not from Discord.
 pub const MAX_FRAME: usize = 64 * 1024;
+/// Events kept while a command waits for its answer. More are dropped, as Discord's own client
+/// library drops join requests past 8.
+const MAX_EVENTS: usize = 8;
+/// The event Discord sends when the user clicks Join on a friend's profile or invite.
+pub const ACTIVITY_JOIN: &str = "ACTIVITY_JOIN";
+/// The event Discord sends when a friend asks to join this user's activity.
+pub const ACTIVITY_JOIN_REQUEST: &str = "ACTIVITY_JOIN_REQUEST";
+
+/// What Discord tells the app on its own, already parsed.
+pub enum Event {
+    /// The user clicked Join on a friend's profile or invite, and this is the friend's join code.
+    Join(RoomTicket),
+    /// A friend asks to join this user's room. Their Discord user id, digits only.
+    JoinRequest(String),
+}
+
+/// The event in a frame from Discord, if it is one of the two this app reads and it parses.
+/// Anything else, malformed or oversized, is no event.
+fn event(body: &[u8]) -> Option<Event> {
+    let _ = body;
+    None
+}
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -119,6 +145,8 @@ pub struct Conn {
     io: Box<dyn Io>,
     buf: Vec<u8>,
     nonce: u64,
+    /// Events that arrived while a command waited for its answer, oldest first.
+    events: VecDeque<Event>,
 }
 
 impl Conn {
@@ -160,6 +188,7 @@ impl Conn {
             io,
             buf: Vec::new(),
             nonce: 0,
+            events: VecDeque::new(),
         };
         c.send(OP_HANDSHAKE, &json!({ "v": 1, "client_id": app_id }))
             .await?;
@@ -174,6 +203,23 @@ impl Conn {
                 return Ok(c);
             }
         }
+    }
+
+    /// The oldest event that arrived while a command waited, or that [`Conn::idle`] read.
+    pub fn take_event(&mut self) -> Option<Event> {
+        self.events.pop_front()
+    }
+
+    /// Asks Discord to send `evt` (`ACTIVITY_JOIN` or `ACTIVITY_JOIN_REQUEST`) from now on.
+    pub async fn subscribe(&mut self, evt: &str) -> Result<(), Failure> {
+        let _ = evt;
+        Ok(())
+    }
+
+    /// Lets the friend `user` in (`yes`), which hands them the join code, or turns them away.
+    pub async fn answer(&mut self, user: &str, yes: bool) -> Result<(), Failure> {
+        let _ = (user, yes);
+        Ok(())
     }
 
     /// Shows `activity`, or clears what this connection shows with `None`, and waits for
@@ -454,6 +500,27 @@ pub mod fake {
             body
         }
 
+        /// Reads one command other than SET_ACTIVITY, answers it as Discord does, and returns it.
+        pub async fn command(&mut self) -> Value {
+            let (op, cmd) = self.read().await.expect("no command");
+            assert_eq!(op, OP_FRAME);
+            assert_ne!(cmd["cmd"], "SET_ACTIVITY", "{cmd}");
+            let answer = json!({
+                "cmd": cmd["cmd"],
+                "evt": null,
+                "data": { "evt": cmd["evt"] },
+                "nonce": cmd["nonce"],
+            });
+            self.write(OP_FRAME, &answer).await;
+            cmd
+        }
+
+        /// Sends the event `evt` with `data`, as Discord dispatches it.
+        pub async fn dispatch(&mut self, evt: &str, data: Value) {
+            let body = json!({ "cmd": "DISPATCH", "evt": evt, "data": data, "nonce": null });
+            self.write(OP_FRAME, &body).await;
+        }
+
         /// Reads one SET_ACTIVITY, answers it, and returns its `activity` (null for a clear).
         pub async fn activity(&mut self) -> Value {
             let (op, cmd) = self.read().await.expect("no command");
@@ -486,7 +553,7 @@ mod tests {
     fn shown() -> Activity {
         let mut s = RoomState::default();
         join(&mut s, PeerId([1; 32]), "ada".into(), PeerAddr::default()).unwrap();
-        activity::activity(true, Some(&InRoom::new(7, 1_000, MemberIdx(0), &s))).unwrap()
+        activity::activity(true, false, Some(&InRoom::new(7, 1_000, MemberIdx(0), &s))).unwrap()
     }
 
     async fn pair(test: &str) -> (Conn, Peer, Server) {
@@ -511,6 +578,105 @@ mod tests {
         let (clear, got) = tokio::join!(conn.set_activity(None), peer.activity());
         assert_eq!(clear, Ok(()));
         assert_eq!(got, Value::Null);
+    }
+
+    /// A join code for a made-up host.
+    fn code() -> (String, RoomTicket) {
+        let ticket = RoomTicket {
+            addr: mosh_engine::SecretKey::from_bytes(&[5; 32]).public().into(),
+            invite: mosh_core::invite::InviteToken([6; 16]),
+        };
+        (ticket.join_code(), ticket)
+    }
+
+    fn dispatch(evt: &str, data: Value) -> Vec<u8> {
+        json!({ "cmd": "DISPATCH", "evt": evt, "data": data, "nonce": null })
+            .to_string()
+            .into_bytes()
+    }
+
+    #[test]
+    fn join_codes_and_join_requests_are_parsed_where_they_arrive() {
+        let (good, ticket) = code();
+        let Some(Event::Join(t)) = event(&dispatch(ACTIVITY_JOIN, json!({ "secret": good })))
+        else {
+            panic!("a good code is not a join");
+        };
+        assert_eq!((t.addr.id, t.invite), (ticket.addr.id, ticket.invite));
+        let full = ticket.to_string();
+        let long = "a".repeat(10_000);
+        for bad in [
+            json!({ "secret": full }),
+            json!({ "secret": long }),
+            json!({ "secret": 7 }),
+            json!({}),
+        ] {
+            assert!(event(&dispatch(ACTIVITY_JOIN, bad)).is_none());
+        }
+        let ask = |id: Value| {
+            event(&dispatch(
+                ACTIVITY_JOIN_REQUEST,
+                json!({ "user": { "id": id, "username": "x" } }),
+            ))
+        };
+        let Some(Event::JoinRequest(id)) = ask(json!("123456789012345678")) else {
+            panic!("a join request with a user id is not one");
+        };
+        assert_eq!(id, "123456789012345678");
+        for bad in [json!("12a4"), json!(""), json!("1".repeat(21)), json!(12)] {
+            assert!(ask(bad).is_none());
+        }
+        assert!(event(&dispatch("READY", json!({}))).is_none());
+        assert!(event(&dispatch("ACTIVITY_SPECTATE", json!({ "secret": good }))).is_none());
+        let not_dispatch =
+            json!({ "cmd": "SET_ACTIVITY", "evt": ACTIVITY_JOIN, "data": { "secret": good } });
+        assert!(event(not_dispatch.to_string().as_bytes()).is_none());
+        assert!(event(b"not json").is_none());
+    }
+
+    #[tokio::test]
+    async fn it_subscribes_and_answers_join_requests() {
+        let (mut conn, mut peer, _server) = pair("subscribe").await;
+        let (sub, cmd) = tokio::join!(conn.subscribe(ACTIVITY_JOIN), peer.command());
+        assert_eq!(sub, Ok(()));
+        assert_eq!(
+            (cmd["cmd"].as_str(), cmd["evt"].as_str()),
+            (Some("SUBSCRIBE"), Some(ACTIVITY_JOIN))
+        );
+        let (yes, cmd) = tokio::join!(conn.answer("42", true), peer.command());
+        assert_eq!(yes, Ok(()));
+        assert_eq!(cmd["cmd"], "SEND_ACTIVITY_JOIN_INVITE");
+        assert_eq!(cmd["args"], json!({ "user_id": "42" }));
+        let (no, cmd) = tokio::join!(conn.answer("43", false), peer.command());
+        assert_eq!(no, Ok(()));
+        assert_eq!(cmd["cmd"], "CLOSE_ACTIVITY_JOIN_REQUEST");
+        assert_eq!(cmd["args"], json!({ "user_id": "43" }));
+    }
+
+    #[tokio::test]
+    async fn events_that_come_while_a_command_waits_are_kept() {
+        let (mut conn, mut peer, _server) = pair("events").await;
+        let (good, ticket) = code();
+        let a = shown();
+        let (set, ()) = tokio::join!(conn.set_activity(Some(&a)), async {
+            let (_, cmd) = peer.read().await.unwrap();
+            peer.dispatch(ACTIVITY_JOIN_REQUEST, json!({ "user": { "id": "77" } }))
+                .await;
+            peer.dispatch(ACTIVITY_JOIN, json!({ "secret": good }))
+                .await;
+            let ok = json!({ "cmd": "SET_ACTIVITY", "evt": null, "nonce": cmd["nonce"] });
+            peer.write(OP_FRAME, &ok).await;
+        });
+        assert_eq!(set, Ok(()));
+        assert!(matches!(conn.take_event(), Some(Event::JoinRequest(id)) if id == "77"));
+        assert!(matches!(conn.take_event(), Some(Event::Join(t)) if t.invite == ticket.invite));
+        assert!(conn.take_event().is_none());
+        // One read while idle is kept the same way.
+        peer.dispatch(ACTIVITY_JOIN_REQUEST, json!({ "user": { "id": "78" } }))
+            .await;
+        let f = timeout(OP, conn.next_frame()).await.unwrap().unwrap();
+        conn.idle(f).await.unwrap();
+        assert!(matches!(conn.take_event(), Some(Event::JoinRequest(id)) if id == "78"));
     }
 
     #[tokio::test]

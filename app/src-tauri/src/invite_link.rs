@@ -48,6 +48,19 @@ pub fn link_in_args<'a>(args: &'a [String], schemes: &[String]) -> Option<&'a st
     }
 }
 
+/// The scheme Discord opens the app with, to join a friend who let Discord friends ask to join.
+/// Both builds register it, and the one registered last wins.
+pub fn discord_scheme() -> String {
+    String::new()
+}
+
+/// Whether `link` is Discord opening the app to join a friend. Such a link carries nothing: the
+/// friend's join code comes over Discord's own connection, once the app asks for it.
+pub fn is_discord_link(link: &str) -> bool {
+    let _ = link;
+    false
+}
+
 /// Whether `s` is a URL with one of `schemes`, in either case.
 pub fn has_scheme(s: &str, schemes: &[String]) -> bool {
     s.split_once("://")
@@ -124,6 +137,12 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    /// Takes a ticket that Discord handed over, as [`Inbox::receive`] takes a link.
+    pub fn receive_ticket(&mut self, ticket: RoomTicket, now_ms: u64, wall_ms: u64) -> Arrived {
+        let _ = (ticket, now_ms, wall_ms);
+        Arrived::Invalid
+    }
+
     /// Takes a link. It never replaces the pending invite: a second link is offered, and a third
     /// replaces only the offer, whose new id makes a choice aimed at the old one fail.
     pub fn receive(&mut self, link: &str, now_ms: u64, wall_ms: u64) -> Arrived {
@@ -491,12 +510,60 @@ mod tests {
             serde_json::json!({ "deep-link": { "desktop": { "schemes": ["audiomosh"] } } });
         assert_eq!(schemes(&plugins), ["audiomosh"]);
         assert!(schemes(&serde_json::json!({})).is_empty());
+        let discord = discord_scheme();
+        assert_eq!(
+            discord,
+            format!("discord-{}", crate::presence::DISCORD_APP_ID)
+        );
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert_eq!(schemes(&conf["plugins"]), ["audiomosh"]);
+        assert_eq!(schemes(&conf["plugins"]), ["audiomosh", discord.as_str()]);
         let dev: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.dev.conf.json")).unwrap();
-        assert_eq!(schemes(&dev["plugins"]), ["audiomosh-dev"]);
+        assert_eq!(
+            schemes(&dev["plugins"]),
+            ["audiomosh-dev", discord.as_str()]
+        );
+    }
+
+    #[test]
+    fn discord_opening_the_app_is_told_apart_from_an_invite_link() {
+        let d = discord_scheme();
+        for l in [
+            format!("{d}://"),
+            format!("{d}://join"),
+            format!("{}://", d.to_uppercase()),
+        ] {
+            assert!(is_discord_link(&l), "{l}");
+            assert!(link_in_args(&s(&["app", &l]), &[d.clone()]).is_some());
+        }
+        for l in [
+            link(1),
+            "discord-1234://".to_string(),
+            format!("{d}:"),
+            d.clone(),
+            "discord://".to_string(),
+        ] {
+            assert!(!is_discord_link(&l), "{l}");
+        }
+    }
+
+    #[test]
+    fn a_ticket_from_discord_fills_the_pending_invite_like_a_link() {
+        let mut inbox = Inbox::default();
+        let t: RoomTicket = parse_invite(&link(2)).unwrap();
+        let code = mosh_engine::parse_join_code(&t.join_code()).unwrap();
+        assert_eq!(
+            inbox.receive_ticket(code.clone(), 1_000, 1_000),
+            Arrived::Pending
+        );
+        assert_eq!(inbox.receive_ticket(code, 1_100, 1_100), Arrived::Same);
+        assert_eq!(inbox.receive(&link(3), 1_200, 1_200), Arrived::Offered);
+        let v = inbox.view(1_200);
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(!json.contains("mosh2"), "{json}");
+        let id = v.pending.unwrap().id;
+        assert_eq!(inbox.ticket(id, 1_300).unwrap().invite, t.invite);
     }
 
     #[test]

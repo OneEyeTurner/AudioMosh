@@ -2,7 +2,9 @@
 //! the caller passes the time the member joined and the random party id.
 //!
 //! The payload holds fixed text, numbers and a party id that is random per room session. No
-//! ticket, room secret, peer id, name, source label or track title has a field to go into.
+//! ticket, room secret, peer id, name, source label or track title has a field to go into. A host
+//! that lets Discord friends ask to join adds one more string: the join code of an ask-first
+//! invite, which carries no address (`RoomTicket::join_code`).
 
 use mosh_core::ids::MemberIdx;
 use mosh_core::room::{Mode, RoomState};
@@ -33,6 +35,8 @@ pub struct InRoom {
     hosting: bool,
     plays: Plays,
     members: usize,
+    /// The join code of this room's Discord invite, while this member hosts and offers one.
+    join: Option<String>,
 }
 
 impl InRoom {
@@ -46,6 +50,7 @@ impl InRoom {
             hosting: false,
             plays: Plays::Live,
             members: 1,
+            join: None,
         };
         r.follow(room);
         r
@@ -69,6 +74,17 @@ impl InRoom {
 
     pub fn party(&self) -> u128 {
         self.party
+    }
+
+    /// The join code Discord gets, if any.
+    pub fn join(&self) -> Option<&str> {
+        None
+    }
+
+    /// Sets the join code Discord gets, or takes it away with `None`. True when it changed.
+    pub fn set_join(&mut self, code: Option<String>) -> bool {
+        let _ = code;
+        false
     }
 }
 
@@ -119,7 +135,9 @@ fn state_text(hosting: bool, plays: Plays) -> &'static str {
 }
 
 /// The activity to show, or `None` to show nothing: the setting is off, or there is no room.
-pub fn activity(enabled: bool, room: Option<&InRoom>) -> Option<Activity> {
+/// `ask` is "Let Discord friends ask to join".
+pub fn activity(enabled: bool, ask: bool, room: Option<&InRoom>) -> Option<Activity> {
+    let _ = ask;
     let room = room.filter(|_| enabled)?;
     Some(Activity {
         details: DETAILS,
@@ -214,17 +232,17 @@ mod tests {
     fn nothing_shows_while_the_setting_is_off_or_outside_a_room() {
         let (s, me) = room();
         let r = InRoom::new(PARTY, JOINED, me, &s);
-        assert_eq!(activity(false, Some(&r)), None);
-        assert_eq!(activity(true, None), None);
-        assert_eq!(activity(false, None), None);
-        assert!(activity(true, Some(&r)).is_some());
+        assert_eq!(activity(false, false, Some(&r)), None);
+        assert_eq!(activity(true, false, None), None);
+        assert_eq!(activity(false, false, None), None);
+        assert!(activity(true, false, Some(&r)).is_some());
     }
 
     #[test]
     fn the_payload_has_the_documented_shape() {
         let (s, _) = room();
         let r = InRoom::new(PARTY, JOINED, HOST, &s);
-        let v = json(&activity(true, Some(&r)).unwrap());
+        let v = json(&activity(true, false, Some(&r)).unwrap());
         assert_eq!(
             v,
             serde_json::json!({
@@ -245,7 +263,7 @@ mod tests {
     fn the_state_names_the_role_and_what_plays() {
         let (mut s, guest) = room();
         let mut r = InRoom::new(PARTY, JOINED, guest, &s);
-        let state = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["state"].clone();
+        let state = |r: &InRoom| json(&activity(true, false, Some(r)).unwrap())["state"].clone();
         assert_eq!(state(&r), "Listening · Live");
         apply(&mut s, HOST, Intent::SetMode(ModeKind::Queue), 0).unwrap();
         assert!(r.follow(&s));
@@ -269,7 +287,8 @@ mod tests {
     fn the_party_size_follows_the_head_count() {
         let (mut s, guest) = room();
         let mut r = InRoom::new(PARTY, JOINED, guest, &s);
-        let size = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["party"]["size"].clone();
+        let size =
+            |r: &InRoom| json(&activity(true, false, Some(r)).unwrap())["party"]["size"].clone();
         assert_eq!(size(&r), serde_json::json!([2, 16]));
         join(
             &mut s,
@@ -295,7 +314,7 @@ mod tests {
         let ticketish = "mosh2abcdefghijklmnop";
         for me in [HOST, guest] {
             let r = InRoom::new(PARTY, JOINED, me, &s);
-            let a = activity(true, Some(&r)).unwrap();
+            let a = activity(true, false, Some(&r)).unwrap();
             let text = serde_json::to_string(&a).unwrap();
             let mut leaks = vec![
                 ticketish.to_owned(),
@@ -356,12 +375,51 @@ mod tests {
         }
     }
 
+    const CODE: &str = "mosh2examplejoincodeforthetests";
+
+    #[test]
+    fn a_host_that_lets_friends_ask_shows_its_join_code_instead_of_the_button() {
+        let (s, guest) = room();
+        let mut r = InRoom::new(PARTY, JOINED, HOST, &s);
+        assert!(r.set_join(Some(CODE.into())));
+        assert!(
+            !r.set_join(Some(CODE.into())),
+            "the same code changes nothing"
+        );
+        let asks = json(&activity(true, true, Some(&r)).unwrap());
+        assert_eq!(asks["secrets"], serde_json::json!({ "join": CODE }));
+        assert!(
+            asks.get("buttons").is_none(),
+            "Discord shows Ask to Join instead"
+        );
+        // Every other field keeps its constant text.
+        let plain = json(&activity(true, false, Some(&r)).unwrap());
+        for k in ["details", "state", "timestamps", "assets", "party"] {
+            assert_eq!(asks[k], plain[k], "{k}");
+        }
+        assert!(plain.get("secrets").is_none(), "the setting is off");
+        assert_eq!(plain["buttons"][0]["label"], BUTTON_LABEL);
+        assert_eq!(activity(false, true, Some(&r)), None);
+        // A guest never offers one, even with a code left from when it hosted.
+        let mut g = InRoom::new(PARTY, JOINED, guest, &s);
+        g.set_join(Some(CODE.into()));
+        assert!(
+            json(&activity(true, true, Some(&g)).unwrap())
+                .get("secrets")
+                .is_none()
+        );
+        assert!(r.set_join(None));
+        let gone = json(&activity(true, true, Some(&r)).unwrap());
+        assert!(gone.get("secrets").is_none());
+        assert_eq!(gone["buttons"][0]["label"], BUTTON_LABEL);
+    }
+
     #[test]
     fn the_party_id_is_the_random_value_alone() {
         let (s, guest) = room();
         let a = InRoom::new(1, JOINED, guest, &s);
         let b = InRoom::new(2, JOINED, guest, &s);
-        let id = |r: &InRoom| json(&activity(true, Some(r)).unwrap())["party"]["id"].clone();
+        let id = |r: &InRoom| json(&activity(true, false, Some(r)).unwrap())["party"]["id"].clone();
         assert_eq!(id(&a), "00000000000000000000000000000001");
         assert_ne!(id(&a), id(&b));
         assert_eq!(a.party(), 1);

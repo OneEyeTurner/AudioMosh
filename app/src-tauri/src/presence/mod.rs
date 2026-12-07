@@ -1,5 +1,6 @@
 //! Discord Rich Presence: a member's Discord profile shows that they are moshing with friends, as
-//! host or listener, live or queue, and how full the room is. Opt-in, off by default.
+//! host or listener, live or queue, and how full the room is. Opt-in, off by default. A host can
+//! also let Discord friends ask to join (`offer`), again off by default.
 //!
 //! One task talks to Discord, off the audio threads and the commands. It reconnects when Discord
 //! starts or restarts, keeps updates to one per [`Timing::gap`], and gives up silently while
@@ -7,6 +8,7 @@
 
 mod activity;
 mod ipc;
+pub mod offer;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -16,10 +18,10 @@ use std::sync::Arc;
 
 use mosh_core::ids::MemberIdx;
 use mosh_core::room::RoomState;
-use mosh_engine::Session;
+use mosh_engine::{Room, RoomTicket, Session};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use activity::{Activity, InRoom};
@@ -44,25 +46,47 @@ pub struct Timing {
     pub retry: Duration,
     /// How long one connection attempt or one command may take.
     pub op: Duration,
+    /// How long to wait for Discord's join code after Discord opened the app to join a friend.
+    pub listen: Duration,
 }
 
 pub const TIMING: Timing = Timing {
     gap: Duration::from_secs(15),
     retry: Duration::from_secs(20),
     op: Duration::from_secs(5),
+    listen: Duration::from_secs(60),
+};
+
+/// How often a host's Discord invite is replaced, on the follower's clock.
+#[derive(Clone, Copy, Debug)]
+pub struct Offering {
+    pub rotate_ms: u64,
+}
+
+pub const OFFERING: Offering = Offering {
+    rotate_ms: offer::ROTATE_MS,
 };
 
 #[derive(Clone, Debug, Default)]
 struct Inputs {
     enabled: bool,
+    /// "Let Discord friends ask to join".
+    ask: bool,
     room: Option<InRoom>,
+    /// Discord opened the app to join a friend: wait for the join code until then.
+    listen: Option<Instant>,
     closing: bool,
 }
+
+/// Join codes Discord handed over, kept while the app is busy. More are dropped.
+const MAX_JOINS: usize = 4;
 
 /// The app's handle on the presence task, kept in Tauri's state.
 pub struct Presence {
     tx: watch::Sender<Inputs>,
     task: Mutex<Option<JoinHandle<()>>>,
+    /// Join codes from Discord, each a friend's room the user chose to join.
+    joins: Mutex<Option<mpsc::Receiver<RoomTicket>>>,
 }
 
 impl Presence {
@@ -78,10 +102,13 @@ impl Presence {
         timing: Timing,
     ) -> Self {
         let (tx, rx) = watch::channel(Inputs::default());
-        let task = app_id.map(|id| tauri::async_runtime::spawn(run(id, addrs, rx, timing)));
+        let (join_tx, joins) = mpsc::channel(MAX_JOINS);
+        let task =
+            app_id.map(|id| tauri::async_runtime::spawn(run(id, addrs, rx, timing, join_tx)));
         Self {
             tx,
             task: Mutex::new(task),
+            joins: Mutex::new(Some(joins)),
         }
     }
 
@@ -89,6 +116,20 @@ impl Presence {
     pub fn set_enabled(&self, on: bool) {
         self.tx
             .send_if_modified(|i| std::mem::replace(&mut i.enabled, on) != on);
+    }
+
+    /// The user's setting, "Let Discord friends ask to join".
+    pub fn set_ask(&self, on: bool) {
+        let _ = on;
+    }
+
+    /// Discord opened the app to join a friend's room. The task connects, even outside a room
+    /// and with presence off, and waits for the friend's join code for [`Timing::listen`].
+    pub fn listen(&self) {}
+
+    /// The join codes Discord hands over, once: the app forwards them to its invite inbox.
+    pub fn joins(&self) -> Option<mpsc::Receiver<RoomTicket>> {
+        self.joins.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// This member entered a room. The presence follows it until the guard drops.
@@ -132,6 +173,12 @@ impl RoomGuard {
             _ => false,
         });
     }
+
+    /// Sets the join code Discord shows for this room while it is the presence's room, or takes
+    /// it away with `None`.
+    pub fn set_join(&self, code: Option<String>) {
+        let _ = code;
+    }
 }
 
 impl Drop for RoomGuard {
@@ -146,26 +193,35 @@ impl Drop for RoomGuard {
     }
 }
 
-/// Follows one room session: its head count and mode reach the presence until the room ends.
-/// Leaving aborts this task, and the guard it holds clears the room from the presence.
+/// Follows one room session: its head count and mode reach the presence until the room ends,
+/// and while this member hosts with "Let Discord friends ask to join" on, so does the join code
+/// of its Discord invite. Leaving aborts this task, and the guard it holds clears the room, and
+/// with it the code, from the presence.
 pub fn follow(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
     let (app, session) = (app.clone(), session.clone());
     tauri::async_runtime::spawn(async move {
         let Some(presence) = app.try_state::<Presence>() else {
             return;
         };
-        let mut rx = session.room().state();
-        let guard = presence.enter(session.room().me(), &rx.borrow_and_update());
-        while rx.changed().await.is_ok() {
-            guard.follow(&rx.borrow_and_update());
-        }
+        follow_room(session.room(), &presence, OFFERING).await;
     })
 }
 
-/// "Show AudioMosh on my Discord profile", from the settings file: at start and on every save.
-pub fn show(app: &AppHandle, enabled: bool) {
+async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
+    let _ = offering;
+    let mut rx = room.state();
+    let guard = presence.enter(room.me(), &rx.borrow_and_update());
+    while rx.changed().await.is_ok() {
+        guard.follow(&rx.borrow_and_update());
+    }
+}
+
+/// "Show AudioMosh on my Discord profile" and "Let Discord friends ask to join", from the
+/// settings file: at start and on every save.
+pub fn show(app: &AppHandle, enabled: bool, ask: bool) {
     if let Some(p) = app.try_state::<Presence>() {
         p.set_enabled(enabled);
+        p.set_ask(ask);
     }
 }
 
@@ -288,7 +344,9 @@ async fn run(
     addrs: impl Fn() -> Vec<PathBuf>,
     mut rx: watch::Receiver<Inputs>,
     t: Timing,
+    joins: mpsc::Sender<RoomTicket>,
 ) {
+    let _ = &joins;
     let mut d = Discord {
         app_id,
         addrs,
@@ -301,7 +359,10 @@ async fn run(
     loop {
         let (want, closing) = {
             let i = rx.borrow_and_update();
-            (activity::activity(i.enabled, i.room.as_ref()), i.closing)
+            (
+                activity::activity(i.enabled, i.ask, i.room.as_ref()),
+                i.closing,
+            )
         };
         if closing {
             break;
@@ -334,6 +395,7 @@ mod tests {
         gap: Duration::from_secs(1),
         retry: Duration::from_millis(50),
         op: Duration::from_secs(5),
+        listen: Duration::from_secs(3),
     };
     /// For a Discord that stops answering.
     const IMPATIENT: Timing = Timing {
@@ -359,10 +421,24 @@ mod tests {
         s
     }
 
+    /// A connection that finished the handshake and the subscription to join codes, which
+    /// every connection makes first.
     async fn connected(server: &mut Server) -> Peer {
         let mut p = server.accept().await;
         p.handshake().await;
+        let sub = p.command().await;
+        assert_eq!(sub["cmd"], "SUBSCRIBE");
+        assert_eq!(sub["evt"], ipc::ACTIVITY_JOIN);
         p
+    }
+
+    /// A join code for a made-up host.
+    fn code(n: u8) -> (String, RoomTicket) {
+        let ticket = RoomTicket {
+            addr: mosh_engine::SecretKey::from_bytes(&[n; 32]).public().into(),
+            invite: mosh_core::invite::InviteToken([n; 16]),
+        };
+        (ticket.join_code(), ticket)
     }
 
     /// Closes as the app's exit does, and checks that Discord saw the activity cleared.
@@ -543,6 +619,216 @@ mod tests {
             started.elapsed()
         );
         assert!(p.task.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_host_that_lets_friends_ask_shows_its_code_and_lets_each_friend_knock() {
+        let mut server = Server::bind(addr("ask"));
+        let p = start(server.addr(), FAST);
+        p.set_enabled(true);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        let (code, _) = code(3);
+        guard.set_join(Some(code.clone()));
+        let mut peer = connected(&mut server).await;
+        let shown = peer.activity().await;
+        assert_eq!(shown["secrets"]["join"], code.as_str());
+        assert!(shown.get("buttons").is_none());
+        let sub = peer.command().await;
+        assert_eq!(sub["evt"], ipc::ACTIVITY_JOIN_REQUEST);
+        // A friend asks: Discord hands them the code, and they knock on the host's door.
+        peer.dispatch(
+            ipc::ACTIVITY_JOIN_REQUEST,
+            serde_json::json!({ "user": { "id": "99" } }),
+        )
+        .await;
+        let yes = peer.command().await;
+        assert_eq!(yes["cmd"], "SEND_ACTIVITY_JOIN_INVITE");
+        assert_eq!(yes["args"]["user_id"], "99");
+        // Off takes the code away at once: the gap has not passed, so the app hangs up, which
+        // clears the profile, and shows the room again without a code once the gap has passed.
+        let off = Instant::now();
+        p.set_ask(false);
+        assert_eq!(peer.read().await, None);
+        assert!(off.elapsed() < FAST.gap / 2, "{:?}", off.elapsed());
+        let mut again = connected(&mut server).await;
+        let plain = again.activity().await;
+        assert!(plain.get("secrets").is_none(), "{plain}");
+        assert_eq!(plain["buttons"][0]["label"], activity::BUTTON_LABEL);
+        drop(guard);
+        p.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_friend_who_asks_once_the_code_is_gone_is_turned_away() {
+        let mut server = Server::bind(addr("late-ask"));
+        let p = start(server.addr(), FAST);
+        p.set_enabled(true);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        guard.set_join(Some(code(4).0));
+        let mut peer = connected(&mut server).await;
+        peer.activity().await;
+        peer.command().await;
+        // Past the gap, a code taken away is replaced in place, on the same connection.
+        tokio::time::sleep(FAST.gap).await;
+        guard.set_join(None);
+        assert!(peer.activity().await.get("secrets").is_none());
+        peer.dispatch(
+            ipc::ACTIVITY_JOIN_REQUEST,
+            serde_json::json!({ "user": { "id": "5" } }),
+        )
+        .await;
+        let no = peer.command().await;
+        assert_eq!(no["cmd"], "CLOSE_ACTIVITY_JOIN_REQUEST");
+        assert_eq!(no["args"]["user_id"], "5");
+        close_with(&p, &mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn discord_opening_the_app_to_join_hands_the_code_to_the_inbox_and_shows_nothing() {
+        let mut server = Server::bind(addr("join"));
+        let p = start(server.addr(), FAST);
+        let mut joins = p.joins().unwrap();
+        assert!(p.joins().is_none(), "taken once");
+        // No room, and presence is off.
+        p.listen();
+        let mut peer = connected(&mut server).await;
+        let (good, ticket) = code(6);
+        peer.dispatch(ipc::ACTIVITY_JOIN, serde_json::json!({ "secret": good }))
+            .await;
+        let got = timeout(FAST.op, joins.recv()).await.unwrap().unwrap();
+        assert_eq!((got.addr.id, got.invite), (ticket.addr.id, ticket.invite));
+        // With the code delivered and nothing to show, it hangs up, having set no activity.
+        assert_eq!(peer.read().await, None);
+        p.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_code_that_does_not_parse_or_never_comes_reaches_nothing() {
+        let mut server = Server::bind(addr("nojoin"));
+        let short = Timing {
+            listen: Duration::from_millis(400),
+            ..FAST
+        };
+        let p = start(server.addr(), short);
+        let mut joins = p.joins().unwrap();
+        p.listen();
+        let mut peer = connected(&mut server).await;
+        let full = code(7).1.to_string();
+        peer.dispatch(ipc::ACTIVITY_JOIN, serde_json::json!({ "secret": full }))
+            .await;
+        // The window ends and the app hangs up, with nothing for the inbox.
+        assert_eq!(peer.read().await, None);
+        assert!(joins.try_recv().is_err());
+        p.close().await;
+    }
+
+    async fn ep() -> mosh_engine::Endpoint {
+        mosh_engine::bind(
+            mosh_engine::SecretKey::generate(),
+            mosh_engine::Relays::Disabled,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let wait = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(20), wait)
+            .await
+            .unwrap_or_else(|_| panic!("never: {what}"));
+    }
+
+    fn shown_code(p: &Presence) -> Option<String> {
+        p.tx.borrow()
+            .room
+            .as_ref()
+            .and_then(|r| r.join().map(str::to_owned))
+    }
+
+    fn discord_invites(room: &Room) -> Vec<mosh_core::invite::InviteInfo> {
+        let g = room.gate_watch();
+        let v = g.borrow();
+        v.invites
+            .iter()
+            .filter(|i| offer::is_discord(i))
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_host_offers_an_ask_first_discord_invite_rotates_it_and_turns_it_off() {
+        use mosh_core::invite::InviteStatus;
+        let host = Room::host(ep().await, "host".into()).await.unwrap();
+        let p = Presence::start_with(None, Vec::new, FAST);
+        let fast = Offering { rotate_ms: 300 };
+        let test = async {
+            p.set_enabled(true);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(discord_invites(&host).is_empty(), "the setting is off");
+            p.set_ask(true);
+            until("a code", || shown_code(&p).is_some()).await;
+            let first = shown_code(&p).unwrap();
+            let t = mosh_engine::parse_join_code(&first).unwrap();
+            assert_eq!(PeerId(*t.addr.id.as_bytes()), host.peer());
+            let made = discord_invites(&host);
+            assert_eq!(made.len(), 1);
+            let i = &made[0];
+            assert!(i.approval, "every friend knocks");
+            assert_eq!((i.max_uses, i.status), (None, InviteStatus::Live));
+            assert_eq!(i.expires_ms, Some(i.created_ms + offer::TTL_MS));
+            until("a fresh code", || {
+                shown_code(&p).is_some_and(|c| c != first)
+            })
+            .await;
+            let two = discord_invites(&host);
+            assert!(two.len() >= 2);
+            assert!(
+                two.iter().all(|i| i.status == InviteStatus::Live),
+                "the old one lives on"
+            );
+            // Off takes the code away and turns every Discord invite off.
+            p.set_ask(false);
+            until("no code", || shown_code(&p).is_none()).await;
+            until("all off", || {
+                discord_invites(&host)
+                    .iter()
+                    .all(|i| i.status != InviteStatus::Live)
+            })
+            .await;
+            // Presence off does the same.
+            p.set_ask(true);
+            until("a code again", || shown_code(&p).is_some()).await;
+            p.set_enabled(false);
+            until("no code", || shown_code(&p).is_none()).await;
+            until("all off", || {
+                discord_invites(&host)
+                    .iter()
+                    .all(|i| i.status != InviteStatus::Live)
+            })
+            .await;
+            // The host turning every link off ends the offer until the setting goes off and on.
+            p.set_enabled(true);
+            until("a code again", || shown_code(&p).is_some()).await;
+            host.revoke_all_invites().unwrap();
+            until("no code", || shown_code(&p).is_none()).await;
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            assert!(shown_code(&p).is_none(), "not even to rotate");
+            p.set_ask(false);
+            p.set_ask(true);
+            until("a code again", || shown_code(&p).is_some()).await;
+        };
+        tokio::select! {
+            () = follow_room(&host, &p, fast) => panic!("the follower stopped"),
+            () = test => {}
+        }
+        // The follower ends with the room: its guard takes the room, and the code, away.
+        assert!(p.tx.borrow().room.is_none());
     }
 
     #[test]
