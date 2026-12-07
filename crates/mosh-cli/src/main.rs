@@ -7,14 +7,17 @@ mod args;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use args::{Cli, Cmd, Common, QueueItem};
+use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
+use mosh_engine::playing::{self, Watcher};
 use mosh_engine::{
     Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
 };
@@ -212,6 +215,18 @@ async fn run(room: Room, c: Common) -> Result<()> {
             return Err(e);
         }
     }
+    let watcher = Watcher::new(Arc::new(playing::System), session.announce_playing());
+    if c.show_playing {
+        let targets = c
+            .publish
+            .iter()
+            .map(|p| p.target().as_ref().and_then(Target::of));
+        for (i, target) in targets.enumerate() {
+            if let Some(target) = target {
+                watcher.track(SourceId(i as u8), target, true);
+            }
+        }
+    }
 
     let mut stop = std::pin::pin!(stop_signal());
     if c.queue.iter().any(|q| matches!(q, QueueItem::Link(_))) {
@@ -240,6 +255,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
     }
 
     let mut state = session.room().state();
+    let mut songs = session.room().playing();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
     let line = describe(&state.borrow_and_update());
     eprintln!("joined as member {}: {line}", session.room().me().0);
@@ -285,11 +301,38 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 let line = describe(&state.borrow_and_update());
                 eprintln!("{line}");
             }
+            r = songs.changed() => {
+                if r.is_err() { break }
+                let lines = describe_songs(&songs.borrow_and_update());
+                eprintln!("{lines}");
+            }
         }
     }
+    watcher.close();
     eprintln!("leaving: {:?}", session.stats());
     session.close().await;
     outcome
+}
+
+/// What each share in the room plays, one line each. Titles are quoted and escaped like names.
+fn describe_songs(shown: &mosh_core::playing::Shown) -> String {
+    if shown.is_empty() {
+        return "playing: nothing".into();
+    }
+    let lines: Vec<String> = shown
+        .iter()
+        .map(|(k, p)| {
+            let art = p
+                .art
+                .as_ref()
+                .map_or_else(String::new, |a| format!(" (art {} bytes)", a.0.len()));
+            format!(
+                "playing on {}:{}: {:?} by {:?}{art}",
+                k.member.0, k.source.0, p.title, p.artist
+            )
+        })
+        .collect();
+    lines.join("\n")
 }
 
 async fn stop_signal() {

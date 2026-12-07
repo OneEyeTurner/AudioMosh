@@ -10,6 +10,7 @@ mod host;
 #[cfg(test)]
 mod invite_tests;
 mod net;
+pub mod playing;
 mod room;
 mod router;
 mod search;

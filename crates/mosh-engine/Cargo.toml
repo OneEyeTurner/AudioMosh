@@ -30,6 +30,7 @@ thiserror.workspace = true
 # (zip 9 is in the tree through the updater; flate2 and zlib-rs through tauri).
 ring = "0.17"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 # Ends yt-dlp's process group on cancel. Already in the tree through tempfile.
 [target.'cfg(unix)'.dependencies]

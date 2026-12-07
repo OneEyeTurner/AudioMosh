@@ -1,14 +1,16 @@
 //! Linux: players pause through MPRIS on the session bus, apps mute through their PipeWire
 //! streams.
 
-mod mpris;
+pub(crate) mod mpris;
 mod mute;
+#[cfg(test)]
+pub(crate) mod testbus;
 
 use std::path::Path;
 use std::time::Duration;
 
 use super::super::capture::{self, AppInfo, AppMatch, CaptureTarget, selected};
-use super::players::{self, Procs};
+use super::players::{self, PlayerInfo, Procs};
 use super::{ControlError, Muted, PauseResult, Paused, ResumeResult, Support, Target};
 use mpris::{Bus, ZBus};
 use mute::Pw;
@@ -61,19 +63,26 @@ fn streams_of(matches: &[AppMatch]) -> Result<Vec<AppInfo>, ControlError> {
         .collect())
 }
 
+/// The players among `all` that `target` captures, AudioMosh's own left out.
+pub(crate) fn matched<'p>(
+    all: &'p [PlayerInfo],
+    target: &Target,
+) -> Result<Vec<&'p PlayerInfo>, ControlError> {
+    let own = std::process::id();
+    Ok(match target {
+        Target::Apps(matches) => {
+            players::for_apps(all, &streams_of(matches)?, matches, &ProcFs, own)
+        }
+        Target::Everything { except } => {
+            players::all_but(all, &streams_of(except)?, except, &ProcFs, own)
+        }
+    })
+}
+
 pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     let bus = ZBus::session()?;
     let all = bus.players()?;
-    let own = std::process::id();
-    let matched = match target {
-        Target::Apps(matches) => {
-            players::for_apps(&all, &streams_of(matches)?, matches, &ProcFs, own)
-        }
-        Target::Everything { except } => {
-            players::all_but(&all, &streams_of(except)?, except, &ProcFs, own)
-        }
-    };
-    Ok(mpris::pause(&bus, &matched))
+    Ok(mpris::pause(&bus, &matched(&all, target)?))
 }
 
 pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {

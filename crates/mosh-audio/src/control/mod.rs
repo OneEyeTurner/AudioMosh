@@ -13,9 +13,9 @@ pub use mosh_core::handoff::Support;
 use crate::capture::{AppMatch, CaptureTarget};
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(any(target_os = "linux", test))]
-mod players;
+pub(crate) mod players;
 #[cfg(not(target_os = "linux"))]
 mod unsupported;
 #[cfg(target_os = "linux")]

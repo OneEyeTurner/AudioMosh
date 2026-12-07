@@ -63,7 +63,7 @@ pub enum AppMatch {
 }
 
 impl AppMatch {
-    fn matches(&self, app: &AppInfo) -> bool {
+    pub(crate) fn matches(&self, app: &AppInfo) -> bool {
         match self {
             AppMatch::Binary(b) => app
                 .binary

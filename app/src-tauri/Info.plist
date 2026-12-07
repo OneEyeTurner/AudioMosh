@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>AudioMosh asks Spotify or Music what they play, to show the song to your room when you share them with Show what's playing on.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>AudioMosh captures the audio of the apps you choose to share with your room.</string>
 	<key>NSMicrophoneUsageDescription</key>

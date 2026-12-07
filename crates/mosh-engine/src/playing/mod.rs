@@ -1,0 +1,283 @@
+//! "Show what's playing": what each of this member's shares plays, read from its own player and
+//! told to the room. See `docs/design/now-playing.md`.
+//!
+//! [`Watcher`] runs one task per tracked share. While the share's switch is on, the task asks the
+//! share's player what it plays every 2 s, on a blocking thread, and tells the room when that
+//! changes. While it is off, the task reads nothing and the room shows nothing. Text is cleaned
+//! to the room's rules and art is fetched, scaled and encoded here ([`art`]), once per track. The
+//! caller tracks a share after `publish` and lets go of it on stop; unpublishing clears the song
+//! in the room.
+
+pub mod art;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mosh_audio::playing as reader;
+use mosh_core::ids::SourceId;
+use mosh_core::playing::{self, Art, Playing};
+use mosh_core::wire::{MAX_TITLE_CHARS, clean_text};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+pub use mosh_audio::playing::{ArtRef, Found, PlayingError, Target, known_player};
+
+/// How often a share asks its player. A track change shows within this and the room's 2 s limit.
+const POLL: Duration = Duration::from_secs(2);
+/// A read or a local art load that takes longer is skipped this time.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Art that takes longer, fetch and encode together, is left out of the song.
+const ART_BUDGET: Duration = Duration::from_secs(8);
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Where songs come from. A trait so tests use a fake player.
+pub trait Reader: Send + Sync + 'static {
+    /// What the share's player plays, if it plays. Blocks.
+    fn read(&self, target: &Target) -> Result<Option<Found>, PlayingError>;
+    /// The bytes of art the player keeps on this machine. Blocks.
+    fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError>;
+    /// The bytes at an `https` URL the player named.
+    fn fetch(&self, url: String) -> BoxFuture<Result<Vec<u8>, String>>;
+}
+
+/// This machine's players, through `mosh_audio::playing`.
+pub struct System;
+
+impl Reader for System {
+    fn read(&self, target: &Target) -> Result<Option<Found>, PlayingError> {
+        reader::read(target)
+    }
+    fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
+        reader::load_art(art)
+    }
+    fn fetch(&self, url: String) -> BoxFuture<Result<Vec<u8>, String>> {
+        Box::pin(async move { art::fetch(&url).await })
+    }
+}
+
+/// Tells the room what a share plays: `Room::set_playing`, or a recorder in tests. An error means
+/// the room did not hear it, and the watcher says it again at the next poll.
+pub type Announce =
+    Arc<dyn Fn(SourceId, Option<Playing>) -> Result<(), &'static str> + Send + Sync>;
+
+struct Share {
+    show: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+pub struct Watcher {
+    reader: Arc<dyn Reader>,
+    announce: Announce,
+    poll: Duration,
+    shares: Mutex<HashMap<SourceId, Share>>,
+}
+
+impl Watcher {
+    pub fn new(reader: Arc<dyn Reader>, announce: Announce) -> Watcher {
+        Watcher::with_poll(reader, announce, POLL)
+    }
+
+    fn with_poll(reader: Arc<dyn Reader>, announce: Announce, poll: Duration) -> Watcher {
+        Watcher {
+            reader,
+            announce,
+            poll,
+            shares: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn shares(&self) -> std::sync::MutexGuard<'_, HashMap<SourceId, Share>> {
+        self.shares.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts reading what `target` plays for the share `source`, shown while `show` is on. A
+    /// share tracked already is replaced. Call it on a tokio runtime.
+    pub fn track(&self, source: SourceId, target: Target, show: bool) {
+        let (tx, rx) = watch::channel(show);
+        let task = tokio::spawn(watch_share(
+            source,
+            target,
+            rx,
+            self.reader.clone(),
+            self.announce.clone(),
+            self.poll,
+        ));
+        if let Some(old) = self.shares().insert(source, Share { show: tx, task }) {
+            old.task.abort();
+        }
+    }
+
+    /// Turns a share's switch on or off. Off takes effect at once. False for a share that is not
+    /// tracked.
+    pub fn set_show(&self, source: SourceId, show: bool) -> bool {
+        match self.shares().get(&source) {
+            Some(s) => {
+                s.show.send_replace(show);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The share's switch, or `None` for a share that is not tracked.
+    pub fn show(&self, source: SourceId) -> Option<bool> {
+        self.shares().get(&source).map(|s| *s.show.borrow())
+    }
+
+    /// Stops reading for the share. Unpublishing it clears its song in the room.
+    pub fn untrack(&self, source: SourceId) {
+        if let Some(s) = self.shares().remove(&source) {
+            s.task.abort();
+        }
+    }
+
+    pub fn close(&self) {
+        for (_, s) in self.shares().drain() {
+            s.task.abort();
+        }
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// What one ask of the player found.
+enum Read {
+    Song(Found),
+    Nothing,
+    /// It failed or took too long: what shows stays.
+    Failed,
+}
+
+/// One share's task. It says a song only when it differs from the last one the room heard.
+async fn watch_share(
+    source: SourceId,
+    target: Target,
+    mut show: watch::Receiver<bool>,
+    reader: Arc<dyn Reader>,
+    announce: Announce,
+    poll: Duration,
+) {
+    let target = Arc::new(target);
+    let mut said: Option<Option<Playing>> = None;
+    let mut cache = ArtCache::default();
+    let mut stuck: Option<JoinHandle<Result<Option<Found>, PlayingError>>> = None;
+    loop {
+        let song = if *show.borrow_and_update() {
+            match read(&reader, &target, &mut stuck).await {
+                Read::Song(found) => Some(song(found, &reader, &mut cache).await),
+                Read::Nothing => Some(None),
+                Read::Failed => None,
+            }
+        } else {
+            Some(None)
+        };
+        if let Some(song) = song
+            && said.as_ref() != Some(&song)
+            && announce(source, song.clone()).is_ok()
+        {
+            said = Some(song);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(poll) => {}
+            changed = show.changed() => if changed.is_err() { return },
+        }
+    }
+}
+
+/// Asks the player on a blocking thread. A read that timed out keeps its thread, and the next
+/// asks are skipped until it ends, so a hung player cannot pile up threads.
+async fn read(
+    reader: &Arc<dyn Reader>,
+    target: &Arc<Target>,
+    stuck: &mut Option<JoinHandle<Result<Option<Found>, PlayingError>>>,
+) -> Read {
+    if stuck.as_ref().is_some_and(|h| !h.is_finished()) {
+        return Read::Failed;
+    }
+    *stuck = None;
+    let (reader, target) = (reader.clone(), target.clone());
+    let mut handle = tokio::task::spawn_blocking(move || reader.read(&target));
+    match tokio::time::timeout(READ_TIMEOUT, &mut handle).await {
+        Ok(Ok(Ok(Some(found)))) => Read::Song(found),
+        // A system that cannot tell shows nothing.
+        Ok(Ok(Ok(None) | Err(PlayingError::Unsupported))) => Read::Nothing,
+        Ok(Ok(Err(PlayingError::Backend(_)))) | Ok(Err(_)) => Read::Failed,
+        Err(_) => {
+            *stuck = Some(handle);
+            Read::Failed
+        }
+    }
+}
+
+/// The song in the room's form, or `None` when its title cleans to nothing. Art that fails is
+/// left out.
+async fn song(found: Found, reader: &Arc<dyn Reader>, cache: &mut ArtCache) -> Option<Playing> {
+    let title = clean_text(&found.title, MAX_TITLE_CHARS);
+    let artist = clean_text(&found.artist, MAX_TITLE_CHARS);
+    if title.is_empty() {
+        return None;
+    }
+    let art = match found.art {
+        Some(r) => cache.get(r, &title, &artist, reader).await,
+        None => None,
+    };
+    let mut p = Playing { title, artist, art };
+    if playing::check(&p).is_err() {
+        p.art = None;
+    }
+    playing::check(&p).is_ok().then_some(p)
+}
+
+/// The art of the current track. The key holds the title and artist as well, because Music's
+/// art reference names the player, not the track.
+#[derive(Default)]
+struct ArtCache {
+    last: Option<((ArtRef, String, String), Option<Art>)>,
+}
+
+impl ArtCache {
+    async fn get(
+        &mut self,
+        r: ArtRef,
+        title: &str,
+        artist: &str,
+        reader: &Arc<dyn Reader>,
+    ) -> Option<Art> {
+        let key = (r, title.to_owned(), artist.to_owned());
+        if let Some((k, art)) = &self.last
+            && *k == key
+        {
+            return art.clone();
+        }
+        let art = tokio::time::timeout(ART_BUDGET, make_art(key.0.clone(), reader.clone()))
+            .await
+            .ok()
+            .flatten();
+        self.last = Some((key, art.clone()));
+        art
+    }
+}
+
+async fn make_art(r: ArtRef, reader: Arc<dyn Reader>) -> Option<Art> {
+    let bytes = match r {
+        ArtRef::Https(url) => reader.fetch(url).await.ok()?,
+        other => tokio::task::spawn_blocking(move || reader.load_art(&other))
+            .await
+            .ok()?
+            .ok()?,
+    };
+    tokio::task::spawn_blocking(move || art::encode(&bytes))
+        .await
+        .ok()?
+}
+
+#[cfg(test)]
+mod tests;
