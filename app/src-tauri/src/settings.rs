@@ -83,7 +83,8 @@ pub struct Settings {
     /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
     pub discord_presence: bool,
     /// Whether a host lets Discord friends ask to join, through an ask-first invite. Only while
-    /// `discord_presence` is on.
+    /// `discord_presence` is on: turning presence off turns this off too, so it needs its own
+    /// opt-in again.
     pub discord_join: bool,
 }
 
@@ -151,6 +152,9 @@ impl Settings {
         if !self.remember_share {
             self.last_apps.clear();
         }
+        if !self.discord_presence {
+            self.discord_join = false;
+        }
         Ok(self)
     }
 }
@@ -176,6 +180,8 @@ pub fn parse(text: &str) -> Option<Settings> {
     };
     let d = Settings::default();
     let remember_share = field(&obj, "rememberShare", |_: &bool| true).unwrap_or(d.remember_share);
+    let discord_presence =
+        field(&obj, "discordPresence", |_: &bool| true).unwrap_or(d.discord_presence);
     // The apps list keeps its valid entries, up to the cap, rather than all or nothing.
     let last_apps = match obj.get("lastApps") {
         Some(Value::Array(a)) if remember_share => a
@@ -201,9 +207,9 @@ pub fn parse(text: &str) -> Option<Settings> {
         accent: field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent),
         motion: field(&obj, "motion", |_: &Motion| true).unwrap_or(d.motion),
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
-        discord_presence: field(&obj, "discordPresence", |_: &bool| true)
-            .unwrap_or(d.discord_presence),
-        discord_join: field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
+        discord_presence,
+        discord_join: discord_presence
+            && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
     })
 }
 
@@ -461,6 +467,24 @@ mod tests {
                 .discord_join
         );
         assert!(!parse(r#"{"discordJoin":"yes"}"#).unwrap().discord_join);
+    }
+
+    #[test]
+    fn turning_presence_off_turns_ask_to_join_off_until_it_is_turned_on_again() {
+        let off = Settings {
+            discord_presence: false,
+            ..full()
+        };
+        assert!(!off.checked().unwrap().discord_join, "saved off");
+        // A file an older build saved with presence off and ask on.
+        let old = parse(r#"{"discordPresence":false,"discordJoin":true}"#).unwrap();
+        assert!(!old.discord_join);
+        // Presence back on: Ask to Join stays off until its own box is ticked.
+        let back = Settings {
+            discord_presence: true,
+            ..old
+        };
+        assert!(!back.checked().unwrap().discord_join);
     }
 
     #[test]

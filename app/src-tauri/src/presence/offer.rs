@@ -4,11 +4,13 @@
 //!
 //! The invite is labelled [`DISCORD_LABEL`], a label no link from the invite panel may take, so
 //! the app knows it and never lets it lose its approval. It admits new people for 15 minutes and
-//! a fresh one replaces it after 10, so a code on a profile stops working at most 5 minutes after
-//! Discord stops showing it. Turning the setting off, turning presence off and losing the host
-//! role turn every Discord invite off at once.
+//! a fresh one replaces it after 10. Once the host's gate lists the fresh one, the old one
+//! expires at once, so only the code Discord shows admits anyone new. A friend the old one let in
+//! still gets back in on its key, and a knock waiting on it still waits for the host. Turning the
+//! setting off, turning presence off and losing the host role turn every Discord invite off at
+//! once, with the knocks waiting on any of them.
 
-use mosh_core::invite::{InviteId, InviteInfo, InviteStatus};
+use mosh_core::invite::{InviteId, InviteInfo, InvitePolicy, InviteStatus, Knock};
 
 /// The label of the invites this module makes.
 pub const DISCORD_LABEL: &str = "Discord";
@@ -16,6 +18,15 @@ pub const DISCORD_LABEL: &str = "Discord";
 pub const TTL_MS: u64 = 15 * 60_000;
 /// How long until a fresh invite replaces the one Discord shows.
 pub const ROTATE_MS: u64 = 10 * 60_000;
+/// Every Discord invite: anyone who uses it knocks, a device the host knows from another room
+/// too, and all of them together hold one invite's share of the room's knock slots.
+pub const POLICY: InvitePolicy = InvitePolicy {
+    ttl_ms: Some(TTL_MS),
+    max_uses: None,
+    approval: true,
+    always_ask: true,
+    shared_knocks: true,
+};
 
 /// Whether `label` is the one kept for Discord's invites, in any case and with spaces around it.
 pub fn is_discord_label(label: &str) -> bool {
@@ -32,8 +43,12 @@ pub fn is_discord(invite: &InviteInfo) -> bool {
 pub enum Step {
     /// Make a Discord invite and show its code.
     Mint,
-    /// Take the code away, and turn off these Discord invites that still admit people.
+    /// Take the code away, and turn off these Discord invites: those that still admit people,
+    /// and those a knock still waits on.
     Withdraw(Vec<InviteId>),
+    /// Keep the code, and make these older Discord invites expire now, so only the shown one
+    /// admits anyone new.
+    Retire(Vec<InviteId>),
     /// Nothing until something changes, or until this time, to rotate.
     Wait(Option<u64>),
 }
@@ -49,26 +64,30 @@ pub struct Offers {
 
 impl Offers {
     /// The next step, given whether to offer a code now (the setting is on, presence is on and
-    /// this member hosts) and the host's invites.
+    /// this member hosts), the host's invites and its knocks.
     pub fn step(
         &mut self,
         want: bool,
         invites: &[InviteInfo],
+        knocks: &[Knock],
         now_ms: u64,
         rotate_ms: u64,
     ) -> Step {
-        let live = || {
+        let open = |i: &InviteInfo| {
+            i.status == InviteStatus::Live || knocks.iter().any(|k| k.invite == i.id)
+        };
+        let open = || {
             invites
                 .iter()
-                .filter(|i| is_discord(i) && i.status == InviteStatus::Live)
+                .filter(|i| is_discord(i) && open(i))
                 .map(|i| i.id)
                 .collect::<Vec<_>>()
         };
         if !want {
             self.stopped = false;
-            let live = live();
-            return match self.current.take().is_some() || !live.is_empty() {
-                true => Step::Withdraw(live),
+            let open = open();
+            return match self.current.take().is_some() || !open.is_empty() {
+                true => Step::Withdraw(open),
                 false => Step::Wait(None),
             };
         }
@@ -84,9 +103,20 @@ impl Offers {
             Some(InviteStatus::Revoked) => {
                 self.current = None;
                 self.stopped = true;
-                Step::Withdraw(live())
+                Step::Withdraw(open())
             }
-            Some(InviteStatus::Live) if now_ms < rotate_at => Step::Wait(Some(rotate_at)),
+            Some(InviteStatus::Live) if now_ms < rotate_at => {
+                // The gate lists the shown invite, so the code works: older ones go.
+                let older: Vec<InviteId> = invites
+                    .iter()
+                    .filter(|i| is_discord(i) && i.status == InviteStatus::Live && i.id != id)
+                    .map(|i| i.id)
+                    .collect();
+                match older.is_empty() {
+                    true => Step::Wait(Some(rotate_at)),
+                    false => Step::Retire(older),
+                }
+            }
             // Time to rotate, or it expired or was used up, or the gate forgot it.
             _ => Step::Mint,
         }
@@ -127,6 +157,15 @@ mod tests {
     }
 
     #[test]
+    fn every_discord_invite_asks_first_and_shares_one_invites_knocks() {
+        // Everyone knocks, known devices too, and Discord never takes the room's knock slots.
+        let p = POLICY;
+        let flags = (p.approval, p.always_ask, p.shared_knocks);
+        assert_eq!(flags, (true, true, true));
+        assert_eq!((p.ttl_ms, p.max_uses), (Some(TTL_MS), None));
+    }
+
+    #[test]
     fn the_discord_label_is_known_in_any_case() {
         for l in ["Discord", "discord", " DISCORD ", "Discord\n"] {
             assert!(is_discord_label(l), "{l:?}");
@@ -142,29 +181,45 @@ mod tests {
     #[test]
     fn it_mints_when_asked_and_rotates_after_the_period() {
         let mut o = Offers::default();
-        assert_eq!(o.step(false, &[], 0, ROTATE), Step::Wait(None));
-        assert_eq!(o.step(true, &[], 0, ROTATE), Step::Mint);
+        assert_eq!(o.step(false, &[], &[], 0, ROTATE), Step::Wait(None));
+        assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(1), 10);
         let one = [discord(1, InviteStatus::Live)];
-        assert_eq!(o.step(true, &one, 500, ROTATE), Step::Wait(Some(1_010)));
         assert_eq!(
-            o.step(true, &one, 1_010, ROTATE),
+            o.step(true, &one, &[], 500, ROTATE),
+            Step::Wait(Some(1_010))
+        );
+        assert_eq!(
+            o.step(true, &one, &[], 1_010, ROTATE),
             Step::Mint,
             "time to rotate"
         );
         o.minted(InviteId(2), 1_010);
-        // The old one keeps admitting until it expires on its own.
+        // Once the gate lists the new one, the old one goes, so one code works at a time.
         let two = [
             discord(1, InviteStatus::Live),
             discord(2, InviteStatus::Live),
+            invite(3, Some("Raid"), InviteStatus::Live),
         ];
-        assert_eq!(o.step(true, &two, 1_100, ROTATE), Step::Wait(Some(2_010)));
+        assert_eq!(
+            o.step(true, &two, &[], 1_100, ROTATE),
+            Step::Retire(vec![InviteId(1)])
+        );
+        let retired = [
+            discord(1, InviteStatus::Expired),
+            discord(2, InviteStatus::Live),
+            invite(3, Some("Raid"), InviteStatus::Live),
+        ];
+        assert_eq!(
+            o.step(true, &retired, &[], 1_200, ROTATE),
+            Step::Wait(Some(2_010))
+        );
     }
 
     #[test]
     fn stopping_the_offer_takes_the_code_away_and_turns_off_every_discord_invite() {
         let mut o = Offers::default();
-        assert_eq!(o.step(true, &[], 0, ROTATE), Step::Mint);
+        assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(2), 0);
         let mixed = [
             discord(1, InviteStatus::Live),
@@ -173,7 +228,7 @@ mod tests {
             invite(4, Some("Raid"), InviteStatus::Live),
         ];
         assert_eq!(
-            o.step(false, &mixed, 5, ROTATE),
+            o.step(false, &mixed, &[], 5, ROTATE),
             Step::Withdraw(vec![InviteId(1), InviteId(2)])
         );
         let after = [
@@ -181,42 +236,84 @@ mod tests {
             discord(2, InviteStatus::Revoked),
             invite(4, Some("Raid"), InviteStatus::Live),
         ];
-        assert_eq!(o.step(false, &after, 6, ROTATE), Step::Wait(None));
+        assert_eq!(o.step(false, &after, &[], 6, ROTATE), Step::Wait(None));
         // Starting again makes a fresh one.
-        assert_eq!(o.step(true, &after, 7, ROTATE), Step::Mint);
+        assert_eq!(o.step(true, &after, &[], 7, ROTATE), Step::Mint);
+    }
+
+    fn knock(id: u32, invite: u32) -> Knock {
+        Knock {
+            id: mosh_core::invite::KnockId(id),
+            peer: mosh_core::ids::PeerId([id as u8; 32]),
+            name: format!("k{id}"),
+            invite: InviteId(invite),
+            since_ms: 0,
+            deadline_ms: 120_000,
+            kicked_before: false,
+        }
+    }
+
+    #[test]
+    fn stopping_the_offer_also_turns_off_dead_discord_invites_that_knocks_wait_on() {
+        let mut o = Offers::default();
+        assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
+        o.minted(InviteId(2), 0);
+        let invites = [
+            discord(1, InviteStatus::Expired),
+            discord(2, InviteStatus::Live),
+            discord(3, InviteStatus::Expired),
+            invite(4, Some("Raid"), InviteStatus::Expired),
+        ];
+        // Knocks on the expired Discord invite 1 and on the host's own link 4.
+        let knocks = [knock(1, 1), knock(2, 4)];
+        assert_eq!(
+            o.step(false, &invites, &knocks, 5, ROTATE),
+            Step::Withdraw(vec![InviteId(1), InviteId(2)])
+        );
+        // Nothing left to turn off once they went.
+        let after = [
+            discord(1, InviteStatus::Revoked),
+            discord(2, InviteStatus::Revoked),
+            discord(3, InviteStatus::Expired),
+            invite(4, Some("Raid"), InviteStatus::Expired),
+        ];
+        assert_eq!(
+            o.step(false, &after, &[knock(2, 4)], 6, ROTATE),
+            Step::Wait(None)
+        );
     }
 
     #[test]
     fn a_discord_invite_the_host_turned_off_stays_off_until_the_offer_restarts() {
         let mut o = Offers::default();
-        assert_eq!(o.step(true, &[], 0, ROTATE), Step::Mint);
+        assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(1), 0);
         let off = [discord(1, InviteStatus::Revoked)];
-        assert_eq!(o.step(true, &off, 5, ROTATE), Step::Withdraw(vec![]));
+        assert_eq!(o.step(true, &off, &[], 5, ROTATE), Step::Withdraw(vec![]));
         assert_eq!(
-            o.step(true, &off, 5_000, ROTATE),
+            o.step(true, &off, &[], 5_000, ROTATE),
             Step::Wait(None),
             "not even to rotate"
         );
-        assert_eq!(o.step(false, &off, 5_001, ROTATE), Step::Wait(None));
-        assert_eq!(o.step(true, &off, 5_002, ROTATE), Step::Mint);
+        assert_eq!(o.step(false, &off, &[], 5_001, ROTATE), Step::Wait(None));
+        assert_eq!(o.step(true, &off, &[], 5_002, ROTATE), Step::Mint);
     }
 
     #[test]
     fn a_discord_invite_that_expired_or_was_pruned_is_replaced() {
         let mut o = Offers::default();
-        assert_eq!(o.step(true, &[], 0, ROTATE), Step::Mint);
+        assert_eq!(o.step(true, &[], &[], 0, ROTATE), Step::Mint);
         o.minted(InviteId(1), 0);
         // A computer that slept past the expiry.
         let expired = [discord(1, InviteStatus::Expired)];
-        assert_eq!(o.step(true, &expired, 10, ROTATE), Step::Mint);
+        assert_eq!(o.step(true, &expired, &[], 10, ROTATE), Step::Mint);
         o.minted(InviteId(2), 10);
-        assert_eq!(o.step(true, &[], 20, ROTATE), Step::Mint, "pruned");
+        assert_eq!(o.step(true, &[], &[], 20, ROTATE), Step::Mint, "pruned");
         o.minted(InviteId(3), 20);
         // A new gate may give the same id to a link the host made: that is not Discord's.
         let reused = [invite(3, Some("Raid"), InviteStatus::Live)];
         assert_eq!(
-            o.step(true, &reused, 30, ROTATE),
+            o.step(true, &reused, &[], 30, ROTATE),
             Step::Mint,
             "not Discord's"
         );

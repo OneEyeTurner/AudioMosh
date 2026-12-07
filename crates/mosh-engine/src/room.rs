@@ -713,6 +713,13 @@ impl Room {
         self.host_cmd(HostCmd::Revoke(id))
     }
 
+    /// Host only: the invite expires now, for one a fresh invite replaces. It admits no one new,
+    /// but the devices the host let in through it still get back in, and its guests still
+    /// waiting stay for the host's answer.
+    pub fn retire_invite(&self, id: InviteId) -> Result<()> {
+        self.host_cmd(HostCmd::Retire(id))
+    }
+
     /// Host only: [`Room::revoke_invite`] for every invite.
     pub fn revoke_all_invites(&self) -> Result<()> {
         self.host_cmd(HostCmd::RevokeAll)

@@ -95,6 +95,8 @@ The host can revoke one invite, or all of them. A revoked invite admits no new p
 
 Revoking also forgets the devices that invite admitted and that are not in the room right now, so they cannot come back on their keys (decision 6). Without this, someone with a leaked open link could join and leave with many fresh keys while the link is live, and come back with each one after the host turned the link off. Turning off all links forgets every admitted device that is not in the room.
 
+The app can also retire an invite (`Gate::retire`), which makes it expire now. Like any expiry, it admits no one new but keeps the devices the host vouched for and the knocks still waiting. The Discord Ask to Join follower retires the code it replaced, so a friend let in through an old code still gets back in on their key.
+
 ### 4. Host approval, on by default
 
 An invite can require approval. A guest who arrives through such an invite does not join. The host answers its `Hello` with `Knocking`, and the guest waits. The host's UI shows a card: the guest's name, a short fingerprint of its device key, which link it used, and whether this device was kicked earlier in this room. The host clicks **Admit** or **Deny**, or **Turn off this link**, which revokes the invite and drops every knock from it.
@@ -103,7 +105,7 @@ Approval belongs to each invite, and the host keeps the policy, so it can change
 
 Limits:
 
-- At most 8 knocks wait at once, and at most 4 through any one invite, so a link that leaked into a big channel cannot use up the slots a friend's own link needs. One more is refused with `TooManyKnocks`, not admitted in place of the oldest, so a flood cannot push out a friend who already waits. The host's answer to a flood is to turn the link off, which drops all of its knocks at once.
+- At most 8 knocks wait at once, and at most 4 through any one invite, so a link that leaked into a big channel cannot use up the slots a friend's own link needs. Invites that share knocks (`InvitePolicy::shared_knocks`, set by every Discord Ask to Join invite) hold 4 together. One more is refused with `TooManyKnocks`, not admitted in place of the oldest, so a flood cannot push out a friend who already waits. The host's answer to a flood is to turn the link off, which drops all of its knocks at once.
 - A knock waits at most 2 minutes. Then the guest gets `KnockTimeout`, and its app offers **Knock again**.
 - One knock per device. A second knock from the same device replaces the first: the host closes the first connection and answers its task, and the new knock gets a new id, so an Admit aimed at the old card fails instead of letting the replacement in.
 - A device the host denied cannot knock again for 10 minutes. It gets `NotAdmitted` at once. A troll who wants to keep knocking needs a new key each time, and each knock still needs a live link.

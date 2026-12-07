@@ -102,6 +102,12 @@ pub struct InvitePolicy {
     /// With `approval`, known devices wait too. Host-local, never on the wire: the invite
     /// Discord shows sets it, so every guest through it meets the host's Admit.
     pub always_ask: bool,
+    /// Knocks through every invite that sets it count together against one
+    /// [`MAX_KNOCKS_PER_INVITE`], as if through one invite. Host-local, never on the wire: the
+    /// invites Discord shows set it, because a fresh one replaces the shown one and two can be
+    /// live for a moment, so strangers who ask through Discord never hold more than one invite's
+    /// share of the slots.
+    pub shared_knocks: bool,
 }
 
 impl InvitePolicy {
@@ -111,6 +117,7 @@ impl InvitePolicy {
         max_uses: None,
         approval: false,
         always_ask: false,
+        shared_knocks: false,
     };
 }
 
@@ -476,6 +483,21 @@ impl Gate {
         self.take_knocks(|k| k.invite == id)
     }
 
+    /// Makes `id` expire at `now_ms`, unless it expires sooner, for an invite that a fresh one
+    /// replaces. As with any expiry, it admits no one new, a device the host vouched for that
+    /// came through it still gets back in on its key, and a knock already waiting on it waits
+    /// for the host's answer. [`Gate::revoke`] would forget the device and refuse the knock.
+    /// Returns whether the invite exists.
+    pub fn retire(&mut self, id: InviteId, now_ms: u64) -> bool {
+        let now = self.advance(now_ms);
+        let Some(r) = self.records.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        let left = now.saturating_sub(r.created_ms);
+        r.policy.ttl_ms = Some(r.policy.ttl_ms.map_or(left, |t| t.min(left)));
+        true
+    }
+
     /// [`Gate::revoke`] for every invite. Every admitted device not among `members` is
     /// forgotten.
     pub fn revoke_all(&mut self, members: &[PeerId]) -> Vec<Knock> {
@@ -571,9 +593,16 @@ impl Gate {
         if self.is_denied(&peer, now) {
             return Err(Refusal::NotAdmitted);
         }
+        let shared = r.policy.shared_knocks;
+        let shares = |id: InviteId| {
+            self.records
+                .iter()
+                .any(|r| r.id == id && r.policy.shared_knocks)
+        };
         let others = || self.knocks.iter().filter(|k| k.peer != peer);
+        let same_door = |k: &&Knock| k.invite == invite || (shared && shares(k.invite));
         if others().count() >= MAX_KNOCKS
-            || others().filter(|k| k.invite == invite).count() >= MAX_KNOCKS_PER_INVITE
+            || others().filter(same_door).count() >= MAX_KNOCKS_PER_INVITE
         {
             return Err(Refusal::TooManyKnocks);
         }

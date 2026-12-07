@@ -16,6 +16,7 @@ fn policy(ttl_ms: Option<u64>, max_uses: Option<u16>, approval: bool) -> InviteP
         max_uses,
         approval,
         always_ask: false,
+        shared_knocks: false,
     }
 }
 fn open_for(ttl: u64) -> InvitePolicy {
@@ -26,6 +27,7 @@ const ASK: InvitePolicy = InvitePolicy {
     max_uses: None,
     approval: true,
     always_ask: false,
+    shared_knocks: false,
 };
 fn make(g: &mut Gate, t: u8, p: InvitePolicy) -> InviteId {
     g.create(tok(t), p, None, T0).unwrap()
@@ -221,6 +223,36 @@ fn revoking_forgets_the_devices_it_admitted_that_are_not_in_the_room() {
         g.door_list(&members).check(&tok(9), &peer(2), T0),
         Err(Refusal::Unknown)
     );
+}
+
+#[test]
+fn a_retired_invite_admits_no_one_new_but_keeps_its_vouched_devices_and_knocks() {
+    let mut g = Gate::default();
+    let old = make(&mut g, 1, policy(Some(HOUR), None, true));
+    // A friend the host let in, who has left, and a stranger still waiting.
+    let (k, _) = g.knock(peer(1), "ann".into(), old, T0).unwrap();
+    g.admit(k).unwrap();
+    g.joined(peer(1), Some(old));
+    let (waiting, _) = g.knock(peer(2), "bo".into(), old, T0).unwrap();
+    let now = T0 + 60_000;
+    assert!(g.retire(old, now));
+    assert!(!g.retire(InviteId(99), now));
+    assert_eq!(status(&g, old, now), InviteStatus::Expired);
+    assert_eq!(g.invites(now)[0].expires_ms, Some(now));
+    assert_eq!(g.enter(&tok(1), peer(3), &[], now), Err(Refusal::Expired));
+    assert_eq!(
+        g.knock(peer(3), "cy".into(), old, now),
+        Err(Refusal::Expired)
+    );
+    // The friend gets back in on its key, with any token.
+    assert_eq!(g.enter(&tok(9), peer(1), &[], now), Ok(Door::Rejoin));
+    assert_eq!(g.door_list(&[]).check(&tok(9), &peer(1), now), Ok(()));
+    // The stranger's knock still waits, and the host can still let it in.
+    assert_eq!(ids(g.knocks()), [waiting]);
+    assert_eq!(g.admit(waiting).map(|k| k.peer), Some(peer(2)));
+    // Retiring never makes an invite last longer.
+    assert!(g.retire(old, now + HOUR));
+    assert_eq!(g.invites(now)[0].expires_ms, Some(now));
 }
 
 #[test]
@@ -818,6 +850,39 @@ fn knocks_are_capped_in_all_and_per_invite() {
 }
 
 #[test]
+fn invites_that_share_knocks_hold_one_invites_share_together() {
+    let shared = InvitePolicy {
+        always_ask: true,
+        shared_knocks: true,
+        ..ASK
+    };
+    let mut g = Gate::default();
+    let old = make(&mut g, 1, shared);
+    let new = make(&mut g, 2, shared);
+    let link = make(&mut g, 3, ASK);
+    for i in 0..2 {
+        g.knock(peer(i), format!("old{i}"), old, T0).unwrap();
+        g.knock(peer(10 + i), format!("new{i}"), new, T0).unwrap();
+    }
+    assert_eq!(
+        g.knock(peer(20), "more".into(), new, T0),
+        Err(Refusal::TooManyKnocks),
+        "two shown codes hold 4 knocks together, not 8"
+    );
+    assert_eq!(
+        g.knock(peer(21), "more".into(), old, T0),
+        Err(Refusal::TooManyKnocks)
+    );
+    // The room's other links keep their slots.
+    for i in 0..MAX_KNOCKS_PER_INVITE as u8 {
+        g.knock(peer(30 + i), format!("link{i}"), link, T0).unwrap();
+    }
+    assert_eq!(g.knocks().len(), MAX_KNOCKS);
+    // A device already knocking through one of them may move its knock to the other.
+    g.knock(peer(0), "old0 again".into(), new, T0 + 1).unwrap();
+}
+
+#[test]
 fn a_knock_times_out_at_its_deadline() {
     let mut g = Gate::default();
     let id = make(&mut g, 1, ASK);
@@ -1225,6 +1290,7 @@ enum Op {
     /// Many invites at once, each with a token no other op uses, so the caps and pruning run.
     Flood(u8, Option<u64>),
     Revoke(u8),
+    Retire(u8),
     RevokeAll,
     Enter(u8, u8),
     Knock(u8, u8, bool),
@@ -1246,6 +1312,7 @@ fn arb_op() -> impl Strategy<Value = (i64, Op)> {
         2 => (0u8..8, ttl, uses, any::<bool>()).prop_map(|(t, ttl, u, a)| Op::Create(t, ttl, u, a)),
         1 => (1u8..40, flood_ttl).prop_map(|(n, ttl)| Op::Flood(n, ttl)),
         1 => (0u8..12).prop_map(Op::Revoke),
+        1 => (0u8..12).prop_map(Op::Retire),
         1 => Just(Op::RevokeAll),
         3 => (0u8..10, 0u8..8).prop_map(|(t, p)| Op::Enter(t, p)),
         3 => (0u8..10, 0u8..8, prop::bool::weighted(0.1)).prop_map(|(t, p, b)| Op::Knock(t, p, b)),
@@ -1315,6 +1382,17 @@ proptest! {
                         prop_assert_eq!(ids(&gone), m.drop_knocks(|k| k.2 == id));
                         let members = m.members.clone();
                         m.admitted.retain(|(p, via, _)| *via != id || members.contains(p));
+                    }
+                }
+                Op::Retire(i) => {
+                    if (i as usize) < m.invites.len() {
+                        m.clock = m.clock.max(now);
+                    }
+                    let clock = m.clock;
+                    if let Some(r) = m.invites.get_mut(i as usize) {
+                        let left = clock.saturating_sub(r.created);
+                        r.policy.ttl_ms = Some(r.policy.ttl_ms.map_or(left, |t| t.min(left)));
+                        prop_assert!(g.retire(r.id, now));
                     }
                 }
                 Op::RevokeAll => {

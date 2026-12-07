@@ -26,7 +26,6 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use activity::{Activity, InRoom};
 use ipc::{Conn, Event, Failure};
-use mosh_core::invite::InvitePolicy;
 use offer::{Offers, Step};
 
 /// The AudioMosh application id from the Discord Developer Portal. It is a public client id, not
@@ -255,19 +254,22 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
             (i.offering(), i.offer_gen)
         };
         let want = offering_on && room.is_host();
-        let invites = gate.borrow_and_update().invites.clone();
+        let (invites, knocks) = {
+            let g = gate.borrow_and_update();
+            (g.invites.clone(), g.knocks.clone())
+        };
         let now = now_ms();
         let mut steps = Vec::with_capacity(2);
         // The offer went off and on again since the last look: end the old one first.
         if generation != seen_gen {
             seen_gen = generation;
             retry_at = None;
-            steps.push(offers.step(false, &invites, now, offering.rotate_ms));
+            steps.push(offers.step(false, &invites, &knocks, now, offering.rotate_ms));
         }
         // After a failed invite, wait before the next try. Stopping never waits.
         if !want || retry_at.is_none_or(|t| Instant::now() >= t) {
             retry_at = None;
-            steps.push(offers.step(want, &invites, now, offering.rotate_ms));
+            steps.push(offers.step(want, &invites, &knocks, now, offering.rotate_ms));
         }
         let mut wake = None;
         for step in steps {
@@ -279,15 +281,17 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
                         let _ = room.revoke_invite(id);
                     }
                 }
+                Step::Retire(ids) => {
+                    // Not revoked: the friends let in through an old code still get back in.
+                    for id in ids {
+                        let _ = room.retire_invite(id);
+                    }
+                }
                 Step::Mint => {
-                    let policy = InvitePolicy {
-                        ttl_ms: Some(offer::TTL_MS),
-                        max_uses: None,
-                        approval: true,
-                        // A device the host knows from another room knocks here too.
-                        always_ask: true,
-                    };
-                    match room.invite(policy, Some(offer::DISCORD_LABEL.into())).await {
+                    match room
+                        .invite(offer::POLICY, Some(offer::DISCORD_LABEL.into()))
+                        .await
+                    {
                         Ok((id, ticket)) => {
                             offers.minted(id, now);
                             guard.set_join(Some(ticket.join_code()));
@@ -444,10 +448,11 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
         }
         let now = Instant::now();
         if let Some(due) = self.last_set.map(|t| t + self.t.gap).filter(|d| *d > now) {
-            // A join code taken away cannot wait out the gap. Hanging up clears the profile at
-            // once, and the next connection shows the rest once the gap has passed.
-            let withdrawn = self.shown.as_ref().is_some_and(|s| s.join().is_some());
-            if withdrawn && want.join().is_none() {
+            // A join code taken away or replaced cannot wait out the gap: the old one admits no
+            // one new, so Discord would hand friends a dead code. Hanging up clears the profile
+            // at once, and the next connection shows the rest once the gap has passed.
+            let old = self.shown.as_ref().and_then(|s| s.join());
+            if old.is_some() && want.join() != old {
                 debug_note!("hanging up to take the join code away");
                 self.conn = None;
                 self.shown = None;
@@ -882,6 +887,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fresh_code_inside_the_gap_takes_the_old_one_away_at_once() {
+        let mut server = Server::bind(addr("fresh-code"));
+        let p = start(server.addr(), FAST);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        let (old, _) = code(5);
+        guard.set_join(Some(old.clone()));
+        p.set_enabled(true);
+        let mut peer = connected(&mut server).await;
+        assert_eq!(peer.activity().await["secrets"]["join"], old.as_str());
+        peer.command().await;
+        // The old code is retired as soon as the fresh one is made, so it cannot stay shown
+        // until the gap has passed: the app hangs up at once.
+        let (fresh, _) = code(6);
+        let changed = Instant::now();
+        guard.set_join(Some(fresh.clone()));
+        assert_eq!(peer.read().await, None);
+        assert!(changed.elapsed() < FAST.gap / 2, "{:?}", changed.elapsed());
+        let mut again = connected(&mut server).await;
+        assert_eq!(again.activity().await["secrets"]["join"], fresh.as_str());
+        drop(guard);
+        p.close().await;
+    }
+
+    #[tokio::test]
     async fn a_friend_who_asks_once_the_code_is_gone_is_turned_away() {
         let mut server = Server::bind(addr("late-ask"));
         let p = start(server.addr(), FAST);
@@ -1011,12 +1041,18 @@ mod tests {
                 shown_code(&p).is_some_and(|c| c != first)
             })
             .await;
+            // Once the gate lists the fresh one, the old one expires at once.
+            until("one live code", || {
+                let live = discord_invites(&host)
+                    .into_iter()
+                    .filter(|i| i.status == InviteStatus::Live)
+                    .count();
+                live == 1
+            })
+            .await;
             let two = discord_invites(&host);
             assert!(two.len() >= 2);
-            assert!(
-                two.iter().all(|i| i.status == InviteStatus::Live),
-                "the old one lives on"
-            );
+            assert!(two.iter().any(|i| i.status == InviteStatus::Expired));
             // Off takes the code away and turns every Discord invite off.
             p.set_ask(false);
             until("no code", || shown_code(&p).is_none()).await;
@@ -1054,6 +1090,85 @@ mod tests {
         }
         // The follower ends with the room: its guard takes the room, and the code, away.
         assert!(p.tx.borrow().room.is_none());
+    }
+
+    /// A rotation retires the old code without forgetting whom it let in: a friend who left
+    /// comes back on its key, as after an update. A follower that starts afresh mints a code and
+    /// retires the one already live, which is a rotation with no timing to race.
+    #[tokio::test]
+    async fn a_friend_let_in_through_an_old_code_still_gets_back_in() {
+        use mosh_core::invite::InviteStatus;
+        let host = Room::host(ep().await, "host".into()).await.unwrap();
+        let (_, plain) = host
+            .invite(mosh_core::invite::InvitePolicy::OPEN, None)
+            .await
+            .unwrap();
+        let p = Presence::start_with(None, Vec::new, FAST);
+        let key = mosh_engine::SecretKey::generate();
+        let friend_ep = || mosh_engine::bind(key.clone(), mosh_engine::Relays::Disabled);
+        let friend = PeerId(*key.public().as_bytes());
+        let live = |id| {
+            discord_invites(&host)
+                .iter()
+                .any(|i| i.id == id && i.status == InviteStatus::Live)
+        };
+        // The friend knocks through the first code, is let in, and leaves.
+        let let_in = async {
+            p.set_enabled(true);
+            p.set_ask(true);
+            until("a code", || shown_code(&p).is_some()).await;
+            let first = discord_invites(&host)[0].id;
+            let code = mosh_engine::parse_join_code(&shown_code(&p).unwrap()).unwrap();
+            let ticket = RoomTicket {
+                addr: plain.addr.clone(),
+                invite: code.invite,
+            };
+            let ep = friend_ep().await.unwrap();
+            let join =
+                tokio::spawn(
+                    async move { Room::join_knocking(ep, &ticket, "ann".into(), None).await },
+                );
+            until("the friend knocks", || {
+                host.gate_watch()
+                    .borrow()
+                    .knocks
+                    .iter()
+                    .any(|k| k.peer == friend)
+            })
+            .await;
+            let knock = host.gate_watch().borrow().knocks[0].id;
+            host.admit(knock).unwrap();
+            let ann = join.await.unwrap().unwrap();
+            let state = ann.state().borrow().clone();
+            ann.leave().await;
+            until("the friend left", || {
+                host.state().borrow().members.len() == 1
+            })
+            .await;
+            (first, state)
+        };
+        let (first, state) = tokio::select! {
+            () = follow_room(&host, &p, OFFERING) => panic!("the follower stopped"),
+            done = let_in => done,
+        };
+        assert!(live(first));
+        // The next follower replaces the code, and the friend comes back on its key.
+        let come_back = async {
+            until("the old code retired", || !live(first)).await;
+            let contacts = mosh_engine::Contact::of_room(&state);
+            let back = Room::rejoin(
+                friend_ep().await.unwrap(),
+                state.id,
+                &contacts,
+                "ann".into(),
+            )
+            .await;
+            assert!(back.is_ok(), "{:?}", back.err());
+        };
+        tokio::select! {
+            () = follow_room(&host, &p, OFFERING) => panic!("the follower stopped"),
+            () = come_back => {}
+        }
     }
 
     #[tokio::test]
