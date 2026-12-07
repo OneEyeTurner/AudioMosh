@@ -171,10 +171,8 @@ async fn ending_the_room_ends_it_for_everyone() {
     h.end().await;
     for g in [&a, &b] {
         let ev = tokio::time::timeout(WAIT, g.next_event()).await.unwrap();
-        assert!(
-            matches!(&ev, Some(RoomEvent::Disconnected(why)) if why == "The host ended the room."),
-            "got {ev:?}"
-        );
+        // Its own event, so the app forgets the room instead of offering a rejoin that fails.
+        assert!(matches!(&ev, Some(RoomEvent::Ended)), "got {ev:?}");
     }
 }
 

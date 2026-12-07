@@ -363,6 +363,16 @@ pub fn promote(
     })
 }
 
+/// Stops vouching for the former hosts `gone` picks: their keys leave `former`, so the next host
+/// does not let them back in on their keys alone. The host forgets every one when it turns off all
+/// its invites, and a device's key when it kicks the device.
+pub fn forget_former(state: &mut RoomState, gone: impl Fn(&PeerId) -> bool) {
+    let _ = transact(state, |s| {
+        s.former.retain(|p| !gone(p));
+        Ok(())
+    });
+}
+
 pub fn apply(
     state: &mut RoomState,
     from: MemberIdx,
@@ -1627,6 +1637,25 @@ mod tests {
         let kept: Vec<PeerId> = (1..=n).map(peer).collect();
         assert_eq!(s.former, kept, "the oldest goes first");
         assert_eq!(crate::wire::validate_state(&s), Ok(()));
+    }
+
+    #[test]
+    fn a_host_can_stop_vouching_for_former_hosts() {
+        let mut s = room(4);
+        move_host(&mut s, MemberIdx(1)).unwrap();
+        move_host(&mut s, MemberIdx(2)).unwrap();
+        assert_eq!(s.former, vec![peer(0), peer(1)]);
+        let epoch = s.epoch;
+        forget_former(&mut s, |p| *p == peer(0));
+        assert_eq!(s.former, vec![peer(1)], "one key, as on a kick");
+        assert_eq!(s.epoch, epoch + 1, "a snapshot carries it to the next host");
+        forget_former(&mut s, |p| *p == peer(0));
+        assert_eq!(s.epoch, epoch + 1, "nothing changed");
+        forget_former(&mut s, |_| true);
+        assert!(
+            s.former.is_empty(),
+            "every key, as on turning off all invites"
+        );
     }
 
     #[test]

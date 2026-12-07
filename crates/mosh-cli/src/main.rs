@@ -295,6 +295,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
                 Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
                 Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
+                Some(RoomEvent::Ended) => { outcome = Err(anyhow::anyhow!("the host ended the room")); break }
                 Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
                 None => break,
             },

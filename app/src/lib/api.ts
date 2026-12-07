@@ -104,7 +104,7 @@ export interface StreamStats {
 export interface Drops { malformed: number; unpublished: number; rateLimited: number; sendFailed: number; localFull: number; intentsRateLimited: number }
 export interface Stats { packetsSent: number; packetsReceived: number; underruns: number; streams: StreamStats[]; drops: Drops }
 
-export interface EndedEvent { reason: "kicked" | "disconnected"; detail: string }
+export interface EndedEvent { reason: "kicked" | "ended" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
 /** `to` hosts the room now. `from` hosted before, or is null when this member did and stepped
  * down. `lost` is set when the old host vanished. No invite comes with it: the new host copies

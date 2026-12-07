@@ -29,6 +29,9 @@ pub const RESUME_MS: u64 = 2 * 60 * 1000;
 const MAX_RELAY: usize = 256;
 /// How far ahead of the clock a visit's time may be, as after the clock stepped back.
 const AHEAD_MS: u64 = 2 * 60 * 1000;
+/// The most bytes read from `rooms.json` or `resume.json`. Five rooms of 16 members, each with the
+/// longest name and relay hint, take about 60 KiB.
+const MAX_FILE: u64 = 128 * 1024;
 
 /// A member as a visit remembers it. `key` is the member's public key in hex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,14 +169,27 @@ pub fn remember(mut list: Vec<Visit>, visit: Visit, now_ms: u64) -> Vec<Visit> {
     fresh(list, now_ms)
 }
 
-pub fn forget(mut list: Vec<Visit>, room: &str) -> Vec<Visit> {
+/// `list` without `room`, kept to what the lobby lists at `now_ms`.
+pub fn forget(mut list: Vec<Visit>, room: &str, now_ms: u64) -> Vec<Visit> {
     list.retain(|v| v.room != room);
-    list
+    fresh(list, now_ms)
+}
+
+/// The file's bytes, unless it cannot be read or holds more than [`MAX_FILE`].
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_FILE).then_some(bytes)
 }
 
 /// Reads a list of visits, keeping each one that reads, so one bad entry costs only itself.
 fn read_list(path: &Path) -> Vec<Visit> {
-    let Ok(bytes) = std::fs::read(path) else {
+    let Some(bytes) = read_capped(path) else {
         return Vec::new();
     };
     let Ok(Value::Array(items)) = serde_json::from_slice(&bytes) else {
@@ -209,7 +225,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
 
 /// Takes the resume file: it is read once and removed, whether or not it was still good.
 fn read_resume(path: &Path, now_ms: u64) -> Option<Visit> {
-    let bytes = std::fs::read(path).ok();
+    let bytes = read_capped(path);
     let _ = std::fs::remove_file(path);
     let visit = serde_json::from_slice::<Visit>(&bytes?).ok()?.checked()?;
     within(visit.at_ms, now_ms, RESUME_MS).then_some(visit)
@@ -225,13 +241,18 @@ pub struct Recent {
 }
 
 impl Recent {
-    pub fn open(rooms: Option<PathBuf>, resume: Option<PathBuf>) -> Recent {
-        let list = rooms.as_deref().map(read_list).unwrap_or_default();
-        Recent {
+    /// Reads the list at `now_ms`. Rooms the lobby would no longer list leave the file too.
+    pub fn open(rooms: Option<PathBuf>, resume: Option<PathBuf>, now_ms: u64) -> Recent {
+        let read = rooms.as_deref().map(read_list).unwrap_or_default();
+        let recent = Recent {
             rooms,
             resume,
-            list: Mutex::new(list),
+            list: Mutex::new(read.clone()),
+        };
+        if fresh(read.clone(), now_ms) != read {
+            recent.change(|list| fresh(list, now_ms));
         }
+        recent
     }
 
     fn change(&self, f: impl FnOnce(Vec<Visit>) -> Vec<Visit>) {
@@ -259,19 +280,19 @@ impl Recent {
     /// leaves the list instead.
     pub fn remember(&self, visit: Visit, now_ms: u64) {
         if !visit.has_company() {
-            return self.forget(&visit.room);
+            return self.forget(&visit.room, now_ms);
         }
         self.change(|list| remember(list, visit, now_ms));
     }
 
-    pub fn forget(&self, room: &str) {
-        self.change(|list| forget(list, room));
+    pub fn forget(&self, room: &str, now_ms: u64) {
+        self.change(|list| forget(list, room, now_ms));
     }
 
     /// Keeps the room for later, or drops it when a rejoin showed it cannot come back.
-    pub fn after_rejoin(&self, room: &str, e: &RejoinError) {
+    pub fn after_rejoin(&self, room: &str, e: &RejoinError, now_ms: u64) {
         if !e.may_pass() {
-            self.forget(room);
+            self.forget(room, now_ms);
         }
     }
 
@@ -320,7 +341,7 @@ fn beside_identity(app: &AppHandle, name: &str) -> Option<PathBuf> {
 pub fn setup(app: &AppHandle) {
     let rooms = beside_identity(app, "rooms.json");
     let resume = beside_identity(app, "resume.json");
-    app.manage(Recent::open(rooms, resume));
+    app.manage(Recent::open(rooms, resume, now_ms()));
 }
 
 /// A recent room as the lobby lists it. Names are a peer's words.
@@ -407,9 +428,14 @@ mod tests {
         }
 
         fn recent(&self) -> Recent {
+            self.recent_at(NOW)
+        }
+
+        fn recent_at(&self, now_ms: u64) -> Recent {
             Recent::open(
                 Some(self.0.join("rooms.json")),
                 Some(self.0.join("resume.json")),
+                now_ms,
             )
         }
     }
@@ -587,19 +613,19 @@ mod tests {
             recent.remember(visit(i, NOW), NOW);
         }
         let hex = |i| room_hex(RoomId([i; 16]));
-        recent.after_rejoin(&hex(1), &RejoinError::Ended);
-        recent.after_rejoin(&hex(2), &RejoinError::NotAdmitted);
-        recent.after_rejoin(&hex(3), &RejoinError::Unreachable);
-        recent.after_rejoin(&hex(4), &RejoinError::OtherVersion);
+        recent.after_rejoin(&hex(1), &RejoinError::Ended, NOW);
+        recent.after_rejoin(&hex(2), &RejoinError::NotAdmitted, NOW);
+        recent.after_rejoin(&hex(3), &RejoinError::Unreachable, NOW);
+        recent.after_rejoin(&hex(4), &RejoinError::OtherVersion, NOW);
         assert_eq!(rooms(&recent.list(NOW)), [hex(4), hex(3)]);
 
         // A full room, or a name someone took, can work later; another refusal cannot.
         for i in 5..=7 {
             recent.remember(visit(i, NOW), NOW);
         }
-        recent.after_rejoin(&hex(5), &RejoinError::Refused(Reject::RoomFull));
-        recent.after_rejoin(&hex(6), &RejoinError::Refused(Reject::NameTaken));
-        recent.after_rejoin(&hex(7), &RejoinError::Refused(Reject::NotInRoom));
+        recent.after_rejoin(&hex(5), &RejoinError::Refused(Reject::RoomFull), NOW);
+        recent.after_rejoin(&hex(6), &RejoinError::Refused(Reject::NameTaken), NOW);
+        recent.after_rejoin(&hex(7), &RejoinError::Refused(Reject::NotInRoom), NOW);
         assert_eq!(rooms(&recent.list(NOW)), [hex(6), hex(5), hex(4), hex(3)]);
     }
 
@@ -619,5 +645,66 @@ mod tests {
         let text = serde_json::to_vec(&alone).unwrap();
         std::fs::write(dir.path().join("resume.json"), text).unwrap();
         assert!(recent.take_resume(NOW).is_none());
+    }
+
+    /// The rooms on disk, as the next launch reads them.
+    fn on_disk(dir: &Dir) -> Vec<String> {
+        rooms(&read_list(&dir.path().join("rooms.json")))
+    }
+
+    #[test]
+    fn rooms_past_their_day_or_the_five_newest_leave_the_file() {
+        let dir = Dir::new("prune");
+        let hex = |i| room_hex(RoomId([i; 16]));
+        // A file from an older build, or written before the clock moved on: seven rooms.
+        let old: Vec<Visit> = (1..=7u8)
+            .map(|i| visit(i, NOW - RECENT_MS + 60_000 * u64::from(i)))
+            .collect();
+        write_json(&dir.path().join("rooms.json"), &old).unwrap();
+        let recent = dir.recent();
+        assert_eq!(
+            on_disk(&dir),
+            [7, 6, 5, 4, 3].map(hex),
+            "opening keeps five"
+        );
+
+        // Forgetting a room also drops those whose day ran out since.
+        recent.forget(&hex(7), NOW + 5 * 60_000);
+        assert_eq!(on_disk(&dir), [6, 5].map(hex));
+        assert!(
+            dir.recent_at(NOW + RECENT_MS)
+                .list(NOW + RECENT_MS)
+                .is_empty()
+        );
+        assert!(
+            on_disk(&dir).is_empty(),
+            "a launch a day later empties the file"
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_cap_reads_as_empty() {
+        let dir = Dir::new("big");
+        // Valid JSON, padded with spaces to `len` bytes.
+        let padded = |value: &Value, len: u64| {
+            let mut bytes = serde_json::to_vec(value).unwrap();
+            let close = bytes.pop().unwrap();
+            bytes.resize(len as usize - 1, b' ');
+            bytes.push(close);
+            bytes
+        };
+        let list = serde_json::to_value(vec![visit(1, NOW)]).unwrap();
+        let one = serde_json::to_value(visit(1, NOW)).unwrap();
+        let rooms_file = dir.path().join("rooms.json");
+        std::fs::write(&rooms_file, padded(&list, MAX_FILE)).unwrap();
+        assert_eq!(dir.recent().list(NOW).len(), 1, "a file at the cap reads");
+        std::fs::write(&rooms_file, padded(&list, MAX_FILE + 1)).unwrap();
+        assert!(dir.recent().list(NOW).is_empty(), "one byte more does not");
+
+        let resume = dir.path().join("resume.json");
+        std::fs::write(&resume, padded(&one, MAX_FILE + 1)).unwrap();
+        assert!(dir.recent().take_resume(NOW).is_none());
+        std::fs::write(&resume, padded(&one, MAX_FILE)).unwrap();
+        assert!(dir.recent().take_resume(NOW).is_some());
     }
 }

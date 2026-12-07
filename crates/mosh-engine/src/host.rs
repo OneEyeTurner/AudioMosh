@@ -15,7 +15,8 @@ use mosh_core::invite::{
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::room::{
-    Intent, Reject, RoomState, apply, away, expired, join, leave, move_host, move_target, tick,
+    Intent, Reject, RoomState, apply, away, expired, forget_former, join, leave, move_host,
+    move_target, tick,
 };
 use mosh_core::wire::{
     ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
@@ -728,6 +729,9 @@ impl Actor {
                 for k in self.gate.revoke_all(&members) {
                     self.answer_knock(k.id, Answer::Rejected(Reject::InviteRevoked));
                 }
+                // The gate forgot the former hosts it vouched for. The next host must not vouch
+                // for them again from the state.
+                forget_former(&mut self.state, |_| true);
                 self.gate_dirty = true;
             }
             HostCmd::SetApproval { id, approval } => {
@@ -819,6 +823,7 @@ impl Actor {
                     return;
                 };
                 self.gate.kicked(peer);
+                forget_former(&mut self.state, |p| *p == peer);
                 self.lost.retain(|g| g.peer != peer);
                 self.gate_dirty = true;
                 let ctrl = self
@@ -2048,6 +2053,28 @@ mod tests {
         assert!(!actor.state.members.contains_key(&who));
         let members = actor.member_keys();
         assert!(actor.gate.enter(&zero, peer, &members, 0).is_err());
+    }
+
+    /// The next host vouches for every key in `former`, so a host that locks a former host out
+    /// takes its key out of the state too: all of them when it turns off every invite, and the
+    /// device's own when it kicks it.
+    #[tokio::test]
+    async fn locking_out_former_hosts_takes_them_out_of_the_state() {
+        let mut actor = actor().await;
+        let (old, kicked) = (PeerId([7; 32]), PeerId([8; 32]));
+        let who = join(&mut actor.state, kicked, "kim".into(), PeerAddr::default()).unwrap();
+        actor.state.former = vec![old, kicked];
+        actor.handle(HostCmd::Kick(who), 0);
+        assert_eq!(
+            actor.state.former,
+            vec![old],
+            "a kick takes the device's key"
+        );
+        actor.handle(HostCmd::RevokeAll, 0);
+        assert!(
+            actor.state.former.is_empty(),
+            "turning off all invites takes them all"
+        );
     }
 
     #[tokio::test]
