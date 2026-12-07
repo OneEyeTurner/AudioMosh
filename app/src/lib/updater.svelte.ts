@@ -163,16 +163,23 @@ class Updater {
     } catch {
       return; // #download has put the reason in the banner.
     }
+    // The app the update starts rejoins the room this one leaves, if it starts within 2 minutes.
+    let resume = false;
     try {
       const step = u.nextStep(atClick, store.phase);
-      if (step === "leave") await store.leave();
+      if (step === "leave") {
+        resume = await api.prepareRestart(true).then(() => true, () => false);
+        await store.leave();
+      }
       // A leave the user had already started may still be running.
       if (step === "wait" || store.phase !== "lobby") {
+        if (resume) void api.prepareRestart(false).catch(() => {});
         this.state = u.wait(this.state);
         return;
       }
       await u.installAndRelaunch({ mark: api.beforeRelaunch, install: () => update.install(), relaunch });
     } catch (e) {
+      if (resume) void api.prepareRestart(false).catch(() => {});
       console.warn("Update failed:", errText(e));
       this.state = u.failed(this.state, errText(e));
     }

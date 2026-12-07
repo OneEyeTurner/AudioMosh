@@ -20,6 +20,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::watch;
 
 use crate::commands::{AppState, Res, current_session};
+use crate::recent::now_ms;
 
 /// The expiry choices for new links, in minutes. `None` lasts until the room closes.
 pub const EXPIRY_CHOICES_MIN: [u32; 3] = [15, 60, 480];
@@ -302,12 +303,6 @@ impl Attention {
         }
         new && due
     }
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// `known.json` in the config folder, or `<MOSH_IDENTITY>.known.json` beside a test identity.

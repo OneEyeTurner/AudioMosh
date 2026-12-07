@@ -4,6 +4,8 @@
   import Wordmark from "./Wordmark.svelte";
   import SettingsButton from "./SettingsButton.svelte";
   import { clock } from "./invite";
+  import { company } from "./recent";
+  import { ago } from "./update";
 
   let ticket = $state("");
   // An installing update restarts the app in a moment, which would cut a new room short.
@@ -81,6 +83,24 @@
     </label>
     <button class="btn big" data-testid="join-button" disabled={busy || !ticket.trim()}>Join a room</button>
 
+    {#if store.recent.length}
+      <div class="or"><span>or go back to a recent room</span></div>
+      <ul class="recent" data-testid="recent-rooms">
+        {#each store.recent as r (r.room)}
+          {@const c = company(r)}
+          <li data-testid="recent-room">
+            <div class="who">
+              <span class="title">{#if r.hostWasMe}Your room{:else}<bdi>{r.host}</bdi>'s room{/if}</span>
+              <span class="muted small">
+                {#if c.names.length}with {#each c.names as n, i}<bdi>{n}</bdi>{i < c.names.length - 1 ? ", " : ""}{/each}{#if c.more} and {c.more} more{/if} · {/if}{ago(r.atMs, Date.now())}
+              </span>
+            </div>
+            <button type="button" class="btn" data-testid="recent-rejoin" disabled={busy} onclick={() => void store.rejoin(r.room)}>Rejoin</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
     {#if store.lobbyError}<p class="inline-error" role="alert" data-testid="lobby-error"><bdi>{store.lobbyError}</bdi></p>{/if}
     {#if store.knockAgain && store.phase === "lobby"}<button type="button" class="btn" data-testid="knock-again" onclick={() => void store.knockAgainNow()}>Knock again</button>{/if}
     {#if store.lobbyNotice}<p class="notice" role="status" data-testid="lobby-notice">{store.lobbyNotice}{#if store.lobbyDetail}: <bdi>{store.lobbyDetail}</bdi>{/if}</p>{/if}
@@ -116,6 +136,11 @@
   .invite-link code { white-space: nowrap; }
   .small { font-size: 12px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .recent li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+  .recent .who { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .recent .title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recent .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .notice {
     padding: 8px 12px; border-radius: var(--radius-sm); font-size: 13px;
     border: 1px solid var(--amber); background: var(--amber-bg); color: var(--amber-text);

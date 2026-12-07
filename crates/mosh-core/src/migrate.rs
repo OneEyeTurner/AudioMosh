@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::ids::{MemberIdx, PeerId};
+use crate::ids::{MemberIdx, PeerId, RoomId};
 use crate::room::{RoomState, succession};
 
 /// The most a term may rise between the state a member trusts and one it accepts. Terms rise by
@@ -23,6 +23,8 @@ pub const MAX_TERM_STEP: u64 = 16;
 ///   at most [`MAX_TERM_STEP`] above it. A member dials only after it lost or left its host, so
 ///   another host at the same term is the room to join whatever its key.
 /// - `offered` must list `me` at `you`.
+/// - `offered` must be the same room, so a member that went on to host a room of its own cannot
+///   pull the others into it.
 pub fn accepts(
     trusted: &RoomState,
     dialed: PeerId,
@@ -37,7 +39,8 @@ pub fn accepts(
         .is_some_and(|m| m.peer == dialed);
     let term = (trusted.term..=trusted.term.saturating_add(MAX_TERM_STEP)).contains(&offered.term);
     let lists_me = offered.members.get(&you).is_some_and(|m| m.peer == me);
-    known && hosts && term && lists_me
+    let same = offered.id == trusted.id;
+    known && hosts && term && lists_me && same
 }
 
 /// One candidate's turn in a search, and the turn for the members behind.
@@ -260,10 +263,11 @@ pub fn yields(own: &RoomState, own_key: PeerId, term: u64, claimant: PeerId) -> 
         && outranks((term, claimant), (own.term, own_key))
 }
 
-/// Whether a host that stepped down for `Claim { term }` from `claimant` takes `offered`, the state
-/// in the claimant's Welcome: the claimant hosts it, at least at the claimed term, and lists `me`
-/// at `you`.
+/// Whether a host of the room `room` that stepped down for `Claim { term }` from `claimant` takes
+/// `offered`, the state in the claimant's Welcome: it is the same room, the claimant hosts it, at
+/// least at the claimed term, and it lists `me` at `you`.
 pub fn accepts_claim(
+    room: RoomId,
     term: u64,
     claimant: PeerId,
     me: PeerId,
@@ -276,7 +280,7 @@ pub fn accepts_claim(
         .is_some_and(|m| m.peer == claimant);
     let at_least = (term..=term.saturating_add(MAX_TERM_STEP)).contains(&offered.term);
     let lists_me = offered.members.get(&you).is_some_and(|m| m.peer == me);
-    hosts && at_least && lists_me
+    hosts && at_least && lists_me && offered.id == room
 }
 
 #[cfg(test)]
@@ -381,6 +385,16 @@ mod tests {
         let t = trusted();
         assert!(!accepts(&t, peer(10), peer(12), MemberIdx(1), &t));
         assert!(!accepts(&t, peer(10), peer(12), MemberIdx(9), &t));
+    }
+
+    #[test]
+    fn a_member_that_hosts_another_room_is_not_accepted() {
+        let t = trusted();
+        // Member 1 left and opened a room of its own that lists us at the same index.
+        let mut other = t.clone();
+        other.id = RoomId([7; 16]);
+        move_host(&mut other, MemberIdx(1)).unwrap();
+        assert!(!accepts(&t, peer(11), peer(12), MemberIdx(2), &other));
     }
 
     #[test]
@@ -616,18 +630,23 @@ mod tests {
         move_host(&mut offered, m(1)).unwrap();
         let me = join(&mut offered, peer(50), "old".into(), PeerAddr::default()).unwrap();
         let claimant = peer(11);
-        assert!(accepts_claim(1, claimant, peer(50), me, &offered));
+        let id = offered.id;
+        assert!(accepts_claim(id, 1, claimant, peer(50), me, &offered));
         assert!(
-            !accepts_claim(2, claimant, peer(50), me, &offered),
+            !accepts_claim(id, 2, claimant, peer(50), me, &offered),
             "below the claim"
         );
         assert!(
-            !accepts_claim(1, peer(12), peer(50), me, &offered),
+            !accepts_claim(id, 1, peer(12), peer(50), me, &offered),
             "another host"
         );
         assert!(
-            !accepts_claim(1, claimant, peer(51), me, &offered),
+            !accepts_claim(id, 1, claimant, peer(51), me, &offered),
             "not us"
+        );
+        assert!(
+            !accepts_claim(RoomId([9; 16]), 1, claimant, peer(50), me, &offered),
+            "another room"
         );
     }
 

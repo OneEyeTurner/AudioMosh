@@ -19,6 +19,22 @@ impl fmt::Debug for PeerId {
     }
 }
 
+/// A room's identity: random, drawn by its first host and kept through every host change. A
+/// member that comes back checks it, so another room that a member of its room hosts now is never
+/// taken for its own.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RoomId(pub [u8; 16]);
+
+impl fmt::Debug for RoomId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RoomId(")?;
+        for b in &self.0[..4] {
+            write!(f, "{b:02x}")?;
+        }
+        write!(f, "..)")
+    }
+}
+
 /// Host-assigned compact alias for a [`PeerId`] within one room. It stays the same when the host
 /// changes.
 #[derive(
