@@ -230,6 +230,7 @@ impl KnownSync {
     /// a list the gate has not taken yet.
     pub fn forget(&mut self) {
         self.hand = Some(Vec::new());
+        self.shown = None;
         self.saved = None;
     }
 
@@ -252,8 +253,12 @@ impl KnownSync {
         }
     }
 
-    /// What to write: the list the gate last showed, when the file does not hold it.
+    /// What to write: the list the gate last showed, when the file does not hold it. Nothing
+    /// while the gate has not taken the list handed to it.
     pub fn to_save(&self) -> Option<Vec<PeerId>> {
+        if self.hand.is_some() {
+            return None;
+        }
         let shown = self.shown.as_ref()?;
         (self.saved.as_ref() != Some(shown)).then(|| shown.clone())
     }
@@ -854,6 +859,19 @@ mod tests {
         k.wrote(vec![peer(1)], false);
         k.saw(&GateView::default());
         assert_eq!(k.to_save(), Some(vec![peer(1)]));
+    }
+
+    #[test]
+    fn forget_all_never_writes_back_the_list_it_forgot() {
+        let loaded = vec![peer(1), peer(2)];
+        let mut k = KnownSync::start(loaded.clone());
+        k.handed();
+        k.saw(&hosting(&loaded));
+        k.forget();
+        // The gate has not taken the empty list, say because hosting just ended.
+        assert_eq!(k.to_save(), None, "the forgotten list stays forgotten");
+        k.saw(&hosting(&loaded));
+        assert_eq!(k.to_save(), None, "a view from before the gate took it");
     }
 
     #[test]
