@@ -26,6 +26,10 @@ percent-encoding = "2"
 tempfile = "3"
 serde_json = "1"
 thiserror.workspace = true
+# Managed yt-dlp and Deno: SHA-256 and yt-dlp's RSA signature (ring, as TLS uses), Deno's zip
+# (zip 9 is in the tree through the updater; flate2 and zlib-rs through tauri).
+ring = "0.17"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Ends yt-dlp's process group on cancel. Already in the tree through tempfile.
 [target.'cfg(unix)'.dependencies]

@@ -29,6 +29,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P18 | `feat(engine): invites with knock and revoke on audiomosh/3` | P17 | `main` after P17 | |
 | P19 | `feat(app): open invite links from Discord` | P18 | `main` after P18 | |
 | P20 | `feat(app): invite panel, knocks and admit` | P19 | `main` after P19 | |
+| P21 | `feat(queue): one-click YouTube support` | P16 | `main` | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
@@ -248,3 +249,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [ ] Unit: store tests for invites and knock cards, the known-devices file, the pending join.
 - [ ] Live: the verify skill hosts with an invite and a `mosh` guest joins.
 - [ ] Perf: n/a.
+
+## P21: one-click YouTube support
+
+- [x] Depends on: P16.
+- [x] Files: `crates/mosh-engine/src/tools/` (new), `crates/mosh-engine/src/fetch/{mod,http,ytdlp}.rs`, `crates/mosh-engine/tests/tools_live.rs` (new), `app/src-tauri/src/{tools,commands,main,e2e}.rs`, `app/src/lib/{youtube.ts,youtube.svelte.ts,YouTubeOptIn,YouTubeSettings,InstallYourself,LinkBox,Settings}.*`, the verify skill (journey C), `ARCHITECTURE.md` (Stack, Links, Security, App shell, YouTube links, Settings), `README.md`.
+- [x] Change: "Enable YouTube links" in the queue panel downloads the standalone yt-dlp and Deno from their GitHub releases into the app's own folder, checks each file against the SHA-256 sums of the same release and yt-dlp's sums against its embedded OpenPGP key, and swaps files in only once checked. A yt-dlp the user installed wins. AudioMosh's runs with its Deno through `--js-runtimes`. Updates check yt-dlp daily and Deno weekly while links are in use, never while a fetch runs. Settings shows the versions with Update now and Remove. No wire change.
+- [ ] Result: on a fresh install on Linux, macOS and Windows, one click installs both and a YouTube link queues and plays.
+- [x] Unit: asset choice per OS and CPU, both Deno checksum formats, yt-dlp's real signature and refused tampering, mismatch and signature refusals that leave nothing, version comparison, the daily and weekly rules, retries after a failure, the atomic swap, no swap during a fetch, precedence and `--js-runtimes`; the UI's words with `node --test`.
+- [ ] Live: `cargo test -p mosh-engine --test tools_live -- --ignored` downloads and verifies the real files.
+- [x] Perf: n/a, a fetch takes a read lock once.

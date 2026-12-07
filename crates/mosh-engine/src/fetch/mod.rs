@@ -3,9 +3,11 @@
 //! A URL never goes on the wire. The member who pastes it downloads the media to a temporary
 //! file, and the queue plays that file like a local one, so no other member's machine makes a
 //! request because of someone else's input. Direct links to media files are downloaded with an
-//! HTTP client. Links to web pages go through a `yt-dlp` the user installed, found on `PATH`.
+//! HTTP client. Links to web pages go through `yt-dlp`: one the user installed, found on `PATH`,
+//! else the copy AudioMosh installed when asked ([`crate::tools`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use mosh_core::wire::{MAX_TITLE_CHARS, clean_text};
@@ -13,9 +15,11 @@ use percent_encoding::percent_decode_str;
 use thiserror::Error;
 use url::Url;
 
-mod http;
+use crate::tools::Tools;
+
+pub(crate) mod http;
 mod tree;
-mod ytdlp;
+pub(crate) mod ytdlp;
 
 pub use ytdlp::find_ytdlp;
 
@@ -264,17 +268,23 @@ impl Fetched {
 /// Which `yt-dlp` resolves links to web pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum YtDlp {
-    /// Look it up at each fetch with [`find_ytdlp`], so installing it needs no restart.
+    /// The one the user installed, looked up at each fetch with [`find_ytdlp`] so installing it
+    /// needs no restart, else [`FetchOptions::managed`].
     Find,
     At(PathBuf),
+    /// Only [`FetchOptions::managed`], whatever the user installed: for tests.
+    Managed,
     /// As if it were not installed.
     Off,
 }
 
-/// How fetches run. [`FetchOptions::default`] is what the app and the CLI use.
+/// How fetches run. [`FetchOptions::default`] is what the CLI uses. The app adds `managed`.
 #[derive(Debug, Clone)]
 pub struct FetchOptions {
     pub ytdlp: YtDlp,
+    /// The yt-dlp and Deno AudioMosh installed, used when the user installed no yt-dlp. A fetch
+    /// that runs them holds them, so an update never swaps them mid-download.
+    pub managed: Option<Arc<Tools>>,
     /// Honor `HTTP_PROXY` and friends for direct downloads.
     pub proxy: bool,
     pub max_bytes: u64,
@@ -285,6 +295,7 @@ impl Default for FetchOptions {
     fn default() -> Self {
         Self {
             ytdlp: YtDlp::Find,
+            managed: None,
             proxy: true,
             max_bytes: MAX_BYTES,
             total_timeout: TOTAL_TIMEOUT,
@@ -300,10 +311,9 @@ pub async fn fetch(
     mut progress: impl FnMut(&Progress) + Send,
 ) -> Result<Fetched, FetchError> {
     let work = async {
-        let ytdlp = match (&opts.ytdlp, url.route) {
-            (_, Route::Direct) | (YtDlp::Off, _) => None,
-            (YtDlp::Find, Route::Site) => find_ytdlp(),
-            (YtDlp::At(p), Route::Site) => Some(p.clone()),
+        let ytdlp = match url.route {
+            Route::Direct => None,
+            Route::Site => ytdlp::Program::choose(opts).await,
         };
         match (url.route, ytdlp) {
             (Route::Direct, _) => http::download(url, opts, false, &mut progress).await,

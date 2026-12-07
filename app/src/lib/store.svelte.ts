@@ -96,8 +96,6 @@ class RoomStore {
   fetching = $state<FetchProgress | null>(null);
   linkError = $state("");
   linkAdded = $state("");
-  /** Whether yt-dlp is installed, once asked. */
-  ytdlp = $state<boolean | null>(null);
 
   dropsTotal = $derived(Object.values(this.drops).reduce((a, b) => a + b, 0));
   stagePlaying = $derived.by(() => {
@@ -727,13 +725,6 @@ class RoomStore {
     this.handoffExplained = true;
     localStorage.setItem(HANDOFF_EXPLAINED_KEY, "1");
   }
-  async checkUrlSupport() {
-    try {
-      this.ytdlp = (await api.urlSupport()).ytdlp;
-    } catch {
-      this.ytdlp = null;
-    }
-  }
   /** Resolves true once the link is queued. */
   async enqueueUrl(url: string): Promise<boolean> {
     if (this.fetching) return false;
@@ -748,7 +739,6 @@ class RoomStore {
     } catch (e) {
       if (seq === this.#fetchSeq && this.#cancelled !== seq) {
         this.linkError = errText(e);
-        void this.checkUrlSupport(); // the error may be yt-dlp missing, or the user just installed it
       }
       return false;
     } finally {

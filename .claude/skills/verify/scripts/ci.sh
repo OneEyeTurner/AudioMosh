@@ -66,6 +66,13 @@ JOURNEYS=(
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
 )
 
+# Screenshots beyond a journey's lobby and room: id, file, what it shows.
+SHOTS=(
+  "C c-youtube queue panel offering Enable YouTube links, before any download"
+  "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
+  "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
+)
+
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
 add() { [ -s "$P/$1" ] && files=$(jq -c --arg f "$1" --arg c "$2" '. + [[$f, $c]]' <<<"$files"); }
 # num <key>: a number from tone.py's line, such as freq=523.00.
@@ -73,7 +80,7 @@ num() { sed -nE "s/.*(^| )$1=([0-9.]+).*/\2/p" <<<"$tone"; }
 
 gallery() {
   rm -r -f -- "$P"; mkdir -p "$P"
-  local line id hz wav room what j f pass files tone
+  local line id hz wav room what j f pass files tone sid shot cap
   touch "$OUT/report.txt"
   : >"$P/journeys.ndjson"
   for line in "${JOURNEYS[@]}"; do
@@ -83,6 +90,12 @@ gallery() {
     for f in "$j-lobby" "$room"; do [ -s "$OUT/$f.png" ] && convert "$OUT/$f.png" -strip "$P/$f.png"; done
     add "$j-lobby.png" "lobby as the app opens"
     add "$room.png" "room while the tone plays"
+    for f in "${SHOTS[@]}"; do
+      read -r sid shot cap <<<"$f"
+      [ "$sid" = "$id" ] || continue
+      [ -s "$OUT/$shot.png" ] && convert "$OUT/$shot.png" -strip "$P/$shot.png"
+      add "$shot.png" "$cap"
+    done
     [ -s "$OUT/$j.mkv" ] && gif "$OUT/$j.mkv" "$P/$j.gif"
     add "$j.gif" "recording of the whole journey"
     tone=

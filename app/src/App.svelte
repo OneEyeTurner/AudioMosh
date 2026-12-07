@@ -4,6 +4,7 @@
   import { store } from "./lib/store.svelte";
   import { ZOOM, resolveMotion, resolveTheme } from "./lib/appearance";
   import { updater } from "./lib/updater.svelte";
+  import { youtube } from "./lib/youtube.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
   import Settings from "./lib/Settings.svelte";
@@ -41,9 +42,11 @@
   onMount(() => {
     const off = store.init();
     const stopUpdates = updater.start();
+    const offTools = youtube.start();
     return () => {
       stopUpdates();
       void off.then((f) => f());
+      void offTools.then((f) => f());
     };
   });
 </script>
