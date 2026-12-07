@@ -98,56 +98,81 @@ impl Contact {
 /// Why a [`Room::rejoin`] found no way back in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RejoinError {
-    /// A host turned the join away, such as for a full room.
+    /// A host that let the device through its door turned the join away, such as for a full room.
     #[error("The host turned the rejoin away: {0}.")]
     Refused(Reject),
-    /// A host closed on this device's key: it no longer lets the device in without an invite.
+    /// The member most likely to host closed on this device's key: it no longer lets the device
+    /// in without an invite.
     #[error("The host no longer lets this device in. Ask for a new link.")]
     NotAdmitted,
-    /// Members answered, and none of them hosts the room.
+    /// Every member answered, and none of them hosts the room for this device.
     #[error("The room has ended.")]
     Ended,
     /// A member answered on another version of AudioMosh.
     #[error("The room runs another version of AudioMosh.")]
     OtherVersion,
-    /// No member answered at all.
+    /// A member did not answer, so it may still host the room.
     #[error("Could not reach anyone in the room.")]
     Unreachable,
 }
 
 impl RejoinError {
-    /// Whether trying again later could work, so the room is worth remembering.
+    /// Whether trying again later could work, so the room is worth remembering: a full room, a
+    /// name that another member took, which a new name fixes, another version, or a member that
+    /// did not answer.
     pub fn may_pass(&self) -> bool {
-        matches!(self, RejoinError::OtherVersion | RejoinError::Unreachable)
+        match self {
+            RejoinError::Refused(r) => {
+                matches!(r, Reject::RoomFull | Reject::NameTaken | Reject::BadName)
+            }
+            RejoinError::OtherVersion | RejoinError::Unreachable => true,
+            RejoinError::NotAdmitted | RejoinError::Ended => false,
+        }
     }
 }
 
-/// What the rejoin heard so far, the most telling answer first.
+/// What the rejoin heard so far.
 #[derive(Default)]
 struct Heard {
     refused: Option<Reject>,
+    /// The first member dialed, the last host this device knew or the one it handed off to,
+    /// closed on this device's key.
     not_admitted: bool,
     version: bool,
+    /// A member answered without hosting the room for this device.
     answered: bool,
+    /// A member did not answer at all, so it may still host the room.
+    silent: bool,
 }
 
 impl Heard {
-    fn note(&mut self, e: &anyhow::Error) {
+    /// Notes how the dial of a member failed. `first`: it was the first member dialed.
+    fn note(&mut self, first: bool, e: &anyhow::Error) {
         if let Some(closed) = e.downcast_ref::<HostClosed>() {
-            self.answered = true;
-            self.not_admitted |= closed.code == crate::host::CLOSE_UNKNOWN_INVITE;
+            // A searcher and the host of another room close a key they do not know with code 1
+            // too, so only the likeliest host's close says the device is out.
+            if first && closed.code == crate::host::CLOSE_UNKNOWN_INVITE {
+                self.not_admitted = true;
+            } else {
+                self.answered = true;
+            }
         } else if e.downcast_ref::<OtherVersion>().is_some() {
             self.version = true;
         } else if let Some(r) = e.downcast_ref::<Reject>() {
-            self.answered = true;
-            if *r != Reject::NotHosting {
+            if *r == Reject::NotHosting {
+                self.answered = true;
+            } else {
                 self.refused = Some(r.clone());
             }
         } else if guest::answer_of(e) == mosh_core::migrate::Answer::Refused {
+            // A guest refuses connections: a host may be alive, but not one this device knows.
             self.answered = true;
+        } else {
+            self.silent = true;
         }
     }
 
+    /// The most telling answer. The room has ended only if every member answered.
     fn error(self) -> RejoinError {
         if let Some(r) = self.refused {
             RejoinError::Refused(r)
@@ -155,7 +180,7 @@ impl Heard {
             RejoinError::NotAdmitted
         } else if self.version {
             RejoinError::OtherVersion
-        } else if self.answered {
+        } else if self.answered && !self.silent {
             RejoinError::Ended
         } else {
             RejoinError::Unreachable
@@ -388,11 +413,12 @@ impl Room {
         let closer = CloseOnDrop(Some(endpoint.clone()));
         let own = PeerId(*endpoint.id().as_bytes());
         let mut heard = Heard::default();
-        let mut tried = Vec::new();
+        let mut tried: Vec<PeerId> = Vec::new();
         for contact in contacts {
             if contact.peer == own || tried.contains(&contact.peer) {
                 continue;
             }
+            let first = tried.is_empty();
             tried.push(contact.peer);
             let Some(at) = addr::dial_addr(&endpoint, contact.peer, &contact.addr) else {
                 continue;
@@ -401,10 +427,13 @@ impl Room {
             let c = match tokio::time::timeout(REJOIN_ANSWER, dial).await {
                 Ok(Ok(c)) => c,
                 Ok(Err(e)) => {
-                    heard.note(&e);
+                    heard.note(first, &e);
                     continue;
                 }
-                Err(_) => continue,
+                Err(_) => {
+                    heard.silent = true;
+                    continue;
+                }
             };
             let hosts = c.state.members.get(&c.state.host).map(|m| m.peer);
             let mine = c.state.members.get(&c.me).map(|m| m.peer);

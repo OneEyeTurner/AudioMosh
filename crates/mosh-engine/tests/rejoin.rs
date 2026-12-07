@@ -181,3 +181,31 @@ async fn a_room_on_another_version_stays_worth_a_try() {
     assert_eq!(e, RejoinError::OtherVersion);
     assert!(e.may_pass());
 }
+
+#[tokio::test]
+async fn a_member_that_does_not_answer_keeps_the_room_worth_a_try() {
+    let (h, ticket) = host().await;
+    let bob = common::guest(&ticket, "bob").await;
+    let state = wait_state(&h, |s| s.members.len() == 2).await;
+    let bob_contact = Contact::of_room(&state)
+        .into_iter()
+        .find(|c| c.peer == bob.peer())
+        .unwrap();
+    // The last host this device knew has no address to dial now, and Bob is a guest, so he
+    // refuses. A host may still be out there: the room has not ended for this device.
+    let gone = Contact {
+        peer: peer(&SecretKey::generate()),
+        addr: Default::default(),
+    };
+    let key = SecretKey::generate();
+    let tried = Room::rejoin(
+        endpoint_of(&key).await,
+        state.id,
+        &[gone, bob_contact],
+        "ann".into(),
+    )
+    .await;
+    let e = tried.err().expect("rejoined through a guest");
+    assert_eq!(e, RejoinError::Unreachable);
+    assert!(e.may_pass());
+}

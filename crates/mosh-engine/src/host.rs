@@ -506,7 +506,8 @@ impl Actor {
     }
 
     /// Joins the room of a claimant this host yields to, on its key: the claimant vouched for the
-    /// host it took over from. Its Welcome must show it hosting at the claimed rank at least.
+    /// host it took over from. Its Welcome must show it hosting this room at the claimed rank at
+    /// least.
     fn join_claimant(
         &self,
         peer: PeerId,
@@ -515,6 +516,7 @@ impl Actor {
         found: mpsc::Sender<Probed>,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
         let (endpoint, name, me) = (self.endpoint.clone(), self.name.clone(), self.host);
+        let room = self.state.id;
         async move {
             let dialed = match addr::dial_addr(&endpoint, peer, &hint) {
                 Some(at) => {
@@ -529,7 +531,7 @@ impl Actor {
                 None => None,
             };
             let joined = match dialed {
-                Some(c) if accepts_claim(term, peer, me, c.me, &c.state) => {
+                Some(c) if accepts_claim(room, term, peer, me, c.me, &c.state) => {
                     Probed::Joined(Box::new(c))
                 }
                 Some(c) => {

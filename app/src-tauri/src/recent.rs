@@ -27,6 +27,8 @@ pub const RECENT_MS: u64 = 24 * 60 * 60 * 1000;
 pub const RESUME_MS: u64 = 2 * 60 * 1000;
 /// The longest relay hint kept. A relay URL is far shorter.
 const MAX_RELAY: usize = 256;
+/// How far ahead of the clock a visit's time may be, as after the clock stepped back.
+const AHEAD_MS: u64 = 2 * 60 * 1000;
 
 /// A member as a visit remembers it. `key` is the member's public key in hex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +75,10 @@ pub fn parse_room(s: &str) -> Option<RoomId> {
     unhex(s).map(RoomId)
 }
 
-/// Whether `at` lies in the `window` before `now`. A time a little ahead, as after the clock
-/// stepped back, still counts, but never more than the window ahead.
+/// Whether `at` lies in the `window` before `now`. A time up to [`AHEAD_MS`] ahead, as after the
+/// clock stepped back, still counts.
 fn within(at: u64, now: u64, window: u64) -> bool {
-    at <= now.saturating_add(window) && now.saturating_sub(at) <= window
+    at <= now.saturating_add(AHEAD_MS) && now.saturating_sub(at) <= window
 }
 
 impl Visit {
@@ -111,7 +113,12 @@ impl Visit {
                 && m.relay.as_ref().is_none_or(|r| r.len() <= MAX_RELAY)
         });
         self.members.truncate(MAX_MEMBERS);
-        (!self.members.is_empty()).then_some(self)
+        self.has_company().then_some(self)
+    }
+
+    /// Whether anyone but this device is in the room, so there is someone to dial.
+    pub fn has_company(&self) -> bool {
+        !self.contacts().is_empty()
     }
 
     /// Whom to dial to come back, in order: the host, then the line, without this device.
@@ -248,7 +255,12 @@ impl Recent {
         self.list(now_ms).into_iter().find(|v| v.room == room)
     }
 
+    /// Keeps `visit` in front. A room with no one else in it has no one to come back to, so it
+    /// leaves the list instead.
     pub fn remember(&self, visit: Visit, now_ms: u64) {
+        if !visit.has_company() {
+            return self.forget(&visit.room);
+        }
         self.change(|list| remember(list, visit, now_ms));
     }
 
@@ -263,11 +275,15 @@ impl Recent {
         }
     }
 
-    /// Leaves `visit` for the app that the update starts.
+    /// Leaves `visit` for the app that the update starts, unless no one else is in the room.
     pub fn write_resume(&self, visit: &Visit) -> Result<(), String> {
         let Some(path) = &self.resume else {
             return Ok(());
         };
+        if !visit.has_company() {
+            self.drop_resume();
+            return Ok(());
+        }
         write_json(path, visit).map_err(|e| format!("AudioMosh could not save your room: {e}"))
     }
 
@@ -278,7 +294,7 @@ impl Recent {
     }
 
     /// The room the update left this app to rejoin, if it left one within [`RESUME_MS`]. It also
-    /// goes to the front of the list, so a rejoin finds it.
+    /// goes back into the list, so a rejoin finds it.
     pub fn take_resume(&self, now_ms: u64) -> Option<Visit> {
         let visit = read_resume(self.resume.as_deref()?, now_ms)?;
         self.remember(visit.clone(), now_ms);
@@ -360,6 +376,7 @@ pub async fn prepare_restart(app: AppHandle, state: State<'_, AppState>, on: boo
         return Ok(());
     }
     let Ok(session) = crate::commands::current_session(&state).await else {
+        recent.drop_resume();
         return Ok(());
     };
     let room = session.room();
@@ -370,7 +387,7 @@ pub async fn prepare_restart(app: AppHandle, state: State<'_, AppState>, on: boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::room::join;
+    use mosh_core::room::{Reject, join};
 
     const NOW: u64 = 1_800_000_000_000;
 
@@ -450,8 +467,9 @@ mod tests {
         let later = fresh(list.clone(), NOW + RECENT_MS);
         assert_eq!(rooms(&later), [room_hex(RoomId([3; 16]))]);
         assert!(fresh(list, NOW + RECENT_MS + 1).is_empty());
-        // A visit stamped more than a day ahead does not stay forever.
-        assert!(fresh(vec![visit(1, NOW + RECENT_MS + 1)], NOW).is_empty());
+        // A visit stamped ahead counts only within the clock's slack.
+        assert_eq!(fresh(vec![visit(1, NOW + AHEAD_MS)], NOW).len(), 1);
+        assert!(fresh(vec![visit(1, NOW + AHEAD_MS + 1)], NOW).is_empty());
     }
 
     #[test]
@@ -530,13 +548,24 @@ mod tests {
     fn a_damaged_list_keeps_what_still_reads() {
         let dir = Dir::new("damaged");
         let good = serde_json::to_value(visit(1, NOW)).unwrap();
-        let mut bad_name = good.clone();
+        // A room of three whose host's name does not read.
+        let mut bad_name = serde_json::to_value(Visit::of(&room(2, 3), peer(11), NOW)).unwrap();
         bad_name["members"][0]["name"] = "\u{202e}evil".into();
+        // A room whose other member's key does not read leaves only this device.
+        let mut only_me = good.clone();
+        only_me["members"][0]["key"] = "00".into();
         let mut no_members = good.clone();
         no_members["members"] = Value::Array(Vec::new());
         let mut bad_room = good.clone();
         bad_room["room"] = "zz".into();
-        let list = Value::Array(vec![good, bad_name, no_members, bad_room, 7.into()]);
+        let list = Value::Array(vec![
+            good,
+            bad_name,
+            only_me,
+            no_members,
+            bad_room,
+            7.into(),
+        ]);
         std::fs::write(
             dir.path().join("rooms.json"),
             serde_json::to_vec(&list).unwrap(),
@@ -544,12 +573,11 @@ mod tests {
         .unwrap();
         let recent = dir.recent();
         let list = recent.list(NOW);
-        assert_eq!(list.len(), 1, "one entry per room, the bad ones gone");
+        assert_eq!(rooms(&list).len(), 2, "the bad entries gone");
         assert_eq!(list[0], visit(1, NOW));
-        // The visit with the bad name kept its other member.
-        let read = read_list(&dir.path().join("rooms.json"));
-        assert_eq!(read.len(), 2);
-        assert_eq!(read[1].members.len(), 1);
+        // The visit with the bad name kept its other members.
+        let keys: Vec<&str> = list[1].members.iter().map(|m| &*m.key).collect();
+        assert_eq!(keys, [hex(&[11; 32]), hex(&[12; 32])]);
     }
 
     #[test]
@@ -564,5 +592,32 @@ mod tests {
         recent.after_rejoin(&hex(3), &RejoinError::Unreachable);
         recent.after_rejoin(&hex(4), &RejoinError::OtherVersion);
         assert_eq!(rooms(&recent.list(NOW)), [hex(4), hex(3)]);
+
+        // A full room, or a name someone took, can work later; another refusal cannot.
+        for i in 5..=7 {
+            recent.remember(visit(i, NOW), NOW);
+        }
+        recent.after_rejoin(&hex(5), &RejoinError::Refused(Reject::RoomFull));
+        recent.after_rejoin(&hex(6), &RejoinError::Refused(Reject::NameTaken));
+        recent.after_rejoin(&hex(7), &RejoinError::Refused(Reject::NotInRoom));
+        assert_eq!(rooms(&recent.list(NOW)), [hex(6), hex(5), hex(4), hex(3)]);
+    }
+
+    #[test]
+    fn a_room_with_no_one_else_is_neither_kept_nor_resumed() {
+        let dir = Dir::new("alone");
+        let recent = dir.recent();
+        let alone = Visit::of(&room(1, 1), peer(10), NOW);
+        assert!(!alone.has_company());
+        recent.remember(visit(1, NOW), NOW);
+        // The others left: the room goes from the list.
+        recent.remember(alone.clone(), NOW);
+        assert!(recent.list(NOW).is_empty());
+        recent.write_resume(&alone).unwrap();
+        assert!(!dir.path().join("resume.json").exists());
+        // A file that names only this device does not read.
+        let text = serde_json::to_vec(&alone).unwrap();
+        std::fs::write(dir.path().join("resume.json"), text).unwrap();
+        assert!(recent.take_resume(NOW).is_none());
     }
 }
