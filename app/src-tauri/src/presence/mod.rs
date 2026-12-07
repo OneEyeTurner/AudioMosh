@@ -1093,7 +1093,8 @@ mod tests {
     }
 
     /// A rotation retires the old code without forgetting whom it let in: a friend who left
-    /// comes back on its key, as after an update.
+    /// comes back on its key, as after an update. A follower that starts afresh mints a code and
+    /// retires the one already live, which is a rotation with no timing to race.
     #[tokio::test]
     async fn a_friend_let_in_through_an_old_code_still_gets_back_in() {
         use mosh_core::invite::InviteStatus;
@@ -1103,14 +1104,16 @@ mod tests {
             .await
             .unwrap();
         let p = Presence::start_with(None, Vec::new, FAST);
-        let slow = Offering {
-            rotate_ms: 3_000,
-            retry_ms: 30_000,
-        };
         let key = mosh_engine::SecretKey::generate();
         let friend_ep = || mosh_engine::bind(key.clone(), mosh_engine::Relays::Disabled);
         let friend = PeerId(*key.public().as_bytes());
-        let test = async {
+        let live = |id| {
+            discord_invites(&host)
+                .iter()
+                .any(|i| i.id == id && i.status == InviteStatus::Live)
+        };
+        // The friend knocks through the first code, is let in, and leaves.
+        let let_in = async {
             p.set_enabled(true);
             p.set_ask(true);
             until("a code", || shown_code(&p).is_some()).await;
@@ -1142,12 +1145,15 @@ mod tests {
                 host.state().borrow().members.len() == 1
             })
             .await;
-            let live = |id| {
-                discord_invites(&host)
-                    .iter()
-                    .any(|i| i.id == id && i.status == InviteStatus::Live)
-            };
-            assert!(live(first), "the friend left before the rotation");
+            (first, state)
+        };
+        let (first, state) = tokio::select! {
+            () = follow_room(&host, &p, OFFERING) => panic!("the follower stopped"),
+            done = let_in => done,
+        };
+        assert!(live(first));
+        // The next follower replaces the code, and the friend comes back on its key.
+        let come_back = async {
             until("the old code retired", || !live(first)).await;
             let contacts = mosh_engine::Contact::of_room(&state);
             let back = Room::rejoin(
@@ -1160,8 +1166,8 @@ mod tests {
             assert!(back.is_ok(), "{:?}", back.err());
         };
         tokio::select! {
-            () = follow_room(&host, &p, slow) => panic!("the follower stopped"),
-            () = test => {}
+            () = follow_room(&host, &p, OFFERING) => panic!("the follower stopped"),
+            () = come_back => {}
         }
     }
 
