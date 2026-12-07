@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NowPlayingView } from "./api";
+  import type { NowPlayingView, SongView } from "./api";
   import { store } from "./store.svelte";
   import { vars } from "./actions";
   import { fmtElapsed } from "./util";
@@ -8,7 +8,10 @@
 
   // Draws only what `np.can` allows. Later controls (seek, speed, pitch, effects) arrive as new
   // flags in `can`, set only for queued tracks, and a control here for each.
-  let { np, ownerName }: { np: NowPlayingView; ownerName: string } = $props();
+  // `song` is what a live share's player plays, if its owner shows it.
+  let { np, song, ownerName }: { np: NowPlayingView; song?: SongView; ownerName: string } = $props();
+  /** What the controls name: the song, else the queue entry's title or the share's label. */
+  const named = $derived(song?.title ?? np.title);
 
   const live = $derived(np.kind === "live");
   // The local volume changes what you hear only while you hear the stage.
@@ -35,6 +38,10 @@
     {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
     {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
   </span>
+  {#if song}
+    <!-- The card's title is the song now, so the bar keeps the share's label beside it. -->
+    <span class="song trunc muted" data-testid="stage-song"><bdi>{np.title}</bdi>{" · "}<bdi>{song.title}</bdi>{#if song.artist}<span class="sr-only">{" by "}<bdi>{song.artist}</bdi></span>{/if}</span>
+  {/if}
   {#if elapsed !== null || total !== null}
     <span class="time num muted" data-testid="stage-time">
       {#if elapsed !== null}
@@ -46,7 +53,7 @@
   {/if}
   <span class="end">
     {#if hearing}
-      <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${np.title}`} testid="stage-volume-slider" /></span>
+      <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${named}`} testid="stage-volume-slider" /></span>
     {/if}
     {#if np.can.skip}
       <button class="btn btn-sm" data-testid="stage-skip" onclick={() => np.entry !== null && void store.intent({ kind: "skip", id: np.entry })}>
@@ -62,6 +69,7 @@
   .kind { flex: none; }
   .kind.live { color: var(--green-text); border-color: var(--green); }
   .kind .dot { width: 6px; height: 6px; }
+  .song { flex: 1 1 160px; min-width: 0; font-size: 12px; }
   .time { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; flex: 1 1 160px; min-width: 0; }
   .track { flex: 1; min-width: 40px; max-width: 280px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
   .track i { display: block; height: 100%; width: var(--done, 0%); background: var(--live); }

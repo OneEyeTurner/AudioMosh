@@ -13,10 +13,11 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
-use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind, may_enqueue};
+use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
+use mosh_engine::playing::{Watcher, known_player};
 use mosh_engine::{
     Contact, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session, SourceInput,
     bind, load_or_create_identity, parse_invite,
@@ -24,7 +25,7 @@ use mosh_engine::{
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::recent::{self, Recent, Visit};
@@ -46,6 +47,8 @@ pub struct Active {
     share_lock: Arc<Mutex<()>>,
     /// Pauses or mutes each shared app while someone else holds the stage.
     handoff: Arc<Handoff>,
+    /// Tells the room what each shared app or "Everything" share plays, while its switch is on.
+    watcher: Arc<Watcher>,
     tasks: Vec<JoinHandle<()>>,
     /// The link being fetched. Dropping it, as leaving the room does, cancels the fetch.
     fetch: Option<Fetching>,
@@ -87,6 +90,12 @@ pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
     let g = state.0.lock().await;
     let a = g.as_ref().ok_or("You are not in a room.")?;
     Ok(a.handoff.clone())
+}
+
+pub(crate) async fn current_watcher(state: &AppState) -> Res<Arc<Watcher>> {
+    let g = state.0.lock().await;
+    let a = g.as_ref().ok_or("You are not in a room.")?;
+    Ok(a.watcher.clone())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res<T> {
@@ -167,9 +176,12 @@ pub async fn discord_share() -> Res<bool> {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppEntry {
     name: String,
     binary: Option<String>,
+    /// A music player, whose share shows its song by default.
+    known_player: bool,
 }
 
 fn capture_err(e: CaptureError) -> String {
@@ -185,6 +197,7 @@ fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
     for a in apps {
         if !out.iter().any(|e| e.name.eq_ignore_ascii_case(&a.name)) {
             out.push(AppEntry {
+                known_player: music_player(&a.name, a.binary.as_deref()),
                 name: a.name,
                 binary: a.binary,
             });
@@ -252,15 +265,19 @@ async fn enter(
     let room = room_view(&session.room().state().borrow(), me);
     remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
-    let mut tasks = forward(app, &session);
+    let watcher = crate::playing::start(&session);
+    let share_lock: Arc<Mutex<()>> = Arc::default();
+    let mut tasks = forward(app, &session, &watcher, &share_lock);
     tasks.push(handoff::forward(app, events));
+    tasks.push(crate::playing::forward(app, &session));
     tasks.push(crate::presence::follow(app, &session));
     // A pending invite link lapses once the app is in a room.
     app.state::<crate::invite_link::Links>().clear();
     *slot = Some(Active {
         session,
-        share_lock: Arc::default(),
+        share_lock,
         handoff,
+        watcher,
         tasks,
         fetch: None,
     });
@@ -591,25 +608,39 @@ struct VolumeView {
 
 /// What a reloaded UI needs to pick the room up again.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Resumed {
     #[serde(flatten)]
     joined: Joined,
     listen: ListenSpec,
     volumes: Vec<VolumeView>,
     handoff: Vec<HandoffView>,
+    /// What the room's shares play, and the switch on each of this member's shares.
+    playing: Vec<crate::playing::SongView>,
+    show_playing: Vec<crate::playing::ShowView>,
 }
 
 #[tauri::command]
 pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
-    let slot = state.0.lock().await;
-    let Some(a) = slot.as_ref() else {
-        return Ok(None);
+    let (mut resumed, shown) = {
+        let slot = state.0.lock().await;
+        let Some(a) = slot.as_ref() else {
+            return Ok(None);
+        };
+        let shown = a.session.room().playing().borrow().clone();
+        (resumed(a), shown)
     };
+    // Encoding the art takes a moment, so other commands need not wait for it.
+    resumed.playing = crate::playing::current(shown).await;
+    Ok(Some(resumed))
+}
+
+/// The room for a page that reloaded, songs aside.
+fn resumed(a: &Active) -> Resumed {
     let s = &a.session;
-    Ok(Some(Resumed {
-        joined: Joined {
-            room: room_view(&s.room().state().borrow(), s.room().me()),
-        },
+    let room = room_view(&s.room().state().borrow(), s.room().me());
+    Resumed {
+        joined: Joined { room },
         listen: s.listening().into(),
         volumes: s
             .gains()
@@ -621,10 +652,13 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
             })
             .collect(),
         handoff: handoff::status(&a.handoff),
-    }))
+        playing: Vec::new(),
+        show_playing: crate::playing::status(&a.watcher),
+    }
 }
 
 async fn close_active(a: Active) {
+    a.watcher.close();
     for t in &a.tasks {
         t.abort();
     }
@@ -736,13 +770,47 @@ fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, l
     );
 }
 
+/// Stops reading the player of a share whose capture stopped on its own, once the room no longer
+/// lists it. Under the share lock, and only while the room still does not list it, so a new share
+/// that took the id since keeps its own reading.
+async fn untrack_stopped(
+    mut state: watch::Receiver<RoomState>,
+    me: MemberIdx,
+    source: SourceId,
+    watcher: Arc<Watcher>,
+    share_lock: Arc<Mutex<()>>,
+) {
+    let listed = |s: &RoomState| {
+        s.members
+            .get(&me)
+            .is_some_and(|m| m.sources.contains_key(&source))
+    };
+    let gone = state.wait_for(|s| !listed(s));
+    if !matches!(tokio::time::timeout(UNTRACK_WAIT, gone).await, Ok(Ok(_))) {
+        return;
+    }
+    let _one_at_a_time = share_lock.lock().await;
+    if !listed(&state.borrow()) {
+        watcher.untrack(source);
+    }
+}
+
+/// How long a stopped share waits for the room to drop it before its reading is left to the next
+/// share of that id.
+const UNTRACK_WAIT: Duration = Duration::from_secs(5);
+
 #[derive(Serialize, Clone)]
 struct ShareStopped {
     source: u8,
     reason: String,
 }
 
-fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
+fn forward(
+    app: &AppHandle,
+    session: &Arc<Session>,
+    watcher: &Arc<Watcher>,
+    share_lock: &Arc<Mutex<()>>,
+) -> Vec<JoinHandle<()>> {
     let state = spawn({
         let (app, session) = (app.clone(), session.clone());
         async move {
@@ -809,16 +877,30 @@ fn forward(app: &AppHandle, session: &Arc<Session>) -> Vec<JoinHandle<()>> {
     });
     let stopped = spawn({
         let (app, session) = (app.clone(), session.clone());
+        let (watcher, share_lock) = (watcher.clone(), share_lock.clone());
         async move {
+            // Dropped with this task when the room closes, which ends the waits in it.
+            let mut untracking = tokio::task::JoinSet::new();
             loop {
-                let s = session.next_stopped().await;
-                let _ = app.emit(
-                    "share://stopped",
-                    ShareStopped {
-                        source: s.source.0,
-                        reason: s.reason,
-                    },
-                );
+                tokio::select! {
+                    s = session.next_stopped() => {
+                        let _ = app.emit(
+                            "share://stopped",
+                            ShareStopped {
+                                source: s.source.0,
+                                reason: s.reason,
+                            },
+                        );
+                        untracking.spawn(untrack_stopped(
+                            session.room().state(),
+                            session.room().me(),
+                            s.source,
+                            watcher.clone(),
+                            share_lock.clone(),
+                        ));
+                    }
+                    Some(_) = untracking.join_next() => {}
+                }
             }
         }
     });
@@ -856,7 +938,26 @@ fn app_matches(apps: Vec<AppPick>) -> Res<Vec<AppMatch>> {
     Ok(matches)
 }
 
+/// An app the player list knows by its name or its binary.
+fn music_player(name: &str, binary: Option<&str>) -> bool {
+    known_player(&AppMatch::Name(name.into()))
+        || binary.is_some_and(|b| known_player(&AppMatch::Binary(b.into())))
+}
+
+/// Whether a music player is all an app share picks: "Show what's playing" starts on only then.
+fn only_music_players(apps: &[AppPick]) -> bool {
+    apps.iter()
+        .all(|a| music_player(&a.name, a.binary.as_deref()))
+}
+
 impl ShareSpec {
+    /// "Show what's playing" for a share that does not say: on for an app share of music
+    /// players only, off for everything else. A browser or a video player would show whatever
+    /// its tab or file is called, and a share of everything could show any of them.
+    fn shows_playing(&self) -> bool {
+        matches!(self, ShareSpec::Apps { apps } if !apps.is_empty() && only_music_players(apps))
+    }
+
     fn input(self) -> Res<(SourceInput, SourceKind)> {
         Ok(match self {
             ShareSpec::Apps { apps } => {
@@ -893,14 +994,25 @@ impl ShareSpec {
     }
 }
 
-/// `handoff` is "When someone else takes the stage" for an app share or a share of everything.
-/// `None` picks the default.
+/// `handoff` is "When someone else takes the stage" and `show_playing` is "Show what's playing",
+/// both for an app share or a share of everything. `None` picks the default.
 #[tauri::command]
 pub async fn share(
     state: State<'_, AppState>,
     spec: ShareSpec,
     label: String,
     handoff: Option<PolicyName>,
+    show_playing: Option<bool>,
+) -> Res<u8> {
+    share_in(&state, spec, label, handoff, show_playing).await
+}
+
+async fn share_in(
+    state: &AppState,
+    spec: ShareSpec,
+    label: String,
+    handoff: Option<PolicyName>,
+    show_playing: Option<bool>,
 ) -> Res<u8> {
     let label = label.trim().to_owned();
     if !valid_label(&label) {
@@ -909,9 +1021,11 @@ pub async fn share(
                 .into(),
         );
     }
+    let show = show_playing.unwrap_or_else(|| spec.shows_playing());
     let (input, kind) = spec.input()?;
-    let (session, lock) = current(&state).await?;
-    let hand = current_handoff(&state).await?;
+    let (session, lock) = current(state).await?;
+    let hand = current_handoff(state).await?;
+    let watcher = current_watcher(state).await?;
     let target = match &input {
         SourceInput::Capture(c) => Target::of(c),
         SourceInput::Tone { .. } => None,
@@ -921,6 +1035,9 @@ pub async fn share(
         (None, None | Some(PolicyName::Off)) => None,
         (None, Some(_)) => return Err("This share has no app to pause or mute.".into()),
     };
+    if target.is_none() && show_playing == Some(true) {
+        return Err("This share has no player to show.".into());
+    }
     let _one_at_a_time = lock.lock().await;
     let me = session.room().me();
     let id = {
@@ -931,12 +1048,18 @@ pub async fn share(
             .find(|i| used.is_none_or(|u| !u.contains_key(&SourceId(*i))))
             .ok_or("You are sharing 8 sources already. Stop one first.")?
     };
+    // A share of this id that stopped on its own may still be read: its song must never land on
+    // this one, whatever this one is.
+    watcher.untrack(SourceId(id));
     session
         .publish(SourceId(id), SourceInfo { label, kind }, input)
         .await
         .map_err(err)?;
-    if let (Some(target), Some(policy)) = (target, policy) {
-        hand.track(SourceId(id), target, policy);
+    if let Some(target) = target {
+        watcher.track(SourceId(id), target.clone(), show);
+        if let Some(policy) = policy {
+            hand.track(SourceId(id), target, policy);
+        }
     }
     Ok(id)
 }
@@ -948,8 +1071,11 @@ pub async fn stop_share(state: State<'_, AppState>, source: u8) -> Res<()> {
     }
     let (session, lock) = current(&state).await?;
     let hand = current_handoff(&state).await?;
+    let watcher = current_watcher(&state).await?;
     let _one_at_a_time = lock.lock().await;
     let stopped = session.unpublish(SourceId(source)).await.map_err(err);
+    // Unpublishing cleared the song in the room.
+    watcher.untrack(SourceId(source));
     // After the share stops, so the room never hears the app come back.
     hand.untrack(SourceId(source)).await;
     stopped
@@ -1479,6 +1605,13 @@ mod tests {
         ]);
         let names: Vec<_> = list.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Firefox", "mpv"]);
+        assert!(list.iter().all(|e| !e.known_player));
+        let spotify = dedupe(vec![app("Spotify Free", Some("spotify"))]);
+        assert!(spotify[0].known_player);
+        assert_eq!(
+            serde_json::to_string(&spotify[0]).unwrap(),
+            r#"{"name":"Spotify Free","binary":"spotify","knownPlayer":true}"#
+        );
     }
 
     fn pick(name: &str, binary: Option<&str>) -> AppPick {
@@ -1535,6 +1668,27 @@ mod tests {
         }
         assert!(ShareSpec::Tone { hz: 440.0 }.input().is_ok());
         assert!(ShareSpec::Everything.input().is_ok());
+    }
+
+    #[test]
+    fn whats_playing_starts_on_only_for_music_players() {
+        let apps = |picks: Vec<AppPick>| ShareSpec::Apps { apps: picks };
+        assert!(apps(vec![pick("Spotify", Some("spotify"))]).shows_playing());
+        // A name the player list does not know, with a binary it does.
+        assert!(apps(vec![pick("Spotify Premium", Some("spotify"))]).shows_playing());
+        assert!(apps(vec![pick("Music", None), pick("Cider", Some("cider"))]).shows_playing());
+        assert!(
+            !apps(vec![
+                pick("Spotify", None),
+                pick("Firefox", Some("firefox"))
+            ])
+            .shows_playing()
+        );
+        assert!(!apps(vec![pick("mpv", Some("mpv"))]).shows_playing());
+        assert!(!apps(vec![]).shows_playing());
+        assert!(!ShareSpec::Everything.shows_playing());
+        assert!(!ShareSpec::Device { device: None }.shows_playing());
+        assert!(!ShareSpec::Tone { hz: 440.0 }.shows_playing());
     }
 
     #[test]
@@ -1644,10 +1798,12 @@ mod tests {
             Arc::new(mosh_engine::handoff::System),
             mosh_engine::handoff::Journal::in_memory(),
         );
+        let watcher = crate::playing::start(&session);
         *state.0.lock().await = Some(Active {
             session: Arc::new(session),
             share_lock: Arc::default(),
             handoff: Arc::new(handoff),
+            watcher,
             tasks: Vec::new(),
             fetch: None,
         });
@@ -1835,5 +1991,152 @@ mod tests {
         assert!(name("").is_err());
         assert!(name(&"x".repeat(MAX_NAME_CHARS + 1)).is_err());
         assert!(name("a\u{202e}b").is_err());
+    }
+
+    /// A player that always plays one song.
+    struct Spotify;
+
+    impl mosh_engine::playing::Reader for Spotify {
+        fn read(
+            &self,
+            _: &Target,
+        ) -> Result<Option<mosh_engine::playing::Found>, mosh_engine::playing::PlayingError>
+        {
+            Ok(Some(mosh_engine::playing::Found {
+                title: "Spotify song".into(),
+                artist: "Ann".into(),
+                art: None,
+            }))
+        }
+        fn load_art(
+            &self,
+            _: &mosh_engine::playing::ArtRef,
+        ) -> Result<Vec<u8>, mosh_engine::playing::PlayingError> {
+            Err(mosh_engine::playing::PlayingError::Unsupported)
+        }
+        fn fetch(
+            &self,
+            _: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send>>
+        {
+            Box::pin(async { Err("no network in tests".into()) })
+        }
+    }
+
+    /// The slot's watcher, swapped for one that reads [`Spotify`].
+    async fn spotify_watcher(state: &AppState) -> (Arc<Session>, Arc<Watcher>, Arc<Mutex<()>>) {
+        let mut g = state.0.lock().await;
+        let a = g.as_mut().unwrap();
+        a.watcher.close();
+        a.watcher = Arc::new(Watcher::new(
+            Arc::new(Spotify),
+            a.session.announce_playing(),
+        ));
+        (a.session.clone(), a.watcher.clone(), a.share_lock.clone())
+    }
+
+    fn spotify_target() -> Target {
+        Target::Apps(vec![AppMatch::Binary("spotify".into())])
+    }
+
+    /// A share of Spotify stopped on its own and its reading lingers. The next share takes its id,
+    /// here a tone with no player at all, and must never carry Spotify's song.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_share_never_carries_the_song_of_a_stopped_one_with_its_id() {
+        let dir = Dir(std::env::temp_dir().join(format!("mosh-reuse-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let (host, state) = guest_in_slot(&dir).await;
+        let (session, watcher, _) = spotify_watcher(&state).await;
+        watcher.track(SourceId(0), spotify_target(), true);
+        let id = share_in(
+            &state,
+            ShareSpec::Tone { hz: 440.0 },
+            "Tone".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(id, 0);
+        assert_eq!(watcher.show(SourceId(0)), None, "the old reading is gone");
+        // Longer than a poll, so a lingering reading would have spoken.
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let k = mosh_core::ids::StreamKey {
+            member: session.room().me(),
+            source: SourceId(0),
+        };
+        assert!(host.state().borrow().is_published(k));
+        assert!(
+            !host.playing().borrow().contains_key(&k),
+            "a song on the tone"
+        );
+        close_room(&state).await;
+        host.end().await;
+    }
+
+    /// A share whose capture stopped is no longer read once the room drops it, unless a new share
+    /// took its id first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_share_is_no_longer_read_unless_its_id_was_taken_again() {
+        let dir = Dir(std::env::temp_dir().join(format!("mosh-stopped-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let (host, state) = guest_in_slot(&dir).await;
+        let (session, watcher, lock) = spotify_watcher(&state).await;
+        let me = session.room().me();
+        let tone = || SourceInput::Tone { hz: 440.0 };
+        let info = || SourceInfo {
+            label: "Tone".into(),
+            kind: SourceKind::Apps,
+        };
+        let listed = |id: u8| {
+            let k = mosh_core::ids::StreamKey {
+                member: me,
+                source: SourceId(id),
+            };
+            move |s: &RoomState| s.is_published(k)
+        };
+
+        // Stopped, and nothing took the id: the reading ends.
+        session.publish(SourceId(1), info(), tone()).await.unwrap();
+        watcher.track(SourceId(1), spotify_target(), true);
+        let untrack = spawn(untrack_stopped(
+            session.room().state(),
+            me,
+            SourceId(1),
+            watcher.clone(),
+            lock.clone(),
+        ));
+        session.unpublish(SourceId(1)).await.unwrap();
+        untrack.await.unwrap();
+        assert_eq!(watcher.show(SourceId(1)), None);
+
+        // Stopped, and a new share took the id while the share lock was held: it keeps its reading.
+        session.publish(SourceId(2), info(), tone()).await.unwrap();
+        watcher.track(SourceId(2), spotify_target(), true);
+        let held = lock.lock().await;
+        let untrack = spawn(untrack_stopped(
+            session.room().state(),
+            me,
+            SourceId(2),
+            watcher.clone(),
+            lock.clone(),
+        ));
+        session.unpublish(SourceId(2)).await.unwrap();
+        let mut rx = session.room().state();
+        tokio::time::timeout(WAIT, rx.wait_for(|s| !listed(2)(s)))
+            .await
+            .unwrap()
+            .unwrap();
+        session.publish(SourceId(2), info(), tone()).await.unwrap();
+        watcher.track(SourceId(2), spotify_target(), false);
+        drop(held);
+        untrack.await.unwrap();
+        assert_eq!(
+            watcher.show(SourceId(2)),
+            Some(false),
+            "the new share's reading"
+        );
+        close_room(&state).await;
+        host.end().await;
     }
 }

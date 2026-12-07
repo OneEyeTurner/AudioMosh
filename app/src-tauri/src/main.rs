@@ -8,6 +8,7 @@ mod handoff;
 mod invite_link;
 mod invites;
 mod links;
+mod playing;
 mod presence;
 mod recent;
 mod settings;
@@ -67,6 +68,7 @@ macro_rules! handler {
             commands::enqueue_files,
             update::update_info,
             handoff::set_handoff,
+            playing::set_show_playing,
             commands::enqueue_url,
             commands::cancel_url,
             tools::url_support,

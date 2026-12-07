@@ -86,3 +86,29 @@ async fn a_watched_player_shows_on_every_member_and_follows_the_track_and_the_sw
     shows(&host, |s| !s.contains_key(&k)).await;
     watcher.close();
 }
+
+/// The watcher holds the room only weakly, so a session closed while its watcher lives on still
+/// says goodbye: the host lets the member go at once, not after the idle timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_closed_beside_its_watcher_still_says_goodbye() {
+    use mosh_engine::{Output, Session};
+    let (host, ticket) = host().await;
+    let session = Session::start(guest(&ticket, "ann").await, Output::None)
+        .await
+        .unwrap();
+    wait_state(&host, |s| s.members.len() == 2).await;
+    let player = Arc::new(Player(Mutex::new(Some("First".into()))));
+    let watcher = Watcher::new(player, session.announce_playing());
+    let spotify = Target::Apps(vec![AppMatch::Binary("spotify".into())]);
+    watcher.track(SourceId(1), spotify, true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    watcher.close();
+    session.close().await;
+    let mut rx = host.state();
+    let left = tokio::time::timeout(
+        Duration::from_secs(3),
+        rx.wait_for(|s| s.members.len() == 1),
+    );
+    assert!(left.await.is_ok(), "the host still lists the member");
+    drop(watcher);
+}

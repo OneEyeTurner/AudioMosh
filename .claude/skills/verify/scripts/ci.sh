@@ -33,7 +33,14 @@ audio() {
     id=$(pw-dump 2>/dev/null | jq -r '.[] | select(.info.props["node.name"]? == "mosh-null") | .id' | head -n1)
     [ -n "$id" ] && break; sleep 0.2
   done
-  [ -n "$id" ] && wpctl set-default "$id"
+  # WirePlumber can see the node in pw-dump before it has taken it up, and then refuses to make it
+  # the default ("failed to set default node"), so keep asking until it reports mosh-null.
+  for _ in $(seq 50); do
+    [ -n "$id" ] || break
+    wpctl set-default "$id" 2>/dev/null &&
+      timeout 5 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep 'node.name = "mosh-null"' >/dev/null && break
+    sleep 0.2
+  done
   wpctl status | sed -n '/^Audio/,/^Video/p'
 }
 
@@ -59,11 +66,13 @@ gif() {
   rm -f "$2" "$pal"; return 1
 }
 
-# A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows.
+# A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
+# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-).
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
+  "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -71,6 +80,7 @@ SHOTS=(
   "C c-youtube queue panel offering Enable YouTube links, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
+  "D d-song2 the stage after mpv moved to its second track"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
@@ -89,7 +99,7 @@ gallery() {
     # -strip drops PNG text chunks, which could carry a path.
     for f in "$j-lobby" "$room"; do [ -s "$OUT/$f.png" ] && convert "$OUT/$f.png" -strip "$P/$f.png"; done
     add "$j-lobby.png" "lobby as the app opens"
-    add "$room.png" "room while the tone plays"
+    if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song"; else add "$room.png" "room while the tone plays"; fi
     for f in "${SHOTS[@]}"; do
       read -r sid shot cap <<<"$f"
       [ "$sid" = "$id" ] || continue

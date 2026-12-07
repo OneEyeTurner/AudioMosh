@@ -55,6 +55,12 @@ export type Held = "nothing" | "paused" | "muted";
 export interface HandoffSupport { pause: boolean; mute: boolean; default: HandoffPolicy }
 export interface HandoffView { source: number; policy: HandoffPolicy; held: Held }
 
+/** What a share in the room plays. Peer text: draw it isolated. `art` is a `data:` URL of a
+ * JPEG this app decoded and encoded again, never a URL a peer sent. */
+export interface SongView { member: number; source: number; title: string; artist: string; art: string | null }
+/** "Show what's playing" on one of this member's shares. */
+export interface ShowView { source: number; show: boolean }
+
 export interface AppInfo {
   defaultName: string;
   os: string;
@@ -63,12 +69,15 @@ export interface AppInfo {
   /** This build can show AudioMosh on a Discord profile: it has a Discord application id. */
   discordPresence: boolean;
 }
-export interface AppEntry { name: string; binary: string | null }
+/** `knownPlayer`: a music player, whose share shows its song by default. */
+export interface AppEntry { name: string; binary: string | null; knownPlayer: boolean }
 export interface Joined { room: RoomView }
 export interface Resumed extends Joined {
   listen: ListenMode;
   volumes: { member: number; source: number; gain: number }[];
   handoff: HandoffView[];
+  playing: SongView[];
+  showPlaying: ShowView[];
 }
 
 export interface AppPick { name: string; binary: string | null }
@@ -177,9 +186,12 @@ export const forgetInvite = () => call<void>("forget_invite");
 export const beforeRelaunch = (on: boolean) => call<void>("before_relaunch", { on });
 /** A host hands the room on unless `endForEveryone` is set. */
 export const leaveRoom = (endForEveryone = false) => call<void>("leave_room", { endForEveryone });
-/** `handoff` applies to app shares and "Everything" only. `null` picks the default. */
-export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | null) =>
-  call<number>("share", { spec, label, handoff });
+/** `handoff` and `showPlaying` apply to app shares and "Everything" only. `null` picks the
+ * default. */
+export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | null, showPlaying: boolean | null) =>
+  call<number>("share", { spec, label, handoff, showPlaying });
+/** Turns "Show what's playing" on or off for a live share. Off clears the song at once. */
+export const setShowPlaying = (source: number, show: boolean) => call<void>("set_show_playing", { source, show });
 export const setHandoff = (source: number, policy: HandoffPolicy) => call<void>("set_handoff", { source, policy });
 export const stopShare = (source: number) => call<void>("stop_share", { source });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
@@ -225,6 +237,8 @@ export interface RoomEvents {
   reconnecting(on: boolean): void;
   shareStopped(e: ShareStoppedEvent): void;
   handoff(e: HandoffEvent): void;
+  /** Every song the room shows, each time one changes. */
+  playing(songs: SongView[]): void;
   fetchProgress(p: FetchProgress): void;
   link(e: LinkEvent): void;
   gate(g: GateUi): void;
@@ -240,6 +254,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<boolean>("room://reconnecting", (e) => h.reconnecting(e.payload)),
     listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
     listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
+    listen<SongView[]>("room://playing", (e) => h.playing(e.payload)),
     listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),
     listen<LinkEvent>("invite://link", (e) => h.link(e.payload)),
     listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),

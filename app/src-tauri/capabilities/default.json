@@ -49,6 +49,7 @@
     "allow-enqueue-files",
     "allow-update-info",
     "allow-set-handoff",
+    "allow-set-show-playing",
     "allow-enqueue-url",
     "allow-cancel-url",
     "allow-url-support",

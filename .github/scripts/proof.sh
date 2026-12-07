@@ -57,7 +57,7 @@ prepare() {
     echo "$MARK"
     echo "### $icon Proof gallery for \`$SHORT\`: ${result#RESULT }"
     echo
-    echo "The app's three journeys, run in CI on the build of this commit merged into main, with sound only into a null sink."
+    echo "The verify skill's journeys, run in CI on the build of this commit merged into main, with sound only into a null sink."
     echo "[proof.json](${BASE}proof.json) · [checks](${BASE}checks.txt) · [run]($PROOF_RUN) · [all files](https://github.com/$PROOF_REPO/tree/$BRANCH/$DEST)"
     echo
     if [ -n "$before" ]; then
@@ -65,7 +65,7 @@ prepare() {
       echo
       echo "| | main \`$latest\` | this PR \`$SHORT\` |"
       echo "|---|---|---|"
-      jq -r '.journeys[] | [.id, ([.files[][0] | select(test("-(room|queue)\\.png$"))][0] // "")] | @tsv' "$P/proof.json" |
+      jq -r '.journeys[] | [.id, ([.files[][0] | select(test("-(room|queue|song1)\\.png$"))][0] // "")] | @tsv' "$P/proof.json" |
         while IFS=$'\t' read -r id f; do
           m="none" t="none"
           [ -n "$f" ] && t=$(img "$BASE$f" "$id in this PR" 400)

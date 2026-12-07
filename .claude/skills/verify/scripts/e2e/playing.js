@@ -1,0 +1,65 @@
+// The app hosts, shares mpv with "Show what's playing" on, and shows its song on the stage.
+// verify.sh plays two tagged tracks in mpv, silent and into a null sink, and moves mpv to the
+// second track once this script reports SONG1. A `mosh join` peer prints every song it hears.
+// The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
+(async () => {
+  const text = (id) => q(id)?.textContent.trim() ?? "";
+  async function waitText(id, want, ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { if (text(id) === want) return; await sleep(100); }
+    throw new Error(`timeout waiting for ${id} to read "${want}", it reads "${text(id)}"`);
+  }
+  async function art() {
+    const img = await wait("stage-art", 10000);
+    for (let i = 0; i < 50 && !(img.complete && img.naturalWidth); i++) await sleep(100);
+    return `${img.naturalWidth}x${img.naturalHeight} data=${img.src.startsWith("data:image/jpeg;base64,")}`;
+  }
+  const song = async () =>
+    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${text("stage-song")}`;
+  try {
+    await wait("name-input");
+    if (await refuseDuringDiscordShare()) return;
+    await report("LOBBY");
+    await sleep(1500);
+    await type("name-input", "ada");
+    await click("host-button");
+    await wait("copy-invite", 30000);
+    // No knock: this journey is about the song, and A covers the door.
+    await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
+    await click("share-button");
+    await click("share-tab-apps");
+    let box = null;
+    for (let i = 0; i < 30 && !box; i++) {
+      box = q("app-check-mpv");
+      if (!box) { await click("app-refresh"); await sleep(500); }
+    }
+    if (!box) throw new Error("mpv is not in the app list");
+    box.click();
+    await sleep(200);
+    // mpv is not a music player the app knows, so the switch starts off.
+    const sw = await wait("show-playing-check");
+    await report("SWITCH default=" + sw.checked);
+    if (!sw.checked) { sw.click(); await sleep(200); }
+    await report("SWITCH on=" + q("show-playing-check").checked);
+    // Nothing may pause mpv while the journey reads it.
+    await click("handoff-off");
+    await click("share-submit");
+    const mine = await wait("my-share-0", 10000);
+    await report("SHARED state=" + mine.dataset.state);
+    await wait("member-1", 30000);
+    await report("GUEST_JOINED");
+    await click("stage-0-0");
+    await waitText("stage-label", "Night Drive", 20000);
+    await report("SONG1 " + (await song()));
+    await waitText("stage-label", "Second Wind", 30000);
+    await report("SONG2 " + (await song()) + " mine=" + text("my-song-0"));
+    // Time for verify.sh's screenshot of the second song.
+    await sleep(5000);
+    q("show-playing-0").click();
+    await waitText("stage-label", "mpv", 10000);
+    await report("CLEARED art=" + !!q("stage-art") + " bar=" + !!q("stage-song") + " switch=" + q("show-playing-0").checked);
+    // The guest prints the cleared song before verify.sh stops it.
+    await sleep(3000);
+    await report("EXIT 0");
+  } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
+})();

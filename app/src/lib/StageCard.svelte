@@ -10,6 +10,8 @@
   const playing = $derived(store.stagePlaying);
   const mineOnStage = $derived(np?.role === "owner");
   const away = $derived(store.listen.kind === "solo");
+  // A queued track's title is its own; only a live share has a player to show.
+  const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
   // any teardown runs, so note the focus before the page changes and give it to the heading after.
@@ -31,10 +33,12 @@
     <div class="eq" class:on={playing} aria-hidden="true">
       <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
     </div>
+    {#if song?.art}<img class="art" src={song.art} alt="" width="56" height="56" data-testid="stage-art" />{/if}
     <div class="who">
       {#if np && owner}
-        <p class="title" data-testid="stage-label" title={np.title}><bdi>{np.title}</bdi></p>
-        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc"><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
+        {@const title = song?.title ?? np.title}
+        <p class="title" data-testid="stage-label" title={title}><bdi>{title}</bdi></p>
+        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
       {:else}
         <p class="title idle-text">Nothing on stage</p>
         <p class="owner muted">Share some audio, or take the stage from a member's source.</p>
@@ -44,7 +48,7 @@
       {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
     </span>
   </div>
-  {#if np && owner}<StageBar {np} ownerName={owner.name} />{/if}
+  {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
   {#if mineOnStage && np?.kind === "queued" && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
   {:else if mineOnStage && np?.kind === "live"}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
   {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
@@ -57,6 +61,7 @@
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .idle-text { color: var(--muted); }
+  .art { width: 56px; height: 56px; flex: none; border-radius: var(--radius-sm); object-fit: cover; background: var(--surface-2); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
