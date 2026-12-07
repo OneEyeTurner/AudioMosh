@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::playing::{Art, MIN_GAP_MS, Playing, Shown};
-use mosh_core::room::Intent;
+use mosh_core::room::{Intent, SourceInfo, SourceKind};
 use mosh_core::wire::{GuestMsg, encode_frame};
 use mosh_engine::Room;
 
@@ -286,32 +286,45 @@ async fn a_new_host_hears_every_members_song_again() {
 }
 
 #[tokio::test]
-async fn a_flood_of_songs_waits_at_the_host_and_the_last_still_lands() {
+async fn a_flood_of_songs_never_holds_up_the_guests_other_messages() {
     let (host, ticket) = host().await;
     let a = sharer(&host, &ticket, "ann").await;
-    let k = key(a.me(), 1);
-    let start = Instant::now();
-    for n in 0..40 {
+    let me = a.me();
+    let k = key(me, 1);
+    for n in 0..60 {
         a.set_playing(SourceId(1), Some(song(&format!("song {n}"))))
             .unwrap();
     }
-    a.set_playing(SourceId(1), Some(song("last"))).unwrap();
-    let shown = tokio::time::timeout(Duration::from_secs(20), async {
-        let mut rx = host.playing();
-        rx.wait_for(|s| title(s, k) == Some("last"))
-            .await
-            .unwrap()
-            .clone()
-    })
-    .await
-    .expect("the last song never landed");
-    assert_eq!(title(&shown, k), Some("last"));
-    // The host reads 16 at once and then 4 a second, so the 41st waits about 6 s.
+    // An intent behind the flood is read at once.
+    let start = Instant::now();
+    a.intent(Intent::Publish(
+        SourceId(2),
+        SourceInfo {
+            label: "two".into(),
+            kind: SourceKind::System,
+        },
+    ));
+    wait_state(&host, |s| s.is_published(key(me, 2))).await;
     assert!(
-        start.elapsed() >= Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(1),
         "{:?}",
         start.elapsed()
     );
-    // The flood ended no session.
-    assert!(host.state().borrow().members.contains_key(&a.me()));
+    // The newest song takes the place of those that wait, and lands within the board's limit.
+    a.set_playing(SourceId(1), Some(song("last"))).unwrap();
+    let shown = wait_playing(&host, |s| title(s, k) == Some("last")).await;
+    assert_eq!(title(&shown, k), Some("last"));
+    // Leaving behind another flood is seen at once.
+    for n in 0..60 {
+        a.set_playing(SourceId(1), Some(song(&format!("again {n}"))))
+            .unwrap();
+    }
+    let start = Instant::now();
+    a.leave().await;
+    wait_state(&host, |s| !s.members.contains_key(&me)).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
 }

@@ -68,10 +68,14 @@ const LOST_FOR: Duration = Duration::from_secs(5 * 60);
 const INTENT_RATE: f64 = 20.0;
 const INTENT_BURST: f64 = MAX_QUEUE as f64 + 50.0;
 // A member's watcher sends a song at most every 2 s for each of its shares, and all of them at
-// once to a new host. Faster songs wait at the reader, so none is lost and no guest can fill the
-// command queue with art or multiply the board's limit with fresh shares.
+// once to a new host. Faster songs wait at the reader, the newest for each source, so no guest can
+// fill the command queue with art or multiply the board's limit with fresh shares, and the last
+// song of each share still lands. The reader keeps reading while songs wait.
 const SONG_RATE: f64 = MAX_SOURCES_PER_MEMBER as f64 / 2.0;
 const SONG_BURST: f64 = 2.0 * MAX_SOURCES_PER_MEMBER as f64;
+/// Sources whose songs may wait at once. A guest has at most 8 shares; past this the oldest
+/// waiting song is dropped.
+const MAX_WAITING_SONGS: usize = 2 * MAX_SOURCES_PER_MEMBER;
 
 /// The host's own member always uses session 0. Guests start at 1.
 pub(crate) const LOCAL_SESSION: u64 = 0;
@@ -1283,9 +1287,24 @@ async fn control_reader(
     session: u64,
     cmd: mpsc::Sender<HostCmd>,
 ) {
-    let mut songs = Bucket::new(SONG_RATE, SONG_BURST, Instant::now());
+    let mut songs = Songs::new(Instant::now());
+    let mut release = tokio::time::interval(Duration::from_secs_f64(1.0 / SONG_RATE));
+    release.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let end = loop {
-        let msg = match read_msg(&mut recv, &mut dec).await {
+        // Reading is cancel-safe: a read consumes nothing from the stream until it returns.
+        let read = tokio::select! {
+            read = read_msg(&mut recv, &mut dec) => read,
+            _ = release.tick(), if songs.waiting() => {
+                if let Some((source, playing)) = songs.release(Instant::now()) {
+                    let msg = HostCmd::Playing { who, session, source, playing };
+                    if cmd.send(msg).await.is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
+        };
+        let msg = match read {
             Ok(Some(GuestMsg::Intent(intent))) => HostCmd::Intent {
                 who,
                 session,
@@ -1293,14 +1312,14 @@ async fn control_reader(
             },
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
             Ok(Some(GuestMsg::Playing(source, playing))) => {
-                while !songs.take(Instant::now()) {
-                    tokio::time::sleep(Duration::from_secs_f64(1.0 / SONG_RATE)).await;
-                }
-                HostCmd::Playing {
-                    who,
-                    session,
-                    source,
-                    playing,
+                match songs.offer(source, playing, Instant::now()) {
+                    Some((source, playing)) => HostCmd::Playing {
+                        who,
+                        session,
+                        source,
+                        playing,
+                    },
+                    None => continue,
                 }
             }
             // Bye leaves, and so does a broken protocol: a repeated Hello, a Probe, a bad frame.
@@ -1316,6 +1335,56 @@ async fn control_reader(
         }
     };
     let _ = cmd.send(end).await;
+}
+
+/// The songs one guest's reader passes on: at most [`SONG_RATE`] a second after a burst of
+/// [`SONG_BURST`]. Faster ones wait, the newest for each source, oldest source first.
+struct Songs {
+    bucket: Bucket,
+    waiting: VecDeque<(SourceId, Option<Playing>)>,
+}
+
+impl Songs {
+    fn new(now: Instant) -> Songs {
+        Songs {
+            bucket: Bucket::new(SONG_RATE, SONG_BURST, now),
+            waiting: VecDeque::new(),
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The song to pass on now, or `None` when it waits. A song for a source that has one
+    /// waiting takes its place.
+    fn offer(
+        &mut self,
+        source: SourceId,
+        playing: Option<Playing>,
+        now: Instant,
+    ) -> Option<(SourceId, Option<Playing>)> {
+        if let Some(slot) = self.waiting.iter_mut().find(|(s, _)| *s == source) {
+            slot.1 = playing;
+            return None;
+        }
+        if self.waiting.is_empty() && self.bucket.take(now) {
+            return Some((source, playing));
+        }
+        if self.waiting.len() >= MAX_WAITING_SONGS {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back((source, playing));
+        None
+    }
+
+    /// The oldest waiting song, once the rate allows it.
+    fn release(&mut self, now: Instant) -> Option<(SourceId, Option<Playing>)> {
+        if self.waiting.is_empty() || !self.bucket.take(now) {
+            return None;
+        }
+        self.waiting.pop_front()
+    }
 }
 
 /// Whether the guest closed the connection because it left the room.
@@ -1446,6 +1515,59 @@ mod tests {
             watch::channel(state).0,
             watch::channel(Shown::new()).0,
         ))
+    }
+
+    #[test]
+    fn songs_past_the_rate_wait_newest_first_per_source_and_all_land() {
+        let song = |t: &str| {
+            Some(Playing {
+                title: t.into(),
+                artist: String::new(),
+                art: None,
+            })
+        };
+        let t0 = Instant::now();
+        let mut songs = Songs::new(t0);
+        for n in 0..SONG_BURST as u8 {
+            assert!(songs.offer(SourceId(n % 8), song("burst"), t0).is_some());
+        }
+        // The bucket is empty: these wait, and a newer song for a source replaces its older one.
+        assert!(songs.offer(SourceId(1), song("old"), t0).is_none());
+        assert!(songs.offer(SourceId(2), song("two"), t0).is_none());
+        assert!(songs.offer(SourceId(1), song("new"), t0).is_none());
+        assert!(songs.offer(SourceId(3), None, t0).is_none());
+        assert_eq!(songs.waiting.len(), 3);
+        assert_eq!(songs.release(t0), None, "no token yet");
+        let tick = Duration::from_secs_f64(1.0 / SONG_RATE);
+        let out: Vec<_> = (1..=3)
+            .filter_map(|n| songs.release(t0 + tick * n))
+            .collect();
+        assert_eq!(
+            out,
+            [
+                (SourceId(1), song("new")),
+                (SourceId(2), song("two")),
+                (SourceId(3), None)
+            ]
+        );
+        assert!(!songs.waiting());
+        // A song that comes while nothing waits and a token is free passes at once.
+        assert!(songs.offer(SourceId(4), song("x"), t0 + tick * 4).is_some());
+    }
+
+    #[test]
+    fn waiting_songs_are_capped() {
+        let t0 = Instant::now();
+        let mut songs = Songs::new(t0);
+        for n in 0..SONG_BURST as u8 {
+            songs.offer(SourceId(n), None, t0);
+        }
+        for n in 0..=255u8 {
+            assert!(songs.offer(SourceId(n), None, t0).is_none());
+        }
+        assert_eq!(songs.waiting.len(), MAX_WAITING_SONGS);
+        // The oldest went: the newest sources wait.
+        assert_eq!(songs.waiting.back().unwrap().0, SourceId(255));
     }
 
     #[test]

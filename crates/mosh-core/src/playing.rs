@@ -134,12 +134,18 @@ pub fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
 }
 
 /// Where the compressed data that starts at `at` ends: the 0xFF of the next marker. Inside it,
-/// 0xFF 0x00 is a 0xFF byte and 0xFF 0xD0 to 0xD7 are restart markers.
+/// 0xFF 0x00 is a 0xFF byte and 0xFF 0xD0 to 0xD7 are restart markers, which fill bytes may
+/// come before.
 fn scan_end(b: &[u8], mut at: usize) -> Option<usize> {
     loop {
         let ff = at + b.get(at..)?.iter().position(|&x| x == 0xFF)?;
-        match *b.get(ff + 1)? {
-            0x00 | 0xD0..=0xD7 => at = ff + 2,
+        let mut next = ff + 1;
+        while *b.get(next)? == 0xFF {
+            next += 1;
+        }
+        match b[next] {
+            0x00 if next == ff + 1 => at = next + 1,
+            0xD0..=0xD7 => at = next + 1,
             _ => return Some(ff),
         }
     }
@@ -407,6 +413,8 @@ mod tests {
         let mut b = good[..good.len() - 2].to_vec();
         b.extend([0x00, 0x00]);
         assert_eq!(jpeg_size(&b), None);
+        // A stuffed zero after fill bytes is no byte of the data.
+        assert_eq!(jpeg_size(&before_eoi(&good, &[0xFF, 0xFF, 0x00])), None);
     }
 
     #[test]
@@ -414,7 +422,9 @@ mod tests {
         let good = jpeg(0xC2, 16, 16, 3);
         // Restart markers and stuffed bytes inside the data, then a second scan after a table,
         // as a progressive JPEG has, with fill bytes before markers.
-        let mut more = vec![0xFF, 0xD0, 0x01, 0xFF, 0x00, 0xFF, 0xD7, 0x02, 0xFF, 0xFF];
+        let mut more = vec![
+            0xFF, 0xD0, 0x01, 0xFF, 0x00, 0xFF, 0xFF, 0xD7, 0x02, 0xFF, 0xFF,
+        ];
         more.extend([0xFF, 0xC4, 0x00, 0x04, 0x00, 0x00]);
         more.extend([
             0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x77,
