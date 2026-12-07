@@ -15,6 +15,15 @@ const MAX_REDIRECTS: usize = 5;
 const NOT_HTTP: &str = "the server redirected to a link that is not http or https";
 
 fn client(opts: &FetchOptions) -> Result<reqwest::Client, FetchError> {
+    tls_client(opts.proxy, reqwest::redirect::Policy::custom(redirect)).map_err(FetchError::Network)
+}
+
+/// An HTTP/1.1 client over `rustls` with the platform's certificate verifier, the client every
+/// download in the engine uses. `proxy` honors `HTTPS_PROXY` and friends.
+pub(crate) fn tls_client(
+    proxy: bool,
+    redirect: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
     // The provider iroh uses. Its post-quantum successor needs aws-lc-rs and a C toolchain.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -24,19 +33,19 @@ fn client(opts: &FetchOptions) -> Result<reqwest::Client, FetchError> {
             use rustls_platform_verifier::BuilderVerifierExt;
             b.with_platform_verifier()
         })
-        .map_err(|e| FetchError::Network(format!("TLS setup: {e}")))?
+        .map_err(|e| format!("TLS setup: {e}"))?
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     let mut b = reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .user_agent(concat!("AudioMosh/", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::custom(redirect))
+        .redirect(redirect)
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT);
-    if !opts.proxy {
+    if !proxy {
         b = b.no_proxy();
     }
-    b.build().map_err(|e| FetchError::Network(e.to_string()))
+    b.build().map_err(|e| e.to_string())
 }
 
 /// Follows a redirect only to http or https, and never from https down to http, at most
@@ -70,6 +79,11 @@ fn is_media(headers: &HeaderMap) -> bool {
 
 /// The error and its causes without the URL: reqwest quotes it, query and all.
 fn net_err(e: reqwest::Error) -> FetchError {
+    FetchError::Network(net_text(e))
+}
+
+/// [`net_err`]'s words, for other callers.
+pub(crate) fn net_text(e: reqwest::Error) -> String {
     let e = e.without_url();
     let mut text = e.to_string();
     let mut cause = std::error::Error::source(&e);
@@ -77,7 +91,7 @@ fn net_err(e: reqwest::Error) -> FetchError {
         text = format!("{text}: {c}");
         cause = c.source();
     }
-    FetchError::Network(super::redact_urls(&text))
+    super::redact_urls(&text)
 }
 
 /// Downloads `url` to a temporary file, at most `opts.max_bytes`. With `need_media`, a response

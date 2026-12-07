@@ -15,6 +15,7 @@ mod router;
 mod search;
 mod session;
 mod ticket;
+pub mod tools;
 mod wav;
 
 pub use host::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED, GateView};

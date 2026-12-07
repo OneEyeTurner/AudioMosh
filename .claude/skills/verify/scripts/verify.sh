@@ -217,7 +217,31 @@ run_app_joins() {
   tone "B app heard mosh host" "$OUT/b-app.wav" 440
 }
 
+# tools_fixture <dir>: a folder that stands in for the yt-dlp and Deno releases on GitHub, for the
+# debug-only MOSH_E2E_TOOLS. yt-dlp's checksums and their signature come from the engine's test data,
+# signed with its test key, and the yt-dlp build is the fake one they list. Deno's zip and its
+# checksum are made here. The app downloads, checks and installs from it as it would from GitHub.
+tools_fixture() {
+  local d=$1 td=$ROOT/crates/mosh-engine/src/tools/testdata triple ytf
+  case $(uname -m) in
+    x86_64) triple=x86_64-unknown-linux-gnu ytf=yt-dlp_linux ;;
+    aarch64) triple=aarch64-unknown-linux-gnu ytf=yt-dlp_linux_aarch64 ;;
+    *) return 1 ;;
+  esac
+  rm -r -f -- "$d" && mkdir -p "$d/yt-dlp" "$d/deno" || return 1
+  cp "$td/test.key" "$d/trusted.key" && cp "$td/SHA2-256SUMS" "$td/SHA2-256SUMS.sig" "$d/yt-dlp/" || return 1
+  printf '#!/bin/sh\necho "fake yt-dlp for AudioMosh tests"\n' >"$d/yt-dlp/$ytf"
+  printf '2026.12.06\n' >"$d/yt-dlp/latest"
+  printf 'v2.9.8\n' >"$d/deno/latest"
+  python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("deno", "#!/bin/sh\necho \"deno 2.9.8 (fake for AudioMosh tests)\"\n")' "$d/deno/deno-$triple.zip" || return 1
+  (cd "$d/deno" && sha256sum "deno-$triple.zip" >"deno-$triple.zip.sha256sum")
+}
+
 # Run C: the app hosts in Queue mode and queues a generated WAV through `enqueue_files`, `mosh join` queues it once and records the stage.
+# Then it turns on YouTube links from the queue panel against tools_fixture, and updates and removes them in Settings.
 run_app_queues() {
   say "--- C: app queues a file in Queue mode, mosh joins and records"
   local log=$OUT/c-app.log track=$OUT/c-track.wav; : >"$log"
@@ -230,8 +254,9 @@ with wave.open(sys.argv[1], "wb") as w:
 PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/queue.js")
   printf '%s' "${js//__TRACK__/$track}" >"$OUT/c-script.js"
+  tools_fixture "$OUT/tools"; check "C stand-in for the yt-dlp and Deno releases" $?
   rec_start c
-  launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
+  MOSH_E2E_TOOLS=$OUT/tools launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/c.ticket"; check "C app hosted (ticket issued)" $?
   [ -s "$SECRET/c.ticket" ] || { kill "$app" 2>/dev/null; return; }
@@ -239,6 +264,9 @@ PY
     join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot c-queue
+  wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
+  wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
+  wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
   wait "$app"; local rc=$?
   rec_stop
   wait "$peer"; local prc=$?
@@ -256,6 +284,15 @@ PY
   grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on one track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
   grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
   grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
+  grep -q '^E2E YT_OFFER notice=true commands=true open=false$' "$log"
+  check "C the queue panel offers Enable YouTube links, the notice and closed install commands" $? "$(grep '^E2E YT_OFFER ' "$log")"
+  grep -q '^E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input$' "$log"
+  check "C one click installs yt-dlp and Deno, and focus goes to the paste box" $? "$(grep '^E2E YT_ON' "$log")"
+  grep -q '^E2E YT_SETTINGS ytdlp=2026.12.06 deno=2.9.8$' "$log"; check "C Settings shows the installed versions" $? "$(grep '^E2E YT_SETTINGS' "$log")"
+  grep -q '^E2E YT_UPDATE yt-dlp 2026.12.06 and Deno 2.9.8 are the latest.$' "$log"; check "C Update now finds both current" $? "$(grep '^E2E YT_UPDATE' "$log")"
+  grep -q '^E2E YT_REMOVED installed=false left=null$' "$log"; check "C Remove deletes AudioMosh's copies" $? "$(grep '^E2E YT_REMOVED' "$log")"
+  grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
+  [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
 }
 
@@ -264,7 +301,7 @@ case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit
 mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
-  rm -r -f -- "$SECRET" "$OUT/xdg" "$REPORT"
+  rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$REPORT"
   rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
 else
