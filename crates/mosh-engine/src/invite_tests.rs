@@ -26,6 +26,7 @@ const ASK: InvitePolicy = InvitePolicy {
     ttl_ms: None,
     max_uses: None,
     approval: true,
+    always_ask: false,
 };
 
 struct TestClock(Arc<AtomicU64>);

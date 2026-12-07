@@ -59,14 +59,17 @@ pub const TIMING: Timing = Timing {
     listen: Duration::from_secs(60),
 };
 
-/// How often a host's Discord invite is replaced, on the follower's clock.
+/// How often a host's Discord invite is replaced, and how long to wait after the room would not
+/// make one (as when the host already has the most live links), on the follower's clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Offering {
     pub rotate_ms: u64,
+    pub retry_ms: u64,
 }
 
 pub const OFFERING: Offering = Offering {
     rotate_ms: offer::ROTATE_MS,
+    retry_ms: 30_000,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -236,10 +239,6 @@ pub fn follow(app: &AppHandle, session: &Arc<Session>) -> JoinHandle<()> {
     })
 }
 
-/// How long the follower waits before it tries again when the room would not make an invite,
-/// as when the host already has the most live links.
-const MINT_RETRY: Duration = Duration::from_secs(30);
-
 async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
     let mut state = room.state();
     let guard = presence.enter(room.me(), &state.borrow_and_update());
@@ -285,6 +284,8 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
                         ttl_ms: Some(offer::TTL_MS),
                         max_uses: None,
                         approval: true,
+                        // A device the host knows from another room knocks here too.
+                        always_ask: true,
                     };
                     match room.invite(policy, Some(offer::DISCORD_LABEL.into())).await {
                         Ok((id, ticket)) => {
@@ -296,8 +297,19 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
                             let _ = timeout(Duration::from_secs(2), listed).await;
                             wake = Some(Instant::now());
                         }
-                        // A code already shown keeps working until its invite expires.
-                        Err(_) => retry_at = Some(Instant::now() + MINT_RETRY),
+                        // A code already shown keeps working until its invite expires, and goes
+                        // once it does.
+                        Err(_) => {
+                            let live = invites.iter().any(|i| {
+                                Some(i.id) == offers.current()
+                                    && i.status == mosh_core::invite::InviteStatus::Live
+                            });
+                            if !live {
+                                guard.set_join(None);
+                            }
+                            retry_at =
+                                Some(Instant::now() + Duration::from_millis(offering.retry_ms))
+                        }
                     }
                 }
                 Step::Wait(at) => {
@@ -312,7 +324,7 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
                 Err(_) => break,
             },
             changed = inputs.changed() => if changed.is_err() { break },
-            _ = gate.changed() => {}
+            changed = gate.changed() => if changed.is_err() { break },
             () = sleep_until_some(wake.or(retry_at)) => {}
         }
     }
@@ -976,7 +988,10 @@ mod tests {
         use mosh_core::invite::InviteStatus;
         let host = Room::host(ep().await, "host".into()).await.unwrap();
         let p = Presence::start_with(None, Vec::new, FAST);
-        let fast = Offering { rotate_ms: 300 };
+        let fast = Offering {
+            rotate_ms: 300,
+            retry_ms: 30_000,
+        };
         let test = async {
             p.set_enabled(true);
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1039,6 +1054,114 @@ mod tests {
         }
         // The follower ends with the room: its guard takes the room, and the code, away.
         assert!(p.tx.borrow().room.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_known_device_still_knocks_through_the_discord_code() {
+        let host = Room::host(ep().await, "host".into()).await.unwrap();
+        let guest_ep = ep().await;
+        let guest = PeerId(*guest_ep.id().as_bytes());
+        host.set_known(vec![guest]).await.unwrap();
+        // The address the code leaves out, from a plain invite.
+        let (_, plain) = host
+            .invite(mosh_core::invite::InvitePolicy::OPEN, None)
+            .await
+            .unwrap();
+        let p = Presence::start_with(None, Vec::new, FAST);
+        let test = async {
+            p.set_enabled(true);
+            p.set_ask(true);
+            until("a code", || shown_code(&p).is_some()).await;
+            let code = mosh_engine::parse_join_code(&shown_code(&p).unwrap()).unwrap();
+            let ticket = RoomTicket {
+                addr: plain.addr.clone(),
+                invite: code.invite,
+            };
+            let join = tokio::spawn(async move {
+                Room::join_knocking(guest_ep, &ticket, "bo".into(), None).await
+            });
+            until("the known device knocks", || {
+                host.gate_watch()
+                    .borrow()
+                    .knocks
+                    .iter()
+                    .any(|k| k.peer == guest)
+            })
+            .await;
+            assert_eq!(
+                host.state().borrow().members.len(),
+                1,
+                "not in without Admit"
+            );
+            join.abort();
+        };
+        tokio::select! {
+            () = follow_room(&host, &p, OFFERING) => panic!("the follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_that_takes_over_starts_offering() {
+        let h = Room::host(ep().await, "host".into()).await.unwrap();
+        let (_, t) = h
+            .invite(mosh_core::invite::InvitePolicy::OPEN, None)
+            .await
+            .unwrap();
+        let a = Room::join(ep().await, &t, "a".into()).await.unwrap();
+        let p = Presence::start_with(None, Vec::new, FAST);
+        let test = async {
+            p.set_enabled(true);
+            p.set_ask(true);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(shown_code(&p).is_none(), "a guest offers nothing");
+            assert!(discord_invites(&h).is_empty());
+            h.leave().await;
+            until("a code from the new host", || shown_code(&p).is_some()).await;
+            let code = mosh_engine::parse_join_code(&shown_code(&p).unwrap()).unwrap();
+            assert_eq!(PeerId(*code.addr.id.as_bytes()), a.peer());
+            assert_eq!(discord_invites(&a).len(), 1);
+        };
+        tokio::select! {
+            () = follow_room(&a, &p, OFFERING) => panic!("the follower stopped"),
+            () = test => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_room_that_will_not_make_the_invite_is_asked_again_only_after_the_retry() {
+        let host = Room::host(ep().await, "host".into()).await.unwrap();
+        let mut links = Vec::new();
+        for _ in 0..mosh_core::invite::MAX_LIVE_INVITES {
+            let policy = mosh_core::invite::InvitePolicy::OPEN;
+            links.push(host.invite(policy, Some("Raid".into())).await.unwrap().0);
+        }
+        let p = Presence::start_with(None, Vec::new, FAST);
+        let slow = Offering {
+            rotate_ms: 60_000,
+            retry_ms: 800,
+        };
+        let test = async {
+            p.set_enabled(true);
+            let asked = Instant::now();
+            p.set_ask(true);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(shown_code(&p).is_none(), "the room has no room for it");
+            host.revoke_invite(links[0]).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(shown_code(&p).is_none(), "not before the retry");
+            until("a code after the retry", || shown_code(&p).is_some()).await;
+            assert!(
+                asked.elapsed() >= Duration::from_millis(700),
+                "{:?}",
+                asked.elapsed()
+            );
+            assert_eq!(discord_invites(&host).len(), 1);
+        };
+        tokio::select! {
+            () = follow_room(&host, &p, slow) => panic!("the follower stopped"),
+            () = test => {}
+        }
     }
 
     #[test]

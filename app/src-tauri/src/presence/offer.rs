@@ -79,7 +79,8 @@ impl Offers {
             return Step::Mint;
         };
         let rotate_at = made.saturating_add(rotate_ms);
-        match invites.iter().find(|i| i.id == id).map(|i| i.status) {
+        let shown = invites.iter().find(|i| i.id == id && is_discord(i));
+        match shown.map(|i| i.status) {
             Some(InviteStatus::Revoked) => {
                 self.current = None;
                 self.stopped = true;
@@ -89,6 +90,11 @@ impl Offers {
             // Time to rotate, or it expired or was used up, or the gate forgot it.
             _ => Step::Mint,
         }
+    }
+
+    /// The invite whose code Discord shows.
+    pub fn current(&self) -> Option<InviteId> {
+        self.current.map(|(id, _)| id)
     }
 
     /// The invite `id` was made at `now_ms`, and Discord shows its code from now on.
@@ -206,5 +212,13 @@ mod tests {
         assert_eq!(o.step(true, &expired, 10, ROTATE), Step::Mint);
         o.minted(InviteId(2), 10);
         assert_eq!(o.step(true, &[], 20, ROTATE), Step::Mint, "pruned");
+        o.minted(InviteId(3), 20);
+        // A new gate may give the same id to a link the host made: that is not Discord's.
+        let reused = [invite(3, Some("Raid"), InviteStatus::Live)];
+        assert_eq!(
+            o.step(true, &reused, 30, ROTATE),
+            Step::Mint,
+            "not Discord's"
+        );
     }
 }

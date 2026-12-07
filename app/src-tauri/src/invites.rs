@@ -63,6 +63,7 @@ impl LinkSettings {
             ttl_ms,
             max_uses: self.one_person.then_some(1),
             approval: self.approval,
+            always_ask: false,
         };
         Ok((policy, (!label.is_empty()).then(|| label.to_owned())))
     }

@@ -15,6 +15,7 @@ fn policy(ttl_ms: Option<u64>, max_uses: Option<u16>, approval: bool) -> InviteP
         ttl_ms,
         max_uses,
         approval,
+        always_ask: false,
     }
 }
 fn open_for(ttl: u64) -> InvitePolicy {
@@ -24,6 +25,7 @@ const ASK: InvitePolicy = InvitePolicy {
     ttl_ms: None,
     max_uses: None,
     approval: true,
+    always_ask: false,
 };
 fn make(g: &mut Gate, t: u8, p: InvitePolicy) -> InviteId {
     g.create(tok(t), p, None, T0).unwrap()
@@ -287,6 +289,34 @@ fn a_device_the_host_admitted_is_known_and_skips_the_knock_through_a_live_invite
     assert_eq!(next.enter(&tok(7), peer(1), &[], T0), Ok(Door::Join(one)));
     next.joined(peer(1), Some(one));
     assert_eq!(status(&next, one, T0), InviteStatus::UsedUp);
+}
+
+#[test]
+fn an_always_ask_invite_makes_known_devices_knock_too() {
+    let mut g = Gate::default();
+    g.set_known([peer(1)]);
+    let strict = InvitePolicy {
+        always_ask: true,
+        ..ASK
+    };
+    let id = make(&mut g, 1, strict);
+    assert_eq!(g.enter(&tok(1), peer(1), &[], T0), Ok(Door::Knock(id)));
+    assert_eq!(g.enter(&tok(1), peer(2), &[], T0), Ok(Door::Knock(id)));
+    // A device the host admitted in this room gets back in on its key, as through any invite.
+    let (k, _) = g.knock(peer(2), "bo".into(), id, T0).unwrap();
+    g.admit(k).unwrap();
+    g.joined(peer(2), Some(id));
+    assert_eq!(g.enter(&tok(1), peer(2), &[], T0), Ok(Door::Rejoin));
+    // Without approval it means nothing.
+    let open = make(
+        &mut g,
+        2,
+        InvitePolicy {
+            always_ask: true,
+            ..InvitePolicy::OPEN
+        },
+    );
+    assert_eq!(g.enter(&tok(2), peer(3), &[], T0), Ok(Door::Join(open)));
 }
 
 #[test]

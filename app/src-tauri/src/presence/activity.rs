@@ -6,6 +6,8 @@
 //! that lets Discord friends ask to join adds one more string: the join code of an ask-first
 //! invite, which carries no address (`RoomTicket::join_code`).
 
+use std::fmt;
+
 use mosh_core::ids::MemberIdx;
 use mosh_core::room::{Mode, RoomState};
 use mosh_core::wire::MAX_MEMBERS;
@@ -36,7 +38,18 @@ pub struct InRoom {
     plays: Plays,
     members: usize,
     /// The join code of this room's Discord invite, while this member hosts and offers one.
-    join: Option<String>,
+    join: Option<JoinCode>,
+}
+
+/// A join code. It carries an invite token, so `Debug` never prints it.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct JoinCode(String);
+
+impl fmt::Debug for JoinCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JoinCode(..)")
+    }
 }
 
 impl InRoom {
@@ -79,11 +92,12 @@ impl InRoom {
     /// The join code Discord gets, if any.
     #[cfg(test)]
     pub fn join(&self) -> Option<&str> {
-        self.join.as_deref()
+        self.join.as_ref().map(|c| c.0.as_str())
     }
 
     /// Sets the join code Discord gets, or takes it away with `None`. True when it changed.
     pub fn set_join(&mut self, code: Option<String>) -> bool {
+        let code = code.map(JoinCode);
         let changed = self.join != code;
         self.join = code;
         changed
@@ -110,14 +124,14 @@ pub struct Activity {
 impl Activity {
     /// The join code it carries, so friends may ask to join.
     pub fn join(&self) -> Option<&str> {
-        self.secrets.as_ref().map(|s| s.join.as_str())
+        self.secrets.as_ref().map(|s| s.join.0.as_str())
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Secrets {
     /// The join code of the host's Discord invite.
-    join: String,
+    join: JoinCode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -434,6 +448,9 @@ mod tests {
                 .get("secrets")
                 .is_none()
         );
+        // Debug output never shows it, so a stray `{:?}` cannot log an invite token.
+        let printed = format!("{r:?} {:?}", activity(true, true, Some(&r)));
+        assert!(!printed.contains(CODE), "{printed}");
         assert!(r.set_join(None));
         let gone = json(&activity(true, true, Some(&r)).unwrap());
         assert!(gone.get("secrets").is_none());
