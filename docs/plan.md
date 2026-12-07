@@ -286,13 +286,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 
 ## P24: show what's playing
 
-- [ ] Depends on: P23.
-- [ ] Files: `app/src-tauri/src/*`, `app/src/lib/*`, `ARCHITECTURE.md` (App shell).
-- [ ] Change: the stage card and the control bar show the song, and each app or everything share has a "Show what's playing" switch, on by default only for known music players.
+- [x] Depends on: P23.
+- [x] Files: `app/src-tauri/src/{playing,commands,main}.rs`, `app/src-tauri/{build.rs,capabilities/default.json,Cargo.toml}`, `app/src/lib/*`, `.claude/skills/verify/**`, `.github/workflows/ci.yml` (mpv in the proof job), `ARCHITECTURE.md` (App shell, Security), `docs/design/now-playing.md`.
+- [x] Change: the stage card and the control bar show the song, and each app or everything share has a "Show what's playing" switch, on by default only for known music players.
 - [ ] Result: every member sees the song on the stage and it changes with the track.
-- [ ] Unit: the view, the defaults, art re-encoded before the webview.
-- [ ] Live: the e2e hook shares a fake MPRIS player and screenshots the stage card.
-- [ ] Perf: n/a.
+- [x] Unit: the view, the defaults, art re-encoded before the webview.
+- [ ] Live: journey D shares mpv through mpv-mpris, a real MPRIS player, and screenshots the stage card before and after a track change.
+- [x] Perf: n/a.
 
 ## P25: let Discord friends ask to join
 

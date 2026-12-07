@@ -51,6 +51,7 @@
     <ul class="shares">
       {#each ordered as s (s.id)}
         {@const h = store.handoff[s.id]}
+        {@const song = s.state === "live" && store.view ? store.songFor({ member: store.view.me, source: s.id }) : undefined}
         <li class="share" data-testid={`my-share-${s.id}`} data-state={s.state}>
           <div class="row">
             <span class="kind"><Icon name={s.kind} /></span>
@@ -58,6 +59,7 @@
               <span class="label trunc"><bdi>{s.label}</bdi></span>
               {#if s.state === "live"}
                 <span class="state live"><i class="dot live"></i>Live</span>
+                {#if song}<span class="song muted trunc" data-testid={`my-song-${s.id}`}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>{/if}
               {:else}
                 <span class="state muted"><i class="dot"></i>Stopped: {s.reason || "ended"}</span>
               {/if}
@@ -66,6 +68,12 @@
               <button class="btn btn-sm btn-danger" data-testid={`stop-share-${s.id}`} aria-label={`Stop sharing ${s.label}`} onclick={() => void store.stopShare(s.id)}><Icon name="stop" size={12} />Stop</button>
             {/if}
           </div>
+          {#if s.state === "live" && s.id in store.showPlaying}
+            <label class="showline">
+              <input type="checkbox" data-testid={`show-playing-${s.id}`} checked={store.showPlaying[s.id]} onchange={(e) => void store.setShowPlaying(s.id, e.currentTarget.checked)} />
+              <span>Show what's playing</span>
+            </label>
+          {/if}
           {#if s.state === "live" && h && canSilence(s)}
             <label class="handoff">
               <span>When someone else takes the stage</span>
@@ -108,6 +116,9 @@
   .label { font-weight: 600; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
   .state.live { color: var(--green-text); }
+  .song { font-size: 12px; }
+  .showline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .showline input { accent-color: var(--accent-strong); width: 14px; height: 14px; margin: 0; flex: none; }
   .handoff { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
   .handoff select { min-height: 30px; font-size: 13px; color: var(--text); }
   /* Empty, it takes no room: the gap before it would show. */

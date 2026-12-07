@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A, B and C against a `mosh` peer. Default.
+#   run     doctor, build, then journeys A, B, C and D against a `mosh` peer. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
-# Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`.
+# Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`, and
+# launch_player plays mpv at volume 0 into a null sink only.
 # Run it from the worktree you changed: ROOT is the current directory's repo and must be this script's repo.
 # No invite reaches a log: `strip` moves every ticket line into $SECRET.
 # VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
@@ -28,6 +29,8 @@ CI_MODE=${VERIFY_CI:-}
 # The window's size in tauri.conf.json, which is also ci.sh's Xvfb screen, so a recording holds only the window.
 REC_SIZE=1100x720
 REC_PID=
+# The null sink a local run of D loads with pactl, unloaded on exit. CI's mosh-null is ci.sh's.
+NULL_MODULE=
 PIDS=()
 FAILS=0
 
@@ -39,6 +42,7 @@ check() { # check <name> <0|1 pass> [detail]
 cleanup() {
   local p
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
+  if [ -n "$NULL_MODULE" ]; then sleep 0.3; pactl unload-module "$NULL_MODULE" 2>/dev/null; NULL_MODULE=; fi
   rm -r -f -- "$SECRET"
 }
 trap cleanup EXIT
@@ -76,6 +80,8 @@ doctor() {
   python3 -c 'import numpy' 2>/dev/null; check "python numpy" $?
   if [ -n "$CI_MODE" ]; then
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
+    # D's player. A local run skips D without them.
+    command -v mpv >/dev/null && [ -n "$(mpris_plugin)" ]; check "tool mpv with mpv-mpris" $?
     # Defense in depth: even a stream that left the WAV path could only reach the null sink.
     timeout 10 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = "mosh-null"'
     check "default sink is the null sink mosh-null" $?
@@ -153,6 +159,36 @@ launch_mosh() {
   safe_output "${1:-}"
   local out=$1 in=$2 so=$3 se=$4; shift 4
   "$MOSH" "$@" --output "$out" <"$in" >"$so" 2>"$se" &
+  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+}
+
+# The mpv-mpris plugin, wherever the distribution put it. mpv runs with --no-config, so it loads
+# only this script and none of the owner's settings.
+mpris_plugin() {
+  local f
+  for f in /etc/mpv/scripts/mpris.so /usr/lib/*/mpv-mpris/mpris.so /usr/lib/mpv-mpris/mpris.so \
+    /usr/share/mpv/scripts/mpris.so "$HOME/.config/mpv/scripts/mpris.so"; do
+    [ -f "$f" ] && { printf '%s\n' "$f"; return; }
+  done
+}
+# True when the PipeWire node named $1 is a null sink.
+null_sink() {
+  timeout 10 pw-dump 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
+                  and o.get("info", {}).get("props", {}).get("node.name") == sys.argv[1]
+                  and o["info"]["props"].get("factory.name") == "support.null-audio-sink"
+                  for o in d) else 1)' "$1"
+}
+# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window.
+# launch_player <null sink> <ipc socket> <log> <files...>; sets LAUNCHED to the pid
+launch_player() {
+  local sink=$1 ipc=$2 log=$3; shift 3
+  null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
+  mpv --no-config --script="$(mpris_plugin)" --no-terminal --vid=no --force-window=no --volume=0 \
+    --ao=pipewire --audio-device="pipewire/$sink" --input-ipc-server="$ipc" --log-file="$log" "$@" \
+    </dev/null >/dev/null 2>&1 &
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
 }
 
@@ -297,13 +333,89 @@ PY
   tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
 }
 
+# media_fixture <dir>: two tagged tracks for mpv, each in its own folder with its cover, where
+# mpv-mpris looks for art. The tones are long, so a track never ends during the journey.
+media_fixture() {
+  local d=$1
+  rm -r -f -- "$d" && mkdir -p "$d/1" "$d/2" || return 1
+  ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=330:duration=300 \
+    -metadata title="Night Drive" -metadata artist="Mosh Test" -c:a flac "$d/1/track.flac" &&
+    ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=392:duration=300 \
+      -metadata title="Second Wind" -metadata artist="Mosh Test" -c:a flac "$d/2/track.flac" &&
+    convert -size 300x300 gradient:'#ff6a3d-#4b3dff' "$d/1/cover.jpg" &&
+    convert -size 300x300 gradient:'#2bd4a4-#122a5c' "$d/2/cover.jpg"
+}
+
+# Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
+# "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
+# shows the first song, mpv moves to the second. Then the app turns the switch off.
+run_app_shows_playing() {
+  local sink=mosh-null
+  if [ -z "$CI_MODE" ]; then
+    if ! command -v mpv >/dev/null || [ -z "$(mpris_plugin)" ] || ! command -v ffmpeg >/dev/null ||
+      ! command -v pactl >/dev/null || [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+      say "--- D: skipped, it needs mpv, mpv-mpris, ffmpeg, pactl and a session bus"
+      return
+    fi
+    sink=mosh-verify-null
+    NULL_MODULE=$(pactl load-module module-null-sink "sink_name=$sink") || NULL_MODULE=
+  fi
+  say "--- D: app shares mpv with Show what's playing on, mosh joins and hears the songs"
+  local log=$OUT/d-app.log; : >"$log"
+  media_fixture "$OUT/d-media"; check "D media fixture" $?
+  wait_for 10 null_sink "$sink"; check "D $sink is a null sink" $?
+  [ -s "$OUT/d-media/2/cover.jpg" ] && null_sink "$sink" || return
+  launch_player "$sink" "$OUT/d-mpv.sock" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  local player=$LAUNCHED
+  cat "$E2E/lib.js" "$E2E/playing.js" >"$OUT/d-script.js"
+  rec_start d
+  launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY && shot d-lobby
+  wait_for 60 has_file "$SECRET/d.ticket"; check "D app hosted (ticket issued)" $?
+  [ -s "$SECRET/d.ticket" ] || { kill "$app" "$player" 2>/dev/null; return; }
+  launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
+    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 90
+  local peer=$LAUNCHED
+  if wait_for 60 has_line "$log" SONG1; then
+    shot d-song1
+    python3 -I -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$OUT/d-mpv.sock"
+    check "D mpv moved to the second track" $?
+    wait_for 40 has_line "$log" SONG2 && shot d-song2
+  fi
+  wait "$app"; local rc=$?
+  rec_stop
+  kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
+  sleep 0.5
+  check "D app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E SWITCH default=false' "$log"; check "D Show what's playing starts off for mpv" $?
+  grep -q '^E2E SWITCH on=true' "$log"; check "D the share sheet turns it on" $?
+  grep -q '^E2E SHARED state=live' "$log"; check "D share is live in the UI" $?
+  local one two
+  one=$(grep '^E2E SONG1' "$log"); two=$(grep '^E2E SONG2' "$log")
+  grep -q 'title=Night Drive artist=Mosh Test art=128x128 data=true bar=mpv · Night Drive by Mosh Test' <<<"$one"
+  check "D the stage shows mpv's song, its artist and its art" $? "$one"
+  grep -q 'title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test mine=Second Wind · Mosh Test' <<<"$two"
+  check "D the stage follows the track change" $? "$two"
+  grep -q '^E2E CLEARED art=false bar=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
+  grep -q '^playing on 0:0: "Night Drive" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
+  check "D mosh join hears the song with its art" $?
+  grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
+  check "D mosh join hears the track change" $?
+  sed -n '/"Second Wind"/,$p' "$OUT/d-join.err" | grep -q '^playing: nothing'
+  check "D mosh join hears the song cleared" $?
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
-  rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$REPORT"
-  rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv
+  rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$REPORT"
+  rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv "$OUT"/*.sock
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
 else
   REPORT=$OUT/doctor.txt; : >"$REPORT"
@@ -318,15 +430,17 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
 strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
+strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
 run_app_queues
+run_app_shows_playing
 rec_stop
 
 cleanup

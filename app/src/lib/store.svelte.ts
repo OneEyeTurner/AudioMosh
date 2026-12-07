@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -23,6 +23,7 @@ const OUTPUT_KEY = "audiomosh.output";
 const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
 const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
 
+const songsByKey = (songs: SongView[]) => Object.fromEntries(songs.map((s) => [keyOf(s.member, s.source), s]));
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Whether `v` is older than `cur`: snapshots order by (term, epoch). */
 const older = (v: RoomView, cur: RoomView) => v.term < cur.term || (v.term === cur.term && v.epoch < cur.epoch);
@@ -101,6 +102,10 @@ class RoomStore {
   handoffExplained = $state(localStorage.getItem(HANDOFF_EXPLAINED_KEY) === "1");
   /** The hand-off acted for the first time and the explanation shows. */
   handoffExplain = $state(false);
+  /** What the room's shares play, by `keyOf(member, source)`. */
+  songs = $state<Record<string, SongView>>({});
+  /** "Show what's playing", by source id, for live app and "Everything" shares. */
+  showPlaying = $state<Record<number, boolean>>({});
 
   toasts = $state<Toast[]>([]);
 
@@ -183,6 +188,11 @@ class RoomStore {
         h.held = e.held;
         if (e.held !== "nothing" && !this.handoffExplained) this.handoffExplain = true;
       },
+      // A room sends its songs as it opens, before the join returns, so they count in any phase.
+      // Leaving clears them, and the next room's first event replaces them.
+      playing: (songs) => {
+        this.songs = songsByKey(songs);
+      },
       fetchProgress: (p) => {
         if (this.fetching) this.fetching = p;
       },
@@ -231,6 +241,8 @@ class RoomStore {
       if (r.listen.kind === "solo") this.soloPick = { member: r.listen.member, source: r.listen.source };
       this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
       this.handoff = Object.fromEntries(r.handoff.map((h) => [h.source, { policy: h.policy, held: h.held }]));
+      this.showPlaying = Object.fromEntries(r.showPlaying.map((s) => [s.source, s.show]));
+      this.songs = songsByKey(r.playing);
       this.#openRoom(r);
       // A link the old page was fetching has no progress or Cancel here, so stop it.
       api.cancelUrl().catch(() => {});
@@ -575,6 +587,8 @@ class RoomStore {
     this.shares = [];
     this.handoff = {};
     this.handoffExplain = false;
+    this.songs = {};
+    this.showPlaying = {};
     this.inPps = this.outPps = this.underruns = 0;
     this.drops = ZERO_DROPS;
     this.streamPps = {};
@@ -612,6 +626,7 @@ class RoomStore {
       if (r.state === "live") r.reason ||= "Ended";
       r.state = "ended";
       delete this.handoff[r.id];
+      delete this.showPlaying[r.id];
     }
   }
   #record(id: number): MyShare {
@@ -624,6 +639,7 @@ class RoomStore {
     if (r.state === "live") r.state = findMember(this.view, this.view?.me ?? -1)?.sources.some((s) => s.id === r.id) ? "stopped" : "ended";
     r.reason = reason;
     delete this.handoff[r.id];
+    delete this.showPlaying[r.id];
   }
 
   async #pollStats() {
@@ -851,10 +867,28 @@ class RoomStore {
     if (kind === "everything" || kind === "system") return s.everything;
     return null;
   }
-  async startShare(spec: ShareSpec, label: string, policy: HandoffPolicy | null) {
-    const id = await api.share(spec, label, policy);
+  /** `show` is "Show what's playing": the share sheet always says for an app share or
+   * "Everything", and passes null for a share with no player. */
+  async startShare(spec: ShareSpec, label: string, policy: HandoffPolicy | null, show: boolean | null) {
+    const id = await api.share(spec, label, policy, show);
     const support = this.handoffFor(spec.kind);
     if (support) this.handoff[id] = { policy: policy ?? support.default, held: "nothing" };
+    if (show !== null) this.showPlaying[id] = show;
+  }
+  async setShowPlaying(id: number, show: boolean) {
+    if (!(id in this.showPlaying)) return;
+    const prev = this.showPlaying[id];
+    this.showPlaying[id] = show;
+    try {
+      await api.setShowPlaying(id, show);
+    } catch (e) {
+      if (id in this.showPlaying) this.showPlaying[id] = prev;
+      this.#fail(e);
+    }
+  }
+  /** What a share plays, if the room shows a song for it. */
+  songFor(k: KeyView | null | undefined): SongView | undefined {
+    return k ? this.songs[keyOf(k.member, k.source)] : undefined;
   }
   async setHandoff(id: number, policy: HandoffPolicy) {
     const h = this.handoff[id];

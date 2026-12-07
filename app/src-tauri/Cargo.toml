@@ -29,6 +29,8 @@ rand.workspace = true
 anyhow.workspace = true
 # `generate_context!` writes the `plugins` config from tauri.conf.json as serde_json values.
 serde_json = "1"
+# Art for the webview, as a `data:` URL: the CSP allows images from `self` and `data:` only.
+base64 = "0.22"
 
 # Hands a link clicked while the app runs to the running app. Not on macOS, where Launch Services
 # already keeps one instance and the plugin would listen on a socket in /tmp.
@@ -36,6 +38,8 @@ serde_json = "1"
 tauri-plugin-single-instance = "~2.5"
 
 [dev-dependencies]
+# Test art for `playing`. The engine encodes with the same crate.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 tokio = { workspace = true, features = ["net", "io-util"] }
 # Tickets with addresses, which a join code must not carry.
 iroh.workspace = true

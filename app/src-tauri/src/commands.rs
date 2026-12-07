@@ -17,6 +17,7 @@ use mosh_core::room::{Intent, Reject, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
+use mosh_engine::playing::{Watcher, known_player};
 use mosh_engine::{
     Contact, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session, SourceInput,
     bind, load_or_create_identity, parse_invite,
@@ -46,6 +47,8 @@ pub struct Active {
     share_lock: Arc<Mutex<()>>,
     /// Pauses or mutes each shared app while someone else holds the stage.
     handoff: Arc<Handoff>,
+    /// Tells the room what each shared app or "Everything" share plays, while its switch is on.
+    watcher: Arc<Watcher>,
     tasks: Vec<JoinHandle<()>>,
     /// The link being fetched. Dropping it, as leaving the room does, cancels the fetch.
     fetch: Option<Fetching>,
@@ -87,6 +90,12 @@ pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
     let g = state.0.lock().await;
     let a = g.as_ref().ok_or("You are not in a room.")?;
     Ok(a.handoff.clone())
+}
+
+pub(crate) async fn current_watcher(state: &AppState) -> Res<Arc<Watcher>> {
+    let g = state.0.lock().await;
+    let a = g.as_ref().ok_or("You are not in a room.")?;
+    Ok(a.watcher.clone())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res<T> {
@@ -167,9 +176,12 @@ pub async fn discord_share() -> Res<bool> {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppEntry {
     name: String,
     binary: Option<String>,
+    /// A music player, whose share shows its song by default.
+    known_player: bool,
 }
 
 fn capture_err(e: CaptureError) -> String {
@@ -185,6 +197,7 @@ fn dedupe(apps: Vec<capture::AppInfo>) -> Vec<AppEntry> {
     for a in apps {
         if !out.iter().any(|e| e.name.eq_ignore_ascii_case(&a.name)) {
             out.push(AppEntry {
+                known_player: music_player(&a.name, a.binary.as_deref()),
                 name: a.name,
                 binary: a.binary,
             });
@@ -252,8 +265,10 @@ async fn enter(
     let room = room_view(&session.room().state().borrow(), me);
     remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
+    let watcher = crate::playing::start(&session);
     let mut tasks = forward(app, &session);
     tasks.push(handoff::forward(app, events));
+    tasks.push(crate::playing::forward(app, &session));
     tasks.push(crate::presence::follow(app, &session));
     // A pending invite link lapses once the app is in a room.
     app.state::<crate::invite_link::Links>().clear();
@@ -261,6 +276,7 @@ async fn enter(
         session,
         share_lock: Arc::default(),
         handoff,
+        watcher,
         tasks,
         fetch: None,
     });
@@ -591,12 +607,16 @@ struct VolumeView {
 
 /// What a reloaded UI needs to pick the room up again.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Resumed {
     #[serde(flatten)]
     joined: Joined,
     listen: ListenSpec,
     volumes: Vec<VolumeView>,
     handoff: Vec<HandoffView>,
+    /// What the room's shares play, and the switch on each of this member's shares.
+    playing: Vec<crate::playing::SongView>,
+    show_playing: Vec<crate::playing::ShowView>,
 }
 
 #[tauri::command]
@@ -606,10 +626,10 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
         return Ok(None);
     };
     let s = &a.session;
+    let room = room_view(&s.room().state().borrow(), s.room().me());
+    let playing = crate::playing::current(s).await;
     Ok(Some(Resumed {
-        joined: Joined {
-            room: room_view(&s.room().state().borrow(), s.room().me()),
-        },
+        joined: Joined { room },
         listen: s.listening().into(),
         volumes: s
             .gains()
@@ -621,10 +641,13 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
             })
             .collect(),
         handoff: handoff::status(&a.handoff),
+        playing,
+        show_playing: crate::playing::status(&a.watcher),
     }))
 }
 
 async fn close_active(a: Active) {
+    a.watcher.close();
     for t in &a.tasks {
         t.abort();
     }
@@ -856,7 +879,26 @@ fn app_matches(apps: Vec<AppPick>) -> Res<Vec<AppMatch>> {
     Ok(matches)
 }
 
+/// An app the player list knows by its name or its binary.
+fn music_player(name: &str, binary: Option<&str>) -> bool {
+    known_player(&AppMatch::Name(name.into()))
+        || binary.is_some_and(|b| known_player(&AppMatch::Binary(b.into())))
+}
+
+/// Whether a music player is all an app share picks: "Show what's playing" starts on only then.
+fn only_music_players(apps: &[AppPick]) -> bool {
+    apps.iter()
+        .all(|a| music_player(&a.name, a.binary.as_deref()))
+}
+
 impl ShareSpec {
+    /// "Show what's playing" for a share that does not say: on for an app share of music
+    /// players only, off for everything else. A browser or a video player would show whatever
+    /// its tab or file is called, and a share of everything could show any of them.
+    fn shows_playing(&self) -> bool {
+        matches!(self, ShareSpec::Apps { apps } if !apps.is_empty() && only_music_players(apps))
+    }
+
     fn input(self) -> Res<(SourceInput, SourceKind)> {
         Ok(match self {
             ShareSpec::Apps { apps } => {
@@ -893,14 +935,15 @@ impl ShareSpec {
     }
 }
 
-/// `handoff` is "When someone else takes the stage" for an app share or a share of everything.
-/// `None` picks the default.
+/// `handoff` is "When someone else takes the stage" and `show_playing` is "Show what's playing",
+/// both for an app share or a share of everything. `None` picks the default.
 #[tauri::command]
 pub async fn share(
     state: State<'_, AppState>,
     spec: ShareSpec,
     label: String,
     handoff: Option<PolicyName>,
+    show_playing: Option<bool>,
 ) -> Res<u8> {
     let label = label.trim().to_owned();
     if !valid_label(&label) {
@@ -909,9 +952,11 @@ pub async fn share(
                 .into(),
         );
     }
+    let show = show_playing.unwrap_or_else(|| spec.shows_playing());
     let (input, kind) = spec.input()?;
     let (session, lock) = current(&state).await?;
     let hand = current_handoff(&state).await?;
+    let watcher = current_watcher(&state).await?;
     let target = match &input {
         SourceInput::Capture(c) => Target::of(c),
         SourceInput::Tone { .. } => None,
@@ -921,6 +966,9 @@ pub async fn share(
         (None, None | Some(PolicyName::Off)) => None,
         (None, Some(_)) => return Err("This share has no app to pause or mute.".into()),
     };
+    if target.is_none() && show_playing == Some(true) {
+        return Err("This share has no player to show.".into());
+    }
     let _one_at_a_time = lock.lock().await;
     let me = session.room().me();
     let id = {
@@ -935,8 +983,11 @@ pub async fn share(
         .publish(SourceId(id), SourceInfo { label, kind }, input)
         .await
         .map_err(err)?;
-    if let (Some(target), Some(policy)) = (target, policy) {
-        hand.track(SourceId(id), target, policy);
+    if let Some(target) = target {
+        watcher.track(SourceId(id), target.clone(), show);
+        if let Some(policy) = policy {
+            hand.track(SourceId(id), target, policy);
+        }
     }
     Ok(id)
 }
@@ -948,8 +999,11 @@ pub async fn stop_share(state: State<'_, AppState>, source: u8) -> Res<()> {
     }
     let (session, lock) = current(&state).await?;
     let hand = current_handoff(&state).await?;
+    let watcher = current_watcher(&state).await?;
     let _one_at_a_time = lock.lock().await;
     let stopped = session.unpublish(SourceId(source)).await.map_err(err);
+    // Unpublishing cleared the song in the room.
+    watcher.untrack(SourceId(source));
     // After the share stops, so the room never hears the app come back.
     hand.untrack(SourceId(source)).await;
     stopped
@@ -1479,6 +1533,13 @@ mod tests {
         ]);
         let names: Vec<_> = list.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Firefox", "mpv"]);
+        assert!(list.iter().all(|e| !e.known_player));
+        let spotify = dedupe(vec![app("Spotify Free", Some("spotify"))]);
+        assert!(spotify[0].known_player);
+        assert_eq!(
+            serde_json::to_string(&spotify[0]).unwrap(),
+            r#"{"name":"Spotify Free","binary":"spotify","knownPlayer":true}"#
+        );
     }
 
     fn pick(name: &str, binary: Option<&str>) -> AppPick {
@@ -1535,6 +1596,27 @@ mod tests {
         }
         assert!(ShareSpec::Tone { hz: 440.0 }.input().is_ok());
         assert!(ShareSpec::Everything.input().is_ok());
+    }
+
+    #[test]
+    fn whats_playing_starts_on_only_for_music_players() {
+        let apps = |picks: Vec<AppPick>| ShareSpec::Apps { apps: picks };
+        assert!(apps(vec![pick("Spotify", Some("spotify"))]).shows_playing());
+        // A name the player list does not know, with a binary it does.
+        assert!(apps(vec![pick("Spotify Premium", Some("spotify"))]).shows_playing());
+        assert!(apps(vec![pick("Music", None), pick("Cider", Some("cider"))]).shows_playing());
+        assert!(
+            !apps(vec![
+                pick("Spotify", None),
+                pick("Firefox", Some("firefox"))
+            ])
+            .shows_playing()
+        );
+        assert!(!apps(vec![pick("mpv", Some("mpv"))]).shows_playing());
+        assert!(!apps(vec![]).shows_playing());
+        assert!(!ShareSpec::Everything.shows_playing());
+        assert!(!ShareSpec::Device { device: None }.shows_playing());
+        assert!(!ShareSpec::Tone { hz: 440.0 }.shows_playing());
     }
 
     #[test]
@@ -1644,10 +1726,12 @@ mod tests {
             Arc::new(mosh_engine::handoff::System),
             mosh_engine::handoff::Journal::in_memory(),
         );
+        let watcher = crate::playing::start(&session);
         *state.0.lock().await = Some(Active {
             session: Arc::new(session),
             share_lock: Arc::default(),
             handoff: Arc::new(handoff),
+            watcher,
             tasks: Vec::new(),
             fetch: None,
         });

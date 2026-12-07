@@ -26,6 +26,10 @@
   let busy = $state(false);
   /** The user's pick, kept across tabs. Null follows the default. */
   let picked = $state<HandoffPolicy | null>(null);
+  /** "Show what's playing" as the user set it on this tab. Null follows the default, and a new
+   * tab starts from its own, so a switch turned on for a music player never carries over to
+   * "Everything". */
+  let showPicked = $state<boolean | null>(null);
 
   const picks = $derived(store.apps.filter((a) => checked.includes(a.name)).map((a) => ({ name: a.name, binary: a.binary })));
 
@@ -46,6 +50,12 @@
     : tab === "device" ? { kind: "device", device: device || null }
     : Number.isFinite(hz) && hz >= 20 && hz <= 20000 ? { kind: "tone", hz } : null,
   );
+
+  const hasPlayer = $derived(tab === "apps" || tab === "everything");
+  // On for an app share of music players only. A browser's or a video player's title is
+  // whatever its tab or file is called, and "Everything" could show any player.
+  const showDefault = $derived(tab === "apps" && picks.length > 0 && store.apps.filter((a) => checked.includes(a.name)).every((a) => a.knownPlayer));
+  const show = $derived(showPicked ?? showDefault);
 
   const support = $derived(store.handoffFor(tab));
   const canSilence = $derived(!!support && (support.pause || support.mute));
@@ -81,7 +91,7 @@
     busy = true;
     error = "";
     try {
-      await store.startShare(spec, label.trim() || defaultLabel, support ? handoff : null);
+      await store.startShare(spec, label.trim() || defaultLabel, support ? handoff : null, hasPlayer ? show : null);
       if (spec.kind === "apps" && store.settings.rememberShare) void store.saveSettings({ lastApps: picks.map((p) => p.name) }, false);
       onclose();
     } catch (err) {
@@ -101,7 +111,7 @@
 
     <div class="tabs" role="tablist" aria-label="What to share">
       {#each TABS as t (t.id)}
-        <button type="button" role="tab" id={`tab-${t.id}`} data-testid={`share-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="share-panel" onclick={() => { tab = t.id; error = ""; }}>{t.label}</button>
+        <button type="button" role="tab" id={`tab-${t.id}`} data-testid={`share-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="share-panel" onclick={() => { if (tab !== t.id) showPicked = null; tab = t.id; error = ""; }}>{t.label}</button>
       {/each}
     </div>
 
@@ -167,6 +177,20 @@
       </fieldset>
     {/if}
 
+    {#if hasPlayer}
+      <div class="show" data-testid="show-playing-choice">
+        <label>
+          <input type="checkbox" data-testid="show-playing-check" checked={show} aria-describedby="show-playing-help" onchange={(e) => (showPicked = e.currentTarget.checked)} />
+          <span>Show what's playing</span>
+        </label>
+        <p class="muted help" id="show-playing-help">
+          {tab === "everything"
+            ? "Friends see the title, artist and cover of the player that plays. Off by default: it could be a browser tab or a video."
+            : "Friends see the title, artist and cover from this app's player. On by default for music players."}{#if store.os === "macos"}{" macOS asks once whether AudioMosh may read the player."}{/if}
+        </p>
+      </div>
+    {/if}
+
     <label class="field"><span>Label</span>
       <input class="input" data-testid="share-label" maxlength="64" bind:value={label} oninput={() => (touched = true)} />
     </label>
@@ -208,4 +232,8 @@
   .handoff input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 0; flex: none; }
   .handoff .reason { font-size: 12px; margin-left: auto; text-align: right; }
   .handoff .help { font-size: 12px; margin-top: 2px; }
+  .show { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .show label { display: flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; font-weight: 500; font-size: 13px; }
+  .show input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 0; flex: none; }
+  .show .help { font-size: 12px; }
 </style>

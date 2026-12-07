@@ -12,9 +12,9 @@ A member shares Spotify, Apple Music or Cider, and the room hears it. Nobody can
 
 ## What the user sees
 
-- The stage card shows the song of the share on stage: small art, the title in place of the share's label, and the artist beside the owner. The stage control bar names the song too. With no song, both look as they do today.
+- The stage card shows the song of the share on stage: small art, the title in place of the share's label, and the artist beside the owner. The stage control bar shows the share's label beside the song, since the title took the label's place, and its volume slider names the song. With no song, both look as they do today. A queued track keeps its own title.
 - The share sheet has a switch, **Show what's playing**, for an app share and for "Everything". It is on by default for an app share whose apps are all known music players (Spotify, Music, iTunes, Cider), and off by default for everything else, a whole-output share included: a browser or a video player shows whatever its tab or file is called. Input devices and the test tone have no player and show no switch.
-- Each live share in "Your audio" keeps the switch, so it can change while sharing. Turning it off clears the song for the room at once (within the 2 s limit below).
+- Each live share in "Your audio" keeps the switch, so it can change while sharing, and shows the song the room sees for it. Turning it off clears the song for the room at once (within the 2 s limit below).
 - Nothing goes to Discord. The Rich Presence strings stay constant, as #41 decided.
 
 ## The wire
@@ -111,12 +111,14 @@ The rule that matters is the last one in the problem: never report a player the 
 - `mosh-engine` on loopback (`tests/playing.rs`): a song reaches every member with its art and clears, the host's own song reaches guests, one change per 2 s with the last one landing, unpublishing and leaving clear at once, a late joiner gets every song, songs for unlisted or queue shares are dropped, an over-limit song ends the sender's session, a flood of songs never holds up the guest's intents or its leaving and the last song still lands, a waiting song never lands on a later share with the same id, nor a song said after its share stopped, and a new host hears every song again (a new allocation, not the old entry).
 - The readers (`mosh_audio::playing`): metadata to a song, art URLs to files or `https`, art files within their cap (a FIFO refused without blocking), Spotify's and Music's AppleScript answers and `«data …»` art, which players an app or everything share asks on macOS, Windows AUMID matching, and the `osascript` runner's timeout and output cap (against `/bin/sh`). These run on every OS. The Linux reader against two fake MPRIS players on a private D-Bus daemon: the shared one's song, a track change, a pause, and the other one never. `live_reads_what_this_machine_plays` is `#[ignore]`, reads the real players and plays no sound.
 - The watcher (`mosh_engine::playing`): a song said once and again on each change, nothing read with the switch off and a clear at once when it goes off, a read or art in flight dropped then, art encoded once per track, `https` art fetched once and failing art left out, a failed read keeping what shows, a busy room hearing it later, text cleaned to the room's rules, and untrack. The art pipeline: scaling, quality steps for art that will not fit, non-images and huge images refused, the receiver's re-encode taking only small JPEGs, and only plain `https` URLs fetched. `tests/watching.rs` runs a watcher over a fake player into a loopback room: art reaches every member as a 128 × 128 JPEG, and the song follows the track and the switch.
+- The app (`app/src-tauri/src/playing.rs`, `commands.rs`): a song reaches the page with its art decoded and encoded again as a `data:` URL, art that is not a small JPEG left out, only changed songs encoded again, the switch's default for each kind of share, and `knownPlayer` in the app list. The share sheet's switch follows the picked apps and starts over on each tab.
+- Journey D of the verify skill, in CI's proof gallery: mpv with mpv-mpris plays two tagged tracks, silent and into the null sink. The app shares mpv, turns the switch on in the share sheet (it starts off for mpv) and puts it on stage. The stage card shows the title, artist and 128 × 128 art, follows a track change, and clears when the switch goes off, and a `mosh join` guest prints both songs and the clear.
 
 ## What ships and what follows
 
 1. `feat(room)`: this document, `mosh_core::playing`, the wire messages and `audiomosh/5`, the host's board and the guest's record, `Room::set_playing` and `Room::playing`.
 2. `feat(share)`: the readers, the art pipeline and the per-share watcher, and `mosh host --publish app:spotify --show-playing` to check it from a terminal. A member running `mosh join` prints each song the room shows.
-3. `feat(app)`: the stage card, the control bar and the switch.
+3. `feat(app)`: the stage card, the control bar, "Your audio" and the switch, `room://playing` with re-encoded art, and journey D.
 
 ## What the owner tests by hand
 
