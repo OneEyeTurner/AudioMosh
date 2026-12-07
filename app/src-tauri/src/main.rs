@@ -9,6 +9,7 @@ mod invite_link;
 mod invites;
 mod links;
 mod presence;
+mod recent;
 mod settings;
 mod tools;
 mod update;
@@ -36,6 +37,10 @@ macro_rules! handler {
             commands::host_room,
             commands::join_room,
             commands::join_invite,
+            commands::rejoin_room,
+            recent::recent_rooms,
+            recent::take_resume,
+            recent::prepare_restart,
             invite_link::pending_invite,
             invite_link::choose_invite,
             invite_link::forget_invite,
@@ -117,6 +122,7 @@ fn main() {
             app.manage(store);
             app.manage(tools::ManagedTools::open(app.handle()));
             handoff::setup(app.handle());
+            recent::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.
             let args: Vec<String> = std::env::args_os()
                 .map(|a| a.into_string().unwrap_or_default())

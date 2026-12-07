@@ -78,7 +78,7 @@ pub(crate) async fn dial(
         .context("timed out connecting to the host")?
     {
         Ok(conn) => conn,
-        Err(e) if other_version(&e) => bail!("the host runs another version of AudioMosh"),
+        Err(e) if other_version(&e) => return Err(OtherVersion.into()),
         Err(e) => return Err(anyhow::Error::new(e).context("could not connect to the host")),
     };
     let mut leave = LeaveOnDrop(Some(conn.clone()));
@@ -174,8 +174,24 @@ async fn why_closed(conn: &Connection) -> Option<anyhow::Error> {
     } else {
         return None;
     };
-    Some(anyhow!(text))
+    Some(anyhow::Error::new(HostClosed {
+        code: code.into_inner() as u32,
+        text,
+    }))
 }
+
+/// A host closed a join before its Welcome, with one of the codes that tell the person why.
+#[derive(Debug, thiserror::Error)]
+#[error("{text}")]
+pub(crate) struct HostClosed {
+    pub code: u32,
+    text: &'static str,
+}
+
+/// The host speaks another ALPN, so another version of AudioMosh.
+#[derive(Debug, thiserror::Error)]
+#[error("the host runs another version of AudioMosh")]
+pub(crate) struct OtherVersion;
 
 pub(crate) const MOVED_BEFORE_WELCOME: &str = "The host changed. Ask for a new link.";
 

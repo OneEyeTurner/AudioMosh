@@ -15,7 +15,7 @@ use crate::playing::{self, Playing};
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/5";
+pub const ALPN: &[u8] = b"audiomosh/6";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;

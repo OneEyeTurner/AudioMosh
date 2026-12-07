@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
+use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::wire::{
     MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
     MIN_TURN_MS, name_key, text_ok, valid_label, valid_name,
@@ -84,6 +84,8 @@ pub struct QueueEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RoomState {
+    /// Which room this is. A new room's host draws it; a host change keeps it.
+    pub id: RoomId,
     /// Increments by one on every change.
     pub epoch: u64,
     /// Increments by one on every host change.

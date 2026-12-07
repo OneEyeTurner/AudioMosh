@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
 use mosh_audio::control::Target;
 use mosh_audio::playback;
-use mosh_core::ids::{MemberIdx, PeerId, SourceId};
+use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
@@ -18,8 +18,8 @@ use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_l
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::{
-    Listen, NotListed, Output, Relays, Room, RoomEvent, Session, SourceInput, bind,
-    load_or_create_identity, parse_invite,
+    Contact, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session, SourceInput,
+    bind, load_or_create_identity, parse_invite,
 };
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
@@ -27,6 +27,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex, oneshot};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
+use crate::recent::{self, Recent, Visit};
 use crate::view::{KeyView, ModeName, RoomView, reject_text, room_view};
 
 pub(crate) const MAX_TEXT: usize = 256;
@@ -249,6 +250,7 @@ async fn enter(
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
     session.set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
     let room = room_view(&session.room().state().borrow(), me);
+    remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
     let mut tasks = forward(app, &session);
     tasks.push(handoff::forward(app, events));
@@ -298,7 +300,7 @@ pub async fn join_room(
     let name = self::name(&name)?;
     // A fixed message, so no part of the ticket, which carries the invite, reaches the UI.
     let parsed = parse_invite(&ticket).map_err(|e| e.to_string())?;
-    join(&app, &state, &joining, &parsed, name, output).await
+    join(&app, &state, &joining, Door::Ticket(&parsed), name, output).await
 }
 
 /// Joins with the invite a link brought, if `id` still names the pending one. The ticket never
@@ -315,7 +317,27 @@ pub async fn join_invite(
 ) -> Result<Joined, JoinFailed> {
     let name = self::name(&name)?;
     let ticket = crate::invite_link::ticket(&links, id)?;
-    join(&app, &state, &joining, &ticket, name, output).await
+    join(&app, &state, &joining, Door::Ticket(&ticket), name, output).await
+}
+
+/// Comes back to a recent room on this device's key, with no invite. A room that cannot take the
+/// device back leaves the list, and the error says why.
+#[tauri::command]
+pub async fn rejoin_room(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    joining: State<'_, Joining>,
+    recent: State<'_, Recent>,
+    room: String,
+    name: String,
+    output: Option<String>,
+) -> Result<Joined, JoinFailed> {
+    let name = self::name(&name)?;
+    let gone = || String::from("That room is no longer in your recent rooms.");
+    let id = recent::parse_room(&room).ok_or_else(gone)?;
+    let visit = recent.find(&room, recent::now_ms()).ok_or_else(gone)?;
+    let door = Door::Back(id, visit.contacts());
+    join(&app, &state, &joining, door, name, output).await
 }
 
 /// Stops the join that is connecting or knocking. The host drops the knock at once.
@@ -330,13 +352,19 @@ struct Knocking {
     device: String,
 }
 
+/// How a join gets in: through an invite, or back into a recent room on this device's key.
+enum Door<'a> {
+    Ticket(&'a mosh_engine::RoomTicket),
+    Back(RoomId, Vec<Contact>),
+}
+
 /// Connects, and knocks if the host asks first, without the room slot: Leave and Quit stay
 /// responsive through a 2-minute knock. The join takes the slot when the host welcomes it.
 async fn join(
     app: &AppHandle,
     state: &AppState,
     joining: &Joining,
-    ticket: &mosh_engine::RoomTicket,
+    door: Door<'_>,
     name: String,
     output: Option<String>,
 ) -> Result<Joined, JoinFailed> {
@@ -347,11 +375,23 @@ async fn join(
         return Err(String::from("You are already in a room.").into());
     }
     let endpoint = endpoint(app).await?;
-    let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
-    let on_knock = move || {
-        let _ = app.emit("room://knocking", Knocking { device });
+    let room = match door {
+        Door::Ticket(ticket) => {
+            let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
+            let on_knock = move || {
+                let _ = app.emit("room://knocking", Knocking { device });
+            };
+            join_or_cancel(endpoint, ticket, name, on_knock, cancelled).await?
+        }
+        Door::Back(id, contacts) => {
+            let back = Room::rejoin(endpoint, id, &contacts, name);
+            tokio::select! {
+                joined = back => joined.map_err(|e| rejoin_failed(app, id, e))?,
+                // Dropping the rejoin closes its endpoint.
+                _ = &mut cancelled => return Err(String::from(CANCELLED).into()),
+            }
+        }
     };
-    let room = join_or_cancel(endpoint, ticket, name, on_knock, cancelled).await?;
     // The slot stays locked while a room the user gave up on closes, so Quit, which takes the
     // lock next, waits for its goodbye.
     let mut slot = state.0.lock().await;
@@ -516,6 +556,25 @@ async fn join_or_cancel(
     }
 }
 
+/// A rejoin that cannot work later either takes the room off the list.
+fn rejoin_failed(app: &AppHandle, id: RoomId, e: RejoinError) -> JoinFailed {
+    app.state::<Recent>()
+        .after_rejoin(&recent::room_hex(id), &e);
+    let message = match &e {
+        RejoinError::Refused(r) => reject_text(r),
+        e => e.to_string(),
+    };
+    message.into()
+}
+
+/// Keeps the room `session` is in at the front of the recent rooms, as it is now.
+fn remember(app: &AppHandle, session: &Session) {
+    let room = session.room();
+    let now = recent::now_ms();
+    let visit = Visit::of(&room.state().borrow(), room.peer(), now);
+    app.state::<Recent>().remember(visit, now);
+}
+
 fn join_failed(e: anyhow::Error) -> JoinFailed {
     JoinFailed {
         knock_again: matches!(e.downcast_ref::<Reject>(), Some(Reject::KnockTimeout)),
@@ -597,10 +656,15 @@ pub async fn leave_room(
     end_for_everyone: Option<bool>,
 ) -> Res<()> {
     app.state::<Joining>().cancel();
-    if end_for_everyone == Some(true)
-        && let Some(a) = state.0.lock().await.as_ref()
-    {
-        a.session.room().end_on_leave(true);
+    if let Some(a) = state.0.lock().await.as_ref() {
+        let room = a.session.room();
+        if end_for_everyone == Some(true) {
+            room.end_on_leave(true);
+            let id = recent::room_hex(room.state().borrow().id);
+            app.state::<Recent>().forget(&id);
+        } else {
+            remember(&app, &a.session);
+        }
     }
     // The page goes to the lobby itself once this returns. An event here could arrive after the
     // page had entered a newer room, and send that room to the lobby.
@@ -620,6 +684,13 @@ async fn room_ended(app: &AppHandle, session: &Arc<Session>, reason: &'static st
         }
     };
     if let Some(a) = taken {
+        // A member the host removed has no way back in on its key.
+        if reason == "kicked" {
+            let id = recent::room_hex(a.session.room().state().borrow().id);
+            app.state::<Recent>().forget(&id);
+        } else {
+            remember(app, &a.session);
+        }
         let _ = app.emit("room://ended", Ended { reason, detail });
         // `close_active` aborts and awaits `a.tasks`, this task among them, so it runs on its own task.
         spawn(close_active(a));
@@ -646,6 +717,7 @@ struct HostChanged {
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
 /// over starts with none and makes its own from the header.
 fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
+    remember(app, session);
     let room = session.room();
     let (to, to_me) = {
         let s = room.state();

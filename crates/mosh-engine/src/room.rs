@@ -15,15 +15,17 @@ use anyhow::{Result, bail};
 use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
-use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::playing::{self, Playing, Shown};
-use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, join, move_host, promote};
+use mosh_core::room::{
+    Intent, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
+};
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::guest::{Connected, GuestEnd};
+use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion};
 use crate::host::{
     AWAY_GRACE, Actor, Clock, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
 };
@@ -35,6 +37,9 @@ const AUDIO_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 16;
 const CMD_QUEUE: usize = 256;
 const HOME_RELAY_WAIT: Duration = Duration::from_secs(5);
+/// How long a rejoin waits for one member to connect, and for its whole answer.
+const REJOIN_CONNECT: Duration = Duration::from_secs(5);
+const REJOIN_ANSWER: Duration = Duration::from_secs(10);
 /// How a member that could not find the room is told.
 const LOST: &str = "Lost the connection to the room.";
 /// The token a member brings when it follows the room to a new host, comes back after its
@@ -62,6 +67,98 @@ impl Drop for CloseOnDrop {
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
             rt.spawn(async move { endpoint.close().await });
+        }
+    }
+}
+
+/// A member of a room, as a device that left the room remembers it to come back: its key and
+/// where to dial it. Nothing in it lets anyone in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contact {
+    pub peer: PeerId,
+    pub addr: PeerAddr,
+}
+
+impl Contact {
+    /// Whom to try, in order, to get back into `state`: its host, then the line of succession.
+    pub fn of_room(state: &RoomState) -> Vec<Contact> {
+        let contact = |idx| {
+            state.members.get(&idx).map(|m| Contact {
+                peer: m.peer,
+                addr: m.addr.clone(),
+            })
+        };
+        std::iter::once(state.host)
+            .chain(succession(state))
+            .filter_map(contact)
+            .collect()
+    }
+}
+
+/// Why a [`Room::rejoin`] found no way back in.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RejoinError {
+    /// A host turned the join away, such as for a full room.
+    #[error("The host turned the rejoin away: {0}.")]
+    Refused(Reject),
+    /// A host closed on this device's key: it no longer lets the device in without an invite.
+    #[error("The host no longer lets this device in. Ask for a new link.")]
+    NotAdmitted,
+    /// Members answered, and none of them hosts the room.
+    #[error("The room has ended.")]
+    Ended,
+    /// A member answered on another version of AudioMosh.
+    #[error("The room runs another version of AudioMosh.")]
+    OtherVersion,
+    /// No member answered at all.
+    #[error("Could not reach anyone in the room.")]
+    Unreachable,
+}
+
+impl RejoinError {
+    /// Whether trying again later could work, so the room is worth remembering.
+    pub fn may_pass(&self) -> bool {
+        matches!(self, RejoinError::OtherVersion | RejoinError::Unreachable)
+    }
+}
+
+/// What the rejoin heard so far, the most telling answer first.
+#[derive(Default)]
+struct Heard {
+    refused: Option<Reject>,
+    not_admitted: bool,
+    version: bool,
+    answered: bool,
+}
+
+impl Heard {
+    fn note(&mut self, e: &anyhow::Error) {
+        if let Some(closed) = e.downcast_ref::<HostClosed>() {
+            self.answered = true;
+            self.not_admitted |= closed.code == crate::host::CLOSE_UNKNOWN_INVITE;
+        } else if e.downcast_ref::<OtherVersion>().is_some() {
+            self.version = true;
+        } else if let Some(r) = e.downcast_ref::<Reject>() {
+            self.answered = true;
+            if *r != Reject::NotHosting {
+                self.refused = Some(r.clone());
+            }
+        } else if guest::answer_of(e) == mosh_core::migrate::Answer::Refused {
+            self.answered = true;
+        }
+    }
+
+    fn error(self) -> RejoinError {
+        if let Some(r) = self.refused {
+            RejoinError::Refused(r)
+        } else if self.not_admitted {
+            RejoinError::NotAdmitted
+        } else if self.version {
+            RejoinError::OtherVersion
+        } else if self.answered {
+            RejoinError::Ended
+        } else {
+            RejoinError::Unreachable
         }
     }
 }
@@ -236,7 +333,10 @@ impl Room {
         vouched: impl IntoIterator<Item = PeerId>,
         clock: Clock,
     ) -> Result<Room> {
-        let mut state = RoomState::default();
+        let mut state = RoomState {
+            id: RoomId(rand::random()),
+            ..RoomState::default()
+        };
         let host = PeerId(*endpoint.id().as_bytes());
         // An invite without a relay only works on a LAN, so give the home relay a moment to
         // connect. A loopback-only endpoint (`Relays::Disabled`) has no relay to wait for.
@@ -273,6 +373,60 @@ impl Room {
         let (me, state) = (c.me, c.state.clone());
         let first = Next::Guest(c);
         Ok(Room::start(endpoint, name, me, state, first, wall_clock()))
+    }
+
+    /// Comes back to the room `id` on this device's key, with no invite: dials each contact in
+    /// turn and joins the first that hosts that room and lets the device in. The host decides by
+    /// its door list, as for any member that comes back. Dropping the future cancels the rejoin
+    /// and closes the endpoint.
+    pub async fn rejoin(
+        endpoint: Endpoint,
+        id: RoomId,
+        contacts: &[Contact],
+        name: String,
+    ) -> Result<Room, RejoinError> {
+        let closer = CloseOnDrop(Some(endpoint.clone()));
+        let own = PeerId(*endpoint.id().as_bytes());
+        let mut heard = Heard::default();
+        let mut tried = Vec::new();
+        for contact in contacts {
+            if contact.peer == own || tried.contains(&contact.peer) {
+                continue;
+            }
+            tried.push(contact.peer);
+            let Some(at) = addr::dial_addr(&endpoint, contact.peer, &contact.addr) else {
+                continue;
+            };
+            let dial = guest::dial(&endpoint, at, ON_KEY, name.clone(), REJOIN_CONNECT, None);
+            let c = match tokio::time::timeout(REJOIN_ANSWER, dial).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
+                    heard.note(&e);
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let hosts = c.state.members.get(&c.state.host).map(|m| m.peer);
+            let mine = c.state.members.get(&c.me).map(|m| m.peer);
+            if c.state.id != id || hosts != Some(contact.peer) || mine != Some(own) {
+                // Another room, or a state that does not add up: leave it at once.
+                heard.answered = true;
+                c.conn.close(crate::host::CLOSE_LEFT.into(), b"left");
+                continue;
+            }
+            let mut closer = closer;
+            closer.0 = None;
+            let (me, state) = (c.me, c.state.clone());
+            return Ok(Room::start(
+                endpoint,
+                name,
+                me,
+                state,
+                Next::Guest(c),
+                wall_clock(),
+            ));
+        }
+        Err(heard.error())
     }
 
     fn start(

@@ -4,6 +4,7 @@ import type { ToolsView, UpdateView } from "./youtube";
 import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
 import type { CopiedUi, GateUi, LinkSettings } from "./invites";
+import type { RecentRoom } from "./recent";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -148,6 +149,15 @@ export const joinInvite = (id: number, name: string, output: string | null) =>
   callJoin("join_invite", { id, name, output });
 /** Stops the join that is connecting or knocking. */
 export const cancelJoin = () => call<void>("cancel_join");
+/** Comes back to a recent room on this device's key. A room that cannot take it back leaves the
+ * list. */
+export const rejoinRoom = (room: string, name: string, output: string | null) =>
+  callJoin("rejoin_room", { room, name, output });
+export const recentRooms = () => call<RecentRoom[]>("recent_rooms");
+/** The room an update left to rejoin, once. */
+export const takeResume = () => call<RecentRoom | null>("take_resume");
+/** `on`: leave the room for the app the update starts to rejoin. Off: the install failed. */
+export const prepareRestart = (on: boolean) => call<void>("prepare_restart", { on });
 /** The host's invites. Rust puts the link on the clipboard and returns only what the toast says. */
 export const copyInvite = (settings: LinkSettings, fresh: boolean, discord: boolean) =>
   call<CopiedUi>("copy_invite", { settings, fresh, discord });

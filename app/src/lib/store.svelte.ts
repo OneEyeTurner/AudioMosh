@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Setting
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso } from "./notice";
+import type { RecentRoom } from "./recent";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -52,6 +53,8 @@ class RoomStore {
   #gateEvents = 0;
   /** Invite links the OS handed the app, without their tickets. */
   inbox = $state<InboxView>(EMPTY_INBOX);
+  /** Rooms this device can go back to on its key, the newest first. */
+  recent = $state<RecentRoom[]>([]);
   #inboxAt = 0;
   #lapseTimer: ReturnType<typeof setTimeout> | undefined;
   /** The connection to the host dropped, and the room is being looked for. */
@@ -222,7 +225,8 @@ class RoomStore {
     );
     void this.refreshOutputs();
     api.currentRoom().then((r) => {
-      if (!r || this.phase !== "lobby") return;
+      if (!r) return void this.#afterLaunch();
+      if (this.phase !== "lobby") return;
       this.listen = r.listen;
       if (r.listen.kind === "solo") this.soloPick = { member: r.listen.member, source: r.listen.source };
       this.volumes = Object.fromEntries(r.volumes.map((v) => [keyOf(v.member, v.source), v.gain]));
@@ -404,6 +408,25 @@ class RoomStore {
   }
 
   host = () => this.#enter((out) => api.hostRoom(this.name.trim(), out), true);
+  /** Goes back to a recent room. One that cannot take this device back leaves the list. */
+  async rejoin(room: string) {
+    const name = this.name.trim();
+    await this.#enter((out) => api.rejoinRoom(room, name, out), false);
+    if (this.phase === "lobby") await this.loadRecent();
+  }
+  async loadRecent() {
+    try {
+      this.recent = await api.recentRooms();
+    } catch (e) {
+      this.#fail(e);
+    }
+  }
+  /** Lists the recent rooms, and rejoins the room an update restarted the app out of. */
+  async #afterLaunch() {
+    await this.loadRecent();
+    const back = await api.takeResume().catch(() => null);
+    if (back && this.phase === "lobby") await this.rejoin(back.room);
+  }
   join(ticket: string) {
     const t = ticket.trim();
     if (!t) {
@@ -528,6 +551,7 @@ class RoomStore {
     this.lobbyDetail = detail;
     // A link opened during the room waited for this.
     void this.#loadInbox();
+    void this.loadRecent();
   }
 
   #reset() {
