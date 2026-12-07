@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{SourceId, StreamKey};
 use crate::room::RoomState;
-use crate::wire::{MAX_TITLE_CHARS, text_ok};
+use crate::wire::{MAX_TITLE_CHARS, name_key, text_ok};
 
 /// Album art, in bytes.
 pub const MAX_ART_BYTES: usize = 24 * 1024;
@@ -27,9 +27,9 @@ pub const MIN_GAP_MS: u64 = 2_000;
 /// What one share plays now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Playing {
-    /// 1 to 128 characters that pass `text_ok`.
+    /// Text that passes [`shows_text`].
     pub title: String,
-    /// Empty when the player names no artist, else 1 to 128 characters that pass `text_ok`.
+    /// Empty when the player names no artist, else text that passes [`shows_text`].
     pub artist: String,
     pub art: Option<Art>,
 }
@@ -44,12 +44,19 @@ impl fmt::Debug for Art {
     }
 }
 
+/// Whether `s` may be a song's title or artist: 1 to 128 characters that pass `text_ok`, with
+/// something visible in them, as a name needs. Spaces alone, or invisible characters such as
+/// joiners alone, would show an empty song.
+pub fn shows_text(s: &str) -> bool {
+    text_ok(s, MAX_TITLE_CHARS) && !name_key(s).is_empty()
+}
+
 /// Why a [`Playing`] is refused.
 pub fn check(p: &Playing) -> Result<(), &'static str> {
-    if !text_ok(&p.title, MAX_TITLE_CHARS) {
+    if !shows_text(&p.title) {
         return Err("bad title");
     }
-    if !p.artist.is_empty() && !text_ok(&p.artist, MAX_TITLE_CHARS) {
+    if !p.artist.is_empty() && !shows_text(&p.artist) {
         return Err("bad artist");
     }
     match &p.art {
@@ -69,11 +76,14 @@ pub fn may_carry(source: SourceId) -> bool {
 }
 
 /// The width and height of a JPEG whose markers have the shape every decoder reads, and only
-/// that shape: SOI, then only tables (DQT, DHT), restart intervals (DRI), application data
-/// (APPn) and comments around one frame and its scans, then EOI as the last two bytes. The frame
-/// is baseline (SOF0) or progressive (SOF2) with 8-bit samples and one or three components, and
-/// comes before the first scan. `None` for anything else: a URL, a path, another image format, a
-/// JPEG cut short, data after EOI, or a second frame or DNL that could change the size.
+/// that shape: SOI, then only tables (DQT, DHT), restart intervals (DRI) and the application
+/// segments a JPEG encoder writes, APP0 (JFIF) and APP14 (Adobe), around one frame and its scans,
+/// then EOI as the last two bytes. No other APPn segment and no comment, so no ICC profile, Exif
+/// or XMP rides along. What an APP0 or APP14 segment holds is not read; the receiver encodes the
+/// art again, so it never reaches the page. The frame is baseline (SOF0) or progressive (SOF2) with 8-bit
+/// samples and one or three components, and comes before the first scan. `None` for anything
+/// else: a URL, a path, another image format, a JPEG cut short, data after EOI, or a second
+/// frame or DNL that could change the size.
 ///
 /// This checks the markers, not the compressed data inside a scan. The receiver decodes the art
 /// with a [`MAX_ART_SIDE`] limit and re-encodes it before any image decoder of the platform sees
@@ -97,9 +107,10 @@ pub fn jpeg_size(b: &[u8]) -> Option<(u16, u16)> {
         at += 1;
         match marker {
             0xD9 => return (scanned && at == b.len()).then_some(size?),
-            // SOF0, SOF2, DHT, SOS, DQT, DRI, APPn and COM. Every other marker, among them the
-            // other frame types, DNL, a second SOI or a stray restart, ends the check.
-            0xC0 | 0xC2 | 0xC4 | 0xDA | 0xDB | 0xDD | 0xE0..=0xEF | 0xFE => {}
+            // SOF0, SOF2, DHT, SOS, DQT, DRI, APP0 and APP14. Every other marker, among them the
+            // other frame types, the other APPn, COM, DNL, a second SOI or a stray restart, ends
+            // the check.
+            0xC0 | 0xC2 | 0xC4 | 0xDA | 0xDB | 0xDD | 0xE0 | 0xEE => {}
             _ => return None,
         }
         let len = usize::from(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]));
@@ -287,10 +298,10 @@ mod tests {
         assert_eq!(check(&p), Err("art too wide"));
         p.art = Some(Art(jpeg(0xC0, 64, 129, 3)));
         assert_eq!(check(&p), Err("art too wide"));
-        // Padding in an APP segment keeps the structure valid but crosses the byte limit.
+        // Padding in an APP0 segment keeps the structure valid but crosses the byte limit.
         let mut big = jpeg(0xC0, 64, 64, 3);
         let pad = MAX_ART_BYTES - big.len() + 1 - 4;
-        let mut seg = vec![0xFF, 0xE1];
+        let mut seg = vec![0xFF, 0xE0];
         seg.extend((pad as u16 + 2).to_be_bytes());
         seg.extend(vec![0u8; pad]);
         big.splice(2..2, seg);
@@ -429,8 +440,32 @@ mod tests {
         more.extend([
             0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x77,
         ]);
-        more.extend([0xFF, 0xFE, 0x00, 0x03, b'x']);
         assert_eq!(jpeg_size(&before_eoi(&good, &more)), Some((16, 16)));
+    }
+
+    #[test]
+    fn only_the_application_segments_an_encoder_writes_pass() {
+        let good = jpeg(0xC0, 16, 16, 3);
+        let jfif = [0xFF, 0xE0, 0x00, 0x07, b'J', b'F', b'I', b'F', 0];
+        let adobe = [0xFF, 0xEE, 0x00, 0x07, b'A', b'd', b'o', b'b', b'e'];
+        for seg in [&jfif[..], &adobe[..]] {
+            let mut b = good.clone();
+            b.splice(2..2, seg.iter().copied());
+            assert_eq!(jpeg_size(&b), Some((16, 16)), "{:#x}", seg[1]);
+        }
+        // Exif (APP1), ICC and XMP (APP1, APP2), any other APPn, and a comment can carry text, a
+        // URL or a profile the room never needs.
+        for m in [0xE1, 0xE2, 0xED, 0xEF, 0xFE] {
+            let seg = [0xFF, m, 0x00, 0x06, b'h', b't', b't', b'p'];
+            let mut b = good.clone();
+            b.splice(2..2, seg);
+            assert_eq!(jpeg_size(&b), None, "{m:#x} before the frame");
+            assert_eq!(
+                jpeg_size(&before_eoi(&good, &seg)),
+                None,
+                "{m:#x} after the scan"
+            );
+        }
     }
 
     #[test]
@@ -450,6 +485,26 @@ mod tests {
         assert_eq!(check(&p), Err("bad artist"));
         p.artist = "שלום".into();
         assert_eq!(check(&p), Ok(()));
+    }
+
+    #[test]
+    fn a_title_or_artist_needs_something_visible() {
+        for blank in [
+            " ",
+            " \u{3000} ",
+            "\u{200D}",
+            "\u{200B}\u{FE0F}",
+            " \u{2060} ",
+        ] {
+            assert_eq!(check(&playing(blank)), Err("bad title"), "{blank:?}");
+            let mut p = playing("Song");
+            p.artist = blank.into();
+            assert_eq!(check(&p), Err("bad artist"), "{blank:?}");
+            assert!(!shows_text(blank));
+        }
+        // Joiners stay allowed inside visible text: emoji and Persian need them.
+        assert_eq!(check(&playing("\u{1F469}\u{200D}\u{1F3A4}")), Ok(()));
+        assert!(shows_text("می\u{200C}خواهم"));
     }
 
     fn key(m: u8, s: u8) -> StreamKey {

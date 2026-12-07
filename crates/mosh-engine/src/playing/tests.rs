@@ -325,6 +325,29 @@ async fn text_is_cleaned_to_the_rooms_rules() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn invisible_text_never_reaches_the_room() {
+    let (fake, room, w) = setup();
+    // An artist of joiners alone is left out, and the song still shows.
+    *fake.now.lock().unwrap() = Some(Found {
+        title: "Song".into(),
+        artist: "\u{200B}\u{200D}".into(),
+        art: None,
+    });
+    w.track(SourceId(1), spotify(), true);
+    until(|| room.titles().len() == 1).await;
+    let p = room.last().flatten().unwrap();
+    assert_eq!((p.title.as_str(), p.artist.as_str()), ("Song", ""));
+    // A title of joiners alone shows nothing, as the room would refuse it.
+    *fake.now.lock().unwrap() = Some(Found {
+        title: "\u{2060}\u{200D}".into(),
+        artist: "Ann".into(),
+        art: None,
+    });
+    until(|| room.titles().len() == 2).await;
+    assert_eq!(room.last(), Some(None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn untrack_stops_reading_and_track_replaces() {
     let (fake, room, w) = setup();
     fake.play("One", None);

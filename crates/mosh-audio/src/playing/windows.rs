@@ -19,7 +19,9 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFOR
 use windows::core::{Owned, PWSTR};
 
 use super::aumid::{self, Ident};
-use super::{ArtRef, Found, MAX_ART_SOURCE, Meta, PlayingError, Target, found};
+use super::{
+    Answer, ArtRef, Found, MAX_ART_SOURCE, Meta, PlayingError, Target, first_playing, found,
+};
 use crate::capture::{self, AppMatch};
 
 fn backend(e: windows::core::Error) -> PlayingError {
@@ -75,47 +77,51 @@ fn on_mta(target: &Target, procs: &[Ident]) -> Result<Option<Found>, PlayingErro
         .join()
         .map_err(backend)?;
     let sessions = manager.GetSessions().map_err(backend)?;
-    for i in 0..sessions.Size().map_err(backend)? {
-        let Ok(session) = sessions.GetAt(i) else {
-            continue;
-        };
-        let Ok(id) = session.SourceAppUserModelId() else {
-            continue;
-        };
-        if !aumid::wanted(target, &id.to_string_lossy(), procs) {
-            continue;
-        }
-        if let Some(song) = song(&session) {
-            return Ok(Some(song));
-        }
+    // A session that does not say which app it is cannot be told to be the share's.
+    let shared = (0..sessions.Size().map_err(backend)?).filter_map(|i| {
+        let session = sessions.GetAt(i).ok()?;
+        let id = session.SourceAppUserModelId().ok()?;
+        aumid::wanted(target, &id.to_string_lossy(), procs).then(|| ask(&session))
+    });
+    first_playing(shared)
+}
+
+/// How the session answers: its song while it plays. A call that fails is a failed answer, so
+/// a busy player does not clear what shows.
+fn ask(session: &Session) -> Answer {
+    match song(session) {
+        Ok(Some(song)) => Answer::Song(song),
+        Ok(None) => Answer::Quiet,
+        Err(e) => Answer::Failed(format!("media controls: {e}")),
     }
-    Ok(None)
 }
 
 /// The session's song while it plays.
-fn song(session: &Session) -> Option<Found> {
-    let status = session.GetPlaybackInfo().ok()?.PlaybackStatus().ok()?;
+fn song(session: &Session) -> windows::core::Result<Option<Found>> {
+    let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
     if status != Status::Playing {
-        return None;
+        return Ok(None);
     }
-    let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let props = session.TryGetMediaPropertiesAsync()?.join()?;
     let text = |s: windows::core::Result<windows::core::HSTRING>| {
         s.ok()
             .map(|s| s.to_string_lossy())
             .filter(|s| !s.is_empty())
     };
     let artist = text(props.Artist()).or_else(|| text(props.AlbumArtist()));
-    let mut song = found(Meta {
+    let Some(mut song) = found(Meta {
         title: text(props.Title()),
         artists: artist.into_iter().collect(),
         art_url: None,
-    })?;
+    }) else {
+        return Ok(None);
+    };
     song.art = props
         .Thumbnail()
         .ok()
         .and_then(|t| thumbnail(&t))
         .map(ArtRef::Bytes);
-    Some(song)
+    Ok(Some(song))
 }
 
 fn thumbnail(t: &windows::Storage::Streams::IRandomAccessStreamReference) -> Option<Vec<u8>> {
