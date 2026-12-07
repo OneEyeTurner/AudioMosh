@@ -4,10 +4,11 @@
 //!
 //! The invite is labelled [`DISCORD_LABEL`], a label no link from the invite panel may take, so
 //! the app knows it and never lets it lose its approval. It admits new people for 15 minutes and
-//! a fresh one replaces it after 10. Once the host's gate lists the fresh one, the old one is
-//! turned off, so only the code Discord shows works. Turning the setting off, turning presence
-//! off and losing the host role turn every Discord invite off at once, with the knocks waiting on
-//! any of them.
+//! a fresh one replaces it after 10. Once the host's gate lists the fresh one, the old one
+//! expires at once, so only the code Discord shows admits anyone new. A friend the old one let in
+//! still gets back in on its key, and a knock waiting on it still waits for the host. Turning the
+//! setting off, turning presence off and losing the host role turn every Discord invite off at
+//! once, with the knocks waiting on any of them.
 
 use mosh_core::invite::{InviteId, InviteInfo, InvitePolicy, InviteStatus, Knock};
 
@@ -45,7 +46,8 @@ pub enum Step {
     /// Take the code away, and turn off these Discord invites: those that still admit people,
     /// and those a knock still waits on.
     Withdraw(Vec<InviteId>),
-    /// Keep the code, and turn off these older Discord invites, so only the shown one is live.
+    /// Keep the code, and make these older Discord invites expire now, so only the shown one
+    /// admits anyone new.
     Retire(Vec<InviteId>),
     /// Nothing until something changes, or until this time, to rotate.
     Wait(Option<u64>),
@@ -204,7 +206,7 @@ mod tests {
             Step::Retire(vec![InviteId(1)])
         );
         let retired = [
-            discord(1, InviteStatus::Revoked),
+            discord(1, InviteStatus::Expired),
             discord(2, InviteStatus::Live),
             invite(3, Some("Raid"), InviteStatus::Live),
         ];

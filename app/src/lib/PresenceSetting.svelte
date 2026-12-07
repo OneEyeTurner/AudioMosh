@@ -29,7 +29,7 @@
   <span>
     <span class="setting-label">Let Discord friends ask to join</span>
     <span class="help">While you host, your profile gets an Ask to Join button, which anyone who can see your activity may use. Everyone who uses it knocks, and you choose Admit or Deny. Turning this off takes the button away at once.</span>
-    <span class="help">The button hands out this computer's AudioMosh ID, which is the same in every room you host. Anyone who uses it can recognize this computer later, even if you deny them, and while you host they can find its relay server and may learn its IP address.</span>
+    <span class="help">The button hands out this computer's AudioMosh ID, which is the same in every room you host. Anyone who uses it can recognize this computer later, even if you deny them, and whenever AudioMosh is in a room, hosting or not, they can find its relay server and may learn its IP address.</span>
   </span>
 </label>
 

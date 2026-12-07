@@ -483,6 +483,21 @@ impl Gate {
         self.take_knocks(|k| k.invite == id)
     }
 
+    /// Makes `id` expire at `now_ms`, unless it expires sooner, for an invite that a fresh one
+    /// replaces. As with any expiry, it admits no one new, a device the host vouched for that
+    /// came through it still gets back in on its key, and a knock already waiting on it waits
+    /// for the host's answer. [`Gate::revoke`] would forget the device and refuse the knock.
+    /// Returns whether the invite exists.
+    pub fn retire(&mut self, id: InviteId, now_ms: u64) -> bool {
+        let now = self.advance(now_ms);
+        let Some(r) = self.records.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        let left = now.saturating_sub(r.created_ms);
+        r.policy.ttl_ms = Some(r.policy.ttl_ms.map_or(left, |t| t.min(left)));
+        true
+    }
+
     /// [`Gate::revoke`] for every invite. Every admitted device not among `members` is
     /// forgotten.
     pub fn revoke_all(&mut self, members: &[PeerId]) -> Vec<Knock> {

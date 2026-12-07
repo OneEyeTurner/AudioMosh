@@ -201,6 +201,7 @@ pub(crate) enum HostCmd {
         reply: oneshot::Sender<Option<RoomTicket>>,
     },
     Revoke(InviteId),
+    Retire(InviteId),
     RevokeAll,
     SetApproval {
         id: InviteId,
@@ -732,6 +733,10 @@ impl Actor {
                 for k in self.gate.revoke(id, &members) {
                     self.answer_knock(k.id, Answer::Rejected(Reject::InviteRevoked));
                 }
+                self.gate_dirty = true;
+            }
+            HostCmd::Retire(id) => {
+                self.gate.retire(id, (self.clock)());
                 self.gate_dirty = true;
             }
             HostCmd::RevokeAll => {

@@ -95,6 +95,8 @@ The host can revoke one invite, or all of them. A revoked invite admits no new p
 
 Revoking also forgets the devices that invite admitted and that are not in the room right now, so they cannot come back on their keys (decision 6). Without this, someone with a leaked open link could join and leave with many fresh keys while the link is live, and come back with each one after the host turned the link off. Turning off all links forgets every admitted device that is not in the room.
 
+The app can also retire an invite (`Gate::retire`), which makes it expire now. Like any expiry, it admits no one new but keeps the devices the host vouched for and the knocks still waiting. The Discord Ask to Join follower retires the code it replaced, so a friend let in through an old code still gets back in on their key.
+
 ### 4. Host approval, on by default
 
 An invite can require approval. A guest who arrives through such an invite does not join. The host answers its `Hello` with `Knocking`, and the guest waits. The host's UI shows a card: the guest's name, a short fingerprint of its device key, which link it used, and whether this device was kicked earlier in this room. The host clicks **Admit** or **Deny**, or **Turn off this link**, which revokes the invite and drops every knock from it.
