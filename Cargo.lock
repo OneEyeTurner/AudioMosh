@@ -418,6 +418,7 @@ name = "audiomosh-app"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "iroh",
  "mosh-audio",
  "mosh-core",
  "mosh-engine",

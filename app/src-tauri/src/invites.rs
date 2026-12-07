@@ -55,12 +55,33 @@ impl LinkSettings {
                 "A label is at most {MAX_LABEL_CHARS} characters, with no control characters."
             ));
         }
+        if crate::presence::offer::is_discord_label(label) {
+            return Err(
+                "The label Discord is kept for Discord's Ask to Join. Pick another.".into(),
+            );
+        }
         let policy = InvitePolicy {
             ttl_ms,
             max_uses: self.one_person.then_some(1),
             approval: self.approval,
+            always_ask: false,
         };
         Ok((policy, (!label.is_empty()).then(|| label.to_owned())))
+    }
+}
+
+/// Refuses `what` on the invite `id` if it is the one Discord shows: it always asks the host
+/// first, and its code is only for Discord.
+pub fn not_discord(view: &GateView, id: u32, what: &str) -> Res<()> {
+    let discord = view
+        .invites
+        .iter()
+        .any(|i| i.id.0 == id && crate::presence::offer::is_discord(i));
+    match discord {
+        true => Err(format!(
+            "Discord's invite can't {what}. Turn off \"Let Discord friends ask to join\" instead."
+        )),
+        false => Ok(()),
     }
 }
 
@@ -119,7 +140,7 @@ pub fn gate_ui(view: &GateView, members: &[&str]) -> GateUi {
     let invites = view
         .invites
         .iter()
-        .filter(|i| i.status == InviteStatus::Live)
+        .filter(|i| i.status == InviteStatus::Live && !crate::presence::offer::is_discord(i))
         .map(|i| InviteUi {
             id: i.id.0,
             label: i.label.clone(),
@@ -565,6 +586,7 @@ pub async fn copy_invite_again(
 ) -> Res<CopiedView> {
     let session = hosted(&state).await?;
     let room = session.room();
+    not_discord(&room.gate_watch().borrow(), id, "be copied")?;
     let ticket = room
         .invite_link(InviteId(id))
         .await
@@ -596,6 +618,11 @@ pub async fn revoke_all_invites(state: State<'_, AppState>) -> Res<()> {
 #[tauri::command]
 pub async fn set_invite_approval(state: State<'_, AppState>, id: u32, approval: bool) -> Res<()> {
     let session = hosted(&state).await?;
+    not_discord(
+        &session.room().gate_watch().borrow(),
+        id,
+        "skip your approval",
+    )?;
     session
         .room()
         .set_invite_approval(InviteId(id), approval)
@@ -689,6 +716,40 @@ mod tests {
         assert!(settings(None, &"x".repeat(41)).policy().is_err());
         assert!(settings(None, &"x".repeat(40)).policy().is_ok());
         assert!(settings(None, "a\nb").policy().is_err());
+    }
+
+    #[test]
+    fn the_discord_label_is_kept_for_discords_invite() {
+        for l in ["Discord", " discord ", "DISCORD"] {
+            let e = settings(None, l).policy().unwrap_err();
+            assert!(e.contains("Discord"), "{e}");
+        }
+        assert!(settings(None, "Discord pals").policy().is_ok());
+    }
+
+    #[test]
+    fn the_panel_never_lists_or_loosens_discords_invite() {
+        let view = GateView {
+            invites: vec![
+                invite(1, Some("Discord"), InviteStatus::Live, true),
+                invite(3, Some("Raid"), InviteStatus::Live, true),
+            ],
+            knocks: vec![knock(5, "Ada", 1, false)],
+            known: vec![],
+            hosting: true,
+        };
+        let ui = gate_ui(&view, &[]);
+        let ids: Vec<_> = ui.invites.iter().map(|i| i.id).collect();
+        assert_eq!(ids, [3]);
+        // A friend from Discord still knocks, and the card says so.
+        assert_eq!(ui.knocks[0].invite_label.as_deref(), Some("Discord"));
+        assert!(not_discord(&view, 3, "copy").is_ok());
+        assert!(
+            not_discord(&view, 9, "copy").is_ok(),
+            "unknown ids are the room's to refuse"
+        );
+        let e = not_discord(&view, 1, "copy").unwrap_err();
+        assert!(e.contains("Discord"), "{e}");
     }
 
     fn ticket() -> RoomTicket {

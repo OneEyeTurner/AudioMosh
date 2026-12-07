@@ -27,6 +27,9 @@ export interface Settings {
   textSize: TextSize;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
+  /** Let Discord friends ask to join, through an invite that always asks the host first. Only
+   * while `discordPresence` is on. Off by default. */
+  discordJoin: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -42,6 +45,7 @@ export const DEFAULT_SETTINGS: Settings = {
   motion: "system",
   textSize: "normal",
   discordPresence: false,
+  discordJoin: false,
 };
 
 export const MAX_VOLUME = 200;

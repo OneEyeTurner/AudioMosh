@@ -34,6 +34,8 @@ pub const SCHEME: &str = "audiomosh";
 pub const DEV_SCHEME: &str = "audiomosh-dev";
 /// The longest wrapper around a ticket that the parser accepts, measured on top of it.
 const MAX_WRAPPER_CHARS: usize = 512;
+/// The longest join code. Discord keeps a join secret of at most 128 bytes.
+pub const MAX_JOIN_CODE_CHARS: usize = 128;
 
 #[derive(Clone)]
 pub struct RoomTicket {
@@ -82,6 +84,16 @@ impl RoomTicket {
             ticket = wider;
         }
         ticket
+    }
+
+    /// The join code a host hands Discord as its join secret: this ticket with no addresses, so
+    /// no IP address or relay goes to Discord, and the friend's app finds the host by its id.
+    pub fn join_code(&self) -> String {
+        RoomTicket {
+            addr: EndpointAddr::from_parts(self.addr.id, None),
+            invite: self.invite,
+        }
+        .to_string()
     }
 
     /// The link to post in Discord. `dev` makes the page open AudioMosh Dev.
@@ -159,6 +171,19 @@ pub fn parse_invite(input: &str) -> Result<RoomTicket, InviteParseError> {
     s.parse()
 }
 
+/// Reads a join code that Discord handed back: a bare ticket with no addresses, in either case,
+/// at most [`MAX_JOIN_CODE_CHARS`]. Nothing around it is accepted, not even spaces.
+pub fn parse_join_code(code: &str) -> Result<RoomTicket, InviteParseError> {
+    if code.len() > MAX_JOIN_CODE_CHARS {
+        return Err(InviteParseError::Invalid);
+    }
+    let ticket: RoomTicket = code.parse()?;
+    if !ticket.addr.addrs.is_empty() {
+        return Err(InviteParseError::Invalid);
+    }
+    Ok(ticket)
+}
+
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
@@ -219,6 +244,40 @@ mod tests {
     fn encode(addr: &EndpointAddr) -> String {
         let body = postcard::to_stdvec(&(addr, InviteToken([1; 16]))).unwrap();
         format!("mosh2{}", BASE32_NOPAD.encode(&body).to_lowercase())
+    }
+
+    #[test]
+    fn a_join_code_is_the_ticket_without_addresses_and_fits_discord() {
+        let t = ticket();
+        let code = t.join_code();
+        assert!(code.starts_with("mosh2"));
+        assert!(code.len() <= MAX_JOIN_CODE_CHARS, "{} chars", code.len());
+        let back = parse_join_code(&code).unwrap();
+        assert_eq!(back.addr.id, t.addr.id);
+        assert!(back.addr.addrs.is_empty(), "no address goes to Discord");
+        assert_eq!(back.invite, t.invite);
+        let upper = parse_join_code(&code.to_uppercase()).unwrap();
+        assert_eq!(upper.invite, t.invite, "either case parses");
+    }
+
+    #[test]
+    fn a_join_code_with_addresses_or_anything_around_it_is_refused() {
+        let code = ticket().join_code();
+        let bad = [
+            ticket().to_string(),
+            format!("audiomosh://join/{code}"),
+            format!("{JOIN_PAGE}#{code}"),
+            format!(" {code}"),
+            format!("{code}\n"),
+            format!("{code}a"),
+            format!("mosh1{}", &code[5..]),
+            String::new(),
+            "a".repeat(MAX_JOIN_CODE_CHARS + 1),
+            format!("mosh2{}", "a".repeat(MAX_JOIN_CODE_CHARS)),
+        ];
+        for s in bad {
+            assert!(parse_join_code(&s).is_err(), "accepted {} chars", s.len());
+        }
     }
 
     #[test]
@@ -379,6 +438,7 @@ mod tests {
         #[test]
         fn parsing_never_panics(input in "\\PC{0,1600}") {
             let _ = parse_invite(&input);
+            let _ = parse_join_code(&input);
         }
 
         #[test]

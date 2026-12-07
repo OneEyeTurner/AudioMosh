@@ -82,6 +82,9 @@ pub struct Settings {
     pub text_size: TextSize,
     /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
     pub discord_presence: bool,
+    /// Whether a host lets Discord friends ask to join, through an ask-first invite. Only while
+    /// `discord_presence` is on.
+    pub discord_join: bool,
 }
 
 impl Default for Settings {
@@ -99,6 +102,7 @@ impl Default for Settings {
             motion: Motion::default(),
             text_size: TextSize::default(),
             discord_presence: false,
+            discord_join: false,
         }
     }
 }
@@ -199,6 +203,7 @@ pub fn parse(text: &str) -> Option<Settings> {
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
         discord_presence: field(&obj, "discordPresence", |_: &bool| true)
             .unwrap_or(d.discord_presence),
+        discord_join: field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
     })
 }
 
@@ -383,7 +388,7 @@ pub async fn set_settings(
 ) -> Res<Settings> {
     let saved = store.set(settings)?;
     crate::commands::apply_default_gain(&app);
-    crate::presence::show(&app, saved.discord_presence);
+    crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
 
@@ -391,7 +396,7 @@ pub async fn set_settings(
 pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> Res<Settings> {
     let saved = store.set(Settings::default())?;
     crate::commands::apply_default_gain(&app);
-    crate::presence::show(&app, saved.discord_presence);
+    crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
 
@@ -426,6 +431,7 @@ mod tests {
             motion: Motion::Reduce,
             text_size: TextSize::Large,
             discord_presence: true,
+            discord_join: true,
         }
     }
 
@@ -447,6 +453,17 @@ mod tests {
     }
 
     #[test]
+    fn letting_discord_friends_ask_is_off_until_turned_on() {
+        assert!(!Settings::default().discord_join);
+        assert!(
+            parse(r#"{"discordPresence":true,"discordJoin":true}"#)
+                .unwrap()
+                .discord_join
+        );
+        assert!(!parse(r#"{"discordJoin":"yes"}"#).unwrap().discord_join);
+    }
+
+    #[test]
     fn unknown_fields_are_ignored() {
         let s = parse(r#"{"name":"Ada","discord":true,"future":{"x":1}}"#).unwrap();
         assert_eq!(s.name, "Ada");
@@ -465,7 +482,8 @@ mod tests {
             "accent": 7,
             "motion": null,
             "textSize": "huge",
-            "discordPresence": "on"
+            "discordPresence": "on",
+            "discordJoin": 1
         }"#;
         let mut s = parse(bad).unwrap();
         // rememberShare fell back to true, so lastApps is read, and it is missing.

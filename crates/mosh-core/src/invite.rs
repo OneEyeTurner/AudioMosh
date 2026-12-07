@@ -99,6 +99,9 @@ pub struct InvitePolicy {
     pub max_uses: Option<u16>,
     /// A guest waits until the host admits it, unless its device is known.
     pub approval: bool,
+    /// With `approval`, known devices wait too. Host-local, never on the wire: the invite
+    /// Discord shows sets it, so every guest through it meets the host's Admit.
+    pub always_ask: bool,
 }
 
 impl InvitePolicy {
@@ -107,6 +110,7 @@ impl InvitePolicy {
         ttl_ms: None,
         max_uses: None,
         approval: false,
+        always_ask: false,
     };
 }
 
@@ -529,7 +533,8 @@ impl Gate {
         if self.is_denied(&peer, now) {
             return Err(Refusal::NotAdmitted);
         }
-        if self.kicked.contains(&peer) || (r.policy.approval && !self.known.contains(&peer)) {
+        let ask = r.policy.approval && (r.policy.always_ask || !self.known.contains(&peer));
+        if self.kicked.contains(&peer) || ask {
             Ok(Door::Knock(r.id))
         } else {
             Ok(Door::Join(r.id))

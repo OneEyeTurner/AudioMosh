@@ -70,6 +70,7 @@ async fn cli() -> Result<()> {
                 ttl_ms: invite_expires.map(|m| m * 60_000),
                 max_uses: invite_uses,
                 approval: false,
+                always_ask: false,
             };
             let (_, ticket) = room.invite(policy, None).await?;
             println!("ticket: {ticket}");

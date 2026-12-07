@@ -32,7 +32,7 @@
     "macOS": { "minimumSystemVersion": "11.0", "signingIdentity": "-", "hardenedRuntime": false }
   },
   "plugins": {
-    "deep-link": { "desktop": { "schemes": ["audiomosh"] } },
+    "deep-link": { "desktop": { "schemes": ["audiomosh", "discord-1579251998383939636"] } },
     "updater": {
       "endpoints": ["https://github.com/OneEyeTurner/AudioMosh/releases/latest/download/latest.json"],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVENDI4RDREODFFNkM2RTQKUldUa3h1YUJUWTFDN1kvTWZYaW9Nb1ZuTHFPNWV0TXU3RVN4SkZGTXY3WWdhaDF4NzhrYXQyeXAK",

@@ -27,7 +27,8 @@ pub use session::{
     Listen, NotListed, Output, Session, SessionStats, SourceInput, subscription_set,
 };
 pub use ticket::{
-    DEV_SCHEME, InviteParseError, JOIN_PAGE, MAX_TICKET_CHARS, RoomTicket, SCHEME, parse_invite,
+    DEV_SCHEME, InviteParseError, JOIN_PAGE, MAX_JOIN_CODE_CHARS, MAX_TICKET_CHARS, RoomTicket,
+    SCHEME, parse_invite, parse_join_code,
 };
 
 use std::time::Instant;
