@@ -5,10 +5,10 @@ use std::collections::HashMap;
 
 use zbus::zvariant::{OwnedValue, Value};
 
-use super::{Found, Meta, PlayingError, Target, found};
+use super::{Answer, Found, Meta, PlayingError, Target, first_playing, found};
 use crate::control::ControlError;
 use crate::control::linux::matched;
-use crate::control::linux::mpris::{Bus, Status, ZBus};
+use crate::control::linux::mpris::{Bus, Late, ZBus};
 use crate::control::players::PlayerInfo;
 
 fn backend(e: ControlError) -> PlayingError {
@@ -19,7 +19,7 @@ pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
     let bus = ZBus::session().map_err(backend)?;
     let all = bus.players().map_err(backend)?;
     let ours = matched(&all, target).map_err(backend)?;
-    Ok(now_playing(&bus, &ours))
+    now_playing(&bus, &ours)
 }
 
 /// MPRIS players hand art over by URL, never as bytes.
@@ -27,14 +27,26 @@ pub fn script_art(_bundle: &str) -> Result<Vec<u8>, PlayingError> {
     Err(PlayingError::Unsupported)
 }
 
-/// The song of the first of `players`, by bus name, that plays and names a title.
-fn now_playing(bus: &ZBus, players: &[&PlayerInfo]) -> Option<Found> {
+/// The song of the first of `players`, by bus name, that plays and names a title. When none
+/// does, an error if one did not answer in time or every one failed, as [`first_playing`] says.
+fn now_playing(bus: &ZBus, players: &[&PlayerInfo]) -> Result<Option<Found>, PlayingError> {
     let mut players = players.to_vec();
     players.sort_by(|a, b| a.name.cmp(&b.name));
-    players
-        .iter()
-        .filter(|p| bus.status(&p.name) == Some(Status::Playing))
-        .find_map(|p| found(meta(&bus.metadata(&p.name)?)))
+    first_playing(players.iter().map(|p| ask(bus, &p.name)))
+}
+
+fn ask(bus: &ZBus, name: &str) -> Answer {
+    match bus.player_property::<String>(name, "PlaybackStatus") {
+        Err(Late) => return Answer::Late,
+        Ok(Err(e)) => return Answer::Failed(e),
+        Ok(Ok(status)) if status != "Playing" => return Answer::Quiet,
+        Ok(Ok(_)) => {}
+    }
+    match bus.player_property::<HashMap<String, OwnedValue>>(name, "Metadata") {
+        Err(Late) => Answer::Late,
+        Ok(Err(e)) => Answer::Failed(e),
+        Ok(Ok(m)) => found(meta(&m)).map_or(Answer::Quiet, Answer::Song),
+    }
 }
 
 /// A value, out of the variant some players wrap it in.
@@ -180,7 +192,7 @@ mod tests {
             let shared: Vec<&PlayerInfo> = all.iter().filter(|p| p.name.ends_with("_a")).collect();
             assert_eq!(shared.len(), 1, "{all:?}");
 
-            let read = || now_playing(&bus, &shared);
+            let read = || now_playing(&bus, &shared).unwrap();
             assert_eq!(
                 read(),
                 Some(Found {
@@ -197,7 +209,68 @@ mod tests {
             // With both, the first by bus name wins.
             a.lock().unwrap().status = "Playing";
             let both: Vec<&PlayerInfo> = all.iter().collect();
-            assert_eq!(now_playing(&bus, &both).unwrap().title, "Two");
+            assert_eq!(now_playing(&bus, &both).unwrap().unwrap().title, "Two");
+        });
+    }
+
+    /// A player that never answers, or answers every property with an error.
+    enum Odd {
+        Late,
+        Refusing,
+    }
+
+    #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+    impl Odd {
+        #[zbus(property)]
+        async fn playback_status(&self) -> zbus::fdo::Result<String> {
+            match self {
+                Odd::Late => std::future::pending().await,
+                Odd::Refusing => Err(zbus::fdo::Error::Failed("no".into())),
+            }
+        }
+    }
+
+    fn serve_odd(address: &str, name: &str, odd: Odd) -> zbus::blocking::Connection {
+        zbus::blocking::connection::Builder::address(address)
+            .unwrap()
+            .name(name.to_owned())
+            .unwrap()
+            .serve_at(PATH, odd)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_player_that_does_not_answer_keeps_the_song_that_shows() {
+        let Some(daemon) = daemon() else {
+            return;
+        };
+        let address = daemon.address.clone();
+        on_thread(move || {
+            let a = Arc::new(Mutex::new(State {
+                status: "Paused",
+                title: "One",
+            }));
+            let _a = serve(&address, "org.mpris.MediaPlayer2.mosh_a", &a);
+            let _l = serve_odd(&address, "org.mpris.MediaPlayer2.mosh_l", Odd::Late);
+            let _r = serve_odd(&address, "org.mpris.MediaPlayer2.mosh_r", Odd::Refusing);
+            let bus = ZBus::at(&address).unwrap();
+            let all = bus.players().unwrap();
+            let these = |ends: &[&str]| -> Vec<&PlayerInfo> {
+                all.iter()
+                    .filter(|p| ends.iter().any(|e| p.name.ends_with(e)))
+                    .collect()
+            };
+
+            // A late player fails the read unless another one plays.
+            assert!(now_playing(&bus, &these(&["_a", "_l"])).is_err());
+            // Only failing players fail it too, but one that answered it does not play clears it.
+            assert!(now_playing(&bus, &these(&["_r"])).is_err());
+            assert_eq!(now_playing(&bus, &these(&["_a", "_r"])).unwrap(), None);
+            a.lock().unwrap().status = "Playing";
+            let song = now_playing(&bus, &these(&["_a", "_l", "_r"])).unwrap();
+            assert_eq!(song.unwrap().title, "One");
         });
     }
 }

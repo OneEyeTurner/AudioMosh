@@ -4,7 +4,6 @@
 //! Every call has a 1 s timeout, so a player that hangs cannot hold the hand-off, and connecting
 //! gives up after 2 s.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use zbus::blocking::fdo::DBusProxy;
@@ -185,9 +184,38 @@ impl ZBus {
             .ok()
     }
 
-    /// The player's `Metadata`, or `None` when it has none or does not answer.
-    pub fn metadata(&self, name: &str) -> Option<HashMap<String, OwnedValue>> {
-        self.proxy(name, PLAYER)?.get_property("Metadata").ok()
+    /// A property of the player's `Player` interface. `Err(Late)` when the player did not answer
+    /// in time, `Ok(Err(..))` when it answered with an error or something else.
+    pub fn player_property<T>(&self, name: &str, property: &str) -> Result<Result<T, String>, Late>
+    where
+        T: TryFrom<OwnedValue>,
+        T::Error: Into<zbus::Error>,
+    {
+        let Some(proxy) = self.proxy(name, PLAYER) else {
+            return Ok(Err(format!("no player {name}")));
+        };
+        match proxy.get_property::<T>(property) {
+            Ok(v) => Ok(Ok(v)),
+            Err(e) if late(&e) => Err(Late),
+            Err(e) => Ok(Err(format!("D-Bus: {e}"))),
+        }
+    }
+}
+
+/// A player that did not answer in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Late;
+
+/// Whether `e` says the call ran out of time: zbus's own method timeout, or the bus saying the
+/// player never replied.
+fn late(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::InputOutput(io) => io.kind() == std::io::ErrorKind::TimedOut,
+        zbus::Error::FDO(fdo) => matches!(
+            **fdo,
+            zbus::fdo::Error::TimedOut(_) | zbus::fdo::Error::NoReply(_)
+        ),
+        _ => false,
     }
 }
 

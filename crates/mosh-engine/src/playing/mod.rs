@@ -286,13 +286,16 @@ async fn read(
     }
 }
 
-/// The song in the room's form, or `None` when its title cleans to nothing. Art that fails is
-/// left out.
+/// The song in the room's form, or `None` when its title cleans to nothing visible. An artist
+/// with nothing visible is left out, and so is art that fails.
 async fn song(found: Found, reader: &Arc<dyn Reader>, cache: &mut ArtCache) -> Option<Playing> {
     let title = clean_text(&found.title, MAX_TITLE_CHARS);
-    let artist = clean_text(&found.artist, MAX_TITLE_CHARS);
-    if title.is_empty() {
+    let mut artist = clean_text(&found.artist, MAX_TITLE_CHARS);
+    if !playing::shows_text(&title) {
         return None;
+    }
+    if !playing::shows_text(&artist) {
+        artist.clear();
     }
     let art = match found.art {
         Some(r) => cache.get(r, &title, &artist, reader).await,

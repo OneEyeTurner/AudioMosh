@@ -68,9 +68,53 @@ pub enum ArtRef {
     AppleScript(&'static str),
 }
 
-/// What the share's player plays now, or `None` when none of its players plays.
+/// What the share's player plays now, or `None` when none of its players plays. An error when
+/// none plays and a player did not answer in time, or every player failed, so what shows stays.
 pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
     sys::read(target)
+}
+
+/// How one player answered a read.
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+pub(crate) enum Answer {
+    /// It plays this.
+    Song(Found),
+    /// It answered: it does not play, or plays nothing with a title.
+    Quiet,
+    /// It did not answer in time. Only D-Bus calls time out; on Windows the engine's own read
+    /// timeout covers a call that hangs.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Late,
+    /// It answered with an error, or its call failed.
+    Failed(String),
+}
+
+/// The song of the first player whose answer is one, asking `answers` lazily in order. When none
+/// plays, a player that did not answer in time makes the read fail, and so does every player
+/// failing, so a slow or busy player does not make the song flicker. Players that answered that
+/// they do not play clear it, as `osa::first_song` does on macOS.
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+pub(crate) fn first_playing(
+    answers: impl IntoIterator<Item = Answer>,
+) -> Result<Option<Found>, PlayingError> {
+    let (mut answered, mut late, mut failed) = (false, false, None);
+    for a in answers {
+        match a {
+            Answer::Song(song) => return Ok(Some(song)),
+            Answer::Quiet => answered = true,
+            Answer::Late => late = true,
+            Answer::Failed(e) => {
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    match failed {
+        _ if late => Err(PlayingError::Backend(
+            "a shared player did not answer in time".into(),
+        )),
+        Some(e) if !answered => Err(PlayingError::Backend(e)),
+        _ => Ok(None),
+    }
 }
 
 /// The bytes of `art`, at most [`MAX_ART_SOURCE`]. Refuses [`ArtRef::Https`], which the engine
@@ -204,28 +248,39 @@ fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
     String::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
-/// A regular file of at most [`MAX_ART_SOURCE`] bytes. On Unix it opens without blocking, so a
-/// FIFO named as art cannot hold the reader.
+/// A regular file of at most [`MAX_ART_SOURCE`] bytes. It is checked before it is opened, because
+/// opening a device has effects (a serial port raises DTR, which resets many boards) and a FIFO
+/// can block, and checked again once open, in case it was swapped in between. A swap in that
+/// moment still gets opened before the second check refuses it. On Unix it opens
+/// without blocking and never as a controlling terminal.
+///
+/// Any path the player names that AudioMosh may read counts. A sandboxed player, such as a
+/// Flatpak, can name a host image it cannot read itself, and the room then sees it scaled down as
+/// art (`docs/design/now-playing.md`).
 fn read_capped(path: &Path) -> Result<Vec<u8>, PlayingError> {
     use std::io::Read;
     let fail = |e: std::io::Error| PlayingError::Backend(format!("art file: {e}"));
+    let regular = |meta: &std::fs::Metadata| {
+        if !meta.is_file() {
+            return Err(PlayingError::Backend(
+                "the art is not a regular file".into(),
+            ));
+        }
+        if meta.len() > MAX_ART_SOURCE as u64 {
+            return Err(PlayingError::Backend("the art file is too large".into()));
+        }
+        Ok(())
+    };
+    regular(&std::fs::metadata(path).map_err(fail)?)?;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NONBLOCK);
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
     let file = opts.open(path).map_err(fail)?;
-    let meta = file.metadata().map_err(fail)?;
-    if !meta.is_file() {
-        return Err(PlayingError::Backend(
-            "the art is not a regular file".into(),
-        ));
-    }
-    if meta.len() > MAX_ART_SOURCE as u64 {
-        return Err(PlayingError::Backend("the art file is too large".into()));
-    }
+    regular(&file.metadata().map_err(fail)?)?;
     let mut out = Vec::new();
     file.take(MAX_ART_SOURCE as u64 + 1)
         .read_to_end(&mut out)
@@ -361,6 +416,82 @@ mod tests {
             Ok(None) => eprintln!("nothing plays"),
             Err(e) => panic!("{e}"),
         }
+    }
+
+    fn song(title: &str) -> Found {
+        Found {
+            title: title.into(),
+            artist: String::new(),
+            art: None,
+        }
+    }
+
+    #[test]
+    fn a_player_that_does_not_answer_keeps_what_shows() {
+        use Answer::*;
+        let failed = || Failed("no such property".into());
+        // A song wins, and players after it are never asked.
+        let asked = std::cell::Cell::new(0);
+        let answers = [Late, Song(song("One")), Song(song("Two"))]
+            .into_iter()
+            .inspect(|_| {
+                asked.set(asked.get() + 1);
+            });
+        assert_eq!(first_playing(answers).unwrap(), Some(song("One")));
+        assert_eq!(asked.get(), 2);
+        // A slow player: what shows stays, even beside one that answered.
+        assert!(first_playing([Late]).is_err());
+        assert!(first_playing([Quiet, Late]).is_err());
+        // A player that fails is skipped while another answers, so a broken one cannot keep a
+        // song that stopped on screen; every player failing keeps it.
+        assert_eq!(first_playing([failed(), Quiet]).unwrap(), None);
+        assert!(first_playing([failed(), failed()]).is_err());
+        // Nothing plays, or no player at all.
+        assert_eq!(first_playing([Quiet, Quiet]).unwrap(), None);
+        assert_eq!(first_playing([]).unwrap(), None);
+    }
+
+    /// Opening a device or a FIFO has effects, so the art reader never opens one: a writer that
+    /// waits for a reader to open the FIFO is still waiting after the read was refused.
+    #[cfg(unix)]
+    #[test]
+    fn art_that_is_not_a_regular_file_is_never_opened() {
+        let dir = std::env::temp_dir().join(format!("mosh-art-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let link = dir.join("cover.jpg");
+        std::os::unix::fs::symlink(&fifo, &link).unwrap();
+        // Opening a FIFO to write blocks until someone opens it to read.
+        let writer = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || drop(std::fs::OpenOptions::new().write(true).open(fifo)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        for path in [&fifo, &link] {
+            assert!(load_art(&ArtRef::File(path.clone())).is_err());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let opened = writer.is_finished();
+        // Let the writer go before any assertion can fail. Without blocking: a writer that the
+        // art reader let go already is gone. The reader stays open until the writer is done,
+        // since a FIFO may wake a writer only while a reader is there.
+        let release = {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut read = std::fs::OpenOptions::new();
+            read.read(true).custom_flags(libc::O_NONBLOCK).open(&fifo)
+        };
+        writer.join().unwrap();
+        drop(release);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!opened, "the art reader opened a FIFO");
+        assert!(
+            load_art(&ArtRef::File("/dev/null".into())).is_err(),
+            "a device"
+        );
     }
 
     #[test]
