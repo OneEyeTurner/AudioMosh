@@ -29,7 +29,8 @@ pub(crate) const KNOCK_WAIT: Duration = Duration::from_millis(KNOCK_TIMEOUT_MS +
 /// How long a guest whose control stream ended waits to learn the host's close code.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 const BYE_TIMEOUT: Duration = Duration::from_secs(1);
-const ENDED: &str = "The host ended the room.";
+/// A host closed the control stream without a close code that says why.
+const CLOSED: &str = "The host closed the connection.";
 /// TLS alert 120, `no_application_protocol`: the host speaks another ALPN, so another version.
 const OTHER_VERSION: u8 = 120;
 
@@ -346,16 +347,16 @@ impl Task<'_> {
                     }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     Ok(Some(HostMsg::Kicked)) => break Some(Lost::Event(RoomEvent::Kicked)),
-                    Ok(Some(HostMsg::Ended)) => break Some(Lost::Event(RoomEvent::Disconnected(ENDED.into()))),
+                    Ok(Some(HostMsg::Ended)) => break Some(Lost::Event(RoomEvent::Ended)),
                     Ok(Some(HostMsg::Welcome { .. })) => break Some(Lost::Event(RoomEvent::Disconnected("host sent a second Welcome".into()))),
                     Ok(Some(HostMsg::Knocking)) => break Some(Lost::Event(RoomEvent::Disconnected("host sent Knocking after its Welcome".into()))),
                     Ok(Some(HostMsg::Claim { .. })) => break Some(Lost::Event(RoomEvent::Disconnected("host sent an unexpected message".into()))),
                     Ok(None) => {
                         // Only a host that removed us ends the stream. Its close says why.
                         let _ = tokio::time::timeout(BYE_TIMEOUT, conn.closed()).await;
-                        break Some(match lost(&conn, state_tx, ENDED) {
+                        break Some(match lost(&conn, state_tx, CLOSED) {
                             Lost::End(GuestEnd::Lost { .. }) => {
-                                Lost::Event(RoomEvent::Disconnected(ENDED.into()))
+                                Lost::Event(RoomEvent::Disconnected(CLOSED.into()))
                             }
                             end => end,
                         });
@@ -443,16 +444,21 @@ fn lost(conn: &Connection, state: &watch::Sender<RoomState>, e: impl std::fmt::D
         .any(|&code| c.error_code == code.into())
     );
     if ended {
-        return Lost::Event(kicked_or(conn, e));
+        return Lost::Event(ended_by(conn, e));
     }
     let from = host_name(&trusted);
     Lost::End(GuestEnd::Lost { trusted, from })
 }
 
-fn kicked_or(conn: &Connection, e: impl std::fmt::Display) -> RoomEvent {
+/// What a close with one of the codes that end the room says: kicked, the room ended for
+/// everyone (its `Ended` was lost), or a refusal.
+fn ended_by(conn: &Connection, e: impl std::fmt::Display) -> RoomEvent {
     match conn.close_reason() {
         Some(ConnectionError::ApplicationClosed(c)) if c.error_code == CLOSE_KICKED.into() => {
             RoomEvent::Kicked
+        }
+        Some(ConnectionError::ApplicationClosed(c)) if c.error_code == CLOSE_ROOM_ENDED.into() => {
+            RoomEvent::Ended
         }
         _ => RoomEvent::Disconnected(e.to_string()),
     }

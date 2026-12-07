@@ -207,6 +207,8 @@ pub enum RoomEvent {
         reason: Reject,
     },
     Kicked,
+    /// The host ended the room for everyone, so there is no room to come back to.
+    Ended,
     Disconnected(String),
     /// The room has a new host, which the state names and which may be us. `from` hosted before,
     /// or `None` when we did and stepped down. `lost` is set when the old host vanished instead of

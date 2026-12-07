@@ -151,6 +151,42 @@ async fn an_old_host_comes_back_after_its_hand_off() {
 }
 
 #[tokio::test]
+async fn an_old_host_that_a_later_host_locked_out_stays_out_after_the_next_host_change() {
+    let key = SecretKey::generate();
+    let h = Room::host(endpoint_of(&key).await, "host".into())
+        .await
+        .unwrap();
+    let (_, ticket) = h
+        .invite(mosh_core::invite::InvitePolicy::OPEN, None)
+        .await
+        .unwrap();
+    let bob = common::guest(&ticket, "bob").await;
+    let cy = common::guest(&ticket, "cy").await;
+    wait_state(&cy, |s| s.members.len() == 3).await;
+    h.leave().await;
+    let s = wait_state(&cy, |s| s.members.len() == 2 && s.host == bob.me()).await;
+    assert_eq!(s.former, [peer(&key)], "the old host is vouched for");
+
+    // Bob turns off every link, which locks out the old host he vouched for, and hands off.
+    bob.revoke_all_invites().unwrap();
+    // The snapshot that carries it must reach Cy before the hand-off. Not a check: the rejoin is.
+    let mut rx = cy.state();
+    let _ = tokio::time::timeout(WAIT, rx.wait_for(|s| s.former.is_empty())).await;
+    bob.leave().await;
+    let s = wait_state(&cy, |s| s.members.len() == 1).await;
+    assert!(cy.is_host());
+
+    let cy_contact = Contact::of_room(&s).remove(0);
+    let tried = tokio::time::timeout(
+        Duration::from_secs(20),
+        Room::rejoin(endpoint_of(&key).await, s.id, &[cy_contact], "host".into()),
+    )
+    .await
+    .expect("the rejoin hung");
+    assert_eq!(tried.err(), Some(RejoinError::NotAdmitted));
+}
+
+#[tokio::test]
 async fn a_room_on_another_version_stays_worth_a_try() {
     const OLD: &[u8] = b"audiomosh/5";
     let old_host = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)

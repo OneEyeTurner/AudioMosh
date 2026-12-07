@@ -371,6 +371,18 @@ async fn a_guest_refuses_incoming_connections() {
 /// The close code still tells the guest it was kicked.
 #[tokio::test]
 async fn a_close_with_the_kicked_code_reads_as_kicked() {
+    assert_eq!(event_after_close(3).await, Some(RoomEvent::Kicked));
+}
+
+/// An `Ended` that a slow link holds past the close: the close code still says the room ended,
+/// so the app forgets it.
+#[tokio::test]
+async fn a_close_with_the_room_ended_code_reads_as_ended() {
+    assert_eq!(event_after_close(4).await, Some(RoomEvent::Ended));
+}
+
+/// The event a guest hears when a host that welcomed it closes with `code` and says nothing.
+async fn event_after_close(code: u32) -> Option<RoomEvent> {
     let fake = endpoint().await;
     let ticket = RoomTicket {
         addr: fake.addr(),
@@ -400,7 +412,7 @@ async fn a_close_with_the_kicked_code_reads_as_kicked() {
         let welcome = HostMsg::Welcome { you, state };
         send.write_all(&encode_frame(&welcome)).await.unwrap();
         wait_joined.await.unwrap();
-        conn.close(3u32.into(), b"kicked");
+        conn.close(code.into(), b"closed");
         (fake, conn, send, recv)
     });
     let g = Room::join(endpoint().await, &ticket, "ann".into())
@@ -408,10 +420,31 @@ async fn a_close_with_the_kicked_code_reads_as_kicked() {
         .unwrap();
     joined.send(()).unwrap();
     let _held = fake_host.await.unwrap();
-    let event = tokio::time::timeout(Duration::from_secs(3), g.next_event())
+    tokio::time::timeout(Duration::from_secs(3), g.next_event())
+        .await
+        .unwrap()
+}
+
+/// A guest that breaks the protocol is not told the room ended, which would make it forget a
+/// room it may rejoin, on a fixed build.
+#[tokio::test]
+async fn a_guest_that_breaks_the_protocol_hears_the_protocol_code() {
+    let (host, ticket) = host().await;
+    let mut raw = RawGuest::join(&ticket, "trudy").await;
+    let hello = GuestMsg::Hello {
+        invite: ticket.invite,
+        name: "trudy".into(),
+        addr: PeerAddr::default(),
+    };
+    raw.send_msg(&hello).await;
+    wait_state(&host, |s| s.members.len() == 1).await;
+    let closed = tokio::time::timeout(Duration::from_secs(3), raw.conn.closed())
         .await
         .unwrap();
-    assert_eq!(event, Some(RoomEvent::Kicked));
+    match closed {
+        ConnectionError::ApplicationClosed(c) => assert_eq!(c.error_code, 2u32.into()),
+        e => panic!("closed with {e}"),
+    }
 }
 
 /// A guest that stops reading and keeps sending refused intents fills its 8-slot control queue,

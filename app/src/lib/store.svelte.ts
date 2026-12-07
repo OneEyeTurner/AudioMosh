@@ -161,6 +161,7 @@ class RoomStore {
       // A Leave sends no event: `leave` goes to the lobby itself.
       ended: (e) => {
         if (e.reason === "disconnected") this.#toLobby("Disconnected", e.detail);
+        else if (e.reason === "ended") this.#toLobby("The host ended the room.");
         else this.#toLobby("The host removed you from the room.");
       },
       rejected: (m) => this.toast(m),

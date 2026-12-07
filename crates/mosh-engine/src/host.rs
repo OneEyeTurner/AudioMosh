@@ -15,7 +15,8 @@ use mosh_core::invite::{
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::room::{
-    Intent, Reject, RoomState, apply, away, expired, join, leave, move_host, move_target, tick,
+    Intent, Reject, RoomState, apply, away, expired, forget_former, join, leave, move_host,
+    move_target, tick,
 };
 use mosh_core::wire::{
     ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
@@ -147,6 +148,15 @@ pub(crate) struct Waiting {
     reply: oneshot::Sender<Answer>,
 }
 
+/// Why a member's session ends with [`HostCmd::Leave`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// It said `Bye`, or closed as one that left.
+    Left,
+    /// It broke the protocol.
+    Broke,
+}
+
 pub(crate) enum HostCmd {
     Arrive(Arrival),
     /// The handshake task of a knock gave up: its guest left or its connection closed.
@@ -170,6 +180,7 @@ pub(crate) enum HostCmd {
     Leave {
         who: MemberIdx,
         session: u64,
+        why: Why,
     },
     /// The connection dropped without a `Bye`: the member is away until it reconnects or its
     /// grace runs out.
@@ -728,6 +739,9 @@ impl Actor {
                 for k in self.gate.revoke_all(&members) {
                     self.answer_knock(k.id, Answer::Rejected(Reject::InviteRevoked));
                 }
+                // The gate forgot the former hosts it vouched for. The next host must not vouch
+                // for them again from the state.
+                forget_former(&mut self.state, |_| true);
                 self.gate_dirty = true;
             }
             HostCmd::SetApproval { id, approval } => {
@@ -789,9 +803,13 @@ impl Actor {
                     self.board.offer(key, playing, now_ms);
                 }
             }
-            HostCmd::Leave { who, session } => {
+            HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
-                    self.remove(who, CLOSE_ROOM_ENDED, b"left the room");
+                    match why {
+                        Why::Left => self.remove(who, CLOSE_ROOM_ENDED, b"left the room"),
+                        // Not the room-ended code: a guest on another version may rejoin.
+                        Why::Broke => self.remove(who, CLOSE_PROTOCOL, b"broke the protocol"),
+                    }
                 }
             }
             HostCmd::Lost { who, session } => {
@@ -819,6 +837,7 @@ impl Actor {
                     return;
                 };
                 self.gate.kicked(peer);
+                forget_former(&mut self.state, |p| *p == peer);
                 self.lost.retain(|g| g.peer != peer);
                 self.gate_dirty = true;
                 let ctrl = self
@@ -1234,7 +1253,8 @@ async fn wait_for_host(
     last.close();
     match last.try_recv() {
         Ok(Answer::Joined(who, session)) => {
-            let _ = ctx.cmd.send(HostCmd::Leave { who, session }).await;
+            let why = Why::Left;
+            let _ = ctx.cmd.send(HostCmd::Leave { who, session, why }).await;
         }
         Ok(_) => {}
         Err(_) => {
@@ -1315,6 +1335,7 @@ async fn control_reader(
     let mut songs = Songs::new(Instant::now());
     let mut release = tokio::time::interval(Duration::from_secs_f64(1.0 / SONG_RATE));
     release.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let leave = |why| HostCmd::Leave { who, session, why };
     let end = loop {
         // Reading is cancel-safe: a read consumes nothing from the stream until it returns.
         let read = tokio::select! {
@@ -1354,11 +1375,12 @@ async fn control_reader(
                     None => continue,
                 }
             }
-            // Bye leaves, and so does a broken protocol: a repeated Hello, a Probe, a bad frame.
-            Ok(Some(_)) => break HostCmd::Leave { who, session },
-            Err(e) if e.is::<WireError>() => break HostCmd::Leave { who, session },
+            Ok(Some(GuestMsg::Bye)) => break leave(Why::Left),
+            // A broken protocol ends the session too: a repeated Hello, a Probe, a bad frame.
+            Ok(Some(_)) => break leave(Why::Broke),
+            Err(e) if e.is::<WireError>() => break leave(Why::Broke),
             // A guest that left can close before its Bye is read.
-            Ok(None) | Err(_) if left(&conn) => break HostCmd::Leave { who, session },
+            Ok(None) | Err(_) if left(&conn) => break leave(Why::Left),
             // The connection dropped: the guest is away and may come back.
             Ok(None) | Err(_) => break HostCmd::Lost { who, session },
         };
@@ -1875,7 +1897,8 @@ mod tests {
                 cmd,
                 Some(HostCmd::Leave {
                     who: MemberIdx(1),
-                    session: 9
+                    session: 9,
+                    ..
                 })
             ),
             "the admitted member was not handed back"
@@ -2048,6 +2071,28 @@ mod tests {
         assert!(!actor.state.members.contains_key(&who));
         let members = actor.member_keys();
         assert!(actor.gate.enter(&zero, peer, &members, 0).is_err());
+    }
+
+    /// The next host vouches for every key in `former`, so a host that locks a former host out
+    /// takes its key out of the state too: all of them when it turns off every invite, and the
+    /// device's own when it kicks it.
+    #[tokio::test]
+    async fn locking_out_former_hosts_takes_them_out_of_the_state() {
+        let mut actor = actor().await;
+        let (old, kicked) = (PeerId([7; 32]), PeerId([8; 32]));
+        let who = join(&mut actor.state, kicked, "kim".into(), PeerAddr::default()).unwrap();
+        actor.state.former = vec![old, kicked];
+        actor.handle(HostCmd::Kick(who), 0);
+        assert_eq!(
+            actor.state.former,
+            vec![old],
+            "a kick takes the device's key"
+        );
+        actor.handle(HostCmd::RevokeAll, 0);
+        assert!(
+            actor.state.former.is_empty(),
+            "turning off all invites takes them all"
+        );
     }
 
     #[tokio::test]

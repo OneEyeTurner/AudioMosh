@@ -576,7 +576,7 @@ async fn join_or_cancel(
 /// A rejoin that cannot work later either takes the room off the list.
 fn rejoin_failed(app: &AppHandle, id: RoomId, e: RejoinError) -> JoinFailed {
     app.state::<Recent>()
-        .after_rejoin(&recent::room_hex(id), &e);
+        .after_rejoin(&recent::room_hex(id), &e, recent::now_ms());
     let message = match &e {
         RejoinError::Refused(r) => reject_text(r),
         e => e.to_string(),
@@ -678,8 +678,28 @@ pub async fn close_room(state: &AppState) {
 
 #[derive(Serialize, Clone)]
 struct Ended {
-    reason: &'static str,
+    reason: EndReason,
     detail: String,
+}
+
+/// Why a room ended for this member, as the page gets it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum EndReason {
+    /// The host removed this member.
+    Kicked,
+    /// The host ended the room for everyone.
+    Ended,
+    /// The connection or the search for the room failed.
+    Disconnected,
+}
+
+impl EndReason {
+    /// A host that removed this member, or ended the room, leaves nothing to rejoin, so Recent
+    /// rooms forgets the room. A member that only lost the connection can still come back.
+    fn forgets_room(self) -> bool {
+        matches!(self, EndReason::Kicked | EndReason::Ended)
+    }
 }
 
 /// A host hands the room to the next member in line, unless `end_for_everyone` is set.
@@ -695,7 +715,7 @@ pub async fn leave_room(
         if end_for_everyone == Some(true) {
             room.end_on_leave(true);
             let id = recent::room_hex(room.state().borrow().id);
-            app.state::<Recent>().forget(&id);
+            app.state::<Recent>().forget(&id, recent::now_ms());
         } else {
             remember(&app, &a.session);
         }
@@ -707,7 +727,7 @@ pub async fn leave_room(
 }
 
 /// Acts only while `session` still holds the slot, so a room the user already left never ends twice.
-async fn room_ended(app: &AppHandle, session: &Arc<Session>, reason: &'static str, detail: String) {
+async fn room_ended(app: &AppHandle, session: &Arc<Session>, reason: EndReason, detail: String) {
     let state = app.state::<AppState>();
     let taken = {
         let mut g = state.0.lock().await;
@@ -718,10 +738,9 @@ async fn room_ended(app: &AppHandle, session: &Arc<Session>, reason: &'static st
         }
     };
     if let Some(a) = taken {
-        // A member the host removed has no way back in on its key.
-        if reason == "kicked" {
+        if reason.forgets_room() {
             let id = recent::room_hex(a.session.room().state().borrow().id);
-            app.state::<Recent>().forget(&id);
+            app.state::<Recent>().forget(&id, recent::now_ms());
         } else {
             remember(app, &a.session);
         }
@@ -857,16 +876,19 @@ fn forward(
                         );
                     }
                     Some(RoomEvent::Kicked) => {
-                        return room_ended(&app, &session, "kicked", String::new()).await;
+                        return room_ended(&app, &session, EndReason::Kicked, String::new()).await;
+                    }
+                    Some(RoomEvent::Ended) => {
+                        return room_ended(&app, &session, EndReason::Ended, String::new()).await;
                     }
                     Some(RoomEvent::Disconnected(why)) => {
-                        return room_ended(&app, &session, "disconnected", why).await;
+                        return room_ended(&app, &session, EndReason::Disconnected, why).await;
                     }
                     None => {
                         return room_ended(
                             &app,
                             &session,
-                            "disconnected",
+                            EndReason::Disconnected,
                             "The room closed.".into(),
                         )
                         .await;
@@ -1472,6 +1494,26 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_room_the_host_ended_or_was_removed_from_leaves_recent_rooms() {
+        assert!(EndReason::Ended.forgets_room(), "the host ended the room");
+        assert!(EndReason::Kicked.forgets_room());
+        assert!(
+            !EndReason::Disconnected.forgets_room(),
+            "a lost room may come back"
+        );
+        let page = |r| {
+            serde_json::to_value(Ended {
+                reason: r,
+                detail: String::new(),
+            })
+            .unwrap()
+        };
+        assert_eq!(page(EndReason::Ended)["reason"], "ended");
+        assert_eq!(page(EndReason::Kicked)["reason"], "kicked");
+        assert_eq!(page(EndReason::Disconnected)["reason"], "disconnected");
+    }
 
     #[test]
     fn one_join_at_a_time_and_a_cancel_reaches_it() {
