@@ -134,6 +134,38 @@ pub fn candidates(target: &Target, apps: &[AppInfo]) -> Vec<&'static Player> {
         .collect()
 }
 
+/// The song of the first of `players` that plays, asked in order within one `budget`; `ask` gets
+/// what is left of it. A player that fails is skipped, so one the user has not let AudioMosh
+/// control does not hide the others. The read fails only when every player asked failed or the
+/// time ran out before any answered, and then what shows stays.
+pub fn first_song(
+    players: &[&'static Player],
+    budget: std::time::Duration,
+    mut ask: impl FnMut(&'static Player, std::time::Duration) -> Result<Option<Found>, String>,
+) -> Result<Option<Found>, String> {
+    let deadline = std::time::Instant::now() + budget;
+    let mut answered = false;
+    let mut failed = None;
+    for p in players {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            failed.get_or_insert_with(|| "the players did not answer in time".to_owned());
+            break;
+        }
+        match ask(p, left) {
+            Ok(Some(song)) => return Ok(Some(song)),
+            Ok(None) => answered = true,
+            Err(e) => {
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    match failed {
+        Some(e) if !answered => Err(e),
+        _ => Ok(None),
+    }
+}
+
 /// Runs `program` with `input` on its stdin and returns its stdout, or an error when it fails,
 /// takes longer than `timeout`, or writes more than `max` bytes.
 #[cfg(unix)]
@@ -201,6 +233,54 @@ mod tests {
 
     const SPOTIFY: &Player = &PLAYERS[0];
     const MUSIC: &Player = &PLAYERS[1];
+
+    fn song(title: &str) -> Found {
+        Found {
+            title: title.into(),
+            artist: String::new(),
+            art: None,
+        }
+    }
+
+    #[test]
+    fn a_player_that_fails_does_not_hide_the_next() {
+        let both = [SPOTIFY, MUSIC];
+        let budget = std::time::Duration::from_secs(4);
+        let denied = |p: &Player| p.bundle == SPOTIFY.bundle;
+        let playing = first_song(&both, budget, |p, _| {
+            if denied(p) {
+                Err("not allowed".into())
+            } else {
+                Ok(Some(song("Music's")))
+            }
+        });
+        assert_eq!(playing.unwrap().unwrap().title, "Music's");
+        let paused = first_song(&both, budget, |p, _| {
+            if denied(p) {
+                Err("not allowed".into())
+            } else {
+                Ok(None)
+            }
+        });
+        assert_eq!(paused, Ok(None), "an answer of nothing clears the song");
+        let all = first_song(&both, budget, |_, _| Err("no".into()));
+        assert_eq!(all, Err("no".into()), "no answer keeps what shows");
+        assert_eq!(first_song(&[], budget, |_, _| unreachable!()), Ok(None));
+    }
+
+    #[test]
+    fn the_players_share_one_time_budget() {
+        let budget = std::time::Duration::from_millis(40);
+        let mut asked = Vec::new();
+        let r = first_song(&[SPOTIFY, MUSIC], budget, |p, left| {
+            assert!(left <= budget);
+            asked.push(p.bundle);
+            std::thread::sleep(budget);
+            Err("timed out".into())
+        });
+        assert_eq!(asked, [SPOTIFY.bundle], "no time was left for Music");
+        assert!(r.is_err());
+    }
 
     #[test]
     fn spotify_answers_with_its_art_url() {

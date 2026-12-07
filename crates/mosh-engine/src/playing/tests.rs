@@ -10,6 +10,8 @@ use mosh_audio::capture::AppMatch;
 struct Fake {
     now: Mutex<Option<Found>>,
     fail: AtomicBool,
+    /// While set, a read does not answer, for at most 2 s.
+    held: AtomicBool,
     reads: AtomicUsize,
     loads: AtomicUsize,
     fetches: AtomicUsize,
@@ -41,6 +43,10 @@ fn png() -> Vec<u8> {
 impl Reader for Arc<Fake> {
     fn read(&self, _: &Target) -> Result<Option<Found>, PlayingError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
+        let start = Instant::now();
+        while self.held.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if self.fail.load(Ordering::SeqCst) {
             return Err(PlayingError::Backend("no bus".into()));
         }
@@ -58,6 +64,10 @@ impl Reader for Arc<Fake> {
         Box::pin(async move {
             match url.as_str() {
                 "https://art/ok" => Ok(png()),
+                "https://art/slow" => {
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    Ok(png())
+                }
                 _ => Err("404".into()),
             }
         })
@@ -172,6 +182,37 @@ async fn with_the_switch_off_nothing_is_read_or_shown() {
     );
     assert!(!w.set_show(SourceId(9), true), "not tracked");
     assert_eq!(w.show(SourceId(9)), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_switch_off_drops_a_read_or_art_in_flight() {
+    let (fake, room, w) = setup();
+    let source = SourceId(3);
+    fake.play("Secret", None);
+    fake.held.store(true, Ordering::SeqCst);
+    w.track(source, spotify(), true);
+    until(|| fake.reads.load(Ordering::SeqCst) == 1).await;
+    assert!(w.set_show(source, false));
+    // The room clears while the player still has not answered, and never hears its answer.
+    until(|| room.last() == Some(None)).await;
+    fake.held.store(false, Ordering::SeqCst);
+    settle().await;
+    assert_eq!(room.titles(), [None]);
+    assert_eq!(fake.reads.load(Ordering::SeqCst), 1, "off reads nothing");
+
+    // On again: the dropped read has ended, so the next one runs.
+    assert!(w.set_show(source, true));
+    until(|| room.last().flatten().is_some_and(|p| p.title == "Secret")).await;
+
+    // Art still on its way is dropped too, with the song it was for.
+    fake.play("Slow", Some(ArtRef::Https("https://art/slow".into())));
+    until(|| fake.fetches.load(Ordering::SeqCst) == 1).await;
+    let started = Instant::now();
+    assert!(w.set_show(source, false));
+    until(|| room.last() == Some(None)).await;
+    assert!(started.elapsed() < Duration::from_secs(2));
+    settle().await;
+    assert_eq!(room.titles(), [None, Some("Secret".into()), None]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

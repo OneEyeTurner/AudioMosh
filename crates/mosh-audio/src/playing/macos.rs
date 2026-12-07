@@ -19,29 +19,31 @@ use crate::capture;
 const OSASCRIPT: &str = "/usr/bin/osascript";
 /// A player that does not answer within this shows no song this time.
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// All the players of one read, inside the watcher's 5 s limit.
+const BUDGET: Duration = Duration::from_secs(4);
 /// A song's three fields and an art URL.
 const MAX_NOW: usize = 64 * 1024;
 
+/// Asks only the players that run, which also keeps a script from launching one. The script
+/// names the app, so it compiles only against an app that is installed.
 pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
     // Only to match an app share by bundle id, so a failure falls back to names.
     let apps = capture::list_apps().unwrap_or_default();
-    for p in osa::candidates(target, &apps) {
-        if let Some(song) = ask(p)? {
-            return Ok(Some(song));
-        }
-    }
-    Ok(None)
-}
-
-/// The script names the app, so it compiles only against an app that is installed. It runs only
-/// while the app runs, which also keeps it from launching the app.
-fn ask(p: &'static Player) -> Result<Option<Found>, PlayingError> {
-    if !running(p.bundle) {
-        return Ok(None);
-    }
-    let out = osa::run(OSASCRIPT, &[], &osa::now_script(p), TIMEOUT, MAX_NOW)
-        .map_err(PlayingError::Backend)?;
-    Ok(osa::parse_now(&out, p))
+    let players: Vec<&'static Player> = osa::candidates(target, &apps)
+        .into_iter()
+        .filter(|p| running(p.bundle))
+        .collect();
+    osa::first_song(&players, BUDGET, |p, left| {
+        let out = osa::run(
+            OSASCRIPT,
+            &[],
+            &osa::now_script(p),
+            TIMEOUT.min(left),
+            MAX_NOW,
+        )?;
+        Ok(osa::parse_now(&out, p))
+    })
+    .map_err(PlayingError::Backend)
 }
 
 pub fn script_art(bundle: &str) -> Result<Vec<u8>, PlayingError> {
