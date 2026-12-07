@@ -367,3 +367,50 @@ async fn a_waiting_song_never_lands_on_a_later_share_with_the_same_id() {
     .await;
     assert!(shown.is_err(), "the old share's song showed on the new one");
 }
+
+#[tokio::test]
+async fn a_song_said_after_its_share_stops_never_lands_on_a_later_share() {
+    let (host, ticket) = host().await;
+    let a = sharer(&host, &ticket, "ann").await;
+    let me = a.me();
+    let k = key(me, 1);
+    // Past the burst, so a song that got through would wait at the host's reader.
+    for n in 0..20 {
+        a.set_playing(SourceId(1), Some(song(&format!("spotify {n}"))))
+            .unwrap();
+    }
+    a.intent(Intent::Unpublish(SourceId(1)));
+    // A watcher's read that was under way when the share stopped.
+    assert!(a.set_playing(SourceId(1), Some(song("late"))).is_err());
+    assert!(
+        a.set_playing(SourceId(2), Some(song("never shared")))
+            .is_err()
+    );
+    a.intent(Intent::Publish(
+        SourceId(1),
+        SourceInfo {
+            label: "firefox".into(),
+            kind: SourceKind::System,
+        },
+    ));
+    wait_state(&host, |s| {
+        s.members[&me]
+            .sources
+            .get(&SourceId(1))
+            .map(|i| i.label.as_str())
+            == Some("firefox")
+    })
+    .await;
+    let shown = tokio::time::timeout(Duration::from_secs(4), async {
+        let mut rx = host.playing();
+        rx.wait_for(|s| title(s, k).is_some())
+            .await
+            .unwrap()
+            .clone()
+    })
+    .await;
+    assert!(
+        shown.is_err(),
+        "a stopped share's song showed on the new one"
+    );
+}

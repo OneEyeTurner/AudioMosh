@@ -341,7 +341,8 @@ impl Room {
     /// Says what one of this member's live shares plays now, or `None` to show nothing. The host
     /// shows a change at most every 2 s per share, the last one always, and drops it for a source
     /// the room does not list. Every new host hears it again. Refuses a song outside the wire's
-    /// limits, which the host would take for a protocol error, and the queue source. Errs too when
+    /// limits, which the host would take for a protocol error, the queue source, and a source this
+    /// member has not published or has unpublished since. Errs too when
     /// a guest's command queue is full: the host has not heard it then, so the caller says it
     /// again later.
     pub fn set_playing(&self, source: SourceId, song: Option<Playing>) -> Result<(), &'static str> {
@@ -352,6 +353,11 @@ impl Room {
             playing::check(p)?;
         }
         let mut replay = self.shared.replay();
+        // A song for a share this member has stopped could land on a later share that reuses
+        // its id. Intents and songs leave in the order they pass this lock.
+        if !replay.sources.contains_key(&source) {
+            return Err("this member does not share that source");
+        }
         match &song {
             Some(p) => replay.playing.insert(source, p.clone()),
             None => replay.playing.remove(&source),
@@ -779,6 +785,8 @@ impl Driver {
             heard: Default::default(),
             board: Default::default(),
         };
+        // The old host's songs go before the new state, which may no longer list their shares.
+        self.playing_tx.send_replace(Shown::new());
         actor.publish();
         actor.publish_playing();
         // Told once the link is up and the state names this member, so the handle can invite.
