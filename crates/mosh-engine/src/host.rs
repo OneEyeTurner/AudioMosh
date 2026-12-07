@@ -1305,11 +1305,18 @@ async fn control_reader(
             }
         };
         let msg = match read {
-            Ok(Some(GuestMsg::Intent(intent))) => HostCmd::Intent {
-                who,
-                session,
-                intent,
-            },
+            Ok(Some(GuestMsg::Intent(intent))) => {
+                // Intents pass songs that wait, so a song for a share that stops goes with it,
+                // and never lands on a later share that reuses the source id.
+                if let Intent::Unpublish(source) = intent {
+                    songs.forget(source);
+                }
+                HostCmd::Intent {
+                    who,
+                    session,
+                    intent,
+                }
+            }
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
             Ok(Some(GuestMsg::Playing(source, playing))) => {
                 match songs.offer(source, playing, Instant::now()) {
@@ -1376,6 +1383,11 @@ impl Songs {
         }
         self.waiting.push_back((source, playing));
         None
+    }
+
+    /// Drops the song waiting for `source`, if one does.
+    fn forget(&mut self, source: SourceId) {
+        self.waiting.retain(|(s, _)| *s != source);
     }
 
     /// The oldest waiting song, once the rate allows it.
@@ -1553,6 +1565,26 @@ mod tests {
         assert!(!songs.waiting());
         // A song that comes while nothing waits and a token is free passes at once.
         assert!(songs.offer(SourceId(4), song("x"), t0 + tick * 4).is_some());
+    }
+
+    #[test]
+    fn a_share_that_stops_takes_its_waiting_song_along() {
+        let t0 = Instant::now();
+        let mut songs = Songs::new(t0);
+        for n in 0..SONG_BURST as u8 {
+            songs.offer(SourceId(n % 8), None, t0);
+        }
+        let song = Some(Playing {
+            title: "spotify".into(),
+            artist: String::new(),
+            art: None,
+        });
+        assert!(songs.offer(SourceId(1), song, t0).is_none());
+        assert!(songs.offer(SourceId(2), None, t0).is_none());
+        songs.forget(SourceId(1));
+        let tick = Duration::from_secs_f64(1.0 / SONG_RATE);
+        assert_eq!(songs.release(t0 + tick), Some((SourceId(2), None)));
+        assert_eq!(songs.release(t0 + tick * 2), None);
     }
 
     #[test]

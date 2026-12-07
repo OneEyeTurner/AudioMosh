@@ -855,6 +855,8 @@ impl Driver {
                     && host_key(&trusted) == host_key(&c.state)
                     && trusted.term == c.state.term;
                 self.shared.me.store(c.me.0, Relaxed);
+                // The old room's songs go before the new state names its shares.
+                self.playing_tx.send_replace(Shown::new());
                 self.state_tx.send_replace(c.state.clone());
                 let _ = self.events.try_send(if same {
                     RoomEvent::Reconnected
@@ -885,6 +887,8 @@ impl Driver {
     /// This member hosted alone, and joined a host that outranks it. It may have a new index.
     fn stepped_down(&self, c: Connected) -> Next {
         self.shared.me.store(c.me.0, Relaxed);
+        // The old room's songs go before the new state names its shares.
+        self.playing_tx.send_replace(Shown::new());
         self.state_tx.send_replace(c.state.clone());
         let _ = self.events.try_send(RoomEvent::HostChanged {
             from: None,

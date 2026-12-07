@@ -328,3 +328,42 @@ async fn a_flood_of_songs_never_holds_up_the_guests_other_messages() {
         start.elapsed()
     );
 }
+
+#[tokio::test]
+async fn a_waiting_song_never_lands_on_a_later_share_with_the_same_id() {
+    let (host, ticket) = host().await;
+    let a = sharer(&host, &ticket, "ann").await;
+    let me = a.me();
+    let k = key(me, 1);
+    // Past the burst, so the last songs wait at the host's reader.
+    for n in 0..20 {
+        a.set_playing(SourceId(1), Some(song(&format!("spotify {n}"))))
+            .unwrap();
+    }
+    // The share stops, and a new one takes its id, as the app's lowest free id does.
+    a.intent(Intent::Unpublish(SourceId(1)));
+    a.intent(Intent::Publish(
+        SourceId(1),
+        SourceInfo {
+            label: "firefox".into(),
+            kind: SourceKind::System,
+        },
+    ));
+    wait_state(&host, |s| {
+        s.members[&me]
+            .sources
+            .get(&SourceId(1))
+            .map(|i| i.label.as_str())
+            == Some("firefox")
+    })
+    .await;
+    let shown = tokio::time::timeout(Duration::from_secs(4), async {
+        let mut rx = host.playing();
+        rx.wait_for(|s| title(s, k).is_some())
+            .await
+            .unwrap()
+            .clone()
+    })
+    .await;
+    assert!(shown.is_err(), "the old share's song showed on the new one");
+}
