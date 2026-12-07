@@ -148,6 +148,15 @@ pub(crate) struct Waiting {
     reply: oneshot::Sender<Answer>,
 }
 
+/// Why a member's session ends with [`HostCmd::Leave`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// It said `Bye`, or closed as one that left.
+    Left,
+    /// It broke the protocol.
+    Broke,
+}
+
 pub(crate) enum HostCmd {
     Arrive(Arrival),
     /// The handshake task of a knock gave up: its guest left or its connection closed.
@@ -171,6 +180,7 @@ pub(crate) enum HostCmd {
     Leave {
         who: MemberIdx,
         session: u64,
+        why: Why,
     },
     /// The connection dropped without a `Bye`: the member is away until it reconnects or its
     /// grace runs out.
@@ -793,9 +803,13 @@ impl Actor {
                     self.board.offer(key, playing, now_ms);
                 }
             }
-            HostCmd::Leave { who, session } => {
+            HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
-                    self.remove(who, CLOSE_ROOM_ENDED, b"left the room");
+                    match why {
+                        Why::Left => self.remove(who, CLOSE_ROOM_ENDED, b"left the room"),
+                        // Not the room-ended code: a guest on another version may rejoin.
+                        Why::Broke => self.remove(who, CLOSE_PROTOCOL, b"broke the protocol"),
+                    }
                 }
             }
             HostCmd::Lost { who, session } => {
@@ -1239,7 +1253,8 @@ async fn wait_for_host(
     last.close();
     match last.try_recv() {
         Ok(Answer::Joined(who, session)) => {
-            let _ = ctx.cmd.send(HostCmd::Leave { who, session }).await;
+            let why = Why::Left;
+            let _ = ctx.cmd.send(HostCmd::Leave { who, session, why }).await;
         }
         Ok(_) => {}
         Err(_) => {
@@ -1320,6 +1335,7 @@ async fn control_reader(
     let mut songs = Songs::new(Instant::now());
     let mut release = tokio::time::interval(Duration::from_secs_f64(1.0 / SONG_RATE));
     release.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let leave = |why| HostCmd::Leave { who, session, why };
     let end = loop {
         // Reading is cancel-safe: a read consumes nothing from the stream until it returns.
         let read = tokio::select! {
@@ -1359,11 +1375,12 @@ async fn control_reader(
                     None => continue,
                 }
             }
-            // Bye leaves, and so does a broken protocol: a repeated Hello, a Probe, a bad frame.
-            Ok(Some(_)) => break HostCmd::Leave { who, session },
-            Err(e) if e.is::<WireError>() => break HostCmd::Leave { who, session },
+            Ok(Some(GuestMsg::Bye)) => break leave(Why::Left),
+            // A broken protocol ends the session too: a repeated Hello, a Probe, a bad frame.
+            Ok(Some(_)) => break leave(Why::Broke),
+            Err(e) if e.is::<WireError>() => break leave(Why::Broke),
             // A guest that left can close before its Bye is read.
-            Ok(None) | Err(_) if left(&conn) => break HostCmd::Leave { who, session },
+            Ok(None) | Err(_) if left(&conn) => break leave(Why::Left),
             // The connection dropped: the guest is away and may come back.
             Ok(None) | Err(_) => break HostCmd::Lost { who, session },
         };
@@ -1880,7 +1897,8 @@ mod tests {
                 cmd,
                 Some(HostCmd::Leave {
                     who: MemberIdx(1),
-                    session: 9
+                    session: 9,
+                    ..
                 })
             ),
             "the admitted member was not handed back"

@@ -187,18 +187,23 @@ fn read_capped(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= MAX_FILE).then_some(bytes)
 }
 
-/// Reads a list of visits, keeping each one that reads, so one bad entry costs only itself.
-fn read_list(path: &Path) -> Vec<Visit> {
+/// Reads a list of visits, keeping each one that reads, so one bad entry costs only itself. The
+/// flag says whether the file held anything that did not read: an entry, or a whole file that is
+/// not a list or is over [`MAX_FILE`]. A missing file holds nothing.
+fn read_list(path: &Path) -> (Vec<Visit>, bool) {
     let Some(bytes) = read_capped(path) else {
-        return Vec::new();
+        return (Vec::new(), path.exists());
     };
     let Ok(Value::Array(items)) = serde_json::from_slice(&bytes) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
-    items
+    let held = items.len();
+    let list: Vec<Visit> = items
         .into_iter()
         .filter_map(|v| serde_json::from_value::<Visit>(v).ok()?.checked())
-        .collect()
+        .collect();
+    let dropped = list.len() != held;
+    (list, dropped)
 }
 
 /// Writes through a temporary file and a rename, so a crash leaves the old file or the new one.
@@ -243,13 +248,14 @@ pub struct Recent {
 impl Recent {
     /// Reads the list at `now_ms`. Rooms the lobby would no longer list leave the file too.
     pub fn open(rooms: Option<PathBuf>, resume: Option<PathBuf>, now_ms: u64) -> Recent {
-        let read = rooms.as_deref().map(read_list).unwrap_or_default();
+        let (read, dropped) = rooms.as_deref().map(read_list).unwrap_or_default();
         let recent = Recent {
             rooms,
             resume,
             list: Mutex::new(read.clone()),
         };
-        if fresh(read.clone(), now_ms) != read {
+        // What did not read leaves the file too, so no room outstays its day on disk.
+        if dropped || fresh(read.clone(), now_ms) != read {
             recent.change(|list| fresh(list, now_ms));
         }
         recent
@@ -600,6 +606,9 @@ mod tests {
         let recent = dir.recent();
         let list = recent.list(NOW);
         assert_eq!(rooms(&list).len(), 2, "the bad entries gone");
+        let file = std::fs::read(dir.path().join("rooms.json")).unwrap();
+        let file: Vec<Value> = serde_json::from_slice(&file).unwrap();
+        assert_eq!(file.len(), 2, "and gone from the file");
         assert_eq!(list[0], visit(1, NOW));
         // The visit with the bad name kept its other members.
         let keys: Vec<&str> = list[1].members.iter().map(|m| &*m.key).collect();
@@ -649,7 +658,7 @@ mod tests {
 
     /// The rooms on disk, as the next launch reads them.
     fn on_disk(dir: &Dir) -> Vec<String> {
-        rooms(&read_list(&dir.path().join("rooms.json")))
+        rooms(&read_list(&dir.path().join("rooms.json")).0)
     }
 
     #[test]
@@ -700,6 +709,8 @@ mod tests {
         assert_eq!(dir.recent().list(NOW).len(), 1, "a file at the cap reads");
         std::fs::write(&rooms_file, padded(&list, MAX_FILE + 1)).unwrap();
         assert!(dir.recent().list(NOW).is_empty(), "one byte more does not");
+        assert!(on_disk(&dir).is_empty(), "and leaves the file");
+        assert!(std::fs::metadata(&rooms_file).unwrap().len() < MAX_FILE);
 
         let resume = dir.path().join("resume.json");
         std::fs::write(&resume, padded(&one, MAX_FILE + 1)).unwrap();
