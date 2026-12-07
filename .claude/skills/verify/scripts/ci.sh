@@ -33,7 +33,14 @@ audio() {
     id=$(pw-dump 2>/dev/null | jq -r '.[] | select(.info.props["node.name"]? == "mosh-null") | .id' | head -n1)
     [ -n "$id" ] && break; sleep 0.2
   done
-  [ -n "$id" ] && wpctl set-default "$id"
+  # WirePlumber can see the node in pw-dump before it has taken it up, and then refuses to make it
+  # the default ("failed to set default node"), so keep asking until it reports mosh-null.
+  for _ in $(seq 50); do
+    [ -n "$id" ] || break
+    wpctl set-default "$id" 2>/dev/null &&
+      timeout 5 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep 'node.name = "mosh-null"' >/dev/null && break
+    sleep 0.2
+  done
   wpctl status | sed -n '/^Audio/,/^Video/p'
 }
 
