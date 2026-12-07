@@ -17,6 +17,7 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
+use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, join, move_host, promote};
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -121,6 +122,8 @@ struct Replay {
     /// The sources this member published, as it asked for them. A member is the authority on
     /// its own sources, so it restates them to every new host.
     sources: BTreeMap<SourceId, SourceInfo>,
+    /// What each of those sources plays, restated after them.
+    playing: BTreeMap<SourceId, Playing>,
 }
 
 impl Replay {
@@ -131,9 +134,18 @@ impl Replay {
             }
             Intent::Unpublish(id) => {
                 self.sources.remove(id);
+                self.playing.remove(id);
             }
             _ => {}
         }
+    }
+
+    /// What each published source plays, for a new host. It shows nothing until told.
+    fn songs(&self) -> impl Iterator<Item = (SourceId, Playing)> + '_ {
+        self.playing
+            .iter()
+            .filter(|(id, _)| self.sources.contains_key(id))
+            .map(|(id, p)| (*id, p.clone()))
     }
 
     /// The intents that make `state` list `me`'s sources as the member published them.
@@ -198,6 +210,8 @@ pub struct Room {
     shared: Arc<Shared>,
     peer: PeerId,
     state: watch::Receiver<RoomState>,
+    /// What each share plays, as the host shows it to the room.
+    playing: watch::Receiver<Shown>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -270,6 +284,7 @@ impl Room {
         clock: Clock,
     ) -> Room {
         let (state_tx, state_rx) = watch::channel(state);
+        let (playing_tx, playing_rx) = watch::channel(Shown::new());
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -282,6 +297,7 @@ impl Room {
             peer,
             shared: shared.clone(),
             state_tx,
+            playing_tx,
             gate_view,
             clock,
             audio_tx,
@@ -293,6 +309,7 @@ impl Room {
             shared,
             peer,
             state: state_rx,
+            playing: playing_rx,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -312,6 +329,57 @@ impl Room {
 
     pub fn state(&self) -> watch::Receiver<RoomState> {
         self.state.clone()
+    }
+
+    /// What each share in the room plays, as the host shows it: only shares the state lists,
+    /// and each changes at most every 2 s. Empty for a moment after a host change, until each
+    /// member restates its own.
+    pub fn playing(&self) -> watch::Receiver<Shown> {
+        self.playing.clone()
+    }
+
+    /// Says what one of this member's live shares plays now, or `None` to show nothing. The host
+    /// shows a change at most every 2 s per share, the last one always, and drops it for a source
+    /// the room does not list. Every new host hears it again. Refuses a song outside the wire's
+    /// limits, which the host would take for a protocol error, the queue source, and a source this
+    /// member has not published or has unpublished since. Errs too when
+    /// a guest's command queue is full: the host has not heard it then, so the caller says it
+    /// again later.
+    pub fn set_playing(&self, source: SourceId, song: Option<Playing>) -> Result<(), &'static str> {
+        if !playing::may_carry(source) {
+            return Err("the queue source carries no song");
+        }
+        if let Some(p) = &song {
+            playing::check(p)?;
+        }
+        let mut replay = self.shared.replay();
+        // A song for a share this member has stopped could land on a later share that reuses
+        // its id. Intents and songs leave in the order they pass this lock.
+        if !replay.sources.contains_key(&source) {
+            return Err("this member does not share that source");
+        }
+        match &song {
+            Some(p) => replay.playing.insert(source, p.clone()),
+            None => replay.playing.remove(&source),
+        };
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Playing {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    source,
+                    playing: song,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                if cmd.try_send(GuestMsg::Playing(source, song)).is_err() {
+                    return Err("the room is busy");
+                }
+            }
+            Link::Down => {}
+        }
+        Ok(())
     }
 
     /// Whether this member hosts the room right now.
@@ -574,6 +642,7 @@ struct Driver {
     peer: PeerId,
     shared: Arc<Shared>,
     state_tx: watch::Sender<RoomState>,
+    playing_tx: watch::Sender<Shown>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -618,11 +687,18 @@ impl Driver {
                 handed_off,
             } => Ready::Search(trusted, from, handed_off),
             Next::Guest(c) => {
+                // Each host shows its own board, which starts empty. Cleared before `replay` is
+                // taken, so a caller that holds a borrow of `playing` while it calls in cannot
+                // deadlock with this.
+                self.playing_tx.send_replace(Shown::new());
                 let replay = self.shared.replay();
                 let (cmd, cmd_rx) = mpsc::channel(CMD_QUEUE);
                 let _ = cmd.try_send(GuestMsg::Subscribe(replay.subs.clone()));
                 for intent in replay.restate(self.shared.me(), &c.state) {
                     let _ = cmd.try_send(GuestMsg::Intent(intent));
+                }
+                for (source, song) in replay.songs() {
+                    let _ = cmd.try_send(GuestMsg::Playing(source, Some(song)));
                 }
                 tokio::spawn(guest::datagram_reader(
                     c.conn.clone(),
@@ -650,7 +726,7 @@ impl Driver {
         let mut gate = Gate::default();
         gate.vouch(vouched.into_iter().filter(|p| *p != self.peer));
         let replay = self.shared.replay();
-        let router = Arc::new(Router::new(self.state_tx.clone()));
+        let router = Arc::new(Router::new(self.state_tx.clone(), self.playing_tx.clone()));
         router.sinks.write().unwrap().insert(
             me,
             Sink {
@@ -667,6 +743,14 @@ impl Driver {
                 who: me,
                 session: LOCAL_SESSION,
                 intent,
+            });
+        }
+        for (source, song) in replay.songs() {
+            let _ = local_tx.send(HostCmd::Playing {
+                who: me,
+                session: LOCAL_SESSION,
+                source,
+                playing: Some(song),
             });
         }
         self.shared.set_link(Link::Host {
@@ -699,8 +783,12 @@ impl Driver {
             name: self.name.clone(),
             lost: Default::default(),
             heard: Default::default(),
+            board: Default::default(),
         };
+        // The old host's songs go before the new state, which may no longer list their shares.
+        self.playing_tx.send_replace(Shown::new());
         actor.publish();
+        actor.publish_playing();
         // Told once the link is up and the state names this member, so the handle can invite.
         if let Some(changed) = changed {
             let _ = self.events.try_send(changed);
@@ -718,6 +806,7 @@ impl Driver {
             c,
             endpoint: &self.endpoint,
             state_tx: &self.state_tx,
+            playing_tx: &self.playing_tx,
             cmd_rx,
             events: &self.events,
         };
@@ -804,6 +893,8 @@ impl Driver {
                     && host_key(&trusted) == host_key(&c.state)
                     && trusted.term == c.state.term;
                 self.shared.me.store(c.me.0, Relaxed);
+                // The old room's songs go before the new state names its shares.
+                self.playing_tx.send_replace(Shown::new());
                 self.state_tx.send_replace(c.state.clone());
                 let _ = self.events.try_send(if same {
                     RoomEvent::Reconnected
@@ -834,6 +925,8 @@ impl Driver {
     /// This member hosted alone, and joined a host that outranks it. It may have a new index.
     fn stepped_down(&self, c: Connected) -> Next {
         self.shared.me.store(c.me.0, Relaxed);
+        // The old room's songs go before the new state names its shares.
+        self.playing_tx.send_replace(Shown::new());
         self.state_tx.send_replace(c.state.clone());
         let _ = self.events.try_send(RoomEvent::HostChanged {
             from: None,

@@ -6,6 +6,7 @@ pub mod handoff;
 pub mod ids;
 pub mod invite;
 pub mod migrate;
+pub mod playing;
 pub mod playout;
 pub mod room;
 pub mod wire;

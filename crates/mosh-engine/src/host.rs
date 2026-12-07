@@ -7,17 +7,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
-use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
 use mosh_core::migrate::{accepts_claim, yields};
+use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::room::{
     Intent, Reject, RoomState, apply, away, expired, join, leave, move_host, move_target, tick,
 };
 use mosh_core::wire::{
-    ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, WireError, parse_datagram,
+    ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
+    WireError, parse_datagram,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -65,6 +67,15 @@ const LOST_FOR: Duration = Duration::from_secs(5 * 60);
 // enqueues back to back. 20 a second outpaces clicks and queue playback.
 const INTENT_RATE: f64 = 20.0;
 const INTENT_BURST: f64 = MAX_QUEUE as f64 + 50.0;
+// A member's watcher sends a song at most every 2 s for each of its shares, and all of them at
+// once to a new host. Faster songs wait at the reader, the newest for each source, so no guest can
+// fill the command queue with art or multiply the board's limit with fresh shares, and the last
+// song of each share still lands. The reader keeps reading while songs wait.
+const SONG_RATE: f64 = MAX_SOURCES_PER_MEMBER as f64 / 2.0;
+const SONG_BURST: f64 = 2.0 * MAX_SOURCES_PER_MEMBER as f64;
+/// Sources whose songs may wait at once. A guest has at most 8 shares; past this the oldest
+/// waiting song is dropped.
+const MAX_WAITING_SONGS: usize = 2 * MAX_SOURCES_PER_MEMBER;
 
 /// The host's own member always uses session 0. Guests start at 1.
 pub(crate) const LOCAL_SESSION: u64 = 0;
@@ -149,6 +160,12 @@ pub(crate) enum HostCmd {
         who: MemberIdx,
         session: u64,
         keys: Vec<StreamKey>,
+    },
+    Playing {
+        who: MemberIdx,
+        session: u64,
+        source: SourceId,
+        playing: Option<Playing>,
     },
     Leave {
         who: MemberIdx,
@@ -270,6 +287,8 @@ pub(crate) struct Actor {
     pub lost: VecDeque<Gone>,
     /// When each guest's connection last brought a packet.
     pub heard: HashMap<MemberIdx, Heard>,
+    /// What each share plays, at most one change per share every 2 s.
+    pub board: Board,
 }
 
 /// When the host last heard a guest's connection: the datagrams it had received by then.
@@ -305,12 +324,14 @@ impl Actor {
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
         let joined = loop {
-            let now_ms = now_ms_since(self.started);
+            // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
                 _ = &mut *stop => break None,
                 _ = ticker.tick() => {
+                    let now_ms = now_ms_since(self.started);
                     self.tick(now_ms);
                     self.tick_gate();
+                    self.board.tick(now_ms);
                 }
                 _ = prober.tick() => self.probe(&probed_tx),
                 Some(probed) = probed_rx.recv() => match probed {
@@ -335,14 +356,16 @@ impl Actor {
                 }
                 cmd = self.cmd_rx.recv() => {
                     let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms);
+                    self.handle(cmd, now_ms_since(self.started));
                 }
                 cmd = self.local_rx.recv() => {
                     let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms);
+                    self.handle(cmd, now_ms_since(self.started));
                 }
             }
+            self.board.retain(&self.state);
             self.publish();
+            self.publish_playing();
             self.publish_gate();
         };
         probed_rx.close();
@@ -589,6 +612,14 @@ impl Actor {
         });
     }
 
+    /// After `publish`, so a writer that sees a share's entry can already see the state that
+    /// lists it.
+    pub(crate) fn publish_playing(&self) {
+        self.router
+            .playing
+            .send_if_modified(|s| replace_if_changed(s, self.board.shown().clone()));
+    }
+
     /// Publishes the door list and the gate's view when they may have changed.
     fn publish_gate(&mut self) {
         let members = self.member_keys();
@@ -736,6 +767,24 @@ impl Actor {
                     && s.session == session
                 {
                     s.subs = keys.into_iter().collect();
+                }
+            }
+            HostCmd::Playing {
+                who,
+                session,
+                source,
+                playing,
+            } => {
+                let key = StreamKey {
+                    member: who,
+                    source,
+                };
+                // Only the share's owner, for a live share the room lists.
+                if self.is_current(who, session)
+                    && playing::may_carry(source)
+                    && self.state.is_published(key)
+                {
+                    self.board.offer(key, playing, now_ms);
                 }
             }
             HostCmd::Leave { who, session } => {
@@ -1147,7 +1196,11 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         session,
         ctx.router.clone(),
     ));
-    control_writer(conn, &mut send, idx, ctx.router.state.subscribe(), ctrl_rx).await;
+    let watches = Watches {
+        state: ctx.router.state.subscribe(),
+        playing: ctx.router.playing.subscribe(),
+    };
+    control_writer(conn, &mut send, idx, watches, ctrl_rx).await;
 }
 
 /// Tells the guest it is knocking, then waits for the host's answer while watching the guest:
@@ -1257,14 +1310,48 @@ async fn control_reader(
     session: u64,
     cmd: mpsc::Sender<HostCmd>,
 ) {
+    let mut songs = Songs::new(Instant::now());
+    let mut release = tokio::time::interval(Duration::from_secs_f64(1.0 / SONG_RATE));
+    release.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let end = loop {
-        let msg = match read_msg(&mut recv, &mut dec).await {
-            Ok(Some(GuestMsg::Intent(intent))) => HostCmd::Intent {
-                who,
-                session,
-                intent,
-            },
+        // Reading is cancel-safe: a read consumes nothing from the stream until it returns.
+        let read = tokio::select! {
+            read = read_msg(&mut recv, &mut dec) => read,
+            _ = release.tick(), if songs.waiting() => {
+                if let Some((source, playing)) = songs.release(Instant::now()) {
+                    let msg = HostCmd::Playing { who, session, source, playing };
+                    if cmd.send(msg).await.is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
+        };
+        let msg = match read {
+            Ok(Some(GuestMsg::Intent(intent))) => {
+                // Intents pass songs that wait, so a song for a share that stops goes with it,
+                // and never lands on a later share that reuses the source id.
+                if let Intent::Unpublish(source) = intent {
+                    songs.forget(source);
+                }
+                HostCmd::Intent {
+                    who,
+                    session,
+                    intent,
+                }
+            }
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
+            Ok(Some(GuestMsg::Playing(source, playing))) => {
+                match songs.offer(source, playing, Instant::now()) {
+                    Some((source, playing)) => HostCmd::Playing {
+                        who,
+                        session,
+                        source,
+                        playing,
+                    },
+                    None => continue,
+                }
+            }
             // Bye leaves, and so does a broken protocol: a repeated Hello, a Probe, a bad frame.
             Ok(Some(_)) => break HostCmd::Leave { who, session },
             Err(e) if e.is::<WireError>() => break HostCmd::Leave { who, session },
@@ -1278,6 +1365,61 @@ async fn control_reader(
         }
     };
     let _ = cmd.send(end).await;
+}
+
+/// The songs one guest's reader passes on: at most [`SONG_RATE`] a second after a burst of
+/// [`SONG_BURST`]. Faster ones wait, the newest for each source, oldest source first.
+struct Songs {
+    bucket: Bucket,
+    waiting: VecDeque<(SourceId, Option<Playing>)>,
+}
+
+impl Songs {
+    fn new(now: Instant) -> Songs {
+        Songs {
+            bucket: Bucket::new(SONG_RATE, SONG_BURST, now),
+            waiting: VecDeque::new(),
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The song to pass on now, or `None` when it waits. A song for a source that has one
+    /// waiting takes its place.
+    fn offer(
+        &mut self,
+        source: SourceId,
+        playing: Option<Playing>,
+        now: Instant,
+    ) -> Option<(SourceId, Option<Playing>)> {
+        if let Some(slot) = self.waiting.iter_mut().find(|(s, _)| *s == source) {
+            slot.1 = playing;
+            return None;
+        }
+        if self.waiting.is_empty() && self.bucket.take(now) {
+            return Some((source, playing));
+        }
+        if self.waiting.len() >= MAX_WAITING_SONGS {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back((source, playing));
+        None
+    }
+
+    /// Drops the song waiting for `source`, if one does.
+    fn forget(&mut self, source: SourceId) {
+        self.waiting.retain(|(s, _)| *s != source);
+    }
+
+    /// The oldest waiting song, once the rate allows it.
+    fn release(&mut self, now: Instant) -> Option<(SourceId, Option<Playing>)> {
+        if self.waiting.is_empty() || !self.bucket.take(now) {
+            return None;
+        }
+        self.waiting.pop_front()
+    }
 }
 
 /// Whether the guest closed the connection because it left the room.
@@ -1299,15 +1441,45 @@ async fn datagram_reader(conn: Connection, who: MemberIdx, session: u64, router:
     }
 }
 
-/// Writes the welcome, then the latest snapshot after each change. A slow guest skips snapshots
-/// instead of queueing them.
+/// What a guest's writer follows.
+struct Watches {
+    state: watch::Receiver<RoomState>,
+    playing: watch::Receiver<Shown>,
+}
+
+/// The `Playing` messages that bring a guest that was sent `sent` up to `now`, and `sent`
+/// updated to match. Entries are told apart by their allocation: the board makes a new one for
+/// every change.
+fn playing_changes(sent: &mut HashMap<StreamKey, Arc<Playing>>, now: &Shown) -> Vec<HostMsg> {
+    let mut out: Vec<HostMsg> = sent
+        .keys()
+        .filter(|k| !now.contains_key(k))
+        .map(|k| HostMsg::Playing(*k, None))
+        .collect();
+    sent.retain(|k, _| now.contains_key(k));
+    for (k, p) in now {
+        if sent.get(k).is_none_or(|old| !Arc::ptr_eq(old, p)) {
+            sent.insert(*k, p.clone());
+            out.push(HostMsg::Playing(*k, Some((**p).clone())));
+        }
+    }
+    out
+}
+
+/// Writes the welcome, then the latest snapshot after each change, and what each share plays
+/// whenever that changes. A slow guest skips snapshots and songs instead of queueing them. A
+/// guest never hears of a song before the state that lists its share.
 async fn control_writer(
     conn: Connection,
     send: &mut SendStream,
     you: MemberIdx,
-    mut state_rx: watch::Receiver<RoomState>,
+    w: Watches,
     mut ctrl_rx: mpsc::Receiver<HostMsg>,
 ) {
+    let Watches {
+        state: mut state_rx,
+        playing: mut playing_rx,
+    } = w;
     let welcome = HostMsg::Welcome {
         you,
         state: state_rx.borrow_and_update().clone(),
@@ -1315,32 +1487,49 @@ async fn control_writer(
     if write_msg(send, &welcome).await.is_err() {
         return;
     }
+    // Every song that shows now follows the welcome.
+    playing_rx.mark_changed();
+    let mut sent = HashMap::new();
     loop {
-        let msg = tokio::select! {
+        let msgs = tokio::select! {
             changed = state_rx.changed() => {
                 if changed.is_err() { break }
-                HostMsg::State(state_rx.borrow_and_update().clone())
+                vec![HostMsg::State(state_rx.borrow_and_update().clone())]
             }
             m = ctrl_rx.recv() => match m {
-                Some(m) => m,
+                Some(m) => vec![m],
                 // The sink was removed. Whoever removed it closes the connection with the right
                 // code: `Actor::remove` after its grace period, or the replacing join at once.
                 None => return,
             },
+            changed = playing_rx.changed() => {
+                if changed.is_err() { break }
+                // The actor publishes a state before the songs it allows, so a state read after
+                // the songs lists every share they name. It goes first when it is new.
+                let now = playing_rx.borrow_and_update().clone();
+                let mut msgs = Vec::new();
+                if state_rx.has_changed().unwrap_or(false) {
+                    msgs.push(HostMsg::State(state_rx.borrow_and_update().clone()));
+                }
+                msgs.extend(playing_changes(&mut sent, &now));
+                msgs
+            }
             _ = conn.closed() => return,
         };
-        let last = match msg {
-            HostMsg::Kicked => Some((CLOSE_KICKED, &b"kicked"[..])),
-            HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
-            _ => None,
-        };
-        if write_msg(send, &msg).await.is_err() {
-            return;
-        }
-        if let Some((code, reason)) = last {
-            finish_flush(send).await;
-            conn.close(code.into(), reason);
-            return;
+        for msg in msgs {
+            let last = match msg {
+                HostMsg::Kicked => Some((CLOSE_KICKED, &b"kicked"[..])),
+                HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
+                _ => None,
+            };
+            if write_msg(send, &msg).await.is_err() {
+                return;
+            }
+            if let Some((code, reason)) = last {
+                finish_flush(send).await;
+                conn.close(code.into(), reason);
+                return;
+            }
         }
     }
     conn.close(CLOSE_ROOM_ENDED.into(), b"left the room");
@@ -1357,7 +1546,116 @@ mod tests {
     fn router(host: PeerId) -> Arc<Router> {
         let mut state = RoomState::default();
         join(&mut state, host, "host".into(), PeerAddr::default()).unwrap();
-        Arc::new(Router::new(watch::channel(state).0))
+        Arc::new(Router::new(
+            watch::channel(state).0,
+            watch::channel(Shown::new()).0,
+        ))
+    }
+
+    #[test]
+    fn songs_past_the_rate_wait_newest_first_per_source_and_all_land() {
+        let song = |t: &str| {
+            Some(Playing {
+                title: t.into(),
+                artist: String::new(),
+                art: None,
+            })
+        };
+        let t0 = Instant::now();
+        let mut songs = Songs::new(t0);
+        for n in 0..SONG_BURST as u8 {
+            assert!(songs.offer(SourceId(n % 8), song("burst"), t0).is_some());
+        }
+        // The bucket is empty: these wait, and a newer song for a source replaces its older one.
+        assert!(songs.offer(SourceId(1), song("old"), t0).is_none());
+        assert!(songs.offer(SourceId(2), song("two"), t0).is_none());
+        assert!(songs.offer(SourceId(1), song("new"), t0).is_none());
+        assert!(songs.offer(SourceId(3), None, t0).is_none());
+        assert_eq!(songs.waiting.len(), 3);
+        assert_eq!(songs.release(t0), None, "no token yet");
+        let tick = Duration::from_secs_f64(1.0 / SONG_RATE);
+        let out: Vec<_> = (1..=3)
+            .filter_map(|n| songs.release(t0 + tick * n))
+            .collect();
+        assert_eq!(
+            out,
+            [
+                (SourceId(1), song("new")),
+                (SourceId(2), song("two")),
+                (SourceId(3), None)
+            ]
+        );
+        assert!(!songs.waiting());
+        // A song that comes while nothing waits and a token is free passes at once.
+        assert!(songs.offer(SourceId(4), song("x"), t0 + tick * 4).is_some());
+    }
+
+    #[test]
+    fn a_share_that_stops_takes_its_waiting_song_along() {
+        let t0 = Instant::now();
+        let mut songs = Songs::new(t0);
+        for n in 0..SONG_BURST as u8 {
+            songs.offer(SourceId(n % 8), None, t0);
+        }
+        let song = Some(Playing {
+            title: "spotify".into(),
+            artist: String::new(),
+            art: None,
+        });
+        assert!(songs.offer(SourceId(1), song, t0).is_none());
+        assert!(songs.offer(SourceId(2), None, t0).is_none());
+        songs.forget(SourceId(1));
+        let tick = Duration::from_secs_f64(1.0 / SONG_RATE);
+        assert_eq!(songs.release(t0 + tick), Some((SourceId(2), None)));
+        assert_eq!(songs.release(t0 + tick * 2), None);
+    }
+
+    #[test]
+    fn waiting_songs_are_capped() {
+        let t0 = Instant::now();
+        let mut songs = Songs::new(t0);
+        for n in 0..SONG_BURST as u8 {
+            songs.offer(SourceId(n), None, t0);
+        }
+        for n in 0..=255u8 {
+            assert!(songs.offer(SourceId(n), None, t0).is_none());
+        }
+        assert_eq!(songs.waiting.len(), MAX_WAITING_SONGS);
+        // The oldest went: the newest sources wait.
+        assert_eq!(songs.waiting.back().unwrap().0, SourceId(255));
+    }
+
+    #[test]
+    fn a_writer_sends_only_the_songs_that_changed() {
+        let song = |t: &str| {
+            Arc::new(Playing {
+                title: t.into(),
+                artist: String::new(),
+                art: None,
+            })
+        };
+        let k = |s: u8| StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(s),
+        };
+        let mut sent = HashMap::new();
+        let one = song("one");
+        let mut now = Shown::from([(k(0), one.clone())]);
+        assert_eq!(
+            playing_changes(&mut sent, &now),
+            [HostMsg::Playing(k(0), Some((*one).clone()))]
+        );
+        assert_eq!(playing_changes(&mut sent, &now), [], "nothing changed");
+        // An equal song in a new allocation is a change the board made, so it goes out again.
+        now.insert(k(0), song("one"));
+        now.insert(k(1), song("two"));
+        assert_eq!(playing_changes(&mut sent, &now).len(), 2);
+        now.remove(&k(0));
+        assert_eq!(
+            playing_changes(&mut sent, &now),
+            [HostMsg::Playing(k(0), None)]
+        );
+        assert_eq!(sent.len(), 1);
     }
 
     /// The actor may answer a queued join late. The handshake must still be waiting for the
@@ -1595,7 +1893,10 @@ mod tests {
         let (gate_view, _) = watch::channel(GateView::default());
         Actor {
             endpoint,
-            router: Arc::new(Router::new(watch::channel(state.clone()).0)),
+            router: Arc::new(Router::new(
+                watch::channel(state.clone()).0,
+                watch::channel(Shown::new()).0,
+            )),
             host,
             me,
             state,
@@ -1618,6 +1919,7 @@ mod tests {
             name: "host".into(),
             lost: VecDeque::new(),
             heard: HashMap::new(),
+            board: Board::default(),
         }
     }
 

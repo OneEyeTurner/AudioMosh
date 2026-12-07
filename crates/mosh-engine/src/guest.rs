@@ -8,6 +8,7 @@ use iroh::{Endpoint, EndpointAddr};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::migrate::Answer;
+use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::room::{Reject, RoomState};
 use mosh_core::wire::{ALPN, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -258,6 +259,7 @@ pub(crate) struct Task<'a> {
     pub c: Connected,
     pub endpoint: &'a Endpoint,
     pub state_tx: &'a watch::Sender<RoomState>,
+    pub playing_tx: &'a watch::Sender<Shown>,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
 }
@@ -268,6 +270,7 @@ impl Task<'_> {
             c,
             endpoint,
             state_tx,
+            playing_tx,
             mut cmd_rx,
             events,
         } = self;
@@ -310,11 +313,20 @@ impl Task<'_> {
                         };
                         let to = s.host;
                         state_tx.send_replace(s.clone());
+                        // A share the state no longer lists shows nothing.
+                        playing_tx.send_if_modified(|shown| {
+                            let before = shown.len();
+                            shown.retain(|k, _| s.is_published(*k));
+                            shown.len() != before
+                        });
                         if let Some((from, old_host)) = moved {
                             // Closing tells the old host that the hand-off was read.
                             conn.close(0u32.into(), b"moved");
                             return GuestEnd::Moved { trusted: s, to, from, old_host };
                         }
+                    }
+                    Ok(Some(HostMsg::Playing(key, song))) => {
+                        show(playing_tx, &state_tx.borrow(), key, song);
                     }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     Ok(Some(HostMsg::Kicked)) => break Some(Lost::Event(RoomEvent::Kicked)),
@@ -350,6 +362,20 @@ impl Task<'_> {
             }
         }
     }
+}
+
+/// Records what the host says `key` plays. The host sends a share's state before its song, so a
+/// song for a live share the state does not list is dropped, which keeps the record within what
+/// the state allows.
+fn show(shown: &watch::Sender<Shown>, state: &RoomState, key: StreamKey, song: Option<Playing>) {
+    shown.send_if_modified(|m| match song {
+        Some(p) if playing::may_carry(key.source) && state.is_published(key) => {
+            m.insert(key, p.into());
+            true
+        }
+        Some(_) => false,
+        None => m.remove(&key).is_some(),
+    });
 }
 
 enum Lost {
@@ -413,5 +439,56 @@ fn kicked_or(conn: &Connection, e: impl std::fmt::Display) -> RoomEvent {
             RoomEvent::Kicked
         }
         _ => RoomEvent::Disconnected(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mosh_core::ids::{PeerAddr, SourceId};
+    use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, join};
+
+    #[test]
+    fn a_song_for_a_share_the_state_does_not_list_is_dropped() {
+        let mut state = RoomState::default();
+        let me = join(
+            &mut state,
+            PeerId([1; 32]),
+            "ann".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let info = SourceInfo {
+            label: "Spotify".into(),
+            kind: SourceKind::Apps,
+        };
+        apply(
+            &mut state,
+            me,
+            Intent::Publish(SourceId(0), info.clone()),
+            0,
+        )
+        .unwrap();
+        apply(&mut state, me, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
+        let song = Playing {
+            title: "Song".into(),
+            artist: String::new(),
+            art: None,
+        };
+        let key = |s: u8| StreamKey {
+            member: me,
+            source: SourceId(s),
+        };
+        let (tx, rx) = watch::channel(Shown::new());
+        show(&tx, &state, key(3), Some(song.clone()));
+        show(&tx, &state, key(255), Some(song.clone()));
+        assert!(
+            rx.borrow().is_empty(),
+            "unlisted and queued shares carry no song"
+        );
+        show(&tx, &state, key(0), Some(song.clone()));
+        assert_eq!(rx.borrow().get(&key(0)).map(|p| &**p), Some(&song));
+        show(&tx, &state, key(0), None);
+        assert!(rx.borrow().is_empty());
     }
 }

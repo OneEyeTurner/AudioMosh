@@ -11,10 +11,11 @@ use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
+use crate::playing::{self, Playing};
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/4";
+pub const ALPN: &[u8] = b"audiomosh/5";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -83,6 +84,8 @@ pub enum GuestMsg {
     /// The first message of a connection, like `Hello`. It carries nothing: the receiver answers
     /// only a key it knows, which the TLS handshake proved.
     Probe,
+    /// What one of the sender's live shares plays now, or `None` to show nothing.
+    Playing(SourceId, Option<Playing>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +106,9 @@ pub enum HostMsg {
     },
     /// The host ended the room for everyone. The last message, like `Kicked`.
     Ended,
+    /// What a share plays now, or `None` to show nothing. After `Welcome`, one for each share
+    /// that shows something, then one whenever that changes.
+    Playing(StreamKey, Option<Playing>),
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -121,6 +127,7 @@ impl Message for GuestMsg {
                 Err(WireError::Limit("too many subscriptions"))
             }
             GuestMsg::Subscribe(_) | GuestMsg::Bye | GuestMsg::Probe => Ok(()),
+            GuestMsg::Playing(_, p) => check_playing(p),
         }
     }
 }
@@ -137,6 +144,7 @@ impl Message for HostMsg {
             | HostMsg::Knocking
             | HostMsg::Ended
             | HostMsg::Claim { .. } => Ok(()),
+            HostMsg::Playing(_, p) => check_playing(p),
         }
     }
 }
@@ -256,6 +264,11 @@ fn check_title(title: &str) -> Result<(), WireError> {
     } else {
         Err(WireError::Limit("bad title"))
     }
+}
+
+fn check_playing(p: &Option<Playing>) -> Result<(), WireError> {
+    p.as_ref()
+        .map_or(Ok(()), |p| playing::check(p).map_err(WireError::Limit))
 }
 
 fn check_turn(turn_ms: u64) -> Result<(), WireError> {
@@ -567,7 +580,19 @@ mod tests {
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
             GuestMsg::Probe,
+            GuestMsg::Playing(SourceId(0), Some(song())),
+            GuestMsg::Playing(SourceId(1), None),
         ]
+    }
+
+    fn song() -> Playing {
+        Playing {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            art: Some(crate::playing::Art(crate::playing::test_jpeg(
+                0xC0, 128, 128, 3,
+            ))),
+        }
     }
     fn host_msgs() -> Vec<HostMsg> {
         vec![
@@ -586,6 +611,8 @@ mod tests {
             HostMsg::Rejected(Reject::TooManyKnocks),
             HostMsg::Claim { term: MAX_COUNT },
             HostMsg::Ended,
+            HostMsg::Playing(key(1, 0), Some(song())),
+            HostMsg::Playing(key(1, 0), None),
         ]
     }
 
@@ -688,6 +715,34 @@ mod tests {
         let mut control = relay();
         control.relay = Some("https://relay\n.example/".into());
         rejected(&hello(control));
+    }
+
+    #[test]
+    fn playing_over_its_limits_is_refused_both_ways() {
+        let bad = |f: fn(&mut Playing)| {
+            let mut p = song();
+            f(&mut p);
+            p
+        };
+        let cases = [
+            bad(|p| p.title = "x".repeat(129)),
+            bad(|p| p.title = String::new()),
+            bad(|p| p.title = "a\u{202E}b".into()),
+            bad(|p| p.artist = "x".repeat(129)),
+            bad(|p| p.artist = "a\nb".into()),
+            bad(|p| p.art = Some(crate::playing::Art(b"https://i.scdn.co/image/x".to_vec()))),
+            bad(|p| p.art = Some(crate::playing::Art(b"/home/ada/cover.jpg".to_vec()))),
+            bad(|p| {
+                p.art = Some(crate::playing::Art(crate::playing::test_jpeg(
+                    0xC0, 256, 256, 3,
+                )))
+            }),
+            bad(|p| p.art = Some(crate::playing::Art(vec![0xFF; 30_000]))),
+        ];
+        for p in cases {
+            rejected(&GuestMsg::Playing(SourceId(0), Some(p.clone())));
+            rejected(&HostMsg::Playing(key(0, 0), Some(p)));
+        }
     }
 
     #[test]
