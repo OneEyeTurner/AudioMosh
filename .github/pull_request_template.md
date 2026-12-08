@@ -18,12 +18,14 @@ mermaid: how a knock reaches the host
 ```
 
 A file is a gallery file of the proof job: the journey's letter, dashed words, then .png, .gif,
-.webp, .webm or .svg (.png when left out). Pick the format by what it shows:
-- .png: a still of the exact screen. The default.
-- .webp: a short animation of one step. Much smaller than a GIF.
-- .gif: an animation, where a WebP will not do.
-- .webm: a long recording. GitHub does not play it inline, so a still or an animation goes beside it.
-- .svg: a measured chart or a diagram, with the number in its caption.
+.webp, .webm or .svg (.png when left out). Pick the format by what it shows. Tested in a PR body
+from the proof branch's raw URLs:
+- .png: a still of the exact screen. The default. Shows inline.
+- .webp: a short animation of one step. Shows inline and moves, much smaller than a GIF.
+- .gif: an animation, where a WebP will not do. Shows inline and moves.
+- .svg: a measured chart or a diagram. Shows inline; give it a width.
+- .webm: a long recording. Does not play: GitHub strips <video> and shows a broken <img>, so put
+  a .webp or .gif of it beside it and link the .webm.
 - mermaid: a diagram GitHub draws from a ```mermaid block in this section. No file needed.
 Before and after: the same shot from main's gallery beside this PR's.
 For a change nobody sees or hears (a refactor, CI, docs), the block holds one line: `none: <why>`.

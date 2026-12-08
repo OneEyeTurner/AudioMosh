@@ -73,10 +73,21 @@ mermaid: how a knock reaches the host
 ```
 ````
 
-- `<file>: <caption>` names a file of this PR's gallery: the journey's letter, dashed words, then `.png`, `.gif`, `.webp`, `.webm` or `.svg`, with `.png` when left out. The gallery holds the lobby and room shots, each `SHOTS` entry, `<j>.gif`, `<j>-spec.png` and `<j>-wave.png`. The proof comment lists them all, and so does `proof.json`.
+- `<file>: <caption>` names a file of this PR's gallery: the journey's letter, dashed words, then `.png`, `.gif`, `.webp`, `.webm` or `.svg`, with `.png` when left out. Today the gallery makes `.png` and `.gif`: the lobby and room shots, each `SHOTS` entry, `<j>.gif`, `<j>-spec.png` and `<j>-wave.png`. The proof comment lists them all, and so does `proof.json`.
 - `mermaid: <caption>` declares a ```` ```mermaid ```` block in the same section, which GitHub draws itself. No file needed.
 - `none: <reason>` alone, for a refactor, CI or docs that nobody sees or hears.
 - The caption says what to look at, and for a chart its measured number, such as `440 Hz heard, purity 1.0`. Up to 12 lines.
+
+Pick the format by what it shows. This is how a PR body showed each one from a `raw.githubusercontent.com/.../proof/...` URL on 2026-12-08 (#85). GitHub links raw URLs directly, with no camo proxy, and raw serves each by its extension:
+
+| Format | Served as | In a PR body or comment | Use it for |
+|---|---|---|---|
+| `.png` | `image/png` | shows | a still of the exact screen, the default |
+| `.webp` | `image/webp` | shows, and an animated one moves | a short animation of one step, far smaller than a GIF |
+| `.gif` | `image/gif` | shows and moves | an animation where WebP will not do |
+| `.svg` | `image/svg+xml` | shows as an `<img>`; give it a width | a measured chart or a diagram |
+| `.webm` | `audio/webm` | does not play: `<video>` is stripped, `<img>` is broken, a bare URL is a link | a long recording, linked, with a `.webp` or `.gif` of it shown beside it |
+| `mermaid` | no file | GitHub draws it | a flow or state diagram, in a ```` ```mermaid ```` block of the section |
 
 The `show-and-tell` job of `.github/workflows/show-and-tell.yml` runs on every PR and on every edit of its body. It fails when the PR changes code under `app/src`, `app/src-tauri/src` or `crates/*/src` (not `*.test.ts` and not test folders) and the body declares nothing, and on any malformed `show` block. Its log says what to add. `.github/scripts/show-and-tell.cjs` parses the body as untrusted input: it never runs it or echoes it.
 
