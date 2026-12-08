@@ -462,6 +462,42 @@ mod tests {
         assert_eq!(bus.status("a"), Some(Status::Playing));
     }
 
+    /// The bus does not answer the owner lookup once (a 1 s D-Bus timeout on Linux, a failed
+    /// `GetSessions` on Windows): `Players::owner` says `None` for "the OS did not answer". The
+    /// player is still there, still paused by the hand-off.
+    #[test]
+    fn an_owner_lookup_that_did_not_answer_keeps_the_pause() {
+        struct NoOwnerAnswer;
+        impl Players for NoOwnerAnswer {
+            fn owner(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn status(&self, _: &str) -> Option<Status> {
+                Some(Status::Paused)
+            }
+            fn can(&self, _: &str, _: &str) -> bool {
+                true
+            }
+            fn call(&self, _: &str, _: &str) -> Result<(), ControlError> {
+                Ok(())
+            }
+        }
+        let mut paused = Paused {
+            players: vec![PlayerRef {
+                name: "org.mpris.MediaPlayer2.spotify".into(),
+                owner: ":1.42".into(),
+            }],
+        };
+        assert!(
+            check(&NoOwnerAnswer, &mut paused),
+            "check dropped the paused player: the hand-off lets go and never resumes it"
+        );
+        assert!(
+            matches!(resume(&NoOwnerAnswer, &paused), ResumeResult::Failed(_)),
+            "resume reported Nothing: the hand-off lets go instead of trying again"
+        );
+    }
+
     /// Media keys against a fake whose players have any `Can*` properties.
     mod keys {
         use super::super::*;
