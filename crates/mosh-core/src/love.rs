@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::playing::{Playing, Shown};
-use crate::room::{Mode, RoomState};
+use crate::room::RoomState;
 
 /// A song on stage, as a member names it. Fixed size, with no text in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -49,15 +49,14 @@ pub fn stage_song<'a>(state: &RoomState, shown: &'a Shown) -> Option<&'a Playing
 }
 
 /// The play on stage, given [`stage_song`]. None when nothing is on stage, when a live share shows
-/// no song, and when the queue source is on stage outside Queue mode or without its owner's entry
-/// at the head: then nothing plays that a member can name. The same rule as
-/// [`crate::controls::stage_controls`] gives the entry.
+/// no song, and when the queue source is on stage while the room's current track
+/// ([`RoomState::current_track`]) is not its owner's: then nothing plays that a member can name.
+/// The same rule as [`crate::controls::stage_controls`] gives the entry.
 pub fn current_play(state: &RoomState, stage_song: Option<&Playing>) -> Option<Play> {
     let key = state.stage.filter(|k| state.is_published(*k))?;
     if key.source == SourceId::QUEUE {
-        let head = state.queue.first()?;
-        (state.mode == Mode::Queue && head.owner == key.member)
-            .then_some(Play::Queued { entry: head.id })
+        let track = state.current_track()?;
+        (track.owner == key.member).then_some(Play::Queued { entry: track.id })
     } else {
         stage_song.map(|p| Play::Live {
             key,
@@ -343,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn the_play_on_stage_is_a_live_song_or_the_queued_head() {
+    fn the_play_on_stage_is_a_live_song_or_the_queued_track() {
         let s = live();
         assert_eq!(current_play(&s, None), None, "a share that shows no song");
         let one = song("One");
@@ -363,12 +362,32 @@ mod tests {
         assert_eq!(owner(&s, Play::Queued { entry }), Some(m(1)));
         assert_eq!(owner(&s, Play::Queued { entry: entry + 1 }), None);
 
-        // Outside Queue mode the queue source names no entry.
+        // In Open mode the queue on stage names its owner's first track, not the room's head.
         let mut open = queued();
         go(&mut open, 0, Intent::SetMode(ModeKind::Open));
+        for (who, title) in [(2, "Day"), (1, "Dusk")] {
+            let title = title.into();
+            let enqueue = Intent::Enqueue {
+                title,
+                duration_ms: None,
+            };
+            go(&mut open, who, enqueue);
+        }
+        go(&mut open, 1, Intent::RemoveQueued(entry));
         go(&mut open, 1, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
         assert_eq!(open.stage, Some(key(1, SourceId::QUEUE.0)));
-        assert_eq!(current_play(&open, None), None);
+        assert_eq!(open.queue[0].owner, m(2), "member 2's track is at the head");
+        let dusk = open.queue[1].id;
+        assert_eq!(
+            current_play(&open, None),
+            Some(Play::Queued { entry: dusk })
+        );
+
+        // In Elected mode the queue source names no entry.
+        let mut elected = queued();
+        go(&mut elected, 0, Intent::SetMode(ModeKind::Elected));
+        assert_eq!(elected.stage, Some(key(1, SourceId::QUEUE.0)));
+        assert_eq!(current_play(&elected, None), None);
         assert_eq!(current_play(&RoomState::default(), Some(&one)), None);
     }
 

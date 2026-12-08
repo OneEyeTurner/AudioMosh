@@ -1,8 +1,8 @@
 //! Queue playback: the local files behind this member's queue entries.
 //!
 //! The room holds titles and lengths, never paths or URLs. `Files` maps this member's entries
-//! back to files, local or fetched from a URL, and one task plays the file of the queue head on
-//! the reserved queue source when the head is mine.
+//! back to files, local or fetched from a URL, and one task plays the file of the room's current
+//! track (`RoomState::current_track`) on the reserved queue source when that track is mine.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{
-    Effects, Intent, Mode, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
+    Effects, Intent, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
 };
 use mosh_core::wire::{MAX_LABEL_CHARS, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
@@ -35,7 +35,7 @@ const TAIL: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPL
 /// Playback further behind its clock than this goes on from now. A burst of the missed frames
 /// would overrun the host's per-source rate limit and cut holes in the song.
 const MAX_LAG: Duration = Duration::from_millis(100);
-/// While my entry is the head, the task checks it this often. A `TrackEnded` the host never
+/// While my entry plays, the task checks it this often. A `TrackEnded` the host never
 /// applied goes out again, so a lost one stalls the queue for at most this long.
 const END_RETRY: Duration = Duration::from_secs(1);
 /// A play of a repeating entry lasts at least this long, so looping a click sends the host at
@@ -204,12 +204,10 @@ impl Files {
         }
     }
 
+    /// My track to play: the room's current track when it is mine. In Queue mode that is the
+    /// head; in Open mode my first track, while my queue holds the stage.
     fn head(&self, state: &RoomState, me: MemberIdx) -> Head {
-        let Some(entry) = state
-            .queue
-            .first()
-            .filter(|e| e.owner == me && state.mode == Mode::Queue)
-        else {
+        let Some(entry) = state.current_track().filter(|e| e.owner == me) else {
             return Head::NotMine;
         };
         match self.lock().my_paths.get(&entry.id) {
@@ -228,7 +226,8 @@ enum Head {
     Play(Track),
     /// My entry with no path, already being removed. The stage stays mine meanwhile.
     Orphan,
-    /// Another member's entry, an empty queue, or a mode other than Queue.
+    /// Another member's track, an empty queue, my queue off stage in Open mode, or a mode where no
+    /// queue plays.
     NotMine,
 }
 
@@ -523,8 +522,9 @@ fn next_due(due: Instant, now: Instant) -> Instant {
 }
 
 /// Plays one file, the play `n` of entry `id`, in 20 ms frames on the monotonic clock, then ends
-/// it with `TrackEnded`. A stop sends nothing: a mode change stops the track but leaves its entry
-/// at the head, to play again when Queue mode returns. A file that does not open leaves the queue,
+/// it with `TrackEnded`. A stop sends nothing: a mode change, or in Open mode anyone taking the
+/// stage, stops the track but leaves its entry in the queue, to play again from the
+/// start when it is the current track again. A file that does not open leaves the queue,
 /// and `unplayable` tells the task so, which sends the same again if that intent is lost.
 fn play(
     room: &Room,
@@ -594,26 +594,26 @@ fn play(
     }
 }
 
-/// What `end` does to the room, as the host will apply it: whether the next head is mine, and
-/// whether the entry plays again.
+/// What `end` does to the room, as the host will apply it: whether the next track the room plays
+/// (`current_track`) is mine, and whether the entry plays again. In Open mode that is my next
+/// track while my queue keeps the stage, whoever's entry heads the queue.
 fn after_end(state: &RoomState, me: MemberIdx, end: &Intent) -> (bool, bool) {
     let Intent::TrackEnded { id, play } = *end else {
         return (false, false);
     };
     let repeats = state
-        .queue
-        .first()
+        .current_track()
         .is_some_and(|e| e.id == id && e.played == play && e.repeat != Repeat::Off);
     let mut after = state.clone();
     let _ = apply(&mut after, me, end.clone(), 0);
-    let next_is_mine = after.queue.first().is_some_and(|e| e.owner == me);
+    let next_is_mine = after.current_track().is_some_and(|e| e.owner == me);
     (next_is_mine, repeats)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::ids::{PeerAddr, PeerId};
+    use mosh_core::ids::{PeerAddr, PeerId, StreamKey};
     use mosh_core::room::{ModeKind, QueueEntry, apply, join};
     use std::path::Path;
 
@@ -747,11 +747,33 @@ mod tests {
         let open = state(ModeKind::Open, &[(5, 1)]);
         assert!(
             matches!(files.head(&open, ME), Head::NotMine),
-            "not Queue mode"
+            "my queue is not on stage"
         );
         let orphan = state(ModeKind::Queue, &[(6, 1)]);
         files.sync(&orphan, ME);
         assert!(matches!(files.head(&orphan, ME), Head::Orphan));
+    }
+
+    #[test]
+    fn in_open_mode_my_first_track_plays_while_my_queue_holds_the_stage() {
+        let files = Files::default();
+        files.lock().pending.push_back((1, local("a")));
+        files.lock().pending.push_back((2, local("b")));
+        let mut s = state(ModeKind::Open, &[(4, 0), (5, 1), (6, 1)]);
+        files.sync(&s, ME);
+        assert!(matches!(files.head(&s, ME), Head::NotMine), "off stage");
+        s.stage = Some(StreamKey {
+            member: ME,
+            source: SourceId::QUEUE,
+        });
+        let Head::Play(t) = files.head(&s, ME) else {
+            panic!("my first track does not play")
+        };
+        assert_eq!((t.id, t.file.path.as_path()), (5, Path::new("a")));
+        assert!(
+            matches!(files.head(&s, MemberIdx(0)), Head::NotMine),
+            "the room's head is not on stage"
+        );
     }
 
     #[test]
@@ -842,6 +864,24 @@ mod tests {
         s.queue[0].repeat = Repeat::Loop;
         let stale = after_end(&s, ME, &Intent::TrackEnded { id: 5, play: 3 });
         assert!(!stale.1, "an end of another play repeats nothing");
+    }
+
+    #[test]
+    fn in_open_mode_the_end_of_a_play_follows_my_queue_not_the_head() {
+        let end = |s: &RoomState, id| after_end(s, ME, &Intent::TrackEnded { id, play: 0 });
+        let mine = Some(StreamKey {
+            member: ME,
+            source: SourceId::QUEUE,
+        });
+        // A friend's entry heads the queue, as turns slot it between my tracks.
+        let mut s = state(ModeKind::Open, &[(4, 0), (5, 1), (6, 1)]);
+        s.stage = mine;
+        assert_eq!(end(&s, 5), (true, false), "my next track, no tail");
+        s.queue[1].repeat = Repeat::Loop;
+        assert_eq!(end(&s, 5), (true, true), "a loop keeps its 1 s floor");
+        let mut s = state(ModeKind::Open, &[(4, 0), (5, 1)]);
+        s.stage = mine;
+        assert_eq!(end(&s, 5), (false, false), "my last track frees the stage");
     }
 
     #[test]

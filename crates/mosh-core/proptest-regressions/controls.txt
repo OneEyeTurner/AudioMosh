@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 714a5952d72e46e1e1b917768c707c7ddc704bb6263fb050e531736bc761dcff # shrinks to ops = [(0, Join(0)), (0, Join(1)), (0, Apply(0, SetMode(Queue))), (0, Join(4)), (0, Join(0)), (0, Join(0)), (0, Apply(0, Publish(SourceId(0), SourceInfo { label: "x", kind: Apps }))), (0, Join(2)), (0, Apply(0, Enqueue { title: "t", duration_ms: None }))]
+cc 67fe490f2f31726431b77d49afc3e285fc083da27186e1dc90a934fbaba87850 # shrinks to ops = [(0, Join(2)), (0, Join(0)), (0, Apply(1, Enqueue { title: "t", duration_ms: None })), (0, Apply(1, TakeStage(StreamKey { member: MemberIdx(1), source: SourceId(255) })))]

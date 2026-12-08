@@ -1,8 +1,9 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { findMember, fmtDuration } from "./util";
+  import { QUEUE_SOURCE, findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
   import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
+  import { currentTrack, myQueueOnStage, openQueueNote } from "./spotlight";
   import { effectsLabel, effectsWords, playMs } from "./effects";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
@@ -11,6 +12,11 @@
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
+  // In Open mode each member's queue is their own and plays while it holds the stage.
+  const open = $derived(v.mode.kind === "open");
+  const playing = $derived(currentTrack(v));
+  const mine = $derived(v.queue.some((q) => q.owner === v.me));
+  const myTurn = $derived(myQueueOnStage(v));
   let title: HTMLHeadingElement;
 
   // A press builds on an earlier press the room has not shown yet (see `pressBase`).
@@ -40,22 +46,27 @@
   <div class="head">
     <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if v.queue.length}<span class="sr-only">, {v.queue.length === 1 ? "1 track" : `${v.queue.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{v.queue.length}</span>{/if}</h2>
     <div class="actions">
+      {#if open && mine}
+        <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
+      {/if}
       <LibraryButton />
-      <button class="btn btn-sm" data-testid="queue-skip" disabled={!live || !v.queue.length} onclick={() => void store.intent({ kind: "skip", id: v.queue[0].id })}><Icon name="skip" size={14} />Skip</button>
+      <button class="btn btn-sm" data-testid="queue-skip" disabled={playing === null} onclick={() => { if (playing !== null) void store.intent({ kind: "skip", id: playing }); }}><Icon name="skip" size={14} />Skip</button>
       <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
         {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}
       </button>
     </div>
   </div>
   <LinkBox />
-  {#if !live}
+  {#if open}
+    <p class="muted" data-testid="queue-open-note">{openQueueNote(v)}</p>
+  {:else if !live}
     <p class="muted">{v.queue.length ? "These tracks play when the room is in Queue mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it."}</p>
   {/if}
   {#if v.queue.length}
     <ol class="queue" aria-label="Queued tracks">
       {#each v.queue as q, i (q.id)}
         {@const owner = findMember(v, q.owner)}
-        {@const current = live && i === 0}
+        {@const current = q.id === playing}
         <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
           <span class="n num" aria-hidden="true">{i + 1}</span>
           <span class="text">
@@ -97,7 +108,8 @@
 <style>
   .panel { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  .actions { display: flex; gap: 8px; margin-left: auto; }
+  /* Four buttons outgrow a narrow card, so they wrap, right-aligned. */
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
   .count { margin-left: 8px; padding: 0 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); letter-spacing: 0; }
   .queue { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 460px); overflow: auto; }
   .queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }

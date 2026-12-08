@@ -19,7 +19,7 @@ use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/19";
+pub const ALPN: &[u8] = b"audiomosh/20";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -399,7 +399,7 @@ fn check_effects(effects: Effects) -> Result<(), WireError> {
 }
 
 /// Checks every limit, plus that the host, the heir, the stage, the fallback, votes and queue
-/// owners point at things that exist.
+/// owners point at things that exist, and that only an empty Open stage is free to claim.
 pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     use crate::room::Mode;
     if state.members.len() > MAX_MEMBERS {
@@ -454,8 +454,21 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
             return Err(WireError::Limit("queue entry without owner"));
         }
     }
-    if state.stage.is_some_and(|s| !state.is_published(s)) {
+    // In Open mode a member's own queue holds the stage while it has a track, before its owner
+    // publishes the queue source.
+    let queue_turn = |k: StreamKey| {
+        state.mode == Mode::Open && k.source == SourceId::QUEUE && state.has_queued(k.member)
+    };
+    if state
+        .stage
+        .is_some_and(|k| !state.is_published(k) && !queue_turn(k))
+    {
         return Err(WireError::Limit("stage on unpublished stream"));
+    }
+    if state.claimable && (state.mode != Mode::Open || state.stage.is_some()) {
+        return Err(WireError::Limit(
+            "only an empty Open stage is free to claim",
+        ));
     }
     if state.fallback.is_some_and(|k| {
         state.mode != Mode::Queue || k.source == SourceId::QUEUE || !state.is_published(k)
@@ -1083,6 +1096,22 @@ mod tests {
             m.sources.insert(SourceId::QUEUE, info("song"));
             s.fallback = Some(key(1, 255));
         });
+        // A queue holds the stage unpublished only in Open mode, and only with a track.
+        mutate(|s| s.stage = Some(key(0, 255)));
+        mutate(|s| {
+            s.mode = Mode::Open;
+            s.stage = Some(key(1, 255));
+        });
+        mutate(|s| s.claimable = true);
+        mutate(|s| {
+            s.mode = Mode::Open;
+            s.claimable = true;
+        });
+        mutate(|s| {
+            s.mode = Mode::Queue;
+            s.stage = None;
+            s.claimable = true;
+        });
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
         mutate(|s| s.queue[0].repeat = Repeat::Times(0));
@@ -1121,6 +1150,19 @@ mod tests {
         s.mode = Mode::Queue;
         s.fallback = Some(key(1, 0));
         assert!(validate_state(&s).is_ok(), "a live share in Queue mode");
+        let mut s = sample_state();
+        s.mode = Mode::Open;
+        s.stage = Some(key(0, 255));
+        assert!(
+            validate_state(&s).is_ok(),
+            "an Open queue before its source is published"
+        );
+        s.stage = None;
+        s.claimable = true;
+        assert!(
+            validate_state(&s).is_ok(),
+            "an empty Open stage free to claim"
+        );
         // An away guest is fine; only the host must be connected.
         let mut s = sample_state();
         s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);

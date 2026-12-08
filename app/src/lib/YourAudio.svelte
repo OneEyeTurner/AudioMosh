@@ -5,7 +5,6 @@
   import Icon from "./Icon.svelte";
   import ShareSheet from "./ShareSheet.svelte";
 
-  let sheet = $state(false);
   const ordered = $derived([...store.shares].sort((a, b) => Number(b.state === "live") - Number(a.state === "live") || a.id - b.id));
 
   /** Who holds the stage, as the held note names it: a member's name, or the member's own queue. */
@@ -36,7 +35,7 @@
 <section class="card audio">
   <div class="top">
     <h2 class="card-title">Your audio</h2>
-    <button class="btn btn-primary btn-sm" data-testid="share-button" onclick={() => (sheet = true)}><Icon name="upload" size={14} />Share</button>
+    <button class="btn btn-primary btn-sm" data-testid="share-button" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
   </div>
   {#if store.handoffExplain}
     <div class="explain" role="note" data-testid="handoff-explain">
@@ -111,7 +110,7 @@
   {/if}
 </section>
 
-{#if sheet}<ShareSheet onclose={() => (sheet = false)} />{/if}
+{#if store.shareSheet}<ShareSheet onclose={() => (store.shareSheet = false)} />{/if}
 
 <style>
   .audio { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
