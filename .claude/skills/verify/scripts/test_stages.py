@@ -68,6 +68,16 @@ class Stages(unittest.TestCase):
         self.assertIn("ok=1", out)
         self.assertTrue(self.chart_made())
 
+    def test_a_guest_that_takes_the_stage_before_it_hears_ada_passes(self):
+        rc, out = self.run_stages(GOOD, heard()[int(2.4 * RATE) :])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("heard=440,660,523 track1=3.00", out)
+
+    def test_another_stream_between_the_tracks_fails(self):
+        wav = np.concatenate([tone(440, TRACK_S), silence(0.05), tone(523, 2), tone(660, TRACK_S), silence(3), tone(523, 3)])
+        rc, out = self.run_stages(GOOD, wav)
+        self.assertEqual(rc, 1, out)
+
     def test_a_live_share_that_takes_the_stage_at_once_fails(self):
         timeline = [[0, "0:0"], [4000, "1:255"], [10300, "0:0"], [18000, "end"]]
         rc, out = self.run_stages(timeline, heard(free=0.1))

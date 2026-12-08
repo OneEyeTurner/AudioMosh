@@ -533,19 +533,19 @@ fn play(
     }
 }
 
-/// What `end` does to the room, as the host will apply it: whether the next head is mine, and
-/// whether the entry plays again.
+/// What `end` does to the room, as the host will apply it: whether the next track the room plays
+/// (`current_track`) is mine, and whether the entry plays again. In Open mode that is my next
+/// track while my queue keeps the stage, whoever's entry heads the queue.
 fn after_end(state: &RoomState, me: MemberIdx, end: &Intent) -> (bool, bool) {
     let Intent::TrackEnded { id, play } = *end else {
         return (false, false);
     };
     let repeats = state
-        .queue
-        .first()
+        .current_track()
         .is_some_and(|e| e.id == id && e.played == play && e.repeat != Repeat::Off);
     let mut after = state.clone();
     let _ = apply(&mut after, me, end.clone(), 0);
-    let next_is_mine = after.queue.first().is_some_and(|e| e.owner == me);
+    let next_is_mine = after.current_track().is_some_and(|e| e.owner == me);
     (next_is_mine, repeats)
 }
 
@@ -780,6 +780,24 @@ mod tests {
         s.queue[0].repeat = Repeat::Loop;
         let stale = after_end(&s, ME, &Intent::TrackEnded { id: 5, play: 3 });
         assert!(!stale.1, "an end of another play repeats nothing");
+    }
+
+    #[test]
+    fn in_open_mode_the_end_of_a_play_follows_my_queue_not_the_head() {
+        let end = |s: &RoomState, id| after_end(s, ME, &Intent::TrackEnded { id, play: 0 });
+        let mine = Some(StreamKey {
+            member: ME,
+            source: SourceId::QUEUE,
+        });
+        // A friend's entry heads the queue, as turns slot it between my tracks.
+        let mut s = state(ModeKind::Open, &[(4, 0), (5, 1), (6, 1)]);
+        s.stage = mine;
+        assert_eq!(end(&s, 5), (true, false), "my next track, no tail");
+        s.queue[1].repeat = Repeat::Loop;
+        assert_eq!(end(&s, 5), (true, true), "a loop keeps its 1 s floor");
+        let mut s = state(ModeKind::Open, &[(4, 0), (5, 1)]);
+        s.stage = mine;
+        assert_eq!(end(&s, 5), (false, false), "my last track frees the stage");
     }
 
     #[test]

@@ -39,7 +39,7 @@
     <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if v.queue.length}<span class="sr-only">, {v.queue.length === 1 ? "1 track" : `${v.queue.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{v.queue.length}</span>{/if}</h2>
     <div class="actions">
       {#if open && mine}
-        <button class="btn btn-sm" data-testid="queue-take-stage" aria-label="Take the stage with your queue" disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
+        <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
       {/if}
       <button class="btn btn-sm" data-testid="queue-skip" disabled={playing === null} onclick={() => { if (playing !== null) void store.intent({ kind: "skip", id: playing }); }}><Icon name="skip" size={14} />Skip</button>
       <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>

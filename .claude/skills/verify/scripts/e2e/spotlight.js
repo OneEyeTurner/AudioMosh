@@ -1,7 +1,8 @@
 // F: Open mode's personal queue. The app hosts and shares a 523 Hz tone, which takes the empty
-// stage. A `mosh join` peer queues two short tones and puts its own queue on stage
-// (--play-queue). Both play, the stage is left free for anyone, the spotlight toast shows here,
-// and its button takes the stage with the tone. The app samples the stage for the timeline chart.
+// stage, and only then makes the invite. A `mosh join` peer queues two short tones and puts its
+// own queue on stage (--play-queue). Both play, the stage is left free for anyone, the spotlight
+// toast shows here, and its button takes the stage with the tone. The app samples the stage for
+// the timeline chart.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
@@ -10,7 +11,6 @@
     await type("name-input", "ada");
     await click("host-button");
     await wait("copy-invite", 30000);
-    await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
     await click("share-button");
     await click("share-tab-tone");
     await type("tone-hz", "523");
@@ -20,6 +20,8 @@
       const r = (await invoke("current_room")).room;
       return r.stage ? r.stage.member + ":" + r.stage.source : "none";
     };
+    // The share holds the stage before the guest can join, so the timeline starts with it.
+    for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     // Who holds the stage, each change with its time in ms, from the share on.
     const t0 = performance.now();
     const timeline = [];
@@ -32,6 +34,7 @@
         await sleep(50);
       }
     })();
+    await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
     await wait("member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);

@@ -11,8 +11,9 @@ ada's share, and "end" when sampling stopped. `join.wav` is what the guest heard
 Prints `timeline=0:0,1:255,none,0:0 held=6.62 free=5.80 heard=523,440,660,523 track1=3.00
 track2=3.00 gap=0.05 silent=5.75`, in seconds, then `ok=1` when the stage went from ada to the
 guest's queue, was left empty for at least FREE_MIN_S although ada's share stayed live, and went
-back to ada; the guest heard ada, both tracks in order and in full, at most GAP_MAX_S apart, then
-silence, then ada. Writes a two-lane chart of both. Exit 0 when ok, 1 when not or a file cannot be
+back to ada; the guest heard both tracks in order and in full, at most GAP_MAX_S apart, then
+silence, then ada. The guest takes the stage within its first 200 ms of jitter buffer, so ada
+before its turn is drawn when heard and not required. Writes a two-lane chart of both. Exit 0 when ok, 1 when not or a file cannot be
 read. Reads WAV the way tone.py does.
 """
 import json
@@ -117,7 +118,8 @@ def measure(segs, h):
     ok = (
         holders == WANT
         and m["free"] >= FREE_MIN_S
-        and order == ["before", "one", "two", "after"]
+        and order[-3:] == ["one", "two", "after"]
+        and order[:-3] in ([], ["before"])
         and all(abs(m[k] - TRACK_S) <= TRACK_TOL_S for k in ("track1", "track2"))
         and m["gap"] <= GAP_MAX_S
         and m["silent"] >= FREE_MIN_S

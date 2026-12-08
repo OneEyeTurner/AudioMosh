@@ -27,14 +27,22 @@ export function myQueueOnStage(v: SpotView): boolean {
   return v.stage?.member === v.me && v.stage.source === QUEUE_SOURCE;
 }
 
+/** What I last did that can empty the stage: the queue entry I skipped or removed, and the member
+ * I kicked. */
+export interface MyEnds { entry: number | null; kicked: number | null }
+export const NO_ENDS: MyEnds = { entry: null, kicked: null };
+
 /** Whether this view starts an empty spell that gets the spotlight toast: Open mode, and the
- * stage just went empty after something held it. Not for me when I emptied it by stopping my own
- * live share, but a queue that ran out frees the stage for everyone, its owner too. A view that is
- * still empty starts nothing, so the toast shows once per spell. */
-export function spotlightFreed(prev: SpotView | null, next: SpotView): boolean {
+ * stage just went empty after something held it. Not for me when my own action emptied it: I
+ * stopped my share, kicked the member on stage, or skipped or removed the last track of someone
+ * else's queue on stage. A queue that ran out tells its owner, whoever ended its last track. A
+ * view that is still empty starts nothing, so the toast shows once per spell. */
+export function spotlightFreed(prev: SpotView | null, next: SpotView, mine: MyEnds = NO_ENDS): boolean {
   if (next.mode.kind !== "open" || next.stage || !prev?.stage) return false;
   const was = prev.stage;
-  return !(was.member === next.me && was.source !== QUEUE_SOURCE);
+  if (was.member === next.me) return was.source === QUEUE_SOURCE;
+  if (was.member === mine.kicked) return false;
+  return was.source !== QUEUE_SOURCE || mine.entry === null || mine.entry !== currentTrack(prev);
 }
 
 /** What "Take the stage" does for me: my first live share, else my queue if it has tracks, else

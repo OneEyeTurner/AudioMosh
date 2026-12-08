@@ -42,6 +42,13 @@ test("the member who emptied the stage gets no toast, unless their queue ran out
   assert.equal(spotlightFreed(view({ stage: { member: 1, source: 0 } }), view()), false, "I stopped my share");
   assert.equal(spotlightFreed(view({ stage: { member: 1, source: Q } }), view()), true, "my queue ran out");
   assert.equal(spotlightFreed(view({ stage: { member: 2, source: Q } }), view()), true, "a friend's queue ran out");
+  const theirs = view({ stage: { member: 2, source: Q }, queue: [{ id: 7, owner: 2 }] });
+  const empty = view({ queue: [] });
+  assert.equal(spotlightFreed(theirs, empty, { entry: 7, kicked: null }), false, "I skipped or removed their last track");
+  assert.equal(spotlightFreed(theirs, empty, { entry: 6, kicked: null }), true, "an older entry I ended is no cause");
+  assert.equal(spotlightFreed(view({ stage: { member: 2, source: 0 } }), view(), { entry: null, kicked: 2 }), false, "I kicked the member on stage");
+  const mineOnStage = view({ stage: { member: 1, source: Q }, queue: [{ id: 8, owner: 1 }] });
+  assert.equal(spotlightFreed(mineOnStage, empty, { entry: 8, kicked: null }), true, "I skipped my own last track: my queue ran out");
 });
 
 test("Take the stage uses my live share, else my queue, else opens the Share sheet", () => {

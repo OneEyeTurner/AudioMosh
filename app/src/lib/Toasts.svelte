@@ -10,7 +10,7 @@
       <span class="text"><bdi>{t.text}</bdi></span>
       {#if t.action}
         {@const action = t.action}
-        <button class="btn btn-sm btn-primary" data-testid="toast-action" aria-label={action.aria} onclick={() => { action.run(); store.dismissToast(t.id); }}>{action.label}</button>
+        <button class="btn btn-sm btn-primary" data-testid="toast-action" aria-label={action.aria()} onclick={() => { action.run(); store.dismissToast(t.id); }}>{action.label}</button>
       {/if}
       <button class="icon-btn" aria-label="Dismiss" onclick={() => store.dismissToast(t.id)}><Icon name="close" size={14} /></button>
     </div>
