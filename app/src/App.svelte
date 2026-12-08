@@ -5,6 +5,8 @@
   import { ZOOM, resolveMotion, resolveTheme } from "./lib/appearance";
   import { updater } from "./lib/updater.svelte";
   import { youtube } from "./lib/youtube.svelte";
+  import { library } from "./lib/library.svelte";
+  import LibraryPanel from "./lib/LibraryPanel.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
   import Settings from "./lib/Settings.svelte";
@@ -44,10 +46,12 @@
     const off = store.init();
     const stopUpdates = updater.start();
     const offTools = youtube.start();
+    const offLibrary = library.start();
     return () => {
       stopUpdates();
       void off.then((f) => f());
       void offTools.then((f) => f());
+      void offLibrary.then((f) => f());
     };
   });
 </script>
@@ -57,8 +61,9 @@
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>
-<!-- A modal dialog makes the page behind it inert, so Settings shows the toasts while it is open. -->
-{#if store.settingsOpen}<Settings />{:else}<Toasts />{/if}
+<!-- A modal dialog makes the page behind it inert, so Settings and the library show the toasts
+     while one is open. -->
+{#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else}<Toasts />{/if}
 
 <style>
   .shell { height: 100%; display: flex; flex-direction: column; }
