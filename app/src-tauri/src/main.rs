@@ -4,6 +4,7 @@
 mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
+mod files;
 mod handoff;
 mod invite_link;
 mod invites;
@@ -96,7 +97,7 @@ fn main() {
     // build shares the release app's identifier, so it stays out: it would swallow the release
     // app's launches, or take its links.
     #[cfg(all(not(debug_assertions), any(target_os = "windows", target_os = "linux")))]
-    let builder = match std::env::var_os("MOSH_IDENTITY") {
+    let builder = match files::identity_override() {
         None => builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             invite_link::from_args(app, &args);
         })),
@@ -186,7 +187,8 @@ fn main() {
                 let state = app.state::<commands::AppState>();
                 let presence = app.try_state::<presence::Presence>();
                 tauri::async_runtime::block_on(async {
-                    let room = tokio::time::timeout(EXIT_WAIT, commands::close_room(&state));
+                    let room =
+                        tokio::time::timeout(EXIT_WAIT, commands::close_room_on_exit(app, &state));
                     let discord = async {
                         if let Some(p) = presence {
                             let _ = tokio::time::timeout(PRESENCE_WAIT, p.close()).await;

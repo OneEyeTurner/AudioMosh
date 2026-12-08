@@ -4,7 +4,7 @@
 
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::room::{Mode, ModeKind, Reject, RoomState, SourceKind, move_target};
+use mosh_core::room::{Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +73,40 @@ pub enum ModeView {
     Queue,
 }
 
+/// Whether a queue entry plays again: `{"kind":"off"}`, `{"kind":"times","more":2}` or
+/// `{"kind":"loop"}`. The UI sends the same shape back in `setRepeat`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RepeatView {
+    Off,
+    Times { more: u8 },
+    Loop,
+}
+
+impl From<Repeat> for RepeatView {
+    fn from(r: Repeat) -> Self {
+        match r {
+            Repeat::Off => RepeatView::Off,
+            Repeat::Times(more) => RepeatView::Times { more },
+            Repeat::Loop => RepeatView::Loop,
+        }
+    }
+}
+
+impl From<RepeatView> for Repeat {
+    fn from(r: RepeatView) -> Self {
+        match r {
+            RepeatView::Off => Repeat::Off,
+            RepeatView::Times { more } => Repeat::Times(more),
+            RepeatView::Loop => Repeat::Loop,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueView {
@@ -80,6 +114,7 @@ pub struct QueueView {
     pub owner: u8,
     pub title: String,
     pub duration_ms: Option<u32>,
+    pub repeat: RepeatView,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -102,6 +137,8 @@ pub enum RoleView {
 pub struct CanView {
     pub skip: bool,
     pub volume: bool,
+    /// Loop: `setRepeat` on the entry on stage.
+    pub repeat: bool,
 }
 
 /// What is on stage, for the stage card and its control bar.
@@ -116,7 +153,12 @@ pub struct NowPlayingView {
     pub title: String,
     pub source_kind: KindView,
     pub entry: Option<u32>,
+    /// Which play of the entry this is, counting from 0. A repeat is a new play, so the elapsed
+    /// time starts again.
+    pub play: u32,
     pub duration_ms: Option<u32>,
+    /// Whether the entry on stage plays again. Off for a live share.
+    pub repeat: RepeatView,
     pub can: CanView,
 }
 
@@ -170,10 +212,13 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
         title: entry.map_or_else(|| source.label.clone(), |e| e.title.clone()),
         source_kind: kind_view(source.kind),
         entry: c.entry,
+        play: entry.map_or(0, |e| e.played),
         duration_ms: entry.and_then(|e| e.duration_ms),
+        repeat: entry.map_or(RepeatView::Off, |e| e.repeat.into()),
         can: CanView {
             skip: c.skip,
             volume: c.volume,
+            repeat: c.repeat,
         },
     })
 }
@@ -221,6 +266,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                 owner: e.owner.0,
                 title: e.title.clone(),
                 duration_ms: e.duration_ms,
+                repeat: e.repeat.into(),
             })
             .collect(),
         now_playing: now_playing(s, me),
@@ -272,7 +318,7 @@ pub fn reject_text(r: &Reject) -> String {
 mod tests {
     use super::*;
     use mosh_core::ids::{PeerAddr, SourceId};
-    use mosh_core::room::{Intent, SourceInfo, apply, join};
+    use mosh_core::room::{Intent, Repeat, SourceInfo, apply, join};
 
     #[test]
     fn the_view_has_the_documented_shape() {
@@ -331,8 +377,10 @@ mod tests {
                 "title": "tone",
                 "sourceKind": "device",
                 "entry": null,
+                "play": 0,
                 "durationMs": null,
-                "can": {"skip": false, "volume": false},
+                "repeat": {"kind": "off"},
+                "can": {"skip": false, "volume": false, "repeat": false},
             })
         );
         assert_eq!(
@@ -380,10 +428,66 @@ mod tests {
             np.can,
             CanView {
                 skip: true,
-                volume: true
+                volume: true,
+                repeat: true,
             }
         );
         assert_eq!(room_view(&RoomState::default(), host).now_playing, None);
+    }
+
+    #[test]
+    fn a_repeat_shows_on_the_stage_and_in_the_queue_for_everyone() {
+        let mut s = RoomState::default();
+        let host = join(
+            &mut s,
+            PeerId([0xab; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let guest = join(&mut s, PeerId([1; 32]), "guest".into(), PeerAddr::default()).unwrap();
+        let other = join(&mut s, PeerId([2; 32]), "other".into(), PeerAddr::default()).unwrap();
+        apply(&mut s, host, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        for _ in 0..2 {
+            let queued = Intent::Enqueue {
+                title: "song".into(),
+                duration_ms: None,
+            };
+            apply(&mut s, guest, queued, 0).unwrap();
+        }
+        let info = SourceInfo {
+            label: "song".into(),
+            kind: SourceKind::File,
+            remote: Default::default(),
+        };
+        apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
+        let (a, b) = (s.queue[0].id, s.queue[1].id);
+        let set = |id, repeat| Intent::SetRepeat { id, repeat };
+        apply(&mut s, guest, set(a, Repeat::Loop), 0).unwrap();
+        apply(&mut s, guest, set(b, Repeat::Times(2)), 0).unwrap();
+        let ended = Intent::TrackEnded { id: a, play: 0 };
+        apply(&mut s, guest, ended, 0).unwrap();
+        let v = serde_json::to_value(room_view(&s, other)).unwrap();
+        assert_eq!(v["queue"][0]["repeat"], serde_json::json!({"kind": "loop"}));
+        assert_eq!(
+            v["queue"][1]["repeat"],
+            serde_json::json!({"kind": "times", "more": 2})
+        );
+        let np = &v["nowPlaying"];
+        assert_eq!(
+            (np["entry"].as_u64(), np["play"].as_u64()),
+            (Some(a.into()), Some(1))
+        );
+        assert_eq!(np["repeat"], serde_json::json!({"kind": "loop"}));
+        assert_eq!(
+            np["can"]["repeat"], false,
+            "only the owner and the host loop it"
+        );
+        for who in [host, guest] {
+            assert!(room_view(&s, who).now_playing.unwrap().can.repeat);
+        }
+        let back: RepeatView = serde_json::from_str(r#"{"kind":"times","more":3}"#).unwrap();
+        assert_eq!(Repeat::from(back), Repeat::Times(3));
     }
 
     #[test]

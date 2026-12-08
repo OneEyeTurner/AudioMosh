@@ -190,6 +190,16 @@ pub(crate) struct HostClosed {
     text: &'static str,
 }
 
+#[cfg(test)]
+impl HostClosed {
+    pub(crate) fn with_code(code: u32) -> HostClosed {
+        HostClosed {
+            code,
+            text: "closed",
+        }
+    }
+}
+
 /// The host speaks another ALPN, so another version of AudioMosh.
 #[derive(Debug, thiserror::Error)]
 #[error("the host runs another version of AudioMosh")]

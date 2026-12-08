@@ -79,6 +79,8 @@ JOURNEYS=(
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
+  "C c-repeat stage bar looping the track on stage"
+  "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-youtube queue panel offering Enable YouTube links, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"

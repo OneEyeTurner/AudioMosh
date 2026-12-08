@@ -13,10 +13,10 @@ use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
 use crate::playing::{self, Playing};
 use crate::remote::{MediaAction, MediaResult};
-use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
+use crate::room::{Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/7";
+pub const ALPN: &[u8] = b"audiomosh/8";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -31,6 +31,8 @@ pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_LABEL_CHARS: usize = 64;
 pub const MAX_TITLE_CHARS: usize = 128;
 pub const MAX_QUEUE: usize = 200;
+/// How many more times a queue entry may be set to play: 10 plays in all.
+pub const MAX_REPEAT: u8 = 9;
 pub const MAX_SOURCES_PER_MEMBER: usize = 8;
 pub const MAX_SUBSCRIPTIONS: usize = MAX_MEMBERS * MAX_SOURCES_PER_MEMBER;
 pub const MIN_TURN_MS: u64 = 10_000;
@@ -331,7 +333,16 @@ pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
         Intent::Publish(_, info) => check_info(info),
         Intent::Enqueue { title, .. } => check_title(title),
         Intent::SetMode(ModeKind::RoundRobin { turn_ms }) => check_turn(*turn_ms),
+        Intent::SetRepeat { repeat, .. } => check_repeat(*repeat),
         _ => Ok(()),
+    }
+}
+
+fn check_repeat(repeat: Repeat) -> Result<(), WireError> {
+    if repeat.is_valid() {
+        Ok(())
+    } else {
+        Err(WireError::Limit("repeat count out of range"))
     }
 }
 
@@ -385,6 +396,7 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     }
     for e in &state.queue {
         check_title(&e.title)?;
+        check_repeat(e.repeat)?;
         if !state.members.contains_key(&e.owner) {
             return Err(WireError::Limit("queue entry without owner"));
         }
@@ -568,6 +580,8 @@ mod tests {
             owner: MemberIdx(0),
             title: "song".into(),
             duration_ms: Some(1000),
+            repeat: Repeat::Times(2),
+            played: 1,
         });
         s.epoch = 9;
         s
@@ -604,7 +618,15 @@ mod tests {
             }),
             GuestMsg::Intent(Intent::RemoveQueued(3)),
             GuestMsg::Intent(Intent::Skip(3)),
-            GuestMsg::Intent(Intent::TrackEnded(3)),
+            GuestMsg::Intent(Intent::TrackEnded { id: 3, play: 2 }),
+            GuestMsg::Intent(Intent::SetRepeat {
+                id: 3,
+                repeat: Repeat::Loop,
+            }),
+            GuestMsg::Intent(Intent::SetRepeat {
+                id: 3,
+                repeat: Repeat::Times(MAX_REPEAT),
+            }),
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
             GuestMsg::Probe,
@@ -731,6 +753,12 @@ mod tests {
         rejected(&GuestMsg::Intent(Intent::SetMode(ModeKind::RoundRobin {
             turn_ms: 5,
         })));
+        for n in [0, MAX_REPEAT + 1, u8::MAX] {
+            rejected(&GuestMsg::Intent(Intent::SetRepeat {
+                id: 1,
+                repeat: Repeat::Times(n),
+            }));
+        }
         rejected(&GuestMsg::Subscribe(vec![key(0, 0); MAX_SUBSCRIPTIONS + 1]));
         let hello = |addr| GuestMsg::Hello {
             invite: invite(),
@@ -819,6 +847,8 @@ mod tests {
         mutate(|s| s.stage = Some(key(5, 5)));
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
+        mutate(|s| s.queue[0].repeat = Repeat::Times(0));
+        mutate(|s| s.queue[0].repeat = Repeat::Times(MAX_REPEAT + 1));
         mutate(|s| {
             s.mode = Mode::RoundRobin {
                 turn_ms: 1,
@@ -946,6 +976,8 @@ mod tests {
                 owner: MemberIdx(15),
                 title: wide(MAX_TITLE_CHARS),
                 duration_ms: Some(u32::MAX),
+                repeat: Repeat::Times(MAX_REPEAT),
+                played: u32::MAX,
             });
         }
         let msg = HostMsg::Welcome {
