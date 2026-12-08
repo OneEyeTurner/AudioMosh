@@ -33,9 +33,15 @@ export interface LibraryView {
   canKeep: boolean;
   /** What went wrong, once. */
   notice: string | null;
+  /** The changes Rust saved before it took this list: a lower number is an older list. */
+  generation: number;
 }
 
-export const EMPTY_LIBRARY: LibraryView = { entries: [], totalBytes: 0, downloadBytes: 0, canKeep: true, notice: null };
+export const EMPTY_LIBRARY: LibraryView = { entries: [], totalBytes: 0, downloadBytes: 0, canKeep: true, notice: null, generation: 0 };
+
+/** Whether `next` may replace `shown`: answers can arrive out of order, so an older list never
+ * replaces a newer one. The same generation is the same entries with sizes read again. */
+export const replaces = (shown: LibraryView | null, next: LibraryView) => shown === null || next.generation >= shown.generation;
 
 /** The limits Settings offers for saved downloads, in GB of 1024 MiB. */
 export const CAP_OPTIONS = [1, 2, 5, 10] as const;

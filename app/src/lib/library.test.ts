@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_LIBRARY, capBytes, fmtBytes, fmtDay, matches, removeQuestion, sortEntries, suggestRemoval, summary, type LibraryEntry, type LibraryView } from "./library.ts";
+import { EMPTY_LIBRARY, capBytes, fmtBytes, fmtDay, matches, removeQuestion, replaces, sortEntries, suggestRemoval, summary, type LibraryEntry, type LibraryView } from "./library.ts";
 
 const MB = 1024 * 1024;
 
@@ -117,4 +117,14 @@ test("removing a download asks about its file, a local file stays", () => {
   assert.match(removeQuestion(entry(1, { bytes: 3 * MB })), /Delete the saved download \(3\.0 MB\)/);
   assert.match(removeQuestion(entry(1, { kind: "local" })), /stays on your computer/);
   assert.match(removeQuestion(entry(1, { missing: true })), /already gone/);
+});
+
+test("an older list never replaces a newer one, whatever order answers arrive in", () => {
+  const at = (generation: number, ids: number[]): LibraryView => ({ ...EMPTY_LIBRARY, generation, entries: ids.map((id) => entry(id)) });
+  assert.ok(replaces(null, at(0, [1, 2])), "the first list");
+  // A list taken before a removal answers after the removal's own list.
+  const removed = at(4, [1]);
+  assert.ok(!replaces(removed, at(3, [1, 2])), "the removed row stays gone");
+  assert.ok(replaces(removed, at(4, [1])), "the same changes, sizes read again");
+  assert.ok(replaces(removed, at(5, [1, 3])));
 });
