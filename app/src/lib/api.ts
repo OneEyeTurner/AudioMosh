@@ -9,6 +9,7 @@ import type { CopiedUi, GateUi, LinkSettings } from "./invites";
 import type { RecentRoom } from "./recent";
 import type { FavoriteView } from "./favorites";
 import type { Loved } from "./notice";
+import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
@@ -28,8 +29,10 @@ export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind:
 /** `pitch` is null when it moves with the speed, else semitones set apart from it. */
 export interface Effects { speed: number; pitch: number | null; bassDb: number; reverb: number }
 export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects }
-/** The controls the stage bar may draw. The engine derives them from the room rules. */
-export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean }
+/** The controls the stage bar may draw. The engine derives them from the room rules. `next`,
+ * `previous` and `playPause` press the keys of a live share's player: set only when it offers
+ * them and this member may press them. */
+export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean; next: boolean; previous: boolean; playPause: boolean }
 export interface NowPlayingView {
   key: KeyView;
   kind: "live" | "queued";
@@ -224,6 +227,8 @@ export const setVolume = (member: number, source: number, gain: number) =>
   call<void>("set_volume", { member, source, gain });
 export const setOutput = (device: string | null) => call<void>("set_output", { device });
 export const roomIntent = (intent: Intent) => call<void>("room_intent", { intent });
+/** Presses a media key on the live share on stage. The answer comes as `room://pressed`. */
+export const pressKey = (key: KeyView, action: MediaKey) => call<void>("press", { key, action });
 export const kick = (member: number) => call<void>("kick", { member });
 export const stats = () => call<Stats>("stats");
 /** One readable line per file that did not queue. An empty list means all did. */
@@ -297,6 +302,8 @@ export interface RoomEvents {
   knocking(device: string): void;
   /** Another member favorited my song on stage. */
   loved(e: Loved): void;
+  /** The answer to a media key this window pressed. */
+  pressed(e: PressedEvent): void;
   /** A bubble or a reaction the room showed, as this member's settings let it show. */
   bubble(v: BubbleView): void;
 }
@@ -316,6 +323,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),
     listen<{ device: string }>("room://knocking", (e) => h.knocking(e.payload.device)),
     listen<Loved>("room://loved", (e) => h.loved(e.payload)),
+    listen<PressedEvent>("room://pressed", (e) => h.pressed(e.payload)),
     listen<BubbleView>("room://bubble", (e) => h.bubble(e.payload)),
   ]);
   return () => offs.forEach((off) => off());

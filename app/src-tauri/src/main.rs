@@ -68,6 +68,7 @@ macro_rules! handler {
             commands::set_volume,
             commands::set_output,
             commands::room_intent,
+            commands::press,
             commands::kick,
             commands::stats,
             commands::enqueue_files,
@@ -221,4 +222,49 @@ fn main() {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    /// The last segment of each command `handler!` registers.
+    fn registered() -> Vec<String> {
+        let src = include_str!("main.rs");
+        let start = src.find("generate_handler![").expect("the handler list");
+        let list = &src[start..start + src[start..].find(']').expect("its end")];
+        list.lines()
+            .map(str::trim)
+            .filter_map(|l| l.strip_suffix(','))
+            .filter_map(|l| l.rsplit("::").next())
+            .filter(|n| n.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Tauri refuses a command that no capability allows, with "Command not found" and nothing
+    /// in the build or the Rust tests, so a new command must reach both lists.
+    #[test]
+    fn every_registered_command_is_allowed() {
+        let commands = include_str!("../build.rs");
+        let caps: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let allowed: Vec<&str> = caps["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        let names = registered();
+        assert!(names.len() > 40, "read {} commands", names.len());
+        for name in names {
+            assert!(
+                commands.contains(&format!("\"{name}\",")),
+                "{name} is missing from COMMANDS in build.rs"
+            );
+            let permission = format!("allow-{}", name.replace('_', "-"));
+            assert!(
+                allowed.contains(&permission.as_str()),
+                "{permission} is missing from capabilities/default.json"
+            );
+        }
+    }
 }

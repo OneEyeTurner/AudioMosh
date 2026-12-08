@@ -83,6 +83,7 @@ JOURNEYS=(
   "G 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
   "H 0 - - in Open mode mosh join puts its own queue of two tones on stage, then the app takes the free stage from the spotlight toast"
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
+  "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -138,6 +139,10 @@ SHOTS=(
   "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
   "I i-beam the tractor beam lifting the app's alien"
   "I i-timeline every song change and every bubble and reaction the room showed, over time, with the measured count"
+  "J j-pressed the stage bar right after the app pressed Next on mpv, its key showing the tick"
+  "J j-song2 the stage bar on mpv's second track, now offering Previous, Play/Pause and Next"
+  "J j-settings Settings with Let the room control my player turned on, after the host refused the guest's Next"
+  "J j-back the stage back on mpv's first track after the guest's Previous"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -166,8 +171,11 @@ gallery() {
     # -strip drops PNG text chunks, which could carry a path.
     for f in "$j-lobby" "$room"; do [ -s "$OUT/$f.png" ] && convert "$OUT/$f.png" -strip "$P/$f.png"; done
     add "$j-lobby.png" "lobby as the app opens"
-    if [ "$id" = I ]; then add "$room.png" "room as the first song change brings a quip"
-    elif [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi
+    case $j in
+      i) add "$room.png" "room as the first song change brings a quip" ;;
+      j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
+      *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
+    esac
     for f in "${SHOTS[@]}"; do
       read -r sid shot cap <<<"$f"
       [ "$sid" = "$id" ] || continue

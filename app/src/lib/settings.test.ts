@@ -86,5 +86,6 @@ test("the defaults match the Rust defaults", () => {
     libraryCapGb: null,
     chatter: "rare",
     bubbles: true,
+    roomControl: false,
   });
 });

@@ -16,6 +16,7 @@ import {
 import type { RecentRoom } from "./recent";
 import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
+import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -118,6 +119,9 @@ class RoomStore {
   songs = $state<Record<string, SongView>>({});
   /** "Show what's playing", by source id, for live app and "Everything" shares. */
   showPlaying = $state<Record<number, boolean>>({});
+  /** The last media key this window pressed on the stage: waiting for its answer, or done a
+   * moment ago. Raw, so a timer can tell whether the press it was set for is still the one. */
+  press = $state.raw<Press | null>(null);
 
   toasts = $state<Toast[]>([]);
   /** The Share sheet is open. The spotlight toast opens it too. */
@@ -202,6 +206,7 @@ class RoomStore {
   /** What I last did that can empty the stage, so its spotlight toast skips me. */
   #ends: MyEnds = NO_ENDS;
   #toastId = 0;
+  #pressTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts rooms entered, so a reply from an earlier room is told apart. Guests have no ticket. */
   #rooms = 0;
   /** Counts link fetches, so one that ends after a Leave or a cancel touches no newer state. */
@@ -226,6 +231,10 @@ class RoomStore {
         this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
+        // The last host's answer to a press in flight never comes.
+        const left = hostLeft(this.press);
+        this.#setPress(left.press);
+        if (left.message) this.toast(left.message);
         // So do bubbles: the new host's floor counts ids from 0 and keeps fresh limits.
         this.board = EMPTY_BOARD;
         this.#limits = FRESH_LIMITS;
@@ -242,6 +251,11 @@ class RoomStore {
       },
       loved: (e) => {
         if (this.phase === "room") this.toast(lovedText(e), "love");
+      },
+      pressed: (e) => {
+        const a = answered(this.press, e, performance.now());
+        this.#setPress(a.press);
+        if (a.message) this.toast(a.message);
       },
       bubble: (b) => {
         const v = this.view;
@@ -738,6 +752,7 @@ class RoomStore {
     this.handoffExplain = false;
     this.songs = {};
     this.showPlaying = {};
+    this.#setPress(null);
     this.inPps = this.outPps = this.underruns = 0;
     this.drops = ZERO_DROPS;
     this.streamPps = {};
@@ -982,6 +997,33 @@ class RoomStore {
     if (this.view?.mode.kind === "roundRobin") void this.setMode("roundRobin");
   }
   takeStage = (m: number, s: number) => this.intent({ kind: "takeStage", member: m, source: s });
+
+  /** Presses `action` on the live share on stage, one press at a time. The bar shows it waiting
+   * until the room answers: a tick when it went through, a toast with the reason when not. */
+  async pressKey(key: KeyView, action: MediaKey) {
+    if (this.press?.state === "waiting") return;
+    const p = started(key, action, performance.now());
+    this.#setPress(p);
+    try {
+      await api.pressKey(key, action);
+    } catch (e) {
+      if (this.press === p) this.#setPress(null);
+      this.#fail(e);
+    }
+  }
+
+  /** Sets the press and wakes when it is due to change: a tick ends, or a wait gives up. */
+  #setPress(p: Press | null) {
+    this.press = p;
+    clearTimeout(this.#pressTimer);
+    if (!p) return;
+    const due = p.at + (p.state === "waiting" ? PRESS_WAIT_MS : DONE_MS) - performance.now();
+    this.#pressTimer = setTimeout(() => {
+      const s = settled(this.press, performance.now());
+      this.#setPress(s.press);
+      if (s.message) this.toast(s.message);
+    }, Math.max(0, due));
+  }
 
   #spotlight() {
     // The name follows what a press would do now, as claimStage decides at the press.

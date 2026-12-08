@@ -5,6 +5,7 @@
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
 };
@@ -176,6 +177,7 @@ pub enum RoleView {
 
 /// The controls the stage bar may draw, from [`stage_controls`].
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct CanView {
     pub skip: bool,
     pub volume: bool,
@@ -183,6 +185,69 @@ pub struct CanView {
     pub repeat: bool,
     /// Effects: `setEffects` on the entry on stage.
     pub effects: bool,
+    pub next: bool,
+    pub previous: bool,
+    pub play_pause: bool,
+}
+
+/// A media key on the stage bar, as the UI names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionName {
+    Next,
+    Previous,
+    PlayPause,
+}
+
+impl From<ActionName> for MediaAction {
+    fn from(a: ActionName) -> Self {
+        match a {
+            ActionName::Next => MediaAction::Next,
+            ActionName::Previous => MediaAction::Previous,
+            ActionName::PlayPause => MediaAction::PlayPause,
+        }
+    }
+}
+
+impl From<MediaAction> for ActionName {
+    fn from(a: MediaAction) -> Self {
+        match a {
+            MediaAction::Next => ActionName::Next,
+            MediaAction::Previous => ActionName::Previous,
+            MediaAction::PlayPause => ActionName::PlayPause,
+        }
+    }
+}
+
+/// How a press of this member's went, as `room://pressed`. `message` is set when it did not
+/// happen.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PressedView {
+    pub key: KeyView,
+    pub action: ActionName,
+    pub message: Option<String>,
+}
+
+pub fn pressed_view(key: StreamKey, action: MediaAction, result: MediaResult) -> PressedView {
+    PressedView {
+        key: key.into(),
+        action: action.into(),
+        message: press_text(result).map(str::to_owned),
+    }
+}
+
+/// A short sentence for a press that did not happen, or none when it did.
+pub fn press_text(r: MediaResult) -> Option<&'static str> {
+    Some(match r {
+        MediaResult::Done => return None,
+        MediaResult::NotOnStage => "That share is no longer on stage.",
+        MediaResult::NotAllowed => "Only the host and the sharer can control this player.",
+        MediaResult::Unsupported => "The player can't do that right now.",
+        MediaResult::TooFast => "Too fast. Try again in a moment.",
+        MediaResult::NoAnswer => "The player did not answer.",
+        MediaResult::NoPlayer => "No player to control.",
+        MediaResult::Refused => "The player said no.",
+    })
 }
 
 /// What is on stage, for the stage card and its control bar.
@@ -270,6 +335,9 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
             volume: c.volume,
             repeat: c.repeat,
             effects: c.effects,
+            next: c.next,
+            previous: c.previous,
+            play_pause: c.play_pause,
         },
     })
 }
@@ -436,7 +504,7 @@ mod tests {
                 "durationMs": null,
                 "repeat": {"kind": "off"},
                 "effects": {"speed": 100, "pitch": null, "bassDb": 0, "reverb": 0},
-                "can": {"skip": false, "volume": false, "repeat": false, "effects": false},
+                "can": {"skip": false, "volume": false, "repeat": false, "effects": false, "next": false, "previous": false, "playPause": false},
             })
         );
         assert_eq!(
@@ -487,6 +555,9 @@ mod tests {
                 volume: true,
                 repeat: true,
                 effects: true,
+                next: false,
+                previous: false,
+                play_pause: false,
             }
         );
         assert_eq!(room_view(&RoomState::default(), host).now_playing, None);
@@ -649,6 +720,83 @@ mod tests {
         }
         let back: EffectsView = serde_json::from_value(shown).unwrap();
         assert_eq!(Effects::from(back), slowed);
+    }
+
+    #[test]
+    fn the_stage_offers_the_keys_the_sharer_lets_this_member_press() {
+        use mosh_core::remote::{Can, Remote};
+        let mut s = RoomState::default();
+        let mut add = |n: u8| {
+            join(
+                &mut s,
+                PeerId([n; 32]),
+                format!("m{n}").into(),
+                PeerAddr::default(),
+            )
+        };
+        let (host, sharer, guest) = (add(1).unwrap(), add(2).unwrap(), add(3).unwrap());
+        let mut info = SourceInfo {
+            label: "Spotify".into(),
+            kind: SourceKind::Apps,
+            remote: Remote {
+                can: Can {
+                    next: true,
+                    previous: false,
+                    play_pause: true,
+                },
+                guests: false,
+            },
+        };
+        apply(
+            &mut s,
+            sharer,
+            Intent::Publish(SourceId(0), info.clone()),
+            0,
+        )
+        .unwrap();
+        let keys = |s: &RoomState, who| {
+            let c = room_view(s, who).now_playing.unwrap().can;
+            (c.next, c.previous, c.play_pause)
+        };
+        assert_eq!(keys(&s, host), (true, false, true));
+        assert_eq!(keys(&s, sharer), (true, false, true));
+        assert_eq!(keys(&s, guest), (false, false, false));
+        info.remote.guests = true;
+        apply(&mut s, sharer, Intent::Publish(SourceId(0), info), 0).unwrap();
+        assert_eq!(keys(&s, guest), (true, false, true));
+        let v = serde_json::to_value(room_view(&s, guest)).unwrap();
+        assert_eq!(v["nowPlaying"]["can"]["playPause"], true);
+    }
+
+    #[test]
+    fn a_press_that_did_not_happen_says_why() {
+        let key = StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(0),
+        };
+        let done = pressed_view(key, MediaAction::Next, MediaResult::Done);
+        assert_eq!(
+            serde_json::to_value(&done).unwrap(),
+            serde_json::json!({"key": {"member": 1, "source": 0}, "action": "next", "message": null})
+        );
+        let no = pressed_view(key, MediaAction::PlayPause, MediaResult::NotAllowed);
+        assert_eq!(no.action, ActionName::PlayPause);
+        assert_eq!(
+            no.message.as_deref(),
+            Some("Only the host and the sharer can control this player.")
+        );
+        for r in [
+            MediaResult::NotOnStage,
+            MediaResult::NotAllowed,
+            MediaResult::Unsupported,
+            MediaResult::TooFast,
+            MediaResult::NoAnswer,
+            MediaResult::NoPlayer,
+            MediaResult::Refused,
+        ] {
+            let text = press_text(r).unwrap();
+            assert!(text.ends_with('.') && text.len() < 60, "{text}");
+        }
     }
 
     #[test]

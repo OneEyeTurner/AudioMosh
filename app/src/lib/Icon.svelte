@@ -17,6 +17,8 @@
     stop: "M6 6h12v12H6z",
     close: "M6 6l12 12 M18 6L6 18",
     skip: "M5 5l10 7-10 7z M19 5v14",
+    previous: "M19 5L9 12l10 7z M5 5v14",
+    playPause: "M3 5l8 7-8 7z M15 5v14 M20 5v14",
     trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13",
     warning: "M12 3l10 18H2z M12 10v5 M12 18v.01",
     speaker: "M4 9v6h4l5 4V5L8 9z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",

@@ -55,6 +55,9 @@ export interface Settings {
   chatter: Chatter;
   /** Show typed words, quips and answers in bubbles. Reactions show either way. On by default. */
   bubbles: boolean;
+  /** Let everyone in the room press Next, Previous and Play/Pause on the players I share while
+   * they are on stage. The host and I always may. Off by default. */
+  roomControl: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -81,6 +84,7 @@ export const DEFAULT_SETTINGS: Settings = {
   libraryCapGb: null,
   chatter: "rare",
   bubbles: true,
+  roomControl: false,
 };
 
 export const MAX_VOLUME = 200;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to D, G and H against a `mosh` peer, E and F between
+#   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
 #           two `mosh` peers, and I between the app and two `mosh` peers. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
@@ -92,6 +92,8 @@ doctor() {
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
     # D's and E's player. A local run skips D and E without them.
     command -v mpv >/dev/null && [ -n "$(mpris_plugin)" ]; check "tool mpv with mpv-mpris" $?
+    # J reads the keys mpv takes over MPRIS. A local run skips J without it.
+    command -v busctl >/dev/null; check "tool busctl" $?
     # E's tone app and its recorder. A local run skips E without them.
     command -v pw-play >/dev/null && command -v pw-record >/dev/null && command -v pw-cli >/dev/null
     check "tool pw-play, pw-record and pw-cli" $?
@@ -908,6 +910,145 @@ run_cli_presses_next() {
   check "F the answers go to the presser alone" $((1 - $?))
 }
 
+# mpv's value of <property>, over its IPC socket.
+mpv_get() { # mpv_get <ipc> <property>
+  python3 -I -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])
+s.sendall(json.dumps({"command": ["get_property", sys.argv[2]], "request_id": 7}).encode() + b"\n")
+f = s.makefile("rb")
+for line in f:
+    m = json.loads(line)
+    if m.get("request_id") == 7:
+        print(json.dumps(m.get("data")))
+        break' "$1" "$2"
+}
+
+# answers_past <join stderr> <Action> <n>: true once the join printed more than n answers to <Action>.
+answers_past() { [ "$(grep -c "^pressed $2 on " "$1")" -gt "$3" ]; }
+# mpv_is <ipc> <property> <json value>: true while mpv's <property> is that value.
+mpv_is() { [ "$(mpv_get "$1" "$2")" = "$3" ]; }
+
+# mpris_keys <mpv pid>: the stage bar's keys that mpv says over MPRIS it takes now, in the bar's
+# order. Play/Pause reads CanPause, since mpv plays throughout. mpv-mpris adds an instance suffix
+# when the name is taken, so the name is the one that pid owns.
+mpris_keys() {
+  local name k out=()
+  name=$(busctl --user list --no-legend 2>/dev/null |
+    awk -v pid="$1" '$1 ~ /^org\.mpris\.MediaPlayer2\.mpv/ && $2 == pid { print $1; exit }')
+  [ -n "$name" ] || { echo "no MPRIS name for pid $1"; return 1; }
+  for k in CanGoPrevious:previous CanPause:playPause CanGoNext:next; do
+    [ "$(busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
+      out+=("${k#*:}")
+  done
+  local IFS=,; echo "${out[*]}"
+}
+
+# press_until <fifo fd> <join stderr> <key> <Action> <answer> <ipc>: writes the key until the room
+# answers it with <answer>, at most 5 times, 2.2 s apart. Prints the last answer, and mpv's
+# playlist-pos just before that press and once it was answered, so a check can tell what that
+# press did whatever else moved mpv before it.
+press_until() {
+  local fd=$1 err=$2 key=$3 action=$4 want=$5 ipc=$6 seen got before after i
+  for i in 1 2 3 4 5; do
+    seen=$(grep -c "^pressed $action on " "$err")
+    before=$(mpv_get "$ipc" playlist-pos)
+    printf '%s\n' "$key" >&"$fd"
+    got= after=
+    wait_for 5 answers_past "$err" "$action" "$seen" &&
+      got=$(grep "^pressed $action on " "$err" | sed -n "$((seen + 1))p" | sed 's/.*: //')
+    [ "$got" = "$want" ] && { after=$(mpv_get "$ipc" playlist-pos); break; }
+    sleep 2.2
+  done
+  echo "${got:-none} ${before:-none} ${after:-none}"
+}
+
+# Run J: mpv plays the two tracks of D and the first again, silent and into the null sink, so the
+# second sits mid-list, where every mpv-mpris takes Previous and Next (from 1.2 it takes neither at
+# an end of the list). The app hosts, shares mpv and puts it on stage, and its stage bar offers
+# exactly the keys mpv says it takes. A `mosh join` guest presses Next, which the host refuses while
+# the app does not let the room control its player. The app presses Next on its own stage bar,
+# which moves mpv on, and the bar offers Previous too. Then the app turns on "Let the room control
+# my player" in Settings, and the guest's Previous moves mpv back.
+run_app_offers_keys() {
+  [ -n "$CI_MODE" ] || command -v busctl >/dev/null || { say "--- J: skipped, it needs busctl"; return; }
+  media_sink J || return
+  local sink=$MEDIA_SINK
+  say "--- J: app shares mpv and presses Next on its stage bar, mosh join presses Previous only after the app lets the room"
+  local log=$OUT/j-app.log; : >"$log"
+  [ -s "$OUT/d-media/2/track.flac" ] || media_fixture "$OUT/d-media"
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "J media fixture and $sink" $?
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink" || return
+  local ipc=$MPV_DIR/j-ipc
+  launch_player "$sink" "$ipc" "$OUT/j-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac" \
+    "$OUT/d-media/1/track.flac"
+  local player=$LAUNCHED
+  wait_for 20 test -S "$ipc"
+  cat "$E2E/lib.js" "$E2E/keys.js" >"$OUT/j-script.js"
+  rec_start j
+  launch_app none "$OUT/j-script.js" "$SECRET/j-app.key" "$OUT/j-app.fifo" "$OUT/j-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY && shot j-lobby
+  wait_for 60 has_file "$SECRET/j.ticket"; check "J app hosted (ticket issued)" $?
+  [ -s "$SECRET/j.ticket" ] || { kill "$app" "$player" 2>/dev/null; rec_stop; return; }
+  # The join's stdin carries the ticket, then the keys. Opened read-write, so neither side waits.
+  mkfifo "$SECRET/j-keys"
+  local keys
+  exec {keys}<>"$SECRET/j-keys"
+  launch_mosh none "$SECRET/j-keys" /dev/null "$OUT/j-join.err" \
+    join - --name guest --identity "$SECRET/j-guest.key" --listen stage --keys-from-stdin \
+    --relays disabled --duration 100
+  local peer=$LAUNCHED
+  printf '%s\n' "$(<"$SECRET/j.ticket")" >&"$keys"
+  local refused after offers1="" offers2=""
+  if wait_for 60 has_line "$log" KEYS; then
+    # Before the shot: the app presses Next 8 s after KEYS.
+    offers1=$(mpris_keys "$player")
+    shot j-keys
+    refused=$(press_until "$keys" "$OUT/j-join.err" next Next NotAllowed "$ipc")
+    # The answer, then mpv's playlist-pos before the refused press and after its answer.
+    [ "$refused" = "NotAllowed 0 0" ]
+    check "J the host refuses a guest's Next while the app does not let the room" $? "answer and playlist-pos before and after: $refused"
+  fi
+  if wait_for 30 has_line "$log" PRESSED; then
+    shot j-pressed
+    wait_for 5 mpv_is "$ipc" playlist-pos 1
+    check "J the app's Next on its stage bar moves mpv to its second track" $? "playlist-pos $(mpv_get "$ipc" playlist-pos)"
+  fi
+  if wait_for 30 has_line "$log" KEYS2; then
+    offers2=$(mpris_keys "$player")
+    shot j-song2
+  fi
+  if wait_for 30 has_line "$log" "CONSENT on="; then
+    sleep 1; shot j-settings
+    after=$(press_until "$keys" "$OUT/j-join.err" previous Previous Done "$ipc")
+    wait_for 5 mpv_is "$ipc" playlist-pos 0 && [ "${after%% *}" = Done ]
+    check "J after the switch, the guest's Previous moves mpv back to its first track" $? \
+      "answer and playlist-pos before and after: $after; now $(mpv_get "$ipc" playlist-pos)"
+  fi
+  wait_for 20 has_line "$log" BACK && shot j-back
+  wait "$app"; local rc=$?
+  rec_stop
+  exec {keys}>&-
+  kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
+  check "J app exit 0" "$rc" "exit $rc"
+  # mpv-mpris 1.2 and later take no Previous on the first track; 0.7 to 1.1 take it on every track.
+  local bar1 bar2
+  bar1=$(sed -n 's/^E2E KEYS \([a-zA-Z,]*\) roomControl=false$/\1/p' "$log")
+  bar2=$(sed -n 's/^E2E KEYS2 \([a-zA-Z,]*\)$/\1/p' "$log")
+  [ "$bar1" = "$offers1" ] && [[ $bar1 =~ ^(previous,)?playPause,next$ ]]
+  check "J on mpv's first track the stage bar offers the sharer exactly the keys mpv takes, with the room's control off" $? \
+    "bar $bar1, mpv $offers1"
+  [ "$bar2" = "$offers2" ] && [ "$bar2" = previous,playPause,next ]
+  check "J on mpv's second track the stage bar offers Previous, Play/Pause and Next, as mpv takes" $? "bar $bar2, mpv $offers2"
+  grep -q '^E2E PRESSED tick=true status=Next: done\.$' "$log"
+  check "J the app's key shows its tick and says it is done" $? "$(grep '^E2E PRESSED' "$log")"
+  grep -q '^E2E CONSENT before=false$' "$log" && grep -q '^E2E CONSENT on=true checked=true$' "$log"
+  check "J Settings turns on Let the room control my player" $? "$(grep '^E2E CONSENT' "$log" | tr '\n' ' ')"
+  grep -q '^playing on 0:0: "Second Wind"' "$OUT/j-join.err"
+  check "J mosh join hears the second song" $?
+}
+
 # Run G: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
 # hears. The page samples its stage bars for 10 s, and beat.py lines them up with the recording:
 # each bar must rise and fall with its band of the input, which a canned animation cannot.
@@ -1042,7 +1183,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1054,6 +1195,7 @@ strip "$SECRET/g.ticket" "$OUT/g-app.log" <"$OUT/g-app.fifo" & PIDS+=($!)
 strip "$SECRET/g.ticket" "$OUT/g-host.log" <"$OUT/g-host.fifo" & PIDS+=($!)
 strip "$SECRET/h.ticket" "$OUT/h-app.log" <"$OUT/h-app.fifo" & PIDS+=($!)
 strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
+strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1064,6 +1206,7 @@ run_cli_presses_next
 run_app_follows_beat
 run_personal_queue
 run_app_chatters
+run_app_offers_keys
 rec_stop
 
 cleanup

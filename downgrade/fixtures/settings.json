@@ -31,5 +31,6 @@
   "keepDownloads": true,
   "libraryCapGb": 5,
   "chatter": "lively",
-  "bubbles": false
+  "bubbles": false,
+  "roomControl": true
 }

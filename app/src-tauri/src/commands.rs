@@ -2,8 +2,8 @@
 //! only as trustworthy as the page it shows.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
@@ -13,6 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
+use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
 };
@@ -33,8 +34,8 @@ use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
 use crate::view::{
-    EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView, reject_text,
-    room_view,
+    ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView,
+    pressed_view, reject_text, room_view,
 };
 
 pub(crate) const MAX_TEXT: usize = 256;
@@ -108,12 +109,142 @@ pub(crate) fn apply_avatar(app: &AppHandle) {
     });
 }
 
+/// Lets every member press the keys of this member's live shares, or only the host and this
+/// member, after "Let the room control my player" changed. Like [`apply_default_gain`], it runs
+/// on its own and reads the setting once it holds the room, so the latest save wins.
+pub(crate) fn apply_room_control(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let Ok((session, lock)) = current(&state).await else {
+            return;
+        };
+        let on = || {
+            app.state::<crate::settings::SettingsStore>()
+                .get()
+                .room_control
+        };
+        apply_room_control_on(session, &lock, on).await;
+    });
+}
+
+/// [`apply_room_control_in`] on a session this task held. It lets go of it first and keeps only a
+/// weak hold between tries, so a leave never waits on a room that stays busy.
+async fn apply_room_control_on(session: Arc<Session>, lock: &Mutex<()>, on: impl Fn() -> bool) {
+    let weak = Arc::downgrade(&session);
+    drop(session);
+    apply_room_control_in(weak, lock, on).await;
+}
+
+/// How long [`keep_trying`] waits before it tries a busy room again.
+const REMOTE_RETRY: Duration = Duration::from_millis(100);
+/// How many times [`keep_trying`] tries to let guests in before it gives up and leaves them out.
+const GRANT_TRIES: u32 = 20;
+
+/// [`apply_room_control`] on a session. Every live share this member publishes takes the setting,
+/// as this member published it (`Room::remote`), not as the host lists it: after a host change
+/// the new host's list can lag, and a share missing from it would keep the old choice. Each try
+/// reads the setting under the share lock, so a share that is starting has read it already, and a
+/// newer change, which applies itself, ends this one. A busy room drops a change, so the shares
+/// it dropped are tried again while they last and the session does (see [`keep_trying`]).
+async fn apply_room_control_in(session: Weak<Session>, lock: &Mutex<()>, on: impl Fn() -> bool) {
+    let mut want = None;
+    let mut left: Option<Vec<SourceId>> = None;
+    let step = || {
+        let now = on();
+        if *want.get_or_insert(now) != now {
+            return Try::Done;
+        }
+        let Some(session) = session.upgrade() else {
+            return Try::Done;
+        };
+        let room = session.room();
+        let shares = left.get_or_insert_with(|| {
+            (0..MAX_SOURCES_PER_MEMBER as u8)
+                .map(SourceId)
+                .filter(|&s| s != SourceId::QUEUE && room.remote(s).is_some())
+                .collect()
+        });
+        let mut busy = None;
+        shares.retain(|&s| match room.update_remote(s, |r| r.guests = now) {
+            Ok(_) => false,
+            // The share stopped meanwhile: nothing is left to change.
+            Err(_) if room.remote(s).is_none() => false,
+            Err(e) => {
+                busy = Some(e);
+                true
+            }
+        });
+        match busy {
+            None => Try::Done,
+            Some(error) => Try::Busy { grant: now, error },
+        }
+    };
+    if let Err(e) = keep_trying(lock, REMOTE_RETRY, step).await {
+        eprintln!("room control: a share still keeps guests out: {e}");
+    }
+}
+
+/// One try of [`keep_trying`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Try {
+    /// Nothing is left to change.
+    Done,
+    /// The room dropped a change. `grant` says it would have let guests in.
+    Busy { grant: bool, error: &'static str },
+}
+
+/// Runs `step` under the share lock, again every `retry` while the room is busy, and never holds
+/// the lock between tries, so a stop or a new share does not wait on a busy room. Letting guests
+/// in gives up after [`GRANT_TRIES`], and a dropped change leaves them out. Keeping them out does
+/// not give up: a share must not go on letting guests in after its sharer said no, since the
+/// sharer checks the published choice before a press runs. It ends when the share stops, the
+/// session ends or the setting changes again.
+async fn keep_trying(
+    lock: &Mutex<()>,
+    retry: Duration,
+    mut step: impl FnMut() -> Try,
+) -> Result<(), &'static str> {
+    let mut tries = 0u32;
+    loop {
+        let tried = {
+            let _one_at_a_time = lock.lock().await;
+            step()
+        };
+        tries = tries.saturating_add(1);
+        match tried {
+            Try::Done => return Ok(()),
+            Try::Busy { grant: true, error } if tries >= GRANT_TRIES => return Err(error),
+            Try::Busy { .. } => tokio::time::sleep(retry).await,
+        }
+    }
+}
+
 /// The name the lobby gave, and the saved alien.
 fn me(app: &AppHandle, name: String) -> Profile {
     Profile::new(
         name,
         app.state::<crate::settings::SettingsStore>().get().avatar,
     )
+}
+
+/// Presses a media key on the share on stage. The answer comes as `room://pressed`.
+#[tauri::command]
+pub async fn press(state: State<'_, AppState>, key: KeyView, action: ActionName) -> Res<()> {
+    let (session, _) = current(&state).await?;
+    session
+        .room()
+        .press(key.into(), action.into())
+        .map_err(|e| press_error(e).to_string())
+}
+
+/// What the bar says when a press could not leave this member: `Room::press`'s error.
+fn press_error(e: &str) -> &'static str {
+    match e {
+        "the room is busy" => "The room is busy. Try again in a moment.",
+        "the room closed" => "You are not in a room.",
+        _ => "Reconnecting. Try again in a moment.",
+    }
 }
 
 pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
@@ -303,6 +434,7 @@ async fn enter(
     let share_lock: Arc<Mutex<()>> = Arc::default();
     let mut tasks = forward(app, &session, &watcher, &share_lock, kept);
     tasks.push(handoff::forward(app, events));
+    tasks.extend(handoff::serve_presses(&session, &handoff));
     tasks.push(crate::playing::forward(app, &session));
     tasks.push(crate::chatter::follow(app, &session));
     tasks.push(crate::presence::follow(app, &session));
@@ -982,8 +1114,13 @@ fn forward(
                             },
                         );
                     }
-                    // The stage bar has no media keys yet, so no press is made from here.
-                    Some(RoomEvent::Pressed { .. }) => {}
+                    Some(RoomEvent::Pressed {
+                        key,
+                        action,
+                        result,
+                    }) => {
+                        let _ = app.emit("room://pressed", pressed_view(key, action, result));
+                    }
                     Some(RoomEvent::Kicked) => {
                         return room_ended(&app, &session, EndReason::Kicked, String::new()).await;
                     }
@@ -1131,20 +1268,24 @@ impl ShareSpec {
 #[tauri::command]
 pub async fn share(
     state: State<'_, AppState>,
+    settings: State<'_, crate::settings::SettingsStore>,
     spec: ShareSpec,
     label: String,
     handoff: Option<PolicyName>,
     show_playing: Option<bool>,
 ) -> Res<u8> {
-    share_in(&state, spec, label, handoff, show_playing).await
+    let guests = || settings.get().room_control;
+    share_in(&state, spec, label, handoff, show_playing, guests).await
 }
 
+/// `guests` is "Let the room control my player", read once no other share is starting.
 async fn share_in(
     state: &AppState,
     spec: ShareSpec,
     label: String,
     handoff: Option<PolicyName>,
     show_playing: Option<bool>,
+    guests: impl FnOnce() -> bool,
 ) -> Res<u8> {
     let label = label.trim().to_owned();
     if !valid_label(&label) {
@@ -1189,7 +1330,10 @@ async fn share_in(
             SourceInfo {
                 label,
                 kind,
-                remote: Default::default(),
+                remote: Remote {
+                    can: Default::default(),
+                    guests: guests(),
+                },
             },
             input,
         )
@@ -2562,6 +2706,136 @@ mod tests {
         Target::Apps(vec![AppMatch::Binary("spotify".into())])
     }
 
+    /// A press that could not leave says why, in the words of `Room::press`'s errors.
+    #[test]
+    fn a_press_that_could_not_leave_says_why() {
+        assert_eq!(
+            press_error("the room is busy"),
+            "The room is busy. Try again in a moment."
+        );
+        assert_eq!(press_error("the room closed"), "You are not in a room.");
+        assert_eq!(
+            press_error("the room is reconnecting"),
+            "Reconnecting. Try again in a moment."
+        );
+    }
+
+    /// A busy room drops a change of a share's guest choice. Keeping guests out tries until it
+    /// takes, letting them in gives up, and no try holds the share lock while it waits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keeping_guests_out_never_gives_up_and_never_holds_the_share_lock_while_it_waits() {
+        use std::sync::atomic::AtomicBool;
+        let busy = |grant| Try::Busy {
+            grant,
+            error: "the room is busy",
+        };
+        let lock = Arc::new(Mutex::new(()));
+        let busy_for = GRANT_TRIES + 30;
+        let mut tries = 0;
+        let out = keep_trying(&lock, Duration::ZERO, || {
+            tries += 1;
+            if tries <= busy_for {
+                busy(false)
+            } else {
+                Try::Done
+            }
+        })
+        .await;
+        assert_eq!((out, tries), (Ok(()), busy_for + 1));
+        let mut tries = 0;
+        let r#in = keep_trying(&lock, Duration::ZERO, || {
+            tries += 1;
+            busy(true)
+        })
+        .await;
+        assert_eq!((r#in, tries), (Err("the room is busy"), GRANT_TRIES));
+
+        // A room that stays busy: Stop and a new share still get the lock between tries.
+        let stop = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn({
+            let (lock, stop) = (lock.clone(), stop.clone());
+            async move {
+                let step = || match stop.load(Ordering::SeqCst) {
+                    true => Try::Done,
+                    false => busy(false),
+                };
+                keep_trying(&lock, Duration::from_millis(20), step).await
+            }
+        });
+        for _ in 0..5 {
+            let held = tokio::time::timeout(Duration::from_secs(2), lock.lock()).await;
+            assert!(held.is_ok(), "the share lock waited on a busy room");
+            drop(held);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(task.await.unwrap(), Ok(()));
+
+        // A session that ended has nothing left to change.
+        apply_room_control_in(Weak::new(), &lock, || false).await;
+    }
+
+    /// "Let the room control my player" reaches a share as it starts, and a change reaches every
+    /// live share after, at this member and at the host. Turning it off is what keeps guests out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_room_control_setting_reaches_a_new_share_and_every_live_one_after() {
+        let dir = Dir(std::env::temp_dir().join(format!("mosh-control-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let (host, state) = guest_in_slot(&dir).await;
+        let id = share_in(
+            &state,
+            ShareSpec::Tone { hz: 440.0 },
+            "Tone".into(),
+            None,
+            None,
+            || true,
+        )
+        .await
+        .unwrap();
+        let (session, lock) = current(&state).await.unwrap();
+        let room = session.room();
+        let source = SourceId(id);
+        let me = room.me();
+        let at_host = || {
+            host.state()
+                .borrow()
+                .members
+                .get(&me)
+                .and_then(|m| m.sources.get(&source))
+                .map(|i| i.remote.guests)
+        };
+        let host_says = |want: bool| async move {
+            for _ in 0..50 {
+                if at_host() == Some(want) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        };
+        assert_eq!(room.remote(source).map(|r| r.guests), Some(true));
+        assert!(host_says(true).await, "the host lists {:?}", at_host());
+        // The task holds no session of its own while it tries, so a leave can end the session.
+        let (probe, held) = (Arc::downgrade(&session), Arc::strong_count(&session));
+        let counts = std::sync::Mutex::new(Vec::new());
+        let off = || {
+            counts.lock().unwrap().push(probe.strong_count());
+            false
+        };
+        apply_room_control_on(session.clone(), &lock, off).await;
+        let counts = counts.into_inner().unwrap();
+        assert!(
+            !counts.is_empty() && counts.iter().all(|&c| c <= held),
+            "the task held the session: {counts:?} past {held}"
+        );
+        assert_eq!(room.remote(source).map(|r| r.guests), Some(false));
+        assert!(host_says(false).await, "the host lists {:?}", at_host());
+        apply_room_control_in(Arc::downgrade(&session), &lock, || true).await;
+        assert!(host_says(true).await, "the host lists {:?}", at_host());
+        close_room(&state).await;
+        host.end().await;
+    }
+
     /// A share of Spotify stopped on its own and its reading lingers. The next share takes its id,
     /// here a tone with no player at all, and must never carry Spotify's song.
     #[tokio::test(flavor = "multi_thread")]
@@ -2577,6 +2851,7 @@ mod tests {
             "Tone".into(),
             None,
             None,
+            || false,
         )
         .await
         .unwrap();
