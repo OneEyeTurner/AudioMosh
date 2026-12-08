@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { HandoffPolicy } from "./api";
   import { store, type MyShare } from "./store.svelte";
-  import { QUEUE_SOURCE, findMember } from "./util";
+  import { QUEUE_SOURCE, findMember, sameKey } from "./util";
   import Icon from "./Icon.svelte";
   import ShareSheet from "./ShareSheet.svelte";
 
@@ -52,19 +52,29 @@
       {#each ordered as s (s.id)}
         {@const h = store.handoff[s.id]}
         {@const song = s.state === "live" && store.view ? store.songFor({ member: store.view.me, source: s.id }) : undefined}
-        <li class="share" data-testid={`my-share-${s.id}`} data-state={s.state}>
+        {@const onStage = s.state === "live" && !!store.view && sameKey(store.view.stage, store.view.me, s.id)}
+        <li class="share" class:stage={onStage} data-testid={`my-share-${s.id}`} data-state={s.state}>
           <div class="row">
             <span class="kind"><Icon name={s.kind} /></span>
             <div class="info">
               <span class="label trunc"><bdi>{s.label}</bdi></span>
               {#if s.state === "live"}
-                <span class="state live"><i class="dot live"></i>Live</span>
+                <span class="state live"><i class="dot live"></i>Live{#if onStage}<span class="chip chip-you" data-testid={`my-stage-${s.id}`}>On stage</span>{/if}</span>
                 {#if song}
                   <span class="songline">
                     <span class="song muted trunc" data-testid={`my-song-${s.id}`}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>
                     {#if song.paused}<span class="chip chip-paused" data-testid={`my-paused-${s.id}`}>Paused</span>{/if}
                   </span>
                 {/if}
+                <!-- One line every live share keeps, so the row holds its height as the stage moves: on stage,
+                     that you do not hear it; off stage, what the hand-off holds. A screen reader hears it change. -->
+                <span class="self muted" role="status" data-testid={`my-stage-note-${s.id}`}>
+                  {#if onStage}Not played back to you
+                  {:else if h && h.held !== "nothing"}
+                    {@const verb = h.held === "paused" ? "paused" : "muted"}
+                    <span class="held" data-testid={`handoff-note-${s.id}`}>{#if s.kind === "system"}{`Your players ${verb}`}{:else}<bdi>{s.label}</bdi>{` ${verb}`}{/if}{#if holder === "queue"}{" while your queued track plays"}{:else if holder}{" while "}<bdi>{holder.name}</bdi>{" is on stage"}{/if}</span>
+                  {/if}
+                </span>
               {:else}
                 <span class="state muted"><i class="dot"></i>Stopped: {s.reason || "ended"}</span>
               {/if}
@@ -91,13 +101,6 @@
                 {#each options(s) as o (o.value)}<option value={o.value} disabled={o.disabled}>{o.label}</option>{/each}
               </select>
             </label>
-            <!-- Always in the page, so a screen reader announces the note when it fills in. -->
-            <p class="held" class:filled={h.held !== "nothing"} role="status" data-testid={`handoff-note-${s.id}`}>
-              {#if h.held !== "nothing"}
-                {@const verb = h.held === "paused" ? "paused" : "muted"}
-                {#if s.kind === "system"}{`Your players ${verb}`}{:else}<bdi>{s.label}</bdi>{` ${verb}`}{/if}{#if holder === "queue"}{" while your queued track plays"}{:else if holder}{" while "}<bdi>{holder.name}</bdi>{" is on stage"}{/if}
-              {/if}
-            </p>
           {/if}
         </li>
       {/each}
@@ -113,24 +116,27 @@
   .audio { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .top { display: flex; align-items: center; justify-content: space-between; }
   .shares { display: flex; flex-direction: column; gap: 6px; }
-  .share { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .share { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .share[data-state="live"] { background: var(--live-soft); }
+  .share.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
   .row { display: flex; align-items: center; gap: 10px; }
   .kind { color: var(--muted); flex: none; display: inline-grid; }
   .info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .label { font-weight: 600; }
-  .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
+  /* As tall as the On stage chip, so the line keeps its height when the chip comes. */
+  .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; min-height: 20px; }
   .state.live { color: var(--green-text); }
   .songline { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .song { font-size: 12px; min-width: 0; }
   .songline .chip { flex: none; }
+  .state .chip { margin-left: 2px; }
+  .self { font-size: 12px; min-height: 1.45em; overflow-wrap: anywhere; }
   .showline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
   .showline input { accent-color: var(--accent-strong); width: 14px; height: 14px; margin: 0; flex: none; }
   .handoff { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
   .handoff select { min-height: 30px; font-size: 13px; color: var(--text); }
   /* Empty, it takes no room: the gap before it would show. */
-  .held { margin-top: -6px; font-size: 12px; color: var(--amber-text); overflow-wrap: anywhere; }
-  .held.filled { margin-top: 0; }
+  .held { color: var(--amber-text); }
   .explain {
     display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px;
     border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--live-soft); font-size: 13px;

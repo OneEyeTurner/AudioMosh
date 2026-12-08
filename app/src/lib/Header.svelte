@@ -2,16 +2,12 @@
   import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
   import { liveInvites } from "./invites";
+  import { MODE_LABEL } from "./util";
   import Wordmark from "./Wordmark.svelte";
   import Icon from "./Icon.svelte";
   import SettingsButton from "./SettingsButton.svelte";
 
-  const MODES: { kind: ModeKind; label: string }[] = [
-    { kind: "open", label: "Open" },
-    { kind: "elected", label: "Elected" },
-    { kind: "roundRobin", label: "Round robin" },
-    { kind: "queue", label: "Queue" },
-  ];
+  const MODES = (Object.keys(MODE_LABEL) as ModeKind[]).map((kind) => ({ kind, label: MODE_LABEL[kind] }));
   const mode = $derived(store.view?.mode.kind);
   const isHost = $derived(store.view?.me === store.view?.host);
   let confirmLeave = $state(false);

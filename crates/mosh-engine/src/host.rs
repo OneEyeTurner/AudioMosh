@@ -16,6 +16,7 @@ use mosh_core::invite::{
 use mosh_core::love::{self, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
+use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
     move_host, move_target, tick,
@@ -29,7 +30,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
 use crate::net::SILENT_MS;
-use crate::room::{ON_KEY, Shared};
+use crate::room::{ON_KEY, Press, Shared};
 use crate::router::{Bucket, Out, Router, Sink};
 use crate::{RoomEvent, RoomTicket, addr, now_ms_since};
 
@@ -188,6 +189,20 @@ pub(crate) enum HostCmd {
         session: u64,
         play: Play,
     },
+    /// A member pressed a media key on the stage stream `key`.
+    Press {
+        who: MemberIdx,
+        session: u64,
+        key: StreamKey,
+        action: MediaAction,
+    },
+    /// A sharer answered the press `id` the host passed it.
+    Answer {
+        who: MemberIdx,
+        session: u64,
+        id: u32,
+        result: MediaResult,
+    },
     Leave {
         who: MemberIdx,
         session: u64,
@@ -286,6 +301,10 @@ pub(crate) struct Actor {
     /// The host's own commands, kept apart so that guests cannot fill their queue.
     pub local_rx: mpsc::UnboundedReceiver<HostCmd>,
     pub events: mpsc::Sender<RoomEvent>,
+    /// The presses on this member's own shares, for its sharer's task.
+    pub presses: mpsc::Sender<Press>,
+    /// Room control: who may press, the rate limits, and the presses waiting for an answer.
+    pub desk: Desk,
     pub shared: Arc<Shared>,
     pub started: Instant,
     pub next_session: u64,
@@ -470,7 +489,73 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+        for late in self.desk.expire(&self.state, now_ms) {
+            self.tell_presser(late);
+        }
         self.release_avatars(now_ms);
+    }
+
+    /// Passes a press the desk let through to its sharer only: this member's own sharer task, or
+    /// the sharer's connection. One that cannot be passed on is answered `NoAnswer` at once.
+    fn forward_press(&mut self, f: Forward) {
+        let sent = if f.to == self.me {
+            let press = Press {
+                id: f.id,
+                from: f.from,
+                source: f.source,
+                action: f.action,
+                received: Instant::now(),
+            };
+            self.presses.try_send(press).is_ok()
+        } else {
+            let msg = HostMsg::Press {
+                id: f.id,
+                from: f.from,
+                source: f.source,
+                action: f.action,
+            };
+            self.router
+                .sinks
+                .read()
+                .unwrap()
+                .get(&f.to)
+                .and_then(|s| s.ctrl.as_ref())
+                .is_some_and(|ctrl| ctrl.try_send(msg).is_ok())
+        };
+        if !sent
+            && let Some(a) = self
+                .desk
+                .answer(&self.state, f.to, f.id, MediaResult::NoAnswer)
+        {
+            self.tell_presser(a);
+        }
+    }
+
+    /// Tells the member who pressed how it went, and no one else.
+    fn tell_presser(&self, a: Answered) {
+        if a.to == self.me {
+            let _ = self.events.try_send(RoomEvent::Pressed {
+                key: a.key,
+                action: a.action,
+                result: a.result,
+            });
+            return;
+        }
+        let msg = HostMsg::Answer {
+            key: a.key,
+            action: a.action,
+            result: a.result,
+        };
+        if let Some(ctrl) = self
+            .router
+            .sinks
+            .read()
+            .unwrap()
+            .get(&a.to)
+            .and_then(|s| s.ctrl.as_ref())
+        {
+            let _ = ctrl.try_send(msg);
+        }
     }
 
     /// Closes each guest connection that brought no packet for `SILENT_MS`, and its reader
@@ -843,6 +928,48 @@ impl Actor {
                     return;
                 }
                 self.love(who, play);
+            }
+            HostCmd::Press {
+                who,
+                session,
+                key,
+                action,
+            } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                // Each refused press gets an answer, so a flood of them shares the intent limit
+                // and gets none past it.
+                if who != self.me && !self.take_intent_token(who) {
+                    self.router.count_intent_limited();
+                    return;
+                }
+                // `who` comes from the connection the press arrived on, never from the message.
+                match self.desk.press(&self.state, who, key, action, now_ms) {
+                    Ok(f) => self.forward_press(f),
+                    Err(result) => self.tell_presser(Answered {
+                        to: who,
+                        key,
+                        action,
+                        result,
+                    }),
+                }
+                // A press that a full table pushed out hears so now.
+                for a in self.desk.expire(&self.state, now_ms) {
+                    self.tell_presser(a);
+                }
+            }
+            HostCmd::Answer {
+                who,
+                session,
+                id,
+                result,
+            } => {
+                if self.is_current(who, session)
+                    && let Some(a) = self.desk.answer(&self.state, who, id, result)
+                {
+                    self.tell_presser(a);
+                }
             }
             HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
@@ -1495,6 +1622,18 @@ async fn control_reader(
                 }
             }
             Ok(Some(GuestMsg::Love(play))) => HostCmd::Love { who, session, play },
+            Ok(Some(GuestMsg::Press(key, action))) => HostCmd::Press {
+                who,
+                session,
+                key,
+                action,
+            },
+            Ok(Some(GuestMsg::Answer(id, result))) => HostCmd::Answer {
+                who,
+                session,
+                id,
+                result,
+            },
             Ok(Some(GuestMsg::Bye)) => break leave(Why::Left),
             // A broken protocol ends the session too: a repeated Hello, a Probe, a bad frame.
             Ok(Some(_)) => break leave(Why::Broke),
@@ -2191,6 +2330,8 @@ mod tests {
             cmd_rx,
             local_rx,
             events,
+            presses: mpsc::channel(1).0,
+            desk: Desk::default(),
             shared: Arc::new(Shared::new(me, Avatar::default())),
             started: Instant::now(),
             next_session: 1,

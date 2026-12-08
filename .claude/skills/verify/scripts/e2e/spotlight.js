@@ -1,4 +1,4 @@
-// F: Open mode's personal queue. The app hosts and shares a 523 Hz tone, which takes the empty
+// G: Open mode's personal queue. The app hosts and shares a 523 Hz tone, which takes the empty
 // stage, and only then makes the invite. A `mosh join` peer queues two short tones and puts its
 // own queue on stage (--play-queue). Both play, the stage is left free for anyone, the spotlight
 // toast shows here, and its button takes the stage with the tone. The app samples the stage for
@@ -45,7 +45,7 @@
     const current = q("queue-current")?.closest("li")?.querySelector(".owner")?.textContent.trim();
     await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " current=" + current + " note=" + q("queue-open-note")?.textContent.trim());
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
-    await sleep(2500); // verify.sh screenshots f-turn
+    await sleep(2500); // verify.sh screenshots g-turn
     const SPOT = '[data-testid="toast"][data-kind="spotlight"]';
     let toast = null;
     for (let i = 0; i < 300 && !(toast = document.querySelector(SPOT)); i++) await sleep(100);
@@ -57,7 +57,7 @@
     await report("SPOTLIGHT stage=" + (await stageOf()) + " role=" + toast.getAttribute("role") +
       " text=" + toast.querySelector(".text").textContent.trim() + " button=" + button.getAttribute("aria-label") +
       " focus=" + toast.contains(document.activeElement) + " count=" + count());
-    await sleep(2500); // verify.sh screenshots f-spotlight
+    await sleep(2500); // verify.sh screenshots g-spotlight
     // Still free, and still one toast: a share that was already live does not take the stage.
     await report("STILL_FREE stage=" + (await stageOf()) + " count=" + count());
     // As a keyboard user presses it: the toast closes, and the focus moves to the stage heading.
@@ -65,7 +65,7 @@
     button.click();
     for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     await report("CLAIMED stage=" + (await stageOf()) + " toast=" + count() + " focus=" + document.activeElement?.id);
-    await sleep(2500); // verify.sh screenshots f-claimed
+    await sleep(2500); // verify.sh screenshots g-claimed
     sampling = false;
     await sampler;
     timeline.push([Math.round(performance.now() - t0), "end"]);

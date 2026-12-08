@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
+use crate::remote::Remote;
 use crate::wire::{
     MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_PITCH, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
     MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, SPEEDS, name_key, text_ok,
@@ -34,6 +35,9 @@ pub enum SourceKind {
 pub struct SourceInfo {
     pub label: String,
     pub kind: SourceKind,
+    /// What the share's player lets the room press, for a live share (see `remote`). The
+    /// default offers nothing.
+    pub remote: Remote,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -969,6 +973,7 @@ mod tests {
         SourceInfo {
             label: label.into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         }
     }
     /// A room with members 0..n named m0.., in `Open` mode.

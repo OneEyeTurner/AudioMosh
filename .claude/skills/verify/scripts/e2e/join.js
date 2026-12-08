@@ -23,7 +23,7 @@
     await invoke("room_intent", { intent: { kind: "setMode", mode: "elected" } });
     const toasts = () => [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.textContent.trim());
     for (let i = 0; i < 50 && !toasts().some((t) => t.includes("host")); i++) await sleep(100);
-    await report("MODE_REFUSED toasts=" + toasts().join("|") + " mode=" + q("mode-panel").dataset.mode);
+    await report("MODE_REFUSED toasts=" + toasts().join("|") + " mode=" + q("room-mode").dataset.mode);
     await sleep(8000);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, underruns: st.underruns, streams: st.streams.length, lost: st.streams.map((s) => s.lost) }));

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""stages.py <timeline.json> <join.wav> <chart.png>: journey F's stage timeline, and its chart.
-stages.py fixture <dir>: F's two queued tracks, f-one.wav (440 Hz) and f-two.wav (660 Hz), TRACK_S
+"""stages.py <timeline.json> <join.wav> <chart.png>: journey G's stage timeline, and its chart.
+stages.py fixture <dir>: G's two queued tracks, g-one.wav (440 Hz) and g-two.wav (660 Hz), TRACK_S
 seconds each at amplitude 0.5, 48 kHz stereo float.
 
 In F the app (ada) shares a 523 Hz tone and holds the stage. A `mosh join` peer (guest) queues the
@@ -173,7 +173,7 @@ def chart(path, segs, h, m):
             bar(y, (h["two"][1] + 1) * WIN + shift, h["after"][0] * WIN + shift, None, f"silence {m['silent']:.1f} s")
     gap = "missing" if m["gap"] is None else f"{m['gap']:.2f} s"
     free = "missing" if m["free"] is None else f"{m['free']:.1f} s"
-    text += [(ink, 17, 16, 28, "F: a personal queue on stage in Open mode, then a free stage"),
+    text += [(ink, 17, 16, 28, "G: a personal queue on stage in Open mode, then a free stage"),
              (ink2, 13, 16, 50, f"Gap between the guest's two tracks: {gap}. Stage free for {free} while ada's share stayed live,"),
              (ink2, 13, 16, 68, "until ada took it from the spotlight toast."),
              (ink2, 12, 16, 300, "Seconds from ada's share. The lower lane is aligned on the start of the guest's first track."),
@@ -202,8 +202,8 @@ def write_tone(path, hz, secs):
 
 def main():
     if sys.argv[1:2] == ["fixture"]:
-        write_tone(os.path.join(sys.argv[2], "f-one.wav"), ONE, TRACK_S)
-        write_tone(os.path.join(sys.argv[2], "f-two.wav"), TWO, TRACK_S)
+        write_tone(os.path.join(sys.argv[2], "g-one.wav"), ONE, TRACK_S)
+        write_tone(os.path.join(sys.argv[2], "g-two.wav"), TWO, TRACK_S)
         return 0
     tl, wav, png = sys.argv[1:4]
     try:

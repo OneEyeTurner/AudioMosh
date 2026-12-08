@@ -1,4 +1,5 @@
-//! Pausing, resuming and playing MPRIS players on the D-Bus session bus.
+//! Pausing, resuming and playing MPRIS players on the D-Bus session bus, and pressing their media
+//! keys.
 //!
 //! The rules run against the small [`Bus`] trait, so tests use a fake. [`ZBus`] is the real bus.
 //! Every call has a 1 s timeout, so a player that hangs cannot hold the hand-off, and connecting
@@ -15,7 +16,10 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::OwnedValue;
 
 use super::super::players::{PREFIX, PlayerInfo};
-use super::super::{ControlError, PauseResult, Paused, PlayResult, PlayerRef, ResumeResult};
+use super::super::{
+    Can, ControlError, MediaAction, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
+    ResumeResult,
+};
 
 pub(crate) const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
@@ -157,6 +161,73 @@ pub fn check(bus: &impl Bus, paused: &mut Paused) -> bool {
             && !matches!(bus.status(&r.name), Some(Status::Playing | Status::Stopped))
     });
     !paused.players.is_empty()
+}
+
+/// The player of `players` a media key goes to: the first by bus name that plays, else the first
+/// that is paused, else the first that is stopped. A player that does not say is skipped, and so
+/// is a name another connection took over since the share matched it. So a share whose app runs
+/// two players, such as two browser tabs, presses the one the room hears.
+pub fn pick<'p>(bus: &impl Bus, players: &[&'p PlayerInfo]) -> Option<(&'p PlayerInfo, Status)> {
+    let mut players = players.to_vec();
+    players.sort_by(|a, b| a.name.cmp(&b.name));
+    let told: Vec<(&PlayerInfo, Status)> = players
+        .into_iter()
+        .filter(|p| still_owned(bus, &p.name, &p.owner))
+        .filter_map(|p| Some((p, bus.status(&p.name)?)))
+        .collect();
+    [Status::Playing, Status::Paused, Status::Stopped]
+        .into_iter()
+        .find_map(|want| told.iter().find(|(_, s)| *s == want).copied())
+}
+
+/// The property that says whether a player in `status` takes `action`. A player that cannot be
+/// controlled at all says false to each.
+fn able(action: MediaAction, status: Status) -> &'static str {
+    match action {
+        MediaAction::Next => "CanGoNext",
+        MediaAction::Previous => "CanGoPrevious",
+        MediaAction::PlayPause if status == Status::Playing => "CanPause",
+        MediaAction::PlayPause => "CanPlay",
+    }
+}
+
+/// What the player a key goes to can do. Nothing when no player of the share answers.
+pub fn can(bus: &impl Bus, players: &[&PlayerInfo]) -> Can {
+    let Some((p, status)) = pick(bus, players) else {
+        return Can::default();
+    };
+    let can = |a| bus.can(&p.name, able(a, status));
+    Can {
+        next: can(MediaAction::Next),
+        previous: can(MediaAction::Previous),
+        play_pause: can(MediaAction::PlayPause),
+    }
+}
+
+/// Presses `action` on the player [`pick`] chooses among `players`, and on no other. A player that
+/// says it cannot, or answers the call with an error, refused. A call that ran out of time is an
+/// error: the player may still act on it.
+pub fn press(
+    bus: &impl Bus,
+    players: &[&PlayerInfo],
+    action: MediaAction,
+) -> Result<PressResult, ControlError> {
+    let Some((p, status)) = pick(bus, players) else {
+        return Ok(PressResult::NoPlayer);
+    };
+    if !bus.can(&p.name, able(action, status)) {
+        return Ok(PressResult::Refused);
+    }
+    let method = match action {
+        MediaAction::Next => "Next",
+        MediaAction::Previous => "Previous",
+        MediaAction::PlayPause => "PlayPause",
+    };
+    match bus.call(&p.name, method) {
+        Ok(()) => Ok(PressResult::Done),
+        Err(ControlError::Timeout) => Err(ControlError::Timeout),
+        Err(_) => Ok(PressResult::Refused),
+    }
 }
 
 fn backend(e: impl std::fmt::Display) -> ControlError {
@@ -333,7 +404,13 @@ impl Bus for ZBus {
         let proxy = self
             .proxy(name, PLAYER)
             .ok_or_else(|| ControlError::Backend(format!("no player {name}")))?;
-        proxy.call_method(method, &()).map(drop).map_err(backend)
+        proxy.call_method(method, &()).map(drop).map_err(|e| {
+            if late(&e) {
+                ControlError::Timeout
+            } else {
+                backend(e)
+            }
+        })
     }
 }
 
@@ -639,6 +716,187 @@ mod tests {
         assert!(given_up.lock().unwrap().is_none());
     }
 
+    /// Media keys against a fake bus whose players have any `Can*` properties.
+    mod keys {
+        use super::super::*;
+        use std::cell::RefCell;
+        use std::collections::{HashMap, HashSet};
+
+        #[derive(Default)]
+        struct Keys {
+            status: HashMap<String, Status>,
+            /// "name Property" pairs that are true.
+            props: HashSet<String>,
+            calls: RefCell<Vec<String>>,
+            /// What every call returns.
+            answer: Option<fn() -> ControlError>,
+            /// Names whose owner changed since the share matched them.
+            taken: Vec<String>,
+        }
+
+        impl Keys {
+            fn player(mut self, name: &str, status: Status, props: &[&str]) -> Keys {
+                self.status.insert(name.into(), status);
+                self.props
+                    .extend(props.iter().map(|p| format!("{name} {p}")));
+                self
+            }
+        }
+
+        impl Bus for Keys {
+            fn players(&self) -> Result<Vec<PlayerInfo>, ControlError> {
+                unreachable!("the caller matches players")
+            }
+            fn owner(&self, name: &str) -> Option<String> {
+                let taken = self.taken.iter().any(|t| t == name);
+                Some(if taken {
+                    ":other".into()
+                } else {
+                    format!(":{name}")
+                })
+            }
+            fn status(&self, name: &str) -> Option<Status> {
+                self.status.get(name).copied()
+            }
+            fn can(&self, name: &str, property: &str) -> bool {
+                self.props.contains(&format!("{name} {property}"))
+            }
+            fn call(&self, name: &str, method: &str) -> Result<(), ControlError> {
+                self.calls.borrow_mut().push(format!("{method} {name}"));
+                self.answer.map_or(Ok(()), |e| Err(e()))
+            }
+        }
+
+        fn info(name: &str) -> PlayerInfo {
+            PlayerInfo {
+                name: name.into(),
+                owner: format!(":{name}"),
+                pid: None,
+                identity: None,
+                desktop_entry: None,
+            }
+        }
+
+        const ALL: [&str; 4] = ["CanGoNext", "CanGoPrevious", "CanPause", "CanPlay"];
+
+        #[test]
+        fn a_name_another_process_took_since_the_match_gets_no_key() {
+            // "a" plays, but its name now belongs to another connection than the one matched.
+            let mut bus = Keys::default().player("a", Status::Playing, &ALL).player(
+                "b",
+                Status::Paused,
+                &ALL,
+            );
+            bus.taken.push("a".into());
+            let (a, b) = (info("a"), info("b"));
+            assert_eq!(
+                press(&bus, &[&a, &b], MediaAction::Next).unwrap(),
+                PressResult::Done
+            );
+            assert_eq!(*bus.calls.borrow(), ["Next b"]);
+            bus.taken.push("b".into());
+            assert_eq!(
+                press(&bus, &[&a, &b], MediaAction::Next).unwrap(),
+                PressResult::NoPlayer
+            );
+            assert_eq!(can(&bus, &[&a, &b]), Can::default());
+        }
+
+        #[test]
+        fn a_key_goes_to_the_shares_player_that_plays_and_to_no_other() {
+            // "c" plays too, but it is not one of the share's players.
+            let bus = Keys::default()
+                .player("a", Status::Paused, &ALL)
+                .player("b", Status::Playing, &ALL)
+                .player("c", Status::Playing, &ALL);
+            let (a, b) = (info("a"), info("b"));
+            let ours = [&a, &b];
+            for action in MediaAction::ALL {
+                assert_eq!(press(&bus, &ours, action).unwrap(), PressResult::Done);
+            }
+            assert_eq!(
+                *bus.calls.borrow(),
+                ["Next b", "Previous b", "PlayPause b"],
+                "only the share's player that plays"
+            );
+        }
+
+        #[test]
+        fn with_none_playing_a_key_goes_to_the_first_paused_one() {
+            let bus = Keys::default()
+                .player("b", Status::Paused, &ALL)
+                .player("a", Status::Stopped, &ALL)
+                .player("c", Status::Paused, &ALL);
+            let (a, b, c) = (info("a"), info("b"), info("c"));
+            press(&bus, &[&c, &a, &b], MediaAction::PlayPause).unwrap();
+            assert_eq!(*bus.calls.borrow(), ["PlayPause b"]);
+        }
+
+        #[test]
+        fn no_player_that_answers_is_no_player() {
+            let bus = Keys::default();
+            let gone = info("gone");
+            assert_eq!(
+                press(&bus, &[&gone], MediaAction::Next).unwrap(),
+                PressResult::NoPlayer
+            );
+            assert_eq!(
+                press(&bus, &[], MediaAction::Next).unwrap(),
+                PressResult::NoPlayer
+            );
+            assert_eq!(can(&bus, &[&gone]), Can::default());
+            assert!(bus.calls.borrow().is_empty());
+        }
+
+        #[test]
+        fn what_the_player_says_it_can_do_is_what_the_room_may_press() {
+            let bus = Keys::default().player("a", Status::Playing, &["CanGoNext", "CanPlay"]);
+            let a = info("a");
+            assert_eq!(
+                can(&bus, &[&a]),
+                Can {
+                    next: true,
+                    previous: false,
+                    play_pause: false,
+                },
+                "playing, it must be able to pause"
+            );
+            assert_eq!(
+                press(&bus, &[&a], MediaAction::Previous).unwrap(),
+                PressResult::Refused
+            );
+            assert_eq!(
+                press(&bus, &[&a], MediaAction::PlayPause).unwrap(),
+                PressResult::Refused
+            );
+            assert!(
+                bus.calls.borrow().is_empty(),
+                "a key it cannot take is never sent"
+            );
+            let paused = Keys::default().player("a", Status::Paused, &["CanPlay"]);
+            assert!(
+                can(&paused, &[&a]).play_pause,
+                "paused, it must be able to play"
+            );
+        }
+
+        #[test]
+        fn an_error_is_a_refusal_and_a_late_answer_an_error() {
+            let mut bus = Keys::default().player("a", Status::Playing, &ALL);
+            bus.answer = Some(|| ControlError::Backend("org.mpris.Error".into()));
+            let a = info("a");
+            assert_eq!(
+                press(&bus, &[&a], MediaAction::Next).unwrap(),
+                PressResult::Refused
+            );
+            bus.answer = Some(|| ControlError::Timeout);
+            assert!(matches!(
+                press(&bus, &[&a], MediaAction::Next),
+                Err(ControlError::Timeout)
+            ));
+        }
+    }
+
     /// A fake MPRIS player, served on a private bus.
     mod private_bus {
         use super::super::*;
@@ -661,7 +919,7 @@ mod tests {
             }
         }
 
-        struct Player(Arc<Mutex<&'static str>>);
+        struct Player(Arc<Mutex<&'static str>>, Arc<Mutex<Vec<&'static str>>>);
 
         #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
         impl Player {
@@ -670,6 +928,28 @@ mod tests {
             }
             fn play(&self) {
                 *self.0.lock().unwrap() = "Playing";
+            }
+            fn next(&self) {
+                self.1.lock().unwrap().push("Next");
+            }
+            fn previous(&self) {
+                self.1.lock().unwrap().push("Previous");
+            }
+            fn play_pause(&self) {
+                let mut status = self.0.lock().unwrap();
+                *status = if *status == "Playing" {
+                    "Paused"
+                } else {
+                    "Playing"
+                };
+            }
+            #[zbus(property)]
+            fn can_go_next(&self) -> bool {
+                true
+            }
+            #[zbus(property)]
+            fn can_go_previous(&self) -> bool {
+                false
             }
             #[zbus(property)]
             fn playback_status(&self) -> String {
@@ -707,13 +987,14 @@ mod tests {
 
         fn round_trip(address: &str) {
             let status = Arc::new(Mutex::new("Playing"));
+            let keys = Arc::new(Mutex::new(Vec::new()));
             let _player = zbus::blocking::connection::Builder::address(address)
                 .unwrap()
                 .name(NAME)
                 .unwrap()
                 .serve_at(PATH, Root)
                 .unwrap()
-                .serve_at(PATH, Player(status.clone()))
+                .serve_at(PATH, Player(status.clone(), keys.clone()))
                 .unwrap()
                 .build()
                 .unwrap();
@@ -737,6 +1018,37 @@ mod tests {
             assert_eq!(*status.lock().unwrap(), "Playing");
             // Resumed: a check now finds it playing and lets it go.
             assert!(!check(&bus, &mut paused));
+
+            // The room's keys, on the same player, through real D-Bus calls.
+            assert_eq!(
+                can(&bus, &[found]),
+                Can {
+                    next: true,
+                    previous: false,
+                    play_pause: true,
+                }
+            );
+            assert_eq!(
+                press(&bus, &[found], MediaAction::Next).unwrap(),
+                PressResult::Done
+            );
+            assert_eq!(*keys.lock().unwrap(), ["Next"]);
+            assert_eq!(
+                press(&bus, &[found], MediaAction::Previous).unwrap(),
+                PressResult::Refused,
+                "it says it cannot go back"
+            );
+            assert_eq!(*keys.lock().unwrap(), ["Next"]);
+            assert_eq!(
+                press(&bus, &[found], MediaAction::PlayPause).unwrap(),
+                PressResult::Done
+            );
+            assert_eq!(*status.lock().unwrap(), "Paused");
+            assert_eq!(
+                press(&bus, &[found], MediaAction::PlayPause).unwrap(),
+                PressResult::Done
+            );
+            assert_eq!(*status.lock().unwrap(), "Playing");
             assert_eq!(bus.status("org.mpris.MediaPlayer2.nobody"), None);
             assert_eq!(bus.owner("org.mpris.MediaPlayer2.nobody"), None);
         }

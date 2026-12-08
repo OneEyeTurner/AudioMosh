@@ -436,6 +436,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                     SourceInfo {
                         label: t.label.clone(),
                         kind: SourceKind::File,
+                        remote: Default::default(),
                     },
                 ));
                 label = Some(t.label.clone());

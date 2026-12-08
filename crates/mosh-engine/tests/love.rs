@@ -193,6 +193,7 @@ async fn a_love_for_a_queued_track_names_its_entry() {
         SourceInfo {
             label: "queue".into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         },
     ));
     let play = wait_play(&bo, |p| matches!(p, Play::Queued { .. })).await;

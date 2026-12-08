@@ -9,6 +9,11 @@
 //! of it on stop, leave and exit. A share the room stops listing, such as one whose capture
 //! stopped, ends on its own. A mute it cannot undo goes to the [`Journal`] for [`repair`].
 //! See `docs/design/stage-handoff.md`.
+//!
+//! The same task runs the room's presses on the share's player ([`Handoff::press`], fed by
+//! [`serve`]), so a press never runs beside a pause or resume. Beside it, a second task reads what
+//! the player can do every few seconds and tells the room through the announce callback, so the
+//! stage bar offers only keys the player takes.
 
 mod journal;
 
@@ -17,13 +22,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mosh_audio::control::{
-    self, ControlError, Muted, PauseResult, Paused, PlayResult, ResumeResult, Target,
+    self, Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
+    ResumeResult, Target,
 };
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::remote::MediaResult;
 use mosh_core::room::RoomState;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+
+use crate::room::{Press, Presses, Room};
 
 pub use journal::{JOURNAL_FILE, Journal, repair};
 pub use mosh_core::handoff::{Held, Policy, Support};
@@ -35,6 +44,23 @@ const OP_TIMEOUT: Duration = Duration::from_secs(5);
 const RESTORE_WAIT: Duration = Duration::from_secs(2);
 /// A share that ended gives up undoing its mute after this long and leaves it to repair.
 const END_DEADLINE: Duration = Duration::from_secs(10);
+/// How often a share reads what its player can do. A player that opens shows its keys within this.
+const CAN_EVERY: Duration = Duration::from_secs(3);
+/// A press that has not run by then, behind a slow pause, is answered `NoAnswer`. Under the host's
+/// own 8 s, so the answer still reaches the member.
+const PRESS_WAIT: Duration = Duration::from_secs(7);
+/// A press that waited this long, behind earlier presses or behind a slow action in its share's
+/// task, is dropped, answered `NoAnswer`: run later, it could come after the host told the member
+/// it got no answer.
+const PRESS_STALE: Duration = Duration::from_secs(2);
+
+/// Tells the room what a share's player can do: `Room::update_remote`, or a recorder in tests.
+/// An error means the room did not hear it, and the share says it again at its next read.
+pub type AnnounceCan = Arc<dyn Fn(SourceId, Can) -> Result<bool, &'static str> + Send + Sync>;
+
+/// A press for a share's task: the key, when the press reached this member, and where the answer
+/// goes.
+type PressJob = (MediaAction, Instant, oneshot::Sender<MediaResult>);
 
 /// What the hand-off does to other apps. A trait so tests use a fake.
 pub trait Control: Send + Sync + 'static {
@@ -53,6 +79,10 @@ pub trait Control: Send + Sync + 'static {
     ) -> Result<Muted, ControlError>;
     fn check_muted(&self, muted: &mut Muted) -> Result<bool, ControlError>;
     fn unmute(&self, muted: &Muted) -> Result<usize, ControlError>;
+    /// What the share's player can do now.
+    fn can(&self, target: &Target) -> Result<Can, ControlError>;
+    /// Presses a media key on the share's player, and on no other.
+    fn press(&self, target: &Target, action: MediaAction) -> Result<PressResult, ControlError>;
 }
 
 /// This system, through `mosh_audio::control`.
@@ -86,6 +116,12 @@ impl Control for System {
     }
     fn unmute(&self, muted: &Muted) -> Result<usize, ControlError> {
         control::unmute(muted)
+    }
+    fn can(&self, target: &Target) -> Result<Can, ControlError> {
+        control::can(target)
+    }
+    fn press(&self, target: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
+        control::press(target, action)
     }
 }
 
@@ -122,6 +158,8 @@ struct Ctl {
 
 struct Share {
     ctl: watch::Sender<Ctl>,
+    /// Presses for the task. Room for one: a press while one waits is too fast.
+    press: mpsc::Sender<PressJob>,
     task: JoinHandle<()>,
     target: Target,
     /// Tells this share's task from the one a later `track` of the same source started.
@@ -152,6 +190,7 @@ pub struct Handoff {
     events: mpsc::UnboundedSender<HandoffEvent>,
     shares: Arc<Mutex<Shares>>,
     clock: Instant,
+    announce: Option<AnnounceCan>,
 }
 
 impl Handoff {
@@ -172,8 +211,45 @@ impl Handoff {
             events,
             shares: Arc::default(),
             clock: Instant::now(),
+            announce: None,
         };
         (handoff, rx)
+    }
+
+    /// Reads what each share's player can do and tells the room through `announce`, for the
+    /// shares tracked from now on. Without it, the room hears nothing and offers no keys.
+    pub fn with_announce(mut self, announce: AnnounceCan) -> Handoff {
+        self.announce = Some(announce);
+        self
+    }
+
+    /// Runs a member's press of `action` on the share `source`'s player, in the share's task, and
+    /// says how it went. The task refuses it while the share is off stage (see
+    /// `mosh_core::handoff`).
+    pub async fn press(&self, source: SourceId, action: MediaAction) -> MediaResult {
+        self.press_since(source, action, Instant::now()).await
+    }
+
+    /// [`Handoff::press`] for a press that reached this member at `received`: the task drops it,
+    /// `NoAnswer`, when its turn comes more than [`PRESS_STALE`] later.
+    async fn press_since(
+        &self,
+        source: SourceId,
+        action: MediaAction,
+        received: Instant,
+    ) -> MediaResult {
+        let tx = self.lock().running.get(&source).map(|s| s.press.clone());
+        let Some(tx) = tx else {
+            return MediaResult::NoPlayer;
+        };
+        let (reply, answer) = oneshot::channel();
+        if tx.try_send((action, received, reply)).is_err() {
+            return MediaResult::TooFast;
+        }
+        match tokio::time::timeout(PRESS_WAIT, answer).await {
+            Ok(Ok(result)) => result,
+            _ => MediaResult::NoAnswer,
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shares> {
@@ -191,6 +267,16 @@ impl Handoff {
             policy,
             ended: false,
         });
+        let (press, press_rx) = mpsc::channel(1);
+        if let Some(announce) = &self.announce {
+            tokio::spawn(watch_can(
+                source,
+                target.clone(),
+                self.control.clone(),
+                announce.clone(),
+                ctl_rx.clone(),
+            ));
+        }
         let mut shares = self.lock();
         let generation = shares.next_generation;
         shares.next_generation += 1;
@@ -202,6 +288,7 @@ impl Handoff {
             support: self.control.support(&target),
             target: target.clone(),
             ctl: ctl_rx,
+            press: press_rx,
             state: self.state.clone(),
             control: self.control.clone(),
             journal: self.journal.clone(),
@@ -212,6 +299,7 @@ impl Handoff {
         }));
         let share = Share {
             ctl,
+            press,
             task,
             target,
             generation,
@@ -271,6 +359,42 @@ impl Drop for Handoff {
     }
 }
 
+/// Answers the room's presses on this member's shares, one at a time, until the room is gone. The
+/// host checked each one already, and this member checks again, trusting the host no further:
+/// a press runs only on a live share this member publishes, sent by the host, by this member,
+/// or by a guest while this member lets the room control that share. Its share's task then runs
+/// it only while the share holds the stage, and only on that share's player.
+pub async fn serve(mut presses: Presses, handoff: Arc<Handoff>) {
+    while let Some(p) = presses.recv().await {
+        // The room is let go before the press runs, so a leave never waits on a player.
+        let allowed = match presses.room() {
+            Some(room) => may_run(&room, &p),
+            None => return,
+        };
+        let result = match allowed {
+            Ok(()) => handoff.press_since(p.source, p.action, p.received).await,
+            Err(refused) => refused,
+        };
+        presses.answer(p.id, result);
+    }
+}
+
+/// Whether this member runs press `p`: see [`serve`].
+fn may_run(room: &Room, p: &Press) -> Result<(), MediaResult> {
+    if p.received.elapsed() > PRESS_STALE {
+        return Err(MediaResult::NoAnswer);
+    }
+    if p.source == SourceId::QUEUE {
+        return Err(MediaResult::NotOnStage);
+    }
+    let remote = room.remote(p.source).ok_or(MediaResult::NotOnStage)?;
+    let host = room.state().borrow().host;
+    if p.from != room.me() && p.from != host && !remote.guests {
+        return Err(MediaResult::NotAllowed);
+    }
+    Ok(())
+}
+
 async fn finish(shares: Vec<Share>) {
     let tasks: Vec<JoinHandle<()>> = shares
         .into_iter()
@@ -293,6 +417,7 @@ struct Run {
     support: Support,
     target: Target,
     ctl: watch::Receiver<Ctl>,
+    press: mpsc::Receiver<PressJob>,
     state: watch::Receiver<RoomState>,
     control: Arc<dyn Control>,
     journal: Journal,
@@ -324,6 +449,7 @@ async fn run(mut r: Run) {
     let mut held = Held::Nothing;
     let (mut room_open, mut ctl_open, mut listed) = (true, true, true);
     let mut ended_at: Option<Instant> = None;
+    let mut pressed: Option<PressJob> = None;
     loop {
         let t = now(r.clock);
         let ctl = *r.ctl.borrow_and_update();
@@ -346,29 +472,34 @@ async fn run(mut r: Run) {
                 break;
             }
         }
+        // A press goes first: the machine knows the stage as of now, and runs it only on stage.
+        if let Some((action, received, reply)) = pressed.take() {
+            // Whoever waited for it gave up, or it waited too long behind a slow action: it must
+            // not run after its answer.
+            if reply.is_closed() {
+                continue;
+            }
+            if received.elapsed() > PRESS_STALE {
+                let _ = reply.send(MediaResult::NoAnswer);
+                continue;
+            }
+            let result = match h.press(action) {
+                Ok(run) => {
+                    let (outcome, result) = act_press(run, &r, &mut holding).await;
+                    h.outcome(outcome, now(r.clock));
+                    settle(&h, &mut held, &mut holding, &r);
+                    result
+                }
+                Err(refused) => refused,
+            };
+            let _ = reply.send(result);
+            continue;
+        }
         let sleep_until = match h.next(t) {
             Step::Act(action) => {
                 let outcome = act(action, &r, &mut holding).await;
                 h.outcome(outcome, now(r.clock));
-                if h.held() == Held::Nothing {
-                    // Given up on, or restored: nothing is left to undo.
-                    holding.paused = None;
-                    if let Some((_, id)) = holding.muted.take() {
-                        r.journal.orphan(id);
-                    }
-                }
-                if h.held() != held {
-                    held = h.held();
-                    // Untracked or replaced, the task no longer speaks for the source: the UI let
-                    // go of it, or a later share holds it now.
-                    if let Some(s) = r.shares().get(r.key.source, r.generation) {
-                        s.held = held;
-                        let _ = r.events.send(HandoffEvent {
-                            source: r.key.source,
-                            held,
-                        });
-                    }
-                }
+                settle(&h, &mut held, &mut holding, &r);
                 continue;
             }
             Step::Wait(at) => Some(at),
@@ -388,11 +519,97 @@ async fn run(mut r: Run) {
             _ = sleep_to(wake) => {}
             res = r.state.changed(), if room_open => room_open = res.is_ok(),
             res = r.ctl.changed(), if ctl_open => ctl_open = res.is_ok(),
+            Some(job) = r.press.recv() => pressed = Some(job),
         }
     }
     let mut shares = r.shares();
     if shares.get(r.key.source, r.generation).is_some() {
         shares.running.remove(&r.key.source);
+    }
+}
+
+/// After an action: lets go of what the machine no longer holds, and tells the UI when what the
+/// share holds changed.
+fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
+    if h.held() == Held::Nothing {
+        // Given up on, or restored: nothing is left to undo.
+        holding.paused = None;
+        if let Some((_, id)) = holding.muted.take() {
+            r.journal.orphan(id);
+        }
+    }
+    if h.held() != *held {
+        *held = h.held();
+        // Untracked or replaced, the task no longer speaks for the source: the UI let go of it,
+        // or a later share holds it now.
+        if let Some(s) = r.shares().get(r.key.source, r.generation) {
+            s.held = *held;
+            let _ = r.events.send(HandoffEvent {
+                source: r.key.source,
+                held: *held,
+            });
+        }
+    }
+}
+
+/// Runs what the machine made of a press: the key itself, or the resume it stood for.
+async fn act_press(run: Action, r: &Run, holding: &mut Holding) -> (Outcome, MediaResult) {
+    if let Action::Press(action) = run {
+        return press_key(action, r).await;
+    }
+    let outcome = act(run, r, holding).await;
+    let result = match outcome {
+        Outcome::Done | Outcome::Nothing => MediaResult::Done,
+        Outcome::Failed => MediaResult::NoAnswer,
+    };
+    (outcome, result)
+}
+
+/// Presses the key on the share's player, on a blocking thread, and waits for it however long it
+/// takes, as a pause does: given up on, a press that landed late could run beside the next press
+/// or after the hand-off paused the player. The caller stops waiting after [`PRESS_WAIT`].
+async fn press_key(action: MediaAction, r: &Run) -> (Outcome, MediaResult) {
+    let (c, target) = (r.control.clone(), r.target.clone());
+    match to_the_end(move || c.press(&target, action)).await {
+        Some(Ok(PressResult::Done)) => (Outcome::Done, MediaResult::Done),
+        Some(Ok(PressResult::NoPlayer)) => (Outcome::Nothing, MediaResult::NoPlayer),
+        Some(Ok(PressResult::Refused)) => (Outcome::Failed, MediaResult::Refused),
+        Some(Err(ControlError::Unsupported)) => (Outcome::Failed, MediaResult::Unsupported),
+        // Panicked, or the session bus is gone.
+        _ => (Outcome::Failed, MediaResult::NoAnswer),
+    }
+}
+
+/// Reads what the share's player can do, now and every [`CAN_EVERY`], and tells the room when
+/// that changes, until the share ends. A system that cannot press keys is told nothing.
+async fn watch_can(
+    source: SourceId,
+    target: Target,
+    control: Arc<dyn Control>,
+    announce: AnnounceCan,
+    mut ctl: watch::Receiver<Ctl>,
+) {
+    let mut told: Option<Can> = None;
+    loop {
+        if ctl.borrow().ended {
+            return;
+        }
+        let (c, t) = (control.clone(), target.clone());
+        match blocking(move || c.can(&t)).await {
+            // A share that ended meanwhile says nothing: its source may be a new share's now.
+            Some(Ok(can)) if told != Some(can) && !ctl.borrow().ended => {
+                if announce(source, can).is_ok() {
+                    told = Some(can);
+                }
+            }
+            Some(Err(ControlError::Unsupported)) => return,
+            // Unchanged, or the read failed: what the room shows stays.
+            _ => {}
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(CAN_EVERY) => {}
+            changed = ctl.changed() => if changed.is_err() { return },
+        }
     }
 }
 
@@ -506,6 +723,7 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
             }
         }
         Action::Check => check(c, r, holding).await,
+        Action::Press(key) => press_key(key, r).await.0,
     }
 }
 
