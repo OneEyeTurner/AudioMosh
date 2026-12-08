@@ -19,7 +19,7 @@ use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/18";
+pub const ALPN: &[u8] = b"audiomosh/20";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -111,6 +111,9 @@ pub enum GuestMsg {
     /// What the sender's alien says. The host checks it against its floor and shows it to the
     /// room as `Said`, stamped with the sender's index from the connection.
     Say(Say),
+    /// The play on stage that is one of the sender's favorites, or None. Sets or clears the
+    /// sender's `loves_current` flag. See [`crate::love::Fans`].
+    LovesCurrent(Option<Play>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,7 +182,8 @@ impl Message for GuestMsg {
             | GuestMsg::Probe
             | GuestMsg::Love(_)
             | GuestMsg::Press(..)
-            | GuestMsg::Answer(..) => Ok(()),
+            | GuestMsg::Answer(..)
+            | GuestMsg::LovesCurrent(_) => Ok(()),
             GuestMsg::Playing(_, p) => check_playing(p),
             // Decoding cleaned and checked typed words, quips, replies and reactions.
             GuestMsg::Say(_) => Ok(()),
@@ -737,6 +741,8 @@ mod tests {
                 key: key(1, 2),
                 song: 0xDEAD_BEEF,
             }),
+            GuestMsg::LovesCurrent(Some(Play::Queued { entry: 1 })),
+            GuestMsg::LovesCurrent(None),
         ]
     }
 
@@ -1044,6 +1050,7 @@ mod tests {
             addr: PeerAddr::default(),
             away_until: None,
             avatar: Avatar::default(),
+            loves_current: true,
         };
         let mut s = sample_state();
         for i in 2..=16 {
@@ -1245,6 +1252,7 @@ mod tests {
                 // Every guest is away; the host must not be.
                 away_until: (m != 0).then_some(u64::MAX),
                 avatar: Avatar::random([u8::MAX; 8]),
+                loves_current: true,
             };
             s.members.insert(MemberIdx(m), member);
         }

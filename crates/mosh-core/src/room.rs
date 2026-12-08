@@ -55,6 +55,9 @@ pub struct Member {
     pub away_until: Option<u64>,
     /// The alien the room shows for this member, from its `Hello` and its `SetAvatar` intents.
     pub avatar: Avatar,
+    /// The song on stage is one of this member's favorites. The host sets it at the member's word
+    /// for the play on stage and clears it when the play changes. See [`crate::love::Fans`].
+    pub loves_current: bool,
 }
 
 impl Member {
@@ -425,6 +428,7 @@ pub fn join(
                 addr,
                 away_until: None,
                 avatar,
+                loves_current: false,
             },
         );
         s.next_join = s.next_join.saturating_add(1);

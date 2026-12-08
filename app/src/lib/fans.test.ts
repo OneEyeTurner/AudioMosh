@@ -1,0 +1,33 @@
+// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
+// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { CHEER_MS, Cheers, MAX_CHEERS_KEPT, moodOf } from "./fans.ts";
+
+test("an alien dances while its member loves the song on stage, cheering first", () => {
+  assert.equal(moodOf(false, false), "idle");
+  assert.equal(moodOf(false, true), "idle", "a cheer ends with the love");
+  assert.equal(moodOf(true, true), "cheer");
+  assert.equal(moodOf(true, false), "dance");
+  assert.ok(CHEER_MS > 0 && CHEER_MS <= 2000, "a short cheer");
+});
+
+test("a member cheers once per song", () => {
+  const c = new Cheers();
+  assert.equal(c.first("ann", ""), false, "no song on stage");
+  assert.equal(c.first("ann", "night drive"), true);
+  assert.equal(c.first("ann", "night drive"), false, "off and on again");
+  assert.equal(c.first("bo", "night drive"), true, "another member");
+  assert.equal(c.first("ann", "second wind"), true, "the next song");
+  assert.equal(c.first("ann", "night drive"), false, "the stage came back to it");
+  c.clear();
+  assert.equal(c.first("ann", "night drive"), true, "a new room");
+});
+
+test("cheers forget the oldest past the limit", () => {
+  const c = new Cheers();
+  for (let i = 0; i < MAX_CHEERS_KEPT; i++) assert.equal(c.first("ann", `song ${i}`), true);
+  assert.equal(c.first("ann", "one more"), true);
+  assert.equal(c.first("ann", "song 0"), true, "the oldest was forgotten");
+  assert.equal(c.first("ann", `song ${MAX_CHEERS_KEPT - 1}`), false, "a newer one is kept");
+});

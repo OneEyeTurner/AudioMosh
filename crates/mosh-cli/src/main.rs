@@ -232,6 +232,21 @@ fn describe_aliens(s: &RoomState) -> String {
     format!("aliens: {}", aliens.join(" "))
 }
 
+/// The members who love the song on stage: `fans: "ada" "guest"`, or `fans: none`.
+fn describe_fans(s: &RoomState) -> String {
+    let fans: Vec<String> = s
+        .members
+        .values()
+        .filter(|m| m.loves_current)
+        .map(|m| format!("\"{}\"", m.name.escape_debug()))
+        .collect();
+    if fans.is_empty() {
+        "fans: none".into()
+    } else {
+        format!("fans: {}", fans.join(" "))
+    }
+}
+
 fn host_name(s: &RoomState) -> String {
     s.members
         .get(&s.host)
@@ -350,12 +365,13 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let (line, mut aliens) = {
+    let (line, mut aliens, mut fans) = {
         let s = state.borrow_and_update();
-        (describe(&s), describe_aliens(&s))
+        (describe(&s), describe_aliens(&s), describe_fans(&s))
     };
     eprintln!("joined as member {}: {line}", session.room().me().0);
     eprintln!("{aliens}");
+    eprintln!("{fans}");
     let mut loved = None;
     if c.love {
         love_new_play(session.room(), &mut loved);
@@ -436,15 +452,20 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 },
                 r = state.changed() => {
                     if r.is_err() { break }
-                    let (line, now) = {
+                    let (line, now, now_fans) = {
                         let s = state.borrow_and_update();
-                        (describe(&s), describe_aliens(&s))
+                        (describe(&s), describe_aliens(&s), describe_fans(&s))
                     };
                     eprintln!("{line}");
                     // Only when an alien changed, joined or left, so the log stays readable.
                     if now != aliens {
                         eprintln!("{now}");
                         aliens = now;
+                    }
+                    // Likewise only when someone starts or stops loving the song on stage.
+                    if now_fans != fans {
+                        eprintln!("{now_fans}");
+                        fans = now_fans;
                     }
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
@@ -466,12 +487,18 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     outcome
 }
 
-/// With `--love`: favorites the play on stage once, when it is new and another member's.
+/// With `--love`: favorites the play on stage once, when it is new: tells the room this member
+/// loves it, and its owner too when that is another member.
 fn love_new_play(room: &Room, last: &mut Option<Play>) {
     let Some(play) = room.stage_play() else {
         return;
     };
     if last.replace(play) == Some(play) {
+        return;
+    }
+    if !room.love_current(Some(play)) {
+        // The room is busy: try again at the next change.
+        *last = None;
         return;
     }
     let owner = love::owner(&room.state().borrow(), play);
@@ -591,6 +618,7 @@ mod tests {
                     addr: Default::default(),
                     away_until: None,
                     avatar: Default::default(),
+                    loves_current: false,
                 },
             )]
             .into(),
@@ -609,6 +637,15 @@ mod tests {
             aliens.ends_with("=round/two/googly/smile/antennae/plain/lime/night"),
             "{aliens:?}"
         );
+        assert_eq!(describe_fans(&s), "fans: none");
+        let mut s = s;
+        s.members.get_mut(&MemberIdx(0)).unwrap().loves_current = true;
+        let fans = describe_fans(&s);
+        assert!(
+            fans.starts_with("fans: \"") && fans.contains("pwned"),
+            "{fans:?}"
+        );
+        assert!(!fans.contains(['\x1b', '\x07']), "{fans:?}");
     }
 
     #[test]

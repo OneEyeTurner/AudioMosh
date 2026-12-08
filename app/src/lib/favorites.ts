@@ -73,6 +73,10 @@ export function heart(list: FavoriteView[], s: StageSong | null): Heart {
   return { show: true, on, label: `Favorite ${s.title}`, tip: on ? "In your favorites. Click to remove it." : "Add to your favorites" };
 }
 
+/** What the room was last told about the stage song, so the same answer goes out once. */
+export const loveKey = (s: StageSong | null, on: boolean) =>
+  on && s ? `${songKey(s.title, s.artist)}\u001f${s.entry ?? ""}` : "";
+
 /** The day a favorite was made, in the user's locale. Empty when the file did not say. */
 export const favoriteDate = (atMs: number, locale?: string) =>
   atMs > 0 ? new Date(atMs).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }) : "";
