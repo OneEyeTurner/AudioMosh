@@ -329,35 +329,19 @@ impl Attention {
 
 /// `known.json` in the config folder, or `<MOSH_IDENTITY>.known.json` beside a test identity.
 fn known_path(app: &AppHandle) -> Option<PathBuf> {
-    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        p.push(".known.json");
-        return Some(p.into());
-    }
-    app.path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join("known.json"))
+    crate::files::beside_identity(app.path().app_config_dir(), "known.json")
 }
 
 fn load_known(path: &Path) -> Vec<PeerId> {
     std::fs::read_to_string(path).map_or_else(|_| Vec::new(), |t| parse_known(&t))
 }
 
-/// Writes through a temporary file, flushed to disk, and a rename, so a crash never leaves half
-/// a list. One write at a time, so **Forget all** and a follower never share the temporary file.
+/// Writes so that a crash never leaves half a list. One write at a time, so **Forget all** and a
+/// follower never share the temporary file.
 fn save_known(path: &Path, devices: &[PeerId]) -> std::io::Result<()> {
-    use std::io::Write;
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(known_json(devices).as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    crate::files::write_atomic(path, known_json(devices).as_bytes())
 }
 
 /// How long a follower waits to write the known-devices file again after a write failed.

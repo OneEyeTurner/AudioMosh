@@ -213,28 +213,9 @@ pub fn parse(text: &str) -> Option<Settings> {
     })
 }
 
-/// Writes through a temporary file, flushed to disk, and a rename, so a crash or a power loss
-/// leaves the old file or the new one. The temporary name carries the process id, so two
-/// instances never write the same one.
+/// Writes so that a crash or a power loss leaves the old file or the new one.
 fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(name);
-    let result = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    crate::files::write_atomic(path, &serde_json::to_vec_pretty(settings)?)
 }
 
 /// A free name beside `path` for the file it cannot read: `settings.bad-<secs>.json`, with a
@@ -358,14 +339,7 @@ impl SettingsStore {
 
 /// Beside the identity key, so two instances that each set `MOSH_IDENTITY` keep their own.
 pub fn path(app: &AppHandle) -> Option<PathBuf> {
-    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        p.push(".settings.json");
-        return Some(p.into());
-    }
-    app.path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join("settings.json"))
+    crate::files::beside_identity(app.path().app_config_dir(), "settings.json")
 }
 
 #[derive(Serialize)]

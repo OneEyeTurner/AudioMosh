@@ -997,6 +997,34 @@ fn at_most_32_invites_are_live_and_dead_ones_free_their_slot() {
 }
 
 #[test]
+fn invites_that_share_knocks_count_apart_from_the_links_the_host_makes() {
+    let shared = InvitePolicy {
+        shared_knocks: true,
+        ..open_for(HOUR)
+    };
+    let mut g = Gate::default();
+    for i in 0..MAX_LIVE_SHARED as u8 {
+        make(&mut g, 100 + i, shared);
+    }
+    assert_eq!(
+        g.create(tok(150), shared, None, T0),
+        Err(InviteError::TooMany)
+    );
+    // The host's own links still have every one of their slots.
+    for i in 0..MAX_LIVE_INVITES as u8 {
+        make(&mut g, i, open_for(HOUR));
+    }
+    assert_eq!(
+        g.create(tok(200), InvitePolicy::OPEN, None, T0),
+        Err(InviteError::TooMany)
+    );
+    // A shared one that dies frees its slot, whatever the host's own links hold.
+    let first = g.invites(T0)[0].id;
+    g.revoke(first, &[]);
+    assert!(g.create(tok(151), shared, None, T0).is_ok());
+}
+
+#[test]
 fn the_oldest_dead_record_goes_when_the_table_is_full() {
     let mut g = Gate::default();
     let first = make(&mut g, 0, InvitePolicy::OPEN);
@@ -1163,14 +1191,22 @@ impl Model {
         self.invites.iter().position(|r| r.id == id).unwrap()
     }
     /// The checks `create` makes for a valid policy, and the record it prunes to make room.
-    fn create(&mut self, token: &InviteToken) -> Result<(), InviteError> {
+    fn create(&mut self, token: &InviteToken, shared: bool) -> Result<(), InviteError> {
         if self.invites.iter().any(|r| r.token == *token) {
             return Err(InviteError::Duplicate);
         }
         let live = (0..self.invites.len())
-            .filter(|&i| self.status(i) == InviteStatus::Live)
+            .filter(|&i| {
+                self.invites[i].policy.shared_knocks == shared
+                    && self.status(i) == InviteStatus::Live
+            })
             .count();
-        if live >= MAX_LIVE_INVITES {
+        let cap = if shared {
+            MAX_LIVE_SHARED
+        } else {
+            MAX_LIVE_INVITES
+        };
+        if live >= cap {
             return Err(InviteError::TooMany);
         }
         if self.invites.len() >= MAX_INVITE_RECORDS {
@@ -1286,9 +1322,11 @@ impl Model {
 
 #[derive(Debug, Clone)]
 enum Op {
-    Create(u8, Option<u64>, Option<u16>, bool),
+    /// A token, expiry, use limit, approval, and whether it shares knocks (a Discord invite).
+    Create(u8, Option<u64>, Option<u16>, bool, bool),
     /// Many invites at once, each with a token no other op uses, so the caps and pruning run.
-    Flood(u8, Option<u64>),
+    /// The flag makes them share knocks, so the cap on Discord invites runs too.
+    Flood(u8, Option<u64>, bool),
     Revoke(u8),
     Retire(u8),
     RevokeAll,
@@ -1309,8 +1347,9 @@ fn arb_op() -> impl Strategy<Value = (i64, Op)> {
     let uses = prop_oneof![Just(None), Just(Some(1u16)), Just(Some(2u16))];
     let flood_ttl = prop_oneof![Just(None), Just(Some(MIN_INVITE_TTL_MS))];
     let op = prop_oneof![
-        2 => (0u8..8, ttl, uses, any::<bool>()).prop_map(|(t, ttl, u, a)| Op::Create(t, ttl, u, a)),
-        1 => (1u8..40, flood_ttl).prop_map(|(n, ttl)| Op::Flood(n, ttl)),
+        2 => (0u8..8, ttl, uses, any::<bool>(), any::<bool>())
+            .prop_map(|(t, ttl, u, a, sh)| Op::Create(t, ttl, u, a, sh)),
+        1 => (1u8..40, flood_ttl, any::<bool>()).prop_map(|(n, ttl, sh)| Op::Flood(n, ttl, sh)),
         1 => (0u8..12).prop_map(Op::Revoke),
         1 => (0u8..12).prop_map(Op::Retire),
         1 => Just(Op::RevokeAll),
@@ -1349,21 +1388,25 @@ proptest! {
         for (dt, op) in ops {
             now = now.saturating_add_signed(dt);
             let creates = match &op {
-                Op::Create(t, ttl, uses, approval) => vec![(tok(*t), policy(*ttl, *uses, *approval))],
-                Op::Flood(n, ttl) => (0..*n)
+                Op::Create(t, ttl, uses, approval, shared) => {
+                    let p = InvitePolicy { shared_knocks: *shared, ..policy(*ttl, *uses, *approval) };
+                    vec![(tok(*t), p)]
+                }
+                Op::Flood(n, ttl, shared) => (0..*n)
                     .map(|_| {
                         flood += 1;
                         // Bytes that differ, so no flood token equals a `tok`.
                         let mut b = [0xee; 16];
                         b[..4].copy_from_slice(&flood.to_le_bytes());
-                        (InviteToken(b), policy(*ttl, None, false))
+                        let p = InvitePolicy { shared_knocks: *shared, ..policy(*ttl, None, false) };
+                        (InviteToken(b), p)
                     })
                     .collect(),
                 _ => Vec::new(),
             };
             for (token, p) in creates {
                 m.clock = m.clock.max(now);
-                let expected = m.create(&token);
+                let expected = m.create(&token, p.shared_knocks);
                 let made = g.create(token, p, None, now);
                 prop_assert_eq!(made.map(|_| ()), expected);
                 if let Ok(id) = made {
@@ -1525,7 +1568,7 @@ proptest! {
             }
             // The table stays within its caps.
             prop_assert!(infos.len() <= MAX_INVITE_RECORDS);
-            prop_assert!(infos.iter().filter(|i| i.status == InviteStatus::Live).count() <= MAX_LIVE_INVITES);
+            prop_assert!(infos.iter().filter(|i| i.status == InviteStatus::Live).count() <= MAX_LIVE_INVITES + MAX_LIVE_SHARED);
             // The same devices are admitted and known.
             for p in 0..8 {
                 let admitted = m.admitted.iter().any(|a| a.0 == peer(p));
