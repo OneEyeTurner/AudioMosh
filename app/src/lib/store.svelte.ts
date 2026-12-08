@@ -7,9 +7,13 @@ import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Setting
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso } from "./notice";
+import { claimFor, claimLabel, spotlightFreed } from "./spotlight";
 import type { RecentRoom } from "./recent";
 
-export interface Toast { id: number; text: string; kind: "error" | "info" }
+/** A button on a toast. `aria` says what a press does; the toast closes after it runs. */
+export interface ToastAction { label: string; aria: string; run: () => void }
+/** "spotlight": the stage is free in Open mode, with a button to take it. */
+export interface Toast { id: number; text: string; kind: "error" | "info" | "spotlight"; action?: ToastAction }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
 export type ShareState = "live" | "stopped" | "ended";
 export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
@@ -108,6 +112,8 @@ class RoomStore {
   showPlaying = $state<Record<number, boolean>>({});
 
   toasts = $state<Toast[]>([]);
+  /** The Share sheet is open. The spotlight toast opens it too. */
+  shareSheet = $state(false);
 
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
@@ -349,10 +355,10 @@ class RoomStore {
     return true;
   }
 
-  toast(text: string, kind: Toast["kind"] = "error") {
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
     const id = ++this.#toastId;
-    this.toasts = [...this.toasts.slice(-3), { id, text, kind }];
-    setTimeout(() => this.dismissToast(id), 7000);
+    this.toasts = [...this.toasts.slice(-3), { id, text, kind, action }];
+    setTimeout(() => this.dismissToast(id), action ? 12000 : 7000);
   }
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
@@ -605,7 +611,11 @@ class RoomStore {
   #onState(v: RoomView) {
     if (this.phase === "lobby" || (this.view && older(v, this.view))) return;
     const seen = this.view !== null;
+    const prev = this.view;
     this.view = v;
+    // Once per empty spell in Open mode; a stage someone took closes the offer.
+    if (spotlightFreed(prev, v)) this.#spotlight(v);
+    else if (v.stage) this.toasts = this.toasts.filter((t) => t.kind !== "spotlight");
     const entry = v.nowPlaying?.entry ?? null;
     const play = v.nowPlaying?.play ?? 0;
     if (entry === null) this.stageTrack = null;
@@ -766,6 +776,21 @@ class RoomStore {
     if (this.view?.mode.kind === "roundRobin") void this.setMode("roundRobin");
   }
   takeStage = (m: number, s: number) => this.intent({ kind: "takeStage", member: m, source: s });
+
+  #spotlight(v: RoomView) {
+    const aria = claimLabel(claimFor(v));
+    this.toast("The spotlight's free 🎤", "spotlight", { label: "Take the stage", aria, run: () => this.claimStage() });
+  }
+
+  /** Takes the stage with my first live share, else my queue, else opens the Share sheet. */
+  claimStage() {
+    const v = this.view;
+    if (!v) return;
+    const c = claimFor(v);
+    if (c.kind === "share") void this.takeStage(v.me, c.source);
+    else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
+    else this.shareSheet = true;
+  }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */
   setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });
   vote(m: number, s: number) {

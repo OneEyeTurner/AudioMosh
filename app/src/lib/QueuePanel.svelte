@@ -3,11 +3,18 @@
   import { findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
   import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
+  import { currentTrack, myQueueOnStage, openQueueNote } from "./spotlight";
+  import { QUEUE_SOURCE } from "./util";
   import Icon from "./Icon.svelte";
   import LinkBox from "./LinkBox.svelte";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
+  // In Open mode each member's queue is their own and plays while it holds the stage.
+  const open = $derived(v.mode.kind === "open");
+  const playing = $derived(currentTrack(v));
+  const mine = $derived(v.queue.some((q) => q.owner === v.me));
+  const myTurn = $derived(myQueueOnStage(v));
   let title: HTMLHeadingElement;
 
   // A press builds on an earlier press the room has not shown yet (see `pressBase`).
@@ -31,21 +38,26 @@
   <div class="head">
     <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if v.queue.length}<span class="sr-only">, {v.queue.length === 1 ? "1 track" : `${v.queue.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{v.queue.length}</span>{/if}</h2>
     <div class="actions">
-      <button class="btn btn-sm" data-testid="queue-skip" disabled={!live || !v.queue.length} onclick={() => void store.intent({ kind: "skip", id: v.queue[0].id })}><Icon name="skip" size={14} />Skip</button>
+      {#if open && mine}
+        <button class="btn btn-sm" data-testid="queue-take-stage" aria-label="Take the stage with your queue" disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
+      {/if}
+      <button class="btn btn-sm" data-testid="queue-skip" disabled={playing === null} onclick={() => { if (playing !== null) void store.intent({ kind: "skip", id: playing }); }}><Icon name="skip" size={14} />Skip</button>
       <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
         {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}
       </button>
     </div>
   </div>
   <LinkBox />
-  {#if !live}
+  {#if open}
+    <p class="muted" data-testid="queue-open-note">{openQueueNote(v)}</p>
+  {:else if !live}
     <p class="muted">{v.queue.length ? "These tracks play when the room is in Queue mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it."}</p>
   {/if}
   {#if v.queue.length}
     <ol class="queue" aria-label="Queued tracks">
       {#each v.queue as q, i (q.id)}
         {@const owner = findMember(v, q.owner)}
-        {@const current = live && i === 0}
+        {@const current = q.id === playing}
         <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
           <span class="n num" aria-hidden="true">{i + 1}</span>
           <span class="text">
