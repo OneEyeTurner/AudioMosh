@@ -1778,6 +1778,7 @@ mod tests {
                 title: t.into(),
                 artist: String::new(),
                 art: None,
+                paused: false,
             })
         };
         let t0 = Instant::now();
@@ -1820,6 +1821,7 @@ mod tests {
             title: "spotify".into(),
             artist: String::new(),
             art: None,
+            paused: false,
         });
         assert!(songs.offer(SourceId(1), song, t0).is_none());
         assert!(songs.offer(SourceId(2), None, t0).is_none());
@@ -1851,6 +1853,7 @@ mod tests {
                 title: t.into(),
                 artist: String::new(),
                 art: None,
+                paused: false,
             })
         };
         let k = |s: u8| StreamKey {
@@ -1891,6 +1894,7 @@ mod tests {
             title: "old".into(),
             artist: String::new(),
             art: None,
+            paused: false,
         });
         let mut sent = Sent::new();
         assert!(song_update(&mut sent, k, Some(old.clone())).is_some());
@@ -1906,6 +1910,7 @@ mod tests {
             title: "newer".into(),
             artist: String::new(),
             art: None,
+            paused: false,
         });
         let keys = songs_to_send(&sent, &Shown::new());
         assert_eq!(keys, [k]);
@@ -1932,6 +1937,7 @@ mod tests {
                 title: t.into(),
                 artist: String::new(),
                 art: None,
+                paused: false,
             })
         };
         let (state_tx, mut state_rx) = watch::channel(RoomState::default());

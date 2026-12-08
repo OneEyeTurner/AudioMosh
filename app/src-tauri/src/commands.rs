@@ -2123,6 +2123,7 @@ mod tests {
                 title: "Spotify song".into(),
                 artist: "Ann".into(),
                 art: None,
+                paused: false,
             }))
         }
         fn load_art(

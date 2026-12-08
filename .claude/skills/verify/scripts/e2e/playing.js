@@ -1,6 +1,7 @@
 // The app hosts, shares mpv with "Show what's playing" on, and shows its song on the stage.
 // verify.sh plays two tagged tracks in mpv, silent and into a null sink, and moves mpv to the
-// second track once this script reports SONG1. A `mosh join` peer prints every song it hears.
+// second track once this script reports SONG1. Once it reports SONG2, verify.sh pauses mpv, and
+// once it reports PAUSED, plays it again. A `mosh join` peer prints every song it hears.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   const text = (id) => q(id)?.textContent.trim() ?? "";
@@ -16,6 +17,11 @@
   }
   const song = async () =>
     `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${text("stage-song")}`;
+  // The stage card, the share's row in the room and "Your audio" while mpv holds its song paused.
+  const held = async () =>
+    `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
+    ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
+    ` mine=${text("my-song-0")} minePaused=${!!q("my-paused-0")}`;
   try {
     await wait("name-input");
     if (await refuseDuringDiscordShare()) return;
@@ -53,8 +59,12 @@
     await report("SONG1 " + (await song()));
     await waitText("stage-label", "Second Wind", 30000);
     await report("SONG2 " + (await song()) + " mine=" + text("my-song-0"));
-    // Time for verify.sh's screenshot of the second song.
-    await sleep(5000);
+    // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
+    await waitText("stage-state", "Paused", 30000);
+    await report("PAUSED " + (await held()));
+    // verify.sh screenshots the paused song and plays mpv again: the same song goes live.
+    await waitText("stage-state", "Playing", 30000);
+    await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0"));
     q("show-playing-0").click();
     await waitText("stage-label", "mpv", 10000);
     await report("CLEARED art=" + !!q("stage-art") + " bar=" + !!q("stage-song") + " switch=" + q("show-playing-0").checked);

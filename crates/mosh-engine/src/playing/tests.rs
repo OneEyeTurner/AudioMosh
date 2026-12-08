@@ -23,7 +23,14 @@ impl Fake {
             title: title.into(),
             artist: "Ann".into(),
             art,
+            paused: false,
         });
+    }
+    /// The player holds what it plays paused, or plays it again.
+    fn pause(&self, paused: bool) {
+        if let Some(f) = self.now.lock().unwrap().as_mut() {
+            f.paused = paused;
+        }
     }
     fn stop(&self) {
         *self.now.lock().unwrap() = None;
@@ -155,6 +162,39 @@ async fn a_song_is_said_once_and_again_on_each_change() {
             .unwrap()
             .iter()
             .all(|(s, _)| *s == SourceId(1))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_and_playing_again_keep_the_song_and_its_art() {
+    let (fake, room, w) = setup();
+    fake.play("One", Some(ArtRef::Https("https://art/ok".into())));
+    w.track(SourceId(1), spotify(), true);
+    until(|| room.titles().len() == 1).await;
+    let playing = room.last().flatten().unwrap();
+    assert!(!playing.paused && playing.art.is_some());
+    // Paused: the same song and art, marked paused, said once.
+    fake.pause(true);
+    until(|| room.titles().len() == 2).await;
+    let held = room.last().flatten().unwrap();
+    assert_eq!(
+        held,
+        Playing {
+            paused: true,
+            ..playing.clone()
+        }
+    );
+    settle().await;
+    assert_eq!(room.titles().len(), 2, "a song held paused is said once");
+    // Play: back to playing, never through a clear.
+    fake.pause(false);
+    until(|| room.titles().len() == 3).await;
+    assert_eq!(room.last().flatten().unwrap(), playing);
+    assert!(room.titles().iter().all(Option::is_some));
+    assert_eq!(
+        fake.fetches.load(Ordering::SeqCst),
+        1,
+        "art is fetched once across the flips"
     );
 }
 
@@ -306,6 +346,7 @@ async fn text_is_cleaned_to_the_rooms_rules() {
         title: format!("  A\u{202E}b\nc{}", "x".repeat(300)),
         artist: "\u{2066}Ann\u{0007}".into(),
         art: None,
+        paused: false,
     });
     w.track(SourceId(1), spotify(), true);
     until(|| room.titles().len() == 1).await;
@@ -319,6 +360,7 @@ async fn text_is_cleaned_to_the_rooms_rules() {
         title: "\u{202A}\n ".into(),
         artist: "Ann".into(),
         art: None,
+        paused: false,
     });
     until(|| room.titles().len() == 2).await;
     assert_eq!(room.last(), Some(None));
@@ -332,6 +374,7 @@ async fn invisible_text_never_reaches_the_room() {
         title: "Song".into(),
         artist: "\u{200B}\u{200D}".into(),
         art: None,
+        paused: false,
     });
     w.track(SourceId(1), spotify(), true);
     until(|| room.titles().len() == 1).await;
@@ -342,6 +385,7 @@ async fn invisible_text_never_reaches_the_room() {
         title: "\u{2060}\u{200D}".into(),
         artist: "Ann".into(),
         art: None,
+        paused: false,
     });
     until(|| room.titles().len() == 2).await;
     assert_eq!(room.last(), Some(None));

@@ -394,8 +394,9 @@ fn describe_songs(shown: &mosh_core::playing::Shown) -> String {
                 .art
                 .as_ref()
                 .map_or_else(String::new, |a| format!(" (art {} bytes)", a.0.len()));
+            let paused = if p.paused { " (paused)" } else { "" };
             format!(
-                "playing on {}:{}: {:?} by {:?}{art}",
+                "playing on {}:{}: {:?} by {:?}{art}{paused}",
                 k.member.0, k.source.0, p.title, p.artist
             )
         })
@@ -452,6 +453,32 @@ mod tests {
         let line = describe(&s);
         assert!(!line.contains(['\x1b', '\x07']), "{line:?}");
         assert!(line.contains("pwned"), "{line:?}");
+    }
+
+    #[test]
+    fn a_paused_song_says_so() {
+        use mosh_core::playing::{Playing, Shown};
+        let key = StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(0),
+        };
+        let mut song = Playing {
+            title: "Night Drive".into(),
+            artist: "Mosh Test".into(),
+            art: None,
+            paused: true,
+        };
+        let line =
+            |p: &Playing| describe_songs(&Shown::from([(key, std::sync::Arc::new(p.clone()))]));
+        assert_eq!(
+            line(&song),
+            r#"playing on 1:0: "Night Drive" by "Mosh Test" (paused)"#
+        );
+        song.paused = false;
+        assert_eq!(
+            line(&song),
+            r#"playing on 1:0: "Night Drive" by "Mosh Test""#
+        );
     }
 
     #[test]
