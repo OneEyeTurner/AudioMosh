@@ -547,3 +547,66 @@ async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
     assert!(gone.is_ok(), "close returned while the guest stayed listed");
     h.close().await;
 }
+
+/// In Queue mode a live share holds the stage while the queue is empty: the room hears it before
+/// the first track, the track takes the stage, and the share comes back when the last track ends.
+#[tokio::test]
+async fn the_room_hears_a_live_share_again_after_the_last_track() {
+    let dir = Dir::new("fallback");
+    let (h, ticket) = queue_session().await;
+    let me = h.room().me();
+    let share = key(me, 0);
+    let wav = dir.0.join("fallback.wav");
+    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let live = SourceInfo {
+        label: "my apps".into(),
+        kind: SourceKind::Apps,
+    };
+    h.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
+        .await
+        .unwrap();
+    let st = wait_state(g.room(), |st| st.stage == Some(share)).await;
+    assert_eq!(st.fallback, Some(share), "an empty queue stages the share");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    h.enqueue(dir.tone("song.wav", 440.0, 1.0)).await.unwrap();
+    wait_state(g.room(), |st| st.stage == Some(key(me, 255))).await;
+    let st = wait_state(g.room(), |st| st.queue.is_empty() && st.next_queue_id == 1).await;
+    assert_eq!(st.stage, Some(share), "the share holds the stage again");
+    let back = started.elapsed();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let st = g.room().state().borrow().clone();
+    assert_eq!(st.stage, Some(share), "and keeps it");
+    assert!(matches!(st.mode, mosh_core::room::Mode::Queue));
+    g.close().await;
+    h.close().await;
+
+    let w = wavcheck::read(&wav);
+    let frames = w.samples.len() / 2;
+    // From 400 ms after the guest saw the share back: past the 200 ms jitter target.
+    let from = ((back.as_secs_f64() + 0.4) * wavcheck::RATE) as usize;
+    assert!(from + 24_000 < frames, "{frames} frames, from {from}");
+    let after = wavcheck::Wav {
+        samples: w.samples[from * 2..].to_vec(),
+    };
+    let before = wavcheck::Wav {
+        samples: w.samples[..from * 2].to_vec(),
+    };
+    let (share_hz, song_hz) = (after.amplitude_at(660.0), after.amplitude_at(440.0));
+    assert!(
+        share_hz > 0.05 && song_hz < share_hz / 10.0,
+        "after the track: share {share_hz:.4}, song {song_hz:.4}"
+    );
+    assert!(
+        before.amplitude_at(440.0) > 0.01,
+        "the track played before it: {:.4}",
+        before.amplitude_at(440.0)
+    );
+    assert!(
+        after.longest_zero_run_ms(0) < 100.0,
+        "the share plays on without a gap"
+    );
+}
