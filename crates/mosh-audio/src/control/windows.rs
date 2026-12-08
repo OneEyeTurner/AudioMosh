@@ -545,8 +545,9 @@ mod tests {
                 .collect()
         }
 
-        /// The level of `hz` that process loopback hears from PowerShell over 1.5 s.
-        fn heard(hz: f64) -> f64 {
+        /// The level of `hz` that a share of PowerShell sends friends over 1.5 s: process
+        /// loopback once the capture has undone the session volume.
+        fn friends_hear(hz: f64) -> f64 {
             let target = CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]);
             let mut cap = open(target).unwrap();
             let mut all = Vec::new();
@@ -582,10 +583,7 @@ mod tests {
             until("PowerShell's audio session", || {
                 (!mutes_of(pid).is_empty()).then_some(())
             });
-            println!(
-                "unmuted, process loopback hears 440 Hz at {:.3}",
-                heard(440.0)
-            );
+            println!("unmuted, friends hear 440 Hz at {:.3}", friends_hear(440.0));
             let target = Target::Apps(vec![AppMatch::Binary("powershell".into())]);
             let mut recorded = None;
             let muted = mute(&target, &mut |m| {
@@ -601,10 +599,8 @@ mod tests {
                 "{muted:?} lacks the sessions {ids:?} of {pid}"
             );
             assert!(mutes_of(pid).iter().all(|&m| m), "every session is muted");
-            // Process loopback hears a muted session as silence, and the capture sends nothing
-            // for a tree whose sessions are all muted, so friends hear the mute as on Linux.
-            let quiet = heard(440.0);
-            println!("muted, process loopback hears 440 Hz at {quiet:.3}");
+            let quiet = friends_hear(440.0);
+            println!("muted, friends hear 440 Hz at {quiet:.3}");
             assert!(quiet < 0.001, "friends still hear the muted app at {quiet}");
             let mut held = muted.clone();
             assert!(check_muted(&mut held).unwrap(), "no one unmuted it");
