@@ -71,7 +71,8 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS.
+# GIF in CLIPS. H runs the app and is recorded, but its moments are its SHOTS, so it has no room
+# screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -80,6 +81,7 @@ JOURNEYS=(
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
   "G 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
+  "H 0 - - in Open mode mosh join puts its own queue of two tones on stage, then the app takes the free stage from the spotlight toast"
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
 )
 
@@ -124,6 +126,11 @@ SHOTS=(
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
   "G g-room the room while mosh host plays the beat from its queue"
   "G g-chart each bar's height against its band of the input the app recorded, with Pearson r"
+  "H h-turn Open mode: the guest's own queue holds the stage, its first track marked On stage, and the panel says when tracks play"
+  "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
+  "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
+  "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
+  "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
   "I i-settings Settings: how often your alien talks on its own, and Show speech bubbles"
   "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
   "I i-words words typed in the say box, over the app's alien"

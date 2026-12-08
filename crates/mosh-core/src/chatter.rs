@@ -25,7 +25,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::controls::{StageKind, stage_controls};
-use crate::ids::{MemberIdx, PeerId, StreamKey};
+use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::playing::Shown;
 use crate::room::RoomState;
 use crate::wire::{MAX_COUNT, breaks_text, is_ignorable};
@@ -748,7 +748,17 @@ impl OnAir {
     /// What member `me` sees on stage in `state`, with the songs the room's shares show.
     pub fn of(state: &RoomState, me: MemberIdx, shown: &Shown) -> OnAir {
         let Some(c) = stage_controls(state, me) else {
-            return OnAir::Nothing;
+            // In Open mode a member's queue holds the stage before its queue task publishes it,
+            // and `stage_controls` sees no stage until then. Its current track is the song from
+            // the start, so taking the stage cues a new song, not an empty stage.
+            let pending = state
+                .stage
+                .filter(|k| k.source == SourceId::QUEUE && state.members.contains_key(&me))
+                .and_then(|k| state.current_track().filter(|e| e.owner == k.member));
+            return pending.map_or(OnAir::Nothing, |e| OnAir::Entry {
+                id: e.id,
+                play: e.played,
+            });
         };
         match (c.kind, c.entry) {
             (StageKind::Queued, Some(id)) => {
@@ -1341,6 +1351,46 @@ mod tests {
             steps.push(OnAir::of(&s, me, &shown));
             assert_eq!(cues(&steps), [Some(Cue::SongChange), Some(Cue::SongChange)]);
             assert!(matches!(steps[2], OnAir::Entry { id: next, .. } if next != id));
+        }
+
+        #[test]
+        fn a_personal_queue_taking_the_stage_is_a_new_song() {
+            let mut s = room();
+            let me = MemberIdx(0);
+            let shown = Shown::new();
+            publish(&mut s, 0, 0);
+            let enqueue = Intent::Enqueue {
+                title: "song".into(),
+                duration_ms: Some(1000),
+            };
+            go(&mut s, 1, enqueue.clone());
+            go(&mut s, 1, enqueue);
+            let mut steps = vec![OnAir::of(&s, me, &shown)];
+            let queue = StreamKey {
+                member: MemberIdx(1),
+                source: SourceId::QUEUE,
+            };
+            // Open mode puts the queue on stage before its owner's queue task publishes it.
+            go(&mut s, 1, Intent::TakeStage(queue));
+            assert_eq!(s.stage, Some(queue));
+            steps.push(OnAir::of(&s, me, &shown));
+            publish(&mut s, 1, SourceId::QUEUE.0);
+            steps.push(OnAir::of(&s, me, &shown));
+            for _ in 0..2 {
+                let e = s.current_track().unwrap();
+                let (id, play) = (e.id, e.played);
+                go(&mut s, 1, Intent::TrackEnded { id, play });
+                steps.push(OnAir::of(&s, me, &shown));
+            }
+            assert_eq!(
+                cues(&steps),
+                [
+                    Some(Cue::SongChange), // the queue took the stage: its first track is the song
+                    None,                  // its owner published it
+                    Some(Cue::SongChange), // the next track
+                    Some(Cue::StageEmpty), // the queue ran out and left the stage free
+                ]
+            );
         }
     }
 

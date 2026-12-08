@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { MODE_LABEL, fmtTurn } from "./util";
+  import type { MemberView, SourceView } from "./api";
+  import { MODE_LABEL, QUEUE_SOURCE, fmtTurn } from "./util";
   import Icon from "./Icon.svelte";
   import SayBox from "./SayBox.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
@@ -9,6 +10,15 @@
   const v = $derived(store.view!);
   const mode = $derived(v.mode);
   let confirming = $state<number | null>(null);
+
+  /** In Open mode my queue is a row I can put on stage while it waits. Once on stage, its source
+   * is published and listed like any other. */
+  function myQueueRow(m: MemberView): SourceView | null {
+    if (v.mode.kind !== "open" || m.sources.some((s) => s.id === QUEUE_SOURCE)) return null;
+    const n = v.queue.filter((q) => q.owner === v.me).length;
+    if (!n) return null;
+    return { id: QUEUE_SOURCE, label: n === 1 ? "Your queue, 1 track" : `Your queue, ${n} tracks`, kind: "file" };
+  }
 </script>
 
 <section class="card list">
@@ -23,6 +33,7 @@
   </p>
   <ul class="members">
     {#each v.members as m (m.idx)}
+      {@const queueRow = m.idx === v.me ? myQueueRow(m) : null}
       <li class="member" data-testid={`member-${m.idx}`}>
         <div class="head">
           <TalkingAlien member={m} />
@@ -46,9 +57,10 @@
             <button class="btn btn-sm" onclick={() => (confirming = null)}>Cancel</button>
           </div>
         {/if}
-        {#if m.sources.length}
+        {#if m.sources.length || queueRow}
           <ul class="sources">
             {#each m.sources as s (s.id)}<SourceRow member={m} source={s} />{/each}
+            {#if queueRow}<SourceRow member={m} source={queueRow} />{/if}
           </ul>
         {:else}
           <p class="empty muted">Not sharing</p>
