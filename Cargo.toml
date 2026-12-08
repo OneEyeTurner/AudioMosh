@@ -27,3 +27,10 @@ clap = { version = "4", features = ["derive"] }
 # costs about 1.27 ms a block, so debug test builds fall behind on loaded CI runners.
 [profile.dev.package.rubato]
 opt-level = 3
+
+# The time-stretch runs an FFT per channel every 30 ms on the queue's playback thread.
+[profile.dev.package.audio-stretch]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
