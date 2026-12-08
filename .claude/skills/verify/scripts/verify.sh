@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A, B, C and D against a `mosh` peer. Default.
+#   run     doctor, build, then journeys A, B, C and D against a `mosh` peer, and E between two
+#           `mosh` peers. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`, and
 # launch_player plays mpv at volume 0 into a null sink only.
@@ -29,8 +30,9 @@ CI_MODE=${VERIFY_CI:-}
 # The window's size in tauri.conf.json, which is also ci.sh's Xvfb screen, so a recording holds only the window.
 REC_SIZE=1100x720
 REC_PID=
-# The null sink a local run of D loads with pactl, unloaded on exit. CI's mosh-null is ci.sh's.
+# The null sink a local run of D and E loads with pactl, unloaded on exit. CI's mosh-null is ci.sh's.
 NULL_MODULE=
+MEDIA_SINK= # the null sink mpv plays into, once media_sink found or loaded it
 MPV_DIR= # holds mpv's IPC socket, short enough for the 108-byte limit
 PIDS=()
 FAILS=0
@@ -349,26 +351,53 @@ media_fixture() {
     convert -size 300x300 gradient:'#2bd4a4-#122a5c' "$d/2/cover.jpg"
 }
 
+# media_sink <journey>: sets MEDIA_SINK to the null sink mpv may play into, and MPV_DIR to the folder
+# of its IPC sockets, once per run. Locally it loads a null sink, and fails, saying why, without
+# mpv, mpv-mpris, ffmpeg, pactl or a session bus. CI's sink is ci.sh's mosh-null.
+media_sink() {
+  if [ -z "$MEDIA_SINK" ]; then
+    if [ -n "$CI_MODE" ]; then
+      MEDIA_SINK=mosh-null
+    elif ! command -v mpv >/dev/null || [ -z "$(mpris_plugin)" ] || ! command -v ffmpeg >/dev/null ||
+      ! command -v pactl >/dev/null || [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+      say "--- $1: skipped, it needs mpv, mpv-mpris, ffmpeg, pactl and a session bus"
+      return 1
+    else
+      MEDIA_SINK=mosh-verify-null
+      NULL_MODULE=$(pactl load-module module-null-sink "sink_name=$MEDIA_SINK") || NULL_MODULE=
+    fi
+  fi
+  [ -n "$MPV_DIR" ] || MPV_DIR=$(mktemp -d /tmp/mosh-mpv.XXXXXX) || return 1
+}
+
+# mpv_pos <ipc socket>: prints mpv's position in its playlist, counted from 0.
+mpv_pos() {
+  python3 -I -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])
+s.sendall(b"{\"command\": [\"get_property\", \"playlist-pos\"]}\n")
+buf = b""
+while True:
+    got = s.recv(4096)
+    if not got:
+        sys.exit(1)
+    buf += got
+    for line in buf.split(b"\n"):
+        if b"\"data\"" in line and b"\"error\":\"success\"" in line:
+            print(json.loads(line)["data"]); sys.exit(0)' "$1"
+}
+
 # Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
 # "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
 # shows the first song, mpv moves to the second. Then the app turns the switch off.
 run_app_shows_playing() {
-  local sink=mosh-null
-  if [ -z "$CI_MODE" ]; then
-    if ! command -v mpv >/dev/null || [ -z "$(mpris_plugin)" ] || ! command -v ffmpeg >/dev/null ||
-      ! command -v pactl >/dev/null || [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-      say "--- D: skipped, it needs mpv, mpv-mpris, ffmpeg, pactl and a session bus"
-      return
-    fi
-    sink=mosh-verify-null
-    NULL_MODULE=$(pactl load-module module-null-sink "sink_name=$sink") || NULL_MODULE=
-  fi
+  media_sink D || return
+  local sink=$MEDIA_SINK
   say "--- D: app shares mpv with Show what's playing on, mosh joins and hears the songs"
   local log=$OUT/d-app.log; : >"$log"
   media_fixture "$OUT/d-media"; check "D media fixture" $?
   wait_for 10 null_sink "$sink"; check "D $sink is a null sink" $?
   [ -s "$OUT/d-media/2/cover.jpg" ] && null_sink "$sink" || return
-  MPV_DIR=$(mktemp -d /tmp/mosh-mpv.XXXXXX) || return
   local ipc=$MPV_DIR/ipc
   launch_player "$sink" "$ipc" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
   local player=$LAUNCHED
@@ -414,6 +443,58 @@ s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
   check "D mosh join hears the song cleared" $?
 }
 
+# Run E: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
+# lets every member press its keys. `mosh join` hears the first song, then presses Next from its
+# stdin, and mpv's own MPRIS player moves to the second track.
+run_cli_presses_next() {
+  media_sink E || return
+  local sink=$MEDIA_SINK
+  say "--- E: mosh shares mpv and lets the room press, mosh join presses Next and mpv skips"
+  [ -s "$OUT/d-media/2/track.flac" ] || media_fixture "$OUT/d-media"
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "E media fixture and $sink" $?
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink" || return
+  local ipc=$MPV_DIR/e-ipc
+  launch_player "$sink" "$ipc" "$OUT/e-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  local player=$LAUNCHED
+  wait_for 20 test -S "$ipc"
+  launch_mosh none /dev/null "$OUT/e-host.fifo" "$OUT/e-host.err" \
+    host --name h --publish app:mpv --show-playing --let-room-press --relays disabled \
+    --identity "$SECRET/e-host.key" --duration 90
+  local host=$LAUNCHED
+  wait_for 30 has_file "$SECRET/e.ticket"; check "E mosh host ready (ticket issued)" $?
+  [ -s "$SECRET/e.ticket" ] || { kill "$host" "$player" 2>/dev/null; return; }
+  # The join's stdin carries the ticket, then the keys. Opened read-write, so neither side waits.
+  mkfifo "$SECRET/e-keys"
+  local keys
+  exec {keys}<>"$SECRET/e-keys"
+  launch_mosh none "$SECRET/e-keys" /dev/null "$OUT/e-join.err" \
+    join - --name guest --identity "$SECRET/e-guest.key" --listen stage --keys-from-stdin \
+    --relays disabled --duration 60
+  local peer=$LAUNCHED
+  printf '%s\n' "$(<"$SECRET/e.ticket")" >&"$keys"
+  local heard=1 tries=0
+  wait_for 60 grep -q '^playing on 0:0: "Night Drive"' "$OUT/e-join.err" && heard=0
+  check "E mosh join hears mpv's first song" "$heard"
+  if [ "$heard" = 0 ]; then
+    # The sharer tells the room which keys mpv offers a moment after it shares, so a press that
+    # comes first is refused as unsupported. Press again until the room answers Done.
+    while [ "$tries" -lt 8 ] && ! grep -q '^pressed Next on 0:0: Done' "$OUT/e-join.err"; do
+      echo next >&"$keys"; tries=$((tries + 1))
+      wait_for 3 grep -q '^pressed Next on 0:0: Done' "$OUT/e-join.err" || sleep 1
+    done
+  fi
+  grep -q '^pressed Next on 0:0: Done' "$OUT/e-join.err"
+  check "E the room answers mosh join's Next with Done" $? "$(grep -c '^pressed Next' "$OUT/e-join.err") presses"
+  wait_for 20 grep -q '^playing on 0:0: "Second Wind"' "$OUT/e-join.err"
+  check "E mosh join hears mpv's second song" $?
+  local pos; pos=$(mpv_pos "$ipc" 2>/dev/null)
+  [ "$pos" = 1 ]; check "E mpv moved to its second track" $? "playlist-pos ${pos:-unknown}"
+  exec {keys}>&-
+  kill "$peer" "$host" "$player" 2>/dev/null; wait "$peer" "$host" "$player" 2>/dev/null
+  grep -q '^pressed Next on 0:0: Done' "$OUT/e-host.err"
+  check "E the answer goes to the presser alone" $((1 - $?))
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -435,17 +516,19 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
 strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
+strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
 run_app_queues
 run_app_shows_playing
+run_cli_presses_next
 rec_stop
 
 cleanup

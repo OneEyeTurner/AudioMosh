@@ -34,6 +34,8 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P23 | `feat(share): read what's playing from the shared player` | P22 | `main` after P22 | |
 | P24 | `feat(app): show what's playing` | P23 | `main` after P23 | |
 | P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
+| P26 | `feat(room): let the room press Next, Previous and Play/Pause` | P15, P23 | `main` | |
+| P27 | `feat(app): media keys on the stage bar` | P26 | `main` after P26 | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
 
@@ -304,3 +306,19 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Live: the owner's steps in `docs/discord.md`, passed on 2026-12-08 with AudioMosh 0.3.0.
 - [ ] Live: `cargo test -p mosh-engine --test live -- --ignored` for the dial by id alone.
 - [x] Perf: n/a.
+
+## P26: let the room press Next, Previous and Play/Pause
+
+- [x] Depends on: P15 (stage controls), P23 (players matched to a share).
+- [x] Files: `crates/mosh-core/src/{remote,room,wire,controls,handoff,lib}.rs`, `crates/mosh-audio/src/control/`, `crates/mosh-engine/src/{room,host,guest,session,lib}.rs`, `crates/mosh-engine/src/handoff/`, `crates/mosh-engine/tests/remote.rs` (new), `crates/mosh-cli/src/*`, `.claude/skills/verify/**` (journey E), `ARCHITECTURE.md` (Core types, Wire protocol, Stage controls, Room control, Security).
+- [x] Change: ALPN `audiomosh/7`. A member presses a fixed `MediaAction` on the stage share; the host checks who may, limits the rate and passes it to the sharer alone; the sharer runs it in the share's hand-off task on its matched MPRIS player, only while the share holds the stage, and the answer goes back to the presser alone. The sharer publishes what its player offers and whether guests may press (off by default). `StageControls` gains `next`, `previous` and `play_pause`. The CLI gains `--let-room-press` and `--keys-from-stdin`.
+- [ ] Result: on Linux a member presses Next on the stage card and the sharer's player skips (the app's keys land in P27).
+- [x] Unit: permissions, rate limits, forwarding to the sharer alone, answers to the presser alone, the flood cap, the stage flags against the desk, the press and the hand-off in a model test, MPRIS keys on a private bus, the sharer's own consent check.
+- [x] Live: journey E, `mosh host --publish app:mpv --let-room-press` and `mosh join --keys-from-stdin` pressing Next on mpv through mpv-mpris, in CI's proof job.
+- [x] Perf: n/a, a press is a few bytes, at most one per share per second.
+
+## P27: media keys on the stage bar
+
+- [ ] Depends on: P26.
+- [ ] Change: Next, Previous and Play/Pause on the stage bar, each only when `StageControls` allows it, with a pressed state and a short message for a refusal. Settings gains "Let the room control my player", off by default, applied to the current shares. Journey D presses Next from `mosh join` and screenshots the keys.
+- [ ] Windows and macOS: `control::can` and `control::press` are `Unsupported` until their backends land (issues #37 and #39).

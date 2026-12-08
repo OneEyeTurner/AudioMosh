@@ -7,10 +7,19 @@
 //! to do now, or when to ask again. It never acts on a player it did not pause or an app it did not
 //! mute: it only undoes what it holds, and the platform checks before it resumes that the player is
 //! still paused. No I/O: time enters as `now_ms`. See `docs/design/stage-handoff.md`.
+//!
+//! The room's presses on the share's player (see `remote`) run through the same machine, with
+//! [`Handoff::press`], so a press and a pause or resume never run at once or undo each other. A
+//! press runs only while the share holds the stage: off stage, the room does not hear the player,
+//! and the hand-off owns its pause. A Play/Pause while the hand-off still owes the player its
+//! resume is that resume, run at once, so the player plays once and nothing toggles it back. A
+//! pause the room pressed is not the hand-off's to undo: it holds while the stage moves away and
+//! back.
 
 use serde::{Deserialize, Serialize};
 
 use crate::ids::StreamKey;
+use crate::remote::{MediaAction, MediaResult};
 
 /// The stage must stay elsewhere this long before the app is silenced, so a stage that flips back
 /// within a second never touches the player.
@@ -105,6 +114,8 @@ pub enum Action {
     Unmute,
     /// Check that what is held is still in place, and keep a mute on streams the app opened since.
     Check,
+    /// A member pressed a media key on the share's player. Only from [`Handoff::press`].
+    Press(MediaAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +242,32 @@ impl Handoff {
         self.ended = true;
     }
 
+    /// A member pressed `action` on the share's player. Gives the action to run now, then report
+    /// with [`Handoff::outcome`], or why the press does not run. Feed it the latest stage first.
+    pub fn press(&mut self, action: MediaAction) -> Result<Action, MediaResult> {
+        if self.ended {
+            return Err(MediaResult::NoPlayer);
+        }
+        if self.stage != Stage::Mine {
+            return Err(MediaResult::NotOnStage);
+        }
+        if self.pending.is_some() {
+            return Err(MediaResult::TooFast);
+        }
+        let run = match (action, self.held) {
+            // The share is back on stage and its resume is due within moments, or being retried:
+            // play now. Toggling would pause it again once the resume ran.
+            (MediaAction::PlayPause, Held::Paused) => Action::Resume,
+            _ => Action::Press(action),
+        };
+        // The room just played with the player on stage, so the next time the stage leaves is a
+        // new off-stage period, even if it leaves within the restore delay: else a player the
+        // press started would play on off stage.
+        self.period_over = true;
+        self.pending = Some((run, self.policy));
+        Ok(run)
+    }
+
     pub fn next(&mut self, now_ms: u64) -> Step {
         if self.pending.is_some() {
             return Step::Idle;
@@ -300,6 +337,8 @@ impl Handoff {
                 _ => self.held = Held::Nothing,
             },
             (Action::Check, _) => self.check_at_ms = now_ms.saturating_add(CHECK_EVERY_MS),
+            // A press holds nothing for the hand-off to undo.
+            (Action::Press(_), _) => {}
         }
     }
 
@@ -728,6 +767,99 @@ mod tests {
         assert_eq!(h.next(2_300), Step::Idle);
     }
 
+    #[test]
+    fn a_press_runs_only_while_the_share_holds_the_stage() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        for stage in [Stage::Empty, Stage::Other] {
+            h.stage(stage, 0);
+            for a in MediaAction::ALL {
+                assert_eq!(h.press(a), Err(MediaResult::NotOnStage), "{stage:?}");
+            }
+        }
+        h.stage(Stage::Mine, 0);
+        assert_eq!(
+            h.press(MediaAction::Next),
+            Ok(Action::Press(MediaAction::Next))
+        );
+        assert_eq!(
+            h.press(MediaAction::Next),
+            Err(MediaResult::TooFast),
+            "one runs already"
+        );
+        h.outcome(Outcome::Done, 10);
+        assert_eq!(h.held(), Held::Nothing, "a press holds nothing to undo");
+        assert_eq!(h.next(10), Step::Idle);
+        h.end();
+        assert_eq!(h.press(MediaAction::Next), Err(MediaResult::NoPlayer));
+    }
+
+    #[test]
+    fn no_press_runs_while_a_pause_or_resume_does() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(h.next(1_000), Step::Act(Action::Pause));
+        h.outcome(Outcome::Done, 1_000);
+        h.stage(Stage::Mine, 5_000);
+        assert_eq!(h.next(5_250), Step::Act(Action::Resume));
+        for a in MediaAction::ALL {
+            assert_eq!(h.press(a), Err(MediaResult::TooFast));
+        }
+        h.outcome(Outcome::Done, 5_300);
+        assert_eq!(
+            h.press(MediaAction::PlayPause),
+            Ok(Action::Press(MediaAction::PlayPause)),
+            "resumed: Play/Pause now pauses"
+        );
+    }
+
+    #[test]
+    fn play_pause_while_the_resume_is_due_is_the_resume_and_nothing_resumes_after() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(run(&mut h, 1_000, Outcome::Done), Some(Action::Pause));
+        h.stage(Stage::Mine, 5_000);
+        // The resume is due at 5,250. The room presses Play/Pause first.
+        assert_eq!(h.press(MediaAction::PlayPause), Ok(Action::Resume));
+        h.outcome(Outcome::Done, 5_100);
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(
+            h.next(5_250),
+            Step::Idle,
+            "no second resume, no toggle back"
+        );
+        assert_eq!(h.next(60_000), Step::Idle);
+    }
+
+    #[test]
+    fn next_while_the_resume_is_due_skips_and_the_resume_still_comes() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(run(&mut h, 1_000, Outcome::Done), Some(Action::Pause));
+        h.stage(Stage::Mine, 5_000);
+        assert_eq!(
+            h.press(MediaAction::Next),
+            Ok(Action::Press(MediaAction::Next))
+        );
+        h.outcome(Outcome::Done, 5_050);
+        assert_eq!(h.held(), Held::Paused);
+        assert_eq!(run(&mut h, 5_250, Outcome::Done), Some(Action::Resume));
+        assert_eq!(h.held(), Held::Nothing);
+    }
+
+    #[test]
+    fn a_pause_the_room_pressed_on_stage_is_left_alone() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        assert_eq!(
+            h.press(MediaAction::PlayPause),
+            Ok(Action::Press(MediaAction::PlayPause))
+        );
+        h.outcome(Outcome::Done, 100);
+        // Nothing is held, so the hand-off neither checks nor resumes it while on stage.
+        assert_eq!(h.next(100_000), Step::Idle);
+        assert_eq!(h.held(), Held::Nothing);
+    }
+
     #[derive(Debug, Clone)]
     enum Input {
         Stage(u8),
@@ -828,6 +960,9 @@ mod tests {
                             );
                         }
                         Action::Check => prop_assert!(held != Held::Nothing),
+                        Action::Press(_) => {
+                            return Err(TestCaseError::fail("next ran a press on its own"));
+                        }
                     }
                     self.pending = Some(a);
                 }
@@ -904,6 +1039,145 @@ mod tests {
             prop_assert_eq!(h.held(), Held::Nothing);
             let rest = if ended { Step::Finished } else { Step::Idle };
             prop_assert_eq!(h.next(now), rest);
+        }
+    }
+
+    /// A player as the platform sees it, and what the hand-off paused of it.
+    #[derive(Debug, Default)]
+    struct Player {
+        playing: bool,
+        track: i64,
+        /// The hand-off paused it and holds that pause, as the engine's `Holding` does.
+        held_pause: bool,
+    }
+
+    impl Player {
+        /// Runs `a` as the platform would, with no failures, and says how it went.
+        fn run(&mut self, a: Action) -> Outcome {
+            match a {
+                Action::Pause if self.playing => {
+                    self.playing = false;
+                    self.held_pause = true;
+                    Outcome::Done
+                }
+                Action::Pause => Outcome::Nothing,
+                Action::Resume => {
+                    let ours = std::mem::take(&mut self.held_pause);
+                    if ours && !self.playing {
+                        self.playing = true;
+                        Outcome::Done
+                    } else {
+                        Outcome::Nothing
+                    }
+                }
+                Action::Check if self.held_pause && !self.playing => Outcome::Done,
+                Action::Check => {
+                    self.held_pause = false;
+                    Outcome::Nothing
+                }
+                Action::Press(MediaAction::PlayPause) => {
+                    self.playing = !self.playing;
+                    Outcome::Done
+                }
+                Action::Press(MediaAction::Next) => {
+                    self.track += 1;
+                    Outcome::Done
+                }
+                Action::Press(MediaAction::Previous) => {
+                    self.track -= 1;
+                    Outcome::Done
+                }
+                Action::Mute | Action::Unmute => unreachable!("this platform cannot mute"),
+            }
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    enum Room {
+        Stage(u8),
+        Policy(bool),
+        Advance(u16),
+        Press(u8),
+    }
+
+    fn room_input() -> impl Strategy<Value = Room> {
+        prop_oneof![
+            4 => (0u8..3).prop_map(Room::Stage),
+            1 => any::<bool>().prop_map(Room::Policy),
+            6 => prop_oneof![0u16..300, 0u16..4_000].prop_map(Room::Advance),
+            5 => (0u8..3).prop_map(Room::Press),
+        ]
+    }
+
+    proptest! {
+        /// The room's presses and the hand-off share one player and never fight over it. A press
+        /// runs exactly while the share holds the stage. Once the share has held the stage past
+        /// the restore delay, the player plays exactly when the room last left it playing: a
+        /// pause the room pressed is never resumed by the hand-off, a hand-off pause is always
+        /// resumed, and a Play/Pause pressed while that resume was due plays it once. Once the
+        /// stage has been elsewhere past the debounce under Pause, the player is paused.
+        #[test]
+        fn presses_and_the_hand_off_leave_the_player_as_the_room_left_it(
+            inputs in prop::collection::vec(room_input(), 0..200),
+        ) {
+            let pause_only = Support { pause: true, mute: false };
+            let mut h = Handoff::new(Policy::Pause, pause_only, 0);
+            let mut player = Player { playing: true, ..Player::default() };
+            let mut wanted = true;
+            let (mut stage, mut since, mut now) = (Stage::Empty, 0u64, 0u64);
+            let mut policy = Policy::Pause;
+            h.stage(stage, now);
+            for i in inputs {
+                match i {
+                    Room::Stage(n) => {
+                        let next = STAGES[usize::from(n)];
+                        if next != stage {
+                            stage = next;
+                            since = now;
+                        }
+                        h.stage(stage, now);
+                    }
+                    Room::Policy(on) => {
+                        policy = if on { Policy::Pause } else { Policy::Off };
+                        h.set_policy(policy);
+                    }
+                    Room::Advance(ms) => now += u64::from(ms),
+                    Room::Press(n) => {
+                        let action = MediaAction::ALL[usize::from(n)];
+                        match h.press(action) {
+                            Ok(run) => {
+                                prop_assert_eq!(stage, Stage::Mine, "a press ran off stage");
+                                let outcome = player.run(run);
+                                h.outcome(outcome, now);
+                                if action == MediaAction::PlayPause {
+                                    wanted = player.playing;
+                                }
+                            }
+                            Err(why) => {
+                                prop_assert!(stage != Stage::Mine, "refused on stage: {:?}", why);
+                                prop_assert_eq!(why, MediaResult::NotOnStage);
+                            }
+                        }
+                    }
+                }
+                // Everything due by now runs.
+                for _ in 0..8 {
+                    match h.next(now) {
+                        Step::Act(a) => {
+                            let outcome = player.run(a);
+                            h.outcome(outcome, now);
+                        }
+                        Step::Wait(_) | Step::Idle | Step::Finished => break,
+                    }
+                }
+                if stage == Stage::Mine && now >= since + RESTORE_ON_STAGE_MS {
+                    prop_assert_eq!(player.playing, wanted, "on stage, the room's word stands");
+                    prop_assert_eq!(h.held(), Held::Nothing);
+                }
+                if stage == Stage::Other && policy == Policy::Pause && now >= since + SILENCE_AFTER_MS {
+                    prop_assert!(!player.playing, "off stage under Pause, still playing");
+                }
+            }
         }
     }
 }

@@ -12,10 +12,11 @@ use thiserror::Error;
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
 use crate::playing::{self, Playing};
+use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/6";
+pub const ALPN: &[u8] = b"audiomosh/7";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -86,6 +87,11 @@ pub enum GuestMsg {
     Probe,
     /// What one of the sender's live shares plays now, or `None` to show nothing.
     Playing(SourceId, Option<Playing>),
+    /// A media key pressed on the stream the sender sees on stage. The host checks it and sends
+    /// it on to that stream's member only.
+    Press(StreamKey, MediaAction),
+    /// The sharer's answer to the host's `Press` with this id.
+    Answer(u32, MediaResult),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +115,20 @@ pub enum HostMsg {
     /// What a share plays now, or `None` to show nothing. After `Welcome`, one for each share
     /// that shows something, then one whenever that changes.
     Playing(StreamKey, Option<Playing>),
+    /// A member pressed a media key on the receiver's share `source`, which is on stage. `from`
+    /// is the sender the host saw. Answer with `GuestMsg::Answer(id, ..)`.
+    Press {
+        id: u32,
+        from: MemberIdx,
+        source: SourceId,
+        action: MediaAction,
+    },
+    /// How the receiver's press of `action` on `key` went.
+    Answer {
+        key: StreamKey,
+        action: MediaAction,
+        result: MediaResult,
+    },
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -126,7 +146,12 @@ impl Message for GuestMsg {
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
             }
-            GuestMsg::Subscribe(_) | GuestMsg::Bye | GuestMsg::Probe => Ok(()),
+            // Fixed-size values the host checks against the room.
+            GuestMsg::Subscribe(_)
+            | GuestMsg::Bye
+            | GuestMsg::Probe
+            | GuestMsg::Press(..)
+            | GuestMsg::Answer(..) => Ok(()),
             GuestMsg::Playing(_, p) => check_playing(p),
         }
     }
@@ -143,7 +168,9 @@ impl Message for HostMsg {
             | HostMsg::Kicked
             | HostMsg::Knocking
             | HostMsg::Ended
-            | HostMsg::Claim { .. } => Ok(()),
+            | HostMsg::Claim { .. }
+            | HostMsg::Press { .. }
+            | HostMsg::Answer { .. } => Ok(()),
             HostMsg::Playing(_, p) => check_playing(p),
         }
     }
@@ -506,6 +533,7 @@ mod tests {
         SourceInfo {
             label: label.into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         }
     }
     fn key(m: u8, s: u8) -> StreamKey {

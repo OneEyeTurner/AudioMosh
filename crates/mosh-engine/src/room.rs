@@ -18,6 +18,7 @@ use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::playing::{self, Playing, Shown};
+use mosh_core::remote::{MediaAction, MediaResult, Remote};
 use mosh_core::room::{
     Intent, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
@@ -36,6 +37,9 @@ use crate::{RoomTicket, addr, guest};
 const AUDIO_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 16;
 const CMD_QUEUE: usize = 256;
+/// Presses on this member's shares that wait for the sharer's task. One more is dropped, and its
+/// member hears `NoAnswer` when the host gives up on it.
+const PRESS_QUEUE: usize = 8;
 const HOME_RELAY_WAIT: Duration = Duration::from_secs(5);
 /// How long a rejoin waits for one member to connect, and for its whole answer.
 const REJOIN_CONNECT: Duration = Duration::from_secs(5);
@@ -221,6 +225,50 @@ pub enum RoomEvent {
     Reconnecting,
     /// Back with the same host after `Reconnecting`.
     Reconnected,
+    /// How our press of `action` on the stage stream `key` went (see `Room::press`).
+    Pressed {
+        key: StreamKey,
+        action: MediaAction,
+        result: MediaResult,
+    },
+}
+
+/// A member pressed a media key on one of this member's shares, and the host passed it on. Run
+/// it on that share's player, then answer with [`Presses::answer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    /// Echo it in the answer.
+    pub id: u32,
+    /// Who pressed, as the host saw it.
+    pub from: MemberIdx,
+    pub source: SourceId,
+    pub action: MediaAction,
+}
+
+/// The presses on this member's shares, from [`Room::take_presses`].
+pub struct Presses {
+    rx: mpsc::Receiver<Press>,
+    room: std::sync::Weak<Room>,
+}
+
+impl Presses {
+    /// The next press. `None` once the room is gone.
+    pub async fn recv(&mut self) -> Option<Press> {
+        self.rx.recv().await
+    }
+
+    /// The room, while it lives. Let go of it before waiting on anything.
+    pub fn room(&self) -> Option<Arc<Room>> {
+        self.room.upgrade()
+    }
+
+    /// Answers press `id` through the current host. A host that changed since drops it, and the
+    /// member who pressed hears `NoAnswer` from its own side.
+    pub fn answer(&self, id: u32, result: MediaResult) {
+        if let Some(room) = self.room.upgrade() {
+            room.answer(id, result);
+        }
+    }
 }
 
 /// Where the handle sends intents, subscriptions and audio right now.
@@ -341,6 +389,8 @@ pub struct Room {
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
     audio: tokio::sync::Mutex<mpsc::Receiver<AudioIn>>,
     events: tokio::sync::Mutex<mpsc::Receiver<RoomEvent>>,
+    /// The presses on this member's shares, until [`Room::take_presses`] takes them.
+    presses: Mutex<Option<mpsc::Receiver<Press>>>,
     /// Firing or dropping this ends the room for this member: it hands off when it hosts.
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
@@ -473,6 +523,7 @@ impl Room {
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
+        let (presses_tx, presses) = mpsc::channel(PRESS_QUEUE);
         let (stop, stop_rx) = oneshot::channel();
         let shared = Arc::new(Shared::new(me));
         let peer = PeerId(*endpoint.id().as_bytes());
@@ -487,6 +538,7 @@ impl Room {
             clock,
             audio_tx,
             events: events_tx,
+            presses: presses_tx,
         };
         // The link is up before the handle is returned, so its first intent is not dropped.
         let first = driver.ready(first);
@@ -498,6 +550,7 @@ impl Room {
             gate,
             audio: audio.into(),
             events: events.into(),
+            presses: Mutex::new(Some(presses)),
             stop: Some(stop),
             task: tokio::spawn(driver.run(first, stop_rx)),
         }
@@ -590,6 +643,106 @@ impl Room {
             }
             Link::Guest { cmd, .. } => {
                 let _ = cmd.try_send(GuestMsg::Intent(intent));
+            }
+            Link::Down => {}
+        }
+    }
+
+    /// Presses a media key on the stage stream `key`, the live share the caller sees on stage.
+    /// The host checks it and passes it to the sharer only, whose player does it. The answer
+    /// comes as [`RoomEvent::Pressed`], from the host or the sharer, or `NoAnswer` after 8 s. Errs,
+    /// with nothing sent, when the command queue is full or the room is between hosts.
+    pub fn press(&self, key: StreamKey, action: MediaAction) -> Result<(), &'static str> {
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => cmd
+                .send(HostCmd::Press {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    key,
+                    action,
+                })
+                .map_err(|_| "the room closed"),
+            Link::Guest { cmd, .. } => cmd
+                .try_send(GuestMsg::Press(key, action))
+                .map_err(|_| "the room is busy"),
+            Link::Down => Err("the room is reconnecting"),
+        }
+    }
+
+    /// The presses the host passes on for this member's shares, once: a second call gets `None`.
+    /// The receiver ends with the room. Answer each through the returned [`Presses`], which holds
+    /// the room weakly so it never keeps a leave from saying goodbye.
+    pub fn take_presses(self: &Arc<Self>) -> Option<Presses> {
+        let rx = self
+            .presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()?;
+        Some(Presses {
+            rx,
+            room: Arc::downgrade(self),
+        })
+    }
+
+    /// The room control this member publishes for its source, as it asked for it.
+    pub fn remote(&self, source: SourceId) -> Option<Remote> {
+        self.shared.replay().sources.get(&source).map(|i| i.remote)
+    }
+
+    /// Changes the room control of one of this member's live shares, and tells the host when
+    /// that changed something. Every new host hears it again. True when it changed. Refuses the
+    /// queue source and a source this member does not publish.
+    pub fn update_remote(
+        &self,
+        source: SourceId,
+        change: impl FnOnce(&mut Remote),
+    ) -> Result<bool, &'static str> {
+        if source == SourceId::QUEUE {
+            return Err("the queue source has no player");
+        }
+        let mut replay = self.shared.replay();
+        let info = replay
+            .sources
+            .get_mut(&source)
+            .ok_or("this member does not share that source")?;
+        let before = info.remote;
+        change(&mut info.remote);
+        if info.remote == before {
+            return Ok(false);
+        }
+        let intent = Intent::Publish(source, info.clone());
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Intent {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    intent,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                // A full queue drops it; a reconnect restates the source as it stands.
+                let _ = cmd.try_send(GuestMsg::Intent(intent));
+            }
+            Link::Down => {}
+        }
+        Ok(true)
+    }
+
+    fn answer(&self, id: u32, result: MediaResult) {
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Answer {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    id,
+                    result,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::Answer(id, result));
             }
             Link::Down => {}
         }
@@ -840,6 +993,7 @@ struct Driver {
     clock: Clock,
     audio_tx: mpsc::Sender<AudioIn>,
     events: mpsc::Sender<RoomEvent>,
+    presses: mpsc::Sender<Press>,
 }
 
 impl Driver {
@@ -960,6 +1114,8 @@ impl Driver {
             cmd_rx,
             local_rx,
             events: self.events.clone(),
+            presses: self.presses.clone(),
+            desk: Default::default(),
             shared: self.shared.clone(),
             started,
             next_session: LOCAL_SESSION,
@@ -1001,6 +1157,7 @@ impl Driver {
             playing_tx: &self.playing_tx,
             cmd_rx,
             events: &self.events,
+            presses: &self.presses,
         };
         let end = task.run(stop).await;
         self.shared.set_link(Link::Down);

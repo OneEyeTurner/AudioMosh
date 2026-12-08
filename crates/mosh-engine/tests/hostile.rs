@@ -21,6 +21,7 @@ fn publish(src: u8) -> Intent {
         SourceInfo {
             label: "s".into(),
             kind: SourceKind::System,
+            remote: Default::default(),
         },
     )
 }
@@ -205,6 +206,7 @@ fn labeled(label: String) -> Intent {
     let info = SourceInfo {
         label,
         kind: SourceKind::System,
+        remote: Default::default(),
     };
     Intent::Publish(SourceId(1), info)
 }

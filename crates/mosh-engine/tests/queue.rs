@@ -286,6 +286,7 @@ async fn a_member_with_8_sources_skips_its_track_at_once() {
         let info = SourceInfo {
             label: format!("tone {i}"),
             kind: SourceKind::System,
+            remote: Default::default(),
         };
         s.publish(SourceId(i), info, SourceInput::Tone { hz: 440.0 })
             .await
@@ -317,6 +318,7 @@ async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
     let live = SourceInfo {
         label: "my apps".into(),
         kind: SourceKind::Apps,
+        remote: Default::default(),
     };
     g.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
         .await

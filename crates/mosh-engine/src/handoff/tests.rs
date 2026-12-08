@@ -18,6 +18,8 @@ struct Fake {
     resume_refused: Mutex<u32>,
     unmute_fails: Mutex<u32>,
     unmute_seen: Mutex<usize>,
+    /// What the player says it can do. `None`: this system cannot press keys.
+    can: Mutex<Option<Can>>,
 }
 
 impl Fake {
@@ -31,6 +33,11 @@ impl Fake {
             resume_refused: Mutex::new(0),
             unmute_fails: Mutex::new(0),
             unmute_seen: Mutex::new(1),
+            can: Mutex::new(Some(Can {
+                next: true,
+                previous: true,
+                play_pause: true,
+            })),
         })
     }
     fn calls(&self) -> Vec<&'static str> {
@@ -118,6 +125,27 @@ impl Control for Fake {
         *self.muted.lock().unwrap() = false;
         Ok(*self.unmute_seen.lock().unwrap())
     }
+    fn can(&self, _: &Target) -> Result<Can, ControlError> {
+        self.can.lock().unwrap().ok_or(ControlError::Unsupported)
+    }
+    fn press(&self, _: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
+        let Some(can) = *self.can.lock().unwrap() else {
+            return Err(ControlError::Unsupported);
+        };
+        if !can.allows(action) {
+            return Ok(PressResult::Refused);
+        }
+        self.log(match action {
+            MediaAction::Next => "next",
+            MediaAction::Previous => "previous",
+            MediaAction::PlayPause => "playpause",
+        });
+        if action == MediaAction::PlayPause {
+            let mut playing = self.playing.lock().unwrap();
+            *playing = !*playing;
+        }
+        Ok(PressResult::Done)
+    }
 }
 
 const BOTH: Support = Support {
@@ -147,6 +175,7 @@ fn room() -> RoomState {
         let info = SourceInfo {
             label: "x".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         apply(&mut s, MemberIdx(m), Intent::Publish(MINE, info), 0).unwrap();
     }
@@ -434,6 +463,7 @@ async fn a_share_the_room_drops_restores_at_once_and_is_forgotten() {
         let info = SourceInfo {
             label: "x".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         apply(s, ME, Intent::Publish(MINE, info), 0).unwrap();
     });
@@ -441,4 +471,144 @@ async fn a_share_the_room_drops_restores_at_once_and_is_forgotten() {
     assert_eq!(next_event(&mut events).await.held, Held::Muted);
     h.close().await;
     assert!(!*fake.muted.lock().unwrap());
+}
+
+#[tokio::test]
+async fn a_press_runs_on_the_shares_player_only_while_it_holds_the_stage() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    assert_eq!(h.press(MINE, MediaAction::Next).await, MediaResult::Done);
+    assert_eq!(
+        h.press(MINE, MediaAction::PlayPause).await,
+        MediaResult::Done
+    );
+    assert!(!*fake.playing.lock().unwrap(), "the room paused it");
+    assert_eq!(fake.calls(), ["next", "playpause"]);
+    // Another member takes the stage: the hand-off finds the player paused already, and the
+    // room's keys no longer reach it.
+    take_stage(&tx, 0);
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    for a in [MediaAction::PlayPause, MediaAction::Next] {
+        assert_eq!(h.press(MINE, a).await, MediaResult::NotOnStage);
+    }
+    assert_eq!(fake.calls(), ["next", "playpause", "pause"]);
+    assert!(!*fake.playing.lock().unwrap());
+    assert!(events.try_recv().is_err(), "the hand-off holds nothing");
+    assert_eq!(
+        h.press(SourceId(5), MediaAction::Next).await,
+        MediaResult::NoPlayer,
+        "not tracked"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_key_the_player_refuses_or_a_system_without_keys_says_so() {
+    let (_tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    *fake.can.lock().unwrap() = Some(Can {
+        next: true,
+        ..Can::default()
+    });
+    let (h, _events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Off);
+    assert_eq!(
+        h.press(MINE, MediaAction::Previous).await,
+        MediaResult::Refused
+    );
+    *fake.can.lock().unwrap() = None;
+    assert_eq!(
+        h.press(MINE, MediaAction::Next).await,
+        MediaResult::Unsupported
+    );
+    assert!(fake.calls().is_empty());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn the_room_hears_what_the_player_can_do_and_each_change() {
+    let (_tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    let told: Arc<Mutex<Vec<(SourceId, Can)>>> = Arc::default();
+    let record = told.clone();
+    let announce: AnnounceCan = Arc::new(move |source, can| {
+        record.lock().unwrap().push((source, can));
+        Ok(true)
+    });
+    let (h, _events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    let h = h.with_announce(announce);
+    h.track(MINE, spotify(), Policy::Pause);
+    let all = Can {
+        next: true,
+        previous: true,
+        play_pause: true,
+    };
+    let only_next = Can {
+        next: true,
+        ..Can::default()
+    };
+    let wait_for = |n: usize| {
+        let told = told.clone();
+        async move {
+            for _ in 0..100 {
+                if told.lock().unwrap().len() >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    wait_for(1).await;
+    *fake.can.lock().unwrap() = Some(only_next);
+    wait_for(2).await;
+    assert_eq!(*told.lock().unwrap(), [(MINE, all), (MINE, only_next)]);
+    h.untrack(MINE).await;
+
+    // A system that cannot press keys tells the room nothing.
+    *fake.can.lock().unwrap() = None;
+    told.lock().unwrap().clear();
+    h.track(MINE, spotify(), Policy::Pause);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(told.lock().unwrap().is_empty());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn the_sharer_runs_a_guests_press_only_while_it_lets_guests_in_whatever_the_host_says() {
+    let endpoint = crate::bind(iroh::SecretKey::generate(), crate::Relays::Disabled)
+        .await
+        .unwrap();
+    let room = Room::host(endpoint, "me".into()).await.unwrap();
+    let info = SourceInfo {
+        label: "Spotify".into(),
+        kind: SourceKind::Apps,
+        remote: Default::default(),
+    };
+    room.intent(Intent::Publish(MINE, info));
+    let press = |from: u8, source: u8| Press {
+        id: 0,
+        from: MemberIdx(from),
+        source: SourceId(source),
+        action: MediaAction::Next,
+    };
+    let me = room.me().0;
+    assert_eq!(may_run(&room, &press(9, 0)), Err(MediaResult::NotAllowed));
+    assert_eq!(
+        may_run(&room, &press(me, 0)),
+        Ok(()),
+        "this member, the host here"
+    );
+    assert_eq!(may_run(&room, &press(9, 3)), Err(MediaResult::NotOnStage));
+    assert_eq!(
+        may_run(&room, &press(me, SourceId::QUEUE.0)),
+        Err(MediaResult::NotOnStage)
+    );
+    assert_eq!(room.update_remote(MINE, |r| r.guests = true), Ok(true));
+    assert_eq!(room.update_remote(MINE, |r| r.guests = true), Ok(false));
+    assert_eq!(may_run(&room, &press(9, 0)), Ok(()));
+    assert!(room.update_remote(SourceId::QUEUE, |_| {}).is_err());
+    assert!(room.update_remote(SourceId(3), |_| {}).is_err());
+    room.leave().await;
 }

@@ -294,6 +294,7 @@ mod tests {
         let info = SourceInfo {
             label: "tone".into(),
             kind: SourceKind::Device,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId(3), info), 0).unwrap();
         apply(
@@ -368,6 +369,7 @@ mod tests {
         let info = SourceInfo {
             label: title[..64].into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
         let np = room_view(&s, host).now_playing.unwrap();

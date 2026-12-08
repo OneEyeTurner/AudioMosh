@@ -67,12 +67,14 @@ gif() {
 }
 
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
-# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-).
+# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E runs
+# two `mosh` peers and no app, so its proof is its checks: no screenshot (-) and no recording.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join"
+  "E 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.

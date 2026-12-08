@@ -213,6 +213,7 @@ async fn a_song_for_an_unlisted_or_queued_share_is_dropped() {
         mosh_core::room::SourceInfo {
             label: "q".into(),
             kind: mosh_core::room::SourceKind::File,
+            remote: Default::default(),
         },
     )))
     .await;
@@ -302,6 +303,7 @@ async fn a_flood_of_songs_never_holds_up_the_guests_other_messages() {
         SourceInfo {
             label: "two".into(),
             kind: SourceKind::System,
+            remote: Default::default(),
         },
     ));
     wait_state(&host, |s| s.is_published(key(me, 2))).await;
@@ -347,6 +349,7 @@ async fn a_waiting_song_never_lands_on_a_later_share_with_the_same_id() {
         SourceInfo {
             label: "firefox".into(),
             kind: SourceKind::System,
+            remote: Default::default(),
         },
     ));
     wait_state(&host, |s| {
@@ -391,6 +394,7 @@ async fn a_song_said_after_its_share_stops_never_lands_on_a_later_share() {
         SourceInfo {
             label: "firefox".into(),
             kind: SourceKind::System,
+            remote: Default::default(),
         },
     ));
     wait_state(&host, |s| {

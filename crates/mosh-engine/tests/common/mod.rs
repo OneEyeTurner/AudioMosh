@@ -60,6 +60,7 @@ pub fn info() -> Intent {
         SourceInfo {
             label: "tone".into(),
             kind: SourceKind::System,
+            remote: Default::default(),
         },
     )
 }

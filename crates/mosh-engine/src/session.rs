@@ -703,6 +703,22 @@ impl Session {
         })
     }
 
+    /// Tells the room which keys each share's player offers, for
+    /// [`crate::handoff::Handoff::with_announce`]. It holds the room weakly, like
+    /// [`Session::announce_playing`].
+    pub fn announce_can(&self) -> crate::handoff::AnnounceCan {
+        let room = Arc::downgrade(&self.room);
+        Arc::new(move |source, can| match room.upgrade() {
+            Some(room) => room.update_remote(source, |r| r.can = can),
+            None => Err("the room closed"),
+        })
+    }
+
+    /// The presses the host passes on for this member's shares, once. See [`Room::take_presses`].
+    pub fn take_presses(&self) -> Option<crate::Presses> {
+        self.room.take_presses()
+    }
+
     pub fn stats(&self) -> SessionStats {
         let sink = self.sink.borrow();
         SessionStats {
@@ -846,6 +862,7 @@ mod tests {
             let info = SourceInfo {
                 label: "x".into(),
                 kind: SourceKind::System,
+                remote: Default::default(),
             };
             apply(
                 &mut s,
@@ -878,6 +895,7 @@ mod tests {
         let info = SourceInfo {
             label: "song".into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         };
         apply(&mut s, ME, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
         apply(&mut s, ME, Intent::SetMode(ModeKind::Queue), 0).unwrap();
@@ -1000,6 +1018,7 @@ mod tests {
         let info = SourceInfo {
             label: "app".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         let running = Running::Feed(Box::new(DyingFeed { reads: 5 }));
         s.publish_running(SourceId(2), info, running).await.unwrap();

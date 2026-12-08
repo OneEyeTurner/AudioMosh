@@ -11,7 +11,10 @@ use std::time::Duration;
 
 use super::super::capture::{self, AppInfo, AppMatch, CaptureTarget, selected};
 use super::players::{self, PlayerInfo, Procs};
-use super::{ControlError, Muted, PauseResult, Paused, ResumeResult, Support, Target};
+use super::{
+    Can, ControlError, MediaAction, Muted, PauseResult, Paused, PressResult, ResumeResult, Support,
+    Target,
+};
 use mpris::{Bus, ZBus};
 use mute::Pw;
 
@@ -83,6 +86,18 @@ pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     let bus = ZBus::session()?;
     let all = bus.players()?;
     Ok(mpris::pause(&bus, &matched(&all, target)?))
+}
+
+pub fn can(target: &Target) -> Result<Can, ControlError> {
+    let bus = ZBus::session()?;
+    let all = bus.players()?;
+    Ok(mpris::can(&bus, &matched(&all, target)?))
+}
+
+pub fn press(target: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
+    let bus = ZBus::session()?;
+    let all = bus.players()?;
+    mpris::press(&bus, &matched(&all, target)?, action)
 }
 
 pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {
