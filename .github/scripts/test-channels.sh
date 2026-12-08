@@ -100,6 +100,10 @@ build none AudioMosh_0.3.1-dev.51_x64-setup.exe
 expect_fail "a dev build needs update.json" pub build_files "$work/none"
 build empty update.json
 expect_fail "a dev build needs files" pub build_files "$work/empty"
+assets=$'1 AudioMosh_0.3.1-dev.50_x64-setup.exe\n2 AudioMosh_0.3.1-dev.50_x64-setup.exe.sig\n3 update.json\n4 latest.json\n5 AudioMosh_Dev_0.3.1-dev.49_x64-setup.exe\n6 AudioMosh_Dev_0.3.1-dev.49_x64-setup.exe.sig\n7 AudioMosh_Dev_0.3.1-dev.49_aarch64.dmg\n8 AudioMosh_0.3.1-dev.51_x64-setup.exe'
+expect_out "the cleanup removes only the last AudioMosh build's files" \
+  $'1 AudioMosh_0.3.1-dev.50_x64-setup.exe\n2 AudioMosh_0.3.1-dev.50_x64-setup.exe.sig' \
+  pub stale_assets AudioMosh_0.3.1-dev.51_x64-setup.exe <<< "$assets"
 expect_fail "only main publishes" env GITHUB_REF=refs/heads/other GITHUB_REPOSITORY=o/r "$here/publish-dev.sh" "$work/good"
 
 if [ "$failures" -gt 0 ]; then

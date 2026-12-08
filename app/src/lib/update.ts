@@ -25,9 +25,9 @@ export function channelFor(checked: boolean): { updateChannel: Channel } {
   return { updateChannel: checked ? "dev" : "stable" };
 }
 
-/** Whether `version` is a dev build: `X.Y.Z-dev.N`, or any prerelease. */
+/** Whether `version` is a dev build of main: `X.Y.Z-dev.N`. A release candidate is not. */
 export function devBuild(version: string): boolean {
-  return /^\d+\.\d+\.\d+-/.test(version);
+  return /^\d+\.\d+\.\d+-dev\./.test(version);
 }
 
 /** Whether the checkbox waits: during a download or an install the user started, which the

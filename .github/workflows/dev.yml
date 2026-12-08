@@ -23,9 +23,10 @@ jobs:
     # On main a build in progress finishes, and only the newest push waits behind it: GitHub keeps
     # one pending run per group and cancels an older pending one. A build takes longer than the
     # gap between merges, so cancelling the running one published nothing for hours. On any
-    # other branch a newer push cancels the build in progress. Each branch has its own group.
+    # other branch a newer push cancels the build in progress. Each branch has its own group, and
+    # a one-OS dispatch its own too, so it never replaces main's waiting push.
     concurrency:
-      group: dev-bundle-${{ github.ref }}
+      group: dev-bundle-${{ github.ref }}-${{ inputs.os || 'all' }}
       cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     uses: ./.github/workflows/bundle.yml
     with:

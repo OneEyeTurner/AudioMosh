@@ -64,6 +64,18 @@ build_files() { # build_files <folder>
   echo "$MANIFEST"
 }
 
+# Reads the release's assets on stdin, "<id> <name>" per line, and prints those the last build
+# left: everything but this build's files ($1, one name per line), its manifest and AudioMosh Dev's
+# whole last build (latest.json and every AudioMosh_Dev_ file, signatures and dmg included).
+stale_assets() { # stale_assets <names>
+  local keep asset name
+  keep=$(printf '%s\n' "$1" "$MANIFEST" "$FROZEN")
+  while read -r asset name; do
+    [[ $name == AudioMosh_Dev_* ]] && continue
+    grep -qxF "$name" <<< "$keep" || echo "$asset $name"
+  done
+}
+
 main() {
   local dir=$1 repo=$GITHUB_REPOSITORY version names frozen live id keep latest served
   [ "${GITHUB_REF:-}" = refs/heads/main ] || fail "only main publishes dev builds, not ${GITHUB_REF:-an unknown ref}"
@@ -71,8 +83,9 @@ main() {
   version=$(jq -re .version "$dir/$MANIFEST")
   newer "$version" "$FROZEN_MIN" || fail "this build, $version, is not newer than AudioMosh Dev's last build"
 
-  # What AudioMosh Dev installs fetch. It must exist and stay.
-  frozen=$(gh release download dev --repo "$repo" --pattern "$FROZEN" --output - | frozen_files "$repo")
+  # What AudioMosh Dev installs fetch. It must exist, serve a notice build and name only
+  # AudioMosh_Dev_ files, which the cleanup below keeps.
+  gh release download dev --repo "$repo" --pattern "$FROZEN" --output - | frozen_files "$repo" > /dev/null
 
   # A re-run of an older run must not put an older build back in front of testers. The same
   # version again is fine: that retries a publish that failed partway.
@@ -94,13 +107,11 @@ main() {
   gh release upload dev "${files[@]}" --repo "$repo" --clobber
   gh release upload dev "$dir/$MANIFEST" --repo "$repo" --clobber
 
-  keep=$(printf '%s\n' "$names" "$FROZEN" "$frozen")
   gh api "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"' |
+    stale_assets "$names" |
     while read -r asset name; do
-      if ! grep -qxF "$name" <<< "$keep"; then
-        echo "removing $name from the last build"
-        gh api -X DELETE "repos/$repo/releases/assets/$asset"
-      fi
+      echo "removing $name from the last build"
+      gh api -X DELETE "repos/$repo/releases/assets/$asset"
     done
 
   # Check what testers now get.

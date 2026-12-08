@@ -405,6 +405,7 @@ test("the checkbox says what it does and what it risks", () => {
 test("a dev build is told apart by its version", () => {
   assert.equal(devBuild("0.3.1-dev.42"), true);
   assert.equal(devBuild("0.3.0"), false);
+  assert.equal(devBuild("0.4.0-rc.1"), false);
   assert.equal(devBuild(""), false);
 });
 

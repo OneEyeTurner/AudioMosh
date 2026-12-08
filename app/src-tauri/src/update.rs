@@ -69,10 +69,15 @@ pub fn accepts(channel: Channel, current: &Version, remote: &Version) -> bool {
     remote > current || goes_back(channel, current, remote)
 }
 
+/// Whether `version` is a dev build of `main`: `X.Y.Z-dev.N`. A release candidate is not.
+fn dev_build(version: &Version) -> bool {
+    version.pre.as_str().starts_with("dev.")
+}
+
 /// Whether installing `remote` takes a dev build back to stable. The UI says "Go back to stable
 /// X.Y.Z", whether `remote` sorts above the dev build or below it.
 pub fn to_stable(channel: Channel, current: &Version, remote: &Version) -> bool {
-    channel == Channel::Stable && !current.pre.is_empty() && remote.pre.is_empty()
+    channel == Channel::Stable && dev_build(current) && remote.pre.is_empty()
 }
 
 /// A dev build going back to a stable release that is not older than its base.
@@ -237,6 +242,10 @@ mod tests {
         assert!(to_stable(Stable, &v("0.3.1-dev.40"), &v("0.4.0")));
         assert!(!to_stable(Stable, &v("0.3.0"), &v("0.4.0")));
         assert!(!to_stable(Channel::Dev, &v("0.3.1-dev.40"), &v("0.3.0")));
+        // A release candidate installed by hand is no dev build: its release is an update.
+        assert!(takes(Stable, "0.4.0-rc.1", "0.4.0"));
+        assert!(!to_stable(Stable, &v("0.4.0-rc.1"), &v("0.4.0")));
+        assert!(!takes(Stable, "0.3.1-rc.1", "0.3.0"));
     }
 
     #[test]
