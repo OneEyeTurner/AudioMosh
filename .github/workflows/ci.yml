@@ -164,8 +164,11 @@ jobs:
             pipewire pipewire-pulse wireplumber dbus xvfb ffmpeg sox imagemagick tesseract-ocr python3-numpy python3-matplotlib \
             mpv mpv-mpris
       # The tone check must pass drift correction (up to 0.5%) and fail a wrong sample rate (8.8%).
-      - name: Test the tone check
-        run: python3 -I .claude/skills/verify/scripts/test_tone.py
+      # The level check must fail a friend who hears the app's volume, a leaked mute and a volume that never changed.
+      - name: Test the tone and level checks
+        run: |
+          python3 -I .claude/skills/verify/scripts/test_tone.py
+          python3 -I .claude/skills/verify/scripts/test_levels.py
       - name: Run the journeys
         id: run
         run: |

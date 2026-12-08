@@ -63,11 +63,11 @@ prepare() {
     echo "[proof.json](${BASE}proof.json) · [checks](${BASE}checks.txt) · [run]($PROOF_RUN) · [all files](https://github.com/$PROOF_REPO/tree/$BRANCH/$DEST)"
     echo
     if [ -n "$before" ]; then
-      echo "**Before and after:** the room on main \`$latest\` and in this PR."
+      echo "**Before and after:** each journey's room, and E's level chart, on main \`$latest\` and in this PR."
       echo
       echo "| | main \`$latest\` | this PR \`$SHORT\` |"
       echo "|---|---|---|"
-      jq -r '.journeys[] | [.id, ([.files[][0] | select(test("-(room|queue|song1)\\.png$"))][0] // "")] | @tsv' "$P/proof.json" |
+      jq -r '.journeys[] | [.id, ([.files[][0] | select(test("-(room|queue|song1|levels)\\.png$"))][0] // "")] | @tsv' "$P/proof.json" |
         while IFS=$'\t' read -r id f; do
           m="none" t="none"
           [ -n "$f" ] && t=$(img "$BASE$f" "$id in this PR" 400)
@@ -91,7 +91,7 @@ prepare() {
         while IFS=$'\t' read -r f cap; do
           case $f in
             *.gif) printf '\n\n%s\n\n' "$(img "$BASE$f" "$cap" 720)" ;;
-            *-spec.png | *-wave.png) printf '%s ' "$(img "$BASE$f" "$cap" 440)" ;;
+            *-spec.png | *-heard.png | *-wave.png) printf '%s ' "$(img "$BASE$f" "$cap" 440)" ;;
             *) printf '%s ' "$(img "$BASE$f" "$cap" 360)" ;;
           esac
         done

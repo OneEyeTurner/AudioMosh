@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""beat.py: journey E's beat, and the check that the stage bars follow it.
+"""beat.py: journey F's beat, and the check that the stage bars follow it.
 
   beat.py make <wav>
       Writes the beat: 60 s of 48 kHz mono. A kick, a mid hit and a hi-hat fall on a 125 ms grid

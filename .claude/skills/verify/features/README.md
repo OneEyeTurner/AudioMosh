@@ -9,8 +9,8 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Queue local files from the app | covered in SKILL.md | yes, run C (not the dialog or drop) |
 | Loop the track on stage, play a queued entry again | covered in SKILL.md | yes, run C: Loop on the stage bar and Play again twice on the next entry, screenshots `c-repeat` and `c-again`; the engine's `queue` tests measure the repeated plays |
 | Enable, update and remove YouTube links | covered in SKILL.md | yes, run C, against a local stand-in for GitHub; a real YouTube link is not queued |
-| Stage bars that follow the music | covered in SKILL.md | yes, run B (a tone stands at its band) and run E (each bar follows its band of a beat) |
+| Stage bars that follow the music | covered in SKILL.md | yes, run B (a tone stands at its band) and run F (each bar follows its band of a beat) |
 | Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
 | Per-stream volume, listen modes solo and mix | not mapped yet | no |
-| App capture (`app:<name>`, everything) | not mapped yet | no, needs a real app playing into PipeWire |
+| App capture (`app:<name>`, everything) | covered in SKILL.md | partly: run E shares a `pw-play` tone app through `mosh host --publish app:` and checks that its own volume and mute do not change what a friend hears; everything is not run |

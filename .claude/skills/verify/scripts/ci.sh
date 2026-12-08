@@ -68,14 +68,15 @@ gif() {
 }
 
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
-# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E plays a
+# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). F plays a
 # beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up GIF in CLIPS.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join"
-  "E 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
+  "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
+  "F 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -89,13 +90,15 @@ SHOTS=(
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
-  "E e-room the room while mosh host plays the beat from its queue"
-  "E e-chart each bar's height against its band of the input the app recorded, with Pearson r"
+  "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
+  "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
+  "F f-room the room while mosh host plays the beat from its queue"
+  "F f-chart each bar's height against its band of the input the app recorded, with Pearson r"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
-  "E e-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
+  "F f-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
