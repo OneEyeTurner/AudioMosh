@@ -1,14 +1,14 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { findMember, fmtDuration } from "./util";
+  import { QUEUE_SOURCE, findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
   import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
   import { currentTrack, myQueueOnStage, openQueueNote } from "./spotlight";
-  import { QUEUE_SOURCE } from "./util";
   import { effectsLabel, effectsWords, playMs } from "./effects";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
   import LinkBox from "./LinkBox.svelte";
+  import LibraryButton from "./LibraryButton.svelte";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
@@ -49,6 +49,7 @@
       {#if open && mine}
         <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
       {/if}
+      <LibraryButton />
       <button class="btn btn-sm" data-testid="queue-skip" disabled={playing === null} onclick={() => { if (playing !== null) void store.intent({ kind: "skip", id: playing }); }}><Icon name="skip" size={14} />Skip</button>
       <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
         {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}

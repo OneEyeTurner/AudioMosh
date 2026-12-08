@@ -129,6 +129,9 @@ class RoomStore {
 
   /** Files are being dragged over the window. */
   dragging = $state(false);
+  /** Takes dropped files while a dialog wants them, as the open library does. Null: a drop
+   * queues them, in a room. */
+  dropInto: ((paths: string[]) => void) | null = null;
   /** Files are being added to the queue. */
   adding = $state(false);
   /** The queued track on stage and where it is (`mark`, on `performance.now()`), from when this
@@ -248,12 +251,18 @@ class RoomStore {
     });
     // A link that launched the app arrived before this page listened.
     void this.#loadInbox();
-    // A drag only counts in a room, and only when it carries files: text dragged in has no paths.
+    // A drag only counts in a room or the library, and only when it carries files: text dragged
+    // in has no paths.
     const offDrop = await getCurrentWebview().onDragDropEvent((e) => {
       const p = e.payload;
-      if (p.type === "enter") this.dragging = this.phase === "room" && p.paths.length > 0;
+      const into = this.dropInto;
+      if (p.type === "enter") this.dragging = (into !== null || this.phase === "room") && p.paths.length > 0;
       else if (p.type !== "over") this.dragging = false;
-      if (p.type === "drop" && this.phase === "room") {
+      if (p.type !== "drop") return;
+      if (into) {
+        if (p.paths.length) into(p.paths);
+        else this.toast("Drop audio files from your file manager to add them.");
+      } else if (this.phase === "room") {
         if (p.paths.length) void this.enqueueFiles(p.paths);
         else this.toast("Drop audio files from your file manager to queue them.");
       }
