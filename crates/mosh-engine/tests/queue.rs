@@ -735,3 +735,73 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
         "the share plays on without a gap"
     );
 }
+
+/// Counts `playing` calls and says when it drops.
+struct Probe {
+    played: std::sync::atomic::AtomicU32,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl mosh_engine::TrackHold for Probe {
+    fn playing(&self) {
+        self.played
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn a_kept_file_plays_under_its_own_title_and_its_hold_lasts_until_the_queue_lets_go() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let dir = Dir::new("kept");
+    let (s, _t) = queue_session().await;
+    let dropped = Arc::new(AtomicBool::new(false));
+    let probe = Arc::new(Probe {
+        played: AtomicU32::new(0),
+        dropped: dropped.clone(),
+    });
+    let title = s
+        .enqueue_kept(mosh_engine::KeptTrack {
+            // The file's own name would title it "0123abcd".
+            path: dir.tone("0123abcd.wav", 440.0, 30.0),
+            title: Some("Kept Song".into()),
+            duration_ms: Some(30_000),
+            hold: probe.clone(),
+            origin: Some("https://example.com/kept.wav?k=1".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(title, "Kept Song");
+    let st = wait_state(s.room(), |st| st.queue.len() == 1).await;
+    assert_eq!(
+        (st.queue[0].title.as_str(), st.queue[0].duration_ms),
+        ("Kept Song", Some(30_000))
+    );
+    sent_over(&s, 5, "the kept file never played").await;
+    assert_eq!(probe.played.load(Ordering::Relaxed), 1);
+    drop(probe);
+    assert!(!dropped.load(Ordering::Relaxed), "the queue still holds it");
+    let head = st.queue[0].id;
+    // A favorite of the entry finds the link the file was saved from.
+    assert_eq!(
+        s.entry_origin(head).as_deref(),
+        Some("https://example.com/kept.wav?k=1")
+    );
+    s.room().intent(Intent::Skip(head));
+    wait_state(s.room(), |st| st.queue.is_empty()).await;
+    tokio::time::timeout(WAIT, async {
+        while !dropped.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the hold outlived its entry");
+    s.close().await;
+}

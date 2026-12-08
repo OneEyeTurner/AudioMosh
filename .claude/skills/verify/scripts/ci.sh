@@ -90,6 +90,7 @@ SHOTS=(
   "C c-youtube queue panel offering Enable YouTube links, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
+  "D d-share the share sheet with mpv picked, and the hint to keep the player at full"
   "D d-song2 the stage after mpv moved to its second track"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "D d-favorites Settings listing the favorited song"

@@ -30,6 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
+use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
 use crate::view::{
     EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView, reject_text,
@@ -1208,9 +1209,9 @@ pub async fn stop_share(state: State<'_, AppState>, source: u8) -> Res<()> {
     stopped
 }
 
-const MAX_PATH_CHARS: usize = 4096;
+pub(crate) const MAX_PATH_CHARS: usize = 4096;
 
-fn file_name(p: &Path) -> String {
+pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map_or_else(
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -1219,7 +1220,7 @@ fn file_name(p: &Path) -> String {
 
 /// A path from the file dialog or a drop. The webview could send anything, so only an absolute
 /// path to a regular file passes: a folder is a mistake to explain, and a FIFO would hang its reader.
-fn local_file(path: &str) -> Res<PathBuf> {
+pub(crate) fn local_file(path: &str) -> Res<PathBuf> {
     if path.is_empty() || path.chars().count() > MAX_PATH_CHARS || path.contains('\0') {
         return Err("not a usable file path".into());
     }
@@ -1245,19 +1246,63 @@ pub async fn enqueue_files(state: State<'_, AppState>, paths: Vec<String>) -> Re
     enqueue_paths(&state, paths).await
 }
 
-/// Stops once the user leaves the room, the queue or the user's share of it is full, or the host
-/// fails to list an entry, and reports each file left as not added. Otherwise a dead room would
-/// hold the batch for 5 s per file, and the old session would go on queuing in a room the user
-/// already left.
 async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>> {
-    if paths.len() > MAX_QUEUE {
-        return Err(format!("Add at most {MAX_QUEUE} files at a time."));
+    enqueue_items(state, paths.into_iter().map(Item::Path).collect(), None).await
+}
+
+/// Queues library entries, one at a time, in the order given, like files. Returns one readable
+/// line per entry that did not queue.
+pub(crate) async fn enqueue_library(
+    state: &AppState,
+    library: &Library,
+    ids: Vec<u64>,
+) -> Res<Vec<String>> {
+    let items = ids.into_iter().map(Item::Library).collect();
+    enqueue_items(state, items, Some(library)).await
+}
+
+/// What a batch queues: a file the local user picked, or a library entry.
+enum Item {
+    Path(String),
+    Library(u64),
+}
+
+/// Stops once the user leaves the room, the queue or the user's share of it is full, or the host
+/// fails to list an entry, and reports each item left as not added. Otherwise a dead room would
+/// hold the batch for 5 s per item, and the old session would go on queuing in a room the user
+/// already left.
+async fn enqueue_items(
+    state: &AppState,
+    items: Vec<Item>,
+    library: Option<&Library>,
+) -> Res<Vec<String>> {
+    if items.len() > MAX_QUEUE {
+        return Err(format!("Add at most {MAX_QUEUE} songs at a time."));
     }
     let (session, _) = current(state).await?;
-    let not_added = |p: &str| format!("{}: not added", file_name(Path::new(p)));
+    // The library's lock can wait on a save, so its titles come in one blocking call.
+    let ids: Vec<u64> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Library(id) => Some(*id),
+            Item::Path(_) => None,
+        })
+        .collect();
+    let titles = match library {
+        Some(l) if !ids.is_empty() => {
+            let l = l.clone();
+            blocking(move || l.titles(&ids)).await?
+        }
+        _ => std::collections::HashMap::new(),
+    };
+    let name_of = |item: &Item| match item {
+        Item::Path(p) => file_name(Path::new(p)),
+        Item::Library(id) => titles.get(id).cloned().unwrap_or_else(|| "A song".into()),
+    };
+    let not_added = |item: &Item| format!("{}: not added", name_of(item));
     let mut failed = Vec::new();
-    let mut rest = paths.into_iter();
-    for path in rest.by_ref() {
+    let mut rest = items.into_iter();
+    for item in rest.by_ref() {
         // Leave and a lost connection take this session out of the slot.
         let here = state
             .0
@@ -1266,20 +1311,29 @@ async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>>
             .as_ref()
             .is_some_and(|a| Arc::ptr_eq(&a.session, &session));
         if !here {
-            failed.push(not_added(&path));
+            failed.push(not_added(&item));
             break;
         }
-        let checked = blocking(move || local_file(&path)).await?;
-        let outcome = match checked {
-            Ok(p) => {
-                let name = file_name(&p);
-                session.enqueue(p).await.map_err(|e| {
-                    (
-                        format!("{name}: {}", cause(&e)),
-                        e.is::<NotListed>() || e.is::<Reject>(),
-                    )
-                })
+        let name = name_of(&item);
+        let queued = match item {
+            Item::Path(path) => match blocking(move || local_file(&path)).await? {
+                Ok(p) => Ok(session.enqueue(p).await),
+                Err(msg) => Err(msg),
+            },
+            Item::Library(id) => {
+                let lib = library.ok_or("no library")?.clone();
+                match blocking(move || lib.track(id)).await? {
+                    Ok(track) => Ok(session.enqueue_kept(track).await.map(drop)),
+                    Err(msg) => Err(msg),
+                }
             }
+        };
+        let outcome = match queued {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err((
+                format!("{name}: {}", cause(&e)),
+                e.is::<NotListed>() || e.is::<Reject>(),
+            )),
             Err(msg) => Err((msg, false)),
         };
         if let Err((line, stop)) = outcome {
@@ -1289,7 +1343,7 @@ async fn enqueue_paths(state: &AppState, paths: Vec<String>) -> Res<Vec<String>>
             }
         }
     }
-    failed.extend(rest.map(|p| not_added(&p)));
+    failed.extend(rest.map(|i| not_added(&i)));
     Ok(failed)
 }
 
@@ -1312,12 +1366,15 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 static NEXT_FETCH: AtomicU64 = AtomicU64::new(0);
 
 /// Queues a pasted link. Only this machine fetches it, and the URL never goes on the wire: the
-/// track downloads to a temporary file and is queued like a local file. Returns its title.
+/// track downloads and is queued like a local file. A link the library already holds queues its
+/// kept file with no download. With "Save every download to my library" on, a new download
+/// goes into the library, else it is temporary. Returns its title.
 #[tauri::command]
 pub async fn enqueue_url(
     app: AppHandle,
     state: State<'_, AppState>,
     tools: State<'_, crate::tools::ManagedTools>,
+    library: State<'_, Library>,
     url: String,
 ) -> Res<String> {
     let page = MediaUrl::parse(&url).is_ok_and(|u| u.route() == Route::Site);
@@ -1325,7 +1382,15 @@ pub async fn enqueue_url(
     let report = move |p: FetchProgressView| {
         let _ = emitter.emit("queue://fetch", p);
     };
-    let queued = enqueue_link(&state, &url, &tools.fetch_options(), report).await;
+    let keep = app
+        .state::<crate::settings::SettingsStore>()
+        .get()
+        .keep_downloads;
+    let links = Links {
+        library: Some(library.inner()),
+        keep,
+    };
+    let queued = enqueue_link(&state, &url, &tools.fetch_options(), links, report).await;
     // A link to a page used yt-dlp, maybe AudioMosh's: check for a newer one while nothing runs.
     if page {
         tools.check_for_updates(&app);
@@ -1346,15 +1411,31 @@ async fn cancel_link(state: &AppState) {
     }
 }
 
+/// Where a link's download goes: the library to look in first, and whether to keep it there.
+#[derive(Clone, Copy, Default)]
+struct Links<'a> {
+    library: Option<&'a Library>,
+    keep: bool,
+}
+
 /// One link at a time per room. The download is the slow part, so it runs before the entry is
-/// queued: only the member who pasted waits, and the room never waits on a server mid-track.
+/// queued: only the member who pasted waits, and the room never waits on a server mid-track. A
+/// link the library holds skips the download.
 async fn enqueue_link(
     state: &AppState,
     url: &str,
     opts: &FetchOptions,
+    links: Links<'_>,
     mut report: impl FnMut(FetchProgressView) + Send,
 ) -> Res<String> {
     let url = MediaUrl::parse(url).map_err(err)?;
+    if let Some(lib) = links.library {
+        let session = current_session(state).await?;
+        let (lib, u) = (lib.clone(), url.clone());
+        if let Some(track) = blocking(move || lib.find_link(&u)).await? {
+            return session.enqueue_kept(track).await.map_err(|e| cause(&e));
+        }
+    }
     let id = NEXT_FETCH.fetch_add(1, Ordering::Relaxed);
     let (tx, cancelled) = oneshot::channel();
     let session = {
@@ -1404,10 +1485,19 @@ async fn enqueue_link(
     if !here {
         return Err("You left the room.".into());
     }
-    session
-        .enqueue_fetched(fetched)
-        .await
-        .map_err(|e| cause(&e))
+    let kept = match links.library.filter(|_| links.keep) {
+        Some(lib) => {
+            let (lib, u) = (lib.clone(), url.clone());
+            blocking(move || lib.keep(fetched, &u, crate::recent::now_ms())).await?
+        }
+        None => Kept::Temporary(fetched),
+    };
+    match kept {
+        Kept::Track(track) => session.enqueue_kept(track).await,
+        Kept::Temporary(fetched) => session.enqueue_fetched(fetched).await,
+        Kept::Failed(why) => return Err(why),
+    }
+    .map_err(|e| cause(&e))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -2053,8 +2143,8 @@ mod tests {
         host.leave().await;
     }
 
-    /// A local web server: `/slow.wav` sends part of a file and stalls, any other path is
-    /// `silence()`. Nothing reaches the internet.
+    /// A local web server: `/slow.wav` sends part of a file and stalls, `/junk.wav` sends bytes
+    /// that do not play, any other path is `silence()`. Nothing reaches the internet.
     async fn serve() -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2070,7 +2160,11 @@ mod tests {
                             Ok(n) => req.extend_from_slice(&buf[..n]),
                         }
                     }
-                    let wav = silence();
+                    let wav = if req.starts_with(b"GET /junk.wav") {
+                        b"not audio at all".to_vec()
+                    } else {
+                        silence()
+                    };
                     let slow = req.starts_with(b"GET /slow.wav");
                     let len = if slow { 1 << 20 } else { wav.len() };
                     let head = format!(
@@ -2104,7 +2198,9 @@ mod tests {
             ("/home/me/song.mp3", "http"),
             ("https://example.com/a.mp3", "not in a room"),
         ] {
-            let e = enqueue_link(&none, bad, &opts, |_| {}).await.unwrap_err();
+            let e = enqueue_link(&none, bad, &opts, Links::default(), |_| {})
+                .await
+                .unwrap_err();
             assert!(e.contains(why), "{bad}: {e}");
         }
     }
@@ -2121,12 +2217,19 @@ mod tests {
             move |p: FetchProgressView| seen.store(p.bytes, Ordering::Relaxed)
         };
         let slow_url = format!("{base}/slow.wav?k=1");
-        let slow = enqueue_link(&state, &slow_url, &opts, report);
+        let slow = enqueue_link(&state, &slow_url, &opts, Links::default(), report);
         let other = async {
             while seen.load(Ordering::Relaxed) == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let busy = enqueue_link(&state, &format!("{base}/b.wav"), &opts, |_| {}).await;
+            let busy = enqueue_link(
+                &state,
+                &format!("{base}/b.wav"),
+                &opts,
+                Links::default(),
+                |_| {},
+            )
+            .await;
             cancel_link(&state).await;
             busy
         };
@@ -2136,13 +2239,195 @@ mod tests {
         assert!(host.state().borrow().queue.is_empty());
 
         let link = format!("{base}/My%20Song.wav?k=2");
-        let title = enqueue_link(&state, &format!("{link}#t=1"), &opts, |_| {}).await;
+        let title = enqueue_link(
+            &state,
+            &format!("{link}#t=1"),
+            &opts,
+            Links::default(),
+            |_| {},
+        )
+        .await;
         assert_eq!(title.unwrap(), "My Song");
         let entry = host.state().borrow().queue[0].clone();
         assert_eq!(entry.title, "My Song");
         // Only this machine knows the link, without its fragment, for a favorite.
         let session = current_session(&state).await.unwrap();
         assert_eq!(session.entry_origin(entry.id), Some(link));
+        host.leave().await;
+    }
+
+    async fn fetched(link: &str) -> (mosh_engine::fetch::Fetched, MediaUrl) {
+        let url = MediaUrl::parse(link).unwrap();
+        let f = mosh_engine::fetch::fetch(&url, &offline(), |_| {})
+            .await
+            .unwrap();
+        (f, url)
+    }
+
+    fn files_in(d: &Path) -> usize {
+        std::fs::read_dir(d).map_or(0, |r| r.count())
+    }
+
+    #[tokio::test]
+    async fn a_download_that_does_not_play_is_deleted_not_kept() {
+        let base = serve().await;
+        let d = crate::library::tests::dir("keep-junk");
+        let lib = crate::library::tests::open(&d, 1);
+        let (f, url) = fetched(&format!("{base}/junk.wav")).await;
+        assert!(matches!(lib.keep(f, &url, 1), Kept::Failed(_)));
+        assert_eq!(files_in(&d.0.join("library")), 0);
+        assert!(lib.list().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_download_the_index_cannot_save_plays_once_then_goes() {
+        let base = serve().await;
+        let d = crate::library::tests::dir("keep-unsaved");
+        let lib = crate::library::tests::open(&d, 1);
+        // A folder where the index goes: every save fails.
+        std::fs::create_dir(d.0.join("library.json")).unwrap();
+        let (f, url) = fetched(&format!("{base}/a.wav")).await;
+        let Kept::Track(track) = lib.keep(f, &url, 1) else {
+            panic!("still queued")
+        };
+        assert!(track.path.exists());
+        let view = lib.list();
+        assert!(view.entries.is_empty());
+        assert!(view.notice.unwrap().contains("was not kept"));
+        drop(track);
+        assert_eq!(
+            files_in(&d.0.join("library")),
+            0,
+            "deleted once the queue lets go"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_link_too_long_to_store_stays_temporary() {
+        let base = serve().await;
+        let d = crate::library::tests::dir("keep-long");
+        let lib = crate::library::tests::open(&d, 1);
+        // Short enough to paste, too long once percent-encoded.
+        let (f, url) = fetched(&format!("{base}/{}.wav", "é".repeat(1500))).await;
+        assert!(matches!(lib.keep(f, &url, 1), Kept::Temporary(_)));
+        assert_eq!(files_in(&d.0.join("library")), 0);
+        assert!(lib.list().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_saved_link_queues_again_from_the_library_with_no_download() {
+        let base = serve().await;
+        let (dir, _) = wavs("saved", 0);
+        let (host, state) = guest_in_slot(&dir).await;
+        let lib_dir = crate::library::tests::dir("saved-link");
+        let lib = crate::library::tests::open(&lib_dir, 1);
+        let opts = offline();
+        let fetches = Arc::new(AtomicU64::new(0));
+        let report = || {
+            let fetches = fetches.clone();
+            move |_: FetchProgressView| {
+                fetches.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        let save = Links {
+            library: Some(&lib),
+            keep: true,
+        };
+        let link = format!("{base}/Kept%20Song.wav?token=s3cret");
+        let title = enqueue_link(&state, &link, &opts, save, report()).await;
+        assert_eq!(title.unwrap(), "Kept Song");
+        assert!(
+            fetches.load(Ordering::Relaxed) > 0,
+            "the first paste downloads"
+        );
+        let view = lib.list();
+        assert_eq!(view.entries.len(), 1);
+        let e = &view.entries[0];
+        assert_eq!(
+            (e.title.as_str(), e.kind, e.source.as_str(), e.missing),
+            ("Kept Song", "download", "127.0.0.1", false)
+        );
+        assert_eq!(e.bytes, silence().len() as u64);
+        // The kept file has a media extension and outlives its queue entry and the session.
+        let kept: Vec<PathBuf> = std::fs::read_dir(lib_dir.0.join("library"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].extension().unwrap(), "wav");
+        let first = host.state().borrow().queue[0].id;
+        // A favorite of a saved download's entry finds its link, as one of a fresh paste does.
+        let session = current_session(&state).await.unwrap();
+        assert_eq!(session.entry_origin(first), Some(link.clone()));
+        host.intent(Intent::RemoveQueued(first));
+        let mut rx = host.state();
+        rx.wait_for(|s| s.queue.is_empty()).await.unwrap();
+        // The same song by another form of its link, with the switch off now: no download.
+        fetches.store(0, Ordering::Relaxed);
+        let again = format!("{base}/Kept%20Song.wav?token=s3cret#t=3");
+        let off = Links {
+            library: Some(&lib),
+            keep: false,
+        };
+        let title = enqueue_link(&state, &again, &opts, off, report()).await;
+        assert_eq!(title.unwrap(), "Kept Song");
+        assert_eq!(
+            fetches.load(Ordering::Relaxed),
+            0,
+            "queued from the library"
+        );
+        rx.wait_for(|s| s.queue.len() == 1).await.unwrap();
+        let from_library = host.state().borrow().queue[0].id;
+        assert_eq!(session.entry_origin(from_library), Some(link.clone()));
+        // A new link with the switch off downloads to a temporary file the library never names.
+        let title = enqueue_link(&state, &format!("{base}/Other.wav"), &opts, off, report()).await;
+        assert_eq!(title.unwrap(), "Other");
+        assert_eq!(lib.list().entries.len(), 1);
+        assert_eq!(
+            std::fs::read_dir(lib_dir.0.join("library"))
+                .unwrap()
+                .count(),
+            1
+        );
+        // The link stays on this machine, in the index only: never in a view.
+        let shown = serde_json::to_string(&lib.list()).unwrap();
+        assert!(
+            !shown.contains("s3cret") && !shown.contains(&base),
+            "{shown}"
+        );
+        drop(state.0.lock().await.take());
+        host.leave().await;
+        assert!(kept[0].exists(), "the session closed, the kept file stays");
+    }
+
+    #[tokio::test]
+    async fn library_entries_queue_through_the_same_batch_as_files() {
+        let (dir, paths) = wavs("lib-batch", 1);
+        let (host, state) = guest_in_slot(&dir).await;
+        let lib_dir = crate::library::tests::dir("batch");
+        let lib = crate::library::tests::open(&lib_dir, 1);
+        assert!(lib.add_files(paths.clone(), 1).unwrap().is_empty());
+        let id = lib.list().entries[0].id;
+        let failed = enqueue_library(&state, &lib, vec![id, 999, id])
+            .await
+            .unwrap();
+        assert_eq!(failed, ["That song is no longer in your library."]);
+        let titles: Vec<String> = host
+            .state()
+            .borrow()
+            .queue
+            .iter()
+            .map(|e| e.title.clone())
+            .collect();
+        assert_eq!(titles, ["song", "song"]);
+        // A file that went missing is reported by its title, never its path.
+        std::fs::remove_file(&paths[0]).unwrap();
+        let failed = enqueue_library(&state, &lib, vec![id]).await.unwrap();
+        assert_eq!(failed, ["song: the file is missing."]);
+        // Out of the room, nothing queues.
+        drop(state.0.lock().await.take());
+        let e = enqueue_library(&state, &lib, vec![id]).await.unwrap_err();
+        assert!(e.contains("not in a room"), "{e}");
         host.leave().await;
     }
 
@@ -2156,7 +2441,14 @@ mod tests {
             Vec::<String>::new()
         );
         // Nothing listens on port 9, so a fetch would fail with another message.
-        let e = enqueue_link(&state, "http://127.0.0.1:9/a.mp3", &offline(), |_| {}).await;
+        let e = enqueue_link(
+            &state,
+            "http://127.0.0.1:9/a.mp3",
+            &offline(),
+            Links::default(),
+            |_| {},
+        )
+        .await;
         assert_eq!(e.unwrap_err(), reject_text(&Reject::QueueShareFull));
         assert_eq!(host.state().borrow().queue.len(), 100);
         host.leave().await;
@@ -2174,7 +2466,7 @@ mod tests {
             move |p: FetchProgressView| started.store(p.bytes, Ordering::Relaxed)
         };
         let slow_url = format!("{base}/slow.wav");
-        let slow = enqueue_link(&state, &slow_url, &opts, report);
+        let slow = enqueue_link(&state, &slow_url, &opts, Links::default(), report);
         let leave = async {
             while started.load(Ordering::Relaxed) == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
