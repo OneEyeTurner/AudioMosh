@@ -968,29 +968,24 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
     };
     // Bytes that are not UTF-8 are as damaged as text that is not JSON.
     let parsed = bytes
-        .and_then(|b| String::from_utf8(b).ok())
-        .and_then(|t| parse(&t));
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(parse);
     let (entries, lost) = match parsed {
         Some(p) if p.dropped == 0 => return (Some(path), p.entries, None),
         Some(p) => (p.entries, Some(p.dropped)),
         None => (Vec::new(), None),
     };
     // Saving would drop what did not read, so the file is kept aside first: moved when none of
-    // it read, copied when some did. The copy reaches the disk before what read is written over
-    // the index, and until that write succeeds the next start finds the index as it was.
+    // it read, copied when some did. The copy is the bytes read, written and flushed like the
+    // index, before what read is written over the index; until that write succeeds the next
+    // start finds the index as it was.
     let backup = backup_path(&path, now_secs);
     let aside = match lost {
-        Some(_) => std::fs::copy(&path, &backup)
-            .and_then(|_| {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&backup)?
-                    .sync_all()
-            })
-            .map(|()| {
-                let _ = encode(&entries)
-                    .and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
-            }),
+        Some(_) => write_private(&backup, bytes.as_deref().unwrap_or_default()).map(|()| {
+            let _ =
+                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
+        }),
         None => std::fs::rename(&path, &backup),
     };
     if let Err(e) = aside {
@@ -1343,6 +1338,7 @@ pub(crate) mod tests {
         );
         println!("first launch notice: {:?}", first.notice);
         drop(lib);
+        // On the bug library.json is gone; the assertion below catches that.
         if path.exists() {
             let left = std::fs::read_to_string(&path).unwrap();
             assert_eq!(
