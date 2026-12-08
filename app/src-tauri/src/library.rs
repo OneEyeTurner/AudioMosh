@@ -476,20 +476,20 @@ impl Shared {
 
 impl Library {
     /// Loads the index at `index` and keeps downloads in `dir`. `now_secs` names the backup of
-    /// an index that cannot be read. `changed` runs after a change the panel did not ask for.
+    /// an index that cannot be read. With `sweep`, deletes the kept files nothing names (see
+    /// [`sweep`]). `changed` runs after a change the panel did not ask for.
     pub fn open(
         index: Option<PathBuf>,
         dir: Option<PathBuf>,
         now_secs: u64,
+        sweep: bool,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Library {
         let (index, entries, notice) = load(index, now_secs);
         let next_id = entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
         let dir = dir.filter(|_| index.is_some());
-        // A start that lost entries leaves their files for one start, so the backup still names
-        // them; the next start sweeps them.
-        if let (Some(d), None) = (&dir, &notice) {
-            sweep(d, &entries);
+        if let (true, Some(d), Some(i)) = (sweep, &dir, &index) {
+            self::sweep(d, i, &entries);
         }
         if let Some(n) = &notice {
             eprintln!("mosh: {n}");
@@ -851,21 +851,22 @@ impl Library {
 /// The title of a song with no title anywhere.
 const UNTITLED: &str = "Untitled";
 
-/// Deletes the files in the library folder that no entry names and that only `keep` could have
-/// made: a crash between keeping a file and saving its entry, a removed file the queue still held
-/// when the app ended, an entry a damaged index lost. Nothing could list, queue or remove them.
-/// Any other file is left alone.
-fn sweep(dir: &Path, entries: &[Entry]) {
+/// Deletes the files in the library folder that only `keep` could have made and that neither an
+/// entry nor a kept-aside index names: a crash between keeping a file and saving its entry, a
+/// removed file the queue still held when the app ended. Nothing could list, queue or remove
+/// them. A file a backup of the index names stays, so restoring the backup by hand finds it. Any
+/// other file is left alone, and a backup that cannot be read stops the sweep.
+fn sweep(dir: &Path, index: &Path, entries: &[Entry]) {
+    let Some(mut named) = backed_up_names(index) else {
+        return;
+    };
+    named.extend(entries.iter().filter_map(|e| match &e.source {
+        Source::Download { file, .. } => Some(file.clone()),
+        Source::Local { .. } => None,
+    }));
     let Ok(files) = std::fs::read_dir(dir) else {
         return;
     };
-    let named: HashSet<&str> = entries
-        .iter()
-        .filter_map(|e| match &e.source {
-            Source::Download { file, .. } => Some(file.as_str()),
-            Source::Local { .. } => None,
-        })
-        .collect();
     for f in files.flatten() {
         let name = f.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -873,6 +874,45 @@ fn sweep(dir: &Path, entries: &[Entry]) {
             let _ = std::fs::remove_file(f.path());
         }
     }
+}
+
+/// A backup bigger than this stops the sweep rather than be read.
+const MAX_BACKUP: u64 = 64 * 1024 * 1024;
+
+/// Every kept-file name that the index's backups beside it (`library.bad-*.json`) mention,
+/// read as raw bytes so a backup that is not JSON still counts. None when one cannot be read.
+fn backed_up_names(index: &Path) -> Option<HashSet<String>> {
+    let mut names = HashSet::new();
+    let (Some(folder), Some(stem)) = (index.parent(), index.file_stem()) else {
+        return Some(names);
+    };
+    let prefix = format!("{}.bad-", stem.to_string_lossy());
+    let Ok(files) = std::fs::read_dir(folder) else {
+        return Some(names);
+    };
+    for f in files.flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with(&prefix) && name.ends_with(".json")) {
+            continue;
+        }
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(f.path())
+            .and_then(|file| file.take(MAX_BACKUP + 1).read_to_end(&mut bytes))
+            .ok()?;
+        if bytes.len() as u64 > MAX_BACKUP {
+            return None;
+        }
+        let token = |b: &u8| b.is_ascii_alphanumeric() || *b == b'.';
+        for word in bytes.split(|b| !token(b)) {
+            if let Ok(w) = std::str::from_utf8(word)
+                && kept_name(w)
+            {
+                names.insert(w.to_owned());
+            }
+        }
+    }
+    Some(names)
 }
 
 /// Whether a stored link names the same audio as `key`.
@@ -965,11 +1005,14 @@ pub fn paths(app: &AppHandle) -> (Option<PathBuf>, Option<PathBuf>) {
 
 pub fn setup(app: &AppHandle) {
     let (index, dir) = paths(app);
+    // A debug build without `MOSH_IDENTITY` shares the release app's data folder but not its
+    // single-instance lock, so a file the other instance just kept may not be in this index.
+    let sweep = !cfg!(debug_assertions) || std::env::var_os("MOSH_IDENTITY").is_some();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let emitter = app.clone();
-    app.manage(Library::open(index, dir, now, move || {
+    app.manage(Library::open(index, dir, now, sweep, move || {
         let _ = emitter.emit("library://changed", ());
     }));
 }
@@ -1055,6 +1098,7 @@ pub(crate) mod tests {
             Some(d.0.join("library.json")),
             Some(d.0.join("library")),
             now_secs,
+            true,
             || {},
         )
     }
@@ -1630,38 +1674,64 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn files_no_entry_names_are_swept_at_open_unless_entries_were_lost() {
+    fn the_sweep_deletes_only_kept_files_no_entry_or_backup_names() {
         let d = dir("sweep");
         let lib = open(&d, 1);
         let named = "00112233445566aa.wav";
+        let lost = "1111222233334444.flac";
         kept(&lib, &d, named, "https://example.com/a.wav", 0);
+        kept(&lib, &d, lost, "https://example.com/b.flac", 0);
         let folder = d.0.join("library");
         let orphan = folder.join("ffeeddccbbaa9988.mp3");
         let other = folder.join("notes.txt");
         std::fs::write(&orphan, "left by a crash").unwrap();
         std::fs::write(&other, "not AudioMosh's").unwrap();
         drop(lib);
-        // An index that lost an entry sweeps nothing this start: its backup names the files.
+        // An index damaged past reading: it goes aside, and the library starts empty.
         let index = d.0.join("library.json");
         let text = std::fs::read_to_string(&index).unwrap();
-        let mut v: Value = serde_json::from_str(&text).unwrap();
-        v["entries"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({ "id": "broken" }));
-        std::fs::write(&index, v.to_string()).unwrap();
-        assert!(open(&d, 2).list().notice.is_some());
-        assert!(orphan.exists() && folder.join(named).exists());
-        // A clean start sweeps the file no entry names, and only that one.
-        assert_eq!(open(&d, 3).list().notice, None);
-        assert!(!orphan.exists());
-        assert!(folder.join(named).exists());
+        std::fs::write(&index, &text[..text.len() - 20]).unwrap();
+        let view = open(&d, 2).list();
+        assert!(view.entries.is_empty() && view.notice.is_some());
+        // This start and the next keep the files the backup names, and only sweep the orphan.
+        for start in [2, 3] {
+            assert!(folder.join(named).exists(), "start {start}");
+            assert!(folder.join(lost).exists(), "start {start}");
+            assert!(!orphan.exists(), "start {start}");
+            assert!(other.exists(), "start {start}");
+            assert_eq!(open(&d, 3).list().notice, None);
+        }
+        // Without a backup, a file no entry names is an orphan too.
+        for f in std::fs::read_dir(&d.0).unwrap().flatten() {
+            if f.file_name().to_string_lossy().contains(".bad-") {
+                std::fs::remove_file(f.path()).unwrap();
+            }
+        }
+        drop(open(&d, 4));
+        assert!(!folder.join(named).exists() && !folder.join(lost).exists());
         assert!(other.exists());
     }
 
     #[test]
+    fn a_debug_build_with_the_release_data_folder_never_sweeps() {
+        let d = dir("nosweep");
+        let folder = d.0.join("library");
+        std::fs::create_dir_all(&folder).unwrap();
+        let orphan = folder.join("ffeeddccbbaa9988.mp3");
+        std::fs::write(&orphan, "kept by the other instance").unwrap();
+        drop(Library::open(
+            Some(d.0.join("library.json")),
+            Some(folder),
+            1,
+            false,
+            || {},
+        ));
+        assert!(orphan.exists());
+    }
+
+    #[test]
     fn without_a_folder_nothing_is_kept_and_the_library_lives_in_memory() {
-        let lib = Library::open(None, None, 1, || {});
+        let lib = Library::open(None, None, 1, true, || {});
         let view = lib.list();
         assert!(!view.can_keep);
         assert!(view.notice.is_some());
