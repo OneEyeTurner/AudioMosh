@@ -2,10 +2,10 @@
 //! media keys for the room.
 //!
 //! `mosh_core::handoff` decides when. This module only does it, where the OS allows: on Linux,
-//! players pause and take Next, Previous and Play/Pause through MPRIS, and apps mute through their
-//! PipeWire streams. macOS and Windows support nothing yet: `support` says so, and `can` and
-//! `press` return `Unsupported`. Every call blocks, for up to a second or so per
-//! player that does not answer, so callers on an async runtime run them on a blocking thread.
+//! players pause, play and take Next, Previous and Play/Pause through MPRIS, and apps mute through
+//! their PipeWire streams. macOS and Windows support nothing yet: `support` says so, and `can` and
+//! `press` return `Unsupported`. Every call blocks, for up to a second or so per player that does
+//! not answer, so callers on an async runtime run them on a blocking thread.
 //! Nothing here touches AudioMosh's own playback: its own streams and players are always left out.
 
 use serde::{Deserialize, Serialize};
@@ -105,6 +105,17 @@ pub enum PressResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayResult {
+    /// A paused player of the share plays now.
+    Played,
+    /// Nothing to start: a player of the share plays already, none is paused, or the share is of
+    /// everything.
+    Nothing,
+    /// A paused player would not play or did not answer, and none started.
+    Unable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PauseResult {
     Paused(Paused),
     /// A player of the app was found, and none of them was playing.
@@ -120,6 +131,14 @@ pub fn support(target: &Target) -> Support {
 /// Pauses the target's players that are playing.
 pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     sys::pause(target)
+}
+
+/// The share was picked for the stage: plays the share's players that are paused, whoever paused
+/// them, unless one of them plays already. A stopped player is left alone. Only an app share's own
+/// players count: a share of everything plays nothing, since that would start every paused player
+/// on the machine.
+pub fn play(target: &Target) -> Result<PlayResult, ControlError> {
+    sys::play(target)
 }
 
 /// Plays the players of `paused` that are still paused and still the same process.

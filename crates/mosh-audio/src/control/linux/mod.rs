@@ -1,10 +1,12 @@
-//! Linux: players pause through MPRIS on the session bus, apps mute through their PipeWire
-//! streams.
+//! Linux: players pause and play through MPRIS on the session bus, apps mute through their
+//! PipeWire streams.
 
 pub(crate) mod mpris;
 mod mute;
 #[cfg(test)]
 pub(crate) mod testbus;
+#[cfg(test)]
+mod tests;
 
 use std::path::Path;
 use std::time::Duration;
@@ -12,8 +14,8 @@ use std::time::Duration;
 use super::super::capture::{self, AppInfo, AppMatch, CaptureTarget, selected};
 use super::players::{self, PlayerInfo, Procs};
 use super::{
-    Can, ControlError, MediaAction, Muted, PauseResult, Paused, PressResult, ResumeResult, Support,
-    Target,
+    Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
+    ResumeResult, Support, Target,
 };
 use mpris::{Bus, ZBus};
 use mute::Pw;
@@ -88,16 +90,46 @@ pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     Ok(mpris::pause(&bus, &matched(&all, target)?))
 }
 
+pub fn play(target: &Target) -> Result<PlayResult, ControlError> {
+    let Target::Apps(matches) = target else {
+        return Ok(PlayResult::Nothing);
+    };
+    let bus = ZBus::session()?;
+    let all = bus.players()?;
+    let streams = streams_of(matches)?;
+    let ours = players::to_play(&all, &streams, matches, &ProcFs, std::process::id());
+    Ok(mpris::play(&bus, &ours))
+}
+
+/// The players the room's keys reach. For an app share, those a pick may play: a browser-style
+/// player matched only by name may be another app's. For a share of everything, every player but
+/// the excluded apps', since the room hears them all.
+pub(crate) fn pressable<'p>(
+    all: &'p [PlayerInfo],
+    target: &Target,
+) -> Result<Vec<&'p PlayerInfo>, ControlError> {
+    match target {
+        Target::Apps(matches) => Ok(players::to_play(
+            all,
+            &streams_of(matches)?,
+            matches,
+            &ProcFs,
+            std::process::id(),
+        )),
+        Target::Everything { .. } => matched(all, target),
+    }
+}
+
 pub fn can(target: &Target) -> Result<Can, ControlError> {
     let bus = ZBus::session()?;
     let all = bus.players()?;
-    Ok(mpris::can(&bus, &matched(&all, target)?))
+    Ok(mpris::can(&bus, &pressable(&all, target)?))
 }
 
 pub fn press(target: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
     let bus = ZBus::session()?;
     let all = bus.players()?;
-    mpris::press(&bus, &matched(&all, target)?, action)
+    mpris::press(&bus, &pressable(&all, target)?, action)
 }
 
 pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {
@@ -149,7 +181,7 @@ mod live {
         let target = Target::Apps(vec![AppMatch::Name(name)]);
         let bus = ZBus::session().expect("the session bus");
         let all = bus.players().expect("the players on the bus");
-        let ours = matched(&all, &target).expect("the share's players");
+        let ours = pressable(&all, &target).expect("the share's players");
         let (_, status) = mpris::pick(&bus, &ours).expect("no player of that app answers");
         assert_eq!(
             status,

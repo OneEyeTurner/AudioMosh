@@ -10,7 +10,8 @@ use std::time::Duration;
 use common::*;
 use mosh_audio::capture::AppMatch;
 use mosh_audio::control::{
-    Can, ControlError, MediaAction, Muted, PauseResult, Paused, PressResult, ResumeResult, Target,
+    Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
+    ResumeResult, Target,
 };
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::remote::{MediaResult, Remote, SHARE_GAP_MS};
@@ -37,6 +38,9 @@ impl Control for Player {
     }
     fn pause(&self, _: &Target) -> Result<PauseResult, ControlError> {
         Ok(PauseResult::NotPlaying)
+    }
+    fn play(&self, _: &Target) -> Result<PlayResult, ControlError> {
+        Ok(PlayResult::Nothing)
     }
     fn resume(&self, _: &Paused) -> Result<ResumeResult, ControlError> {
         Ok(ResumeResult::Nothing)

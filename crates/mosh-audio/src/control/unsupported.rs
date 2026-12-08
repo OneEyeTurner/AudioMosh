@@ -1,8 +1,8 @@
 //! macOS and Windows: nothing yet. `docs/design/stage-handoff.md` says what each could use.
 
 use super::{
-    Can, ControlError, MediaAction, Muted, PauseResult, Paused, PressResult, ResumeResult, Support,
-    Target,
+    Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
+    ResumeResult, Support, Target,
 };
 
 pub fn support(_: &Target) -> Support {
@@ -10,6 +10,10 @@ pub fn support(_: &Target) -> Support {
 }
 
 pub fn pause(_: &Target) -> Result<PauseResult, ControlError> {
+    Err(ControlError::Unsupported)
+}
+
+pub fn play(_: &Target) -> Result<PlayResult, ControlError> {
     Err(ControlError::Unsupported)
 }
 
