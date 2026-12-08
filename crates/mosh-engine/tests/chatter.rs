@@ -12,8 +12,10 @@ use mosh_core::chatter::{
     AUTO_GAP_MS, BUBBLE_MS, Chatter, Cue, Quip, REPLY_WINDOW_MS, Reaction, Reply, Said, Say,
     TYPED_EVERY_MS, Words,
 };
+use mosh_core::ids::SourceId;
+use mosh_core::room::Intent;
 use mosh_core::wire::{GuestMsg, HostMsg};
-use mosh_engine::Room;
+use mosh_engine::{Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
 /// The next bubble `rx` hears, within `WAIT`.
@@ -263,6 +265,36 @@ async fn a_share_on_stage_gets_one_quip_and_one_answer() {
     assert!(hs.try_recv().is_err() && on_a.try_recv().is_err());
     // The losing quip, if one was sent, is the only bubble the floor held back.
     assert!(h.drops().bubbles_hushed <= 1);
+}
+
+#[tokio::test]
+async fn a_queue_taking_the_stage_in_open_mode_gets_a_song_quip() {
+    let (h, ticket) = host().await;
+    let h = Arc::new(h);
+    h.intent(info());
+    wait_state(&h, |s| s.stage == Some(key(h.me(), 1))).await;
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let me = g.room().me();
+    let wav = std::env::temp_dir().join(format!("mosh-chatter-queue-{}.wav", std::process::id()));
+    common::wavcheck::write_tone(&wav, 440.0, 2.0);
+    g.enqueue(&wav).await.unwrap();
+    wait_state(&h, |s| s.has_queued(me)).await;
+    // The host's alien starts with the share on stage, then the guest's queue takes it. The queue
+    // holds the stage before its owner's queue task publishes it: that is a new song, not an empty
+    // stage.
+    let mut hs = alien(&h, Chatter::Lively);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    g.room()
+        .intent(Intent::TakeStage(key(me, SourceId::QUEUE.0)));
+    let quip = shown(&mut hs, WAIT).await;
+    let _ = std::fs::remove_file(&wav);
+    let Say::Quip(q) = quip.say else {
+        panic!("not a quip: {quip:?}")
+    };
+    assert_eq!(q.cue(), Cue::SongChange);
+    g.close().await;
 }
 
 #[tokio::test]
