@@ -2,7 +2,7 @@
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
 #   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
-#           two `mosh` peers, and I between the app and two `mosh` peers. Default.
+#           two `mosh` peers, I between the app and two `mosh` peers, and K with the app alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -1049,6 +1049,42 @@ run_app_offers_keys() {
   check "J mosh join hears the second song" $?
 }
 
+# Run K: the app shows what macOS shows (MOSH_E2E_OS=macos): the Discord reminder, which it closes by
+# click and by keyboard, and turns on again in Settings. A second launch with the same key, and so
+# the same settings file, shows that a closed reminder stays closed. No peer and no ticket.
+run_app_closes_reminder() {
+  say "--- K: on macOS the app closes the Discord reminder, which stays closed across rooms and restarts"
+  local log=$OUT/k-app.log log2=$OUT/k-restart.log; : >"$log"; : >"$log2"
+  { cat "$E2E/lib.js"; echo "const RESTART = false;"; cat "$E2E/reminder.js"; } >"$OUT/k-script.js"
+  { cat "$E2E/lib.js"; echo "const RESTART = true;"; cat "$E2E/reminder.js"; } >"$OUT/k-restart.js"
+  rec_start k
+  MOSH_E2E_OS=macos launch_app none "$OUT/k-script.js" "$SECRET/k-app.key" "$OUT/k-app.fifo" "$OUT/k-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" REMINDER && shot k-reminder
+  wait_for 30 has_line "$log" CLOSED && shot k-closed
+  wait_for 30 has_line "$log" SETTINGS && shot k-settings
+  wait "$app"; local rc=$?
+  rec_stop
+  check "K app exit 0" "$rc" "exit $rc"
+  MOSH_E2E_OS=macos launch_app none "$OUT/k-restart.js" "$SECRET/k-app.key" "$OUT/k-restart.fifo" "$OUT/k-restart.err"
+  wait "$LAUNCHED"; rc=$?
+  check "K restarted app exit 0" "$rc" "exit $rc"
+  grep -q "^E2E REMINDER os=macos role=status text=AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio\. If it is, Discord also broadcasts AudioMosh's playback to the call\. close=BUTTON type=button label=Close the Discord reminder tab=0 disabled=false$" "$log"
+  check "K a room on macOS shows the Discord reminder, with a close button in the tab order" $? "$(grep '^E2E REMINDER' "$log")"
+  grep -q '^E2E CLOSED banner=false saved=false ' "$log"
+  check "K a click on close hides the reminder and saves it off" $? "$(grep '^E2E CLOSED' "$log")"
+  grep -q '^E2E SETTINGS checked=false label=Show the Discord screen share reminder in rooms$' "$log"
+  check "K Settings offers the reminder again, unticked" $? "$(grep '^E2E SETTINGS' "$log")"
+  grep -q '^E2E TICKED checked=true saved=true$' "$log" && grep -q '^E2E BACK banner=true$' "$log"
+  check "K ticking it saves it on, and the room shows the reminder again" $? "$(grep -E '^E2E (TICKED|BACK)' "$log" | tr '\n' ' ')"
+  grep -q '^E2E KEYBOARD focused=true banner=false saved=false focus=stage-title$' "$log"
+  check "K Enter or Space on the focused close button (a click(), as a script cannot send a trusted key) hides the reminder and moves the focus to the stage heading" $? "$(grep '^E2E KEYBOARD' "$log")"
+  grep -q '^E2E AGAIN banner=false$' "$log"
+  check "K the closed reminder stays closed in the next room" $? "$(grep '^E2E AGAIN' "$log")"
+  grep -q '^E2E RESTART banner=false saved=false checked=false$' "$log2"
+  check "K the closed reminder stays closed after a restart, and Settings still offers it" $? "$(grep '^E2E RESTART' "$log2")"
+}
+
 # Run G: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
 # hears. The page samples its stage bars for 10 s, and beat.py lines them up with the recording:
 # each bar must rise and fall with its band of the input, which a canned animation cannot.
@@ -1183,7 +1219,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1196,6 +1232,8 @@ strip "$SECRET/g.ticket" "$OUT/g-host.log" <"$OUT/g-host.fifo" & PIDS+=($!)
 strip "$SECRET/h.ticket" "$OUT/h-app.log" <"$OUT/h-app.fifo" & PIDS+=($!)
 strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
 strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
+strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
+strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1207,6 +1245,7 @@ run_app_follows_beat
 run_personal_queue
 run_app_chatters
 run_app_offers_keys
+run_app_closes_reminder
 rec_stop
 
 cleanup

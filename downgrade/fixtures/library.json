@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "entries": [
+    {
+      "id": 1,
+      "title": "Night Drive",
+      "artist": "Mosh Test",
+      "durationMs": 215000,
+      "bytes": 3456789,
+      "addedMs": 1799999940000,
+      "playedMs": 1800000000000,
+      "source": {
+        "kind": "download",
+        "file": "0123456789abcdef.m4a",
+        "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Field Recording",
+      "artist": null,
+      "durationMs": null,
+      "bytes": 1234,
+      "addedMs": 1800000000000,
+      "playedMs": null,
+      "source": {
+        "kind": "local",
+        "path": "/music/field-recording.flac"
+      }
+    }
+  ]
+}

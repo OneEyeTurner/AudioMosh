@@ -26,7 +26,7 @@ pub const LAPSE_MS: u64 = 10 * 60_000;
 pub const RAISE_GAP_MS: u64 = 2_000;
 /// The event that tells the UI a link arrived.
 pub const EVENT: &str = "invite://link";
-const LAPSED: &str = "That invite link has lapsed or changed. Open it again from Discord.";
+const LAPSED: &str = "That invite link has lapsed or changed. Open it again, or ask to join again in Discord. In Discord, click the link in the message, not the preview card under it.";
 
 /// The schemes this build opens: `plugins.deep-link.desktop.schemes` in its config, which the
 /// bundler also registers with the OS: `audiomosh`, and Discord's scheme for Ask to Join.

@@ -36,6 +36,8 @@ loaders=(
   "app/src-tauri/src/settings.rs settings.rs audiomosh-app settings::downgrade::last_stable_reads_settings_json"
   "app/src-tauri/src/recent.rs recent.rs audiomosh-app recent::downgrade::last_stable_reads_rooms_json_and_resume_json"
   "app/src-tauri/src/invites.rs invites.rs audiomosh-app invites::downgrade::last_stable_reads_known_json"
+  "app/src-tauri/src/favorites.rs favorites.rs audiomosh-app favorites::downgrade::last_stable_reads_favorites_json"
+  "app/src-tauri/src/library.rs library.rs audiomosh-app library::downgrade::last_stable_reads_library_json"
   "crates/mosh-engine/src/handoff/journal.rs journal.rs mosh-engine handoff::journal::downgrade::last_stable_reads_handoff_json"
   "crates/mosh-engine/src/tools/mod.rs tools.rs mosh-engine tools::downgrade::last_stable_reads_tools_json"
   "crates/mosh-engine/src/net.rs identity.rs mosh-engine net::downgrade::last_stable_reads_identity_key"
