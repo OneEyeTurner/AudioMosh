@@ -6,11 +6,13 @@
   // before any teardown runs, so hand the focus on before the page changes: the spotlight toast to
   // the stage heading, any other to the next toast that stays, else the stage heading, else the
   // first control of the page, or of the dialog the toast sits in (Settings), which holds the focus.
-  // Moving it first also gives a sheet that Take the stage opens a place to return focus to.
+  // Moving it first also gives a sheet that Take the stage opens a place to return focus to. Only
+  // keyboard focus scrolls there: a click also focuses the button, and must not move the room.
   $effect.pre(() => {
     const stay = new Set(store.toasts.map((t) => t.id));
-    const from = document.activeElement?.closest<HTMLElement>("[data-toast-id]");
-    if (!from || stay.has(Number(from.dataset.toastId))) return;
+    const held = document.activeElement;
+    const from = held?.closest<HTMLElement>("[data-toast-id]");
+    if (!held || !from || stay.has(Number(from.dataset.toastId))) return;
     const dialog = from.closest("dialog");
     const stage = dialog ? null : document.getElementById("stage-title");
     const next = [...document.querySelectorAll<HTMLElement>("[data-toast-id]")]
@@ -18,7 +20,8 @@
       ?.querySelector<HTMLElement>("[data-testid='toast-dismiss']");
     const first = [...(dialog ?? document.getElementById("main-view"))?.querySelectorAll<HTMLElement>(":is(button, input, select, textarea, a[href]):not(:disabled)") ?? []]
       .find((el) => !el.closest("[data-toast-id]"));
-    ((from.dataset.kind === "spotlight" ? stage : null) ?? next ?? stage ?? first)?.focus();
+    const to = (from.dataset.kind === "spotlight" ? stage : null) ?? next ?? stage ?? first;
+    to?.focus({ preventScroll: !held.matches(":focus-visible") });
   });
 </script>
 

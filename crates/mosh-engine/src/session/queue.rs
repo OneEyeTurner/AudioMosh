@@ -521,8 +521,9 @@ fn next_due(due: Instant, now: Instant) -> Instant {
 }
 
 /// Plays one file, the play `n` of entry `id`, in 20 ms frames on the monotonic clock, then ends
-/// it with `TrackEnded`. A stop sends nothing: a mode change stops the track but leaves its entry
-/// at the head, to play again when Queue mode returns. A file that does not open leaves the queue,
+/// it with `TrackEnded`. A stop sends nothing: a mode change, or in Open mode another member
+/// taking the stage, stops the track but leaves its entry in the queue, to play again from the
+/// start when it is the current track again. A file that does not open leaves the queue,
 /// and `unplayable` tells the task so, which sends the same again if that intent is lost.
 fn play(
     room: &Room,
