@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use zbus::zvariant::{OwnedValue, Value};
 
-use super::{Answer, Found, Meta, PlayingError, Target, first_playing, found};
+use super::{Answer, Found, Meta, PlayingError, Target, first_playing, found, shows_paused};
 use crate::control::ControlError;
 use crate::control::linux::matched;
 use crate::control::linux::mpris::{Bus, Late, ZBus};
@@ -19,7 +19,7 @@ pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
     let bus = ZBus::session().map_err(backend)?;
     let all = bus.players().map_err(backend)?;
     let ours = matched(&all, target).map_err(backend)?;
-    now_playing(&bus, &ours)
+    now_playing(&bus, &ours, shows_paused(target))
 }
 
 /// MPRIS players hand art over by URL, never as bytes.
@@ -27,25 +27,37 @@ pub fn script_art(_bundle: &str) -> Result<Vec<u8>, PlayingError> {
     Err(PlayingError::Unsupported)
 }
 
-/// The song of the first of `players`, by bus name, that plays and names a title. When none
-/// does, an error if one did not answer in time or every one failed, as [`first_playing`] says.
-fn now_playing(bus: &ZBus, players: &[&PlayerInfo]) -> Result<Option<Found>, PlayingError> {
+/// The song of the first of `players`, by bus name, that plays and names a title, else of the
+/// first that holds one paused, when `paused_shows`. When none plays, an error if one did not
+/// answer in time or every one failed, as [`first_playing`] says.
+fn now_playing(
+    bus: &ZBus,
+    players: &[&PlayerInfo],
+    paused_shows: bool,
+) -> Result<Option<Found>, PlayingError> {
     let mut players = players.to_vec();
     players.sort_by(|a, b| a.name.cmp(&b.name));
-    first_playing(players.iter().map(|p| ask(bus, &p.name)))
+    first_playing(players.iter().map(|p| ask(bus, &p.name, paused_shows)))
 }
 
-fn ask(bus: &ZBus, name: &str) -> Answer {
-    match bus.player_property::<String>(name, "PlaybackStatus") {
+/// A playing player's song, or a paused one's when `paused_shows`. MPRIS has three states:
+/// `Playing`, `Paused` and `Stopped`, which shows nothing, and so does anything else a player
+/// says. A paused player keeps its track's metadata; one with no track names no title. A paused
+/// player that does not show is quiet, unasked for its metadata.
+fn ask(bus: &ZBus, name: &str, paused_shows: bool) -> Answer {
+    let paused = match bus.player_property::<String>(name, "PlaybackStatus") {
         Err(Late) => return Answer::Late,
         Ok(Err(e)) => return Answer::Failed(e),
-        Ok(Ok(status)) if status != "Playing" => return Answer::Quiet,
-        Ok(Ok(_)) => {}
-    }
+        Ok(Ok(status)) => match status.as_str() {
+            "Playing" => false,
+            "Paused" if paused_shows => true,
+            _ => return Answer::Quiet,
+        },
+    };
     match bus.player_property::<HashMap<String, OwnedValue>>(name, "Metadata") {
         Err(Late) => Answer::Late,
         Ok(Err(e)) => Answer::Failed(e),
-        Ok(Ok(m)) => found(meta(&m)).map_or(Answer::Quiet, Answer::Song),
+        Ok(Ok(m)) => found(meta(&m), paused).map_or(Answer::Quiet, Answer::Song),
     }
 }
 
@@ -153,6 +165,14 @@ mod tests {
         #[zbus(property)]
         fn metadata(&self) -> HashMap<String, OwnedValue> {
             let title = self.0.lock().unwrap().title;
+            if title.is_empty() {
+                // No track loaded: Spotify and others send only a track id.
+                let mut m = HashMap::new();
+                let none = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
+                let id = zbus::zvariant::ObjectPath::try_from(none).unwrap();
+                m.insert("mpris:trackid".into(), owned(Value::from(id)));
+                return m;
+            }
             song(title, &["Ann", "Bo"], "file:///tmp/mosh%20art.png")
         }
     }
@@ -192,31 +212,65 @@ mod tests {
             let shared: Vec<&PlayerInfo> = all.iter().filter(|p| p.name.ends_with("_a")).collect();
             assert_eq!(shared.len(), 1, "{all:?}");
 
-            let read = || now_playing(&bus, &shared).unwrap();
-            assert_eq!(
-                read(),
-                Some(Found {
-                    title: "One".into(),
-                    artist: "Ann, Bo".into(),
-                    art: Some(ArtRef::File("/tmp/mosh art.png".into())),
-                })
-            );
+            let read = || now_playing(&bus, &shared, true).unwrap();
+            let one = Found {
+                title: "One".into(),
+                artist: "Ann, Bo".into(),
+                art: Some(ArtRef::File("/tmp/mosh art.png".into())),
+                paused: false,
+            };
+            assert_eq!(read(), Some(one.clone()));
+            // Paused, the shared player shows its song, marked paused, and the unshared one that
+            // plays never takes its place. A share of everything shows no paused song.
+            a.lock().unwrap().status = "Paused";
+            let held = Found {
+                paused: true,
+                ..one.clone()
+            };
+            assert_eq!(read(), Some(held));
+            assert_eq!(now_playing(&bus, &shared, false).unwrap(), None);
+            // Play brings back the same song, playing.
+            a.lock().unwrap().status = "Playing";
+            assert_eq!(read(), Some(one));
             a.lock().unwrap().title = "Two";
             assert_eq!(read().unwrap().title, "Two", "a track change");
-            // A paused shared player shows nothing, and the unshared one that plays never shows.
-            a.lock().unwrap().status = "Paused";
+            // Stopped, or paused with no track loaded, shows nothing.
+            a.lock().unwrap().status = "Stopped";
             assert_eq!(read(), None);
-            // With both, the first by bus name wins.
-            a.lock().unwrap().status = "Playing";
+            *a.lock().unwrap() = State {
+                status: "Paused",
+                title: "",
+            };
+            assert_eq!(read(), None);
+            // Both shared: a playing player beats a paused one, whatever the order of their bus
+            // names, and with both playing the first by bus name wins.
             let both: Vec<&PlayerInfo> = all.iter().collect();
-            assert_eq!(now_playing(&bus, &both).unwrap().unwrap().title, "Two");
+            *a.lock().unwrap() = State {
+                status: "Paused",
+                title: "Two",
+            };
+            assert_eq!(
+                now_playing(&bus, &both, true).unwrap().unwrap().title,
+                "Not shared"
+            );
+            b.lock().unwrap().status = "Paused";
+            let first = now_playing(&bus, &both, true).unwrap().unwrap();
+            assert_eq!((first.title.as_str(), first.paused), ("Two", true));
+            a.lock().unwrap().status = "Playing";
+            b.lock().unwrap().status = "Playing";
+            assert_eq!(
+                now_playing(&bus, &both, true).unwrap().unwrap().title,
+                "Two"
+            );
         });
     }
 
-    /// A player that never answers, or answers every property with an error.
+    /// A player that never answers, or answers every property with an error, or says it is
+    /// paused and never says what it holds.
     enum Odd {
         Late,
         Refusing,
+        PausedLate,
     }
 
     #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
@@ -226,6 +280,14 @@ mod tests {
             match self {
                 Odd::Late => std::future::pending().await,
                 Odd::Refusing => Err(zbus::fdo::Error::Failed("no".into())),
+                Odd::PausedLate => Ok("Paused".into()),
+            }
+        }
+        #[zbus(property)]
+        async fn metadata(&self) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+            match self {
+                Odd::Refusing => Err(zbus::fdo::Error::Failed("no".into())),
+                Odd::Late | Odd::PausedLate => std::future::pending().await,
             }
         }
     }
@@ -255,6 +317,7 @@ mod tests {
             let _a = serve(&address, "org.mpris.MediaPlayer2.mosh_a", &a);
             let _l = serve_odd(&address, "org.mpris.MediaPlayer2.mosh_l", Odd::Late);
             let _r = serve_odd(&address, "org.mpris.MediaPlayer2.mosh_r", Odd::Refusing);
+            let _p = serve_odd(&address, "org.mpris.MediaPlayer2.mosh_p", Odd::PausedLate);
             let bus = ZBus::at(&address).unwrap();
             let all = bus.players().unwrap();
             let these = |ends: &[&str]| -> Vec<&PlayerInfo> {
@@ -263,13 +326,27 @@ mod tests {
                     .collect()
             };
 
-            // A late player fails the read unless another one plays.
-            assert!(now_playing(&bus, &these(&["_a", "_l"])).is_err());
-            // Only failing players fail it too, but one that answered it does not play clears it.
-            assert!(now_playing(&bus, &these(&["_r"])).is_err());
-            assert_eq!(now_playing(&bus, &these(&["_a", "_r"])).unwrap(), None);
+            // A late player fails the read unless another one plays, even beside a paused one:
+            // the late one may be the one that plays.
+            assert!(now_playing(&bus, &these(&["_a", "_l"]), true).is_err());
+            // Only failing players fail it too, but one that answered clears it, or shows its
+            // paused song.
+            assert!(now_playing(&bus, &these(&["_r"]), true).is_err());
+            let held = now_playing(&bus, &these(&["_a", "_r"]), true)
+                .unwrap()
+                .unwrap();
+            assert!(held.paused);
+            // A share of everything never asks a paused player what it holds, so one that hangs
+            // there clears the song like any player that does not play.
+            assert!(now_playing(&bus, &these(&["_p"]), true).is_err());
+            assert_eq!(now_playing(&bus, &these(&["_p"]), false).unwrap(), None);
+            a.lock().unwrap().status = "Stopped";
+            assert_eq!(
+                now_playing(&bus, &these(&["_a", "_r"]), true).unwrap(),
+                None
+            );
             a.lock().unwrap().status = "Playing";
-            let song = now_playing(&bus, &these(&["_a", "_l", "_r"])).unwrap();
+            let song = now_playing(&bus, &these(&["_a", "_l", "_r"]), true).unwrap();
             assert_eq!(song.unwrap().title, "One");
         });
     }

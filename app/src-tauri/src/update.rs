@@ -15,6 +15,11 @@ pub const RELAUNCH_MS: u64 = 5 * 60 * 1000;
 /// The identifier that `tauri.dev.conf.json` gives AudioMosh Dev.
 pub const DEV_IDENTIFIER: &str = "dev.audiomosh.dev";
 
+/// Why AudioMosh Dev no longer updates. Dev builds become a setting in AudioMosh, and the
+/// `dev` prerelease's `latest.json`, which AudioMosh Dev reads, stays on its last build, so its
+/// updater never sees a build with AudioMosh's identity.
+pub const MOVED: &str = "AudioMosh Dev is now a setting in AudioMosh";
+
 /// Which releases this install follows. The endpoint in its config decides where it looks. The
 /// channel decides how often it looks and whether it downloads before it asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -80,20 +85,41 @@ pub fn current_blocker() -> Option<&'static str> {
     )
 }
 
+/// Why the app with `identifier` does not update, or `None` when it does: AudioMosh Dev never
+/// does any more (its testers move to AudioMosh), and any app only where [`current_blocker`]
+/// allows it.
+pub fn update_blocker(identifier: &str) -> Option<&'static str> {
+    if identifier == DEV_IDENTIFIER {
+        return Some(MOVED);
+    }
+    current_blocker()
+}
+
 #[derive(Debug, Serialize)]
 pub struct UpdateInfo {
     channel: Channel,
     /// Why this install cannot update itself, or null when it can.
     blocker: Option<&'static str>,
+    /// This is AudioMosh Dev, whose testers move to AudioMosh. The UI says how, once.
+    moved: bool,
 }
 
 /// The UI checks for updates only when `blocker` is null, and `main` loads the updater plugin
 /// only then.
 #[tauri::command]
 pub fn update_info(app: tauri::AppHandle) -> UpdateInfo {
+    let identifier = &app.config().identifier;
+    let moved = identifier == DEV_IDENTIFIER;
+    #[cfg(debug_assertions)]
+    let moved = moved || crate::e2e::moved();
     UpdateInfo {
-        channel: Channel::of(&app.config().identifier),
-        blocker: current_blocker(),
+        channel: Channel::of(identifier),
+        blocker: if moved {
+            Some(MOVED)
+        } else {
+            update_blocker(identifier)
+        },
+        moved,
     }
 }
 
@@ -123,6 +149,18 @@ mod tests {
     fn release_builds_update_on_windows_and_macos() {
         assert_eq!(blocker("windows", false, None, None, None), None);
         assert_eq!(blocker("macos", false, None, None, None), None);
+    }
+
+    #[test]
+    fn audiomosh_dev_no_longer_updates() {
+        assert_eq!(update_blocker(DEV_IDENTIFIER), Some(MOVED));
+        // AudioMosh itself updates wherever its build and place allow.
+        let prod: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            update_blocker(prod["identifier"].as_str().unwrap()),
+            current_blocker()
+        );
     }
 
     #[test]

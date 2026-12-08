@@ -177,6 +177,7 @@ mod tests {
             title: "t".into(),
             artist: String::new(),
             art: Some(art.clone()),
+            paused: false,
         };
         assert_eq!(mosh_core::playing::check(&p), Ok(()));
         jpeg_size(&art.0).unwrap()

@@ -35,7 +35,8 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P24 | `feat(app): show what's playing` | P23 | `main` after P23 | |
 | P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
 | P26 | `feat(queue): repeat a song` | P21 | `main` | |
-| P27 | `feat(stage): bars that follow the music` | P24 | `main` | |
+| P27 | `feat(share): show a paused song` | P24 | `main` after P24 | |
+| P28 | `feat(stage): bars that follow the music` | P24 | `main` | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26).
 
@@ -316,7 +317,18 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Unit: reducer tests per rule, a property test that every requeue leaves each slot's owner as an `Enqueue` would, the stage bar's `repeat` flag against the reducer, and `repeat.ts` under `node --test`. Engine tests record a guest's track set to ×3 at the host (440 Hz for three times its length) and loop a track until it is turned off.
 - [x] Live: the proof gallery's queue journey loops the track on stage and sets a queued entry to ×3, and screenshots both.
 - [x] Perf: n/a, one requeue per play.
-## P27: bars that follow the music
+
+## P27: show a paused song
+
+- [x] Depends on: P24, and the owner's ask on 2026-12-08: "on the open play when your music is paused, include a preview of the song information that you have paused or currently selected."
+- [x] Files: `crates/mosh-core/src/{playing,wire}.rs`, `crates/mosh-audio/src/playing/{mod,linux,windows,osa}.rs`, `crates/mosh-engine/src/playing/*`, `crates/mosh-engine/tests/{playing,watching}.rs`, `crates/mosh-cli/src/main.rs`, `app/src-tauri/src/{playing,commands}.rs`, `app/src/lib/{api.ts,store.svelte.ts,StageCard,StageBar,SourceRow,YourAudio}.svelte`, `app/src/app.css`, `.claude/skills/verify/**`, `ARCHITECTURE.md` (Core types, Wire protocol, What's playing, Security), `docs/design/now-playing.md`.
+- [x] Change: ALPN `audiomosh/8`. `Playing` gains `paused`. When no player of an app share plays, the reader falls back to a paused one of the shared apps: MPRIS `Paused`, SMTC `Paused`, AppleScript `paused`. A stopped player, or one with no track, still shows nothing, and a share of everything never falls back. The host paces flips like any change. The stage card and the share rows show a paused song with dimmed art, and they and "Your audio" show a Paused badge, and the stage card says Paused instead of Playing.
+- [ ] Result: a paused Spotify share on Linux shows its song as paused to every member and flips to playing on resume.
+- [x] Unit: the board paces flips, the wire refuses a paused byte other than 0 or 1, every OS's pick prefers a playing player and keeps what shows beside a late one, the Linux reader against fake MPRIS players (paused, playing again, stopped, no track, a paused shared player against an unshared playing one), the watcher says each flip once with the same art, the app keeps the art across a flip, and loopback tests for the flag reaching every member and the pacing.
+- [x] Live: journey D pauses mpv and screenshots the stage card and the share row with the paused song, then plays it again.
+- [x] Perf: n/a.
+
+## P28: bars that follow the music
 
 - [x] Depends on: P24 (the stage card's song and art).
 - [x] Files: `crates/mosh-audio/{Cargo.toml,src/levels.rs,src/receive.rs,src/playback.rs,src/lib.rs}`, `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/session.rs`, `app/src-tauri/src/{levels.rs,commands.rs,main.rs}`, `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src/lib/{StageCard.svelte,levels.ts,levels.test.ts,api.ts}`, `.claude/skills/verify/**` (journeys B and E), `.github/workflows/ci.yml` (matplotlib for E's chart), `ARCHITECTURE.md` (Stack, Audio pipeline, Stage visualizer, App shell).
