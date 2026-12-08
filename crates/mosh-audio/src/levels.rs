@@ -95,7 +95,7 @@ impl Analyzer {
     /// Takes the next block of interleaved stereo frames.
     pub fn push(&mut self, stereo: &[f32]) {
         let n = self.history.len();
-        for frame in stereo.chunks_exact(CHANNELS) {
+        for frame in stereo.as_chunks::<CHANNELS>().0 {
             let mono = frame.iter().sum::<f32>() / CHANNELS as f32;
             self.history[self.at] = mono;
             self.at = (self.at + 1) % n;
