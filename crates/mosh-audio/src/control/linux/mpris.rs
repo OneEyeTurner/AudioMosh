@@ -1,4 +1,4 @@
-//! Pausing and resuming MPRIS players on the D-Bus session bus.
+//! Pausing, resuming and playing MPRIS players on the D-Bus session bus.
 //!
 //! The rules run against the small [`Bus`] trait, so tests use a fake. [`ZBus`] is the real bus.
 //! Every call has a 1 s timeout, so a player that hangs cannot hold the hand-off, and connecting
@@ -13,7 +13,7 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::OwnedValue;
 
 use super::super::players::{PREFIX, PlayerInfo};
-use super::super::{ControlError, PauseResult, Paused, PlayerRef, ResumeResult};
+use super::super::{ControlError, PauseResult, Paused, PlayResult, PlayerRef, ResumeResult};
 
 pub(crate) const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
@@ -81,6 +81,35 @@ pub fn pause(bus: &impl Bus, players: &[&PlayerInfo]) -> PauseResult {
     } else {
         PauseResult::NotPlaying
     }
+}
+
+/// Plays each of `players` that is paused, whoever paused it, unless one of them plays already:
+/// the share is heard then. A stopped player may have nothing to play and is left alone, as is one
+/// that did not say how it plays.
+pub fn play(bus: &impl Bus, players: &[&PlayerInfo]) -> PlayResult {
+    let mut paused = Vec::new();
+    for p in players {
+        if !still_owned(bus, &p.name, &p.owner) {
+            continue;
+        }
+        match bus.status(&p.name) {
+            Some(Status::Playing) => return PlayResult::Nothing,
+            Some(Status::Paused) => paused.push(p),
+            Some(Status::Stopped) | None => {}
+        }
+    }
+    let mut result = PlayResult::Nothing;
+    for p in paused {
+        // A call that timed out may still have started it.
+        let played = bus.can(&p.name, "CanPlay")
+            && (bus.call(&p.name, "Play").is_ok() || bus.status(&p.name) == Some(Status::Playing));
+        if played {
+            result = PlayResult::Played;
+        } else if result == PlayResult::Nothing {
+            result = PlayResult::Unable;
+        }
+    }
+    result
 }
 
 /// Plays each player of `paused` that is still the same connection and still paused. A player
@@ -469,6 +498,62 @@ mod tests {
         };
         bus.fail("Play a", true);
         assert_eq!(resume(&bus, &paused), ResumeResult::Resumed);
+    }
+
+    #[test]
+    fn play_starts_paused_players_whoever_paused_them() {
+        let bus = Fake::with(&[
+            ("a", Some(Status::Paused), true),
+            ("b", Some(Status::Stopped), true),
+            ("c", None, true),
+        ]);
+        let infos = refs(&bus, &["a", "b", "c"]);
+        let matched: Vec<&PlayerInfo> = infos.iter().collect();
+        assert_eq!(play(&bus, &matched), PlayResult::Played);
+        assert_eq!(
+            *bus.calls.borrow(),
+            ["Play a"],
+            "stopped and silent players stay"
+        );
+        assert_eq!(bus.status("b"), Some(Status::Stopped));
+    }
+
+    #[test]
+    fn play_does_nothing_while_one_of_the_players_plays() {
+        let bus = Fake::with(&[
+            ("a", Some(Status::Paused), true),
+            ("b", Some(Status::Playing), true),
+        ]);
+        let infos = refs(&bus, &["a", "b"]);
+        let matched: Vec<&PlayerInfo> = infos.iter().collect();
+        assert_eq!(play(&bus, &matched), PlayResult::Nothing);
+        assert_eq!(play(&bus, &[]), PlayResult::Nothing);
+        assert!(bus.calls.borrow().is_empty());
+        assert_eq!(bus.status("a"), Some(Status::Paused));
+    }
+
+    #[test]
+    fn play_reports_a_player_that_would_not_play() {
+        let bus = Fake::with(&[("a", Some(Status::Paused), false)]);
+        let infos = refs(&bus, &["a"]);
+        assert_eq!(play(&bus, &[&infos[0]]), PlayResult::Unable);
+        assert!(bus.calls.borrow().is_empty(), "CanPlay is false");
+
+        let bus = Fake::with(&[("a", Some(Status::Paused), true)]);
+        let infos = refs(&bus, &["a"]);
+        bus.fail("Play a", false);
+        assert_eq!(play(&bus, &[&infos[0]]), PlayResult::Unable);
+        bus.fail("Play a", true);
+        assert_eq!(
+            play(&bus, &[&infos[0]]),
+            PlayResult::Played,
+            "timed out, but it landed"
+        );
+        // A player that quit and came back as a new connection is not the one matched.
+        let bus = Fake::with(&[("a", Some(Status::Paused), true)]);
+        let infos = refs(&bus, &["a"]);
+        bus.players.borrow_mut().get_mut("a").unwrap().0 = ":new".into();
+        assert_eq!(play(&bus, &[&infos[0]]), PlayResult::Nothing);
     }
 
     #[test]
