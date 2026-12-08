@@ -357,7 +357,8 @@ PY
 
 # Part of C: the queue's effects chain, measured offline. effects_proof renders a tone or noise before
 # and after each preset to WAVs, nothing plays, and effects_proof.py measures them with its own numpy
-# code and draws fx-*.png with the numbers in fx/charts.tsv, which ci.sh uses as captions.
+# code and draws c-fx-*.png with the numbers in fx/charts.tsv, which ci.sh uses as captions. The
+# names start with the journey's letter, as a PR body's show block names gallery files.
 run_effects_charts() {
   local line rc
   "$FX" "$OUT/fx" >"$OUT/fx.log" 2>&1; check "C effects_proof rendered the presets" $? "$(tail -n1 "$OUT/fx.log")"
@@ -371,7 +372,7 @@ run_effects_charts() {
   done <"$OUT/fx-measure.log"
   [ "$rc" = 0 ] || grep -q '^FAIL ' "$OUT/fx-measure.log" || check "C effects charts" 1 "$(tail -n1 "$OUT/fx-measure.log")"
   for line in nightcore slowed bass; do
-    [ -s "$OUT/fx-$line.png" ]; check "C chart fx-$line" $? "target/verify/fx-$line.png"
+    [ -s "$OUT/c-fx-$line.png" ]; check "C chart c-fx-$line" $? "target/verify/c-fx-$line.png"
   done
 }
 

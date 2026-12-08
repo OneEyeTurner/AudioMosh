@@ -3,8 +3,8 @@
 
 effects_proof.py <dir> <out>: reads the WAVs the `effects_proof` example wrote to <dir>, measures
 each effect with its own numpy code (not the Rust code under test), and writes to <out>:
-fx-nightcore.png and fx-slowed.png (spectrograms before and after, on one time scale, by sox) and
-fx-bass.png (the bass boost's response from white noise, with the measured tone gains, by
+c-fx-nightcore.png and c-fx-slowed.png (spectrograms before and after, on one time scale, by sox)
+and c-fx-bass.png (the bass boost's response from white noise, with the measured tone gains, by
 ImageMagick), plus <dir>/charts.tsv, one "file<TAB>caption" line per chart.
 
 Prints one line per effect, "PASS <name> <what it measured>" or "FAIL ...", and exits 1 on a FAIL.
@@ -76,7 +76,7 @@ def speed_effect(d, out, name, title, want_hz, want_ratio):
     if tail is not None:
         said += f", reverb tail {tail:.0f} dB at 0.1 to 0.5 s"
     for tag, (hz, t, _, _) in m.items():
-        img = f"{out}/fx-{name}-{tag}.png"
+        img = f"{out}/c-fx-{name}-{tag}.png"
         label = f"{title}, {tag}: {hz:.1f} Hz for {t:.2f} s"
         subprocess.run(
             ["sox", "-V1", f"{d}/{name}-{tag}.wav", "-n", "remix", "1", "gain", "-6", "rate", "2k", "spectrogram",
@@ -84,7 +84,7 @@ def speed_effect(d, out, name, title, want_hz, want_ratio):
             check=True,
         )
         lines.append(img)
-    chart = f"{out}/fx-{name}.png"
+    chart = f"{out}/c-fx-{name}.png"
     subprocess.run(["convert", *lines, "-background", "black", "-gravity", "west", "-append", "-strip", chart], check=True)
     for f in lines:
         os.remove(f)
@@ -136,7 +136,7 @@ def bass_effect(d, out):
     for f, t in ((20, "20"), (100, "100"), (1000, "1k"), (10000, "10k"), (20000, "20k Hz")):
         mvg.append(f"text {fx(f) - 8:.1f},{H - B + 18} '{t}'")
     mvg.append(f"text {W - R - 220},{H - 12} 'grey: 0 dB   purple: bass boost'")
-    chart = f"{out}/fx-bass.png"
+    chart = f"{out}/c-fx-bass.png"
     subprocess.run(
         ["convert", "-size", f"{W}x{H}", "xc:white", "-draw", "\n".join(mvg), "-strip", chart], check=True
     )
