@@ -72,6 +72,23 @@ pub fn roots(selected: &[u32], parents: &HashMap<u32, u32>, own_pid: u32) -> Vec
         .collect()
 }
 
+/// The pids among `pids` that are one of `roots` or a descendant of one, the processes a capture of
+/// `roots` in include-tree mode hears, never AudioMosh's own.
+pub fn in_trees(
+    pids: &[u32],
+    roots: &[u32],
+    parents: &HashMap<u32, u32>,
+    own_pid: u32,
+) -> Vec<u32> {
+    let roots: HashSet<u32> = roots.iter().copied().collect();
+    let lineage =
+        |pid| std::iter::successors(Some(pid), |p| parents.get(p).copied()).take(parents.len() + 1);
+    pids.iter()
+        .copied()
+        .filter(|&p| p != own_pid && lineage(p).any(|a| roots.contains(&a)))
+        .collect()
+}
+
 /// How long the mix waits for a stream that delivers nothing. A loopback delivers a packet every
 /// engine period, 10 ms on most hardware.
 pub const SILENCE_WAIT_MS: u64 = 50;
@@ -247,6 +264,18 @@ mod tests {
         // The terminal 20 started both AudioMosh and app 21.
         let parents = HashMap::from([(OWN, 20), (21, 20)]);
         assert_eq!(roots(&[20, 21], &parents, OWN), [21]);
+    }
+
+    #[test]
+    fn a_tree_holds_its_root_and_every_descendant_but_audiomosh() {
+        // 1 starts 2, which starts 3; 4 stands alone; AudioMosh (9) runs under 2.
+        let parents = HashMap::from([(1, 0), (2, 1), (3, 2), (4, 0), (9, 2)]);
+        assert_eq!(in_trees(&[1, 2, 3, 4, 9], &[2], &parents, 9), [2, 3]);
+        assert_eq!(in_trees(&[3, 4], &[1, 4], &parents, 9), [3, 4]);
+        assert!(in_trees(&[1, 4], &[], &parents, 9).is_empty());
+        // A loop in the parents ends the walk.
+        let looped = HashMap::from([(5, 6), (6, 5)]);
+        assert!(in_trees(&[5], &[7], &looped, 9).is_empty());
     }
 
     #[test]

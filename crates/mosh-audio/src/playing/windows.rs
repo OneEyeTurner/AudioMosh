@@ -4,25 +4,18 @@
 //! A media session names its app only by an AUMID, so [`aumid::wanted`] matches it to the share
 //! (see there). It hands its art over as bytes, a PNG or a JPEG.
 
-use std::marker::PhantomData;
-
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::DataReader;
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
-use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::core::{Owned, PWSTR};
 
 use super::aumid::{self, Ident};
 use super::{
     Answer, ArtRef, Found, MAX_ART_SOURCE, Meta, PlayingError, Target, first_playing, found,
 };
-use crate::capture::{self, AppMatch};
+use crate::control::windows::{Mta, ident, idents, own_binary};
 
 fn backend(e: windows::core::Error) -> PlayingError {
     PlayingError::Backend(format!("media controls: {e}"))
@@ -48,30 +41,8 @@ pub fn script_art(_bundle: &str) -> Result<Vec<u8>, PlayingError> {
     Err(PlayingError::Unsupported)
 }
 
-/// Pairs `CoInitializeEx` with `CoUninitialize` on one thread. Declared before any WinRT
-/// object, so they are released first.
-struct Mta(PhantomData<*const ()>);
-
-impl Mta {
-    fn init() -> Result<Mta, PlayingError> {
-        // SAFETY: no pointers are passed. `Drop` pairs the call on this thread, because `Mta` is
-        // not `Send`.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .ok()
-            .map_err(backend)?;
-        Ok(Mta(PhantomData))
-    }
-}
-
-impl Drop for Mta {
-    fn drop(&mut self) {
-        // SAFETY: `init` succeeded on this thread.
-        unsafe { CoUninitialize() }
-    }
-}
-
 fn on_mta(target: &Target, procs: &[Ident]) -> Result<Option<Found>, PlayingError> {
-    let _mta = Mta::init()?;
+    let _mta = Mta::init().map_err(backend)?;
     let manager = Manager::RequestAsync()
         .map_err(backend)?
         .join()
@@ -135,43 +106,4 @@ fn thumbnail(t: &windows::Storage::Streams::IRandomAccessStreamReference) -> Opt
     let mut bytes = vec![0u8; loaded.min(size) as usize];
     reader.ReadBytes(&mut bytes).ok()?;
     Some(bytes)
-}
-
-/// The processes of the apps `ms` picks among those that play.
-fn idents(ms: &[AppMatch]) -> Vec<Ident> {
-    capture::list_apps()
-        .unwrap_or_default()
-        .iter()
-        .filter(|a| ms.iter().any(|m| m.matches(a)))
-        .filter_map(|a| Some(ident(a.pid?, a.binary.clone())))
-        .collect()
-}
-
-fn ident(pid: u32, binary: Option<String>) -> Ident {
-    Ident {
-        binary,
-        packaged: packaged_id(pid),
-    }
-}
-
-fn own_binary() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.file_stem()?.to_str()?.to_owned())
-}
-
-/// The AUMID of a packaged app's process, or `None` for any other process.
-fn packaged_id(pid: u32) -> Option<String> {
-    // SAFETY: the handle is ours and `Owned` closes it. `buf` holds `len` u16s, and the call
-    // writes at most that many and sets `len` to the count, its NUL included.
-    unsafe {
-        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        let mut buf = [0u16; 256];
-        let mut len = buf.len() as u32;
-        let err = GetApplicationUserModelId(*process, &mut len, Some(PWSTR(buf.as_mut_ptr())));
-        if err == ERROR_INSUFFICIENT_BUFFER || err != ERROR_SUCCESS {
-            return None;
-        }
-        let chars = buf.get(..(len as usize).saturating_sub(1))?;
-        Some(String::from_utf16_lossy(chars))
-    }
 }

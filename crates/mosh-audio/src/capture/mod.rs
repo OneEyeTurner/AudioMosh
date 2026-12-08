@@ -12,11 +12,11 @@ mod device;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(any(target_os = "windows", test))]
-mod loopback;
+pub(crate) mod loopback;
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 // Pure, so tests on every OS build it and Linux CI runs its tests.
 #[cfg(any(target_os = "macos", test))]
 #[path = "macos/model.rs"]
@@ -24,7 +24,7 @@ mod macos_model;
 #[cfg(target_os = "macos")]
 use macos as sys;
 #[cfg(target_os = "windows")]
-mod windows;
+pub(crate) mod windows;
 #[cfg(target_os = "windows")]
 use self::windows as sys;
 

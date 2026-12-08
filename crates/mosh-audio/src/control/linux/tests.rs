@@ -9,9 +9,10 @@ use mosh_core::handoff::{Action, Handoff, Outcome, Policy, Stage, Step, Support}
 use mosh_core::remote::MediaAction;
 
 use super::ProcFs;
-use super::mpris::{self, Bus, PATH, ZBus};
+use super::mpris::{Bus, PATH, ZBus};
 use super::testbus::{daemon, on_thread};
 use crate::capture::AppMatch;
+use crate::control::media;
 use crate::control::players::{self, PlayerInfo};
 use crate::control::{PauseResult, Paused, PlayResult, PressResult, ResumeResult};
 
@@ -121,9 +122,9 @@ impl Driver {
     }
 
     fn act(&mut self, action: Action) -> Outcome {
-        let ours: Vec<&PlayerInfo> = self.ours.iter().collect();
+        let ours: Vec<_> = self.ours.iter().map(PlayerInfo::player_ref).collect();
         match action {
-            Action::Pause => match mpris::pause(&self.bus, &ours) {
+            Action::Pause => match media::pause(&self.bus, &ours) {
                 PauseResult::Paused(p) => {
                     self.paused = Some(p);
                     Outcome::Done
@@ -131,21 +132,22 @@ impl Driver {
                 PauseResult::NotPlaying => Outcome::Nothing,
                 PauseResult::Unable => Outcome::Failed,
             },
-            Action::Resume => match mpris::resume(&self.bus, self.paused.as_ref().unwrap()) {
+            Action::Resume => match media::resume(&self.bus, self.paused.as_ref().unwrap()) {
                 ResumeResult::Resumed => Outcome::Done,
                 ResumeResult::Nothing => Outcome::Nothing,
                 ResumeResult::Failed(_) => Outcome::Failed,
             },
             Action::Check => {
                 let p = self.paused.as_mut().unwrap();
-                if mpris::check(&self.bus, p) {
+                if media::check(&self.bus, p) {
                     Outcome::Done
                 } else {
                     Outcome::Nothing
                 }
             }
             Action::Play => {
-                match mpris::play(&self.bus, &self.to_play.iter().collect::<Vec<_>>()) {
+                let to_play: Vec<_> = self.to_play.iter().map(PlayerInfo::player_ref).collect();
+                match media::play(&self.bus, &to_play) {
                     PlayResult::Played => Outcome::Done,
                     PlayResult::Nothing => Outcome::Nothing,
                     PlayResult::Unable => Outcome::Failed,
@@ -153,7 +155,8 @@ impl Driver {
             }
             // The engine presses the players a pick may play.
             Action::Press(key) => {
-                match mpris::press(&self.bus, &self.to_play.iter().collect::<Vec<_>>(), key) {
+                let to_play: Vec<_> = self.to_play.iter().map(PlayerInfo::player_ref).collect();
+                match media::press(&self.bus, &to_play, key) {
                     Ok(PressResult::Done) => Outcome::Done,
                     Ok(PressResult::NoPlayer) => Outcome::Nothing,
                     Ok(PressResult::Refused) | Err(_) => Outcome::Failed,

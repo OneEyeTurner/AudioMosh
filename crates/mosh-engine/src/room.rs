@@ -112,6 +112,11 @@ pub enum RejoinError {
     /// Every member answered, and none of them hosts the room for this device.
     #[error("The room has ended.")]
     Ended,
+    /// Every member answered, but only by closing on this device's key with code 1, as a
+    /// searcher or the host of another room does for a key it does not know. The room may still
+    /// run with no one in it who lets this device in.
+    #[error("No one in the room let this device back in.")]
+    NotLetIn,
     /// A member answered on another version of AudioMosh.
     #[error("The room runs another version of AudioMosh.")]
     OtherVersion,
@@ -122,14 +127,14 @@ pub enum RejoinError {
 
 impl RejoinError {
     /// Whether trying again later could work, so the room is worth remembering: a full room, a
-    /// name that another member took, which a new name fixes, another version, or a member that
-    /// did not answer.
+    /// name that another member took, which a new name fixes, another version, a member that
+    /// did not answer, or answers that cannot tell whether the room ended.
     pub fn may_pass(&self) -> bool {
         match self {
             RejoinError::Refused(r) => {
                 matches!(r, Reject::RoomFull | Reject::NameTaken | Reject::BadName)
             }
-            RejoinError::OtherVersion | RejoinError::Unreachable => true,
+            RejoinError::OtherVersion | RejoinError::Unreachable | RejoinError::NotLetIn => true,
             RejoinError::NotAdmitted | RejoinError::Ended => false,
         }
     }
@@ -145,6 +150,10 @@ struct Heard {
     version: bool,
     /// A member answered without hosting the room for this device.
     answered: bool,
+    /// One of those answers says the room is not here for this device: not only a close on its
+    /// key with code 1, which a searcher or the host of another room gives any key it does not
+    /// know.
+    firm: bool,
     /// A member did not answer at all, so it may still host the room.
     silent: bool,
 }
@@ -159,24 +168,31 @@ impl Heard {
                 self.not_admitted = true;
             } else {
                 self.answered = true;
+                self.firm |= closed.code != crate::host::CLOSE_UNKNOWN_INVITE;
             }
         } else if e.downcast_ref::<OtherVersion>().is_some() {
             self.version = true;
         } else if let Some(r) = e.downcast_ref::<Reject>() {
             if *r == Reject::NotHosting {
-                self.answered = true;
+                self.firm_answer();
             } else {
                 self.refused = Some(r.clone());
             }
         } else if guest::answer_of(e) == mosh_core::migrate::Answer::Refused {
             // A guest refuses connections: a host may be alive, but not one this device knows.
-            self.answered = true;
+            self.firm_answer();
         } else {
             self.silent = true;
         }
     }
 
-    /// The most telling answer. The room has ended only if every member answered.
+    fn firm_answer(&mut self) {
+        self.answered = true;
+        self.firm = true;
+    }
+
+    /// The most telling answer. The room has ended only if every member answered, and not only
+    /// by closing on this device's key.
     fn error(self) -> RejoinError {
         if let Some(r) = self.refused {
             RejoinError::Refused(r)
@@ -184,8 +200,10 @@ impl Heard {
             RejoinError::NotAdmitted
         } else if self.version {
             RejoinError::OtherVersion
-        } else if self.answered && !self.silent {
+        } else if self.answered && !self.silent && self.firm {
             RejoinError::Ended
+        } else if self.answered && !self.silent {
+            RejoinError::NotLetIn
         } else {
             RejoinError::Unreachable
         }
@@ -493,7 +511,7 @@ impl Room {
             let mine = c.state.members.get(&c.me).map(|m| m.peer);
             if c.state.id != id || hosts != Some(contact.peer) || mine != Some(own) {
                 // Another room, or a state that does not add up: leave it at once.
-                heard.answered = true;
+                heard.firm_answer();
                 c.conn.close(crate::host::CLOSE_LEFT.into(), b"left");
                 continue;
             }
@@ -1297,5 +1315,47 @@ impl Driver {
     async fn lost(&self) -> Next {
         let _ = self.events.send(RoomEvent::Disconnected(LOST.into())).await;
         Next::Done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE};
+
+    fn closed(code: u32) -> anyhow::Error {
+        anyhow::Error::new(HostClosed::with_code(code))
+    }
+
+    #[test]
+    fn a_rejoin_says_the_room_ended_only_on_an_answer_that_says_so() {
+        // Only closes on the key with code 1, which a searcher or another room's host gives any
+        // key it does not know: the room may still run.
+        let mut h = Heard::default();
+        h.note(false, &closed(CLOSE_UNKNOWN_INVITE));
+        h.note(false, &closed(CLOSE_UNKNOWN_INVITE));
+        let e = h.error();
+        assert_eq!(e, RejoinError::NotLetIn);
+        assert!(e.may_pass(), "kept, since the room may still run");
+        assert!(!e.to_string().contains("ended"), "{e}");
+        // One answer that says the room is not here is enough.
+        for firm in [
+            closed(CLOSE_ROOM_ENDED),
+            anyhow::Error::new(Reject::NotHosting),
+        ] {
+            let mut h = Heard::default();
+            h.note(false, &closed(CLOSE_UNKNOWN_INVITE));
+            h.note(false, &firm);
+            assert_eq!(h.error(), RejoinError::Ended);
+        }
+        // A member that did not answer may still host it.
+        let mut h = Heard::default();
+        h.note(false, &closed(CLOSE_UNKNOWN_INVITE));
+        h.silent = true;
+        assert_eq!(h.error(), RejoinError::Unreachable);
+        // The likeliest host's code 1 still says the device is out.
+        let mut h = Heard::default();
+        h.note(true, &closed(CLOSE_UNKNOWN_INVITE));
+        assert_eq!(h.error(), RejoinError::NotAdmitted);
     }
 }

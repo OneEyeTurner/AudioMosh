@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+/// How long what an update leaves for the app it starts stays good: the relaunch marker and the
+/// room to rejoin. On Windows the passive installer runs between the two apps, so it has to
+/// outlast the install.
+pub const RELAUNCH_MS: u64 = 5 * 60 * 1000;
+
 /// The identifier that `tauri.dev.conf.json` gives AudioMosh Dev.
 pub const DEV_IDENTIFIER: &str = "dev.audiomosh.dev";
 
