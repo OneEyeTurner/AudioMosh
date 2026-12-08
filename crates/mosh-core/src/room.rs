@@ -3,7 +3,8 @@
 //! The host owns a [`RoomState`] and changes it only through [`join`], [`leave`], [`apply`],
 //! [`tick`], [`move_host`] and [`promote`]. Each call is atomic (an `Err` leaves the state
 //! untouched), bumps `epoch` by exactly one when the state changed and not at all otherwise, and
-//! ends with [`repair`] so `stage` and every vote point at a published stream or at nothing.
+//! ends with [`repair`] so `stage`, `fallback` and every vote point at a published stream or at
+//! nothing.
 //!
 //! The state names its host. A host change keeps every member's index and raises `term`.
 
@@ -170,6 +171,11 @@ pub struct RoomState {
     pub mode: Mode,
     /// The stream everyone hears by default.
     pub stage: Option<StreamKey>,
+    /// In Queue mode, the live share that gets the stage when the queue runs out: the last live
+    /// share that held the stage, while it stays published. `None` once it unpublishes, until an
+    /// empty queue picks another, and always `None` outside Queue mode. Always a published
+    /// non-queue stream or `None`.
+    pub fallback: Option<StreamKey>,
     pub queue: Vec<QueueEntry>,
     pub next_queue_id: u32,
     /// The join order the next new member gets.
@@ -317,12 +323,14 @@ pub fn join(
             return Err(Reject::NameTaken);
         }
         s.former.retain(|p| *p != peer);
-        if let Some((idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
+        if let Some((&idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
             m.name = name.to_owned();
             m.addr = addr;
             m.away_until = None;
             m.avatar = avatar;
-            return Ok(*idx);
+            // A member back from away can be picked for an empty stage again.
+            repair(s);
+            return Ok(idx);
         }
         if s.members.len() >= MAX_MEMBERS {
             return Err(Reject::RoomFull);
@@ -714,8 +722,9 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// friend who starts sharing in an empty room is heard. Elected takes the plurality winner; a tie
 /// keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
 /// votes keeps a still-published stage. RoundRobin keeps a published non-queue stage, else picks
-/// the next publisher. Queue follows the head's queue source. An heir who left, or who became the
-/// host, is cleared.
+/// the next publisher. Queue follows the head's queue source, and with an empty queue a live share
+/// holds the stage ([`queue_stage`]). Only Queue keeps a `fallback`. An heir who left, or who
+/// became the host, is cleared.
 fn repair(s: &mut RoomState) {
     if s.heir
         .is_some_and(|h| h == s.host || !s.members.contains_key(&h))
@@ -736,21 +745,45 @@ fn repair(s: &mut RoomState) {
 
     let pivot = s.stage.map(|k| k.member);
     let current = s.stage.filter(|k| s.is_published(*k));
-    s.stage = match s.mode {
-        Mode::Open => current.or_else(|| rr_next(s, None)),
-        Mode::Elected => elect(s, current),
-        Mode::RoundRobin { .. } => current
-            .filter(|k| k.source != SourceId::QUEUE)
-            .or_else(|| rr_next(s, pivot)),
-        Mode::Queue => s
-            .queue
-            .first()
-            .map(|e| StreamKey {
-                member: e.owner,
-                source: SourceId::QUEUE,
-            })
-            .filter(|k| s.is_published(*k)),
+    let (stage, fallback) = match s.mode {
+        Mode::Open => (current.or_else(|| rr_next(s, None)), None),
+        Mode::Elected => (elect(s, current), None),
+        Mode::RoundRobin { .. } => (
+            current
+                .filter(|k| k.source != SourceId::QUEUE)
+                .or_else(|| rr_next(s, pivot)),
+            None,
+        ),
+        Mode::Queue => queue_stage(s, current),
     };
+    s.stage = stage;
+    s.fallback = fallback;
+}
+
+/// Queue mode's stage and fallback. The head's queue source holds the stage once its owner
+/// publishes it. Until then a live share on stage keeps it, and nothing else takes it: between
+/// two tracks the stage stays empty, so the fallback's player is not resumed for a moment. With an
+/// empty queue the stage is the live share on stage, else the fallback, else the pick Open makes.
+/// The fallback is the live share that held the stage last, while it stays published.
+fn queue_stage(
+    s: &RoomState,
+    current: Option<StreamKey>,
+) -> (Option<StreamKey>, Option<StreamKey>) {
+    let live = current.filter(|k| k.source != SourceId::QUEUE);
+    let fallback = live.or(s.fallback.filter(|k| s.is_published(*k)));
+    let head = s.queue.first().map(|e| StreamKey {
+        member: e.owner,
+        source: SourceId::QUEUE,
+    });
+    let stage = match head {
+        Some(h) if s.is_published(h) => Some(h),
+        Some(_) => live,
+        None => fallback.or_else(|| rr_next(s, None)),
+    };
+    (
+        stage,
+        fallback.or(stage.filter(|k| k.source != SourceId::QUEUE)),
+    )
 }
 
 fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
@@ -1444,6 +1477,142 @@ mod tests {
         assert!(s.queue.is_empty());
         assert_eq!(s.stage, None);
         assert_eq!(enqueue(&mut s, 0, "d"), 3, "ids are never reused");
+    }
+
+    #[test]
+    fn a_live_share_holds_the_stage_after_the_last_queued_track_ends() {
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.stage, Some(key(1, 0)), "an empty queue keeps the share");
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        assert_eq!(s.stage, Some(key(0, 255)), "the queue takes the stage");
+        assert_eq!(s.fallback, Some(key(1, 0)));
+        end_head(&mut s);
+        assert!(s.queue.is_empty());
+        assert_eq!(s.stage, Some(key(1, 0)), "the live share holds the stage");
+        assert_eq!(s.mode, Mode::Queue);
+    }
+
+    #[test]
+    fn the_queue_hands_the_stage_back_to_the_share_it_took_it_from() {
+        let mut s = room(3);
+        publish(&mut s, 1, 0);
+        publish(&mut s, 2, 1);
+        go(&mut s, 2, Intent::TakeStage(key(2, 1))).unwrap();
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.stage, Some(key(2, 1)), "not the lowest: the one on stage");
+        let a = enqueue(&mut s, 0, "a");
+        assert_eq!(s.stage, Some(key(2, 1)), "the share waits for the head");
+        publish(&mut s, 0, 255);
+        assert_eq!(s.stage, Some(key(0, 255)));
+        go(&mut s, 0, Intent::Skip(a)).unwrap();
+        assert_eq!(
+            s.stage,
+            Some(key(2, 1)),
+            "back to the share, not the lowest"
+        );
+        assert_eq!(s.fallback, Some(key(2, 1)));
+    }
+
+    #[test]
+    fn queuing_a_song_takes_the_stage_back_from_the_share() {
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        end_head(&mut s);
+        assert_eq!(s.stage, Some(key(1, 0)));
+        // The owner's queue source is still published while it plays out its last track.
+        enqueue(&mut s, 1, "b");
+        assert_eq!(s.stage, Some(key(1, 0)), "until b's owner publishes");
+        publish(&mut s, 1, 255);
+        assert_eq!(s.stage, Some(key(1, 255)), "the head takes the stage");
+        let c = enqueue(&mut s, 0, "c");
+        end_head(&mut s);
+        assert_eq!(
+            s.stage,
+            Some(key(0, 255)),
+            "a published next head plays at once"
+        );
+        go(&mut s, 0, Intent::Unpublish(SourceId::QUEUE)).unwrap();
+        assert_eq!(s.stage, None, "a gap between tracks stays empty");
+        assert_eq!(s.fallback, Some(key(1, 0)), "and keeps the fallback");
+        go(&mut s, 0, Intent::RemoveQueued(c)).unwrap();
+        assert_eq!(s.stage, Some(key(1, 0)));
+    }
+
+    #[test]
+    fn the_fallback_repicks_when_its_share_goes() {
+        let mut s = room(4);
+        publish(&mut s, 1, 0);
+        publish(&mut s, 2, 0);
+        publish(&mut s, 3, 0);
+        go(&mut s, 0, Intent::TakeStage(key(3, 0))).unwrap();
+        mode(&mut s, ModeKind::Queue);
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        go(&mut s, 3, Intent::Unpublish(SourceId(0))).unwrap();
+        assert_eq!(s.fallback, None, "an unpublished fallback is dropped");
+        assert_eq!(s.stage, Some(key(0, 255)), "the queue keeps playing");
+        end_head(&mut s);
+        assert_eq!(s.stage, Some(key(1, 0)), "the lowest live share");
+        go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
+        assert_eq!(s.stage, Some(key(2, 0)), "the stage share unpublished");
+        leave(&mut s, MemberIdx(2));
+        assert_eq!(s.stage, None, "nothing is shared");
+        assert_eq!(s.fallback, None);
+        publish(&mut s, 3, 4);
+        assert_eq!(s.stage, Some(key(3, 4)), "a new share starts the stage");
+        assert_eq!(s.mode, Mode::Queue);
+    }
+
+    #[test]
+    fn a_member_back_from_away_can_take_an_empty_stage() {
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
+        publish(&mut s, 1, 0);
+        away(&mut s, MemberIdx(1), T);
+        end_head(&mut s);
+        assert_eq!(s.stage, None, "a new pick skips a member who is away");
+        join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
+        assert_eq!(s.stage, Some(key(1, 0)), "back, and on stage");
+    }
+
+    #[test]
+    fn other_modes_keep_their_stage_and_hold_no_fallback() {
+        // Open and round robin move a stale stage to a live share. Elected with no votes empties it.
+        let repick = [Some(key(1, 0)), None, Some(key(1, 0))];
+        for (k, want) in [ModeKind::Open, ModeKind::Elected, rr()]
+            .into_iter()
+            .zip(repick)
+        {
+            let mut s = room(3);
+            publish(&mut s, 1, 0);
+            publish(&mut s, 2, 0);
+            go(&mut s, 0, Intent::TakeStage(key(2, 0))).unwrap();
+            mode(&mut s, k);
+            enqueue(&mut s, 0, "a");
+            publish(&mut s, 0, 255);
+            end_head(&mut s);
+            assert_eq!(s.stage, Some(key(2, 0)), "{k:?}");
+            assert_eq!(s.fallback, None, "{k:?}");
+            go(&mut s, 2, Intent::Unpublish(SourceId(0))).unwrap();
+            assert_eq!(s.stage, want, "{k:?} re-picks as before");
+        }
+        // Leaving Queue mode forgets the fallback.
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.fallback, Some(key(1, 0)));
+        mode(&mut s, ModeKind::Open);
+        assert_eq!((s.stage, s.fallback), (Some(key(1, 0)), None));
     }
 
     #[test]
@@ -2156,6 +2325,24 @@ mod tests {
                     prop_assert!(!changed, "a rejection must not change state");
                 }
                 prop_assert!(s.stage.is_none_or(|k| s.is_published(k)));
+                // The fallback is a published live share, held only in Queue mode, and it is the
+                // stage whenever a live share holds the stage there.
+                prop_assert!(s.fallback.is_none_or(|k| s.is_published(k) && k.source != SourceId::QUEUE));
+                if s.mode != Mode::Queue {
+                    prop_assert_eq!(s.fallback, None);
+                } else {
+                    if let Some(k) = s.stage.filter(|k| k.source != SourceId::QUEUE) {
+                        prop_assert_eq!(s.fallback, Some(k));
+                    }
+                    // With an empty queue, a live share holds the stage whenever a connected
+                    // member shares one: the room hears it while nobody queues.
+                    let shared = s.members.values().any(|m| {
+                        !m.is_away() && m.sources.keys().any(|id| *id != SourceId::QUEUE)
+                    });
+                    if s.queue.is_empty() && shared {
+                        prop_assert!(s.stage.is_some_and(|k| k.source != SourceId::QUEUE), "empty queue, empty stage");
+                    }
+                }
                 for m in s.members.values() {
                     prop_assert!(m.vote.is_none_or(|k| s.is_published(k)));
                 }
