@@ -33,6 +33,9 @@ const KEEP_ALIVE: Duration = Duration::from_secs(1);
 /// up to 60 s, and a round trip measured across a sleep of this machine makes those long.
 pub(crate) const SILENT_MS: u64 = (IDLE_TIMEOUT.as_millis() + KEEP_ALIVE.as_millis()) as u64;
 
+/// The identity key's name in the app's config folder. Older builds read it only under this name.
+pub const IDENTITY_FILE: &str = "identity.key";
+
 /// Loads the endpoint secret key from `path`, or creates it (mode 0600 on unix) when missing.
 pub fn load_or_create_identity(path: &Path) -> Result<SecretKey> {
     // shortcut: a crash mid-write leaves a short file that errors below rather than being
@@ -109,11 +112,15 @@ mod tests {
 
     #[test]
     fn the_last_stable_release_reads_the_identity_key_this_build_writes() {
-        // A fixed key, so the fixture stays put. A real one comes from SecretKey::generate.
-        let key = SecretKey::from_bytes(&[7; 32]);
-        crate::downgrade::fixture("identity.key", &key.to_bytes());
+        // The writer stores the key as its 32 raw bytes, which is what the fixture holds.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("identity.key");
+        let fresh = dir.path().join("new").join(IDENTITY_FILE);
+        let made = load_or_create_identity(&fresh).unwrap();
+        assert_eq!(fs::read(&fresh).unwrap(), made.to_bytes());
+        // A fixed key, so the fixture stays put.
+        let key = SecretKey::from_bytes(&[7; 32]);
+        crate::downgrade::fixture(IDENTITY_FILE, &key.to_bytes());
+        let path = dir.path().join(IDENTITY_FILE);
         fs::write(&path, key.to_bytes()).unwrap();
         assert_eq!(
             load_or_create_identity(&path).unwrap().to_bytes(),

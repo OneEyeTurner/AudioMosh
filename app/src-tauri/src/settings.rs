@@ -395,9 +395,12 @@ impl SettingsStore {
     }
 }
 
+/// The settings file's name. Older builds read it only under this name.
+pub const FILE: &str = "settings.json";
+
 /// Beside the identity key, so two instances that each set `MOSH_IDENTITY` keep their own.
 pub fn path(app: &AppHandle) -> Option<PathBuf> {
-    crate::files::beside_identity(app.path().app_config_dir(), "settings.json")
+    crate::files::beside_identity(app.path().app_config_dir(), FILE)
 }
 
 #[derive(Serialize)]
@@ -493,9 +496,9 @@ mod tests {
     #[test]
     fn the_last_stable_release_reads_the_settings_this_build_writes() {
         let d = dir("downgrade");
-        let path = d.0.join("settings.json");
+        let path = d.0.join(FILE);
         write(&path, &full()).unwrap();
-        crate::files::downgrade_fixture("settings.json", &std::fs::read(&path).unwrap());
+        crate::files::downgrade_fixture(FILE, &std::fs::read(&path).unwrap());
     }
 
     #[test]

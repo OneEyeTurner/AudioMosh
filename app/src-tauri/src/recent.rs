@@ -319,9 +319,13 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// The recent rooms' file and the rejoin's file. Older builds read them only under these names.
+pub const ROOMS_FILE: &str = "rooms.json";
+pub const RESUME_FILE: &str = "resume.json";
+
 pub fn setup(app: &AppHandle) {
-    let rooms = beside_identity(app.path().app_config_dir(), "rooms.json");
-    let resume = beside_identity(app.path().app_config_dir(), "resume.json");
+    let rooms = beside_identity(app.path().app_config_dir(), ROOMS_FILE);
+    let resume = beside_identity(app.path().app_config_dir(), RESUME_FILE);
     app.manage(Recent::open(rooms, resume, now_ms()));
 }
 
@@ -462,7 +466,7 @@ mod tests {
         recent.remember(visit(1, NOW - 60_000), NOW);
         recent.remember(visit(2, NOW), NOW);
         recent.write_resume(&visit(2, NOW)).unwrap();
-        for name in ["rooms.json", "resume.json"] {
+        for name in [ROOMS_FILE, RESUME_FILE] {
             crate::files::downgrade_fixture(name, &std::fs::read(dir.path().join(name)).unwrap());
         }
     }

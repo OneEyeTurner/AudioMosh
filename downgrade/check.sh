@@ -13,7 +13,6 @@
 # never share one with another checkout, because Cargo would reuse its workspace crates.
 # Usage: downgrade/check.sh
 set -euo pipefail
-shopt -s inherit_errexit
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -28,8 +27,8 @@ git -C "$root" rev-parse -q --verify "refs/tags/$tag" > /dev/null ||
   fail "no tag $tag in this clone: git fetch origin tag $tag"
 parent=$(mktemp -d)
 work=$parent/$tag
+trap 'git -C "$root" worktree remove --force "$work" 2> /dev/null || true; rm -rf "$parent"' EXIT
 git -C "$root" worktree add -q --detach "$work" "$tag"
-trap 'git -C "$root" worktree remove --force "$work"; rm -rf "$parent"' EXIT
 
 # Each loader, its module in last-stable/, and the test that module runs.
 loaders=(

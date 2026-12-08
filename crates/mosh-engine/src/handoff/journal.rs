@@ -32,6 +32,8 @@ const REPAIR_FAST_FOR: Duration = Duration::from_secs(60);
 /// grow the file.
 const MAX_ENTRIES: usize = 32;
 const VERSION: u32 = 1;
+/// The journal's name in the app's config folder. Older builds read it only under this name.
+pub const JOURNAL_FILE: &str = "handoff.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
@@ -289,7 +291,7 @@ mod tests {
             ],
         };
         write(&p, &file).unwrap();
-        crate::downgrade::fixture("handoff.json", &std::fs::read(&p).unwrap());
+        crate::downgrade::fixture(JOURNAL_FILE, &std::fs::read(&p).unwrap());
         let _ = std::fs::remove_file(&p);
     }
 
