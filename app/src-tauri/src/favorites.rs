@@ -10,8 +10,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use mosh_core::playing::shows_text;
+use mosh_core::ids::MemberIdx;
+use mosh_core::love::{self, Play};
+use mosh_core::playing::{Shown, shows_text};
+use mosh_core::room::RoomState;
 use mosh_core::wire::text_key;
+use mosh_engine::Room;
 use mosh_engine::fetch::MediaUrl;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -436,15 +440,43 @@ pub async fn add_favorite(
     store: State<'_, Favorites>,
     song: SongIn,
 ) -> Res<Vec<FavoriteView>> {
-    let url = match song.entry {
-        Some(id) => crate::commands::current_session(&state)
-            .await
-            .ok()
-            .and_then(|s| s.entry_origin(id)),
-        None => None,
-    };
+    let session = crate::commands::current_session(&state).await.ok();
+    let url = song.entry.and_then(|id| session.as_ref()?.entry_origin(id));
     let f = checked(&song.title, &song.artist, url, now_ms())?;
-    store.add(f).map(views)
+    let list = store.add(f).map(views)?;
+    if let Some(session) = session {
+        love_on_stage(session.room(), &song);
+    }
+    Ok(list)
+}
+
+/// Tells the owner of the song on stage, through the host, that this member favorited it, when
+/// it is the song the UI favorited and another member's. Favoriting my own track only saves it
+/// here. The host forwards one love per member and play, so favoriting again says nothing.
+fn love_on_stage(room: &Room, song: &SongIn) {
+    let state = room.state().borrow().clone();
+    let play = names_play(&state, &room.playing().borrow(), room.me(), song);
+    if let Some(play) = play {
+        room.love(play);
+    }
+}
+
+/// The play on stage, when `song` is it and it is not `me`'s: the same queue entry, or a live
+/// song with the same folded title and artist.
+fn names_play(state: &RoomState, shown: &Shown, me: MemberIdx, song: &SongIn) -> Option<Play> {
+    let on_stage = love::stage_song(state, shown);
+    let play = love::current_play(state, on_stage)?;
+    let same = match play {
+        Play::Queued { entry } => song.entry == Some(entry),
+        Play::Live { .. } => {
+            song.entry.is_none()
+                && on_stage.is_some_and(|p| {
+                    text_key(&p.title) == text_key(&song.title)
+                        && text_key(&p.artist) == text_key(&song.artist)
+                })
+        }
+    };
+    (same && love::owner(state, play) != Some(me)).then_some(play)
 }
 
 /// Removes favorites by the keys `favorites` gave them.
@@ -462,6 +494,12 @@ pub async fn remove_favorites(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::Arc;
+
+    use mosh_core::ids::{PeerAddr, PeerId, SourceId, StreamKey};
+    use mosh_core::playing::Playing;
+    use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join};
 
     struct Dir(PathBuf);
     impl Drop for Dir {
@@ -786,5 +824,113 @@ mod tests {
         // Pinned, so an update never changes what an id names.
         assert_eq!(link_id(""), "cbf29ce484222325");
         assert_eq!(link_id("a"), "af63dc4c8601ec8c");
+    }
+
+    fn song_in(title: &str, artist: &str, entry: Option<u32>) -> SongIn {
+        SongIn {
+            title: title.into(),
+            artist: artist.into(),
+            entry,
+        }
+    }
+
+    /// Members 0 (the host) and 1, with member 1's live share on stage showing `song`.
+    fn live_room(song: &str) -> (RoomState, Shown) {
+        let mut s = RoomState::default();
+        for i in 0..2 {
+            join(
+                &mut s,
+                PeerId([i; 32]),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
+        }
+        let info = SourceInfo {
+            label: "mpv".into(),
+            kind: SourceKind::Apps,
+            remote: Default::default(),
+        };
+        let key = StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(1),
+        };
+        apply(&mut s, MemberIdx(1), Intent::Publish(SourceId(1), info), 0).unwrap();
+        apply(&mut s, MemberIdx(1), Intent::TakeStage(key), 0).unwrap();
+        let playing = Playing {
+            title: song.into(),
+            artist: "Mosh Test".into(),
+            art: None,
+            paused: false,
+        };
+        (s, Shown::from([(key, Arc::new(playing))]))
+    }
+
+    #[test]
+    fn a_love_names_the_play_on_stage_only_for_the_song_the_ui_favorited() {
+        let (s, shown) = live_room("Night Drive");
+        let play = love::current_play(&s, love::stage_song(&s, &shown));
+        assert!(play.is_some());
+        let me = MemberIdx(0);
+        let same = song_in("night  DRIVE", "Mosh Test", None);
+        assert_eq!(names_play(&s, &shown, me, &same), play);
+        let other = song_in("Second Wind", "Mosh Test", None);
+        assert_eq!(
+            names_play(&s, &shown, me, &other),
+            None,
+            "the song moved on"
+        );
+        let artist = song_in("Night Drive", "Someone", None);
+        assert_eq!(names_play(&s, &shown, me, &artist), None);
+        let queued = song_in("Night Drive", "Mosh Test", Some(0));
+        assert_eq!(
+            names_play(&s, &shown, me, &queued),
+            None,
+            "not a queue entry"
+        );
+        assert_eq!(
+            names_play(&s, &shown, MemberIdx(1), &same),
+            None,
+            "my own song"
+        );
+        assert_eq!(
+            names_play(&s, &Shown::new(), me, &same),
+            None,
+            "no song on stage"
+        );
+    }
+
+    #[test]
+    fn a_love_for_a_queued_track_names_its_entry() {
+        let (mut s, _) = live_room("x");
+        apply(&mut s, MemberIdx(1), Intent::Unpublish(SourceId(1)), 0).unwrap();
+        apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        let title = "Queued".into();
+        let enqueue = Intent::Enqueue {
+            title,
+            duration_ms: None,
+        };
+        apply(&mut s, MemberIdx(1), enqueue, 0).unwrap();
+        let info = SourceInfo {
+            label: "queue".into(),
+            kind: SourceKind::File,
+            remote: Default::default(),
+        };
+        apply(
+            &mut s,
+            MemberIdx(1),
+            Intent::Publish(SourceId::QUEUE, info),
+            0,
+        )
+        .unwrap();
+        let entry = s.queue[0].id;
+        let me = MemberIdx(0);
+        let shown = Shown::new();
+        let named = names_play(&s, &shown, me, &song_in("Queued", "", Some(entry)));
+        assert_eq!(named, Some(Play::Queued { entry }));
+        let stale = song_in("Queued", "", Some(entry + 1));
+        assert_eq!(names_play(&s, &shown, me, &stale), None);
+        let mine = song_in("Queued", "", Some(entry));
+        assert_eq!(names_play(&s, &shown, MemberIdx(1), &mine), None);
     }
 }

@@ -821,6 +821,13 @@ struct Rejected {
     message: String,
 }
 
+/// Another member favorited this member's song on stage. A peer's name and a title the room holds.
+#[derive(Serialize, Clone)]
+struct Loved {
+    name: String,
+    title: String,
+}
+
 /// Another member hosts the room now. Names are a peer's words.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -956,6 +963,9 @@ fn forward(
                     }
                     Some(RoomEvent::HostChanged { from, lost }) => {
                         host_changed(&app, &session, from, lost).await;
+                    }
+                    Some(RoomEvent::Loved { name, title }) => {
+                        let _ = app.emit("room://loved", Loved { name, title });
                     }
                     Some(RoomEvent::Reconnecting) => {
                         let _ = app.emit("room://reconnecting", true);

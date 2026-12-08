@@ -473,9 +473,9 @@ s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 }
 
 # Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
-# "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
-# shows the first song, mpv moves to the second, then pauses and plays again. Then the app turns
-# the switch off.
+# "Show what's playing" on and puts it on stage; `mosh join --love` prints the songs it hears and
+# loves each, which the app shows as a toast. When the app shows the first song, mpv moves to the
+# second, then pauses and plays again. Then the app turns the switch off.
 run_app_shows_playing() {
   media_sink D || return
   local sink=$MEDIA_SINK
@@ -495,9 +495,10 @@ run_app_shows_playing() {
   wait_for 60 has_file "$SECRET/d.ticket"; check "D app hosted (ticket issued)" $?
   [ -s "$SECRET/d.ticket" ] || { kill "$app" "$player" 2>/dev/null; return; }
   launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
-    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120
+    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120 --love
   local peer=$LAUNCHED
   wait_for 30 has_line "$log" APPS && shot d-share
+  wait_for 60 has_line "$log" LOVED && shot d-loved
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
     mpv_ipc "$ipc" '["playlist-next"]'
@@ -541,6 +542,10 @@ run_app_shows_playing() {
   grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
+  grep -q '^E2E LOVED guest loved Night Drive$' "$log"
+  check "D the app, the song's owner, shows that guest loved it" $? "$(grep '^E2E LOVED' "$log")"
+  grep -q '^loved the song on stage$' "$OUT/d-join.err"; check "D mosh join loved the song on stage" $?
+  ! grep -q '" loved "' "$OUT/d-join.err"; check "D the guest that loved hears nothing back" $?
   grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
   python3 -I -c '
 import json, sys
