@@ -976,14 +976,21 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
         None => (Vec::new(), None),
     };
     // Saving would drop what did not read, so the file is kept aside first: moved when none of
-    // it read, copied when some did. What read is then written over the index, and until that
-    // write succeeds the next start finds the index as it was.
+    // it read, copied when some did. The copy reaches the disk before what read is written over
+    // the index, and until that write succeeds the next start finds the index as it was.
     let backup = backup_path(&path, now_secs);
     let aside = match lost {
-        Some(_) => std::fs::copy(&path, &backup).map(|_| {
-            let _ =
-                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
-        }),
+        Some(_) => std::fs::copy(&path, &backup)
+            .and_then(|_| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&backup)?
+                    .sync_all()
+            })
+            .map(|()| {
+                let _ = encode(&entries)
+                    .and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
+            }),
         None => std::fs::rename(&path, &backup),
     };
     if let Err(e) = aside {
@@ -1322,7 +1329,8 @@ pub(crate) mod tests {
         let path = d.0.join("library.json");
         let good = local(1, ABS);
         // One song reads, one does not (a relative path), as after a rule changed between builds.
-        std::fs::write(&path, json(&[good.clone(), local(2, "relative")])).unwrap();
+        let index = json(&[good.clone(), local(2, "relative")]);
+        std::fs::write(&path, &index).unwrap();
         // The write-back fails, as on a full disk: a folder sits where its temporary file goes.
         let tmp = d.0.join(format!("library.json.{}.tmp", std::process::id()));
         std::fs::create_dir(&tmp).unwrap();
@@ -1335,6 +1343,13 @@ pub(crate) mod tests {
         );
         println!("first launch notice: {:?}", first.notice);
         drop(lib);
+        if path.exists() {
+            let left = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                left, index,
+                "the write-back failed, so library.json is as it was"
+            );
+        }
         std::fs::remove_dir(&tmp).unwrap(); // the disk has room again
         println!(
             "library.json exists before the next launch: {}",
