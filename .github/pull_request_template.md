@@ -37,6 +37,14 @@ block from the proof branch. See .claude/skills/verify/SKILL.md (Show and tell).
 <shot>: <caption>
 ```
 
+## Plan
+
+<!--
+The files you expect to touch, and what you claimed on the "In-flight work" issue. Open the PR as a
+draft with this section early, so other sessions see an overlap before they write code. The inflight
+report prints this section's first lines. See AGENTS.md (Workflow).
+-->
+
 ## What changed
 
 ## Scope
