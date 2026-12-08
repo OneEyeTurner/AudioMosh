@@ -64,7 +64,7 @@ What happens when:
 | Event | Result |
 |---|---|
 | Pause or play | The sharer sends `paused` flipped; members hold or resume the line. |
-| Seek | The next read lands more than 1.5 s off, so the sharer sends the new position. A queued track's owner sends it at once. |
+| Seek | The next read lands more than 1.5 s off, so the sharer sends the new position. A queued track's owner sends it at once. The host passes it on within its 2 s gap, advanced to now. |
 | New song | The sharer sends position 0 and the new length. |
 | A lost message | The control stream is reliable QUIC, so none is lost. A reconnect gets the current progress after `Welcome`. |
 | The line reaches the end before the next song's message | It holds full until that message lands. |
