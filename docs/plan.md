@@ -34,8 +34,9 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P23 | `feat(share): read what's playing from the shared player` | P22 | `main` after P22 | |
 | P24 | `feat(app): show what's playing` | P23 | `main` after P23 | |
 | P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
+| P26 | `feat(queue): repeat a song` | P21 | `main` | |
 
-P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits.
+P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26).
 
 Status on 2026-12-06: every PR through P12 is merged. Open boxes fall in two groups. P9 and P10 need their ignored live tests run on a Mac and on a Windows PC. P12 needs a tagged release that friends download and run; its manual run on main (Actions run 47657968751) built the AppImage, dmg and exe, and the AppImage opens the lobby on this machine. The rest can run on this machine but have not. P5a's null-sink playback, P6's guarded self-capture test and P7's share of a real app between two app windows play sound into a null sink, so they wait for a run by hand with no Discord screen share live. P11b's file drop needs a person at the window. Known follow-ups include issues #20 to #23, #25 and #26.
 
@@ -304,3 +305,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Live: the owner's steps in `docs/discord.md`, passed on 2026-12-08 with AudioMosh 0.3.0.
 - [ ] Live: `cargo test -p mosh-engine --test live -- --ignored` for the dial by id alone.
 - [x] Perf: n/a.
+
+## P26: repeat a song
+
+- [x] Depends on: P21.
+- [x] Files: `crates/mosh-core/src/{room,wire,controls}.rs`, `crates/mosh-engine/src/session/queue.rs`, `crates/mosh-engine/tests/queue.rs`, `app/src-tauri/src/{view,commands}.rs`, `app/src/lib/{api.ts,store.svelte.ts,repeat.ts,repeat.test.ts,StageBar.svelte,QueuePanel.svelte,Icon.svelte}`, the verify skill's queue journey, `ARCHITECTURE.md` (core types, Queue mode, Wire protocol, Stage controls, queue playback, App shell).
+- [x] Change: a queue entry can play again: Loop on the stage bar until someone turns it off, and Play again (×2 to ×10) and Loop on each queue entry. Only the entry's owner and the host set it (`SetRepeat`). A repeat goes back in as its owner's next track in the owner's own slots, so friends still take turns, and an entry counts once against its owner's share. `TrackEnded` names its play. Wire change: `audiomosh/7`.
+- [ ] Result: a friend loops a song, or queues it three times, and the room hears it between friends' tracks.
+- [x] Unit: reducer tests per rule, a property test that every requeue leaves each slot's owner as an `Enqueue` would, the stage bar's `repeat` flag against the reducer, and `repeat.ts` under `node --test`. Engine tests record a guest's track set to ×3 at the host (440 Hz for three times its length) and loop a track until it is turned off.
+- [x] Live: the proof gallery's queue journey loops the track on stage and sets a queued entry to ×3, and screenshots both.
+- [x] Perf: n/a, one requeue per play.

@@ -40,6 +40,9 @@ pub struct StageControls {
     /// This member hears the stream when it listens to the stage, so a local volume changes
     /// what it hears. A member never hears its own live share.
     pub volume: bool,
+    /// The host accepts `Intent::SetRepeat` for the entry on stage from this member: its owner
+    /// or the host, so Loop works on it.
+    pub repeat: bool,
 }
 
 /// The controls `me` may use on the stage. `None` when nothing is on stage or `me` is not in the
@@ -75,6 +78,8 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
         // Any member may skip in Queue mode, and Skip pops the head, which is the entry on stage.
         skip: entry.is_some(),
         volume: key.audible_to(me),
+        // The entry's owner is the stage stream's member.
+        repeat: entry.is_some() && (role == Role::Owner || me == state.host),
     })
 }
 
@@ -82,7 +87,7 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
 mod tests {
     use super::*;
     use crate::ids::{PeerAddr, PeerId};
-    use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join, leave, tick};
+    use crate::room::{Intent, ModeKind, Repeat, SourceInfo, SourceKind, apply, join, leave, tick};
     use proptest::prelude::*;
 
     fn key(m: u8, s: u8) -> StreamKey {
@@ -155,6 +160,7 @@ mod tests {
                 entry: None,
                 skip: false,
                 volume: true,
+                repeat: false,
             }
         );
         let mine = controls(&s, 1);
@@ -186,6 +192,11 @@ mod tests {
                 c.volume,
                 "member {me}: the owner hears its own queued track"
             );
+            assert_eq!(
+                c.repeat,
+                me != 2,
+                "member {me}: only the owner and the host loop it"
+            );
         }
     }
 
@@ -196,7 +207,10 @@ mod tests {
         publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
         go(&mut s, 2, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
         let c = controls(&s, 2);
-        assert_eq!((c.kind, c.entry, c.skip), (StageKind::Queued, None, false));
+        assert_eq!(
+            (c.kind, c.entry, c.skip, c.repeat),
+            (StageKind::Queued, None, false, false)
+        );
     }
 
     #[test]
@@ -244,7 +258,9 @@ mod tests {
             }),
             (0u32..6).prop_map(Intent::RemoveQueued),
             (0u32..6).prop_map(Intent::Skip),
-            (0u32..6).prop_map(Intent::TrackEnded),
+            (0u32..6, 0u32..2).prop_map(|(id, play)| Intent::TrackEnded { id, play }),
+            (0u32..6, prop_oneof![Just(Repeat::Off), Just(Repeat::Loop)])
+                .prop_map(|(id, repeat)| Intent::SetRepeat { id, repeat }),
         ];
         let op = prop_oneof![
             (0u8..6).prop_map(Op::Join),
@@ -293,8 +309,15 @@ mod tests {
                         prop_assert!(after.queue.iter().all(|e| Some(e.id) != c.entry), "Skip left the entry");
                         prop_assert_eq!(after.queue.len() + 1, s.queue.len(), "Skip ended more than the entry");
                     }
+                    // Loop is offered exactly when the host takes a SetRepeat of the entry on stage
+                    // from this member.
+                    let looped = c.entry.is_some_and(|h| {
+                        let mut after = s.clone();
+                        apply(&mut after, me, Intent::SetRepeat { id: h, repeat: Repeat::Loop }, now).is_ok()
+                    });
+                    prop_assert_eq!(c.repeat, looped, "Loop offered and accepted differ");
                     if c.kind == StageKind::Live {
-                        prop_assert!(c.entry.is_none() && !c.skip);
+                        prop_assert!(c.entry.is_none() && !c.skip && !c.repeat);
                     }
                 }
             }
