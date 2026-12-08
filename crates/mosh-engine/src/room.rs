@@ -18,6 +18,7 @@ use iroh::endpoint::Connection;
 use mosh_core::avatar::Avatar;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
+use mosh_core::love::{self, Play};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
@@ -240,6 +241,12 @@ pub enum RoomEvent {
     Reconnecting,
     /// Back with the same host after `Reconnecting`.
     Reconnected,
+    /// Another member favorited this member's play on stage: `name` loved `title`. Both come from
+    /// this member's own view of the room. See [`mosh_core::love`].
+    Loved {
+        name: String,
+        title: String,
+    },
 }
 
 /// Where the handle sends intents, subscriptions and audio right now.
@@ -643,6 +650,33 @@ impl Room {
         self.shared.avatar()
     }
 
+    /// The play on stage as this member sees it, for [`Room::love`]. See [`mosh_core::love`].
+    pub fn stage_play(&self) -> Option<Play> {
+        let state = self.state.borrow();
+        let shown = self.playing.borrow();
+        love::current_play(&state, love::stage_song(&state, &shown))
+    }
+
+    /// Tells the owner of `play`, through the host, that this member favorited it. The host drops
+    /// it without a word unless `play` is on stage and another member's, and forwards one love per
+    /// member and play. Not restated to a new host, and dropped between hosts.
+    pub fn love(&self, play: Play) {
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Love {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    play,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::Love(play));
+            }
+            Link::Down => {}
+        }
+    }
+
     /// Replaces the set of streams the host forwards to us. Extra keys beyond the protocol limit are cut.
     /// Returns false, with nothing queued, when the command queue is full or the room has closed.
     /// Every new host gets the last set.
@@ -1025,6 +1059,8 @@ impl Driver {
             lost: Default::default(),
             heard: Default::default(),
             board: Default::default(),
+            loves: Default::default(),
+            loved_mine: Default::default(),
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.playing_tx.send_replace(Shown::new());

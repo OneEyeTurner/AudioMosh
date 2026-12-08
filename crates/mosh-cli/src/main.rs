@@ -16,6 +16,7 @@ use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
 use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
+use mosh_core::love::{self, Play};
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::playing::{self, Watcher};
@@ -317,6 +318,10 @@ async fn run(room: Room, c: Common) -> Result<()> {
     };
     eprintln!("joined as member {}: {line}", session.room().me().0);
     eprintln!("{aliens}");
+    let mut loved = None;
+    if c.love {
+        love_new_play(session.room(), &mut loved);
+    }
     let mut sleep = std::pin::pin!(async {
         match c.duration {
             Some(d) => tokio::time::sleep(d).await,
@@ -348,6 +353,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 Some(RoomEvent::AdmitFailed { name, reason }) => {
                     eprintln!("could not admit {}: {reason}", name.escape_debug());
                 }
+                Some(RoomEvent::Loved { name, title }) => eprintln!("{name:?} loved {title:?}"),
                 Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
                 Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
                 Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
@@ -367,11 +373,13 @@ async fn run(room: Room, c: Common) -> Result<()> {
                     eprintln!("{now}");
                     aliens = now;
                 }
+                if c.love { love_new_play(session.room(), &mut loved) }
             }
             r = songs.changed() => {
                 if r.is_err() { break }
                 let lines = describe_songs(&songs.borrow_and_update());
                 eprintln!("{lines}");
+                if c.love { love_new_play(session.room(), &mut loved) }
             }
         }
     }
@@ -379,6 +387,21 @@ async fn run(room: Room, c: Common) -> Result<()> {
     eprintln!("leaving: {:?}", session.stats());
     session.close().await;
     outcome
+}
+
+/// With `--love`: favorites the play on stage once, when it is new and another member's.
+fn love_new_play(room: &Room, last: &mut Option<Play>) {
+    let Some(play) = room.stage_play() else {
+        return;
+    };
+    if last.replace(play) == Some(play) {
+        return;
+    }
+    let owner = love::owner(&room.state().borrow(), play);
+    if owner.is_some_and(|o| o != room.me()) {
+        room.love(play);
+        eprintln!("loved the song on stage");
+    }
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.
