@@ -67,8 +67,13 @@ pub fn downgrade_fixture(name: &str, bytes: &[u8]) {
         std::fs::write(&path, bytes).unwrap();
         return;
     }
-    let want = std::fs::read(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}. MOSH_WRITE_FIXTURES=1 writes it.", path.display()));
+    let want = std::fs::read(&path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. A file keeps its name. A file the last stable release reads for the \
+                 first time gets an empty fixture by hand, then MOSH_WRITE_FIXTURES=1 fills it.",
+            path.display()
+        )
+    });
     assert!(
         bytes == want.as_slice(),
         "this build writes {name} unlike downgrade/fixtures/{name}. Persisted formats only add \

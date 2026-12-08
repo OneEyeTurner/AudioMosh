@@ -7,8 +7,9 @@
 #
 # It checks out the tag in downgrade/LAST_STABLE into a temporary worktree, adds each module in
 # downgrade/last-stable/ to the loader it tests as a child test module, and runs those tests.
-# After a release, put its tag in LAST_STABLE, and fix last-stable/ if that release changed a
-# loader's name or signature.
+# After a release, follow step 9 of docs/releasing.md: the tag goes in LAST_STABLE, last-stable/
+# follows any loader the release renamed or changed, and each file it reads for the first time
+# gets a fixture, a module and a line in loaders below.
 # Needs the tag in this clone. Builds in that worktree's target/, unless CARGO_TARGET_DIR is set:
 # never share one with another checkout, because Cargo would reuse its workspace crates.
 # Usage: downgrade/check.sh
