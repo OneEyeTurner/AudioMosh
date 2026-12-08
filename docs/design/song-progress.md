@@ -1,0 +1,86 @@
+# Song progress: how far the song on stage has played
+
+Status: designed and signed off on 2026-12-08, built in #144. The owner asked: "We also don't have a progress bar for the current song. Can we add that?" They picked placement C from the prototype: "I like the C line for song progress. Can it open a scrubber when moused over?"
+
+## The problem
+
+Before this change, a queued track showed elapsed time counted from when the member's window saw the track start. A member who joined mid-track saw only its length. A live share, such as Spotify or mpv, showed no time at all. Every member should see how far the song on stage has played, a member who joins late included, and a 0.4.0 peer must still join the room.
+
+## What the user sees
+
+- **At rest.** The stage card's divider is a 2 px line that fills with the cover's two colors (`--mood-1`, `--mood-2`) as the song plays. The stage bar shows `1:12 / 3:20` beside the Live or Queued chip, so the times are always readable, and a screen reader reads them there. The line itself is hidden from assistive technology.
+- **Pointer over the line.** It opens into a 6 px track inside the 24 px of empty space around the divider, so nothing below it moves. Time played and time left sit at the track's two ends, on the same line. A bubble shows the time under the pointer. Moving away closes it.
+- **Seeking.** Only the member on stage, on their own queued track, can seek. They get a thumb, and a click or drag moves the song for everyone. Their keyboard reaches the scrubber with Tab: arrow keys move 5 s, Page Up and Page Down 30 s, and focus opens the scrubber as the pointer does. Everyone else gets the preview and no thumb.
+- **Paused.** The fill holds and turns grey, like the Paused chip. The preview still works.
+- **No timeline.** A share whose player reports no position or no length, a device, or the test tone keeps a plain divider that never opens.
+- **Reduced motion.** The fill moves once a second with no easing, and the scrubber opens without a transition.
+- **A 0.4.0 member** sees what it saw before: no time for a live share, and for a queued track the elapsed time from when its window saw the start.
+
+## The wire
+
+```rust
+// mosh_core::progress
+pub struct Progress { pub at_ms: u32, pub length_ms: u32, pub paused: bool }
+
+GuestMsg::Progress(SourceId, Option<Progress>)   // where one of my shares is, or None
+HostMsg::Progress(StreamKey, Option<Progress>)   // where a share is, or None
+```
+
+Both times are in the time the play takes at its rate: a queued track's position and length divided by its speed, a player's position and length divided by its playback rate. So every member advances the line at one millisecond per millisecond, and a speed change sends a new `Progress`. One message is about 15 bytes.
+
+**Limits, checked when a frame is decoded, by the host and by every guest** (`mosh_core::progress::check`):
+
+| Field | Rule |
+|---|---|
+| `length_ms` | 1 to `MAX_LENGTH_MS`, 24 hours |
+| `at_ms` | at most `length_ms` |
+| `paused` | a `bool`, which postcard decodes only from 0 or 1 |
+
+## 0.4.0 still joins
+
+Every earlier wire change moved the ALPN, and peers on two versions parted at the TLS handshake. This change keeps the previous version in the room instead:
+
+- `wire::ALPNS` lists `audiomosh/21` and `audiomosh/20`, newest first. The endpoint accepts both, and every dial offers both. iroh 1.6 picks one per connection, and the accepting side's order wins.
+- Each side reads `wire::Version` from `conn.alpn()`.
+- `Message::since` names the version each message needs. The `Progress` variants need `V21`; everything 0.4.0 knows needs `V20`.
+- `encode_frame_for(msg, version)` returns `None` for a message the connection's version does not speak, and `FrameDecoder::speaking(version)` refuses one as a protocol error. Every send and receive in the engine goes through them, so a newer message cannot reach an older peer by mistake.
+- The new variants are the last of each enum, so every message 0.4.0 knows keeps its bytes. A test pins those bytes.
+
+A scratch probe measured iroh 1.6.0 on 2026-12-08: a client offering only `/20` meets an endpoint accepting `/21` and `/20` on `/20`; a client offering both meets a `/20`-only endpoint on `/20`; two new peers meet on `/21`; a `/19` client fails the handshake. So a 0.4.0 guest joins a new host and reads no `Progress`, and a new guest joins a 0.4.0 host and sends none. A room whose host runs 0.4.0 shows no progress to anyone.
+
+The next additive change registers its variants in `since` under a new version and adds its ALPN to the front of `ALPNS`. #147's `Intent::MoveQueued` is the first. Dev builds ship on every push to main, so a change that lands after a dev build of the last one takes a new number rather than sharing it.
+
+## Who sends what, and when
+
+- **A live share.** The sharer's watcher reads the player every 2 s, as it reads the song: MPRIS `Position`, `mpris:length` and `Rate` on Linux; the SMTC timeline on Windows, whose position is as of `LastUpdatedTime`; `player position` and the track's duration from Spotify and Music through AppleScript on macOS. It follows the share's "Show what's playing" switch. It sends a `Progress` only when the play jumps: a new song, a pause, a play, a rate change, or a read more than `DRIFT_MS` (1.5 s) from where the last one predicts, which is a seek. While a song plays on, it sends nothing.
+- **A queued track.** The owner's play thread knows the exact position. It sends one when the track starts, when its speed changes, and after a seek, and `None` when the track stops. A file of unknown length sends `None`.
+- **The host** takes a `Progress` only from the share's owner, for a source the room lists as published by that member, the queue source included, through the guest's song rate limit. Its board keeps the newest per share with the host's own clock at arrival, and lets a share change at most once every 2 s; a sooner one waits and a newer one replaces it. Before it sends one, it advances it by the time it held it. So a member who joins late, a slow member and a new member all get the position as of now. A share the room stops listing takes its progress along.
+- **A member** keeps each `Progress` with its own clock at arrival and advances it until the next one. The line can run up to about 0.25 s ahead of the audio, the playout delay. At this width that is less than a pixel.
+- **A new host** after a hand-off or fail-over starts with no progress. Each member restates its own, advanced to now, as it restates its songs.
+
+What happens when:
+
+| Event | Result |
+|---|---|
+| Pause or play | The sharer sends `paused` flipped; members hold or resume the line. |
+| Seek | The next read lands more than 1.5 s off, so the sharer sends the new position. A queued track's owner sends it at once. |
+| New song | The sharer sends position 0 and the new length. |
+| A lost message | The control stream is reliable QUIC, so none is lost. A reconnect gets the current progress after `Welcome`. |
+| The line reaches the end before the next song's message | It holds full until that message lands. |
+| A player that reports no length | No line. |
+
+## Placements considered
+
+The prototype compared three placements on a copy of the 0.4.0 stage card, each beside a 0.4.0 member:
+
+| | A, a thin line | B, a timeline row | C, the divider fills (chosen) |
+|---|---|---|---|
+| Where | Under the title and owner | A row of its own under the art | The card's divider |
+| Extra height | None | About 18 px | None |
+| As a seek handle | 3 px, too thin | 4 px with a thumb | Opens to 6 px with a thumb |
+
+The owner picked C and asked for the scrubber. For a share with no timeline the prototype also showed a dashed "Live" line, which repeated the Live chip, so it shows nothing.
+
+## Later
+
+- **Seek a live share's player.** MPRIS `SetPosition` on Linux, SMTC `TryChangePlaybackPositionAsync` on Windows and `set player position` in Spotify and Music on macOS can seek. A share could take a seek from the room when its sharer turns on "Let the room control my player", as the media keys do. That needs a seek action on the wire, registered in `Message::since` like `Progress`.
