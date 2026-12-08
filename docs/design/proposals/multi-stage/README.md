@@ -2,7 +2,9 @@
 
 The owner asked on 2026-12-08: "I think that the listening mode should be a host only privilege and exist as a toast to the selected mode for non clients. Solo doesn't really make sense anymore. Mix could be handy but maybe we rename it to 'multi' and let anyone join the stage."
 
-This is the design for sign-off. `index.html` beside it is the prototype: one page with no external requests. Nothing is built yet.
+This is the design for sign-off. Nothing is built yet.
+
+`index.html` beside it is the prototype: one page with no external requests. Its top bar switches the design (A or B), who you are (Ada the host, Bo a member, or Cy on 0.4.0), how many are on stage, motion, theme and width. Its buttons make Eve start a share, make a friend leave the stage, and, when you are not the host, make the host switch modes or take you off the stage. `index.html?tour=1` plays the tour in `shots/tour.webp`. Covers are drawn from numbers and every song is made up.
 
 ## The pick
 
@@ -54,9 +56,9 @@ Every member hears every seat, except its own live share. A member's own queue i
 The card keeps its place and its height for one seat, and grows for more.
 
 - **One seat.** Today's card: the cover, the title, the owner, the bars, the stage bar. A strip below it says "3 free seats" with **Join** for a member who could join.
-- **Two seats.** Two columns, each a tile with a 88 px cover.
-- **Three or four seats.** A 2 by 2 grid of compact tiles with a 56 px cover.
-- **Under 560 px of card width,** the tiles stack as rows.
+- **Two seats.** Two columns, each a tile with an 84 px cover.
+- **Three or four seats.** A 2 by 2 grid of compact tiles with a 60 px cover.
+- **Under 520 px of card width,** the tiles stack as rows.
 - **Each tile** has its cover, or its owner's alien when there is no cover, the title, the owner, a Live or Queued badge, its own bars, its own volume (not on a member's own live share), the heart, the media keys and Skip where `can` allows them, and **Leave** for its owner and the host. #144's progress line goes under a tile's title.
 - **The heading** reads "Stage" with a chip, "Multi · 2 of 4".
 - **Empty.** "Nothing on stage" and "Multi: up to 4 play at once. Join with your audio."

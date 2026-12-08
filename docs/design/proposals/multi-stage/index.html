@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AudioMosh · host listening and a Multi stage</title>
+<style>
+/* Tokens copied from app/src/app.css. The album-art session owns colors; this page only reads them. */
+.app {
+  color-scheme: dark;
+  --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #242a36; --text: #e8eaf0; --muted: #8b93a7;
+  --accent: #8b5cf6; --accent-strong: #7c3aed; --accent-text: #a78bfa; --cyan: #22d3ee;
+  --green: #22c55e; --green-text: #4ade80; --amber: #f59e0b; --amber-bg: rgba(245,158,11,.12); --amber-text: #fbbf24;
+  --red: #ef4444; --red-text: #f87171;
+  --live: linear-gradient(135deg, #8b5cf6, #22d3ee);
+  --live-soft: linear-gradient(135deg, rgba(139,92,246,.18), rgba(34,211,238,.12));
+  --focus: #a78bfa; --shadow: 0 8px 30px rgba(0,0,0,.45); --radius: 14px; --radius-sm: 10px;
+  --mood-1: #8b5cf6; --mood-2: #22d3ee;
+}
+.app[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f9; --surface: #ffffff; --surface-2: #eef0f6; --border: #d8dce6; --text: #12151c; --muted: #586178;
+  --accent: #7c3aed; --accent-strong: #6d28d9; --accent-text: #6d28d9; --cyan: #0891b2;
+  --green: #16a34a; --green-text: #15753a; --amber: #d97706; --amber-bg: rgba(217,119,6,.1); --amber-text: #92400e;
+  --red: #dc2626; --red-text: #b91c1c;
+  --live: linear-gradient(135deg, #7c3aed, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(124,58,237,.1), rgba(8,145,178,.08));
+  --focus: #6d28d9; --shadow: 0 8px 30px rgba(20,24,40,.12);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font: 14px/1.4 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #05060a; color: #e8eaf0; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--focus, #a78bfa); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Prototype chrome: not part of the app. */
+.chrome { position: relative; z-index: 100; background: #0f1117; border-bottom: 1px solid #262b38; padding: 8px 16px; display: flex; flex-direction: column; gap: 6px; }
+.chrome .row { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.chrome .grp { display: inline-flex; align-items: center; gap: 6px; }
+.chrome .lab { font-size: 12px; color: #8b93a7; }
+.chrome .seg { display: inline-flex; border: 1px solid #2a3040; border-radius: 8px; padding: 2px; gap: 2px; }
+.chrome .seg button, .chrome .act { padding: 3px 9px; border-radius: 6px; font-size: 12px; color: #c9cfdc; }
+.chrome .seg button[aria-pressed="true"] { background: #3b2f63; color: #fff; }
+.chrome .act { border: 1px solid #2a3040; }
+.chrome .act:hover, .chrome .seg button:hover { background: #1d2230; }
+.chrome h1 { font-size: 13px; font-weight: 700; color: #fff; margin-right: 6px; }
+.chrome .pick { color: #4ade80; font-weight: 600; }
+.stagewrap { padding: 18px 16px 28px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.caption { max-width: 1180px; width: 100%; color: #aab2c5; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.caption b { color: #fff; }
+
+/* The app frame. */
+.app { position: relative; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; min-height: 640px; transition: width .2s; }
+.app .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.app .header .grp { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.wordmark { font-weight: 700; font-size: 17px; display: inline-flex; align-items: center; gap: 6px; }
+.wordmark i { width: 14px; height: 14px; border-radius: 3px; background: var(--live); display: inline-block; }
+.wordmark span { font-weight: 400; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px; background: var(--surface); }
+.seg button { padding: 5px 11px; border-radius: 7px; color: var(--muted); font-size: 13px; }
+.seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
+.seg button:disabled { opacity: .55; }
+.seg button.new { position: relative; }
+.seg button.new::after { content: "new"; position: absolute; top: -8px; right: -4px; font-size: 9px; font-weight: 700; background: var(--green); color: #04130a; border-radius: 6px; padding: 0 4px; }
+.muted { color: var(--muted); }
+.chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; font-size: 12px; color: var(--muted); background: var(--surface); white-space: nowrap; }
+.chip.mode { font-size: 13px; color: var(--text); padding: 4px 11px; }
+.chip.mode b { color: var(--accent-text); font-weight: 700; }
+.chip.multi { border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.chip.live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); }
+.chip.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.chip.queued { color: var(--accent-text); }
+.chip.onstage { background: var(--live); color: #fff; border: 0; font-weight: 600; }
+.chip.old { color: var(--amber-text); border-color: var(--amber); }
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); font-size: 13px; white-space: nowrap; }
+.btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+.btn.sm { padding: 3px 9px; font-size: 12px; border-radius: 8px; }
+.btn:disabled { opacity: .55; }
+.icon-btn { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--muted); }
+.icon-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+.page { display: grid; gap: 16px; padding: 16px; align-items: start; grid-template-columns: 270px minmax(0, 1fr) 280px; grid-template-areas: "members main audio"; }
+.app.w-mid .page { grid-template-columns: 250px minmax(0, 1fr); grid-template-areas: "members main" "members audio"; }
+.app.w-narrow .page { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "audio" "members"; padding: 12px; }
+.col-members { grid-area: members; display: flex; flex-direction: column; gap: 10px; }
+.col-main { grid-area: main; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.col-audio { grid-area: audio; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.card-title { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.panel { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.note { font-size: 12px; color: var(--muted); }
+
+/* Source cards, after #147. Only Multi's Join and Leave are this proposal. */
+.src { padding: 10px; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; background: var(--surface-2); border: 1px solid transparent; }
+.src.seated { border-color: var(--accent); background: linear-gradient(var(--surface-2), var(--surface-2)) padding-box, var(--live) border-box; border: 1px solid transparent; }
+.src .who { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 0; }
+.src .who > span:not(.sp):not(.chip) { overflow: hidden; text-overflow: ellipsis; }
+.src .chip { font-size: 11px; padding: 1px 7px; }
+.src .who b { color: var(--text); font-weight: 600; }
+.src .who .sp { flex: 1; }
+.src .what { display: flex; align-items: center; gap: 10px; }
+.src .what .t { flex: 1; min-width: 0; }
+.src .what .t p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src .what .t .ti { font-weight: 600; }
+.src .what .t .ar { font-size: 12px; color: var(--muted); }
+.cov { border-radius: 8px; overflow: hidden; flex: none; display: block; background: var(--surface); }
+.cov svg { display: block; width: 100%; height: 100%; }
+
+/* The stage card. */
+.stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
+.stage.playing { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
+.stage .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 28px; }
+.stage .top .l { display: flex; align-items: center; gap: 10px; }
+.stage .rule { font-size: 12px; color: var(--muted); margin-top: -6px; }
+.hero { display: flex; align-items: center; gap: 18px; }
+.hero .t { flex: 1; min-width: 0; }
+.hero .title { font-size: 22px; font-weight: 700; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.owner { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin-top: 2px; min-width: 0; }
+.owner span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.state { font-size: 12px; font-weight: 600; color: var(--green-text); display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; }
+.state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.idle .title { color: var(--muted); }
+.bar { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; flex-wrap: wrap; }
+.bar .sp { flex: 1; }
+.vol { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.vol input { width: 90px; accent-color: var(--accent); }
+.heart.on svg { fill: var(--red-text); stroke: var(--red-text); }
+.keys { display: inline-flex; }
+
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 26px; margin-top: 8px; }
+.bars i { width: 9px; height: 100%; border-radius: 2px; background: linear-gradient(to top, var(--mood-1), var(--mood-2)); transform-origin: bottom; transform: scaleY(var(--h)); animation: bounce 900ms ease-in-out infinite alternate; animation-delay: var(--d); }
+.bars.sm { height: 16px; gap: 2px; margin-top: 6px; }
+.bars.sm i { width: 5px; }
+@keyframes bounce { from { transform: scaleY(var(--h)); } to { transform: scaleY(calc(var(--h) * .35 + .1)); } }
+
+.seats { display: grid; gap: 10px; }
+.seats.n2 { grid-template-columns: 1fr 1fr; }
+.seats.n3, .seats.n4 { grid-template-columns: 1fr 1fr; }
+.tile { position: relative; background: var(--surface-2); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); min-width: 0; }
+.tile.mine { border-color: var(--accent); }
+.tile .tt { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.tile .t { flex: 1; min-width: 0; }
+.tile .title { font-weight: 700; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seats.n3 .tile .title, .seats.n4 .tile .title { font-size: 14px; }
+.tile .ctl { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.tile .ctl .sp { flex: 1; }
+.tile .ctl .vol input { width: 70px; }
+.tile .tag { font-size: 11px; color: var(--muted); }
+.tile .sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .by { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); margin-top: 1px; min-width: 0; }
+.tile .by span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .ctl .bars.sm { margin: 0 0 0 8px; }
+.tile .volrow { display: flex; align-items: center; min-height: 20px; }
+.tile .volrow .vol { flex: 1; }
+.tile .volrow .vol input { flex: 1; width: auto; }
+.tile .seatno { position: absolute; top: 8px; right: 10px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.free { display: flex; align-items: center; gap: 10px; border: 1px dashed var(--border); border-radius: 12px; padding: 8px 12px; color: var(--muted); font-size: 13px; }
+.free .sp { flex: 1; }
+.free .dots { display: inline-flex; gap: 4px; }
+.free .dots i { width: 10px; height: 10px; border-radius: 3px; border: 1px dashed var(--muted); }
+@container (max-width: 520px) {
+  .seats.n2, .seats.n3, .seats.n4 { grid-template-columns: 1fr; }
+  .hero .cov { width: 76px !important; height: 76px !important; }
+  .hero .title { font-size: 18px; }
+}
+
+/* Joining and leaving. */
+.tile.enter { animation: grow .18s ease-out; }
+.tile.leaving { animation: shrink .18s ease-in forwards; }
+@keyframes grow { from { transform: scale(.94); opacity: 0; } }
+@keyframes shrink { to { transform: scale(.94); opacity: 0; } }
+.tile.flash, .hero.flash { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
+.app[data-motion="reduce"] .bars i { animation: none; }
+.app[data-motion="reduce"] .tile.enter, .app[data-motion="reduce"] .toast { animation: none; }
+
+.queuebar { padding: 10px 14px; display: flex; gap: 10px; align-items: center; border-style: dashed; color: var(--muted); font-size: 13px; }
+
+/* Your audio. */
+.share { background: var(--surface-2); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; position: relative; }
+.share.on::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
+.share .l1 { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.share .l2 { display: flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
+
+/* Toasts, after Toasts.svelte. */
+.toasts { position: absolute; right: 16px; bottom: 16px; z-index: 50; display: flex; flex-direction: column; gap: 8px; width: min(380px, calc(100% - 32px)); }
+.toast { display: flex; align-items: center; gap: 10px; padding: 10px 8px 10px 12px; background: var(--surface-2); box-shadow: var(--shadow); animation: tin .18s ease-out; border: 1px solid var(--accent); border-radius: var(--radius); }
+.toast > svg { color: var(--accent); }
+.toast .text { flex: 1; overflow-wrap: anywhere; }
+.toast .text b { font-weight: 700; }
+.toast.error { border-color: var(--red); }
+.toast.error > svg { color: var(--red-text); }
+.toast.peek { border-style: dashed; border-color: var(--muted); background: var(--surface); flex-wrap: wrap; }
+.toast.peek .who { width: 100%; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+@keyframes tin { from { transform: translateY(8px); opacity: 0; } }
+
+/* 0.4.0's stage card. */
+.oldlisten { display: inline-flex; align-items: center; gap: 8px; }
+.oldnote { border: 1px dashed var(--amber); color: var(--amber-text); background: var(--amber-bg); border-radius: 10px; padding: 8px 10px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="chrome" id="chrome"></div>
+<div class="stagewrap">
+  <div class="app" id="app" data-theme="dark" data-motion="full"></div>
+  <div class="caption" id="caption"></div>
+</div>
+<div class="sr-only" aria-live="polite" id="announce"></div>
+<script>
+"use strict";
+// Prototype only. Covers are drawn from numbers and every song is made up. No request leaves the page.
+
+const I = {
+  stage: '<path d="M4 18h16M7 18V9l5-4 5 4v9"/><path d="M10 18v-4h4v4"/>',
+  join: '<path d="M12 5v14M5 12h14"/>',
+  leave: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5M5 12h10"/>',
+  play: '<path d="M7 5l12 7-12 7z"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  prev: '<path d="M6 5v14M18 6l-9 6 9 6z"/>',
+  pp: '<path d="M5 6l8 6-8 6zM16 6v12M20 6v12"/>',
+  next: '<path d="M18 5v14M6 6l9 6-9 6z"/>',
+  skip: '<path d="M5 6l8 6-8 6zM17 6v12"/>',
+  vol: '<path d="M4 10v4h4l5 4V6L8 10z"/><path d="M16 9a4 4 0 0 1 0 6"/>',
+  apps: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
+  note: '<path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/>',
+  crown: '<path d="M4 8l4 4 4-6 4 6 4-4-2 10H6z"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  link: '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+};
+const icon = (n, size = 16) => `<svg class="i" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${I[n]}</svg>`;
+
+function cover(seed, size) {
+  const h1 = (seed * 47) % 360, h2 = (h1 + 70 + seed * 13) % 360, k = seed % 3;
+  const shape = k === 0
+    ? `<circle cx="50" cy="50" r="26" fill="none" stroke="hsl(${h2} 80% 80%)" stroke-width="5"/><circle cx="50" cy="50" r="12" fill="hsl(${h2} 80% 80%)"/>`
+    : k === 1
+      ? `<circle cx="66" cy="34" r="13" fill="hsl(48 90% 75%)"/><path d="M0 78 L30 52 L52 70 L74 46 L100 70 L100 100 L0 100Z" fill="hsl(${h2} 50% 22%)"/>`
+      : `<path d="M0 60 Q25 40 50 60 T100 60" stroke="hsl(${h2} 85% 78%)" stroke-width="6" fill="none"/><path d="M0 76 Q25 56 50 76 T100 76" stroke="hsl(${h1} 85% 80%)" stroke-width="4" fill="none"/>`;
+  return `<span class="cov" style="width:${size}px;height:${size}px"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="g${seed}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${h1} 70% 58%)"/><stop offset="1" stop-color="hsl(${h2} 60% 34%)"/></linearGradient></defs><rect width="100" height="100" fill="url(#g${seed})"/>${shape}</svg></span>`;
+}
+const queueCover = (m, size) => `<span class="cov" style="width:${size}px;height:${size}px;display:grid;place-items:center;background:hsl(${m.hue} 40% 24%);color:hsl(${m.hue} 70% 75%)">${icon("note", Math.round(size / 2.6))}</span>`;
+function alien(m, size = 16) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" style="flex:none"><circle cx="12" cy="12" r="11.5" fill="hsl(${m.hue} 45% 20%)"/><line x1="12" y1="7" x2="12" y2="3.2" stroke="hsl(${m.hue} 70% 62%)" stroke-width="1.5"/><circle cx="12" cy="3" r="1.6" fill="hsl(${m.hue} 80% 72%)"/><ellipse cx="12" cy="13.5" rx="7.5" ry="6.8" fill="hsl(${m.hue} 70% 60%)"/><ellipse cx="9.2" cy="13" rx="2" ry="2.4" fill="#0b0d12"/><ellipse cx="14.8" cy="13" rx="2" ry="2.4" fill="#0b0d12"/><circle cx="9.8" cy="12.2" r=".6" fill="#fff"/><circle cx="15.4" cy="12.2" r=".6" fill="#fff"/></svg>`;
+}
+function bars(seed, small) {
+  let out = "";
+  for (let i = 0; i < 7; i++) {
+    const h = (0.25 + (((seed * 7 + i * 13) % 10) / 10) * 0.75).toFixed(2);
+    out += `<i style="--h:${h};--d:-${((seed + i) * 137) % 900}ms"></i>`;
+  }
+  return `<div class="bars${small ? " sm" : ""}" aria-hidden="true">${out}</div>`;
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// The room. Ada hosts. Cy runs 0.4.0.
+const M = {
+  ada: { id: "ada", name: "Ada", hue: 265, host: true, share: { label: "Cider", title: "Glass Harbor", artist: "Lumen Drift", seed: 3 }, queue: [{ title: "Tidepool Radio", len: "3:12" }, { title: "Saltwater Static", len: "4:05" }] },
+  bo: { id: "bo", name: "Bo", hue: 195, share: { label: "Spotify", title: "Paper Satellites", artist: "The Quiet Static", seed: 7 } },
+  cy: { id: "cy", name: "Cy", hue: 330, old: true, share: { label: "Firefox", title: "Orbit Café (live)", artist: "Kepler Lounge", seed: 11 } },
+  dee: { id: "dee", name: "Dee", hue: 140, queue: [{ title: "Velvet Comet", len: "3:41" }, { title: "Satellite Picnic", len: "2:58" }, { title: "Moss & Neon", len: "3:20" }] },
+  eve: { id: "eve", name: "Eve", hue: 40, share: { label: "mpv", title: "Night Drive", artist: "Paper Moons", seed: 5 } },
+};
+const ORDER = ["ada", "bo", "cy", "dee", "eve"];
+const MAX = 4;
+const MODES = [["open", "Open"], ["elected", "Elected"], ["roundRobin", "Round robin"], ["queue", "Queue"]];
+const MODE_TOAST = {
+  open: "Open: anyone can put a share on stage.",
+  elected: "Elected: the most votes take the stage.",
+  roundRobin: "Round robin: each share plays 2 min in turn.",
+  queue: "Queue: queued songs play in turn.",
+  multi: "Multi: everyone on stage plays at once.",
+};
+const B_RULE = {
+  open: "Open + Multi: anyone joins with their own audio, up to 4.",
+  elected: "Elected + Multi: the 4 most-voted shares play. With one vote each, every share that gets a vote plays.",
+  roundRobin: "Round robin + Multi: seats rotate only when more than 4 share. Here everyone plays, and nothing turns.",
+  queue: "Queue + Multi: the queue's head takes the first seat, and live shares join the other 3.",
+};
+
+const S = {
+  design: "A",          // A: Multi is a fifth mode. B: a Listening switch beside the four modes.
+  viewer: "ada",
+  mode: "multi",        // in B, one of the four
+  listening: "multi",   // B only
+  seats: [],            // [{ m, src: "share" | "queue" }] in join order
+  sharing: { ada: true, bo: true, cy: true, dee: false, eve: false },
+  theme: "dark", motion: "full", width: 1180,
+  toasts: [], tid: 0,
+  oldListen: "stage",
+  scenario: "2",
+  fresh: new Set(),     // seats that just joined, for the grow-in or the outline
+  hearts: new Set(["bo"]),
+};
+
+const multi = () => (S.design === "A" ? S.mode === "multi" : S.listening === "multi");
+const isHost = () => S.viewer === "ada";
+const seatOf = (id) => S.seats.find((s) => s.m === id);
+const keyOf = (s) => `${s.m}:${s.src}`;
+const hasAudio = (id) => (S.sharing[id] && M[id].share) || M[id].queue;
+function claimFor(id) {
+  if (S.sharing[id] && M[id].share) return { src: "share", label: M[id].share.label };
+  if (M[id].queue) return { src: "queue", label: id === S.viewer ? "your queue" : `${M[id].name}'s queue` };
+  return null;
+}
+const canJoin = (id) => multi() && !M[id].old && hasAudio(id) && !seatOf(id) && S.seats.length < MAX;
+
+function announce(t) { const a = document.getElementById("announce"); a.textContent = ""; setTimeout(() => (a.textContent = t), 30); }
+
+function toast(text, opts = {}) {
+  const id = ++S.tid;
+  S.toasts = [...S.toasts.filter((t) => !(opts.kind && t.kind === opts.kind)), { id, text, ...opts }];
+  if (!opts.action && !opts.peek && !opts.keep) setTimeout(() => dismiss(id), 7000);
+  render();
+}
+function dismiss(id) { S.toasts = S.toasts.filter((t) => t.id !== id); render(); }
+
+function join(id, src) {
+  const seat = seatOf(id);
+  if (seat) { seat.src = src; S.fresh.add(keyOf(seat)); }
+  else if (S.seats.length < MAX) { const s = { m: id, src }; S.seats.push(s); S.fresh.add(keyOf(s)); }
+  else return;
+  S.toasts = S.toasts.filter((t) => t.kind !== "free" && t.kind !== "mode-join");
+  announce(`${M[id].name} joined the stage.`);
+  render();
+}
+function leave(id, by) {
+  const seat = seatOf(id);
+  if (!seat) return;
+  const el = document.querySelector(`[data-seat="${keyOf(seat)}"]`);
+  const done = () => {
+    S.seats = S.seats.filter((s) => s !== seat);
+    announce(`${M[id].name} left the stage.`);
+    if (by === "host" && id === S.viewer) toast(`Ada took your ${seat.src === "share" ? M[id].share.label : "queue"} off the stage.`, { kind: "info" });
+    // A freed seat stays free. Members who could join hear about it, except the one who left.
+    if (id !== S.viewer && canJoin(S.viewer)) {
+      const c = claimFor(S.viewer);
+      toast("A seat on stage is free.", { kind: "free", action: { label: `Join with ${c.label}`, run: () => join(S.viewer, c.src) } });
+    } else render();
+  };
+  if (el && S.motion === "full" && el.classList.contains("tile")) { el.classList.add("leaving"); setTimeout(done, 180); }
+  else done();
+}
+function setMode(mode, from) {
+  const wasMulti = multi();
+  if (S.design === "A") S.mode = mode; else S.mode = mode;
+  afterSwitch(wasMulti, from, MODE_TOAST[mode]);
+}
+function setListening(l, from) {
+  const wasMulti = multi();
+  S.listening = l;
+  afterSwitch(wasMulti, from, l === "multi" ? MODE_TOAST.multi : "Stage: one source plays at a time.");
+}
+function afterSwitch(wasMulti, from, text) {
+  // Out of Multi the first seat keeps the stage. Into Multi the stream on stage takes the first seat.
+  if (wasMulti && !multi()) S.seats = S.seats.slice(0, 1);
+  if (B_queueHead()) S.seats = [{ m: "dee", src: "queue" }, ...S.seats.filter((s) => s.m !== "dee")].slice(0, MAX);
+  S.toasts = S.toasts.filter((t) => t.kind !== "mode" && t.kind !== "mode-join" && t.kind !== "peek" && t.kind !== "free");
+  if (from === "host" && !isHost()) {
+    if (M[S.viewer].old) { render(); return; }
+    const c = multi() && canJoin(S.viewer) ? claimFor(S.viewer) : null;
+    if (c) toast(text, { kind: "mode-join", action: { label: `Join with ${c.label}`, run: () => join(S.viewer, c.src) } });
+    else toast(text, { kind: "mode" });
+  } else if (isHost()) {
+    toast(text, { kind: "peek", peek: "Bo, Dee and Eve see this. Cy on 0.4.0 sees none" });
+  } else render();
+}
+const B_queueHead = () => S.design === "B" && multi() && S.mode === "queue";
+
+function scenario(n) {
+  S.scenario = n;
+  S.fresh.clear();
+  S.toasts = [];
+  S.sharing = { ada: true, bo: true, cy: true, dee: false, eve: n === "4" };
+  if (S.design === "A") S.mode = "multi"; else S.listening = "multi";
+  S.seats = {
+    "0": [],
+    "1": [{ m: "bo", src: "share" }],
+    "2": [{ m: "bo", src: "share" }, { m: "ada", src: "share" }],
+    "4": [{ m: "bo", src: "share" }, { m: "dee", src: "queue" }, { m: "cy", src: "share" }, { m: "eve", src: "share" }],
+  }[n];
+  if (B_queueHead()) S.seats = [{ m: "dee", src: "queue" }, ...S.seats.filter((s) => s.m !== "dee")].slice(0, MAX);
+  render();
+}
+
+// What a friend does, to see the room react.
+function friendStarts() {
+  if (S.sharing.eve) return;
+  S.sharing.eve = true;
+  // A new share joins on its own while its member has no seat and a seat is free.
+  if (multi() && !seatOf("eve") && S.seats.length < MAX) join("eve", "share");
+  else render();
+}
+function friendLeaves() {
+  const s = [...S.seats].reverse().find((x) => x.m !== S.viewer);
+  if (s) leave(s.m);
+}
+function hostTakesOff(id) { leave(id, "host"); }
+
+// ---------- rendering ----------
+function chrome() {
+  const seg = (name, cur, opts, fn) => `<span class="grp"><span class="lab">${name}</span><span class="seg">${opts.map(([v, l]) => `<button aria-pressed="${cur === v}" onclick="${fn}('${v}')">${l}</button>`).join("")}</span></span>`;
+  const guest = !isHost();
+  const hostActs = guest
+    ? `<span class="grp"><span class="lab">The host</span>${S.design === "A"
+        ? [...MODES, ["multi", "Multi"]].map(([v, l]) => `<button class="act" onclick="setMode('${v}','host')">switches to ${l}</button>`).join("")
+        : `<button class="act" onclick="setListening('${S.listening === "multi" ? "stage" : "multi"}','host')">switches Listening to ${S.listening === "multi" ? "Stage" : "Multi"}</button>`}
+        ${seatOf(S.viewer) ? `<button class="act" onclick="hostTakesOff('${S.viewer}')">takes ${M[S.viewer].name} off the stage</button>` : ""}</span>`
+    : "";
+  return `
+  <div class="row"><h1>AudioMosh · host listening and a Multi stage</h1>
+    ${seg("Design", S.design, [["A", 'A · Multi is a fifth mode <span class="pick">(pick)</span>'], ["B", "B · Listening switch beside the modes"]], "pickDesign")}
+  </div>
+  <div class="row">
+    ${seg("You are", S.viewer, [["ada", "Ada, the host"], ["bo", "Bo, a member"], ["cy", "Cy on 0.4.0"]], "pickViewer")}
+    ${seg("On stage", S.scenario, [["0", "Empty"], ["1", "1"], ["2", "2"], ["4", "4, full"]], "scenario")}
+    ${seg("Motion", S.motion, [["full", "Full"], ["reduce", "Reduced"]], "pickMotion")}
+    ${seg("Theme", S.theme, [["dark", "Dark"], ["light", "Light"]], "pickTheme")}
+    ${seg("Width", String(S.width), [["1180", "1180"], ["760", "760"], ["400", "400"]], "pickWidth")}
+  </div>
+  <div class="row">
+    <span class="grp"><span class="lab">Friends</span>
+      <button class="act" onclick="friendStarts()" ${S.sharing.eve ? "disabled" : ""}>Eve starts a share</button>
+      <button class="act" onclick="friendLeaves()">a friend leaves the stage</button>
+    </span>
+    ${hostActs}
+  </div>`;
+}
+window.pickDesign = (d) => { S.design = d; if (d === "A") S.mode = "multi"; else { S.mode = "open"; S.listening = "multi"; } scenario(S.scenario); };
+window.pickViewer = (v) => { S.viewer = v; S.toasts = []; render(); };
+window.pickMotion = (v) => { S.motion = v; render(); };
+window.pickTheme = (v) => { S.theme = v; render(); };
+window.pickWidth = (v) => { S.width = Number(v); render(); };
+
+function header() {
+  const old = M[S.viewer].old;
+  const shown = S.design === "A" ? S.mode : S.mode;
+  let modes;
+  if (old) {
+    // 0.4.0 knows four modes. A Multi room reaches it as Open.
+    const as = shown === "multi" ? "open" : shown;
+    modes = `<div class="seg" role="group" aria-label="Room mode">${MODES.map(([v, l]) => `<button disabled aria-pressed="${as === v}">${l}</button>`).join("")}</div><span class="muted">The host sets the mode</span>`;
+  } else if (isHost()) {
+    const list = S.design === "A" ? [...MODES, ["multi", "Multi"]] : MODES;
+    modes = `<div class="seg" role="group" aria-label="Room mode">${list.map(([v, l]) => `<button class="${v === "multi" ? "new" : ""}" aria-pressed="${shown === v}" onclick="setMode('${v}','me')">${l}</button>`).join("")}</div>`;
+  } else {
+    const label = S.design === "A" && shown === "multi" ? "Multi" : MODES.find(([v]) => v === shown)[1];
+    modes = `<span class="chip mode" title="${esc(MODE_TOAST[shown])}" aria-describedby="mode-rule">Mode <b>${label}</b></span><span class="sr-only" id="mode-rule">${esc(MODE_TOAST[shown])}</span>`;
+  }
+  return `<div class="header"><div class="grp"><span class="wordmark"><i></i>Audio<b>Mosh</b></span>${modes}</div>
+    <div class="grp">${isHost() ? `<button class="btn">${icon("link")}Copy invite link</button>` : ""}<button class="btn">Leave</button></div></div>`;
+}
+
+function sourceCards() {
+  const cards = [];
+  for (const id of ORDER) {
+    const m = M[id];
+    const me = id === S.viewer;
+    const nm = `<b>${m.name}${me ? " (you)" : ""}</b>${m.host ? ` <span style="color:var(--amber-text)">${icon("crown", 12)}</span>` : ""}`;
+    const seat = seatOf(id);
+    const card = (src, what, sub, art) => {
+      const here = seat && seat.src === src;
+      let act = "";
+      if (M[S.viewer].old) {
+        if (src === "share" || me) act = `<button class="icon-btn" aria-label="Put on stage" onclick="oldTake('${id}','${src}')">${icon("play")}</button>`;
+      } else if (multi()) {
+        if (me && here) act = `<button class="btn sm" onclick="leave('${id}')" aria-label="Leave the stage">${icon("leave", 14)}Leave</button>`;
+        else if (me && seat) act = `<button class="btn sm" onclick="join('${id}','${src}')" aria-label="Swap your seat to this">${icon("join", 14)}Swap in</button>`;
+        else if (me && S.seats.length >= MAX) act = `<button class="btn sm" disabled title="The stage is full: 4 of 4 seats are taken">Stage full</button>`;
+        else if (me) act = `<button class="btn sm primary" onclick="join('${id}','${src}')">${icon("join", 14)}Join</button>`;
+      } else if (!multi() && S.mode === "open" && (src === "share" || me)) {
+        act = `<button class="icon-btn" aria-label="Put on stage" onclick="takeStage('${id}','${src}')">${icon("play")}</button>`;
+      }
+      const badge = here ? `<span class="chip onstage">${icon("stage", 12)}On stage</span>` : src === "share" ? `<span class="chip live">Live</span>` : "";
+      return `<div class="src${here ? " seated" : ""}"><div class="who">${alien(m, 16)}${nm}<span>· ${src === "share" ? m.share.label : "Queue"}</span><span class="sp"></span>${badge}</div>
+        <div class="what">${art}<div class="t"><p class="ti">${esc(what)}</p><p class="ar">${esc(sub)}</p></div>${act}</div></div>`;
+    };
+    if (S.sharing[id] && m.share) cards.push(card("share", m.share.title, m.share.artist, cover(m.share.seed, 44)));
+    if (m.queue) cards.push(card("queue", m.queue[0].title, `${m.queue.length} songs`, queueCover(m, 44)));
+  }
+  const line = M[S.viewer].old ? "Press ▶ on any source to take the stage. (0.4.0's list, drawn as cards here.)" : multi()
+    ? (S.design === "A" || S.mode === "open" ? "Multi: join with your own audio. Up to 4 play at once." : B_RULE[S.mode])
+    : "Anyone can put a share on stage.";
+  return `<section class="card panel"><h2 class="card-title">Ready to play</h2><p class="note">${line}</p>${cards.join("")}<p class="note" style="border-top:1px dashed var(--border);padding-top:8px">Cards are #147's design. This page adds only Multi's Join, Swap in and Leave.</p></section>`;
+}
+// 0.4.0 sends TakeStage. In Multi the host seats the sender's own audio, and refuses anyone else's with WrongMode.
+window.oldTake = (id, src) => {
+  if (!multi()) return takeStage(id, src);
+  if (id !== "cy") return toast("not allowed in the current mode", { kind: "error" });
+  if (!seatOf("cy") && S.seats.length >= MAX) return toast("not allowed in the current mode", { kind: "error" });
+  join("cy", src);
+};
+window.takeStage = (id, src) => { S.seats = [{ m: id, src }]; S.fresh.add(`${id}:${src}`); render(); };
+
+function seatInfo(s) {
+  const m = M[s.m];
+  if (s.src === "share") return { title: m.share.title, artist: m.share.artist, label: m.share.label, art: (size) => cover(m.share.seed, size), live: true };
+  return { title: m.queue[0].title, artist: "", label: "Queue", art: (size) => queueCover(m, size), live: false, len: m.queue[0].len };
+}
+
+function controls(s, compact) {
+  const m = M[s.m], mine = s.m === S.viewer, info = seatInfo(s);
+  const vol = mine && info.live ? (compact ? "" : `<span class="tag">Not played back to you</span>`) : `<label class="vol">${icon("vol", 14)}<input type="range" min="0" max="100" value="${mine ? 100 : 80}" aria-label="Volume of ${m.name}'s ${info.label}"></label>`;
+  const keys = info.live && !compact ? `<span class="keys"><button class="icon-btn" aria-label="Previous">${icon("prev", 14)}</button><button class="icon-btn" aria-label="Play or pause">${icon("pp", 14)}</button><button class="icon-btn" aria-label="Next">${icon("next", 14)}</button></span>` : "";
+  const skip = !info.live ? `<button class="icon-btn" aria-label="Skip ${esc(info.title)}">${icon("skip", 14)}</button>` : "";
+  const heart = `<button class="icon-btn heart${S.hearts.has(s.m) ? " on" : ""}" aria-pressed="${S.hearts.has(s.m)}" aria-label="Favorite ${esc(info.title)}" onclick="toggleHeart('${s.m}')">${icon("heart", 15)}</button>`;
+  const canLeave = multi() && !M[S.viewer].old && (mine || isHost()) && !B_lockedSeat(s);
+  const leaveBtn = canLeave ? (compact
+    ? `<button class="icon-btn" aria-label="${mine ? "Leave the stage" : `Take ${m.name} off the stage`}" title="${mine ? "Leave the stage" : `Take ${m.name} off the stage`}" onclick="leave('${s.m}','${mine ? "" : "host"}')">${icon("leave", 15)}</button>`
+    : `<button class="btn sm" onclick="leave('${s.m}','${mine ? "" : "host"}')">${icon("leave", 14)}${mine ? "Leave" : "Take off"}</button>`) : "";
+  return { vol, keys, skip, heart, leaveBtn, badge: info.live ? `<span class="chip live">Live</span>` : `<span class="chip queued">Queued${compact ? "" : ` · ${info.len}`}</span>` };
+}
+const B_lockedSeat = (s) => B_queueHead() && s.m === "dee" && s.src === "queue";
+window.toggleHeart = (id) => { S.hearts.has(id) ? S.hearts.delete(id) : S.hearts.add(id); render(); };
+
+function owner(s, size = 16) {
+  const m = M[s.m], info = seatInfo(s);
+  return `<p class="owner">${icon(info.live ? "apps" : "note", 14)}<span>${info.artist ? `${esc(info.artist)} · ` : ""}</span>${alien(m, size)}<span>${m.name}${s.m === S.viewer ? " (you)" : ""}</span></p>`;
+}
+
+function hero(s, showLeave) {
+  const info = seatInfo(s), c = controls(s, false);
+  const fresh = S.fresh.has(keyOf(s));
+  return `<div class="hero${fresh && S.motion === "reduce" ? " flash" : ""}" data-seat="${keyOf(s)}">${info.art(112)}<div class="t"><p class="title">${esc(info.title)}</p>${owner(s)}${bars(M[s.m].hue, false)}</div><span class="state">Playing</span></div>
+    <div class="bar">${c.badge}<span class="tag muted">${esc(info.label)}</span><span class="sp"></span>${c.keys}${c.skip}${c.vol}${c.heart}${showLeave ? c.leaveBtn : ""}</div>`;
+}
+
+function tile(s, i, n) {
+  const info = seatInfo(s), compact = n > 2, c = controls(s, true);
+  const fresh = S.fresh.has(keyOf(s));
+  const cls = ["tile", s.m === S.viewer ? "mine" : "", fresh ? (S.motion === "reduce" ? "flash" : "enter") : ""].join(" ");
+  const tag = S.design === "B" && multi() ? bTag(s, i) : "";
+  return `<div class="${cls}" data-seat="${keyOf(s)}"><span class="seatno" aria-hidden="true">${i + 1}</span>
+    <div class="tt">${info.art(compact ? 60 : 84)}<div class="t"><p class="title" title="${esc(info.title)}">${esc(info.title)}</p><p class="sub">${esc(info.artist || `${M[s.m].queue.length} songs · ${info.len}`)}</p><p class="by">${alien(M[s.m], 14)}<span>${M[s.m].name}${s.m === S.viewer ? " (you)" : ""} · ${esc(info.label)}</span></p></div></div>
+    ${tag}
+    <div class="ctl">${c.badge}${bars(M[s.m].hue + i, true)}<span class="sp"></span>${c.skip}${c.heart}${c.leaveBtn}</div>
+    <div class="volrow">${c.vol || `<span class="tag">Not played back to you</span>`}</div></div>`;
+}
+function bTag(s, i) {
+  if (S.mode === "elected") return `<span class="tag">${4 - i} vote${4 - i === 1 ? "" : "s"}</span>`;
+  if (S.mode === "roundRobin") return `<span class="tag">${S.seats.length < MAX ? "Plays on: 4 or fewer share" : i === 0 ? "Leaves in 1:12 for the next share" : "Seated"}</span>`;
+  if (S.mode === "queue" && s.src === "queue") return `<span class="tag">Queue's head</span>`;
+  return "";
+}
+
+function freeStrip() {
+  const n = S.seats.length, free = MAX - n;
+  if (!multi() || free <= 0 || n === 0) return "";
+  const me = S.viewer, c = canJoin(me) ? claimFor(me) : null;
+  const dots = `<span class="dots" aria-hidden="true">${"<i></i>".repeat(free)}</span>`;
+  return `<div class="free">${dots}<span>${free} free seat${free === 1 ? "" : "s"}</span><span class="sp"></span>${c ? `<button class="btn sm primary" onclick="join('${me}','${c.src}')">${icon("join", 14)}Join with ${esc(c.label)}</button>` : ""}</div>`;
+}
+
+function stageCard() {
+  if (M[S.viewer].old) return oldStageCard();
+  const n = S.seats.length, mu = multi();
+  let heading = `<div class="l"><h2 class="card-title" id="stage-title" tabindex="-1">Stage</h2>${mu ? `<span class="chip multi" data-testid="stage-seats">Multi · ${n} of ${MAX}</span>` : ""}</div>`;
+  if (S.design === "B") {
+    heading += isHost()
+      ? `<span class="oldlisten"><span class="muted" style="font-size:12px">Listening</span><div class="seg" role="group" aria-label="Listening"><button aria-pressed="${S.listening === "stage"}" onclick="setListening('stage','me')">Stage</button><button class="new" aria-pressed="${S.listening === "multi"}" onclick="setListening('multi','me')">Multi</button></div></span>`
+      : `<span class="chip">Listening <b style="color:var(--text)">${S.listening === "multi" ? "Multi" : "Stage"}</b></span>`;
+  }
+  let body;
+  if (!n) {
+    const c = mu && canJoin(S.viewer) ? claimFor(S.viewer) : null;
+    body = `<div class="hero idle"><div class="t"><p class="title">Nothing on stage</p><p class="owner">${mu ? `Multi: up to ${MAX} play at once. Join with your audio.` : "Share some audio, or take the stage from a member's source."}</p></div>${c ? `<button class="btn primary" onclick="join('${S.viewer}','${c.src}')">${icon("join", 14)}Join with ${esc(c.label)}</button>` : ""}</div>`;
+  } else if (!mu || n === 1) {
+    body = hero(S.seats[0], mu) + freeStrip();
+  } else {
+    body = `<div class="seats n${n}">${S.seats.map((s, i) => tile(s, i, n)).join("")}</div>${freeStrip()}`;
+  }
+  const rule = S.design === "B" && mu ? `<p class="rule">${B_RULE[S.mode]}</p>` : "";
+  return `<section class="card stage${n ? " playing" : ""}" aria-labelledby="stage-title"><div class="top">${heading}</div>${rule}${body}</section>`;
+}
+
+function oldStageCard() {
+  // Cy runs 0.4.0. The host sends it 0.4.0's RoomState: Open, and one stage, its own seat if it has one, else the first.
+  const own = seatOf("cy");
+  const s = own ?? S.seats[0];
+  const segL = [["stage", "Stage"], ["solo", "Solo"], ["mix", "Mix"]].map(([v, l]) => `<button aria-pressed="${S.oldListen === v}" onclick="S.oldListen='${v}';render()">${l}</button>`).join("");
+  let body = s ? hero(s, false) : `<div class="hero idle"><div class="t"><p class="title">Nothing on stage</p><p class="owner">Share some audio, or take the stage from a member's source.</p></div></div>`;
+  const others = S.seats.filter((x) => x.m !== "cy").map((x) => M[x.m].name);
+  const hears = S.oldListen === "mix" ? (others.length ? `every seat: ${others.join(", ")}` : "nothing") : s && s.m !== "cy" ? `${M[s.m].name} only` : "nothing from the room: its own share is on stage";
+  const why = multi() ? `<div class="oldnote">0.4.0 sees a Multi room as Open with one stage. ${own ? "The stage it sees is its own seat, so its own hand-off keeps its player playing." : "The stage it sees is the first seat."} With Listen on ${S.oldListen === "mix" ? "Mix" : S.oldListen === "solo" ? "Solo" : "Stage"} it hears ${hears}. Mix hears every seat.</div>` : "";
+  return `<section class="card stage${s ? " playing" : ""}"><div class="top"><h2 class="card-title">Stage</h2><span class="oldlisten"><span class="muted" style="font-size:12px">Listen</span><div class="seg">${segL}</div></span></div>${body}${why}</section>`;
+}
+
+function yourAudio() {
+  const id = S.viewer, m = M[id];
+  const seat = seatOf(id);
+  const items = [];
+  if (S.sharing[id] && m.share) {
+    const here = seat && seat.src === "share";
+    let st;
+    if (here) st = `<span class="chip onstage">${icon("stage", 12)}On stage</span><span class="muted">${m.old ? "" : `Seat ${S.seats.indexOf(seat) + 1} of ${MAX} · `}not played back to you</span>`;
+    else if (!multi()) st = `<span class="muted">Not on stage</span>`;
+    else if (m.old) st = `<span class="muted">Not on stage</span>`;
+    else if (S.seats.length >= MAX) st = `<span class="chip">Stage full</span><span class="muted">Paused until a seat frees</span>`;
+    else st = `<span class="muted">Not on stage ·</span><button class="btn sm primary" onclick="join('${id}','share')">${icon("join", 14)}Join</button>`;
+    items.push(`<div class="share${here ? " on" : ""}"><div class="l1">${icon("apps")}${m.share.label}<span class="chip live" style="margin-left:auto">Live</span></div><div class="muted" style="font-size:12px">${m.share.title} · ${m.share.artist}</div><div class="l2">${st}</div></div>`);
+  }
+  if (!items.length) items.push(`<p class="note">Nothing shared.</p>`);
+  return `<section class="card panel"><div style="display:flex;justify-content:space-between;align-items:center"><h2 class="card-title">Your audio</h2><button class="btn sm primary">Share</button></div>${items.join("")}</section>`;
+}
+
+function toasts() {
+  return `<div class="toasts" aria-live="polite">${S.toasts.map((t) => `<div class="toast${t.peek ? " peek" : ""}${t.kind === "error" ? " error" : ""}" role="${t.kind === "error" ? "alert" : "status"}" data-kind="${t.kind}">${t.peek ? `<span class="who">${t.peek}</span>` : ""}${icon(t.kind === "free" || t.kind === "mode-join" ? "stage" : t.kind === "error" ? "close" : "info")}<span class="text">${esc(t.text).replace(/^(\w[\w ]*):/, "<b>$1:</b>")}</span>${t.action ? `<button class="btn sm primary" onclick="runToast(${t.id})">${esc(t.action.label)}</button>` : ""}<button class="icon-btn" aria-label="Dismiss" onclick="dismiss(${t.id})">${icon("close", 14)}</button></div>`).join("")}</div>`;
+}
+window.runToast = (id) => { const t = S.toasts.find((x) => x.id === id); if (!t) return; dismiss(id); t.action.run(); };
+
+function caption() {
+  const n = S.seats.length;
+  const lines = [];
+  if (S.design === "A") {
+    lines.push(`<b>A, the pick.</b> Multi is a fifth mode in the host's switch. Members who are not the host see the mode as a chip and get a toast when it changes. Solo, Mix and the stage card's Listen switch are gone.`);
+  } else {
+    lines.push(`<b>B.</b> A Listening switch in the stage card's heading, beside the four modes in the header. Each mode needs its own rule for four seats: switch the mode to read them.`);
+  }
+  if (multi()) lines.push(n === 0 ? "Nobody is on stage. Members with audio see Join." : n === MAX ? "The stage is full. Ada's own card says Stage full. A friend who leaves frees a seat, and members who could join get a toast." : `${n} of ${MAX} seats. Each seat has its own volume, heart, keys and bars. Its owner, and the host, can take it off.`);
+  if (M[S.viewer].old) lines.push("Cy runs 0.4.0: no toast, the header still reads Open, and the Listen switch still works on Cy's side.");
+  lines.push(`<span style="color:#717a90">Prototype. Covers are drawn from numbers, and every song is made up.</span>`);
+  return lines.map((l) => `<p>${l}</p>`).join("");
+}
+
+function render() {
+  const app = document.getElementById("app");
+  app.dataset.theme = S.theme;
+  app.dataset.motion = S.motion;
+  app.className = `app ${S.width >= 1100 ? "w-wide" : S.width >= 700 ? "w-mid" : "w-narrow"}`;
+  app.style.width = `${S.width}px`;
+  const focusId = document.activeElement?.id;
+  document.getElementById("chrome").innerHTML = chrome();
+  app.innerHTML = `${header()}<div class="page"><aside class="col-members">${sourceCards()}</aside><main class="col-main">${stageCard()}<div class="card queuebar">${icon("link")}Queue bar: #147's design</div></main><aside class="col-audio">${yourAudio()}</aside></div>${toasts()}`;
+  document.getElementById("caption").innerHTML = caption();
+  if (focusId) document.getElementById(focusId)?.focus();
+  // A seat is fresh for one render: it grows in, or with reduced motion it keeps an outline for 1.5 s.
+  if (S.fresh.size) {
+    const keep = new Set(S.fresh);
+    S.fresh.clear();
+    if (S.motion === "reduce") setTimeout(() => { for (const k of keep) document.querySelector(`[data-seat="${k}"]`)?.classList.remove("flash"); }, 1500);
+  }
+}
+
+// The tour drives the page for the recording. ?tour=1 starts it.
+async function tour() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  S.design = "A"; S.viewer = "bo"; S.mode = "open"; S.seats = [{ m: "ada", src: "share" }]; S.sharing = { ada: true, bo: true, cy: true, dee: false, eve: false }; S.toasts = []; render();
+  await wait(1400); setMode("multi", "host");
+  await wait(2200); runToast(S.toasts.find((t) => t.action)?.id);
+  await wait(1800); friendStarts();
+  await wait(1800); join("dee", "queue");
+  await wait(2200); leave("eve");
+  await wait(2000); leave("bo");
+  await wait(1800); join("bo", "share");
+  await wait(1800); setMode("open", "host");
+  await wait(2200);
+}
+window.tour = tour;
+Object.assign(window, { S, render, scenario, join, leave, setMode, setListening, friendStarts, friendLeaves, hostTakesOff, dismiss });
+scenario("2");
+if (location.search.includes("tour=1")) tour();
+</script>
+</body>
+</html>
