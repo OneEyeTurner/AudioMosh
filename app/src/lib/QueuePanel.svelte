@@ -3,6 +3,8 @@
   import { findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
   import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
+  import { effectsLabel, effectsWords, playMs } from "./effects";
+  import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
   import LinkBox from "./LinkBox.svelte";
 
@@ -20,6 +22,12 @@
     pressed.set(q.id, { repeat, at: now });
     void store.intent({ kind: "setRepeat", id: q.id, repeat });
   }
+
+  /** The entry whose effects panel is open. One at a time. */
+  let fxFor = $state<number | null>(null);
+  $effect(() => {
+    if (fxFor !== null && !v.queue.some((e) => e.id === fxFor && (e.owner === v.me || v.me === v.host))) fxFor = null;
+  });
 
   function remove(id: number) {
     void store.intent({ kind: "removeQueued", id });
@@ -49,23 +57,28 @@
         <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
           <span class="n num" aria-hidden="true">{i + 1}</span>
           <span class="text">
-            <span class="title trunc"><bdi>{q.title}</bdi>{#if q.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(q.repeat)}</span>{/if}</span>
+            <span class="title trunc"><bdi>{q.title}</bdi>{#if q.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(q.repeat)}</span>{/if}{#if effectsLabel(q.effects)}<span class="sr-only">, {effectsWords(q.effects)}</span>{/if}</span>
             <span class="owner muted trunc"><bdi>{owner?.name ?? "A member who left"}</bdi>{#if q.owner === v.me}{" (you)"}{/if}</span>
           </span>
           {#if current}<span class="chip chip-you" data-testid="queue-current">On stage</span>{/if}
           {#if q.repeat.kind !== "off"}<span class="chip rep" data-testid={`queue-repeat-${q.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(q.repeat)}</span>{/if}
-          <span class="num muted dur">{fmtDuration(q.durationMs)}</span>
+          {#if effectsLabel(q.effects)}<span class="chip rep fxchip" data-testid={`queue-effects-${q.id}`} aria-hidden="true" title={effectsLabel(q.effects)}><Icon name="sliders" size={11} /><span class="trunc">{effectsLabel(q.effects)}</span></span>{/if}
+          <span class="num muted dur">{fmtDuration(q.durationMs === null ? null : playMs(q.durationMs, q.effects))}</span>
           {#if q.owner === v.me || v.me === v.host}
             <!-- The count buttons stay put and only say when they are unavailable, so a press or a
                  play that runs the count out never drops keyboard focus. -->
             <span class="tools" role="group" aria-label={`Change ${q.title}`}>
               <button class="icon-btn" data-testid={`queue-fewer-${q.id}`} aria-label={`Play ${q.title} one time fewer`} title="One play fewer" aria-disabled={!canDropPlay(q.repeat)} onclick={() => press(q, canDropPlay, oneFewer)}><Icon name="minus" /></button>
               <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
+              <button class="icon-btn" data-testid={`queue-fx-${q.id}`} aria-label={`Effects for ${q.title}`} aria-expanded={fxFor === q.id} aria-controls={`queue-fx-panel-${q.id}`} title="Effects" onclick={() => (fxFor = fxFor === q.id ? null : q.id)}><Icon name="sliders" /></button>
               <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => press(q, () => true, toggleLoop)}><Icon name="repeat" /></button>
               <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
             </span>
           {:else}
             <span class="icon-btn spacer" aria-hidden="true"></span>
+          {/if}
+          {#if fxFor === q.id}
+            <EffectsPanel id={q.id} effects={q.effects} title={q.title} panelId={`queue-fx-panel-${q.id}`} testid={`queue-fx-panel-${q.id}`} />
           {/if}
         </li>
       {/each}
@@ -85,7 +98,9 @@
   .actions { display: flex; gap: 8px; margin-left: auto; }
   .count { margin-left: 8px; padding: 0 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); letter-spacing: 0; }
   .queue { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 460px); overflow: auto; }
-  .queue li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+  .queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+  /* A preset's name fits whole. A long custom label ends in an ellipsis; its title shows it all. */
+  .fxchip { max-width: 22ch; min-width: 0; }
   .queue li.current { background: var(--live-soft); }
   .queue li.current::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--live); }
   .n { color: var(--muted); width: 2ch; text-align: right; flex: none; }
