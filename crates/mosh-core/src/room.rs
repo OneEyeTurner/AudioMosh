@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::wire::{
     MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_REPEAT, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS,
@@ -46,11 +47,42 @@ pub struct Member {
     /// Set, on the host's clock, while the member's connection is down. A member that reconnects
     /// before then keeps its place. [`tick`] removes it after.
     pub away_until: Option<u64>,
+    /// The alien the room shows for this member, from its `Hello` and its `SetAvatar` intents.
+    pub avatar: Avatar,
 }
 
 impl Member {
     pub fn is_away(&self) -> bool {
         self.away_until.is_some()
+    }
+}
+
+/// What a member brings to the room about itself: the name it asks for and its alien.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub avatar: Avatar,
+}
+
+impl Profile {
+    pub fn new(name: impl Into<String>, avatar: Avatar) -> Profile {
+        Profile {
+            name: name.into(),
+            avatar,
+        }
+    }
+}
+
+/// A name with the default alien, for a member that chose none, such as the `mosh` CLI.
+impl From<String> for Profile {
+    fn from(name: String) -> Profile {
+        Profile::new(name, Avatar::default())
+    }
+}
+
+impl From<&str> for Profile {
+    fn from(name: &str) -> Profile {
+        Profile::new(name, Avatar::default())
     }
 }
 
@@ -184,6 +216,8 @@ pub enum Intent {
     },
     /// Host only: who takes over when the host leaves. `None` means the member who joined first.
     SetHeir(Option<MemberIdx>),
+    /// The sender's new alien. The host paces these (see [`crate::avatar::Pace`]).
+    SetAvatar(Avatar),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -263,14 +297,15 @@ fn transact<R>(
     }
 }
 
-/// Adds `peer`, or renames it and updates its address when it is a member already. A member that
-/// was away is back.
+/// Adds `peer`, or renames it and updates its address and avatar when it is a member already. A
+/// member that was away is back.
 pub fn join(
     state: &mut RoomState,
     peer: PeerId,
-    name: String,
+    profile: Profile,
     addr: PeerAddr,
 ) -> Result<MemberIdx, Reject> {
+    let Profile { name, avatar } = profile;
     let name = name.trim();
     if !valid_name(name) {
         return Err(Reject::BadName);
@@ -288,6 +323,7 @@ pub fn join(
             m.name = name.to_owned();
             m.addr = addr;
             m.away_until = None;
+            m.avatar = avatar;
             // A member back from away can be picked for an empty stage again.
             repair(s);
             return Ok(idx);
@@ -309,6 +345,7 @@ pub fn join(
                 joined: s.next_join,
                 addr,
                 away_until: None,
+                avatar,
             },
         );
         s.next_join = s.next_join.saturating_add(1);
@@ -565,6 +602,7 @@ pub fn apply(
                 }
                 s.heir = heir;
             }
+            Intent::SetAvatar(avatar) => member.avatar = avatar,
         }
         repair(s);
         Ok(())
@@ -807,7 +845,7 @@ mod tests {
     fn room(n: u8) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..n {
-            join(&mut s, peer(i), format!("m{i}"), PeerAddr::default()).unwrap();
+            join(&mut s, peer(i), format!("m{i}").into(), PeerAddr::default()).unwrap();
         }
         s
     }
@@ -878,6 +916,61 @@ mod tests {
     }
 
     #[test]
+    fn a_member_brings_its_avatar_and_changes_only_its_own() {
+        let green = Avatar::default();
+        let odd = Avatar::random([3; 8]);
+        let mut s = RoomState::default();
+        join(
+            &mut s,
+            peer(0),
+            Profile::new("ann", odd),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        join(&mut s, peer(1), "bo".into(), PeerAddr::default()).unwrap();
+        assert_eq!(s.members[&MemberIdx(0)].avatar, odd);
+        assert_eq!(
+            s.members[&MemberIdx(1)].avatar,
+            green,
+            "a name alone brings the default"
+        );
+
+        let epoch = s.epoch;
+        let wild = Avatar::random([200; 8]);
+        go(&mut s, 1, Intent::SetAvatar(wild)).unwrap();
+        assert_eq!(s.members[&MemberIdx(1)].avatar, wild);
+        assert_eq!(s.members[&MemberIdx(0)].avatar, odd);
+        assert_eq!(s.epoch, epoch + 1);
+        // The same avatar again changes nothing.
+        go(&mut s, 1, Intent::SetAvatar(wild)).unwrap();
+        assert_eq!(s.epoch, epoch + 1);
+        assert_eq!(
+            go(&mut s, 7, Intent::SetAvatar(wild)),
+            Err(Reject::NotInRoom)
+        );
+
+        // A member that comes back brings the avatar it has now, and keeps its index.
+        away(&mut s, MemberIdx(1), 99);
+        let again = join(
+            &mut s,
+            peer(1),
+            Profile::new("bo", green),
+            PeerAddr::default(),
+        );
+        assert_eq!(again, Ok(MemberIdx(1)));
+        assert_eq!(s.members[&MemberIdx(1)].avatar, green);
+        // A refused join changes no avatar.
+        let taken = join(
+            &mut s,
+            peer(1),
+            Profile::new("ann", odd),
+            PeerAddr::default(),
+        );
+        assert_eq!(taken, Err(Reject::NameTaken));
+        assert_eq!(s.members[&MemberIdx(1)].avatar, green);
+    }
+
+    #[test]
     fn join_name_rules() {
         let mut s = RoomState::default();
         assert_eq!(
@@ -893,13 +986,13 @@ mod tests {
             );
         }
         // 32 chars of 4 bytes each is fine: chars are counted, not bytes.
-        assert!(join(&mut s, peer(1), "😀".repeat(32), PeerAddr::default()).is_ok());
+        assert!(join(&mut s, peer(1), "😀".repeat(32).into(), PeerAddr::default()).is_ok());
         assert_eq!(
-            join(&mut s, peer(2), "😀".repeat(33), PeerAddr::default()),
+            join(&mut s, peer(2), "😀".repeat(33).into(), PeerAddr::default()),
             Err(Reject::BadName)
         );
         assert_eq!(
-            join(&mut s, peer(0), String::new(), PeerAddr::default()),
+            join(&mut s, peer(0), String::new().into(), PeerAddr::default()),
             Err(Reject::BadName)
         );
     }
@@ -2169,6 +2262,7 @@ mod tests {
             (0u32..6, 0u32..3).prop_map(|(id, play)| Intent::TrackEnded { id, play }),
             (0u32..6, arb_repeat()).prop_map(|(id, repeat)| Intent::SetRepeat { id, repeat }),
             proptest::option::of((0u8..5).prop_map(MemberIdx)).prop_map(Intent::SetHeir),
+            any::<[u8; 8]>().prop_map(|r| Intent::SetAvatar(Avatar::random(r))),
         ]
     }
 
@@ -2202,7 +2296,7 @@ mod tests {
                     _ => None,
                 };
                 let ok = match op {
-                    Op::Join(p, n) => join(&mut s, peer(p), n, PeerAddr::default()).is_ok(),
+                    Op::Join(p, n) => join(&mut s, peer(p), n.into(), PeerAddr::default()).is_ok(),
                     Op::Leave(m) => { leave(&mut s, MemberIdx(m)); true }
                     Op::Apply(m, i) => apply(&mut s, MemberIdx(m), i, now).is_ok(),
                     Op::Tick => { tick(&mut s, now); true }

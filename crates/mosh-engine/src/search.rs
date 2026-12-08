@@ -11,7 +11,7 @@ use iroh::Endpoint;
 use iroh::endpoint::Accepting;
 use mosh_core::ids::{MemberIdx, PeerId};
 use mosh_core::migrate::{Answer, DIAL_MS, Search, accepts};
-use mosh_core::room::{Reject, RoomState};
+use mosh_core::room::{Profile, Reject, RoomState};
 use mosh_core::wire::HostMsg;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -43,7 +43,8 @@ pub(crate) enum Found {
 
 pub(crate) struct Searcher<'a> {
     pub endpoint: &'a Endpoint,
-    pub name: &'a str,
+    /// What this member says about itself in each `Hello`.
+    pub me_as: &'a Profile,
     pub me: MemberIdx,
     pub trusted: &'a RoomState,
     /// The host handed the room on: the search starts with the new host, and only says it is
@@ -100,10 +101,10 @@ impl Searcher<'_> {
                     continue;
                 };
                 dialing.insert(who);
-                let (endpoint, name) = (self.endpoint.clone(), self.name.to_owned());
+                let (endpoint, me) = (self.endpoint.clone(), self.me_as.clone());
                 dials.0.spawn(async move {
                     // Members come back on their keys: no invite.
-                    let dialed = guest::dial(&endpoint, at, ON_KEY, name, DIAL, None);
+                    let dialed = guest::dial(&endpoint, at, ON_KEY, me, DIAL, None);
                     let r = tokio::time::timeout(DIAL, dialed).await;
                     (who, r.unwrap_or_else(|_| Err(anyhow!("timed out"))))
                 });

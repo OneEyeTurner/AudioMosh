@@ -9,13 +9,14 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
+use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
 use crate::playing::{self, Playing};
 use crate::room::{Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/9";
+pub const ALPN: &[u8] = b"audiomosh/10";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -72,12 +73,13 @@ pub enum WireError {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GuestMsg {
-    /// The invite token from the ticket, which the host checks in constant time, and where the
-    /// sender can be reached if it becomes the host.
+    /// The invite token from the ticket, which the host checks in constant time, where the
+    /// sender can be reached if it becomes the host, and its alien, which decoding checks.
     Hello {
         invite: InviteToken,
         name: String,
         addr: PeerAddr,
+        avatar: Avatar,
     },
     Intent(Intent),
     Subscribe(Vec<StreamKey>),
@@ -581,6 +583,7 @@ mod tests {
                 invite: invite(),
                 name: "ann".into(),
                 addr: relay(),
+                avatar: Avatar::random([200; 8]),
             },
             GuestMsg::Intent(Intent::SetHeir(Some(MemberIdx(2)))),
             GuestMsg::Intent(Intent::SetHeir(None)),
@@ -606,6 +609,7 @@ mod tests {
                 id: 3,
                 repeat: Repeat::Times(MAX_REPEAT),
             }),
+            GuestMsg::Intent(Intent::SetAvatar(Avatar::random([9; 8]))),
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
             GuestMsg::Probe,
@@ -760,6 +764,7 @@ mod tests {
             invite: invite(),
             name: "ann".into(),
             addr,
+            avatar: Avatar::default(),
         };
         let mut wide = relay();
         wide.direct = vec![wide.direct[0]; MAX_DIRECT_ADDRS + 1];
@@ -819,6 +824,65 @@ mod tests {
         flipped(&HostMsg::Playing(key(0, 0), Some(paused)));
     }
 
+    /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.
+    fn with_avatar_bytes<T: Message>(msg: &T, from: Avatar, to: [u8; 8]) -> Vec<u8> {
+        let body = postcard::to_stdvec(msg).unwrap();
+        let from = from.to_bytes();
+        let at = body
+            .windows(8)
+            .position(|w| w == from)
+            .expect("the avatar is in the body");
+        let mut body = body;
+        body[at..at + 8].copy_from_slice(&to);
+        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(&body);
+        frame
+    }
+
+    #[test]
+    fn a_bad_avatar_fails_the_frame_it_came_in() {
+        // Distinctive bytes, so the search above finds the avatar and nothing else.
+        let marked = Avatar::from_bytes([5, 3, 4, 5, 5, 4, 11, 9]).unwrap();
+        let hello = GuestMsg::Hello {
+            invite: invite(),
+            name: "ann".into(),
+            addr: PeerAddr::default(),
+            avatar: marked,
+        };
+        let set = GuestMsg::Intent(Intent::SetAvatar(marked));
+        let mut state = sample_state();
+        state.members.get_mut(&MemberIdx(1)).unwrap().avatar = marked;
+        let welcome = HostMsg::Welcome {
+            you: MemberIdx(1),
+            state,
+        };
+        for field in 0..8 {
+            let mut bad = marked.to_bytes();
+            bad[field] = u8::MAX;
+            for frame in [
+                with_avatar_bytes(&hello, marked, bad),
+                with_avatar_bytes(&set, marked, bad),
+            ] {
+                let mut d = FrameDecoder::<GuestMsg>::new();
+                d.push(&frame);
+                assert!(
+                    matches!(d.next_msg(), Err(WireError::Decode(_))),
+                    "field {field}"
+                );
+            }
+            let mut d = FrameDecoder::<HostMsg>::new();
+            d.push(&with_avatar_bytes(&welcome, marked, bad));
+            assert!(
+                matches!(d.next_msg(), Err(WireError::Decode(_))),
+                "field {field}"
+            );
+        }
+        // The same frames with the avatar intact decode.
+        let mut d = FrameDecoder::<GuestMsg>::new();
+        d.push(&with_avatar_bytes(&hello, marked, marked.to_bytes()));
+        assert_eq!(d.next_msg(), Ok(Some(hello)));
+    }
+
     #[test]
     fn over_limit_room_states_are_rejected() {
         let member = |name: &str| Member {
@@ -829,6 +893,7 @@ mod tests {
             joined: 0,
             addr: PeerAddr::default(),
             away_until: None,
+            avatar: Avatar::default(),
         };
         let mut s = sample_state();
         for i in 2..=16 {
@@ -996,6 +1061,7 @@ mod tests {
                 },
                 // Every guest is away; the host must not be.
                 away_until: (m != 0).then_some(u64::MAX),
+                avatar: Avatar::random([u8::MAX; 8]),
             };
             s.members.insert(MemberIdx(m), member);
         }
