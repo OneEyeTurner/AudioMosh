@@ -154,7 +154,7 @@
     await shown("ELECTED_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode + " bar=" + !!q("stage-bar") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
     await click("vote-0-0");
     await onStage("ada");
-    // The app's own live share: "Your audio" marks it On stage, and the stage card has no bar for it.
+    // The app's own live share: "Your audio" marks it On stage, and the stage bar leaves out its label and song.
     await shown("ELECTED_ME owner=" + owner() + " bar=" + !!q("stage-bar") + " barSong=" + (q("stage-song")?.textContent.trim() ?? "none") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none") + " note=" + (q("my-stage-note-0")?.textContent.trim() ?? "none"));
     // The guest's track is the only one queued, so it takes the stage.
     await click("mode-queue");
