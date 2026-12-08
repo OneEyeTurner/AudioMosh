@@ -63,14 +63,10 @@ export function claimLabel(c: Claim): string {
   return "Share audio to take the stage";
 }
 
-/** The tracks the queue panel lists. Queue mode plays one queue for the room, so the panel lists
- * it all. In any other mode a queue is its owner's own (Open plays it while they hold the stage),
- * so the panel lists mine, and each friend's card shows theirs (`queueRow`). */
 export function panelTracks<T extends { owner: number }>(v: { me: number; mode: { kind: string }; queue: T[] }): T[] {
   return v.mode.kind === "queue" ? v.queue : v.queue.filter((q) => q.owner === v.me);
 }
 
-/** The queue panel's line, or `null` in Queue mode. Elected and Round robin play no queue. */
 export function panelNote(v: SpotView): string | null {
   if (v.mode.kind === "queue") return null;
   const mine = v.queue.some((q) => q.owner === v.me);
@@ -78,14 +74,11 @@ export function panelNote(v: SpotView): string | null {
   return mine ? "This mode plays no queue. Your tracks wait for Queue or Open mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it.";
 }
 
-/** A member's queue as a row on their card: its count and the track it plays first. Only in Open
- * mode, the one mode where a member's own queue takes the stage, and only while its source is
- * unpublished: on stage the queue is a source like any other. */
 export interface QueueRow { label: string; next: string }
 
 export function queueRow(v: SpotView, member: number): QueueRow | null {
-  if (v.mode.kind !== "open") return null;
-  if (v.members.find((m) => m.idx === member)?.sources.some((s) => s.id === QUEUE_SOURCE)) return null;
+  const published = v.members.find((m) => m.idx === member)?.sources.some((s) => s.id === QUEUE_SOURCE);
+  if (v.mode.kind !== "open" || published) return null;
   const tracks = v.queue.filter((q) => q.owner === member);
   if (!tracks.length) return null;
   const n = tracks.length === 1 ? "1 track" : `${tracks.length} tracks`;

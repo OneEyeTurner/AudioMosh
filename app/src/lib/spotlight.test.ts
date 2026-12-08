@@ -64,8 +64,6 @@ test("Take the stage uses my live share, else my queue, else opens the Share she
   assert.equal(claimLabel(sheet), "Share audio to take the stage");
 });
 
-// The owner, on 2026-12-08: "Unless we are on the queue mode that shares a queue for the room, the
-// queue should be PERSONAL and act as the playing table for the person when they take stage."
 test("outside Queue mode the queue panel lists only my tracks", () => {
   const ids = (v) => panelTracks(v).map((q) => q.id);
   assert.deepEqual(ids(view()), [8, 9], "Open: a friend's track is theirs, not mine");
@@ -79,7 +77,6 @@ test("in Open mode each member's card shows their waiting queue: its count and n
   assert.deepEqual(queueRow(view(), 1), { label: "Your queue, 2 tracks", next: "Night Drive" });
   assert.deepEqual(queueRow(view(), 2), { label: "Queue, 1 track", next: "That's So True" });
   assert.equal(queueRow(view({ queue: [{ id: 7, owner: 2, title: "That's So True" }] }), 1), null, "my queue is empty");
-  // On stage the queue's source is published, and the card lists it like any other source.
   const theirsLive = view({ members: [{ idx: 1, sources: [] }, { idx: 2, sources: [{ id: 0, label: "Tone" }, { id: Q, label: "That's So True" }] }] });
   assert.equal(queueRow(theirsLive, 2), null, "a published queue is a source row already");
   for (const kind of ["elected", "roundRobin", "queue"]) {

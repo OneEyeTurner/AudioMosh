@@ -1,6 +1,5 @@
-// The app joins a `mosh host --publish tone:440 --queue <a WAV>` room. MOSH_E2E_OUTPUT records what it plays.
-// verify.sh replaces __TICKET__ in a private copy that it deletes after the run, and __TRACK__ with
-// the path of a generated WAV the app queues.
+// The app joins a `mosh host --publish tone:440` room. MOSH_E2E_OUTPUT records what it plays.
+// verify.sh replaces __TICKET__ in a private copy that it deletes after the run.
 (async () => {
   try {
     await wait("name-input");
@@ -25,9 +24,6 @@
     const toasts = () => [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.textContent.trim());
     for (let i = 0; i < 50 && !toasts().some((t) => t.includes("host")); i++) await sleep(100);
     await report("MODE_REFUSED toasts=" + toasts().join("|") + " mode=" + q("room-mode").dataset.mode);
-    // The host queued a track, and the app queues one, in Open mode. Each queue is its owner's own:
-    // the app's panel lists only the app's track, and the host's waits on the host's card, with its
-    // count and next track. b-room shows both.
     const failed = await invoke("enqueue_files", { paths: ["__TRACK__"] });
     const owners = async () => new Set((await invoke("current_room")).room.queue.map((e) => e.owner));
     for (let i = 0; i < 50 && (await owners()).size < 2; i++) await sleep(100);

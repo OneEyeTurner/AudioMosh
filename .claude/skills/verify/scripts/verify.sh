@@ -368,7 +368,6 @@ PY
 run_app_joins() {
   say "--- B: mosh hosts and publishes, app joins and records"
   local log=$OUT/b-app.log; : >"$log"
-  # A track each queues in Open mode. Neither takes the stage, so neither plays.
   python3 - "$OUT/b-host-track.wav" "$OUT/b-my-track.wav" <<'PY'
 import sys, wave, numpy as np
 x = (0.5 * np.sin(2 * np.pi * 392 * np.arange(48000 * 10) / 48000) * 32767).astype("<i2")

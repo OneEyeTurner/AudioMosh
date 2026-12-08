@@ -5,12 +5,10 @@
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
-  /** `next`: the first track of a queue that waits off stage. */
   let { member, source, next }: { member: MemberView; source: SourceView; next?: string } = $props();
 
   const view = $derived(store.view!);
   const mine = $derived(member.idx === view.me);
-  // A queue that waits is not published, so nobody can hear it yet.
   const published = $derived(member.sources.some((s) => s.id === source.id));
   const onStage = $derived(sameKey(view.stage, member.idx, source.id));
   const myVote = $derived(view.members.find((m) => m.idx === view.me)?.vote);

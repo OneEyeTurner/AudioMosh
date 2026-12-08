@@ -38,8 +38,6 @@
     await wait("member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
-    // The guest's own queue on stage: the app's tone waits, and the guest's card lists the track on
-    // stage. The queue is the guest's own, so the app's panel lists only the app's tracks: none.
     const card = () => q("source-1-255");
     for (let i = 0; i < 50 && !card()?.classList.contains("stage"); i++) await sleep(100);
     // The app records the stage, so its card plays once the guest's first packets arrive.

@@ -106,9 +106,6 @@
     await sleep(5000);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, tx: st.packetsSent, underruns: st.underruns }));
-    // Outside Queue mode each queue is its owner's own. In Open mode the guest's track waits on the
-    // guest's card, with its count and next track and no stage button, and the app's panel lists
-    // only the app's own tracks: none.
     const text = (id) => q(id)?.textContent.trim() ?? "none";
     const queueSeen = () => "row=" + (q("source-1-255")?.querySelector(".label")?.textContent.trim() ?? "none") + " next=" + text("source-next-1-255") +
       " stage=" + !!q("stage-1-255") + " panel=" + document.querySelectorAll('[data-testid^="queue-entry-"]').length + " note=" + text("queue-note");
@@ -157,14 +154,12 @@
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     await zoom(1);
     await click("listen-mix");
-    // The guest's queue is not published, so nobody hears it yet and its row has no volume.
     await shown("MIX row=" + !!q("source-1-0")?.querySelector('[data-testid="volume-1-0"]') + " queue=" + !!q("volume-1-255"));
     await click("listen-stage");
     // The host's vote moves the stage to the guest's tone, then back to its own.
     await click("mode-elected");
     await click("vote-1-0");
     await onStage("guest");
-    // Elected plays no queue, so the guest's card shows none.
     await shown("ELECTED_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode + " bar=" + !!q("stage-bar") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none") + " " + queueSeen());
     await click("vote-0-0");
     await onStage("ada");

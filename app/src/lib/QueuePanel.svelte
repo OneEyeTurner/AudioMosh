@@ -14,10 +14,9 @@
   const live = $derived(v.mode.kind === "queue");
   // In Open mode each member's queue is their own and plays while it holds the stage.
   const open = $derived(v.mode.kind === "open");
-  // Outside Queue mode the panel lists only my tracks, and Skip ends only one of them.
   const tracks = $derived(panelTracks(v));
   const note = $derived(panelNote(v));
-  const playing = $derived(tracks.find((q) => q.id === currentTrack(v))?.id ?? null);
+  const playingHere = $derived(tracks.find((q) => q.id === currentTrack(v))?.id ?? null);
   const myTurn = $derived(myQueueOnStage(v));
   let title: HTMLHeadingElement;
 
@@ -52,7 +51,7 @@
         <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
       {/if}
       <LibraryButton />
-      <button class="btn btn-sm" data-testid="queue-skip" disabled={playing === null} onclick={() => { if (playing !== null) void store.intent({ kind: "skip", id: playing }); }}><Icon name="skip" size={14} />Skip</button>
+      <button class="btn btn-sm" data-testid="queue-skip" disabled={playingHere === null} onclick={() => { if (playingHere !== null) void store.intent({ kind: "skip", id: playingHere }); }}><Icon name="skip" size={14} />Skip</button>
       <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
         {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}
       </button>
@@ -66,7 +65,7 @@
     <ol class="queue" aria-label="Queued tracks">
       {#each tracks as q, i (q.id)}
         {@const owner = findMember(v, q.owner)}
-        {@const current = q.id === playing}
+        {@const current = q.id === playingHere}
         <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
           <span class="n num" aria-hidden="true">{i + 1}</span>
           <span class="text">
