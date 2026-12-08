@@ -23,7 +23,8 @@ pub enum Owner {
     Is(String),
     /// No player has the name: it quit.
     Gone,
-    /// The OS did not answer. The player may still be there.
+    /// The OS did not answer. The player may still be there. macOS always answers.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
     NoAnswer,
 }
 
