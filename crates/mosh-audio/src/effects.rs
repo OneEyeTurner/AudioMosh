@@ -1,11 +1,14 @@
 //! Effects on a queued track, run by its owner's queue playback thread between `FileSource::read`
 //! and `Sender::push`, so the room hears them through the same stream. Never in an audio callback.
 //!
-//! The chain is speed, then bass boost, then reverb, then a limiter:
-//! - Speed is a `rubato` resample: the thread reads the decoder faster or slower and resamples to
-//!   48 kHz, so the pitch moves with the speed. 125 % is nightcore, about four semitones up.
-//!   `rubato` fixes a resampler's anti-alias filter from the ratio it is built with, so each speed
-//!   gets a resampler of its own, primed with the input just played and crossfaded in over a frame.
+//! The chain is speed and pitch, then bass boost, then reverb, then a limiter:
+//! - Speed reads the decoder faster or slower. With the pitch moving along (`pitch: None`) it is a
+//!   `rubato` resample, as on a record: 125 % is nightcore, about four semitones up. `rubato`
+//!   fixes a resampler's anti-alias filter from the ratio it is built with, so each speed gets a
+//!   resampler of its own. With the pitch apart (`pitch: Some(semitones)`) it is an `audio-stretch`
+//!   time-stretch, which keeps the pitch at any speed and moves it by the semitones. Each way keeps
+//!   its own place in the track, and a change of way starts the new one where the old one plays,
+//!   primed with the input around there, and crossfades to it over a frame.
 //! - Bass boost is an RBJ low shelf at 150 Hz with S = 1: the full gain at 60 Hz within 0.4 dB,
 //!   and 1 kHz within 0.05 dB of untouched.
 //! - Reverb is Freeverb (Jezar's public domain design): 8 combs and 4 allpasses per channel, its
@@ -16,6 +19,7 @@
 //!
 //! A chain with every effect off passes audio through bit for bit.
 
+use audio_stretch::{AudioInput, AudioOutput, Stretch};
 use mosh_core::room::Effects;
 use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, SAMPLE_RATE};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
@@ -28,8 +32,14 @@ use crate::resample::SINC;
 const SHELF_HZ: f32 = 150.0;
 /// A resampler plays one speed for its whole life: its filter is cut for that ratio.
 const RATIO_SPAN: f64 = 1.0;
-/// Input frames kept to prime a new resampler, more than one call at the fastest speed reads.
-const HISTORY: usize = 4 * FRAME_SAMPLES;
+/// How far a resampler plays behind the last input frame it read: half its sinc filter.
+const RESAMPLE_LAG: i64 = SINC.sinc_len as i64 / 2;
+/// Input frames kept behind where the track is read, for a new path to start from where the room
+/// is: more than a stretcher at 200 % plays behind what it read (8640 frames), plus what a
+/// resampler is primed with.
+const KEEP: usize = 16_384;
+/// Played input is let go of this many frames at a time.
+const FORGET: usize = 4096;
 /// No sample leaves a chain with bass boost or reverb on louder than this. Speed alone moves
 /// samples and adds no gain, so the limiter stays out of it.
 const CEILING: f32 = 0.9;
@@ -222,81 +232,271 @@ impl Limiter {
     }
 }
 
-/// How the track reaches the output: as it is at 100 %, else through a resampler for the speed.
-enum Path {
+/// What plays the track's samples out: as they are, resampled for a speed, or time-stretched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// Speed 100 and the track's own pitch.
+    Direct,
+    /// A speed with the pitch moving along, as on a record.
+    Resample(u16),
+    /// A speed and a pitch apart.
+    Stretch,
+}
+
+impl Way {
+    fn of(fx: Effects) -> Self {
+        match fx.pitch {
+            None | Some(0) if fx.speed == 100 => Self::Direct,
+            None => Self::Resample(fx.speed),
+            Some(_) => Self::Stretch,
+        }
+    }
+}
+
+/// The decoded track around where it plays: frames from `base` on, interleaved. Positions are
+/// frames from the start of the track, and the track is silent before its start and after its end.
+struct Input {
+    buf: Vec<f32>,
+    base: i64,
+    ended: bool,
+}
+
+impl Input {
+    /// The frame after the last one read.
+    fn end(&self) -> i64 {
+        self.base + (self.buf.len() / CHANNELS) as i64
+    }
+
+    /// Reads until frame `upto` is in, or the track ends.
+    fn fill(&mut self, upto: i64, read: &mut dyn FnMut(&mut Vec<f32>) -> usize) {
+        while !self.ended && self.end() < upto {
+            if read(&mut self.buf) == 0 {
+                self.ended = true;
+            }
+        }
+    }
+
+    /// Sets `out` to the `n` frames from `from`.
+    fn copy(&self, from: i64, n: usize, out: &mut Vec<f32>) {
+        out.clear();
+        out.resize(n * CHANNELS, 0.0);
+        let lo = from.max(self.base);
+        let hi = (from + n as i64).min(self.end());
+        if lo < hi {
+            let (src, dst) = ((lo - self.base) as usize, (lo - from) as usize);
+            let len = (hi - lo) as usize;
+            out[dst * CHANNELS..(dst + len) * CHANNELS]
+                .copy_from_slice(&self.buf[src * CHANNELS..(src + len) * CHANNELS]);
+        }
+    }
+
+    /// Lets go of the frames before `frame`, [`FORGET`] or more at a time.
+    fn forget(&mut self, frame: i64) {
+        let n = (frame - self.base).max(0) as usize;
+        if n >= FORGET {
+            let n = n.min(self.buf.len() / CHANNELS);
+            self.buf.drain(..n * CHANNELS);
+            self.base += n as i64;
+        }
+    }
+}
+
+/// Interleaved frames as the stretcher reads and writes them.
+struct Frames<'a>(&'a [f32]);
+struct FramesMut<'a>(&'a mut [f32]);
+
+impl AudioInput<f32> for Frames<'_> {
+    fn channels(&self) -> usize {
+        CHANNELS
+    }
+    fn sample(&self, channel: usize, index: usize) -> f32 {
+        self.0[index * CHANNELS + channel]
+    }
+}
+
+impl AudioOutput<f32> for FramesMut<'_> {
+    fn channels(&self) -> usize {
+        CHANNELS
+    }
+    fn sample(&self, channel: usize, index: usize) -> f32 {
+        self.0[index * CHANNELS + channel]
+    }
+    fn set_sample(&mut self, channel: usize, index: usize, value: f32) {
+        self.0[index * CHANNELS + channel] = value;
+    }
+}
+
+enum Kind {
     Direct,
     Resampled(Box<Async<f32>>),
+    Stretched {
+        stretch: Box<Stretch>,
+        pitch: i8,
+        /// Hundredths of an input frame owed to the next frame, at speeds 960 frames do not
+        /// divide evenly.
+        carry: u32,
+    },
+}
+
+/// One way through, with its own place in the track.
+struct Path {
+    way: Way,
+    kind: Kind,
+    speed: u16,
+    /// The next input frame it reads.
+    cursor: i64,
 }
 
 impl Path {
-    /// A path for `speed`. A resampler is primed with `history`, the input just played, so its
-    /// first frame continues the track instead of fading in from silence.
-    fn new(speed: u16, history: &[f32]) -> Self {
-        if speed == 100 {
-            return Self::Direct;
+    /// A path for `fx` whose first frame plays the track from frame `at`. A resampler or a
+    /// stretcher is primed with the input around `at`, so the path continues the track where
+    /// the one before it is, instead of fading in from silence or a moment off.
+    fn new(
+        fx: Effects,
+        at: i64,
+        input: &mut Input,
+        read: &mut dyn FnMut(&mut Vec<f32>) -> usize,
+        scratch: &mut Vec<f32>,
+    ) -> Self {
+        let way = Way::of(fx);
+        let (kind, cursor) = match way {
+            Way::Direct => (Kind::Direct, at),
+            Way::Resample(speed) => {
+                let mut r = Async::<f32>::new_sinc(
+                    ratio(speed),
+                    RATIO_SPAN,
+                    &SINC,
+                    FRAME_SAMPLES,
+                    CHANNELS,
+                    FixedAsync::Output,
+                )
+                .expect("the shared sinc settings build for any speed in range");
+                // A resampler plays the frame half its filter back from the last one it read.
+                let to = at + RESAMPLE_LAG;
+                let need = r.input_frames_next();
+                input.fill(to, read);
+                input.copy(to - need as i64, need, scratch);
+                render_resampled(&mut r, scratch, &mut vec![0.0; FRAME_LEN]);
+                (Kind::Resampled(Box::new(r)), to)
+            }
+            Way::Stretch => {
+                let mut stretch = Box::new(Stretch::with_seed(1));
+                stretch.preset_default(CHANNELS, SAMPLE_RATE as f32, false);
+                let pitch = fx.pitch.unwrap_or(0);
+                stretch.set_transpose_semitones(f32::from(pitch), 0.0);
+                // The stretcher reads ahead of what it plays: its seek takes that much input from
+                // `at` on, and then plays from `at`.
+                let len = stretch.output_seek_length(rate(fx.speed));
+                input.fill(at + len as i64, read);
+                input.copy(at, len, scratch);
+                stretch.output_seek(&Frames(scratch), len);
+                let kind = Kind::Stretched {
+                    stretch,
+                    pitch,
+                    carry: 0,
+                };
+                (kind, at + len as i64)
+            }
+        };
+        Self {
+            way,
+            kind,
+            speed: fx.speed,
+            cursor,
         }
-        let r = Async::<f32>::new_sinc(
-            ratio(speed),
-            RATIO_SPAN,
-            &SINC,
-            FRAME_SAMPLES,
-            CHANNELS,
-            FixedAsync::Output,
-        )
-        .expect("the shared sinc settings build for any speed in range");
-        let mut path = Self::Resampled(Box::new(r));
-        let need = path.need();
-        let have = (history.len() / CHANNELS).min(need);
-        let mut input = vec![0.0; need * CHANNELS];
-        input[(need - have) * CHANNELS..]
-            .copy_from_slice(&history[history.len() - have * CHANNELS..]);
-        path.render(&input, &mut vec![0.0; FRAME_LEN]);
-        path
+    }
+
+    /// Whether it plays `fx` as they are now. A stretcher follows a new speed and pitch in place.
+    fn plays(&self, fx: Effects) -> bool {
+        self.way == Way::of(fx)
+    }
+
+    /// Takes a new speed and pitch in place: only a stretcher can.
+    fn follow(&mut self, fx: Effects) {
+        if let Kind::Stretched { stretch, pitch, .. } = &mut self.kind {
+            self.speed = fx.speed;
+            let p = fx.pitch.unwrap_or(0);
+            if *pitch != p {
+                stretch.set_transpose_semitones(f32::from(p), 0.0);
+                *pitch = p;
+            }
+        }
     }
 
     /// The input frames the next output frame takes.
     fn need(&self) -> usize {
-        match self {
-            Self::Direct => FRAME_SAMPLES,
-            Self::Resampled(r) => r.input_frames_next(),
-        }
-    }
-
-    /// One output frame from `input`, which holds exactly `need` frames.
-    fn render(&mut self, input: &[f32], out: &mut [f32]) {
-        match self {
-            Self::Direct => out.copy_from_slice(input),
-            Self::Resampled(r) => {
-                let input = InterleavedSlice::new(input, CHANNELS, input.len() / CHANNELS)
-                    .expect("input holds whole frames");
-                let mut output = InterleavedSlice::new_mut(out, CHANNELS, FRAME_SAMPLES)
-                    .expect("output holds one frame");
-                r.process_into_buffer(&input, &mut output, None)
-                    .expect("buffers sized by the resampler");
+        match &self.kind {
+            Kind::Direct => FRAME_SAMPLES,
+            Kind::Resampled(r) => r.input_frames_next(),
+            Kind::Stretched { carry, .. } => {
+                ((carry + FRAME_SAMPLES as u32 * u32::from(self.speed)) / 100) as usize
             }
         }
     }
+
+    /// Where in the track the next output frame starts: how far the path plays behind what it
+    /// has read.
+    fn position(&self) -> i64 {
+        let behind = match &self.kind {
+            Kind::Direct => 0,
+            Kind::Resampled(_) => RESAMPLE_LAG,
+            Kind::Stretched { stretch, .. } => {
+                let out = stretch.output_latency() as f64 * f64::from(rate(self.speed));
+                stretch.input_latency() as i64 + out.round() as i64
+            }
+        };
+        self.cursor - behind
+    }
+
+    /// The next output frame.
+    fn render(
+        &mut self,
+        input: &mut Input,
+        read: &mut dyn FnMut(&mut Vec<f32>) -> usize,
+        scratch: &mut Vec<f32>,
+        out: &mut [f32],
+    ) {
+        let n = self.need();
+        input.fill(self.cursor + n as i64, read);
+        input.copy(self.cursor, n, scratch);
+        match &mut self.kind {
+            Kind::Direct => out.copy_from_slice(scratch),
+            Kind::Resampled(r) => render_resampled(r, scratch, out),
+            Kind::Stretched { stretch, carry, .. } => {
+                *carry = (*carry + FRAME_SAMPLES as u32 * u32::from(self.speed)) % 100;
+                stretch.process(&Frames(scratch), n, &mut FramesMut(out), FRAME_SAMPLES);
+            }
+        }
+        self.cursor += n as i64;
+    }
+}
+
+/// One output frame from `input`, which holds exactly the frames the resampler needs.
+fn render_resampled(r: &mut Async<f32>, input: &[f32], out: &mut [f32]) {
+    let input = InterleavedSlice::new(input, CHANNELS, input.len() / CHANNELS)
+        .expect("input holds whole frames");
+    let mut output =
+        InterleavedSlice::new_mut(out, CHANNELS, FRAME_SAMPLES).expect("output holds one frame");
+    r.process_into_buffer(&input, &mut output, None)
+        .expect("buffers sized by the resampler");
 }
 
 /// The effects chain of one play. Build it when the play starts and change it with [`Chain::set`]
 /// while it plays.
 pub struct Chain {
     fx: Effects,
-    path: Path,
-    /// The path the room heard before the last speed change, faded out over the next frame.
+    /// The way the room hears the track. None before the first frame.
+    path: Option<Path>,
+    /// The way the room heard before the last change, faded out over the next frame.
     fading: Option<Path>,
     bass: [Biquad; 2],
     reverb: Option<Reverb>,
     limiter: Limiter,
-    /// Decoded input not used yet, interleaved stereo.
-    pending: Vec<f32>,
-    /// The last input used, up to [`HISTORY`] frames, oldest first.
-    history: Vec<f32>,
-    /// One render's input, padded with silence past the end of the track.
-    input: Vec<f32>,
+    input: Input,
+    /// One render's input.
+    scratch: Vec<f32>,
     /// The fading path's frame.
     old: Vec<f32>,
-    ended: bool,
     /// Frames the reverb may still ring after the end.
     tail: u32,
 }
@@ -305,21 +505,21 @@ impl Chain {
     pub fn new(fx: Effects) -> Self {
         let mut chain = Self {
             fx: Effects::NONE,
-            path: Path::Direct,
+            path: None,
             fading: None,
             bass: [Biquad::default(); 2],
             reverb: None,
             limiter: Limiter::new(),
-            pending: Vec::with_capacity(4 * FRAME_LEN),
-            history: Vec::with_capacity((HISTORY + FRAME_SAMPLES) * CHANNELS),
-            input: Vec::with_capacity(HISTORY * CHANNELS),
+            input: Input {
+                buf: Vec::with_capacity((KEEP + FORGET + 4 * FRAME_SAMPLES) * CHANNELS),
+                base: 0,
+                ended: false,
+            },
+            scratch: Vec::with_capacity(4 * FRAME_LEN),
             old: vec![0.0; FRAME_LEN],
-            ended: false,
             tail: TAIL_FRAMES,
         };
         chain.set(fx);
-        // Nothing has played yet, so there is nothing to fade from.
-        chain.fading = None;
         chain
     }
 
@@ -327,16 +527,9 @@ impl Chain {
         self.fx
     }
 
-    /// Takes new settings at the next frame. A new speed crossfades in over that frame.
+    /// Takes new settings at the next frame. A change of way (direct, a resampler for a speed,
+    /// or a stretcher) crossfades in over that frame.
     pub fn set(&mut self, fx: Effects) {
-        if fx.speed != self.fx.speed {
-            let next = Path::new(fx.speed, &self.history);
-            let heard = std::mem::replace(&mut self.path, next);
-            // Two changes before a frame: the room heard only the path before the first.
-            if self.fading.is_none() {
-                self.fading = Some(heard);
-            }
-        }
         if fx.bass_db != self.fx.bass_db {
             for b in &mut self.bass {
                 b.set_low_shelf(SHELF_HZ, f32::from(fx.bass_db));
@@ -364,23 +557,26 @@ impl Chain {
     /// The last frame of the track is padded with silence.
     pub fn frame(&mut self, read: &mut dyn FnMut(&mut Vec<f32>) -> usize, out: &mut [f32]) -> bool {
         assert_eq!(out.len(), FRAME_LEN, "one 20 ms frame");
-        let need = self.path.need() * CHANNELS;
-        let want = need.max(self.fading.as_ref().map_or(0, |p| p.need() * CHANNELS));
-        while self.pending.len() < want && !self.ended {
-            if read(&mut self.pending) == 0 {
-                self.ended = true;
+        let fx = self.fx;
+        match &mut self.path {
+            Some(p) if p.plays(fx) => p.follow(fx),
+            _ => {
+                // The new way starts where the room is in the track, and the old one fades out.
+                let at = self.path.as_ref().map_or(0, Path::position);
+                let next = Path::new(fx, at, &mut self.input, read, &mut self.scratch);
+                self.fading = self.path.replace(next);
             }
         }
-        if self.pending.is_empty() {
+        let path = self.path.as_mut().expect("a path was set above");
+        self.input.fill(path.cursor + path.need() as i64, read);
+        if self.input.ended && path.position() >= self.input.end() {
+            self.fading = None;
             return self.ring_out(out);
         }
-        // Both paths start from the same input, and the new one fades in across the frame.
+        path.render(&mut self.input, read, &mut self.scratch, out);
+        // Both paths play the same moment of the track, and the new one fades in across the frame.
         if let Some(mut heard) = self.fading.take() {
-            let n = heard.need() * CHANNELS;
-            fill(&mut self.input, &self.pending, n);
-            heard.render(&self.input, &mut self.old);
-            fill(&mut self.input, &self.pending, need);
-            self.path.render(&self.input, out);
+            heard.render(&mut self.input, read, &mut self.scratch, &mut self.old);
             let (frames, _) = out.as_chunks_mut::<CHANNELS>();
             let (old, _) = self.old.as_chunks::<CHANNELS>();
             for (i, (o, h)) in frames.iter_mut().zip(old).enumerate() {
@@ -389,15 +585,8 @@ impl Chain {
                     *x = *x * t + y * (1.0 - t);
                 }
             }
-        } else {
-            fill(&mut self.input, &self.pending, need);
-            self.path.render(&self.input, out);
         }
-        let take = need.min(self.pending.len());
-        self.history.extend_from_slice(&self.pending[..take]);
-        let over = self.history.len().saturating_sub(HISTORY * CHANNELS);
-        self.history.drain(..over);
-        self.pending.drain(..take);
+        self.input.forget(path.cursor - KEEP as i64);
         self.shape(out);
         true
     }
@@ -449,16 +638,14 @@ impl Chain {
     }
 }
 
-/// Sets `buf` to the first `n` samples of `from`, padded with silence when it holds fewer.
-fn fill(buf: &mut Vec<f32>, from: &[f32], n: usize) {
-    buf.clear();
-    buf.extend_from_slice(&from[..n.min(from.len())]);
-    buf.resize(n, 0.0);
-}
-
 /// The resample ratio, output over input rate, that plays `speed` percent as fast.
 fn ratio(speed: u16) -> f64 {
     100.0 / f64::from(speed)
+}
+
+/// How many input frames `speed` plays in one output frame's time, as the stretcher takes it.
+fn rate(speed: u16) -> f32 {
+    f32::from(speed) / 100.0
 }
 
 #[cfg(test)]
@@ -470,8 +657,18 @@ mod tests {
     fn fx(speed: u16, bass_db: u8, reverb: u8) -> Effects {
         Effects {
             speed,
+            pitch: None,
             bass_db,
             reverb,
+        }
+    }
+
+    /// Speed and pitch apart.
+    fn apart(speed: u16, pitch: i8) -> Effects {
+        Effects {
+            speed,
+            pitch: Some(pitch),
+            ..Effects::NONE
         }
     }
 
@@ -808,6 +1005,122 @@ mod tests {
         );
         let last = &wet[wet.len() - FRAME_LEN..];
         assert!(last.iter().all(|s| s.abs() < 0.05), "it fades out");
+    }
+
+    /// How far `hz` is from `want`, in cents: a hundredth of a semitone.
+    fn cents(hz: f64, want: f64) -> f64 {
+        1200.0 * (hz / want).log2()
+    }
+
+    /// The tone's frequency and how long it sounds: from the first to the last 10 ms window over
+    /// half its level.
+    fn measure(out: &[f32], amp: f32) -> (f64, f64) {
+        let w = 480;
+        let loud: Vec<bool> = out
+            .chunks(w)
+            .map(|c| rms(c) > f64::from(amp) / 2.0 / 2f64.sqrt())
+            .collect();
+        let first = loud.iter().position(|&l| l).expect("a tone");
+        let last = loud.iter().rposition(|&l| l).expect("a tone");
+        let (a, b) = (first * w, (last + 1) * w);
+        let margin = (b - a) / 10;
+        let hz = frequency(&out[a + margin..b - margin]);
+        (hz, (b - a) as f64 / RATE)
+    }
+
+    #[test]
+    fn pitch_apart_from_speed_moves_the_tone_and_keeps_its_length() {
+        let input = tone(440.0, 2.0, 0.5);
+        for (pitch, want) in [(12, 880.0), (-12, 220.0), (7, 659.26)] {
+            let out = left(&run(&mut Chain::new(apart(100, pitch)), &input));
+            let (hz, secs) = measure(&out, 0.5);
+            assert!(cents(hz, want).abs() < 10.0, "{pitch:+} st: {hz} Hz");
+            assert!((secs - 2.0).abs() <= 0.03, "{pitch:+} st: {secs} s");
+        }
+    }
+
+    #[test]
+    fn speed_apart_from_pitch_keeps_the_tone_and_changes_its_length() {
+        let input = tone(440.0, 2.0, 0.5);
+        for (speed, secs_want) in [(125, 1.6), (80, 2.5)] {
+            let out = left(&run(&mut Chain::new(apart(speed, 0)), &input));
+            let (hz, secs) = measure(&out, 0.5);
+            assert!((hz - 440.0).abs() < 1.0, "{speed} %: {hz} Hz");
+            assert!((secs - secs_want).abs() <= 0.03, "{speed} %: {secs} s");
+        }
+        // Both at once: up a fifth and 25 % faster.
+        let out = left(&run(&mut Chain::new(apart(125, 7)), &input));
+        let (hz, secs) = measure(&out, 0.5);
+        assert!(cents(hz, 659.26).abs() < 10.0, "{hz} Hz");
+        assert!((secs - 1.6).abs() <= 0.03, "{secs} s");
+    }
+
+    #[test]
+    fn a_change_of_way_picks_the_track_up_where_it_was() {
+        // A slow ramp: each sample says where in the track it is, so a jump shows as a step.
+        const SCALE: f32 = 262_144.0;
+        let mut read = source(|t| (t * RATE) as f32 / SCALE);
+        let mut chain = Chain::new(Effects::NONE);
+        let mut out = grab(&mut chain, &mut read, 10);
+        for speed in [125, 100, 85, 200, 100, 50] {
+            let before = out[out.len() - 1] * SCALE;
+            let old = f64::from(chain.effects().speed) / 100.0;
+            chain.set(fx(speed, 0, 0));
+            out.extend(grab(&mut chain, &mut read, 3));
+            // The last sample of the crossfade is all the new path. A resampler's filter moves its
+            // frames by up to one, and a jump would be its 64-frame lag.
+            let at = out[out.len() - 2 * FRAME_SAMPLES - 1] * SCALE;
+            let want = f64::from(before) + old + 959.0 * f64::from(speed) / 100.0;
+            assert!(
+                (f64::from(at) - want).abs() < 4.0,
+                "to {speed} %: frame {at}, not {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stretch_starts_and_stops_where_the_track_is() {
+        // 440 Hz, and from 1.5 s on 660 Hz. The change lands at 1.5 s through a stretch from 0.5 s
+        // to 1.0 s, so neither way in nor way out moved the track.
+        let split = 1.5;
+        let mut read = source(move |t| {
+            let hz = if t < split { 440.0 } else { 660.0 };
+            (std::f64::consts::TAU * hz * t).sin() as f32 * 0.5
+        });
+        let mut chain = Chain::new(Effects::NONE);
+        let mut out = grab(&mut chain, &mut read, 25);
+        chain.set(apart(100, 12));
+        out.extend(grab(&mut chain, &mut read, 25));
+        let stretched = &out[out.len() - 15 * FRAME_SAMPLES..];
+        assert!((frequency(stretched) - 880.0).abs() < 2.0, "an octave up");
+        chain.set(Effects::NONE);
+        out.extend(grab(&mut chain, &mut read, 50));
+        // Where the tone crosses 550 Hz after the stretch, in 5 ms windows.
+        let w = 240;
+        let change = (60..out.len() / w - 4)
+            .map(|i| (i, frequency(&out[i * w - 4 * w..i * w + 4 * w])))
+            .find(|&(i, hz)| i * w > (1.1 * RATE) as usize && hz > 550.0)
+            .map(|(i, _)| i as f64 * w as f64 / RATE)
+            .expect("the change");
+        assert!((change - split).abs() < 0.01, "the change at {change} s");
+        // No gap: the level never dips under half while the ways change.
+        let worst = out[..out.len() - w]
+            .chunks(w)
+            .map(rms)
+            .fold(f64::MAX, f64::min);
+        assert!(worst > 0.5 / 2f64.sqrt() / 2.0, "a dip to {worst}");
+    }
+
+    #[test]
+    fn a_stretch_follows_a_new_pitch_in_place() {
+        let mut read = source(sine(440.0, 0.5));
+        let mut chain = Chain::new(apart(100, 12));
+        grab(&mut chain, &mut read, 25);
+        chain.set(apart(110, 7));
+        grab(&mut chain, &mut read, 10);
+        let after = grab(&mut chain, &mut read, 25);
+        let hz = frequency(&after);
+        assert!(cents(hz, 659.26).abs() < 10.0, "{hz} Hz");
     }
 
     #[test]

@@ -16,7 +16,7 @@ use thiserror::Error;
 use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::wire::{
-    MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
+    MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_PITCH, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
     MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, SPEEDS, name_key, text_ok,
     valid_label, valid_name,
 };
@@ -144,9 +144,12 @@ impl Repeat {
 /// so the whole room hears the same, and every member sees them on the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Effects {
-    /// Playback speed in percent, within [`SPEEDS`]. The pitch moves with it, as on a record, so
-    /// 125 is nightcore.
+    /// Playback speed in percent, within [`SPEEDS`].
     pub speed: u16,
+    /// `None` moves the pitch with the speed, as on a record, so 125 % is nightcore. Some
+    /// semitones, within [`MAX_PITCH`] either way, set the pitch apart from the speed: the
+    /// speed keeps the pitch, and the pitch keeps the speed.
+    pub pitch: Option<i8>,
     /// Bass boost in dB, 0 to [`MAX_BASS_DB`].
     pub bass_db: u8,
     /// Reverb mix in percent, 0 to [`MAX_REVERB`].
@@ -157,13 +160,17 @@ impl Effects {
     /// The track as it is.
     pub const NONE: Effects = Effects {
         speed: 100,
+        pitch: None,
         bass_db: 0,
         reverb: 0,
     };
 
     /// Within the limits above.
     pub fn is_valid(self) -> bool {
-        SPEEDS.contains(&self.speed) && self.bass_db <= MAX_BASS_DB && self.reverb <= MAX_REVERB
+        SPEEDS.contains(&self.speed)
+            && self.pitch.is_none_or(|p| p.unsigned_abs() <= MAX_PITCH)
+            && self.bass_db <= MAX_BASS_DB
+            && self.reverb <= MAX_REVERB
     }
 }
 
@@ -1792,8 +1799,7 @@ mod tests {
 
     const NIGHTCORE: Effects = Effects {
         speed: 125,
-        bass_db: 0,
-        reverb: 0,
+        ..Effects::NONE
     };
 
     #[test]
@@ -1815,6 +1821,9 @@ mod tests {
         for bad in [
             off(|e| e.speed = *SPEEDS.start() - 1),
             off(|e| e.speed = *SPEEDS.end() + 1),
+            off(|e| e.pitch = Some(MAX_PITCH as i8 + 1)),
+            off(|e| e.pitch = Some(-(MAX_PITCH as i8) - 1)),
+            off(|e| e.pitch = Some(i8::MIN)),
             off(|e| e.bass_db = MAX_BASS_DB + 1),
             off(|e| e.reverb = MAX_REVERB + 1),
         ] {
@@ -1829,6 +1838,7 @@ mod tests {
         assert_eq!(s.queue[0].effects, NIGHTCORE);
         let most = Effects {
             speed: *SPEEDS.end(),
+            pitch: Some(-(MAX_PITCH as i8)),
             bass_db: MAX_BASS_DB,
             reverb: MAX_REVERB,
         };
@@ -2369,11 +2379,13 @@ mod tests {
     fn arb_effects() -> impl Strategy<Value = Effects> {
         (
             prop_oneof![Just(100u16), 45u16..=205],
+            prop_oneof![Just(None), (-14i8..=14).prop_map(Some), Just(Some(i8::MIN))],
             0u8..=MAX_BASS_DB + 1,
             prop_oneof![Just(0u8), 0u8..=MAX_REVERB + 1],
         )
-            .prop_map(|(speed, bass_db, reverb)| Effects {
+            .prop_map(|(speed, pitch, bass_db, reverb)| Effects {
                 speed,
+                pitch,
                 bass_db,
                 reverb,
             })

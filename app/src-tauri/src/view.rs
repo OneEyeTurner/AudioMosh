@@ -112,12 +112,14 @@ impl From<RepeatView> for Repeat {
     }
 }
 
-/// How a queued track sounds: `{"speed":125,"bassDb":0,"reverb":0}`. The UI sends the same
-/// shape back in `setEffects`.
+/// How a queued track sounds: `{"speed":125,"pitch":null,"bassDb":0,"reverb":0}`, where a null
+/// pitch moves with the speed and a number of semitones sets it apart. The UI sends the same shape
+/// back in `setEffects`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectsView {
     pub speed: u16,
+    pub pitch: Option<i8>,
     pub bass_db: u8,
     pub reverb: u8,
 }
@@ -126,6 +128,7 @@ impl From<Effects> for EffectsView {
     fn from(e: Effects) -> Self {
         Self {
             speed: e.speed,
+            pitch: e.pitch,
             bass_db: e.bass_db,
             reverb: e.reverb,
         }
@@ -136,6 +139,7 @@ impl From<EffectsView> for Effects {
     fn from(e: EffectsView) -> Self {
         Self {
             speed: e.speed,
+            pitch: e.pitch,
             bass_db: e.bass_db,
             reverb: e.reverb,
         }
@@ -427,7 +431,7 @@ mod tests {
                 "play": 0,
                 "durationMs": null,
                 "repeat": {"kind": "off"},
-                "effects": {"speed": 100, "bassDb": 0, "reverb": 0},
+                "effects": {"speed": 100, "pitch": null, "bassDb": 0, "reverb": 0},
                 "can": {"skip": false, "volume": false, "repeat": false, "effects": false},
             })
         );
@@ -562,6 +566,7 @@ mod tests {
         apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
         let slowed = Effects {
             speed: 85,
+            pitch: None,
             bass_db: 0,
             reverb: 40,
         };
@@ -577,7 +582,7 @@ mod tests {
         )
         .unwrap();
         let v = serde_json::to_value(room_view(&s, other)).unwrap();
-        let shown = serde_json::json!({"speed": 85, "bassDb": 0, "reverb": 40});
+        let shown = serde_json::json!({"speed": 85, "pitch": null, "bassDb": 0, "reverb": 40});
         assert_eq!(v["queue"][0]["effects"], shown);
         assert_eq!(v["nowPlaying"]["effects"], shown);
         assert_eq!(

@@ -36,6 +36,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
 | P26 | `feat(queue): repeat a song` | P21 | `main` | |
 | P27 | `feat(share): show a paused song` | P24 | `main` after P24 | |
+| P28 | `feat(queue): pitch and speed apart` | P13 | `main` after P13 | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waited. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26), then for effects on queued tracks (P13).
 
@@ -334,3 +335,13 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [x] Unit: the board paces flips, the wire refuses a paused byte other than 0 or 1, every OS's pick prefers a playing player and keeps what shows beside a late one, the Linux reader against fake MPRIS players (paused, playing again, stopped, no track, a paused shared player against an unshared playing one), the watcher says each flip once with the same art, the app keeps the art across a flip, and loopback tests for the flag reaching every member and the pacing.
 - [x] Live: journey D pauses mpv and screenshots the stage card and the share row with the paused song, then plays it again.
 - [x] Perf: n/a.
+
+## P28: pitch and speed apart
+
+- [x] Depends on: P13.
+- [x] Files: `crates/mosh-core/src/{room,wire}.rs`, `crates/mosh-audio/{Cargo.toml,src/effects.rs,examples/effects_proof.rs}`, `crates/mosh-engine/tests/queue.rs`, `app/src-tauri/src/{view,commands}.rs`, `app/src/lib/{api.ts,effects.ts,effects.test.ts,EffectsPanel.svelte}`, the verify skill's queue journey and effects charts, root `Cargo.toml` (dev opt-level), `ARCHITECTURE.md` (core types, Wire protocol, queue playback, Stage controls, Security, Later).
+- [x] Change: `Effects` gains `pitch: Option<i8>`: `None` moves the pitch with the speed as P13 does, and semitones (-12 to 12) set it apart through `audio-stretch` (MIT, pure Rust), so the speed keeps the pitch and the pitch keeps the speed. Each way through the chain keeps its own place in the track, so a change of way picks the track up where it plays. The panel gains a pitch slider and a "Pitch moves with speed" box. Wire change: `audiomosh/12`.
+- [ ] Result: a friend speeds a song up without the chipmunk voice, or moves its key without its tempo.
+- [x] Unit: pitch +12 semitones at 100 % turns 440 Hz into 880 Hz in the same 2 s (and -12, +7 within 10 cents); 125 % at the same pitch keeps 440 Hz in four fifths of the time; a change of way lands within 4 frames of where the old way played; a stretch starts and stops where the track is, with no gap; a stretch follows a new pitch in place. The engine records +12 semitones at the host: 880 Hz over the same 100 packets. Reducer and wire tests for the pitch limit; `effects.ts` labels and limits under `node --test`.
+- [x] Live: the proof gallery's queue journey unticks "Pitch moves with speed" on the Nightcore track and raises the pitch 2 semitones (`c-effects-pitch`); charts measure pitch and tempo apart before and after.
+- [x] Perf: the stretcher runs on the playback thread, one 20 ms frame at a time, built only while the pitch is apart; `audio-stretch` and `rustfft` build optimized in dev builds too.

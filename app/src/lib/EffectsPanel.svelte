@@ -2,7 +2,7 @@
   import type { Effects } from "./api";
   import { store } from "./store.svelte";
   import { vars } from "./actions";
-  import { BASS, NONE, PRESETS, REVERB, SPEED, presetOf, same } from "./effects";
+  import { BASS, NONE, PITCH, PRESETS, REVERB, SPEED, pitchOfSpeed, presetOf, same, semis } from "./effects";
 
   // The effects of one queued track, for its owner and the host. Presets set all three at once.
   // A slider shows its value while it moves and sends it when it settles, so a drag or a held
@@ -52,11 +52,20 @@
     flush();
   });
 
+  const speed = { key: "speed", name: "Speed", range: SPEED, text: (v: number) => `${v}%` } as const;
   const sliders = [
-    { key: "speed", name: "Speed", range: SPEED, text: (v: number) => `${v}%` },
     { key: "bassDb", name: "Bass boost", range: BASS, text: (v: number) => (v ? `+${v} dB` : "Off") },
     { key: "reverb", name: "Reverb", range: REVERB, text: (v: number) => (v ? `${v}%` : "Off") },
   ] as const;
+
+  // A pitch that moves with the speed shows where the speed puts it. Moving the slider sets it
+  // apart; the box puts it back with the speed, or sets it apart at the track's own pitch.
+  const follows = $derived(shown.pitch === null);
+  const pitchAt = $derived(shown.pitch ?? Math.max(PITCH.min, Math.min(PITCH.max, Math.round(pitchOfSpeed(shown.speed)))));
+  const pitchText = $derived(follows ? `${semis(pitchOfSpeed(shown.speed), 1)} st` : `${semis(pitchAt)} st`);
+  const pitchWords = $derived(
+    follows ? `${semis(pitchOfSpeed(shown.speed), 1)} semitones, with the speed` : `${semis(pitchAt)} semitones, apart from the speed`,
+  );
   const fill = (v: number, r: { min: number; max: number }) => `${((v - r.min) / (r.max - r.min)) * 100}%`;
   const slug = (name: string) => name.toLowerCase().replace(/[^a-z]+/g, "-");
 </script>
@@ -68,7 +77,7 @@
     {/each}
     <button data-testid={`${testid}-preset-none`} aria-pressed={same(shown, NONE)} onclick={() => send(NONE)}>None</button>
   </div>
-  {#each sliders as s (s.key)}
+  {#snippet row(s: typeof speed | (typeof sliders)[number])}
     <label class="row">
       <span class="name">{s.name}</span>
       <input
@@ -86,8 +95,36 @@
       />
       <span class="val num muted" aria-hidden="true">{s.text(shown[s.key])}</span>
     </label>
+  {/snippet}
+  {@render row(speed)}
+  <label class="row">
+    <span class="name">Pitch</span>
+    <input
+      class="range"
+      class:follows
+      type="range"
+      min={PITCH.min}
+      max={PITCH.max}
+      step={PITCH.step}
+      value={pitchAt}
+      data-testid={`${testid}-pitch`}
+      aria-valuetext={pitchWords}
+      use:vars={{ "--fill": fill(pitchAt, PITCH) }}
+      oninput={(e) => slide({ ...shown, pitch: e.currentTarget.valueAsNumber })}
+      onchange={(e) => send({ ...shown, pitch: e.currentTarget.valueAsNumber }, 150)}
+    />
+    <span class="val num muted" aria-hidden="true">{pitchText}</span>
+  </label>
+  <label class="check">
+    <input type="checkbox" data-testid={`${testid}-pitch-follows`} checked={follows} onchange={(e) => send({ ...shown, pitch: e.currentTarget.checked ? null : 0 })} />
+    Pitch moves with speed
+  </label>
+  {#each sliders as s (s.key)}
+    {@render row(s)}
   {/each}
-  <p class="hint muted">Everyone hears these. Speed changes the pitch too, like nightcore.</p>
+  <p class="hint muted">
+    Everyone hears these. {follows ? "Speed changes the pitch too, like nightcore." : "Speed keeps the pitch, and pitch keeps the speed."}
+  </p>
 </div>
 
 <style>
@@ -95,5 +132,10 @@
   .presets { flex-wrap: wrap; justify-self: start; max-width: 100%; }
   .row { display: grid; grid-template-columns: 9ch 1fr 7ch; align-items: center; gap: 10px; font-size: 13px; }
   .val { text-align: right; font-size: 12px; }
+  /* Under the pitch slider, lined up with it. */
+  .check { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: -2px 0 2px calc(9ch + 10px); cursor: pointer; }
+  .check input { accent-color: var(--accent-strong); width: 15px; height: 15px; margin: 0; }
+  /* A pitch that follows the speed is shown, not set: its thumb is hollow. */
+  .follows { opacity: 0.6; }
   .hint { margin: 0; font-size: 12px; }
 </style>
