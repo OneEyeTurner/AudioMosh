@@ -14,5 +14,15 @@
   "motion": "reduce",
   "textSize": "large",
   "discordPresence": true,
-  "discordJoin": true
+  "discordJoin": true,
+  "avatar": {
+    "head": "bulb",
+    "eyes": "two",
+    "look": "spiral",
+    "mouth": "fangs",
+    "top": "pointyEars",
+    "extra": "blush",
+    "skin": "tangerine",
+    "backdrop": "sand"
+  }
 }
