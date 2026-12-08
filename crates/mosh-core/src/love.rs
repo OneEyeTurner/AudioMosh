@@ -2,10 +2,11 @@
 //!
 //! The member names the play it saw, never a title: the host knows the play's owner and title from
 //! the room state and its song board. The host forwards a love only for the play on stage now, at
-//! most once per member and play, never from the play's own owner, and only to that owner. Nothing
-//! goes back to the member who loved, so it learns nothing new. The owner checks the message
-//! again against its own view, so a host cannot make it show a name or a title the room does not
-//! hold, nor show one love twice.
+//! most once per member and play, never from the play's own owner, and only to that owner. A love
+//! for an owner who is away waits on the host until the owner is back. Nothing goes back to the
+//! member who loved, so it learns nothing new. The owner checks the message again against its own
+//! view, so a host cannot make it show a name or a title the room does not hold, nor show one love
+//! twice.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -78,16 +79,22 @@ pub fn owner(state: &RoomState, play: Play) -> Option<MemberIdx> {
 /// How many loves a [`Loves`] keeps. Past it, it forgets the oldest first.
 pub const MAX_LOVES_KEPT: usize = 1024;
 
+/// How many loves for owners who are away a [`Loves`] holds. Past it, it drops the oldest first.
+const MAX_HELD: usize = 64;
+
 /// Which member loved which play: one love per member and play, whatever plays come between, so a
 /// member who takes the stage away and gives it back cannot love the same play again. The host
 /// keeps one to forward, and each owner one to show. A member is its peer, not its index, which a
 /// member who joins later may take. It keeps at most [`MAX_LOVES_KEPT`] loves and forgets the
 /// oldest first. Each love it keeps was for a play on stage when it came, so forgetting one takes
-/// that many newer loves over many plays, and an owner keeps only loves of its own plays.
+/// that many newer loves over many plays, and an owner keeps only loves of its own plays. The host
+/// also holds up to `MAX_HELD` loves for owners who are away, until each is back ([`Loves::back`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Loves {
     kept: BTreeSet<(PeerId, Play)>,
     order: VecDeque<(PeerId, Play)>,
+    /// Loves for an owner who is away, oldest first, by peer: the owner, the sender and the play.
+    held: VecDeque<(PeerId, PeerId, Play)>,
 }
 
 impl Loves {
@@ -107,8 +114,9 @@ impl Loves {
 
     /// The host: a love from `from` that names `named`, while `now` is the play on stage. Returns
     /// the member to tell, the play's owner, or None to drop it without a word: a play that is not
-    /// on stage, the sender's own play, a sender the room does not list, or a second love from the
-    /// sender for this play.
+    /// on stage, the sender's own play, a sender the room does not list, an owner who is away, or
+    /// a second love from the sender for this play. It keeps the love only when it returns the
+    /// owner. It holds a love for an owner who is away, once, for [`Loves::back`].
     pub fn take(
         &mut self,
         state: &RoomState,
@@ -121,7 +129,38 @@ impl Loves {
         }
         let peer = state.members.get(&from)?.peer;
         let to = owner(state, named).filter(|o| *o != from)?;
+        let o = state.members.get(&to)?;
+        if o.is_away() {
+            let love = (o.peer, peer, named);
+            if !self.held.contains(&love) {
+                if self.held.len() >= MAX_HELD {
+                    self.held.pop_front();
+                }
+                self.held.push_back(love);
+            }
+            return None;
+        }
         self.first(peer, named).then_some(to)
+    }
+
+    /// The host: `who` is back. Takes out the loves held for it while it was away, oldest first,
+    /// each as its sender's index now and the play, and drops those whose sender the room no
+    /// longer lists. None while `who` is away. It keeps none: the host passes each to
+    /// [`Loves::take`] as a new love.
+    pub fn back(&mut self, state: &RoomState, who: MemberIdx) -> Vec<(MemberIdx, Play)> {
+        let Some(to) = state.members.get(&who).filter(|m| !m.is_away()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        self.held.retain(|&(o, from, play)| {
+            if o != to.peer {
+                return true;
+            }
+            let sender = state.members.iter().find(|(_, m)| m.peer == from);
+            out.extend(sender.map(|(i, _)| (*i, play)));
+            false
+        });
+        out
     }
 
     /// The owner `me`: the host says `by` loved `play`. Returns [`told`]'s toast the first time
@@ -266,7 +305,7 @@ mod tests {
 
     use super::*;
     use crate::ids::{PeerAddr, PeerId};
-    use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join, leave};
+    use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, away, join, leave};
 
     fn key(m: u8, s: u8) -> StreamKey {
         StreamKey {
@@ -469,6 +508,56 @@ mod tests {
         let gone = current_play(&s, Some(&one));
         assert_eq!(gone, None);
         assert_eq!(loves.take(&s, gone, m(0), now.unwrap()), None);
+    }
+
+    #[test]
+    fn a_love_for_an_owner_who_is_away_waits_until_it_is_back() {
+        let mut s = queued();
+        join(&mut s, PeerId([3; 32]), "m3".into(), PeerAddr::default()).unwrap();
+        let now = current_play(&s, None);
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        away(&mut s, m(1), 20_000);
+        for from in [2, 2, 3] {
+            assert_eq!(
+                loves.take(&s, now, m(from), play),
+                None,
+                "the owner is away"
+            );
+        }
+        assert_eq!(loves.back(&s, m(1)), [], "still away");
+        assert_eq!(loves.back(&s, m(2)), [], "not member 2's play");
+        leave(&mut s, m(3));
+        let peer = s.members[&m(1)].peer;
+        join(&mut s, peer, "m1".into(), PeerAddr::default()).unwrap();
+        assert_eq!(
+            loves.back(&s, m(1)),
+            [(m(2), play)],
+            "once, and not from the member who left"
+        );
+        assert_eq!(loves.back(&s, m(1)), [], "taken out");
+        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)), "sent now");
+        assert_eq!(loves.take(&s, now, m(2), play), None, "once");
+    }
+
+    #[test]
+    fn loves_held_for_an_owner_who_is_away_drop_the_oldest_past_the_limit() {
+        let mut s = live();
+        away(&mut s, m(1), 20_000);
+        let play = |i: usize| Play::Live {
+            key: key(1, 1),
+            song: i as u32,
+        };
+        let mut loves = Loves::default();
+        for i in 0..=MAX_HELD {
+            assert_eq!(loves.take(&s, Some(play(i)), m(2), play(i)), None);
+        }
+        let peer = s.members[&m(1)].peer;
+        join(&mut s, peer, "m1".into(), PeerAddr::default()).unwrap();
+        let back = loves.back(&s, m(1));
+        assert_eq!(back.len(), MAX_HELD);
+        assert_eq!(back[0], (m(2), play(1)), "the oldest went");
+        assert_eq!(back[MAX_HELD - 1], (m(2), play(MAX_HELD)));
     }
 
     #[test]

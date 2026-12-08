@@ -1158,29 +1158,40 @@ impl Actor {
     }
 
     /// Forwards `who`'s love for `play` to the play's owner, once, and only for the play on
-    /// stage. The sender hears nothing back. A love for the host's own play shows here.
+    /// stage. The sender hears nothing back. A love for the host's own play shows here. A love
+    /// for a guest's play is spent only with a slot in the owner's control channel. One for an
+    /// owner who is away waits in `loves` until `add` brings the owner back, and one for a full
+    /// channel is dropped and may come again.
     fn love(&mut self, who: MemberIdx, play: Play) {
         let song = love::stage_song(&self.state, self.board.shown());
         let now = love::current_play(&self.state, song);
-        let Some(to) = self.loves.take(&self.state, now, who, play) else {
+        let Some(to) = love::owner(&self.state, play) else {
             return;
         };
         if to == self.me {
-            if let Some(l) = self.loved_mine.heard(&self.state, song, self.me, who, play) {
+            if self.loves.take(&self.state, now, who, play).is_some()
+                && let Some(l) = self.loved_mine.heard(&self.state, song, self.me, who, play)
+            {
                 let _ = self.events.try_send(RoomEvent::Loved {
                     name: l.name,
                     title: l.title,
                 });
             }
-        } else if let Some(ctrl) = self
-            .router
-            .sinks
-            .read()
-            .unwrap()
-            .get(&to)
-            .and_then(|s| s.ctrl.as_ref())
+            return;
+        }
+        let sinks = self.router.sinks.read().unwrap();
+        // A guest with no sink is away, and `take` holds its love.
+        let permit = match sinks.get(&to).and_then(|s| s.ctrl.as_ref()) {
+            Some(ctrl) => match ctrl.try_reserve() {
+                Ok(permit) => Some(permit),
+                Err(_) => return,
+            },
+            None => None,
+        };
+        if self.loves.take(&self.state, now, who, play).is_some()
+            && let Some(permit) = permit
         {
-            let _ = ctrl.try_send(HostMsg::Loved { by: who, play });
+            permit.send(HostMsg::Loved { by: who, play });
         }
     }
 
@@ -1356,6 +1367,10 @@ impl Actor {
         }
         // The Welcome is built from the watch, so it must already list the new member.
         self.publish();
+        // Loves held while it was away. Its writer sends them after the Welcome and the songs.
+        for (who, play) in self.loves.back(&self.state, idx) {
+            self.love(who, play);
+        }
         Answer::Joined(idx, session)
     }
 }
@@ -1852,6 +1867,27 @@ fn song_turn(
     (state, song_update(sent, k, now))
 }
 
+/// Writes each share's turn ([`song_turn`]) in `keys`. False once a write fails. Each song is read
+/// and copied only when its turn to be written comes, so a guest that withholds stream credit
+/// makes the writer hold one song, not a board of copies.
+async fn write_songs(
+    send: &mut SendStream,
+    keys: Vec<StreamKey>,
+    state_rx: &mut watch::Receiver<RoomState>,
+    playing_rx: &watch::Receiver<Shown>,
+    sent: &mut Sent,
+) -> bool {
+    for k in keys {
+        let (state, song) = song_turn(k, state_rx, playing_rx, sent);
+        for msg in state.iter().chain(&song) {
+            if write_msg(send, msg).await.is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// What a writer sends next: one message, or the songs that changed.
 enum Next {
     Msg(HostMsg),
@@ -1880,9 +1916,13 @@ async fn control_writer(
     if write_msg(send, &welcome).await.is_err() {
         return;
     }
-    // Every song that shows now follows the welcome.
-    playing_rx.mark_changed();
+    // Every song that shows now follows the welcome, before anything the actor queued for this
+    // guest, so a love held for its return names a song it has.
     let mut sent = Sent::new();
+    let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
+    if !write_songs(send, keys, &mut state_rx, &playing_rx, &mut sent).await {
+        return;
+    }
     loop {
         let next = tokio::select! {
             changed = state_rx.changed() => {
@@ -1911,16 +1951,8 @@ async fn control_writer(
         let msg = match next {
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
-                // Each song is read and copied only when its turn to be written comes, so a guest
-                // that withholds stream credit makes this writer hold one song, not a board of
-                // copies.
-                for k in keys {
-                    let (state, song) = song_turn(k, &mut state_rx, &playing_rx, &mut sent);
-                    for msg in state.iter().chain(&song) {
-                        if write_msg(send, msg).await.is_err() {
-                            return;
-                        }
-                    }
+                if !write_songs(send, keys, &mut state_rx, &playing_rx, &mut sent).await {
+                    return;
                 }
                 continue;
             }
