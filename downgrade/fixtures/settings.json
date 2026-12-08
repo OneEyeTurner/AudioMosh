@@ -26,5 +26,7 @@
     "backdrop": "sand"
   },
   "keepDownloads": true,
-  "libraryCapGb": 5
+  "libraryCapGb": 5,
+  "chatter": "lively",
+  "bubbles": false
 }

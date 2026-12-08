@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, TransportErrorCode};
 use iroh::{Endpoint, EndpointAddr};
+use mosh_core::chatter::Said;
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::love::{self, Loves};
@@ -12,7 +13,7 @@ use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::room::{Profile, Reject, RoomState};
 use mosh_core::wire::{ALPN, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
@@ -282,6 +283,7 @@ pub(crate) struct Task<'a> {
     pub endpoint: &'a Endpoint,
     pub state_tx: &'a watch::Sender<RoomState>,
     pub playing_tx: &'a watch::Sender<Shown>,
+    pub bubbles_tx: &'a broadcast::Sender<Said>,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
     pub presses: &'a mpsc::Sender<Press>,
@@ -294,6 +296,7 @@ impl Task<'_> {
             endpoint,
             state_tx,
             playing_tx,
+            bubbles_tx,
             mut cmd_rx,
             events,
             presses,
@@ -363,6 +366,8 @@ impl Task<'_> {
                             let _ = events.try_send(RoomEvent::Loved { name: l.name, title: l.title });
                         }
                     }
+                    // Nobody may be listening, which is fine: a bubble is of the moment.
+                    Ok(Some(HostMsg::Said(said))) => { let _ = bubbles_tx.send(said); }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     // Full, it is dropped, and the host answers `NoAnswer` when it gives up.
                     Ok(Some(HostMsg::Press { id, from, source, action })) => {

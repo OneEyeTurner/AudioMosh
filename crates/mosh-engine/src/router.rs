@@ -8,11 +8,12 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use iroh::endpoint::Connection;
+use mosh_core::chatter::Said;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::playing::Shown;
 use mosh_core::room::RoomState;
 use mosh_core::wire::{AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, encode_datagram};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::AudioIn;
 
@@ -74,6 +75,8 @@ pub struct DropStats {
     pub local_full: u64,
     /// Guest intents over the host's per-member intent limit.
     pub intents_rate_limited: u64,
+    /// Bubbles the host's floor kept from the room (see `mosh_core::chatter::Floor`).
+    pub bubbles_hushed: u64,
 }
 
 #[derive(Default)]
@@ -84,24 +87,32 @@ struct Counters {
     send_failed: AtomicU64,
     local_full: AtomicU64,
     intents_rate_limited: AtomicU64,
+    bubbles_hushed: AtomicU64,
 }
 
 pub(crate) struct Router {
     pub state: watch::Sender<RoomState>,
     /// What each share plays, as the host's board shows it.
     pub playing: watch::Sender<Shown>,
+    /// The bubbles the room shows. Each guest's writer sends them on.
+    pub bubbles: broadcast::Sender<Said>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
     buckets: Mutex<HashMap<StreamKey, Bucket>>,
     drops: Counters,
 }
 
 impl Router {
-    /// `state` and `playing` are the room handle's own watches, so every host the handle runs
+    /// `state`, `playing` and `bubbles` are the room handle's own, so every host the handle runs
     /// publishes to the same receivers.
-    pub fn new(state: watch::Sender<RoomState>, playing: watch::Sender<Shown>) -> Self {
+    pub fn new(
+        state: watch::Sender<RoomState>,
+        playing: watch::Sender<Shown>,
+        bubbles: broadcast::Sender<Said>,
+    ) -> Self {
         Self {
             state,
             playing,
+            bubbles,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
             drops: Counters::default(),
@@ -117,6 +128,7 @@ impl Router {
             send_failed: c.send_failed.load(Relaxed),
             local_full: c.local_full.load(Relaxed),
             intents_rate_limited: c.intents_rate_limited.load(Relaxed),
+            bubbles_hushed: c.bubbles_hushed.load(Relaxed),
         }
     }
 
@@ -126,6 +138,10 @@ impl Router {
 
     pub fn count_intent_limited(&self) {
         self.drops.intents_rate_limited.fetch_add(1, Relaxed);
+    }
+
+    pub fn count_hushed(&self) {
+        self.drops.bubbles_hushed.fetch_add(1, Relaxed);
     }
 
     pub fn forget_member(&self, who: MemberIdx) {

@@ -16,6 +16,7 @@ use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::avatar::Avatar;
+use mosh_core::chatter::{Floor, Said, Say};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::love::{self, Play};
@@ -25,7 +26,7 @@ use mosh_core::room::{
     Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion};
@@ -38,6 +39,9 @@ use crate::{RoomTicket, addr, guest};
 
 const AUDIO_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 16;
+/// Bubbles a slow receiver may fall behind by before it skips the oldest. The host's floor lets
+/// through a few a second at most, so this is seconds of slack.
+pub(crate) const BUBBLE_QUEUE: usize = 32;
 const CMD_QUEUE: usize = 256;
 /// Presses on this member's shares that wait for the sharer's task. One more is dropped, and its
 /// member hears `NoAnswer` when the host gives up on it.
@@ -428,6 +432,8 @@ pub struct Room {
     state: watch::Receiver<RoomState>,
     /// What each share plays, as the host shows it to the room.
     playing: watch::Receiver<Shown>,
+    /// The bubbles the room shows, as the host lets them through.
+    bubbles: broadcast::Sender<Said>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -565,6 +571,7 @@ impl Room {
     ) -> Room {
         let (state_tx, state_rx) = watch::channel(state);
         let (playing_tx, playing_rx) = watch::channel(Shown::new());
+        let (bubbles_tx, _) = broadcast::channel(BUBBLE_QUEUE);
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -579,6 +586,7 @@ impl Room {
             shared: shared.clone(),
             state_tx,
             playing_tx,
+            bubbles_tx: bubbles_tx.clone(),
             gate_view,
             clock,
             audio_tx,
@@ -592,6 +600,7 @@ impl Room {
             peer,
             state: state_rx,
             playing: playing_rx,
+            bubbles: bubbles_tx,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -799,6 +808,32 @@ impl Room {
             }
             Link::Down => {}
         }
+    }
+
+    /// Has this member's alien say `say`. The host's floor decides whether the room shows it
+    /// (see `mosh_core::chatter::Floor`); a bubble it lets through comes back on [`Room::bubbles`]
+    /// like every other. Dropped while the room is between hosts: a bubble is of the moment.
+    pub fn say(&self, say: Say) {
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Say {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    say,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::Say(say));
+            }
+            Link::Down => {}
+        }
+    }
+
+    /// The bubbles the room shows from now on, this member's own included. A receiver that
+    /// falls more than a few behind skips the oldest.
+    pub fn bubbles(&self) -> broadcast::Receiver<Said> {
+        self.bubbles.subscribe()
     }
 
     /// Shows `avatar` for this member from now on. The host paces changes (see
@@ -1080,6 +1115,7 @@ struct Driver {
     shared: Arc<Shared>,
     state_tx: watch::Sender<RoomState>,
     playing_tx: watch::Sender<Shown>,
+    bubbles_tx: broadcast::Sender<Said>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1164,7 +1200,11 @@ impl Driver {
         let mut gate = Gate::default();
         gate.vouch(vouched.into_iter().filter(|p| *p != self.peer));
         let replay = self.shared.replay();
-        let router = Arc::new(Router::new(self.state_tx.clone(), self.playing_tx.clone()));
+        let router = Arc::new(Router::new(
+            self.state_tx.clone(),
+            self.playing_tx.clone(),
+            self.bubbles_tx.clone(),
+        ));
         router.sinks.write().unwrap().insert(
             me,
             Sink {
@@ -1213,6 +1253,7 @@ impl Driver {
             next_session: LOCAL_SESSION,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            floor: Floor::new(),
             gate,
             clock: self.clock.clone(),
             waiting: Default::default(),
@@ -1250,6 +1291,7 @@ impl Driver {
             endpoint: &self.endpoint,
             state_tx: &self.state_tx,
             playing_tx: &self.playing_tx,
+            bubbles_tx: &self.bubbles_tx,
             cmd_rx,
             events: &self.events,
             presses: &self.presses,
