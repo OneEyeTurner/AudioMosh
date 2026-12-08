@@ -1267,9 +1267,12 @@ impl Model {
         if self.denied(p) {
             return Err(Refusal::NotAdmitted);
         }
+        // Invites that share knocks are one door: their knocks count together.
+        let shares = |id| self.invites[self.index(id)].policy.shared_knocks;
+        let same_door = |via| via == id || (shares(id) && shares(via));
         let others: Vec<_> = self.knocks.iter().filter(|k| k.1 != p).collect();
         if others.len() >= MAX_KNOCKS
-            || others.iter().filter(|k| k.2 == id).count() >= MAX_KNOCKS_PER_INVITE
+            || others.iter().filter(|k| same_door(k.2)).count() >= MAX_KNOCKS_PER_INVITE
         {
             return Err(Refusal::TooManyKnocks);
         }
