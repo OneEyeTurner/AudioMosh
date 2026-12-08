@@ -94,7 +94,7 @@ impl Program {
 /// gets no runtime option, because one older than 2025.11 would refuse it.
 pub(super) fn args(url: &str, deno: Option<&Path>) -> Vec<OsString> {
     let meta = format!(
-        "video:{META}%(.{{title,duration,is_live,playlist_index,filesize,filesize_approx,ext}})j"
+        "video:{META}%(.{{title,artist,duration,is_live,playlist_index,filesize,filesize_approx,ext}})j"
     );
     let mut runtime: Vec<OsString> = Vec::new();
     if let Some(d) = deno {
@@ -186,6 +186,7 @@ fn child_path() -> Option<OsString> {
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Meta {
     pub title: Option<String>,
+    pub artist: Option<String>,
     pub duration_ms: Option<u32>,
     pub live: bool,
     pub playlist: bool,
@@ -202,18 +203,20 @@ pub(super) fn parse_meta(line: &str) -> Option<Meta> {
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n > 0.0)
     };
-    let title = json
-        .get("title")
-        .and_then(Value::as_str)
-        .map(|t| clean_text(t, MAX_TITLE_CHARS))
-        .filter(|t| !t.is_empty());
+    let text = |k: &str| {
+        json.get(k)
+            .and_then(Value::as_str)
+            .map(|t| clean_text(t, MAX_TITLE_CHARS))
+            .filter(|t| !t.is_empty())
+    };
     let ext = json
         .get("ext")
         .and_then(Value::as_str)
         .filter(|e| !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()))
         .map(str::to_ascii_lowercase);
     Some(Meta {
-        title,
+        title: text("title"),
+        artist: text("artist"),
         duration_ms: num("duration").and_then(|s| u32::try_from((s * 1000.0) as u64).ok()),
         live: json.get("is_live").and_then(Value::as_bool) == Some(true),
         playlist: json.get("playlist_index").is_some_and(|v| !v.is_null()),
@@ -435,7 +438,9 @@ pub(super) async fn download(
         file: file.into_temp_path(),
         ext: meta.ext,
         title: meta.title,
+        artist: meta.artist,
         fallback_title: url.fallback_title(),
+        origin: url.origin(),
         duration_ms: meta.duration_ms,
     })
 }
@@ -504,13 +509,14 @@ mod tests {
     #[test]
     fn metadata_is_read_leniently_and_titles_are_cleaned() {
         let m = parse_meta(&format!(
-            r#"{META}{{"title": "Song\u202e\u0007 name", "duration": 212.5, "ext": "M4A", "filesize": 3500000}}"#
+            r#"{META}{{"title": "Song\u202e\u0007 name", "artist": " The\u0007 Band ", "duration": 212.5, "ext": "M4A", "filesize": 3500000}}"#
         ))
         .unwrap();
         assert_eq!(
             m,
             Meta {
                 title: Some("Song name".into()),
+                artist: Some("The Band".into()),
                 duration_ms: Some(212_500),
                 live: false,
                 playlist: false,
@@ -527,7 +533,7 @@ mod tests {
             r#"{META}{{"title": "\u2028", "duration": null, "is_live": true, "playlist_index": 1, "filesize_approx": 9e9, "ext": "../x"}}"#
         ))
         .unwrap();
-        assert_eq!(odd.title, None);
+        assert_eq!((odd.title, odd.artist), (None, None));
         assert_eq!(
             (odd.live, odd.playlist, odd.size),
             (true, true, Some(9_000_000_000))

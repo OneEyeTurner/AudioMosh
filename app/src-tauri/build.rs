@@ -43,6 +43,10 @@ const COMMANDS: &[&str] = &[
     "set_show_playing",
     "enqueue_url",
     "cancel_url",
+    "library_list",
+    "library_add_files",
+    "library_remove",
+    "library_queue",
     "url_support",
     "tools_status",
     "install_tools",
@@ -52,6 +56,9 @@ const COMMANDS: &[&str] = &[
     "get_settings",
     "set_settings",
     "reset_settings",
+    "favorites",
+    "add_favorite",
+    "remove_favorites",
     "open_page",
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.

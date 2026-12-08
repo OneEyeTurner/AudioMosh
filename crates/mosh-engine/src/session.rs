@@ -25,14 +25,27 @@ use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, v
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
-pub use self::queue::NotListed;
 use self::queue::{Naming, Queue, TrackFile};
+pub use self::queue::{NotListed, TrackHold};
 use crate::Room;
 use crate::fetch::Fetched;
 use crate::router::DropStats;
 use crate::wav::WavWriter;
 
 mod queue;
+
+/// A file the caller keeps, queued by [`Session::enqueue_kept`].
+pub struct KeptTrack {
+    pub path: PathBuf,
+    /// A valid title, such as one the caller stored. None names it like a local file.
+    pub title: Option<String>,
+    pub duration_ms: Option<u32>,
+    pub hold: Arc<dyn TrackHold>,
+    /// The link a saved download came from, as [`crate::fetch::MediaUrl::origin`] gives it, so
+    /// a favorite of its entry records the link as one of a fresh paste does. None for a local
+    /// file.
+    pub origin: Option<String>,
+}
 
 const CAPTURE_POLL: Duration = Duration::from_millis(10);
 const MIX_BLOCK: Duration = Duration::from_millis(10);
@@ -621,7 +634,7 @@ impl Session {
             fallback: Some(fetched.fallback_title),
             duration_ms: fetched.duration_ms,
         };
-        let file = TrackFile::temporary(fetched.file, fetched.ext);
+        let file = TrackFile::temporary(fetched.file, fetched.ext, Some(fetched.origin));
         match self.queue.enqueue(&self.room, file, naming).await {
             // The file did not open, and its format says why. A refusal from the room says it
             // itself.
@@ -630,6 +643,32 @@ impl Session {
             }
             queued => queued,
         }
+    }
+
+    /// The link my queue entry `id` was downloaded from, while it is queued. Only this machine
+    /// knows it: the room has the title alone. None for a local file or another member's entry.
+    pub fn entry_origin(&self, id: u32) -> Option<String> {
+        self.queue.origin(id)
+    }
+
+    /// Queues a file the caller keeps, such as a library entry, like a local file but under
+    /// `track.title` when it has one. `track.hold` lives as long as the entry and its playback,
+    /// and hears when the file starts to play. Returns the title the entry was queued under.
+    pub async fn enqueue_kept(&self, track: KeptTrack) -> Result<String> {
+        let what = track.title.clone().unwrap_or_else(|| {
+            track
+                .path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        });
+        let naming = Naming {
+            what,
+            title: track.title,
+            fallback: None,
+            duration_ms: track.duration_ms,
+        };
+        let file = TrackFile::held(track.path, track.hold, track.origin);
+        self.queue.enqueue(&self.room, file, naming).await
     }
 
     /// Resolves when a published source stops for good: its capture died and the source

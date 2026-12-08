@@ -13,10 +13,10 @@ use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
 use crate::playing::{self, Playing};
-use crate::room::{Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
+use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/10";
+pub const ALPN: &[u8] = b"audiomosh/11";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -33,6 +33,12 @@ pub const MAX_TITLE_CHARS: usize = 128;
 pub const MAX_QUEUE: usize = 200;
 /// How many more times a queue entry may be set to play: 10 plays in all.
 pub const MAX_REPEAT: u8 = 9;
+/// Speeds a queued track may play at, in percent.
+pub const SPEEDS: std::ops::RangeInclusive<u16> = 50..=200;
+/// The most bass boost a queued track may get, in dB.
+pub const MAX_BASS_DB: u8 = 12;
+/// The most reverb mix a queued track may get, in percent.
+pub const MAX_REVERB: u8 = 100;
 pub const MAX_SOURCES_PER_MEMBER: usize = 8;
 pub const MAX_SUBSCRIPTIONS: usize = MAX_MEMBERS * MAX_SOURCES_PER_MEMBER;
 pub const MIN_TURN_MS: u64 = 10_000;
@@ -211,7 +217,15 @@ fn is_ignorable(c: char) -> bool {
 /// Two members' names clash when this matches. It drops the characters that render as nothing
 /// and collapses whitespace, so neither can make a second name that looks like the first.
 pub(crate) fn name_key(name: &str) -> String {
-    let key: String = name
+    text_key(name)
+}
+
+/// Text as a person reads it, for telling whether two texts are the same: without the characters
+/// that render as nothing, lowercased, with whitespace trimmed and collapsed to single spaces.
+/// Member names clash by it, and a favorite song matches by it. The app's `favorites.ts` does the
+/// same, and `favorites.cases.json` holds the cases both must agree on.
+pub fn text_key(s: &str) -> String {
+    let key: String = s
         .chars()
         .filter(|c| !is_ignorable(*c))
         .flat_map(char::to_lowercase)
@@ -309,6 +323,7 @@ pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
         Intent::Enqueue { title, .. } => check_title(title),
         Intent::SetMode(ModeKind::RoundRobin { turn_ms }) => check_turn(*turn_ms),
         Intent::SetRepeat { repeat, .. } => check_repeat(*repeat),
+        Intent::SetEffects { effects, .. } => check_effects(*effects),
         _ => Ok(()),
     }
 }
@@ -318,6 +333,14 @@ fn check_repeat(repeat: Repeat) -> Result<(), WireError> {
         Ok(())
     } else {
         Err(WireError::Limit("repeat count out of range"))
+    }
+}
+
+fn check_effects(effects: Effects) -> Result<(), WireError> {
+    if effects.is_valid() {
+        Ok(())
+    } else {
+        Err(WireError::Limit("effects out of range"))
     }
 }
 
@@ -372,6 +395,7 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     for e in &state.queue {
         check_title(&e.title)?;
         check_repeat(e.repeat)?;
+        check_effects(e.effects)?;
         if !state.members.contains_key(&e.owner) {
             return Err(WireError::Limit("queue entry without owner"));
         }
@@ -563,6 +587,11 @@ mod tests {
             duration_ms: Some(1000),
             repeat: Repeat::Times(2),
             played: 1,
+            effects: Effects {
+                speed: 125,
+                bass_db: 6,
+                reverb: 0,
+            },
         });
         s.epoch = 9;
         s
@@ -610,6 +639,21 @@ mod tests {
                 repeat: Repeat::Times(MAX_REPEAT),
             }),
             GuestMsg::Intent(Intent::SetAvatar(Avatar::random([9; 8]))),
+            GuestMsg::Intent(Intent::SetEffects {
+                id: 3,
+                effects: Effects {
+                    speed: *SPEEDS.end(),
+                    bass_db: MAX_BASS_DB,
+                    reverb: MAX_REVERB,
+                },
+            }),
+            GuestMsg::Intent(Intent::SetEffects {
+                id: 3,
+                effects: Effects {
+                    speed: *SPEEDS.start(),
+                    ..Effects::NONE
+                },
+            }),
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
             GuestMsg::Probe,
@@ -758,6 +802,21 @@ mod tests {
                 id: 1,
                 repeat: Repeat::Times(n),
             }));
+        }
+        let fx = |speed, bass_db, reverb| Effects {
+            speed,
+            bass_db,
+            reverb,
+        };
+        for effects in [
+            fx(*SPEEDS.start() - 1, 0, 0),
+            fx(*SPEEDS.end() + 1, 0, 0),
+            fx(0, 0, 0),
+            fx(u16::MAX, 0, 0),
+            fx(100, MAX_BASS_DB + 1, 0),
+            fx(100, 0, MAX_REVERB + 1),
+        ] {
+            rejected(&GuestMsg::Intent(Intent::SetEffects { id: 1, effects }));
         }
         rejected(&GuestMsg::Subscribe(vec![key(0, 0); MAX_SUBSCRIPTIONS + 1]));
         let hello = |addr| GuestMsg::Hello {
@@ -943,6 +1002,9 @@ mod tests {
         mutate(|s| s.queue[0].owner = MemberIdx(9));
         mutate(|s| s.queue[0].repeat = Repeat::Times(0));
         mutate(|s| s.queue[0].repeat = Repeat::Times(MAX_REPEAT + 1));
+        mutate(|s| s.queue[0].effects.speed = *SPEEDS.end() + 1);
+        mutate(|s| s.queue[0].effects.bass_db = MAX_BASS_DB + 1);
+        mutate(|s| s.queue[0].effects.reverb = MAX_REVERB + 1);
         mutate(|s| {
             s.mode = Mode::RoundRobin {
                 turn_ms: 1,
@@ -1078,6 +1140,11 @@ mod tests {
                 duration_ms: Some(u32::MAX),
                 repeat: Repeat::Times(MAX_REPEAT),
                 played: u32::MAX,
+                effects: Effects {
+                    speed: *SPEEDS.end(),
+                    bass_db: MAX_BASS_DB,
+                    reverb: MAX_REVERB,
+                },
             });
         }
         let msg = HostMsg::Welcome {

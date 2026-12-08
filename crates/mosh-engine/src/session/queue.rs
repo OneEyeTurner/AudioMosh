@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use mosh_audio::codec::FRAME_LEN;
+use mosh_audio::effects::Chain;
 use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{
-    Intent, Mode, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
+    Effects, Intent, Mode, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
 };
 use mosh_core::wire::{MAX_LABEL_CHARS, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
@@ -58,13 +59,25 @@ impl std::fmt::Display for NotListed {
 
 impl std::error::Error for NotListed {}
 
+/// Something a caller keeps alive for as long as a queued entry and its playback need its file,
+/// such as a library's handle that deletes the file once its entry is removed and the queue
+/// lets go. [`TrackHold::playing`] runs on an async thread when playback of the file starts, so
+/// it must not block.
+pub trait TrackHold: Send + Sync {
+    fn playing(&self) {}
+}
+
 /// The file behind one of my entries. A fetched file is temporary: it is deleted when the last
-/// handle drops, once its entry has left the queue and its playback thread has let go of it.
+/// handle drops, once its entry has left the queue and its playback thread has let go of it. A
+/// held file lives as long as its hold, which drops at the same moment.
 pub(super) struct TrackFile {
     path: PathBuf,
     /// A decoder hint for a file whose name has no extension, such as a download.
     ext: Option<String>,
+    /// The link a download came from. It never leaves this machine.
+    origin: Option<String>,
     _temp: Option<tempfile::TempPath>,
+    hold: Option<Arc<dyn TrackHold>>,
 }
 
 impl TrackFile {
@@ -72,15 +85,39 @@ impl TrackFile {
         Self {
             path,
             ext: None,
+            origin: None,
             _temp: None,
+            hold: None,
         }
     }
 
-    pub(super) fn temporary(temp: tempfile::TempPath, ext: Option<String>) -> Self {
+    pub(super) fn temporary(
+        temp: tempfile::TempPath,
+        ext: Option<String>,
+        origin: Option<String>,
+    ) -> Self {
         Self {
             path: temp.to_path_buf(),
             ext,
+            origin,
             _temp: Some(temp),
+            hold: None,
+        }
+    }
+
+    pub(super) fn held(path: PathBuf, hold: Arc<dyn TrackHold>, origin: Option<String>) -> Self {
+        Self {
+            path,
+            ext: None,
+            origin,
+            _temp: None,
+            hold: Some(hold),
+        }
+    }
+
+    fn playing(&self) {
+        if let Some(h) = &self.hold {
+            h.playing();
         }
     }
 
@@ -148,6 +185,11 @@ impl Files {
             self.mapped.notify_waiters();
         }
         orphans
+    }
+
+    /// The link behind my entry `id`, if it is a download that is still queued.
+    fn origin(&self, id: u32) -> Option<String> {
+        self.lock().my_paths.get(&id)?.as_ref()?.origin.clone()
     }
 
     async fn wait_mapped(&self, ticket: u64) {
@@ -255,6 +297,10 @@ impl Queue {
     pub(super) async fn stop(mut self) {
         self.stop.notify_one();
         let _ = (&mut self.task.0).await;
+    }
+
+    pub(super) fn origin(&self, id: u32) -> Option<String> {
+        self.files.origin(id)
     }
 
     /// Returns the title the entry was queued under.
@@ -417,6 +463,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                 label = None;
             }
             Head::Play(t) => {
+                t.file.playing();
                 let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
                 let unplayable = Arc::new(AtomicBool::new(false));
                 let (id, n, file, bad) = (t.id, t.play, t.file.clone(), unplayable.clone());
@@ -501,23 +548,33 @@ fn play(
         room.send_audio(SourceId::QUEUE, seq, payload);
         sent.fetch_add(1, Ordering::Relaxed);
     };
-    let (mut due, mut pcm) = (Instant::now(), Vec::new());
+    // The entry's effects as the room holds them. Its owner or the host can change them while
+    // it plays, and the next frame takes them.
+    let mut state = room.state();
+    // An entry that left the queue (a skip, a removal) keeps the effects it had: the task stops
+    // this thread at once, and the frames until then must not jump to normal speed.
+    let effects_of = |s: &RoomState| s.queue.iter().find(|e| e.id == id).map(|e| e.effects);
+    let mut chain = Chain::new(effects_of(&state.borrow_and_update()).unwrap_or(Effects::NONE));
+    let mut read = |buf: &mut Vec<f32>| file.read(buf);
+    let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
     loop {
         if stopped_before(due, stop) {
             return;
         }
+        if state.has_changed().unwrap_or(false)
+            && let Some(fx) = effects_of(&state.borrow_and_update())
+        {
+            chain.set(fx);
+        }
         // shortcut: an open or read that never returns (a FIFO, a dead network share) holds a
         // skip and `close` until it returns, read on a thread they can abandon if users hit that.
-        while pcm.len() < FRAME_LEN && file.read(&mut pcm) > 0 {}
-        if pcm.is_empty() {
+        if !chain.frame(&mut read, &mut frame) {
             break;
         }
-        pcm.resize(pcm.len().max(FRAME_LEN), 0.0);
         sender
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(&pcm[..FRAME_LEN], &mut emit);
-        pcm.drain(..FRAME_LEN);
+            .push(&frame, &mut emit);
         due = next_due(due, Instant::now());
     }
     let end = Intent::TrackEnded { id, play: n };
@@ -580,6 +637,7 @@ mod tests {
                 duration_ms: None,
                 repeat: Repeat::Off,
                 played: 0,
+                effects: Effects::NONE,
             })
             .collect();
         s
@@ -696,6 +754,24 @@ mod tests {
     }
 
     #[test]
+    fn only_my_queued_downloads_name_their_link() {
+        let files = Files::default();
+        let link = Some("https://example.com/a.mp3".to_owned());
+        let temp = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        files.lock().pending.push_back((1, local("a")));
+        files
+            .lock()
+            .pending
+            .push_back((2, Arc::new(TrackFile::temporary(temp, None, link.clone()))));
+        files.sync(&state(ModeKind::Queue, &[(5, 1), (6, 1), (7, 2)]), ME);
+        assert_eq!(files.origin(5), None, "a local file");
+        assert_eq!(files.origin(6), link);
+        assert_eq!(files.origin(7), None, "another member's entry");
+        files.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
+        assert_eq!(files.origin(6), None, "it left the queue");
+    }
+
+    #[test]
     fn a_long_title_makes_a_label_the_host_accepts() {
         let files = Files::default();
         files.lock().pending.push_back((1, local("a")));
@@ -713,9 +789,13 @@ mod tests {
         let temp = tempfile::NamedTempFile::new().unwrap().into_temp_path();
         let path = temp.to_path_buf();
         let mut i = Inner::default();
-        i.pending
-            .push_back((0, Arc::new(TrackFile::temporary(temp, Some("mp3".into())))));
+        let link = Some("https://example.com/a.mp3".to_owned());
+        i.pending.push_back((
+            0,
+            Arc::new(TrackFile::temporary(temp, Some("mp3".into()), link.clone())),
+        ));
         i.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
+        assert_eq!(i.my_paths[&5].as_ref().unwrap().origin, link);
         let playing = i.my_paths[&5].clone().unwrap();
         i.sync(&state(ModeKind::Queue, &[]), ME);
         assert!(path.exists(), "the playback thread still holds it");

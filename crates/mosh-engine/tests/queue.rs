@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, ModeKind, Reject, Repeat, SourceInfo, SourceKind};
+use mosh_core::room::{Effects, Intent, ModeKind, Reject, Repeat, SourceInfo, SourceKind};
 use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
 
@@ -548,6 +548,128 @@ async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
     h.close().await;
 }
 
+const NIGHTCORE: Effects = Effects {
+    speed: 125,
+    bass_db: 0,
+    reverb: 0,
+};
+
+/// The frequency of each 100 ms of the recording that sounds all through, in order. A slow
+/// runner's recording can drop out, and windows with a gap are left out rather than misread. A
+/// gap shorter than 10 ms can still hide in one, so checks ask most windows, not all.
+fn window_hz(w: &wavcheck::Wav) -> Vec<f64> {
+    let loud = loud_windows(w);
+    loud.as_chunks::<10>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.iter().all(|&l| l))
+        .map(|(i, _)| {
+            let from = i * 4800;
+            let part = wavcheck::Wav {
+                samples: w.samples[from * 2..(from + 4800) * 2].to_vec(),
+            };
+            part.frequency(0)
+        })
+        .collect()
+}
+
+/// Whether `hz` is `want`, give or take the 0.5% drift correction may shift it.
+fn near(hz: f64, want: f64) -> bool {
+    (hz - want).abs() < want * 0.006
+}
+
+/// A guest's 2 s 440 Hz track set to Nightcore reaches the host as 550 Hz for 1.6 s.
+#[tokio::test]
+async fn a_track_with_effects_reaches_the_room_with_them() {
+    let dir = Dir::new("nightcore");
+    let (room, ticket) = host().await;
+    let wav = dir.0.join("host.wav");
+    let h = Session::start(room, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("song.wav", 440.0, 2.0)).await.unwrap();
+    let id = g.room().state().borrow().queue[0].id;
+    g.room().intent(Intent::SetEffects {
+        id,
+        effects: NIGHTCORE,
+    });
+    wait_state(h.room(), |st| {
+        st.queue.first().is_some_and(|e| e.effects == NIGHTCORE)
+    })
+    .await;
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    wait_state(h.room(), |st| st.queue.is_empty()).await;
+    // 2 s at 1.25 times is 1.6 s: 80 packets, not 100.
+    let n = sent(&g).await;
+    assert!((79..=81).contains(&n), "{n} packets");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    g.close().await;
+    h.close().await;
+    let hz = window_hz(&wavcheck::read(&wav));
+    let right = hz.iter().filter(|&&f| near(f, 550.0)).count();
+    assert!(right >= 8 && right * 5 >= hz.len() * 4, "{hz:.1?}");
+    assert!(
+        !hz.iter().any(|&f| near(f, 440.0)),
+        "the tone as it is: {hz:.1?}"
+    );
+}
+
+/// Effects set while a track plays take over from the next frame: 440 Hz, then 550 Hz.
+#[tokio::test]
+async fn effects_change_while_the_track_plays() {
+    let dir = Dir::new("midway");
+    let (room, ticket) = host().await;
+    let wav = dir.0.join("host.wav");
+    let h = Session::start(room, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("song.wav", 440.0, 4.0)).await.unwrap();
+    let id = g.room().state().borrow().queue[0].id;
+    sent_over(&g, 99, "half the file").await;
+    let half = sent(&g).await;
+    // The host may change a guest's track too.
+    h.room().intent(Intent::SetEffects {
+        id,
+        effects: NIGHTCORE,
+    });
+    wait_state(h.room(), |st| st.queue.is_empty()).await;
+    // What was left plays 1.25 times as fast: about 180 packets in all, not 200.
+    let n = sent(&g).await;
+    let left = 200 - half;
+    let want = half + left * 4 / 5;
+    assert!(
+        n.abs_diff(want) <= 3,
+        "{n} packets, {half} before the change"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    g.close().await;
+    h.close().await;
+    let hz = window_hz(&wavcheck::read(&wav));
+    let at = hz.iter().position(|&f| near(f, 550.0));
+    let at = at.unwrap_or_else(|| panic!("no 550 Hz: {hz:.1?}"));
+    let (before, after) = hz.split_at(at);
+    assert!(
+        before.iter().filter(|&&f| near(f, 440.0)).count() >= 8,
+        "{hz:.1?}"
+    );
+    assert!(
+        after.iter().filter(|&&f| near(f, 550.0)).count() >= 8,
+        "{hz:.1?}"
+    );
+    assert!(
+        !after.iter().any(|&f| near(f, 440.0)),
+        "440 Hz came back: {hz:.1?}"
+    );
+}
+
 /// In Queue mode a live share holds the stage while the queue is empty: the room hears it before
 /// the first track, the track takes the stage, and the share comes back when the last track ends.
 #[tokio::test]
@@ -609,4 +731,74 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
         after.longest_zero_run_ms(0) < 100.0,
         "the share plays on without a gap"
     );
+}
+
+/// Counts `playing` calls and says when it drops.
+struct Probe {
+    played: std::sync::atomic::AtomicU32,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl mosh_engine::TrackHold for Probe {
+    fn playing(&self) {
+        self.played
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn a_kept_file_plays_under_its_own_title_and_its_hold_lasts_until_the_queue_lets_go() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let dir = Dir::new("kept");
+    let (s, _t) = queue_session().await;
+    let dropped = Arc::new(AtomicBool::new(false));
+    let probe = Arc::new(Probe {
+        played: AtomicU32::new(0),
+        dropped: dropped.clone(),
+    });
+    let title = s
+        .enqueue_kept(mosh_engine::KeptTrack {
+            // The file's own name would title it "0123abcd".
+            path: dir.tone("0123abcd.wav", 440.0, 30.0),
+            title: Some("Kept Song".into()),
+            duration_ms: Some(30_000),
+            hold: probe.clone(),
+            origin: Some("https://example.com/kept.wav?k=1".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(title, "Kept Song");
+    let st = wait_state(s.room(), |st| st.queue.len() == 1).await;
+    assert_eq!(
+        (st.queue[0].title.as_str(), st.queue[0].duration_ms),
+        ("Kept Song", Some(30_000))
+    );
+    sent_over(&s, 5, "the kept file never played").await;
+    assert_eq!(probe.played.load(Ordering::Relaxed), 1);
+    drop(probe);
+    assert!(!dropped.load(Ordering::Relaxed), "the queue still holds it");
+    let head = st.queue[0].id;
+    // A favorite of the entry finds the link the file was saved from.
+    assert_eq!(
+        s.entry_origin(head).as_deref(),
+        Some("https://example.com/kept.wav?k=1")
+    );
+    s.room().intent(Intent::Skip(head));
+    wait_state(s.room(), |st| st.queue.is_empty()).await;
+    tokio::time::timeout(WAIT, async {
+        while !dropped.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the hold outlived its entry");
+    s.close().await;
 }

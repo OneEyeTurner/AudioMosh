@@ -770,3 +770,21 @@ mod fetching {
         );
     }
 }
+
+#[test]
+fn the_last_stable_release_reads_the_manifest_this_build_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = |version: &str, byte: u8| Program {
+        version: version.into(),
+        sha256: sha(&[byte]),
+    };
+    let m = Manifest {
+        ytdlp: Some(program("2026.12.06", 1)),
+        deno: Some(program("2.9.8", 2)),
+        ytdlp_due: Some(1_800_000_000_000),
+        deno_due: Some(1_800_000_600_000),
+        checked: Some(1_799_999_000_000),
+    };
+    write_manifest(dir.path(), &m).unwrap();
+    crate::downgrade::fixture(MANIFEST, &std::fs::read(dir.path().join(MANIFEST)).unwrap());
+}

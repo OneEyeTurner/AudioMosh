@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "mutes": [
+    {
+      "id": 18446744073709551614,
+      "muted": {
+        "apps": [
+          {
+            "Binary": "spotify"
+          },
+          {
+            "Name": "Firefox"
+          }
+        ],
+        "ours": [
+          41,
+          42
+        ],
+        "theirs": [
+          43
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "muted": {
+        "apps": [
+          {
+            "Name": "Game"
+          }
+        ],
+        "ours": [
+          1
+        ],
+        "theirs": []
+      }
+    }
+  ]
+}
