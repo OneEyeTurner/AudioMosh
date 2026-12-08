@@ -29,9 +29,23 @@ pub fn beside_identity<E>(folder: Result<PathBuf, E>, name: &str) -> Option<Path
 /// its user may read the file: a favorite's link can carry a token in its query, and the other
 /// files name rooms and devices.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write(path, bytes, false)
+}
+
+/// [`write_atomic`] in a folder only the user may open: on unix a missing folder is made 0700,
+/// for the library, whose folder beside the index holds the saved downloads.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write(path, bytes, true)
+}
+
+fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        if private {
+            mosh_engine::fetch::make_private_dir(dir)?;
+        } else {
+            std::fs::create_dir_all(dir)?;
+        }
     }
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".{}.tmp", std::process::id()));

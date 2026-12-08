@@ -59,8 +59,17 @@ impl std::fmt::Display for NotListed {
 
 impl std::error::Error for NotListed {}
 
+/// Something a caller keeps alive for as long as a queued entry and its playback need its file,
+/// such as a library's handle that deletes the file once its entry is removed and the queue
+/// lets go. [`TrackHold::playing`] runs on an async thread when playback of the file starts, so
+/// it must not block.
+pub trait TrackHold: Send + Sync {
+    fn playing(&self) {}
+}
+
 /// The file behind one of my entries. A fetched file is temporary: it is deleted when the last
-/// handle drops, once its entry has left the queue and its playback thread has let go of it.
+/// handle drops, once its entry has left the queue and its playback thread has let go of it. A
+/// held file lives as long as its hold, which drops at the same moment.
 pub(super) struct TrackFile {
     path: PathBuf,
     /// A decoder hint for a file whose name has no extension, such as a download.
@@ -68,6 +77,7 @@ pub(super) struct TrackFile {
     /// The link a download came from. It never leaves this machine.
     origin: Option<String>,
     _temp: Option<tempfile::TempPath>,
+    hold: Option<Arc<dyn TrackHold>>,
 }
 
 impl TrackFile {
@@ -77,6 +87,7 @@ impl TrackFile {
             ext: None,
             origin: None,
             _temp: None,
+            hold: None,
         }
     }
 
@@ -90,6 +101,23 @@ impl TrackFile {
             ext,
             origin,
             _temp: Some(temp),
+            hold: None,
+        }
+    }
+
+    pub(super) fn held(path: PathBuf, hold: Arc<dyn TrackHold>, origin: Option<String>) -> Self {
+        Self {
+            path,
+            ext: None,
+            origin,
+            _temp: None,
+            hold: Some(hold),
+        }
+    }
+
+    fn playing(&self) {
+        if let Some(h) = &self.hold {
+            h.playing();
         }
     }
 
@@ -434,6 +462,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                 label = None;
             }
             Head::Play(t) => {
+                t.file.playing();
                 let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
                 let unplayable = Arc::new(AtomicBool::new(false));
                 let (id, n, file, bad) = (t.id, t.play, t.file.clone(), unplayable.clone());
