@@ -4,6 +4,7 @@
 
 import type { Intent, ModeKind } from "./api";
 import type { Avatar } from "./avatar";
+import type { BarStyle } from "./bars";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
@@ -28,8 +29,13 @@ export interface Settings {
   lastApps: string[];
   theme: Theme;
   accent: Accent;
+  /** Album art: the accent follows the cover of the song on stage, and shows violet while the
+   * stage has none. On by default. `accent` keeps the color older builds show. */
+  albumAccent: boolean;
   motion: Motion;
   textSize: TextSize;
+  /** How the stage card draws its bars on this device. */
+  stageBars: BarStyle;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
   /** Let Discord friends ask to join, through an invite that always asks the host first. Only
@@ -64,8 +70,10 @@ export const DEFAULT_SETTINGS: Settings = {
   lastApps: [],
   theme: "system",
   accent: "violet",
+  albumAccent: true,
   motion: "system",
   textSize: "normal",
+  stageBars: "bars",
   discordPresence: false,
   discordJoin: false,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
@@ -102,6 +110,20 @@ export function plausibleName(name: string): boolean {
     !BAD_NAME_CHAR.test(n) &&
     n.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim().length > 0
   );
+}
+
+/** The Accent color group's choices: Album art, then the four colors. */
+export type AccentChoice = "album" | Accent;
+
+/** The choice the Accent color group shows as picked. */
+export function accentChoice(s: Settings): AccentChoice {
+  return s.albumAccent ? "album" : s.accent;
+}
+
+/** What picking `c` saves. Album art leaves `accent` alone, so an older build still shows the
+ * color chosen last. */
+export function accentPatch(c: AccentChoice): Partial<Settings> {
+  return c === "album" ? { albumAccent: true } : { albumAccent: false, accent: c };
 }
 
 /** What localStorage kept before settings had a file. */

@@ -19,7 +19,8 @@ TOL = 0.006
 
 
 def read_wav(path):
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        data = f.read()
     assert data[:4] == b"RIFF" and data[8:12] == b"WAVE", "not a WAV file"
     pos, fmt, pcm = 12, None, None
     while pos + 8 <= len(data):

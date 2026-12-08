@@ -2,14 +2,16 @@
 """beat.py: journey G's beat, and the check that the stage bars follow it.
 
   beat.py make <wav>
-      Writes the beat: 60 s of 48 kHz mono. A kick, a mid hit and a hi-hat fall on a 125 ms grid
+      Writes the beat: 150 s of 48 kHz mono, longer than the 120 s the host plays it, so it never
+      ends under the journey. A kick, a mid hit and a hi-hat fall on a 125 ms grid
       in a fixed random pattern, and every fifth 2 s bar rests, so the bars must also fall.
   beat.py check <wav> <log> [<chart.png>]
       Reads the bar heights from the app's `E2E BEATS` lines and the input's band levels from the
       WAV the app recorded. Finds the offset where they line up best, then prints one line of
       Pearson correlations, bar height against input level, for the bass, mid and treble bars.
       Exits 0 when the bass and treble bars follow their bands with r >= 0.8. Draws the chart
-      when matplotlib is installed.
+      when matplotlib is installed. The chart never changes the verdict: any failure drawing it
+      is said on stderr and skipped.
 
 The input's band levels use the analyzer's bands and scale (crates/mosh-audio/src/levels.rs): a
 50 ms Hann window every 10 ms, each band's power in dB, -50 to -10 dB mapped onto 0 to 1. Unlike
@@ -35,11 +37,12 @@ HOP_S = 0.01
 WINDOW_S = 0.05
 SHOWN = [(0, "Bass bar", "20–88 Hz"), (3, "Mid bar", "426–937 Hz"), (6, "Treble bar", "4.5–16 kHz")]
 PASS_R = 0.8
+SECONDS = 150  # the beat's length; verify.sh's G host runs 120 s of it
 
 
 def make(path):
     rng = np.random.default_rng(7)
-    n, step = RATE * 60, RATE // 8
+    n, step = RATE * SECONDS, RATE // 8
 
     def env(seconds, tau):
         t = np.arange(int(RATE * seconds)) / RATE
@@ -88,7 +91,9 @@ def input_levels(x, rate):
 def bar_heights(log):
     """The sampled bar heights on a 10 ms grid, shape (frames, 7), from the E2E BEATS lines."""
     t, h = [], []
-    for line in open(log, encoding="utf-8", errors="replace"):
+    with open(log, encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    for line in lines:
         if not line.startswith("E2E BEATS "):
             continue
         for s in line.split(" ", 2)[2].strip().split(";"):
@@ -164,10 +169,15 @@ def check(wav, log, out=None):
     r_all = pearson(bars[:, [b for b, _, _ in SHOWN]].ravel(), levels[:, [b for b, _, _ in SHOWN]].ravel())
     note = ""
     if out:
+        # Whatever goes wrong drawing the chart (no matplotlib, a bad font, a full disk), the verdict
+        # below is about the bars, not the picture.
         try:
             chart(out, bars, levels, rs, r_all)
         except ImportError:
             note = " chart=skipped(no matplotlib)"
+        except Exception as e:  # noqa: BLE001
+            print(f"beat.py: the chart was skipped, the verdict is unchanged: {type(e).__name__}: {e}", file=sys.stderr)
+            note = " chart=skipped(failed)"
     print(
         f"r={r_all:.2f} bass={rs[0]:.2f} mid={rs[1]:.2f} treble={rs[2]:.2f} "
         f"samples={samples} seconds={seconds:.1f} offset_s={at * HOP_S:.2f}{note}"
