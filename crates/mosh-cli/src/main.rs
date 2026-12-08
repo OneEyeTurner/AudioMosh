@@ -14,7 +14,7 @@ use args::{Cli, Cmd, Common, QueueItem};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
-use mosh_core::ids::SourceId;
+use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
@@ -260,6 +260,13 @@ async fn run(room: Room, c: Common) -> Result<()> {
         watcher.close();
         session.close().await;
         return Err(e);
+    }
+    if c.play_queue {
+        let me = session.room().me();
+        session.room().intent(Intent::TakeStage(StreamKey {
+            member: me,
+            source: SourceId::QUEUE,
+        }));
     }
 
     let mut state = session.room().state();

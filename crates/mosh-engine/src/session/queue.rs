@@ -17,9 +17,7 @@ use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::room::{
-    Intent, Mode, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
-};
+use mosh_core::room::{Intent, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue};
 use mosh_core::wire::{MAX_LABEL_CHARS, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
 
@@ -162,12 +160,10 @@ impl Files {
         }
     }
 
+    /// My track to play: the room's current track when it is mine. In Queue mode that is the
+    /// head; in Open mode my first track, while my queue holds the stage.
     fn head(&self, state: &RoomState, me: MemberIdx) -> Head {
-        let Some(entry) = state
-            .queue
-            .first()
-            .filter(|e| e.owner == me && state.mode == Mode::Queue)
-        else {
+        let Some(entry) = state.current_track().filter(|e| e.owner == me) else {
             return Head::NotMine;
         };
         match self.lock().my_paths.get(&entry.id) {
@@ -186,7 +182,8 @@ enum Head {
     Play(Track),
     /// My entry with no path, already being removed. The stage stays mine meanwhile.
     Orphan,
-    /// Another member's entry, an empty queue, or a mode other than Queue.
+    /// Another member's track, an empty queue, my queue off stage in Open mode, or a mode where no
+    /// queue plays.
     NotMine,
 }
 
@@ -555,7 +552,7 @@ fn after_end(state: &RoomState, me: MemberIdx, end: &Intent) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::ids::{PeerAddr, PeerId};
+    use mosh_core::ids::{PeerAddr, PeerId, StreamKey};
     use mosh_core::room::{ModeKind, QueueEntry, apply, join};
     use std::path::Path;
 
@@ -688,11 +685,33 @@ mod tests {
         let open = state(ModeKind::Open, &[(5, 1)]);
         assert!(
             matches!(files.head(&open, ME), Head::NotMine),
-            "not Queue mode"
+            "my queue is not on stage"
         );
         let orphan = state(ModeKind::Queue, &[(6, 1)]);
         files.sync(&orphan, ME);
         assert!(matches!(files.head(&orphan, ME), Head::Orphan));
+    }
+
+    #[test]
+    fn in_open_mode_my_first_track_plays_while_my_queue_holds_the_stage() {
+        let files = Files::default();
+        files.lock().pending.push_back((1, local("a")));
+        files.lock().pending.push_back((2, local("b")));
+        let mut s = state(ModeKind::Open, &[(4, 0), (5, 1), (6, 1)]);
+        files.sync(&s, ME);
+        assert!(matches!(files.head(&s, ME), Head::NotMine), "off stage");
+        s.stage = Some(StreamKey {
+            member: ME,
+            source: SourceId::QUEUE,
+        });
+        let Head::Play(t) = files.head(&s, ME) else {
+            panic!("my first track does not play")
+        };
+        assert_eq!((t.id, t.file.path.as_path()), (5, Path::new("a")));
+        assert!(
+            matches!(files.head(&s, MemberIdx(0)), Head::NotMine),
+            "the room's head is not on stage"
+        );
     }
 
     #[test]
