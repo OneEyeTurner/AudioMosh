@@ -22,6 +22,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::{MAX_PATH_CHARS, Res, file_name, local_file};
+use crate::files::{beside_identity, identity_override, write_private};
 
 /// More songs than anyone keeps, and few enough that a listing stays quick.
 pub const MAX_ENTRIES: usize = 5000;
@@ -222,37 +223,6 @@ fn encode(entries: &[Entry]) -> Res<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Writes through a temporary file, flushed to disk, and a rename, so a crash or a power loss
-/// leaves the old index or the new one. The temporary name carries the process id, so two
-/// instances never write the same one.
-// shortcut: `settings.rs`, `recent.rs` and `invites.rs` each hold a copy of this write. Issue #67
-// extracts one helper for all four.
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        mosh_engine::fetch::make_private_dir(dir)?;
-    }
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(name);
-    let result = (|| {
-        // The index holds full links and local paths: only the user reads it.
-        let mut open = std::fs::OpenOptions::new();
-        open.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-        let mut file = open.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
 /// A free name beside `path` for an index it could not read: `library.bad-<secs>.json`, with a
 /// count after the time if that name is taken, so one backup never replaces another.
 fn backup_path(path: &Path, now_secs: u64) -> PathBuf {
@@ -416,7 +386,7 @@ impl Shared {
         let r = f(&mut entries);
         let bytes = encode(&entries)?;
         if let Some(path) = &self.index {
-            write(path, &bytes)
+            write_private(path, &bytes)
                 .map_err(|e| format!("AudioMosh could not save your library: {e}"))?;
         }
         inner.entries = entries;
@@ -980,7 +950,8 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
     let notice = match lost {
         Some(n) => {
             // Write back what read, so the next start finds a clean index.
-            let _ = encode(&entries).and_then(|b| write(&path, &b).map_err(|e| e.to_string()));
+            let _ =
+                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
             let songs = if n == 1 { "1 song" } else { "some songs" };
             format!(
                 "AudioMosh could not read {songs} in your library. The old file was kept as {kept}."
@@ -996,25 +967,16 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
 /// `library.json` and the `library` folder in the app's local data folder, or beside the
 /// identity key when `MOSH_IDENTITY` names one, so two instances keep their own.
 pub fn paths(app: &AppHandle) -> (Option<PathBuf>, Option<PathBuf>) {
-    if let Some(id) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        let mut index = id.clone();
-        index.push(".library.json");
-        let mut dir = id;
-        dir.push(".library");
-        return (Some(index.into()), Some(dir.into()));
-    }
-    match app.path().app_local_data_dir() {
-        Ok(d) => (Some(d.join("library.json")), Some(d.join("library"))),
-        Err(_) => (None, None),
-    }
+    let index = beside_identity(app.path().app_local_data_dir(), "library.json");
+    let dir = beside_identity(app.path().app_local_data_dir(), "library");
+    (index, dir)
 }
 
 pub fn setup(app: &AppHandle) {
     let (index, dir) = paths(app);
     // A debug build without `MOSH_IDENTITY` shares the release app's data folder but not its
     // single-instance lock, so a file the other instance just kept may not be in this index.
-    let identity = std::env::var_os("MOSH_IDENTITY").is_some_and(|p| !p.is_empty());
-    let sweep = !cfg!(debug_assertions) || identity;
+    let sweep = !cfg!(debug_assertions) || identity_override().is_some();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
