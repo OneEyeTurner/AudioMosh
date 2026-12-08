@@ -43,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "update_info",
     "set_handoff",
     "set_show_playing",
+    "set_stage_levels",
     "enqueue_url",
     "cancel_url",
     "library_list",
