@@ -17,7 +17,9 @@ use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::room::{Intent, Mode, RoomState, SourceInfo, SourceKind, may_enqueue};
+use mosh_core::room::{
+    Intent, Mode, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
+};
 use mosh_core::wire::{MAX_LABEL_CHARS, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
 
@@ -35,6 +37,9 @@ const MAX_LAG: Duration = Duration::from_millis(100);
 /// While my entry is the head, the task checks it this often. A `TrackEnded` the host never
 /// applied goes out again, so a lost one stalls the queue for at most this long.
 const END_RETRY: Duration = Duration::from_secs(1);
+/// A play of a repeating entry lasts at least this long, so looping a click sends the host at
+/// most one `TrackEnded` a second.
+const MIN_REPEAT_PLAY: Duration = Duration::from_secs(1);
 
 /// `Session::enqueue` waited for the host to list the entry and gave up. The host may be gone, so
 /// a caller with more files to queue stops instead of waiting again for each.
@@ -168,6 +173,7 @@ impl Files {
         match self.lock().my_paths.get(&entry.id) {
             Some(Some(file)) => Head::Play(Track {
                 id: entry.id,
+                play: entry.played,
                 label: entry.title.chars().take(MAX_LABEL_CHARS).collect(),
                 file: file.clone(),
             }),
@@ -186,8 +192,33 @@ enum Head {
 
 struct Track {
     id: u32,
+    /// The entry's `played` count: a repeat of the same entry is a new play.
+    play: u32,
     label: String,
     file: Arc<TrackFile>,
+}
+
+impl Track {
+    fn end(&self) -> Intent {
+        Intent::TrackEnded {
+            id: self.id,
+            play: self.play,
+        }
+    }
+}
+
+/// One play of one entry, and whether its file failed to open.
+struct Playing {
+    id: u32,
+    play: u32,
+    unplayable: Arc<AtomicBool>,
+    worker: Worker,
+}
+
+impl Playing {
+    fn plays(&self, t: &Track) -> bool {
+        (self.id, self.play) == (t.id, t.play)
+    }
 }
 
 pub(super) struct Queue {
@@ -278,7 +309,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
     let mut me = room.me();
     let mut state = room.state();
     let sender = Arc::new(Mutex::new(Sender::new(rand::random())));
-    let mut playing: Option<(u32, Worker)> = None;
+    let mut playing: Option<Playing> = None;
     let mut label: Option<String> = None;
     // The entry the sources-full message last named, so a resent end does not print it again.
     let mut warned_full = None;
@@ -314,21 +345,29 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
         for id in orphans {
             room.intent(Intent::RemoveQueued(id));
         }
-        if let Some((id, _)) = &playing
-            && !matches!(&head, Head::Play(t) if t.id == *id)
+        if let Some(p) = &playing
+            && !matches!(&head, Head::Play(t) if p.plays(t))
         {
-            if let Some((_, worker)) = playing.take() {
-                retire(worker).await;
+            if let Some(p) = playing.take() {
+                retire(p.worker).await;
             }
             continue; // the room may have moved on while the thread stopped
         }
         let mine = matches!(head, Head::Play(_));
         match head {
             // A full command queue or the host's intent limit can drop the thread's
-            // `TrackEnded`. The reducer ignores an end for anything but my head, so a repeat
-            // is harmless.
-            Head::Play(t) if playing.as_ref().is_some_and(|(_, w)| w.finished()) => {
-                room.intent(Intent::TrackEnded(t.id));
+            // `TrackEnded`. The reducer ignores an end for anything but my head at the play it
+            // names, so a repeat is harmless. A file that would not open leaves the queue
+            // instead, so a repeat of its entry does not try it again and again.
+            Head::Play(t) if playing.as_ref().is_some_and(|p| p.worker.finished()) => {
+                if playing
+                    .as_ref()
+                    .is_some_and(|p| p.unplayable.load(Ordering::Relaxed))
+                {
+                    room.intent(Intent::RemoveQueued(t.id));
+                } else {
+                    room.intent(t.end());
+                }
             }
             Head::Play(_) if playing.is_some() => {}
             Head::Play(t) if sources_full => {
@@ -337,7 +376,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                         "mosh: skipping a queued track: {MAX_SOURCES_PER_MEMBER} sources are published already, the most a member may have"
                     );
                 }
-                room.intent(Intent::TrackEnded(t.id));
+                room.intent(t.end());
             }
             Head::Play(t) if label.as_deref() != Some(&t.label) => {
                 room.intent(Intent::Publish(
@@ -367,19 +406,27 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                 eprintln!("mosh: the host did not list the queue source, skipping a track");
                 // A host that lists it late must not keep a silent source on the stage.
                 room.intent(Intent::Unpublish(SourceId::QUEUE));
-                room.intent(Intent::TrackEnded(t.id));
+                room.intent(t.end());
                 label = None;
             }
             Head::Play(t) => {
                 let (r, sender, sent) = (room.clone(), sender.clone(), sent.clone());
-                let (id, file) = (t.id, t.file);
+                let unplayable = Arc::new(AtomicBool::new(false));
+                let (id, n, file, bad) = (t.id, t.play, t.file.clone(), unplayable.clone());
                 match Worker::spawn("mosh-queue", move |stop| {
-                    play(&r, id, &file, &sender, &sent, stop)
+                    play(&r, (id, n), &file, &sender, &sent, &bad, stop)
                 }) {
-                    Ok(w) => playing = Some((id, w)),
+                    Ok(worker) => {
+                        playing = Some(Playing {
+                            id: t.id,
+                            play: t.play,
+                            unplayable,
+                            worker,
+                        })
+                    }
                     Err(e) => {
                         eprintln!("mosh: cannot start playback: {e}");
-                        room.intent(Intent::TrackEnded(id));
+                        room.intent(t.end());
                     }
                 }
             }
@@ -400,8 +447,8 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
             () = tokio::time::sleep(END_RETRY), if mine => {}
         }
     }
-    if let Some((_, worker)) = playing {
-        retire(worker).await;
+    if let Some(p) = playing {
+        retire(p.worker).await;
     }
 }
 
@@ -420,25 +467,29 @@ fn next_due(due: Instant, now: Instant) -> Instant {
     if now > next + MAX_LAG { now } else { next }
 }
 
-/// Plays one file in 20 ms frames on the monotonic clock, then ends its entry. A stop sends no
-/// `TrackEnded`: a mode change stops the track but leaves its entry at the head, to play again
-/// when Queue mode returns.
+/// Plays one file, the play `n` of entry `id`, in 20 ms frames on the monotonic clock, then ends
+/// it with `TrackEnded`. A stop sends nothing: a mode change stops the track but leaves its entry
+/// at the head, to play again when Queue mode returns. A file that does not open leaves the queue,
+/// and `unplayable` tells the task so, which sends the same again if that intent is lost.
 fn play(
     room: &Room,
-    id: u32,
+    (id, n): (u32, u32),
     track: &TrackFile,
     sender: &Mutex<Sender>,
     sent: &AtomicU64,
+    unplayable: &AtomicBool,
     stop: &AtomicBool,
 ) {
     let mut file = match track.open() {
         Ok(f) => f,
         Err(e) => {
             eprintln!("mosh: cannot play {}: {e}", track.path.display());
-            room.intent(Intent::TrackEnded(id));
+            unplayable.store(true, Ordering::Relaxed);
+            room.intent(Intent::RemoveQueued(id));
             return;
         }
     };
+    let started = Instant::now();
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(SourceId::QUEUE, seq, payload);
         sent.fetch_add(1, Ordering::Relaxed);
@@ -462,16 +513,36 @@ fn play(
         pcm.drain(..FRAME_LEN);
         due = next_due(due, Instant::now());
     }
-    let me = room.me();
-    let next_is_mine = room
-        .state()
-        .borrow()
-        .queue
-        .get(1)
-        .is_some_and(|e| e.owner == me);
-    if next_is_mine || !stopped_before(Instant::now() + TAIL, stop) {
-        room.intent(Intent::TrackEnded(id));
+    let end = Intent::TrackEnded { id, play: n };
+    let (next_is_mine, repeats) = after_end(&room.state().borrow(), room.me(), &end);
+    // Listeners play out their buffers before the stage moves to someone else.
+    let mut until = if next_is_mine {
+        Instant::now()
+    } else {
+        Instant::now() + TAIL
+    };
+    if repeats {
+        until = until.max(started + MIN_REPEAT_PLAY);
     }
+    if !stopped_before(until, stop) {
+        room.intent(end);
+    }
+}
+
+/// What `end` does to the room, as the host will apply it: whether the next head is mine, and
+/// whether the entry plays again.
+fn after_end(state: &RoomState, me: MemberIdx, end: &Intent) -> (bool, bool) {
+    let Intent::TrackEnded { id, play } = *end else {
+        return (false, false);
+    };
+    let repeats = state
+        .queue
+        .first()
+        .is_some_and(|e| e.id == id && e.played == play && e.repeat != Repeat::Off);
+    let mut after = state.clone();
+    let _ = apply(&mut after, me, end.clone(), 0);
+    let next_is_mine = after.queue.first().is_some_and(|e| e.owner == me);
+    (next_is_mine, repeats)
 }
 
 #[cfg(test)]
@@ -500,6 +571,8 @@ mod tests {
                 owner: MemberIdx(owner),
                 title: format!("t{id}"),
                 duration_ms: None,
+                repeat: Repeat::Off,
+                played: 0,
             })
             .collect();
         s
@@ -641,6 +714,46 @@ mod tests {
         assert!(path.exists(), "the playback thread still holds it");
         drop(playing);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_head_names_its_play() {
+        let files = Files::default();
+        files.lock().pending.push_back((1, local("a")));
+        let mut s = state(ModeKind::Queue, &[(5, 1)]);
+        s.queue[0].played = 7;
+        files.sync(&s, ME);
+        let Head::Play(t) = files.head(&s, ME) else {
+            panic!("my head does not play")
+        };
+        assert_eq!(t.end(), Intent::TrackEnded { id: 5, play: 7 });
+    }
+
+    #[test]
+    fn the_end_of_a_play_knows_who_plays_next() {
+        let end = |s: &RoomState| {
+            let e = &s.queue[0];
+            after_end(
+                s,
+                ME,
+                &Intent::TrackEnded {
+                    id: e.id,
+                    play: e.played,
+                },
+            )
+        };
+        let mut s = state(ModeKind::Queue, &[(5, 1)]);
+        assert_eq!(end(&s), (false, false), "the queue empties");
+        s.queue[0].repeat = Repeat::Loop;
+        assert_eq!(end(&s), (true, true), "a loop alone plays again at once");
+        let mut s = state(ModeKind::Queue, &[(5, 1), (6, 2)]);
+        s.queue[0].repeat = Repeat::Times(1);
+        assert_eq!(end(&s), (false, true), "a friend's turn comes first");
+        let mut s = state(ModeKind::Queue, &[(5, 1), (6, 1)]);
+        assert_eq!(end(&s), (true, false), "my next track");
+        s.queue[0].repeat = Repeat::Loop;
+        let stale = after_end(&s, ME, &Intent::TrackEnded { id: 5, play: 3 });
+        assert!(!stale.1, "an end of another play repeats nothing");
     }
 
     #[test]

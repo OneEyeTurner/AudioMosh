@@ -39,6 +39,20 @@
     removeTheirs?.click();
     for (let i = 0; i < 50 && theirs && q("queue-entry-" + theirs.id); i++) await sleep(100);
     await report("HOST_REMOVED button=" + !!removeTheirs + " gone=" + !(theirs && q("queue-entry-" + theirs.id)));
+    // Loop the track on stage from the stage bar, then set the next entry to play 3 times with
+    // Play again. Each press waits for the room, which counts from the repeat it last showed.
+    await click("stage-loop");
+    for (let i = 0; i < 50 && (await queueNow())[0].repeat.kind !== "loop"; i++) await sleep(100);
+    await report("LOOP pressed=" + q("stage-loop").getAttribute("aria-pressed") + " head=" + (await queueNow())[0].repeat.kind);
+    const next = (await queueNow())[1];
+    for (const chip of ["×2", "×3"]) {
+      await click("queue-again-" + next.id);
+      for (let i = 0; i < 50 && q("queue-repeat-" + next.id)?.textContent.trim() !== chip; i++) await sleep(100);
+    }
+    await report("AGAIN chip=" + q("queue-repeat-" + next.id)?.textContent.trim() + " fewer=" + !!q("queue-fewer-" + next.id));
+    // verify.sh screenshots the window after this line.
+    await report("REPEAT_SHOWN");
+    await sleep(2500);
     await sleep(6000);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ tx: st.packetsSent, underruns: st.underruns }));
@@ -46,7 +60,7 @@
     await report("READY");
     for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
     // Two presses before the next state arrives both name the same head, as when two members press
-    // Skip at once. The host skips that track once.
+    // Skip at once. The host skips that track once, though it loops: Skip ends it, repeats and all.
     const skip = q("queue-skip");
     skip.click();
     skip.click();

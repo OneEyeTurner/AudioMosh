@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 95f7d87b400015feb990adcdaaeb444e083b2148d437a53ea85c41dca3418f62 # shrinks to ops = [(0, Join(0, "a")), (0, Apply(0, Enqueue { title: "a", duration_ms: None })), (0, Apply(0, TrackEnded { id: 0, play: 1 }))]
