@@ -124,10 +124,16 @@ pub(crate) fn apply_room_control(app: &AppHandle) {
                 .get()
                 .room_control
         };
-        // Only a weak hold between tries, so a leave never waits on a room that stays busy.
-        let session = Arc::downgrade(&session);
-        apply_room_control_in(session, &lock, on).await;
+        apply_room_control_on(session, &lock, on).await;
     });
+}
+
+/// [`apply_room_control_in`] on a session this task held. It lets go of it first and keeps only a
+/// weak hold between tries, so a leave never waits on a room that stays busy.
+async fn apply_room_control_on(session: Arc<Session>, lock: &Mutex<()>, on: impl Fn() -> bool) {
+    let weak = Arc::downgrade(&session);
+    drop(session);
+    apply_room_control_in(weak, lock, on).await;
 }
 
 /// How long [`keep_trying`] waits before it tries a busy room again.
@@ -2808,7 +2814,19 @@ mod tests {
         };
         assert_eq!(room.remote(source).map(|r| r.guests), Some(true));
         assert!(host_says(true).await, "the host lists {:?}", at_host());
-        apply_room_control_in(Arc::downgrade(&session), &lock, || false).await;
+        // The task holds no session of its own while it tries, so a leave can end the session.
+        let (probe, held) = (Arc::downgrade(&session), Arc::strong_count(&session));
+        let counts = std::sync::Mutex::new(Vec::new());
+        let off = || {
+            counts.lock().unwrap().push(probe.strong_count());
+            false
+        };
+        apply_room_control_on(session.clone(), &lock, off).await;
+        let counts = counts.into_inner().unwrap();
+        assert!(
+            !counts.is_empty() && counts.iter().all(|&c| c <= held),
+            "the task held the session: {counts:?} past {held}"
+        );
         assert_eq!(room.remote(source).map(|r| r.guests), Some(false));
         assert!(host_says(false).await, "the host lists {:?}", at_host());
         apply_room_control_in(Arc::downgrade(&session), &lock, || true).await;
