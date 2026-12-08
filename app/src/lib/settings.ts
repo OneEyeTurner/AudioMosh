@@ -5,7 +5,7 @@
 import type { Intent, ModeKind } from "./api";
 import type { Avatar } from "./avatar";
 import type { BarStyle } from "./bars";
-import type { Visual } from "./visuals";
+import type { Visual } from "./visuals.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
