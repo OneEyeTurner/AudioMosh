@@ -741,6 +741,23 @@ impl Session {
             .map(drop)
     }
 
+    /// Moves my track on the stage to `at_ms`, in the room's time as its progress shows it, so at
+    /// its speed. Every listener hears it from there, and the room's progress follows. Only the
+    /// owner can: the file is on this machine. Fails when no track of mine is the room's current
+    /// one.
+    pub fn seek_queue(&self, at_ms: u32) -> Result<()> {
+        let me = self.room.me();
+        let mine = self
+            .room
+            .state()
+            .borrow()
+            .current_track()
+            .is_some_and(|e| e.owner == me);
+        anyhow::ensure!(mine, "no track of yours is playing");
+        self.queue.seek(at_ms);
+        Ok(())
+    }
+
     /// Queues a track that [`crate::fetch::fetch`] downloaded, like a local file. Its title is
     /// yt-dlp's, else the file's tag, else the URL's file name. The URL never leaves this
     /// machine, and the temporary file is deleted once the entry leaves the queue. Returns the

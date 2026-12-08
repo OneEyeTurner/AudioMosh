@@ -939,3 +939,115 @@ async fn a_kept_file_plays_under_its_own_title_and_its_hold_lasts_until_the_queu
     .expect("the hold outlived its entry");
     s.close().await;
 }
+
+/// Where my queued track stands, as `room` shows it now, once `pred` holds. Polled: a shown
+/// progress runs on by itself, with no change to wake a watch.
+async fn queue_progress(
+    room: &mosh_engine::Room,
+    k: mosh_core::ids::StreamKey,
+    mut pred: impl FnMut(Option<mosh_core::progress::Progress>) -> bool,
+) -> Option<mosh_core::progress::Progress> {
+    let rx = room.progress();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let now = rx.borrow().get(&k).map(|t| t.now());
+            if pred(now) {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the progress never showed that")
+}
+
+#[tokio::test]
+async fn every_member_sees_where_my_track_stands_until_it_ends() {
+    let dir = Dir::new("progress");
+    let (s, ticket) = queue_session().await;
+    let bo = guest(&ticket, "bo").await;
+    let k = key(s.room().me(), 255);
+    s.enqueue(dir.tone("song.wav", 440.0, 2.0)).await.unwrap();
+    for room in [s.room(), &bo] {
+        let p = queue_progress(room, k, |p| p.is_some()).await.unwrap();
+        assert_eq!(p.length_ms, 2_000);
+        assert!(!p.paused);
+        assert!(p.at_ms < 1_000, "{p:?}");
+    }
+    // Halfway, both agree with the clock, give or take a frame and the trip.
+    let half = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 1_000))
+        .await
+        .unwrap();
+    assert!(half.at_ms < 1_300, "{half:?}");
+    // The end clears it everywhere.
+    for room in [s.room(), &bo] {
+        queue_progress(room, k, |p| p.is_none()).await;
+    }
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_change_of_speed_shows_the_track_on_the_rooms_clock() {
+    let dir = Dir::new("progress-speed");
+    let (s, ticket) = queue_session().await;
+    let bo = guest(&ticket, "bo").await;
+    let k = key(s.room().me(), 255);
+    s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
+    let before = queue_progress(&bo, k, |p| p.is_some_and(|p| p.at_ms >= 1_000))
+        .await
+        .unwrap();
+    let changed = Instant::now();
+    let id = s.room().state().borrow().queue[0].id;
+    let twice = Effects {
+        speed: 200,
+        ..Effects::NONE
+    };
+    s.room().intent(Intent::SetEffects { id, effects: twice });
+    let p = queue_progress(&bo, k, |p| p.is_some_and(|p| p.length_ms == 15_000))
+        .await
+        .unwrap();
+    // Where the track was at the change, halved, and the room's time since.
+    let want = before.at_ms / 2 + changed.elapsed().as_millis() as u32;
+    assert!(p.at_ms.abs_diff(want) < 300, "{p:?}, not {want}");
+    s.close().await;
+}
+
+#[tokio::test]
+async fn the_owner_seeks_their_track_and_every_member_follows() {
+    let dir = Dir::new("progress-seek");
+    let (s, ticket) = queue_session().await;
+    let bo = Session::start(guest(&ticket, "bo").await, Output::None)
+        .await
+        .unwrap();
+    let k = key(s.room().me(), 255);
+    assert!(s.seek_queue(1_000).is_err(), "nothing of mine plays yet");
+    s.enqueue(dir.tone("long.wav", 440.0, 30.0)).await.unwrap();
+    queue_progress(bo.room(), k, |p| p.is_some()).await;
+    assert!(
+        bo.seek_queue(20_000).is_err(),
+        "only the owner seeks: the file is theirs"
+    );
+    let sought = Instant::now();
+    s.seek_queue(20_000).unwrap();
+    // The host's board may hold the news up to its gap, and then shows where it stands by then.
+    let p = queue_progress(bo.room(), k, |p| p.is_some_and(|p| p.at_ms >= 20_000))
+        .await
+        .unwrap();
+    let want = 20_000 + sought.elapsed().as_millis() as u32;
+    assert!(p.at_ms.abs_diff(want) < 300, "{p:?}, not {want}");
+    // It plays on from there: the track ends some 10 s later, not 30.
+    let sent_before = sent(&s).await;
+    sent_over(&s, sent_before + 10, "the track stopped after the seek").await;
+    let start = Instant::now();
+    let mut rx = s.room().state();
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        rx.wait_for(|st| st.queue.is_empty()),
+    )
+    .await
+    .expect("the track never ended")
+    .unwrap();
+    assert!(start.elapsed() < Duration::from_secs(12));
+    bo.close().await;
+    s.close().await;
+}

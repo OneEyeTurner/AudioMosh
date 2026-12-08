@@ -254,18 +254,8 @@ impl Told {
     /// gone, or it left the course the room runs on.
     fn news(told: Option<&Told>, heard: &Heard) -> bool {
         let Some(told) = told else { return true };
-        if told.song != heard.song {
-            return true;
-        }
-        match (&told.progress, &heard.progress) {
-            (Some(sent), Some(read)) => progress::jumped(
-                sent,
-                0,
-                read,
-                ms(heard.at.saturating_duration_since(told.at)),
-            ),
-            (sent, read) => sent.is_some() != read.is_some(),
-        }
+        let ago = ms(heard.at.saturating_duration_since(told.at));
+        told.song != heard.song || progress::news(told.progress, ago, heard.progress)
     }
 }
 

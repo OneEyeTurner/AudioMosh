@@ -94,6 +94,15 @@ pub fn jumped(sent: &Progress, sent_at_ms: u64, read: &Progress, now_ms: u64) ->
         || u64::from(expected.at_ms.abs_diff(read.at_ms)) > DRIFT_MS
 }
 
+/// Whether a play read now is news to a room that heard `told` `ago_ms` before: it came, it went,
+/// or it left the course `told` set.
+pub fn news(told: Option<Progress>, ago_ms: u64, read: Option<Progress>) -> bool {
+    match (told, read) {
+        (Some(sent), Some(read)) => jumped(&sent, 0, &read, ago_ms),
+        (sent, read) => sent.is_some() != read.is_some(),
+    }
+}
+
 /// A progress and the host's `now_ms` when it arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamped {
@@ -308,6 +317,16 @@ mod tests {
             );
         }
         assert!(at_rate(0.0, 1_000.0, 1.0, false).is_some_and(|p| check(&p).is_ok()));
+    }
+
+    #[test]
+    fn a_play_that_comes_goes_or_jumps_is_news() {
+        let sent = Some(p(10_000, 200_000));
+        assert!(!news(None, 5_000, None));
+        assert!(news(None, 0, sent));
+        assert!(news(sent, 0, None));
+        assert!(!news(sent, 5_000, Some(p(15_000, 200_000))));
+        assert!(news(sent, 5_000, Some(p(60_000, 200_000))));
     }
 
     #[test]
