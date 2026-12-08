@@ -62,7 +62,7 @@
           </span>
           {#if current}<span class="chip chip-you" data-testid="queue-current">On stage</span>{/if}
           {#if q.repeat.kind !== "off"}<span class="chip rep" data-testid={`queue-repeat-${q.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(q.repeat)}</span>{/if}
-          {#if effectsLabel(q.effects)}<span class="chip rep fxchip trunc" data-testid={`queue-effects-${q.id}`} aria-hidden="true"><Icon name="sliders" size={11} />{effectsLabel(q.effects)}</span>{/if}
+          {#if effectsLabel(q.effects)}<span class="chip rep fxchip" data-testid={`queue-effects-${q.id}`} aria-hidden="true" title={effectsLabel(q.effects)}><Icon name="sliders" size={11} /><span class="trunc">{effectsLabel(q.effects)}</span></span>{/if}
           <span class="num muted dur">{fmtDuration(q.durationMs === null ? null : playMs(q.durationMs, q.effects))}</span>
           {#if q.owner === v.me || v.me === v.host}
             <!-- The count buttons stay put and only say when they are unavailable, so a press or a
@@ -99,7 +99,8 @@
   .count { margin-left: 8px; padding: 0 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); letter-spacing: 0; }
   .queue { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 460px); overflow: auto; }
   .queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
-  .fxchip { max-width: 14ch; }
+  /* A preset's name fits whole. A long custom label ends in an ellipsis; its title shows it all. */
+  .fxchip { max-width: 22ch; min-width: 0; }
   .queue li.current { background: var(--live-soft); }
   .queue li.current::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--live); }
   .n { color: var(--muted); width: 2ch; text-align: right; flex: none; }

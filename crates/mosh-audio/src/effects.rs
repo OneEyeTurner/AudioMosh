@@ -9,7 +9,8 @@
 //! - Bass boost is an RBJ low shelf at 150 Hz with S = 1: the full gain at 60 Hz within 0.4 dB,
 //!   and 1 kHz within 0.05 dB of untouched.
 //! - Reverb is Freeverb (Jezar's public domain design): 8 combs and 4 allpasses per channel, its
-//!   delays scaled from 44.1 to 48 kHz. Its tail rings on for up to 2 s after the track ends.
+//!   delays scaled from 44.1 to 48 kHz. Its tail rings on for up to 2 s after the track ends, and
+//!   fades out over the last 200 ms of that.
 //! - The limiter turns the whole signal down while a peak would pass the ceiling, so a boosted
 //!   loud track gets quieter instead of distorted.
 //!
@@ -29,7 +30,8 @@ const SHELF_HZ: f32 = 150.0;
 const RATIO_SPAN: f64 = 1.0;
 /// Input frames kept to prime a new resampler, more than one call at the fastest speed reads.
 const HISTORY: usize = 4 * FRAME_SAMPLES;
-/// No sample leaves a chain with an effect on louder than this.
+/// No sample leaves a chain with bass boost or reverb on louder than this. Speed alone moves
+/// samples and adds no gain, so the limiter stays out of it.
 const CEILING: f32 = 0.9;
 /// How long the limiter keeps its gain after a peak: longer than one cycle at 40 Hz, so a bass
 /// note does not pump within its cycle.
@@ -38,6 +40,8 @@ const HOLD: u32 = SAMPLE_RATE / 40;
 /// end sooner (-60 dBFS).
 const TAIL_FRAMES: u32 = 100;
 const TAIL_FLOOR: f32 = 0.001;
+/// A tail still loud at the cap fades out over its last frames instead of stopping.
+const TAIL_FADE: u32 = 10;
 
 /// A transposed direct form II biquad.
 #[derive(Debug, Clone, Copy, Default)]
@@ -406,6 +410,16 @@ impl Chain {
         self.tail -= 1;
         out.fill(0.0);
         self.shape(out);
+        if self.tail < TAIL_FADE {
+            // From 1 down to 0 across the last frames, sample by sample.
+            let (frames, _) = out.as_chunks_mut::<CHANNELS>();
+            let span = (TAIL_FADE * FRAME_SAMPLES as u32) as f32;
+            let left = (self.tail * FRAME_SAMPLES as u32) as f32;
+            for (i, f) in frames.iter_mut().enumerate() {
+                let g = (left + (FRAME_SAMPLES - 1 - i) as f32) / span;
+                f.iter_mut().for_each(|s| *s *= g);
+            }
+        }
         out.iter().any(|s| s.abs() >= TAIL_FLOOR)
     }
 
@@ -794,5 +808,21 @@ mod tests {
         );
         let last = &wet[wet.len() - FRAME_LEN..];
         assert!(last.iter().all(|s| s.abs() < 0.05), "it fades out");
+    }
+
+    #[test]
+    fn a_tail_still_ringing_at_its_cap_fades_out_instead_of_stopping() {
+        let wet = run(&mut Chain::new(fx(100, 0, 100)), &tone(440.0, 1.0, 0.9));
+        let tail = wet.len() / FRAME_LEN - 50;
+        assert!(
+            tail + 1 >= TAIL_FRAMES as usize,
+            "rings to its cap: {tail} frames"
+        );
+        let peak = |f: &[f32]| f.iter().fold(0f32, |m, s| m.max(s.abs()));
+        let fade = (TAIL_FADE as usize + 1) * FRAME_LEN;
+        let before = peak(&wet[wet.len() - fade..wet.len() - fade + FRAME_LEN]);
+        let end = peak(&wet[wet.len() - 8 * CHANNELS..]);
+        assert!(before > 0.01, "still ringing before the fade: {before}");
+        assert!(end < before / 100.0, "ends at {end}, from {before}");
     }
 }

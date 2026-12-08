@@ -19,9 +19,10 @@
   /** A value waiting out its debounce, for the entry it was set on. */
   let queued: { id: number; effects: Effects } | null = null;
   function flush() {
-    if (!queued) return;
-    void store.intent({ kind: "setEffects", ...queued });
+    const q = queued;
     queued = null;
+    // An entry that left the queue meanwhile takes no effects: the room would refuse them.
+    if (q && store.view?.queue.some((e) => e.id === q.id)) void store.intent({ kind: "setEffects", ...q });
   }
   function send(fx: Effects, wait = 0) {
     draft = fx;
