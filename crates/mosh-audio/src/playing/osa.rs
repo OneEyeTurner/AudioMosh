@@ -38,8 +38,9 @@ pub const PLAYERS: [Player; 3] = [
 const SEP: char = '\u{1F}';
 
 /// Asks the player what it plays, only if it runs: `tell` would launch it. The answer is
-/// `playing`, the title, the artist, and the art URL (Spotify) or the artwork count (Music),
-/// split by [`SEP`], or nothing when the player is not playing.
+/// `playing` or `paused`, the title, the artist, and the art URL (Spotify) or the artwork count
+/// (Music), split by [`SEP`], or nothing when the player is stopped, or fast forwards or rewinds
+/// (Music).
 pub fn now_script(p: &Player) -> String {
     let art = if p.art_url {
         "(artwork url of t)"
@@ -49,11 +50,17 @@ pub fn now_script(p: &Player) -> String {
     format!(
         r#"if application id "{id}" is running then
 	tell application id "{id}"
-		if player state is playing then
-			set t to current track
-			set s to character id 31
-			return "playing" & s & (name of t) & s & (artist of t) & s & {art}
+		set st to player state
+		if st is playing then
+			set w to "playing"
+		else if st is paused then
+			set w to "paused"
+		else
+			return ""
 		end if
+		set t to current track
+		set s to character id 31
+		return w & s & (name of t) & s & (artist of t) & s & {art}
 	end tell
 end if
 return """#,
@@ -71,22 +78,26 @@ return """#
     )
 }
 
-/// The song in a [`now_script`] answer, or `None` when the player is not playing.
+/// The song in a [`now_script`] answer, marked paused when the player holds it paused, or `None`
+/// when the player is neither playing nor paused.
 pub fn parse_now(out: &str, p: &'static Player) -> Option<Found> {
     let out = out.trim_end_matches(['\n', '\r']);
     let mut fields = out.split(SEP);
-    if fields.next() != Some("playing") {
-        return None;
-    }
+    let paused = match fields.next() {
+        Some("playing") => false,
+        Some("paused") => true,
+        _ => return None,
+    };
     let (title, artist, art) = (fields.next()?, fields.next()?, fields.next()?);
     if fields.next().is_some() {
         return None;
     }
-    let mut song = found(Meta {
+    let meta = Meta {
         title: Some(title.to_owned()),
         artists: vec![artist.to_owned()],
         art_url: None,
-    })?;
+    };
+    let mut song = found(meta, paused)?;
     song.art = if p.art_url {
         art_ref(art).filter(|a| matches!(a, ArtRef::Https(_)))
     } else {
@@ -157,14 +168,15 @@ impl std::fmt::Display for RunError {
 /// what is left of it. A player that fails is skipped, so one the user has not let AudioMosh
 /// control does not hide the others. When none plays, a player that did not answer in time makes
 /// the read fail, so what shows stays and a slow player does not make the song flicker; so does
-/// every player failing.
+/// every player failing. Otherwise the first paused song stands in, as `first_playing` does on
+/// Linux and Windows.
 pub fn first_song(
     players: &[&'static Player],
     budget: std::time::Duration,
     mut ask: impl FnMut(&'static Player, std::time::Duration) -> Result<Option<Found>, RunError>,
 ) -> Result<Option<Found>, RunError> {
     let deadline = std::time::Instant::now() + budget;
-    let (mut answered, mut late, mut failed) = (false, false, None);
+    let (mut answered, mut late, mut failed, mut paused) = (false, false, None, None);
     for p in players {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -172,7 +184,11 @@ pub fn first_song(
             break;
         }
         match ask(p, left) {
-            Ok(Some(song)) => return Ok(Some(song)),
+            Ok(Some(song)) if !song.paused => return Ok(Some(song)),
+            Ok(Some(song)) => {
+                answered = true;
+                paused.get_or_insert(song);
+            }
             Ok(None) => answered = true,
             Err(RunError::Late) => late = true,
             Err(RunError::Failed(e)) => {
@@ -183,7 +199,7 @@ pub fn first_song(
     match failed {
         _ if late => Err(RunError::Late),
         Some(e) if !answered => Err(RunError::Failed(e)),
-        _ => Ok(None),
+        _ => Ok(paused),
     }
 }
 
@@ -261,7 +277,38 @@ mod tests {
             title: title.into(),
             artist: String::new(),
             art: None,
+            paused: false,
         }
+    }
+
+    fn paused(title: &str) -> Found {
+        Found {
+            paused: true,
+            ..song(title)
+        }
+    }
+
+    #[test]
+    fn a_playing_player_beats_a_paused_one_which_stands_in_when_none_plays() {
+        let both = [SPOTIFY, MUSIC];
+        let budget = std::time::Duration::from_secs(4);
+        let answer = |spotify: Option<Found>, music: Result<Option<Found>, RunError>| {
+            first_song(&both, budget, move |p, _| {
+                if p.bundle == SPOTIFY.bundle {
+                    Ok(spotify.clone())
+                } else {
+                    music.clone()
+                }
+            })
+        };
+        let on = answer(Some(paused("Held")), Ok(Some(song("On"))));
+        assert_eq!(on, Ok(Some(song("On"))));
+        let held = answer(Some(paused("Held")), Ok(None));
+        assert_eq!(held, Ok(Some(paused("Held"))));
+        let denied = answer(Some(paused("Held")), Err(RunError::Failed("no".into())));
+        assert_eq!(denied, Ok(Some(paused("Held"))), "Music may not be asked");
+        let late = answer(Some(paused("Held")), Err(RunError::Late));
+        assert_eq!(late, Err(RunError::Late), "the late one may play");
     }
 
     #[test]
@@ -329,6 +376,28 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_player_answers_with_its_song_marked_paused() {
+        let out = "paused\u{1F}Song\u{1F}Ann\u{1F}https://i.scdn.co/image/ab67\n";
+        let f = parse_now(out, SPOTIFY).unwrap();
+        assert_eq!(
+            (f.title.as_str(), f.artist.as_str(), f.paused),
+            ("Song", "Ann", true)
+        );
+        assert_eq!(
+            f.art,
+            Some(ArtRef::Https("https://i.scdn.co/image/ab67".into()))
+        );
+        let f = parse_now("paused\u{1F}Song\u{1F}Bo\u{1F}1\n", MUSIC).unwrap();
+        assert!(f.paused);
+        assert_eq!(f.art, Some(ArtRef::AppleScript("com.apple.Music")));
+        assert!(
+            !parse_now("playing\u{1F}Song\u{1F}Bo\u{1F}1\n", MUSIC)
+                .unwrap()
+                .paused
+        );
+    }
+
+    #[test]
     fn music_answers_with_an_artwork_count() {
         let f = parse_now("playing\u{1F}Song\u{1F}Bo\u{1F}1\n", MUSIC).unwrap();
         assert_eq!(f.art, Some(ArtRef::AppleScript("com.apple.Music")));
@@ -337,11 +406,13 @@ mod tests {
     }
 
     #[test]
-    fn a_player_that_is_not_playing_or_a_garbled_answer_is_nothing() {
+    fn a_stopped_player_or_a_garbled_answer_is_nothing() {
         for out in [
             "",
             "\n",
-            "paused\u{1F}Song\u{1F}Ann\u{1F}x",
+            "stopped\u{1F}Song\u{1F}Ann\u{1F}x",
+            "Paused\u{1F}Song\u{1F}Ann\u{1F}x",
+            "paused\u{1F}\u{1F}Ann\u{1F}x",
             "playing\u{1F}Song\u{1F}Ann",
             "playing\u{1F}\u{1F}Ann\u{1F}x",
             "playing\u{1F}Song\u{1F}Ann\u{1F}x\u{1F}extra",
@@ -381,6 +452,10 @@ mod tests {
                 "if application id \"{}\" is running then",
                 p.bundle
             )));
+            // Only a playing or paused player names its track; a stopped one has none.
+            let state = s.find("set st to player state").unwrap();
+            let track = s.find("set t to current track").unwrap();
+            assert!(state < track && s.contains("\t\telse\n\t\t\treturn \"\"\n"));
             assert!(art_script(p.bundle).contains("is running"));
         }
     }

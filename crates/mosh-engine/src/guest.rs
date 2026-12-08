@@ -496,6 +496,7 @@ mod tests {
             title: "Song".into(),
             artist: String::new(),
             art: None,
+            paused: false,
         };
         let key = |s: u8| StreamKey {
             member: me,

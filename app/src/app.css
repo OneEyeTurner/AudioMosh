@@ -209,6 +209,9 @@ select.input { padding-right: 8px; }
 }
 .chip-host { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
 .chip-you { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+/* A song the sharer's player holds paused: a muted badge, and its art dimmed. */
+.chip-paused { color: var(--text); border-color: var(--muted); }
+.art-paused { opacity: 0.45; filter: grayscale(0.7); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .dot.live { background: var(--green); box-shadow: 0 0 0 0 var(--green); animation: pulse 1.8s infinite; }

@@ -27,25 +27,32 @@ pub fn script_art(_bundle: &str) -> Result<Vec<u8>, PlayingError> {
     Err(PlayingError::Unsupported)
 }
 
-/// The song of the first of `players`, by bus name, that plays and names a title. When none
-/// does, an error if one did not answer in time or every one failed, as [`first_playing`] says.
+/// The song of the first of `players`, by bus name, that plays and names a title, else of the
+/// first that holds one paused. When none plays, an error if one did not answer in time or every
+/// one failed, as [`first_playing`] says.
 fn now_playing(bus: &ZBus, players: &[&PlayerInfo]) -> Result<Option<Found>, PlayingError> {
     let mut players = players.to_vec();
     players.sort_by(|a, b| a.name.cmp(&b.name));
     first_playing(players.iter().map(|p| ask(bus, &p.name)))
 }
 
+/// A playing or paused player's song. MPRIS has three states: `Playing`, `Paused` and
+/// `Stopped`, which shows nothing, and so does anything else a player says. A paused player keeps
+/// its track's metadata; one with no track names no title.
 fn ask(bus: &ZBus, name: &str) -> Answer {
-    match bus.player_property::<String>(name, "PlaybackStatus") {
+    let paused = match bus.player_property::<String>(name, "PlaybackStatus") {
         Err(Late) => return Answer::Late,
         Ok(Err(e)) => return Answer::Failed(e),
-        Ok(Ok(status)) if status != "Playing" => return Answer::Quiet,
-        Ok(Ok(_)) => {}
-    }
+        Ok(Ok(status)) => match status.as_str() {
+            "Playing" => false,
+            "Paused" => true,
+            _ => return Answer::Quiet,
+        },
+    };
     match bus.player_property::<HashMap<String, OwnedValue>>(name, "Metadata") {
         Err(Late) => Answer::Late,
         Ok(Err(e)) => Answer::Failed(e),
-        Ok(Ok(m)) => found(meta(&m)).map_or(Answer::Quiet, Answer::Song),
+        Ok(Ok(m)) => found(meta(&m), paused).map_or(Answer::Quiet, Answer::Song),
     }
 }
 
@@ -153,6 +160,14 @@ mod tests {
         #[zbus(property)]
         fn metadata(&self) -> HashMap<String, OwnedValue> {
             let title = self.0.lock().unwrap().title;
+            if title.is_empty() {
+                // No track loaded: Spotify and others send only a track id.
+                let mut m = HashMap::new();
+                let none = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
+                let id = zbus::zvariant::ObjectPath::try_from(none).unwrap();
+                m.insert("mpris:trackid".into(), owned(Value::from(id)));
+                return m;
+            }
             song(title, &["Ann", "Bo"], "file:///tmp/mosh%20art.png")
         }
     }
@@ -193,22 +208,50 @@ mod tests {
             assert_eq!(shared.len(), 1, "{all:?}");
 
             let read = || now_playing(&bus, &shared).unwrap();
-            assert_eq!(
-                read(),
-                Some(Found {
-                    title: "One".into(),
-                    artist: "Ann, Bo".into(),
-                    art: Some(ArtRef::File("/tmp/mosh art.png".into())),
-                })
-            );
+            let one = Found {
+                title: "One".into(),
+                artist: "Ann, Bo".into(),
+                art: Some(ArtRef::File("/tmp/mosh art.png".into())),
+                paused: false,
+            };
+            assert_eq!(read(), Some(one.clone()));
+            // Paused, the shared player shows its song, marked paused, and the unshared one that
+            // plays never takes its place.
+            a.lock().unwrap().status = "Paused";
+            let held = Found {
+                paused: true,
+                ..one.clone()
+            };
+            assert_eq!(read(), Some(held));
+            // Play brings back the same song, playing.
+            a.lock().unwrap().status = "Playing";
+            assert_eq!(read(), Some(one));
             a.lock().unwrap().title = "Two";
             assert_eq!(read().unwrap().title, "Two", "a track change");
-            // A paused shared player shows nothing, and the unshared one that plays never shows.
-            a.lock().unwrap().status = "Paused";
+            // Stopped, or paused with no track loaded, shows nothing.
+            a.lock().unwrap().status = "Stopped";
             assert_eq!(read(), None);
-            // With both, the first by bus name wins.
-            a.lock().unwrap().status = "Playing";
+            *a.lock().unwrap() = State {
+                status: "Paused",
+                title: "",
+            };
+            assert_eq!(read(), None);
+            // Both shared: a playing player beats a paused one, whatever the order of their bus
+            // names, and with both playing the first by bus name wins.
             let both: Vec<&PlayerInfo> = all.iter().collect();
+            *a.lock().unwrap() = State {
+                status: "Paused",
+                title: "Two",
+            };
+            assert_eq!(
+                now_playing(&bus, &both).unwrap().unwrap().title,
+                "Not shared"
+            );
+            b.lock().unwrap().status = "Paused";
+            let first = now_playing(&bus, &both).unwrap().unwrap();
+            assert_eq!((first.title.as_str(), first.paused), ("Two", true));
+            a.lock().unwrap().status = "Playing";
+            b.lock().unwrap().status = "Playing";
             assert_eq!(now_playing(&bus, &both).unwrap().unwrap().title, "Two");
         });
     }
@@ -263,10 +306,15 @@ mod tests {
                     .collect()
             };
 
-            // A late player fails the read unless another one plays.
+            // A late player fails the read unless another one plays, even beside a paused one:
+            // the late one may be the one that plays.
             assert!(now_playing(&bus, &these(&["_a", "_l"])).is_err());
-            // Only failing players fail it too, but one that answered it does not play clears it.
+            // Only failing players fail it too, but one that answered clears it, or shows its
+            // paused song.
             assert!(now_playing(&bus, &these(&["_r"])).is_err());
+            let held = now_playing(&bus, &these(&["_a", "_r"])).unwrap().unwrap();
+            assert!(held.paused);
+            a.lock().unwrap().status = "Stopped";
             assert_eq!(now_playing(&bus, &these(&["_a", "_r"])).unwrap(), None);
             a.lock().unwrap().status = "Playing";
             let song = now_playing(&bus, &these(&["_a", "_l", "_r"])).unwrap();

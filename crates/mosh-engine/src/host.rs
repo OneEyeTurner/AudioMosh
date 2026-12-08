@@ -1588,6 +1588,7 @@ mod tests {
                 title: t.into(),
                 artist: String::new(),
                 art: None,
+                paused: false,
             })
         };
         let t0 = Instant::now();
@@ -1630,6 +1631,7 @@ mod tests {
             title: "spotify".into(),
             artist: String::new(),
             art: None,
+            paused: false,
         });
         assert!(songs.offer(SourceId(1), song, t0).is_none());
         assert!(songs.offer(SourceId(2), None, t0).is_none());
@@ -1661,6 +1663,7 @@ mod tests {
                 title: t.into(),
                 artist: String::new(),
                 art: None,
+                paused: false,
             })
         };
         let k = |s: u8| StreamKey {

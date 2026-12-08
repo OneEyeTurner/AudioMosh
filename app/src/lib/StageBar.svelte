@@ -40,7 +40,7 @@
   </span>
   {#if song}
     <!-- The card's title is the song now, so the bar keeps the share's label beside it. -->
-    <span class="song trunc muted" data-testid="stage-song"><bdi>{np.title}</bdi>{" · "}<bdi>{song.title}</bdi>{#if song.artist}<span class="sr-only">{" by "}<bdi>{song.artist}</bdi></span>{/if}</span>
+    <span class="song trunc muted" data-testid="stage-song"><bdi>{np.title}</bdi>{" · "}<bdi>{song.title}</bdi>{#if song.artist}<span class="sr-only">{" by "}<bdi>{song.artist}</bdi></span>{/if}{#if song.paused}<span class="sr-only">{", paused"}</span>{/if}</span>
   {/if}
   {#if elapsed !== null || total !== null}
     <span class="time num muted" data-testid="stage-time">

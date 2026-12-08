@@ -12,6 +12,8 @@
   const away = $derived(store.listen.kind === "solo");
   // A queued track's title is its own; only a live share has a player to show.
   const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
+  // The sharer's player holds the song paused: the card says so instead of Playing.
+  const paused = $derived(store.stagePaused);
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
   // any teardown runs, so note the focus before the page changes and give it to the heading after.
@@ -27,13 +29,13 @@
   });
 </script>
 
-<section class="card stage" data-testid="stage-card" data-state={playing ? "playing" : "idle"} aria-labelledby="stage-title">
+<section class="card stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
   <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
   <div class="row">
     <div class="eq" class:on={playing} aria-hidden="true">
       <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
     </div>
-    {#if song?.art}<img class="art" src={song.art} alt="" width="56" height="56" data-testid="stage-art" />{/if}
+    {#if song?.art}<img class="art" class:art-paused={paused} src={song.art} alt="" width="56" height="56" data-testid="stage-art" />{/if}
     <div class="who">
       {#if np && owner}
         {@const title = song?.title ?? np.title}
@@ -44,9 +46,13 @@
         <p class="owner muted">Share some audio, or take the stage from a member's source.</p>
       {/if}
     </div>
-    <span class="state num" class:live={playing}>
-      {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
-    </span>
+    {#if paused}
+      <span class="chip chip-paused" data-testid="stage-state">Paused</span>
+    {:else}
+      <span class="state num" class:live={playing} data-testid="stage-state">
+        {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
+      </span>
+    {/if}
   </div>
   {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
   {#if mineOnStage && np?.kind === "queued" && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>

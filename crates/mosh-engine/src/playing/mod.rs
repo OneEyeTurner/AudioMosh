@@ -2,8 +2,8 @@
 //! told to the room. See `docs/design/now-playing.md`.
 //!
 //! [`Watcher`] runs one task per tracked share. While the share's switch is on, the task asks the
-//! share's player what it plays every 2 s, on a blocking thread, and tells the room when that
-//! changes. While it is off, the task reads nothing and the room shows nothing. Text is cleaned
+//! share's player what it plays, or holds paused, every 2 s, on a blocking thread, and tells the
+//! room when that changes, a flip between paused and playing included. While it is off, the task reads nothing and the room shows nothing. Text is cleaned
 //! to the room's rules and art is fetched, scaled and encoded here ([`art`]), once per track. The
 //! caller tracks a share after `publish` and lets go of it on stop; unpublishing clears the song
 //! in the room.
@@ -36,7 +36,7 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Where songs come from. A trait so tests use a fake player.
 pub trait Reader: Send + Sync + 'static {
-    /// What the share's player plays, if it plays. Blocks.
+    /// What the share's player plays, or holds paused (`Found::paused`). Blocks.
     fn read(&self, target: &Target) -> Result<Option<Found>, PlayingError>;
     /// The bytes of art the player keeps on this machine. Blocks.
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError>;
@@ -287,7 +287,8 @@ async fn read(
 }
 
 /// The song in the room's form, or `None` when its title cleans to nothing visible. An artist
-/// with nothing visible is left out, and so is art that fails.
+/// with nothing visible is left out, and so is art that fails. A song keeps its art across a flip
+/// between paused and playing: the cache's key holds no paused flag.
 async fn song(found: Found, reader: &Arc<dyn Reader>, cache: &mut ArtCache) -> Option<Playing> {
     let title = clean_text(&found.title, MAX_TITLE_CHARS);
     let mut artist = clean_text(&found.artist, MAX_TITLE_CHARS);
@@ -301,7 +302,12 @@ async fn song(found: Found, reader: &Arc<dyn Reader>, cache: &mut ArtCache) -> O
         Some(r) => cache.get(r, &title, &artist, reader).await,
         None => None,
     };
-    let mut p = Playing { title, artist, art };
+    let mut p = Playing {
+        title,
+        artist,
+        art,
+        paused: found.paused,
+    };
     if playing::check(&p).is_err() {
         p.art = None;
     }

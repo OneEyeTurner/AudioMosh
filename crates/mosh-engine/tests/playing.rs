@@ -1,5 +1,6 @@
-//! What each share plays, on real loopback endpoints: forwarded to every member, limited to one
-//! change per share every 2 s, cleared with its share, and refused outside the wire's limits.
+//! What each share plays, on real loopback endpoints: forwarded to every member, paused or
+//! playing, limited to one change per share every 2 s, cleared with its share, and refused outside
+//! the wire's limits.
 
 mod common;
 
@@ -21,6 +22,14 @@ fn song(title: &str) -> Playing {
         title: title.into(),
         artist: "The Artist".into(),
         art: None,
+        paused: false,
+    }
+}
+
+fn paused(title: &str) -> Playing {
+    Playing {
+        paused: true,
+        ..song(title)
     }
 }
 
@@ -127,6 +136,58 @@ async fn one_change_every_two_seconds_and_the_last_one_lands() {
     assert!(
         gap >= Duration::from_millis(MIN_GAP_MS - 400),
         "the second change came {gap:?} after the first"
+    );
+}
+
+#[tokio::test]
+async fn a_paused_song_reaches_every_member_and_playing_again_is_paced() {
+    let (host, ticket) = host().await;
+    let a = sharer(&host, &ticket, "ann").await;
+    let b = guest(&ticket, "bo").await;
+    let k = key(a.me(), 1);
+    wait_state(&b, |s| s.is_published(k)).await;
+    let mut held = paused("One");
+    held.art = Some(art());
+    a.set_playing(SourceId(1), Some(held.clone())).unwrap();
+    for room in [&host, &a, &b] {
+        let shown = wait_playing(room, |s| s.get(&k).is_some_and(|p| p.paused)).await;
+        assert_eq!(*shown[&k], held, "the song, its art and the paused flag");
+    }
+    // Play, pause, play again at once: the host paces the flips like any change, and the song
+    // never leaves the share on the way.
+    let mut rx = b.playing();
+    rx.borrow_and_update();
+    let start = Instant::now();
+    let on = Playing {
+        paused: false,
+        ..held.clone()
+    };
+    a.set_playing(SourceId(1), Some(on.clone())).unwrap();
+    a.set_playing(SourceId(1), Some(held.clone())).unwrap();
+    a.set_playing(SourceId(1), Some(on.clone())).unwrap();
+    // What b shows each time it changes, from paused.
+    let mut seen = Vec::new();
+    tokio::time::timeout(LANDS + Duration::from_secs(1), async {
+        loop {
+            rx.changed().await.unwrap();
+            let now = rx.borrow_and_update().get(&k).cloned();
+            let now = now.expect("the song left the share");
+            if now.paused != seen.last().copied().unwrap_or(true) {
+                seen.push(now.paused);
+            }
+            if !now.paused {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("playing again never landed");
+    assert_eq!(seen, [false], "only the last word lands");
+    assert_eq!(*b.playing().borrow()[&k], on);
+    assert!(
+        start.elapsed() >= Duration::from_millis(MIN_GAP_MS - 400),
+        "playing again landed {:?} after the pause",
+        start.elapsed()
     );
 }
 

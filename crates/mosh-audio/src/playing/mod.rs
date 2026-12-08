@@ -1,10 +1,12 @@
 //! What the shared player plays, for "Show what's playing". See `docs/design/now-playing.md`.
 //!
-//! [`read`] asks the players of a share what they play, on the sharer's machine only. It reports
-//! a player only while it plays, and only one the share captures: an app share takes only the
-//! shared apps' players, a share of everything any player but AudioMosh's and the excluded
-//! apps'. The text is raw: the engine cleans it, and fetches, scales and encodes the art. Every
-//! call blocks, for up to a few seconds, so callers on an async runtime use a blocking thread.
+//! [`read`] asks the players of a share what they play, on the sharer's machine only, and only
+//! players the share captures: an app share takes only the shared apps' players, a share of
+//! everything any player but AudioMosh's and the excluded apps'. A playing player wins. When none
+//! plays, an app share falls back to a paused one of its own apps, marked paused, so the room
+//! still sees the song that waits. A stopped player, or one with no track, shows nothing. The text
+//! is raw: the engine cleans it, and fetches, scales and encodes the art. Every call blocks, for
+//! up to a few seconds, so callers on an async runtime use a blocking thread.
 
 use std::path::{Path, PathBuf};
 
@@ -45,13 +47,15 @@ pub enum PlayingError {
     Backend(String),
 }
 
-/// What a playing player says it plays, as it said it.
+/// What a playing or paused player says it plays, as it said it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub title: String,
     /// Empty when the player names none. Several artists are joined with ", ".
     pub artist: String,
     pub art: Option<ArtRef>,
+    /// The player holds this song paused.
+    pub paused: bool,
 }
 
 /// Where a player keeps the art of what it plays. Each comes from this machine's own player.
@@ -68,18 +72,27 @@ pub enum ArtRef {
     AppleScript(&'static str),
 }
 
-/// What the share's player plays now, or `None` when none of its players plays. An error when
-/// none plays and a player did not answer in time, or every player failed, so what shows stays.
+/// What the share's player plays now, or holds paused, or `None` when none of its players has a
+/// song to show. An error when none plays and a player did not answer in time, or every player
+/// failed, so what shows stays.
 pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
-    sys::read(target)
+    Ok(sys::read(target)?.filter(|f| !f.paused || shows_paused(target)))
+}
+
+/// Whether a share falls back to a paused player when none plays. Only an app share does: its
+/// paused player is the one the member chose to share. A share of everything takes every app,
+/// so a browser tab paused hours ago could stand for it. A playing player still wins for both,
+/// so this filter, after the pick, keeps an everything share as it was.
+pub fn shows_paused(target: &Target) -> bool {
+    matches!(target, Target::Apps(_))
 }
 
 /// How one player answered a read.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) enum Answer {
-    /// It plays this.
+    /// It plays this, or holds it paused (`Found::paused`).
     Song(Found),
-    /// It answered: it does not play, or plays nothing with a title.
+    /// It answered: it is stopped, or has nothing with a title.
     Quiet,
     /// It did not answer in time. Only D-Bus calls time out; on Windows the engine's own read
     /// timeout covers a call that hangs.
@@ -89,18 +102,23 @@ pub(crate) enum Answer {
     Failed(String),
 }
 
-/// The song of the first player whose answer is one, asking `answers` lazily in order. When none
-/// plays, a player that did not answer in time makes the read fail, and so does every player
-/// failing, so a slow or busy player does not make the song flicker. Players that answered that
-/// they do not play clear it, as `osa::first_song` does on macOS.
+/// The song of the first player that plays, asking `answers` lazily in order. When none plays, a
+/// player that did not answer in time makes the read fail, and so does every player failing, so
+/// a slow or busy player does not make the song flicker: the late one may be the one that plays.
+/// Otherwise the first paused song, if any, else `None`: players that answered that they do not
+/// play clear it, as `osa::first_song` does on macOS.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) fn first_playing(
     answers: impl IntoIterator<Item = Answer>,
 ) -> Result<Option<Found>, PlayingError> {
-    let (mut answered, mut late, mut failed) = (false, false, None);
+    let (mut answered, mut late, mut failed, mut paused) = (false, false, None, None);
     for a in answers {
         match a {
-            Answer::Song(song) => return Ok(Some(song)),
+            Answer::Song(song) if !song.paused => return Ok(Some(song)),
+            Answer::Song(song) => {
+                answered = true;
+                paused.get_or_insert(song);
+            }
             Answer::Quiet => answered = true,
             Answer::Late => late = true,
             Answer::Failed(e) => {
@@ -113,7 +131,7 @@ pub(crate) fn first_playing(
             "a shared player did not answer in time".into(),
         )),
         Some(e) if !answered => Err(PlayingError::Backend(e)),
-        _ => Ok(None),
+        _ => Ok(paused),
     }
 }
 
@@ -152,8 +170,8 @@ pub(crate) struct Meta {
     pub art_url: Option<String>,
 }
 
-/// A song from metadata, or `None` when it has no title.
-pub(crate) fn found(meta: Meta) -> Option<Found> {
+/// A song from metadata, playing or `paused`, or `None` when it has no title.
+pub(crate) fn found(meta: Meta, paused: bool) -> Option<Found> {
     let title = meta.title.filter(|t| !t.trim().is_empty())?;
     let artists: Vec<&str> = meta
         .artists
@@ -165,6 +183,7 @@ pub(crate) fn found(meta: Meta) -> Option<Found> {
         title,
         artist: artists.join(", "),
         art: meta.art_url.as_deref().and_then(art_ref),
+        paused,
     })
 }
 
@@ -305,13 +324,18 @@ mod tests {
 
     #[test]
     fn a_song_needs_a_title_and_joins_its_artists() {
-        assert_eq!(found(meta(None, &["a"], None)), None);
-        assert_eq!(found(meta(Some("  "), &["a"], None)), None);
-        let f = found(meta(Some("Song"), &["Ann", " ", "Bo "], None)).unwrap();
+        assert_eq!(found(meta(None, &["a"], None), false), None);
+        assert_eq!(found(meta(Some("  "), &["a"], None), true), None);
+        let f = found(meta(Some("Song"), &["Ann", " ", "Bo "], None), false).unwrap();
         assert_eq!(f.title, "Song");
         assert_eq!(f.artist, "Ann, Bo");
         assert_eq!(f.art, None);
-        assert_eq!(found(meta(Some("Song"), &[], None)).unwrap().artist, "");
+        assert!(!f.paused);
+        assert_eq!(
+            found(meta(Some("Song"), &[], None), false).unwrap().artist,
+            ""
+        );
+        assert!(found(meta(Some("Song"), &[], None), true).unwrap().paused);
     }
 
     #[test]
@@ -411,7 +435,11 @@ mod tests {
                     other => load_art(other)
                         .map_or_else(|e| e.to_string(), |b| format!("{} bytes", b.len())),
                 });
-                eprintln!("{:?} by {:?}, art: {art:?}", found.title, found.artist);
+                let state = if found.paused { "paused" } else { "playing" };
+                eprintln!(
+                    "{:?} by {:?}, {state}, art: {art:?}",
+                    found.title, found.artist
+                );
             }
             Ok(None) => eprintln!("nothing plays"),
             Err(e) => panic!("{e}"),
@@ -423,7 +451,38 @@ mod tests {
             title: title.into(),
             artist: String::new(),
             art: None,
+            paused: false,
         }
+    }
+
+    fn paused(title: &str) -> Found {
+        Found {
+            paused: true,
+            ..song(title)
+        }
+    }
+
+    #[test]
+    fn a_playing_player_wins_and_a_paused_one_stands_in_when_none_plays() {
+        use Answer::*;
+        // A playing player beats a paused one before it.
+        let r = first_playing([Song(paused("Held")), Quiet, Song(song("On"))]);
+        assert_eq!(r.unwrap(), Some(song("On")));
+        // None plays: the first paused one, beside stopped or failing players.
+        let r = first_playing([Quiet, Song(paused("One")), Song(paused("Two"))]);
+        assert_eq!(r.unwrap(), Some(paused("One")));
+        let r = first_playing([Failed("busy".into()), Song(paused("One"))]);
+        assert_eq!(r.unwrap(), Some(paused("One")));
+        // A late player may be the one that plays, so what shows stays.
+        assert!(first_playing([Song(paused("One")), Late]).is_err());
+    }
+
+    #[test]
+    fn only_an_app_share_shows_a_paused_player() {
+        let app = Target::Apps(vec![AppMatch::Binary("spotify".into())]);
+        let everything = Target::Everything { except: vec![] };
+        assert!(shows_paused(&app));
+        assert!(!shows_paused(&everything));
     }
 
     #[test]
