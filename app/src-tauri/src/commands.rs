@@ -31,7 +31,9 @@ use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::recent::{self, Recent, Visit};
-use crate::view::{KeyView, ModeName, RepeatView, RoomView, reject_text, room_view};
+use crate::view::{
+    KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView, reject_text, room_view,
+};
 
 pub(crate) const MAX_TEXT: usize = 256;
 pub(crate) const MAX_APPS: usize = 64;
@@ -292,7 +294,7 @@ async fn enter(
     if session.room().avatar() != saved.avatar {
         session.room().set_avatar(saved.avatar);
     }
-    let room = room_view(&session.room().state().borrow(), me);
+    let room = with_link(room_view(&session.room().state().borrow(), me), &session);
     let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
     let watcher = crate::playing::start(&session);
@@ -686,7 +688,7 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
 /// The room for a page that reloaded, songs aside.
 fn resumed(a: &Active) -> Resumed {
     let s = &a.session;
-    let room = room_view(&s.room().state().borrow(), s.room().me());
+    let room = with_link(room_view(&s.room().state().borrow(), s.room().me()), s);
     Resumed {
         joined: Joined { room },
         listen: s.listening().into(),
@@ -829,6 +831,21 @@ struct HostChanged {
     lost: bool,
 }
 
+/// Names the link of my queued download on stage, for the heart. The queue maps a new entry to
+/// its file when it reads the state that lists it, which can be just after this.
+// shortcut: a download that goes on stage the moment it is listed shows no link until the next
+// state; read the link again on the queue's mapping if a heart ever shows wrong for it.
+fn with_link(mut view: RoomView, session: &Session) -> RoomView {
+    view.stage_link = view
+        .now_playing
+        .as_ref()
+        .filter(|np| np.role == RoleView::Owner && np.kind == StageKindView::Queued)
+        .and_then(|np| np.entry)
+        .and_then(|id| session.entry_origin(id))
+        .map(|url| crate::favorites::link_id(&url));
+    view
+}
+
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
 /// over starts with none and makes its own from the header.
 async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
@@ -909,7 +926,7 @@ fn forward(
                         Visit::of(&s, room.peer(), recent::now_ms()),
                     )
                 };
-                let _ = app.emit("room://state", view);
+                let _ = app.emit("room://state", with_link(view, &session));
                 // Who is in the room changed: keep it as it is now, so a host who entered alone
                 // has the room once someone joins, and a crash leaves it as it last was.
                 if visit.members != kept {
@@ -2080,9 +2097,14 @@ mod tests {
         assert!(busy.unwrap_err().contains("still being added"));
         assert!(host.state().borrow().queue.is_empty());
 
-        let title = enqueue_link(&state, &format!("{base}/My%20Song.wav"), &opts, |_| {}).await;
+        let link = format!("{base}/My%20Song.wav?k=2");
+        let title = enqueue_link(&state, &format!("{link}#t=1"), &opts, |_| {}).await;
         assert_eq!(title.unwrap(), "My Song");
-        assert_eq!(host.state().borrow().queue[0].title, "My Song");
+        let entry = host.state().borrow().queue[0].clone();
+        assert_eq!(entry.title, "My Song");
+        // Only this machine knows the link, without its fragment, for a favorite.
+        let session = current_session(&state).await.unwrap();
+        assert_eq!(session.entry_origin(entry.id), Some(link));
         host.leave().await;
     }
 

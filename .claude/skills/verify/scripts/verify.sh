@@ -453,7 +453,10 @@ run_app_shows_playing() {
         check "D mpv plays again" $?
       fi
     fi
+    wait_for 40 has_line "$log" FAVLIST && shot d-favorites
   fi
+  # Before the app exits: the secret folder holds its identity, and its favorites beside it.
+  local favs; favs=$(cat "$SECRET/d-app.key.favorites.json" 2>/dev/null)
   wait "$app"; local rc=$?
   rec_stop
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
@@ -475,6 +478,15 @@ run_app_shows_playing() {
   grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test dim=false rowPaused=false' <<<"$resumed"
   check "D playing again shows the same song live" $? "$resumed"
   grep -q '^E2E CLEARED art=false bar=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
+  grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
+  check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
+  grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
+  grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
+  python3 -I -c '
+import json, sys
+f = json.loads(sys.argv[1])["favorites"]
+sys.exit(not (len(f) == 1 and f[0]["title"] == "Night Drive" and f[0]["artist"] == "Mosh Test" and f[0]["atMs"] > 0))' "$favs" 2>/dev/null
+  check "D favorites.json keeps the title, artist and date" $? "$favs"
   grep -q '^playing on 0:0: "Night Drive" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the song with its art" $?
   grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"

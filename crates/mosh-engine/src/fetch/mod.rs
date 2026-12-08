@@ -147,6 +147,15 @@ impl MediaUrl {
     fn as_str(&self) -> &str {
         self.url.as_str()
     }
+
+    /// The URL without its fragment, which never reaches the server: what a favorite records as
+    /// the track's source. It can carry a token in its query, so it stays on this machine and out
+    /// of logs and messages.
+    pub fn origin(&self) -> String {
+        let mut u = self.url.clone();
+        u.set_fragment(None);
+        u.to_string()
+    }
 }
 
 fn extension(url: &Url) -> Option<String> {
@@ -232,6 +241,8 @@ pub struct Fetched {
     /// For a file with no title tag.
     pub(crate) fallback_title: String,
     pub(crate) duration_ms: Option<u32>,
+    /// The link it came from, as [`MediaUrl::origin`] gives it.
+    pub(crate) origin: String,
 }
 
 impl std::fmt::Debug for Fetched {
@@ -483,6 +494,19 @@ mod tests {
         assert!(clean.contains("https://x.test/p?…") && clean.contains("http://y.test/q?…"));
         assert!(clean.ends_with("and httpx"), "{clean}");
         assert_eq!(redact_urls("no links here"), "no links here");
+    }
+
+    #[test]
+    fn an_origin_keeps_the_query_that_names_the_track_and_drops_the_fragment() {
+        let origin = |s: &str| MediaUrl::parse(s).unwrap().origin();
+        assert_eq!(
+            origin("  https://www.YouTube.com/watch?v=abc#t=30 "),
+            "https://www.youtube.com/watch?v=abc"
+        );
+        assert_eq!(
+            origin("https://cdn.example.com/a.mp3"),
+            "https://cdn.example.com/a.mp3"
+        );
     }
 
     #[test]

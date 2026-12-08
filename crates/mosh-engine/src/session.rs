@@ -621,7 +621,7 @@ impl Session {
             fallback: Some(fetched.fallback_title),
             duration_ms: fetched.duration_ms,
         };
-        let file = TrackFile::temporary(fetched.file, fetched.ext);
+        let file = TrackFile::temporary(fetched.file, fetched.ext, Some(fetched.origin));
         match self.queue.enqueue(&self.room, file, naming).await {
             // The file did not open, and its format says why. A refusal from the room says it
             // itself.
@@ -630,6 +630,12 @@ impl Session {
             }
             queued => queued,
         }
+    }
+
+    /// The link my queue entry `id` was downloaded from, while it is queued. Only this machine
+    /// knows it: the room has the title alone. None for a local file or another member's entry.
+    pub fn entry_origin(&self, id: u32) -> Option<String> {
+        self.queue.origin(id)
     }
 
     /// Resolves when a published source stops for good: its capture died and the source

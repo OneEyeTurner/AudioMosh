@@ -4,6 +4,7 @@
 mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
+mod favorites;
 mod files;
 mod handoff;
 mod invite_link;
@@ -81,6 +82,9 @@ macro_rules! handler {
             settings::get_settings,
             settings::set_settings,
             settings::reset_settings,
+            favorites::favorites,
+            favorites::add_favorite,
+            favorites::remove_favorites,
             links::open_page,
             $($extra),*
         ]
@@ -127,6 +131,10 @@ fn main() {
                 presence::show(app.handle(), s.discord_presence, s.discord_join);
             }
             app.manage(store);
+            app.manage(favorites::Favorites::load(
+                favorites::path(app.handle()),
+                now,
+            ));
             // Friends' rooms the user chose in Discord fill the join form, as links do.
             if let Some(mut joins) = app.state::<presence::Presence>().joins() {
                 let handle = app.handle().clone();

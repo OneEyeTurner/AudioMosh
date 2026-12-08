@@ -8,6 +8,7 @@ import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSo
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso } from "./notice";
 import type { RecentRoom } from "./recent";
+import { matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -108,6 +109,10 @@ class RoomStore {
   showPlaying = $state<Record<number, boolean>>({});
 
   toasts = $state<Toast[]>([]);
+  /** This machine's favorite songs, the newest first, as Rust saved them. */
+  favorites = $state<FavoriteView[]>([]);
+  /** A favorite is being saved or removed, so the heart waits. */
+  favoriteBusy = $state(false);
 
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
@@ -144,6 +149,12 @@ class RoomStore {
     return this.settings.output;
   }
 
+  /** The song the stage card shows, which its heart favorites, or null. */
+  get stageSong(): StageSong | null {
+    const np = this.view?.nowPlaying;
+    return stageSong(np, np?.kind === "live" ? this.songFor(np.key) : undefined, this.view?.stageLink ?? null);
+  }
+
   #timers: ReturnType<typeof setInterval>[] = [];
   /** The settings as the Rust side last saved them. `settings` adds the saves still on their
    * way. */
@@ -163,6 +174,7 @@ class RoomStore {
 
   async init(): Promise<() => void> {
     await this.#loadSettings();
+    void this.#loadFavorites();
     const off = await api.subscribe({
       state: (v) => this.#onState(v),
       // A Leave sends no event: `leave` goes to the lobby itself.
@@ -279,6 +291,44 @@ class RoomStore {
     // A name that could not be saved this time still fills the lobby.
     this.name = this.settings.name || patch?.name || "";
     this.settingsReady = true;
+  }
+
+  async #loadFavorites() {
+    try {
+      const { favorites, notice } = await api.favorites();
+      this.favorites = favorites;
+      if (notice) this.toast(notice);
+    } catch (e) {
+      this.toast(errText(e));
+    }
+  }
+
+  /** The stage card's heart: favorites the song on stage, or removes every favorite that is it. */
+  async toggleFavorite() {
+    const s = this.stageSong;
+    if (!s || this.favoriteBusy) return;
+    this.favoriteBusy = true;
+    try {
+      const keys = matchingKeys(this.favorites, s);
+      this.favorites = keys.length
+        ? await api.removeFavorites(keys)
+        : await api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry });
+    } catch (e) {
+      this.#fail(e);
+    } finally {
+      this.favoriteBusy = false;
+    }
+  }
+
+  /** Settings' remove button. Resolves false when it failed, after a toast. */
+  async removeFavorite(key: string): Promise<boolean> {
+    try {
+      this.favorites = await api.removeFavorites([key]);
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
   }
 
   /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
