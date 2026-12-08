@@ -442,7 +442,7 @@ mod tests {
                 relay: Some(format!("https://relay{i}.example/")),
                 direct: vec!["192.0.2.1:4000".parse().unwrap()],
             };
-            join(&mut s, peer(10 + i), format!("m{i}"), addr).unwrap();
+            join(&mut s, peer(10 + i), format!("m{i}").into(), addr).unwrap();
         }
         s
     }

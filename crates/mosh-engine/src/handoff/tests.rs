@@ -147,7 +147,7 @@ fn room() -> RoomState {
         join(
             &mut s,
             PeerId([i; 32]),
-            format!("m{i}"),
+            format!("m{i}").into(),
             PeerAddr::default(),
         )
         .unwrap();

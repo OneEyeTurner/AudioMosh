@@ -2,6 +2,7 @@
 //!
 //! Every string here came from a peer. The UI draws each one isolated.
 
+use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::room::{Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target};
@@ -58,6 +59,8 @@ pub struct MemberView {
     pub vote: Option<KeyView>,
     /// The connection dropped and the host keeps the member's place while it reconnects.
     pub away: bool,
+    /// The member's alien, as named options. The UI draws it from these alone.
+    pub avatar: Avatar,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -256,6 +259,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                     .collect(),
                 vote: m.vote.map(Into::into),
                 away: m.is_away(),
+                avatar: m.avatar,
             })
             .collect(),
         queue: s

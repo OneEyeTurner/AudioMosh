@@ -113,6 +113,7 @@ impl RawGuest {
             invite: ticket.invite,
             name: name.into(),
             addr,
+            avatar: mosh_core::avatar::Avatar::default(),
         };
         send.write_all(&encode_frame(&hello)).await.unwrap();
         let mut dec = FrameDecoder::<HostMsg>::new();
