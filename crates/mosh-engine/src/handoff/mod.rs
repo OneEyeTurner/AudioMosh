@@ -58,7 +58,6 @@ const PRESS_STALE: Duration = Duration::from_secs(2);
 /// An error means the room did not hear it, and the share says it again at its next read.
 pub type AnnounceCan = Arc<dyn Fn(SourceId, Can) -> Result<bool, &'static str> + Send + Sync>;
 
-/// A press for a share's task, and where its answer goes.
 /// A press for a share's task: the key, when the press reached this member, and where the answer
 /// goes.
 type PressJob = (MediaAction, Instant, oneshot::Sender<MediaResult>);
