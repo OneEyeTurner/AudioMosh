@@ -105,6 +105,8 @@ macro_rules! handler {
 }
 
 fn main() {
+    // A queued download keeps its file open, and the queue holds up to 200.
+    mosh_engine::fetch::raise_open_file_limit();
     // Downloads of pasted links that a crash or a kill left behind.
     std::thread::spawn(mosh_engine::fetch::sweep_stale_downloads);
     let builder = tauri::Builder::default();
