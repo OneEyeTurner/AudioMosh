@@ -15,13 +15,13 @@ pub use crate::control::Target;
 use crate::capture::AppMatch;
 
 #[cfg(any(target_os = "windows", test))]
-mod aumid;
+pub(crate) mod aumid;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", test))]
-mod osa;
+pub(crate) mod osa;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod unsupported;
 #[cfg(target_os = "windows")]
