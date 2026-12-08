@@ -20,6 +20,8 @@ struct Fake {
     unmute_seen: Mutex<usize>,
     /// What the player says it can do. `None`: this system cannot press keys.
     can: Mutex<Option<Can>>,
+    /// How long a resume takes.
+    resume_takes: Mutex<Duration>,
 }
 
 impl Fake {
@@ -38,6 +40,7 @@ impl Fake {
                 previous: true,
                 play_pause: true,
             })),
+            resume_takes: Mutex::new(Duration::ZERO),
         })
     }
     fn calls(&self) -> Vec<&'static str> {
@@ -77,6 +80,7 @@ impl Control for Fake {
     }
     fn resume(&self, paused: &Paused) -> Result<ResumeResult, ControlError> {
         self.log("resume");
+        std::thread::sleep(*self.resume_takes.lock().unwrap());
         let mut fails = self.resume_fails.lock().unwrap();
         if *fails > 0 {
             *fails -= 1;
@@ -541,6 +545,31 @@ async fn a_press_runs_on_the_shares_player_only_while_it_holds_the_stage() {
         MediaResult::NoPlayer,
         "not tracked"
     );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_press_that_waited_behind_a_slow_resume_is_dropped_not_run_late() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    let (h, _events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    take_stage(&tx, 0);
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    assert_eq!(fake.calls(), ["pause"]);
+    // The stage comes back and the resume takes 3 s. A Next pressed meanwhile waits behind it.
+    *fake.resume_takes.lock().unwrap() = Duration::from_secs(3);
+    take_stage(&tx, ME.0);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(fake.calls(), ["pause", "resume"]);
+    assert_eq!(
+        h.press(MINE, MediaAction::Next).await,
+        MediaResult::NoAnswer
+    );
+    assert_eq!(fake.calls(), ["pause", "resume"], "the late Next never ran");
+    // A fresh press runs.
+    assert_eq!(h.press(MINE, MediaAction::Next).await, MediaResult::Done);
+    assert_eq!(fake.calls(), ["pause", "resume", "next"]);
     h.close().await;
 }
 
