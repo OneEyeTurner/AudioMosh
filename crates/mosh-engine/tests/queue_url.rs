@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use common::wavcheck::write_tone;
 use common::*;
-use mosh_core::room::{Intent, ModeKind, Reject};
+use mosh_core::room::{Intent, ModeKind, Reject, Repeat};
 use mosh_core::wire::MAX_QUEUE;
 use mosh_engine::fetch::{FetchOptions, MediaUrl, YtDlp, fetch};
 use mosh_engine::{Output, Session};
@@ -198,5 +198,119 @@ async fn ytdlps_title_and_length_win_over_the_file() {
     let st = s.room().state().borrow().clone();
     assert_eq!(st.queue[0].title, "Real Title");
     assert_eq!(st.queue[0].duration_ms, Some(500));
+    s.close().await;
+}
+
+struct NoHold;
+impl mosh_engine::TrackHold for NoHold {}
+
+#[tokio::test]
+async fn a_kept_download_outlives_its_track_and_the_session_and_a_temporary_one_does_not() {
+    let base = serve(tone_bytes("kept", 0.3)).await;
+    let (room, _t) = host().await;
+    let s = Session::start(room, Output::None).await.unwrap();
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    let lib = tempfile::tempdir().unwrap();
+    let url = MediaUrl::parse(&format!("{base}/kept.wav")).unwrap();
+    let kept = fetch(&url, &direct(), |_| {})
+        .await
+        .unwrap()
+        .keep_in(lib.path())
+        .unwrap();
+    assert_eq!(kept.extension().unwrap(), "wav");
+    let url = MediaUrl::parse(&format!("{base}/temp.wav")).unwrap();
+    let temp = fetch(&url, &direct(), |_| {}).await.unwrap();
+    let temp_file = temp.path().to_owned();
+    s.enqueue_kept(mosh_engine::KeptTrack {
+        path: kept.clone(),
+        title: Some("Kept".into()),
+        duration_ms: None,
+        hold: std::sync::Arc::new(NoHold),
+        origin: None,
+    })
+    .await
+    .unwrap();
+    s.enqueue_fetched(temp).await.unwrap();
+    // Both play to the end and leave the queue.
+    wait_state(s.room(), |st| st.queue.is_empty() && st.next_queue_id == 2).await;
+    tokio::time::timeout(WAIT, async {
+        while temp_file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the temporary download is deleted");
+    assert!(kept.exists(), "the kept download stays after its track");
+    s.close().await;
+    assert!(kept.exists(), "and after the session");
+}
+
+/// Waits until `file` is gone.
+async fn gone(file: &std::path::Path, what: &str) {
+    tokio::time::timeout(WAIT, async {
+        while file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect(what);
+}
+
+/// A repeat is the same queue entry played again, so a temporary download keeps its file through
+/// every play and loses it after the last.
+#[tokio::test]
+async fn a_temporary_download_lives_through_its_repeats_and_goes_after_the_last() {
+    let base = serve(tone_bytes("repeat", 0.4)).await;
+    let (room, _t) = host().await;
+    let s = Session::start(room, Output::None).await.unwrap();
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    let url = MediaUrl::parse(&format!("{base}/repeat.wav")).unwrap();
+    let fetched = fetch(&url, &direct(), |_| {}).await.unwrap();
+    let file = fetched.path().to_owned();
+    s.enqueue_fetched(fetched).await.unwrap();
+    let id = s.room().state().borrow().queue[0].id;
+    s.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Times(2),
+    });
+    wait_state(s.room(), |st| {
+        st.queue
+            .first()
+            .is_some_and(|e| e.id == id && e.played == 2)
+    })
+    .await;
+    assert!(file.exists(), "the file is still there for the last play");
+    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    assert_eq!(st.next_queue_id, 1, "the repeats were one entry");
+    gone(&file, "the download is deleted after its last play").await;
+    s.close().await;
+}
+
+/// A looping download keeps its file until the loop leaves the queue.
+#[tokio::test]
+async fn a_looping_download_keeps_its_file_until_it_is_removed() {
+    let base = serve(tone_bytes("loop", 0.3)).await;
+    let (room, _t) = host().await;
+    let s = Session::start(room, Output::None).await.unwrap();
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    let url = MediaUrl::parse(&format!("{base}/loop.wav")).unwrap();
+    let fetched = fetch(&url, &direct(), |_| {}).await.unwrap();
+    let file = fetched.path().to_owned();
+    s.enqueue_fetched(fetched).await.unwrap();
+    let id = s.room().state().borrow().queue[0].id;
+    s.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Loop,
+    });
+    wait_state(s.room(), |st| {
+        st.queue
+            .first()
+            .is_some_and(|e| e.id == id && e.played >= 2)
+    })
+    .await;
+    assert!(file.exists(), "the file stays while the song loops");
+    s.room().intent(Intent::RemoveQueued(id));
+    wait_state(s.room(), |st| st.queue.is_empty()).await;
+    gone(&file, "the download is deleted once the loop is removed").await;
     s.close().await;
 }
