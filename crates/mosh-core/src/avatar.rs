@@ -45,42 +45,42 @@ macro_rules! feature {
     };
 }
 
-feature!(
+feature! {
     /// The outline of the head.
     Head { Round, Egg, Bean, Bulb, Blob, Square }
-);
-feature!(
+}
+feature! {
     /// How many eyes.
     Eyes { One, Two, Three, Four }
-);
-feature!(
+}
+feature! {
     /// What every eye looks like.
     Look { Dot, Googly, Sleepy, Starry, Spiral }
-);
-feature!(
+}
+feature! {
     /// The mouth.
     Mouth { Smile, Grin, Ooh, Fangs, Tongue, Zigzag }
-);
-feature!(
+}
+feature! {
     /// What grows on top of the head: antennae, ears, fins or nothing.
     Top { Bare, Antennae, Antenna, PointyEars, RoundEars, Fins }
-);
-feature!(
+}
+feature! {
     /// One more touch on the face.
     Extra { Plain, Spots, Freckles, Horn, Blush }
-);
-feature!(
+}
+feature! {
     /// The skin, an entry of the app's skin palette. Every entry is light enough for the dark
     /// features drawn on it.
     Skin {
         Lime, Mint, Aqua, Sky, Periwinkle, Lilac, Orchid, Bubblegum, Coral, Tangerine, Lemon,
         Silver,
     }
-);
-feature!(
+}
+feature! {
     /// The circle behind the alien, an entry of the app's backdrop palette.
     Backdrop { Night, Nebula, Deep, Forest, Plum, Cream, Dawn, Rose, Ice, Sand }
-);
+}
 
 /// A member's alien. `Copy`, eight bytes on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

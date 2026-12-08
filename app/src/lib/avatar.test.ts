@@ -5,11 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DEFAULT_AVATAR, OPTIONS } from "./avatar.ts";
 
-// The enums in `mosh-core`, read from the source: `feature!( /// doc  Name { A, B, ... } );`.
+// The enums in `mosh-core`, read from the source: `feature! { /// doc  Name { A, B, ... } }`.
 const RUST = readFileSync(new URL("../../../crates/mosh-core/src/avatar.rs", import.meta.url), "utf8");
 const camel = (s) => s[0].toLowerCase() + s.slice(1);
 const ENUMS = Object.fromEntries(
-  [...RUST.matchAll(/feature!\(\s*(?:\/\/\/[^\n]*\n\s*)*([A-Z][A-Za-z]*)\s*\{([^}]*)\}\s*\);/g)].map((m) => [
+  [...RUST.matchAll(/feature! \{\s*(?:\/\/\/[^\n]*\n\s*)*([A-Z][A-Za-z]*)\s*\{([^}]*)\}\s*\}/g)].map((m) => [
     m[1],
     m[2].split(",").map((v) => v.trim()).filter(Boolean).map(camel),
   ]),
