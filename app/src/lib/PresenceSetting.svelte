@@ -2,7 +2,7 @@
   import { store } from "./store.svelte";
 </script>
 
-<!-- The body of the Discord section in Settings.svelte. -->
+<!-- The body of the Discord category in Settings.svelte. -->
 <label class="check">
   <input
     type="checkbox"
