@@ -20,6 +20,8 @@ node .claude/skills/inflight/scripts/inflight.cjs --issue N     # use another co
 
 The `comment` verb is for CI. The `overlap` workflow runs it and keeps one comment on each PR. It lists the open PRs with one REST call and reads their files with git (`refs/pull/N/head`, diffed against the merge-base with each PR's own base branch, so a stacked child shows only its own files), so a push costs about 3 REST calls, not one per PR. It prints each warning to stderr. When the head or diff of the commented PR cannot be read, it posts nothing and exits 1: the last good comment stays and the job shows red. It cannot read the coordination issue, so the comment names who takes an ALPN number and sends you to this report for the next free one. `comment --dry-run` prints the comment instead of posting it.
 
+If you continue PR N from a local branch with a different name, pass `--pr N`, else the report reads PR N as your parent.
+
 Run it before you plan, after each push, before you ask for review, and before you merge.
 
 ## The report

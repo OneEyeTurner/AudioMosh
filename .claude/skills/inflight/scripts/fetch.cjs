@@ -37,6 +37,9 @@ function run(cmd, args, { timeout = 60000, cwd } = {}) {
   });
 }
 
+// Repo full names compare case-insensitively: the remote may spell it differently than the API.
+const sameRepoName = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
 const ghJson = async (apiPath) => JSON.parse(await run("gh", ["api", apiPath]));
 const git = async (args, cwd) => (await run("git", args, { cwd })).trim();
 
@@ -182,23 +185,30 @@ async function fetchClosed(repo, nowMs) {
 
 // The stack point of this checkout: the newest commit of HEAD (above origin/main) that an open PR of
 // ours also holds, found in the PR's commit list, so a parent that pushed again since still counts.
-// That PR is the parent. Several: the one whose matched commit is newest in HEAD. A PR built on this
-// branch (its base is my branch, or it holds my HEAD and goes beyond it) is a child, never a parent.
+// That PR is the parent. Several: the one whose matched commit is newest in HEAD; on a tie, the one whose
+// head is that commit, then the lower number. A PR built on this branch (its base is my branch, or it
+// holds my HEAD and goes beyond it) is a child, never a parent, and so is one opened after my PR unless
+// my PR's base names it. My PR's base naming an open PR's branch makes that PR the only candidate.
 // A commit this clone lacks never matches. Returns { pr, sha } or null.
 async function findParent(pulls, me, o) {
   const listed = (await git(["rev-list", "origin/main..HEAD"], o.cwd)).split("\n").filter(Boolean);
   const at = new Map(listed.map((sha, i) => [sha.toLowerCase(), i]));
   const tip = listed[0] ? listed[0].toLowerCase() : null;
   let best = null;
-  for (const p of pulls) {
+  const ours = (p) => sameRepoName(p.head.repo.full_name, o.repo);
+  const myPr = pulls.find((p) => p.number === o.prNumber || (ours(p) && p.head.ref === me.branch));
+  const declared = myPr && pulls.find((p) => p !== myPr && ours(p) && p.head.ref === (myPr.base && myPr.base.ref));
+  for (const p of declared ? [declared] : pulls) {
     const mine = p.number === o.prNumber || p.head.ref === me.branch;
-    if (mine || p.head.repo.full_name !== o.repo || (p.base && p.base.ref === me.branch)) continue;
+    if (mine || !ours(p) || (p.base && p.base.ref === me.branch)) continue;
+    if (!declared && myPr && p.number > myPr.number) continue;
     const shas = (p.commits || []).map((c) => String(c.sha).toLowerCase());
     if (tip && shas.includes(tip) && String(p.head.sha).toLowerCase() !== tip) continue;
     for (const sha of shas) {
       const i = at.get(sha);
       if (i === undefined) continue;
-      if (!best || i < best.i || (i === best.i && p.number > best.pr.number)) best = { pr: p, sha, i };
+      const head = String(p.head.sha).toLowerCase() === sha;
+      if (!best || i < best.i || (i === best.i && (head > best.head || (head === best.head && p.number < best.pr.number)))) best = { pr: p, sha, i, head };
     }
   }
   return best;
@@ -265,7 +275,7 @@ async function fetchRaw(opts = {}) {
   const [main, pulls] = await Promise.all([fetchMain(repo, warnings), fetchPulls(repo, perPr)]);
   const me = await localMe(pulls, warnings, { repo, prNumber: opts.pr });
   if (opts.pr) me.pr = opts.pr;
-  const mine = pulls.find((p) => (opts.pr ? p.number === opts.pr : me.branch && p.head.ref === me.branch && p.head.repo.full_name === repo));
+  const mine = pulls.find((p) => (opts.pr ? p.number === opts.pr : me.branch && p.head.ref === me.branch && sameRepoName(p.head.repo.full_name, repo)));
   if (mine) {
     const [ic, rc, suites, commit] = await Promise.all([
       soft(ghPages(`repos/${repo}/issues/${mine.number}/comments`)),
@@ -318,21 +328,27 @@ function splitPatch(text) {
 const PLAIN_BRANCH = /^[A-Za-z0-9._\/-]{1,100}$/;
 const PR_REFS = "refs/inflight/pr/";
 
+const isAncestor = (a, b, cwd) => git(["merge-base", "--is-ancestor", a, b], cwd).then(() => true, () => false);
+
 // What `git diff` should start from for a PR: the merge-base with the branch the PR targets (so a
 // child stacked on a parent shows only its own files), else with origin/main. The base name comes from
 // the PR list: it counts only when it is a plain branch name and the checkout has that remote branch.
+// `rewritten`: that merge-base is already in main while the base branch has work beyond main, so the
+// base branch was rewritten after this PR stacked on it, and the diff is not the PR's own.
 async function mergeBaseFor(p, ref, cwd) {
   const name = p.base && typeof p.base.ref === "string" ? p.base.ref : "";
   if (PLAIN_BRANCH.test(name) && !name.startsWith("-") && !name.includes("..") && name !== "main") {
     try {
       const remote = `refs/remotes/origin/${name}`;
       await git(["rev-parse", "--verify", "--quiet", remote], cwd);
-      return await git(["merge-base", remote, ref], cwd);
+      const base = await git(["merge-base", remote, ref], cwd);
+      const rewritten = (await isAncestor(base, "origin/main", cwd)) && !(await isAncestor(remote, "origin/main", cwd));
+      return { base, rewritten };
     } catch (e) {
       // not in this checkout: fall through to main
     }
   }
-  return git(["merge-base", "origin/main", ref], cwd);
+  return { base: await git(["merge-base", "origin/main", ref], cwd), rewritten: false };
 }
 
 // Drops every ref this module made under refs/inflight/pr/, so a run leaves the clone as it found it.
@@ -374,12 +390,13 @@ async function pullsFromGit(list, warnings, cwd, { repo, failed = new Set() } = 
       if (failed.has(p.number)) return pr;
       const ref = refOf(p.number);
       try {
-        const base = await mergeBaseFor(p, ref, cwd);
+        const { base, rewritten } = await mergeBaseFor(p, ref, cwd);
         const names = (await run("git", ["diff", "--name-only", "-z", "--no-renames", base, ref], { cwd })).split("\0").filter(Boolean);
-        const fork = repo !== undefined && pr.head.repo.full_name !== repo;
+        const fork = repo !== undefined && !sameRepoName(pr.head.repo.full_name, repo);
         const diff = fork ? "" : await run("git", ["diff", "-U0", "--no-color", "--no-renames", base, ref, "--", "*.rs"], { cwd });
         const patches = splitPatch(diff);
         pr.files = names.map((filename) => ({ filename, patch: patches.get(filename) }));
+        if (rewritten) pr.baseRewritten = true;
       } catch (e) {
         failed.add(p.number);
         warnings.push(`could not diff #${p.number}`);
@@ -432,6 +449,6 @@ async function postComment(repo, prNumber, body, marker, { dry = false } = {}) {
 }
 
 module.exports = {
-  fetchRaw, fetchForComment, pullsFromGit, mainFromGit, postComment, resolveRepo, repoFromRemote, alpnFromPatch, localMe,
+  fetchRaw, fetchForComment, pullsFromGit, mainFromGit, postComment, resolveRepo, repoFromRemote, alpnFromPatch, localMe, sameRepoName,
   stats, TRUSTED, REPO_RE, ISSUE_TITLE,
 };

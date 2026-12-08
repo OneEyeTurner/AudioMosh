@@ -10,7 +10,7 @@
 
 const fs = require("node:fs");
 const fetchLayer = require("./fetch.cjs");
-const { TRUSTED, REPO_RE, alpnFromPatch } = fetchLayer;
+const { TRUSTED, REPO_RE, alpnFromPatch, sameRepoName } = fetchLayer;
 
 const MARKER = "<!-- audiomosh-overlap -->";
 // A child closed by a client-side branch delete closes at once; one closed later was closed on purpose.
@@ -156,7 +156,7 @@ function parsePr(p, repo) {
   const state = isObj(p.detail) ? String(p.detail.mergeable_state) : "?";
   // Only an owner, member or collaborator can approve: anyone can review a public repo.
   const reviews = arr(p.reviews, 500).filter((r) => isObj(r) && TRUSTED.has(r.author_association) && ["APPROVED", "CHANGES_REQUESTED"].includes(r.state));
-  const fork = !(isObj(p.head.repo) && p.head.repo.full_name === repo);
+  const fork = !(isObj(p.head.repo) && sameRepoName(p.head.repo.full_name, repo));
   const { plan, verdict } = parseBody(p.body);
   const pr = {
     number: p.number,
@@ -168,6 +168,7 @@ function parsePr(p, repo) {
     draft: p.draft === true,
     updated: Date.parse(p.updated_at) || 0,
     fork,
+    baseRewritten: p.baseRewritten === true,
     ci, failing,
     mergeable: MERGEABLE.has(state) ? state : "?",
     verdict,
@@ -190,7 +191,7 @@ function parsePr(p, repo) {
 
 const sha40 = (v) => (typeof v === "string" && /^[0-9a-f]{40}$/i.test(v) ? v.toLowerCase() : null);
 
-const sameRepo = (repo, h) => isObj(h.repo) && h.repo.full_name === repo;
+const sameRepo = (repo, h) => isObj(h.repo) && sameRepoName(h.repo.full_name, repo);
 
 // Recently merged and closed PRs. A PR from a fork is dropped: its branch and sha are not ours to print.
 function parseClosed(raw, repo) {
@@ -228,6 +229,7 @@ function parseBoard(raw) {
   const me = {
     branch: pr && forced ? pr.branch : branch,
     pr,
+    forced: !!forced,
     parent: parentPr ? parentPr.number : null,
     files: pr && !local ? pr.files : [...new Set(arr(rawMe.files, LIM.files).filter((f) => typeof f === "string").map((f) => clean(f, 300)).filter(Boolean))],
     alpn: pr && !local ? pr.alpn : Number.isInteger(rawMe.alpn) && rawMe.alpn > 0 ? rawMe.alpn : null,
@@ -341,7 +343,10 @@ function analyze(board) {
   const held = [...latest.values()].filter((e) => e.kind === "claim");
   const claims = { open: held.filter((e) => openNums.has(e.pr)), stale: held.filter((e) => !openNums.has(e.pr)) };
 
-  const overlaps = others.map((p) => ({ pr: p.number, files: shared(me.files, p.files) })).filter((o) => o.files.length);
+  // My own stack is no overlap: a PR on my branch, the PR my base names, and the parent git found.
+  const inMyStack = (p) =>
+    !p.fork && ((me.pr ? p.branch === me.pr.base && me.pr.base !== "main" : p.number === me.parent) || (me.branch && p.base === me.branch));
+  const overlaps = others.filter((p) => !inMyStack(p)).map((p) => ({ pr: p.number, files: shared(me.files, p.files) })).filter((o) => o.files.length);
   const since = me.pr && me.pr.pushedAt ? me.pr.pushedAt : 0;
   const notes = [
     ...(me.pr ? me.pr.notes.filter((n) => n.at > since && n.from !== mine).map((n) => ({ from: n.from, text: n.text, at: n.at })) : []),
@@ -405,6 +410,21 @@ function analyze(board) {
       note: "plan.md holds the PR body, starting with its ## Plan",
     });
   }
+  // The parent rewrote its branch (rebase, force-push) since this PR stacked on it: none of its new commits
+  // are in my branch, so git finds no parent. An empty commit list means that call failed: say nothing.
+  const baseParent = me.pr && !me.forced && me.pr.base !== "main" && !me.parent ? parentOfBase() : null;
+  const rewrote = baseParent && baseParent.commits.length ? baseParent : null;
+  if (rewrote) {
+    actions.push({
+      title: `#${rewrote.number} rewrote its branch since you stacked`,
+      commands: [
+        `git fetch origin ${q(rewrote.branch)}`,
+        `git rebase origin/${q(rewrote.branch)} ${q(me.branch)}`,
+        `git push --force-with-lease -u origin ${q(me.branch)}`,
+      ],
+      note: "git skips the parent's old commits that its new head already holds",
+    });
+  }
   const myOrphan = orphans.find((o) => o.pr === mine);
   // The parent pushed again since this branch was stacked: its head is no longer the stack point.
   const moved = parentOpen && me.parent && me.base && parentOpen.sha7 && !me.base.startsWith(parentOpen.sha7);
@@ -421,6 +441,7 @@ function analyze(board) {
   const keepOff = "when it merges, run inflight for the rebase command; keep auto-merge off until your base is main";
   let advice;
   if (myOrphan) advice = `rebase onto main now: #${myOrphan.parent} merged and your PR still carries its commits; run the commands under ACTIONS`;
+  else if (rewrote) advice = `#${rewrote.number} rewrote its branch since you stacked: rebase onto its new head; commands under ACTIONS`;
   else if (moved) advice = `#${parentOpen.number} moved since you stacked: rebase onto its new head; commands under ACTIONS`;
   else if (parentOpen) {
     const openWith = me.pr ? "" : `open your PR with base ${q(parentOpen.branch)}; `;
@@ -556,13 +577,13 @@ function renderComment(board, prNumber) {
   const safe = (f) => SAFE_PATH.test(f);
   const hits = pr
     ? board.prs
-        .filter((p) => p.number !== prNumber)
+        .filter((p) => p.number !== prNumber && !(pr && !pr.fork && !p.fork && ((pr.base !== "main" && p.branch === pr.base) || p.base === pr.branch)))
         .sort((a, b) => a.number - b.number)
         .map((p) => ({ n: p.number, files: shared(pr.files, p.files).filter(safe) }))
         .filter((h) => h.files.length)
     : [];
   const notes = [];
-  if (pr && pr.alpn) {
+  if (pr && pr.alpn && !pr.baseRewritten) {
     const m = board.main.alpn || 0;
     const taken = board.prs.filter((p) => p.number !== prNumber && p.alpn && !p.fork);
     const clash = taken.filter((p) => p.alpn === pr.alpn).sort((a, b) => a.number - b.number).map((p) => `#${p.number}`);
@@ -574,7 +595,12 @@ function renderComment(board, prNumber) {
     else notes.push(`This PR takes \`audiomosh/${pr.alpn}\`. No other open PR takes it. Claims on the "In-flight work" issue are not checked here.`);
   }
   const at = pr && pr.sha7 ? ` at \`${pr.sha7}\`` : "";
-  if (!hits.length) o.push(`No overlaps${at}.`);
+  if (pr && pr.baseRewritten) {
+    const parent = board.prs.find((p) => p.branch === pr.base && p.number !== prNumber && !p.fork);
+    const who = parent ? `The PR this one is stacked on (#${parent.number}) rewrote its branch` : "Its base branch was rewritten";
+    o.push(`${who}, so this PR's overlaps cannot be read. Rebase onto its new head: run inflight for the commands.`);
+    if (at) o.push(`Checked${at}.`);
+  } else if (!hits.length) o.push(`No overlaps${at}.`);
   else {
     o.push(`Overlaps${at}: other open PRs change the same files.`, "");
     for (const h of hits.slice(0, 30)) {
