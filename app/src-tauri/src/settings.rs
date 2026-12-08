@@ -125,6 +125,10 @@ pub struct Settings {
     /// Whether every member may press Next, Previous and Play/Pause on the players this member
     /// shares. The host and this member always may. Off by default.
     pub room_control: bool,
+    /// Whether a room on macOS reminds the user that a Discord screen share with audio would also
+    /// broadcast AudioMosh's playback. AudioMosh cannot tell on macOS whether one is live.
+    /// Closing the reminder turns this off. On by default.
+    pub discord_share_reminder: bool,
 }
 
 impl Default for Settings {
@@ -152,6 +156,7 @@ impl Default for Settings {
             chatter: Chatter::default(),
             bubbles: true,
             room_control: false,
+            discord_share_reminder: true,
         }
     }
 }
@@ -296,6 +301,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         keep_downloads: field(&obj, "keepDownloads", |_: &bool| true).unwrap_or(d.keep_downloads),
         library_cap_gb: field(&obj, "libraryCapGb", cap_ok).unwrap_or(d.library_cap_gb),
         room_control: field(&obj, "roomControl", |_: &bool| true).unwrap_or(d.room_control),
+        discord_share_reminder: field(&obj, "discordShareReminder", |_: &bool| true)
+            .unwrap_or(d.discord_share_reminder),
         avatar: avatar.unwrap_or(fallback),
         chatter: field(&obj, "chatter", |_: &Chatter| true).unwrap_or(d.chatter),
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
@@ -565,6 +572,7 @@ mod tests {
             chatter: Chatter::Lively,
             bubbles: false,
             room_control: true,
+            discord_share_reminder: false,
         }
     }
 
@@ -606,6 +614,22 @@ mod tests {
         assert!(!parse("{}").unwrap().room_control);
         assert!(!parse(r#"{"roomControl":"yes"}"#).unwrap().room_control);
         assert!(parse(r#"{"roomControl":true}"#).unwrap().room_control);
+    }
+
+    #[test]
+    fn the_discord_share_reminder_shows_until_closed() {
+        assert!(Settings::default().discord_share_reminder);
+        assert!(parse("{}").unwrap().discord_share_reminder);
+        assert!(
+            parse(r#"{"discordShareReminder":"no"}"#)
+                .unwrap()
+                .discord_share_reminder
+        );
+        assert!(
+            !parse(r#"{"discordShareReminder":false}"#)
+                .unwrap()
+                .discord_share_reminder
+        );
     }
 
     #[test]

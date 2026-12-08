@@ -11,6 +11,7 @@
   import AvatarMaker from "./AvatarMaker.svelte";
   import LibrarySettings from "./LibrarySettings.svelte";
   import ChatterSettings from "./ChatterSettings.svelte";
+  import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
@@ -85,11 +86,12 @@
       <AppearanceSettings />
     </section>
 
-    <!-- Hidden while the app id is the placeholder, since presence cannot run then. -->
-    {#if store.presenceAvailable}
+    <!-- Presence is hidden while the app id is the placeholder, since it cannot run then. -->
+    {#if store.presenceAvailable || store.os === "macos"}
       <section aria-labelledby="settings-discord">
         <h3 id="settings-discord" class="card-title">Discord</h3>
-        <PresenceSetting />
+        {#if store.presenceAvailable}<PresenceSetting />{/if}
+        {#if store.os === "macos"}<DiscordReminderSetting />{/if}
       </section>
     {/if}
   {:else}

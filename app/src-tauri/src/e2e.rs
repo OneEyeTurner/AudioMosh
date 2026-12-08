@@ -10,6 +10,8 @@
 //!   yt-dlp the user installed. The proof journey installs fakes this way without the network.
 //! - `MOSH_E2E_ROLL=<n>`: every choice this member's alien makes draws `n` instead of a random
 //!   value. 0 always quips and always answers, so the proof journey's bubbles come every run.
+//! - `MOSH_E2E_OS=<linux|macos|windows>`: `app_info` tells the UI it runs on that OS, so a Linux
+//!   run can show what macOS shows. `discord_share` still checks this machine.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -98,4 +100,17 @@ pub fn tools_override() -> Option<PathBuf> {
 /// `MOSH_E2E_ROLL`, when set to a number.
 pub fn roll_override() -> Option<u32> {
     std::env::var("MOSH_E2E_ROLL").ok()?.trim().parse().ok()
+}
+
+/// `MOSH_E2E_OS`, when set to an OS the app ships for.
+pub fn os_override() -> Option<&'static str> {
+    match std::env::var("MOSH_E2E_OS").ok()?.as_str() {
+        "linux" => Some("linux"),
+        "macos" => Some("macos"),
+        "windows" => Some("windows"),
+        _ => {
+            eprintln!("E2E MOSH_E2E_OS must be linux, macos or windows; ignoring it");
+            None
+        }
+    }
 }

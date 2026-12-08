@@ -32,5 +32,6 @@
   "libraryCapGb": 5,
   "chatter": "lively",
   "bubbles": false,
-  "roomControl": true
+  "roomControl": true,
+  "discordShareReminder": false
 }
