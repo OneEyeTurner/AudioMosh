@@ -43,7 +43,7 @@ The app is silenced while the stage is `Other`, and comes back when it is `Mine`
 - **Open.** `TakeStage` from anyone. The reducer also moves an empty or stale stage to the lowest published stream, so a member who shares into an empty room is on stage at once, and one who shares while someone else is on is silenced.
 - **Elected.** A vote can move the stage on every change. The debounce below absorbs a tie that flips.
 - **Round robin.** `tick` moves the stage every `turn_ms`, 10 s at the least. Each member's player pauses for the others' turns and resumes, in place, for its own.
-- **Queue.** The stage follows the head's queue source. Between two tracks, or while the next owner publishes its queue source, the stage is empty for a moment. When the queue runs out it stays empty and the apps come back.
+- **Queue.** The stage follows the head's queue source. Between two tracks, or while the next owner publishes its queue source, the stage is empty for a moment. A live share on stage keeps it until the first queued track publishes, so it goes straight from `Mine` to `Other`. When the queue runs out, the share the queue took the stage from gets it back (`Mine`): a pause the hand-off holds resumes, and a player the user paused plays, since the return is a pick. With no such share, the lowest live share gets the stage. Other shares stay `Other`. A share never gets the stage back between two tracks, so the gap cannot resume its player for a moment (`crates/mosh-core/tests/queue_handoff.rs`).
 - **Mode changes, leaves and kicks** recompute the stage in `repair`, and arrive as one more snapshot.
 - **The host leaving** ends the room (there is no host hand-off yet). A room that ends restores every share, as below.
 

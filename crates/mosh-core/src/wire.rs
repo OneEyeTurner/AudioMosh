@@ -16,7 +16,7 @@ use crate::playing::{self, Playing};
 use crate::room::{Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/9";
+pub const ALPN: &[u8] = b"audiomosh/10";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -321,8 +321,8 @@ fn check_repeat(repeat: Repeat) -> Result<(), WireError> {
     }
 }
 
-/// Checks every limit, plus that the host, the heir, the stage, votes and queue owners point at
-/// things that exist.
+/// Checks every limit, plus that the host, the heir, the stage, the fallback, votes and queue
+/// owners point at things that exist.
 pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     use crate::room::Mode;
     if state.members.len() > MAX_MEMBERS {
@@ -378,6 +378,13 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     }
     if state.stage.is_some_and(|s| !state.is_published(s)) {
         return Err(WireError::Limit("stage on unpublished stream"));
+    }
+    if state.fallback.is_some_and(|k| {
+        state.mode != Mode::Queue || k.source == SourceId::QUEUE || !state.is_published(k)
+    }) {
+        return Err(WireError::Limit(
+            "fallback is not a live share in Queue mode",
+        ));
     }
     Ok(())
 }
@@ -921,6 +928,17 @@ mod tests {
         mutate(|s| s.queue = vec![s.queue[0].clone(); MAX_QUEUE + 1]);
         mutate(|s| s.former = vec![PeerId([7; 32]); MAX_FORMER + 1]);
         mutate(|s| s.stage = Some(key(5, 5)));
+        mutate(|s| s.fallback = Some(key(1, 0)));
+        mutate(|s| {
+            s.mode = Mode::Queue;
+            s.fallback = Some(key(5, 5));
+        });
+        mutate(|s| {
+            s.mode = Mode::Queue;
+            let m = s.members.get_mut(&MemberIdx(1)).unwrap();
+            m.sources.insert(SourceId::QUEUE, info("song"));
+            s.fallback = Some(key(1, 255));
+        });
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
         mutate(|s| s.queue[0].repeat = Repeat::Times(0));
@@ -951,6 +969,10 @@ mod tests {
             term: MAX_COUNT + 1,
         };
         assert_eq!(claim.validate(), Err(WireError::Limit("counter too large")));
+        let mut s = sample_state();
+        s.mode = Mode::Queue;
+        s.fallback = Some(key(1, 0));
+        assert!(validate_state(&s).is_ok(), "a live share in Queue mode");
         // An away guest is fine; only the host must be connected.
         let mut s = sample_state();
         s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);
@@ -1044,6 +1066,7 @@ mod tests {
             s.members.insert(MemberIdx(m), member);
         }
         s.stage = Some(key(0, 200));
+        // No fallback: only Queue mode holds one, and its 3 bytes are less than round robin's.
         s.former = (0..MAX_FORMER as u8)
             .map(|i| PeerId([0xf0 + i; 32]))
             .collect();
