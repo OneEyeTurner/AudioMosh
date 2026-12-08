@@ -12,7 +12,9 @@ use mosh_core::love::{self, Loves};
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::room::{Profile, Reject, RoomState};
-use mosh_core::wire::{ALPN, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
+use mosh_core::wire::{
+    DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version, parse_datagram,
+};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -44,6 +46,8 @@ pub(crate) struct Connected {
     recv: RecvStream,
     dec: FrameDecoder<HostMsg>,
     pub state: RoomState,
+    /// The protocol the connection negotiated.
+    pub version: Version,
 }
 
 /// Joins the room a ticket names. If the host puts us in its waiting list, `knocking` hears of
@@ -68,7 +72,7 @@ pub(crate) async fn dial(
     connect_timeout: Duration,
     mut knocking: Option<oneshot::Sender<()>>,
 ) -> Result<Connected> {
-    let connecting = endpoint.connect(addr, ALPN);
+    let connecting = crate::net::connect(endpoint, addr);
     let conn = match tokio::time::timeout(connect_timeout, connecting)
         .await
         .context("timed out connecting to the host")?
@@ -77,6 +81,7 @@ pub(crate) async fn dial(
         Err(e) if other_version(&e) => return Err(OtherVersion.into()),
         Err(e) => return Err(anyhow::Error::new(e).context("could not connect to the host")),
     };
+    let version = crate::net::version(&conn);
     let mut leave = LeaveOnDrop(Some(conn.clone()));
     // Taken once the connection is up, so a freshly bound endpoint has found its home relay.
     let hint = crate::addr::own_hint(endpoint);
@@ -89,7 +94,7 @@ pub(crate) async fn dial(
             addr: hint,
             avatar: me.avatar,
         };
-        write_msg(&mut send, &hello).await?;
+        write_msg(&mut send, &hello, version).await?;
         anyhow::Ok((send, recv))
     })
     .await;
@@ -98,7 +103,7 @@ pub(crate) async fn dial(
         Ok(Err(e)) => return Err(why_closed(&conn).await.unwrap_or(e)),
         Err(_) => bail!("timed out waiting for the host to welcome us"),
     };
-    let mut dec = FrameDecoder::<HostMsg>::new();
+    let mut dec = FrameDecoder::<HostMsg>::speaking(version);
     let mut knocked = false;
     loop {
         let Ok(msg) = tokio::time::timeout_at(deadline, read_msg(&mut recv, &mut dec)).await else {
@@ -117,6 +122,7 @@ pub(crate) async fn dial(
                     recv,
                     dec,
                     state,
+                    version,
                 });
             }
             Ok(Some(HostMsg::Rejected(r))) => {
@@ -307,6 +313,7 @@ impl Task<'_> {
             mut send,
             mut recv,
             mut dec,
+            version,
             ..
         } = c;
         // Who loved my play on stage, so a host cannot show one love twice.
@@ -317,7 +324,7 @@ impl Task<'_> {
                 // keep this task and its endpoint alive after `leave`.
                 _ = &mut *stop => {
                     let _ = tokio::time::timeout(BYE_TIMEOUT, async {
-                        let _ = write_msg(&mut send, &GuestMsg::Bye).await;
+                        let _ = write_msg(&mut send, &GuestMsg::Bye, version).await;
                         finish_flush(&mut send).await;
                     })
                     .await;
@@ -326,7 +333,7 @@ impl Task<'_> {
                 cmd = cmd_rx.recv() => {
                     let Some(msg) = cmd else { break None };
                     tokio::select! {
-                        written = write_msg(&mut send, &msg) => if let Err(e) = written {
+                        written = write_msg(&mut send, &msg, version) => if let Err(e) = written {
                             break Some(lost(&conn, state_tx, e));
                         },
                         _ = &mut *stop => break None,
@@ -368,6 +375,8 @@ impl Task<'_> {
                     }
                     // Nobody may be listening, which is fine: a bubble is of the moment.
                     Ok(Some(HostMsg::Said(said))) => { let _ = bubbles_tx.send(said); }
+                    // The host shows no progress yet.
+                    Ok(Some(HostMsg::Progress(..))) => {}
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     // Full, it is dropped, and the host answers `NoAnswer` when it gives up.
                     Ok(Some(HostMsg::Press { id, from, source, action })) => {

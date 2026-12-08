@@ -23,7 +23,7 @@ use mosh_core::room::{
     move_host, move_target, tick,
 };
 use mosh_core::wire::{
-    ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
+    FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
     WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -1389,6 +1389,8 @@ pub(crate) struct Greeted {
     pub send: SendStream,
     recv: RecvStream,
     dec: FrameDecoder<GuestMsg>,
+    /// The protocol the connection negotiated.
+    version: Version,
     pub peer: PeerId,
     name: String,
     avatar: Avatar,
@@ -1415,7 +1417,8 @@ pub(crate) async fn first(
         bail!("key not allowed");
     }
     let (send, mut recv) = conn.accept_bi().await?;
-    let mut dec = FrameDecoder::<GuestMsg>::new();
+    let version = crate::net::version(&conn);
+    let mut dec = FrameDecoder::<GuestMsg>::speaking(version);
     match read_msg(&mut recv, &mut dec).await? {
         Some(GuestMsg::Hello {
             invite,
@@ -1427,6 +1430,7 @@ pub(crate) async fn first(
             send,
             recv,
             dec,
+            version,
             peer,
             name,
             avatar,
@@ -1445,7 +1449,7 @@ pub(crate) async fn first(
 /// withholds stream credit cannot keep the task alive.
 pub(crate) async fn answer_once(conn: Connection, mut send: SendStream, msg: HostMsg, code: u32) {
     let _ = tokio::time::timeout(CLOSE_GRACE, async {
-        let _ = write_msg(&mut send, &msg).await;
+        let _ = write_msg(&mut send, &msg, crate::net::version(&conn)).await;
         finish_flush(&mut send).await;
     })
     .await;
@@ -1477,6 +1481,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         mut send,
         mut recv,
         mut dec,
+        version,
         peer,
         name,
         avatar,
@@ -1544,7 +1549,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         playing: ctx.router.playing.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
     };
-    control_writer(conn, &mut send, idx, watches, ctrl_rx).await;
+    control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
 }
 
 /// Tells the guest it is knocking, then waits for the host's answer while watching the guest:
@@ -1559,7 +1564,9 @@ async fn wait_for_host(
     mut last: oneshot::Receiver<Answer>,
     ctx: &Ctx,
 ) -> Option<Answer> {
-    let told = tokio::time::timeout(CLOSE_GRACE, write_msg(send, &HostMsg::Knocking)).await;
+    let version = crate::net::version(conn);
+    let told =
+        tokio::time::timeout(CLOSE_GRACE, write_msg(send, &HostMsg::Knocking, version)).await;
     if matches!(told, Ok(Ok(()))) {
         tokio::select! {
             // A dropped sender means the room ended. The actor closes the connection then,
@@ -1592,7 +1599,7 @@ async fn wait_for_host(
 /// task alive.
 async fn refuse(conn: &Connection, send: &mut SendStream, reject: Reject) {
     let _ = tokio::time::timeout(CLOSE_GRACE, async {
-        let _ = write_msg(send, &HostMsg::Rejected(reject)).await;
+        let _ = write_msg(send, &HostMsg::Rejected(reject), crate::net::version(conn)).await;
         finish_flush(send).await;
     })
     .await;
@@ -1632,11 +1639,12 @@ async fn hello(accepting: Accepting, ctx: &Ctx) -> Result<First> {
 
 /// Asks the endpoint at `addr` whether it hosts the room. `Some(term)` when it claims to.
 async fn probe(endpoint: &Endpoint, addr: iroh::EndpointAddr) -> Option<u64> {
-    let conn = endpoint.connect(addr, ALPN).await.ok()?;
+    let conn = crate::net::connect(endpoint, addr).await.ok()?;
+    let version = crate::net::version(&conn);
     let answer = async {
         let (mut send, mut recv) = conn.open_bi().await.ok()?;
-        write_msg(&mut send, &GuestMsg::Probe).await.ok()?;
-        let mut dec = FrameDecoder::<HostMsg>::new();
+        write_msg(&mut send, &GuestMsg::Probe, version).await.ok()?;
+        let mut dec = FrameDecoder::<HostMsg>::speaking(version);
         match read_msg(&mut recv, &mut dec).await {
             Ok(Some(HostMsg::Claim { term })) => Some(term),
             _ => None,
@@ -1872,6 +1880,7 @@ fn song_turn(
 /// makes the writer hold one song, not a board of copies.
 async fn write_songs(
     send: &mut SendStream,
+    version: Version,
     keys: Vec<StreamKey>,
     state_rx: &mut watch::Receiver<RoomState>,
     playing_rx: &watch::Receiver<Shown>,
@@ -1880,7 +1889,7 @@ async fn write_songs(
     for k in keys {
         let (state, song) = song_turn(k, state_rx, playing_rx, sent);
         for msg in state.iter().chain(&song) {
-            if write_msg(send, msg).await.is_err() {
+            if write_msg(send, msg, version).await.is_err() {
                 return false;
             }
         }
@@ -1900,6 +1909,7 @@ enum Next {
 async fn control_writer(
     conn: Connection,
     send: &mut SendStream,
+    version: Version,
     you: MemberIdx,
     w: Watches,
     mut ctrl_rx: mpsc::Receiver<HostMsg>,
@@ -1913,14 +1923,14 @@ async fn control_writer(
         you,
         state: state_rx.borrow_and_update().clone(),
     };
-    if write_msg(send, &welcome).await.is_err() {
+    if write_msg(send, &welcome, version).await.is_err() {
         return;
     }
     // Every song that shows now follows the welcome, before anything the actor queued for this
     // guest, so a love held for its return names a song it has.
     let mut sent = Sent::new();
     let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
-    if !write_songs(send, keys, &mut state_rx, &playing_rx, &mut sent).await {
+    if !write_songs(send, version, keys, &mut state_rx, &playing_rx, &mut sent).await {
         return;
     }
     loop {
@@ -1951,7 +1961,7 @@ async fn control_writer(
         let msg = match next {
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
-                if !write_songs(send, keys, &mut state_rx, &playing_rx, &mut sent).await {
+                if !write_songs(send, version, keys, &mut state_rx, &playing_rx, &mut sent).await {
                     return;
                 }
                 continue;
@@ -1962,7 +1972,7 @@ async fn control_writer(
             HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
             _ => None,
         };
-        if write_msg(send, &msg).await.is_err() {
+        if write_msg(send, &msg, version).await.is_err() {
             return;
         }
         if let Some((code, reason)) = last {
@@ -1979,6 +1989,7 @@ mod tests {
     use super::*;
     use crate::{Relays, bind};
     use iroh::SecretKey;
+    use mosh_core::wire::ALPN;
 
     /// A router whose state lists the host: a Welcome only parses when its state names a host
     /// that is in the room.
@@ -2219,7 +2230,7 @@ mod tests {
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
         };
-        write_msg(&mut send, &hello).await.unwrap();
+        write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
             panic!("expected an arrival");
         };
@@ -2276,7 +2287,7 @@ mod tests {
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
         };
-        write_msg(&mut send, &hello).await.unwrap();
+        write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         // An arrival that reaches the queue is dropped unanswered, which ends the handshake.
         let queued = tokio::time::timeout(Duration::from_secs(1), cmd_rx.recv())
             .await
@@ -2340,7 +2351,7 @@ mod tests {
             addr: PeerAddr::default(),
             avatar: Avatar::default(),
         };
-        write_msg(&mut send, &hello).await.unwrap();
+        write_msg(&mut send, &hello, Version::NEWEST).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
             panic!("expected an arrival");
         };
