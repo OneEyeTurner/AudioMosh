@@ -249,7 +249,8 @@
     .settings { display: flex; flex-direction: column; }
     .rail { flex: none; padding: 0; background: none; border: 0; border-radius: 0; overflow: visible; gap: 0; }
     h2 { padding: 18px 56px 8px 18px; }
-    .tabs { flex-direction: row; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
+    /* A row that does not fit wraps, so no tab is ever cut off with nothing to say so. */
+    .tabs { flex-direction: row; flex-wrap: wrap; gap: 0 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
     .tab { width: auto; flex: none; min-height: 38px; padding: 0 9px; border-radius: 0; background: none; }
     .tab :global(svg) { display: none; }
     .tab[aria-selected="true"] { background: none; box-shadow: inset 0 -2px 0 var(--accent); }
