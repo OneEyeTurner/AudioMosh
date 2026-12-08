@@ -14,6 +14,7 @@ use args::{Cli, Cmd, Common, QueueItem, parse_key};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
+use mosh_core::chatter::{Cue, Said, Say, TYPED_EVERY_MS, Words};
 use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::love::{self, Play};
@@ -84,6 +85,7 @@ async fn cli() -> Result<()> {
             invite_uses,
             common,
         } => {
+            let says = args::parse_says(&common.say)?;
             let endpoint = open_endpoint(&common, "identity.key").await?;
             let room = Room::host(endpoint, me(&common)).await?;
             let policy = InvitePolicy {
@@ -98,9 +100,10 @@ async fn cli() -> Result<()> {
             if mode != mosh_core::room::ModeKind::Open {
                 room.intent(Intent::SetMode(mode));
             }
-            run(room, common).await?;
+            run(room, common, says).await?;
         }
         Cmd::Join { mut ticket, common } => {
+            let says = args::parse_says(&common.say)?;
             if ticket == "-" {
                 ticket.clear();
                 std::io::stdin()
@@ -117,7 +120,7 @@ async fn cli() -> Result<()> {
                 }
             });
             let room = Room::join_knocking(endpoint, &ticket, me(&common), Some(knocking)).await?;
-            run(room, common).await?;
+            run(room, common, says).await?;
         }
     }
     Ok(())
@@ -235,7 +238,7 @@ fn host_name(s: &RoomState) -> String {
         .map_or_else(String::new, |m| m.name.clone())
 }
 
-async fn run(room: Room, c: Common) -> Result<()> {
+async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     if matches!(c.output, args::OutputSpec::Device(_)) && capture::discord_share_active() {
         eprintln!(
             "warning: a Discord screen share with audio may be capturing every output stream, \
@@ -350,71 +353,105 @@ async fn run(room: Room, c: Common) -> Result<()> {
     if c.love {
         love_new_play(session.room(), &mut loved);
     }
-    let mut sleep = std::pin::pin!(async {
-        match c.duration {
-            Some(d) => tokio::time::sleep(d).await,
-            None => std::future::pending().await,
+    // The alien and the words borrow the room, so they end before the session closes.
+    let outcome = {
+        let room = session.room();
+        let roll = c.chatter_roll.map_or_else(
+            || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
+            |r| Box::new(move || r),
+        );
+        let mut chat = std::pin::pin!(mosh_engine::chatter::run(
+            room,
+            || c.chatter,
+            roll,
+            |said| {
+                let line = describe_bubble(&room.state().borrow(), said);
+                eprintln!("{line}");
+            },
+        ));
+        // What `--react` and `--say` ask for, once: reactions at once, words 5 s apart.
+        for r in &c.react {
+            room.say(Say::React(*r));
         }
-    });
-    let mut outcome = Ok(());
-    loop {
-        tokio::select! {
-            _ = &mut stop => break,
-            _ = &mut sleep => break,
-            ev = session.room().next_event() => match ev {
-                Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
-                Some(RoomEvent::HostChanged { from, lost }) => {
-                    let host = host_name(&state.borrow());
-                    match (from, lost) {
-                        (Some(from), false) => eprintln!("{from:?} left. {host:?} is hosting now."),
-                        (Some(from), true) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
-                        (None, _) => eprintln!("{host:?} is hosting now."),
-                    }
-                    // The old host's invites ended with it, so a new host makes one, as the app does.
-                    if session.room().is_host() {
-                        match session.room().invite(InvitePolicy::OPEN, None).await {
-                            Ok((_, ticket)) => println!("ticket: {ticket}"),
-                            Err(e) => eprintln!("could not make an invite: {e:#}"),
+        let mut says = std::pin::pin!(async {
+            for (i, w) in says.iter().enumerate() {
+                if i > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(TYPED_EVERY_MS + 100))
+                        .await;
+                }
+                room.say(Say::Typed(w.clone()));
+            }
+            std::future::pending::<()>().await
+        });
+        let mut sleep = std::pin::pin!(async {
+            match c.duration {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        });
+        let mut outcome = Ok(());
+        loop {
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = &mut sleep => break,
+                () = &mut chat => break,
+                () = &mut says => {}
+                ev = session.room().next_event() => match ev {
+                    Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
+                    Some(RoomEvent::HostChanged { from, lost }) => {
+                        let host = host_name(&state.borrow());
+                        match (from, lost) {
+                            (Some(from), false) => eprintln!("{from:?} left. {host:?} is hosting now."),
+                            (Some(from), true) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                            (None, _) => eprintln!("{host:?} is hosting now."),
+                        }
+                        // The old host's invites ended with it, so a new host makes one, as the app does.
+                        if session.room().is_host() {
+                            match session.room().invite(InvitePolicy::OPEN, None).await {
+                                Ok((_, ticket)) => println!("ticket: {ticket}"),
+                                Err(e) => eprintln!("could not make an invite: {e:#}"),
+                            }
                         }
                     }
+                    Some(RoomEvent::AdmitFailed { name, reason }) => {
+                        eprintln!("could not admit {}: {reason}", name.escape_debug());
+                    }
+                    Some(RoomEvent::Loved { name, title }) => eprintln!("{name:?} loved {title:?}"),
+                    Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
+                    Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
+                    Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
+                    Some(RoomEvent::Ended) => { outcome = Err(anyhow::anyhow!("the host ended the room")); break }
+                    Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
+                    Some(RoomEvent::Pressed { key, action, result }) => {
+                        eprintln!("pressed {action:?} on {}:{}: {result:?}", key.member.0, key.source.0);
+                    }
+                    None => break,
+                },
+                r = state.changed() => {
+                    if r.is_err() { break }
+                    let (line, now) = {
+                        let s = state.borrow_and_update();
+                        (describe(&s), describe_aliens(&s))
+                    };
+                    eprintln!("{line}");
+                    // Only when an alien changed, joined or left, so the log stays readable.
+                    if now != aliens {
+                        eprintln!("{now}");
+                        aliens = now;
+                    }
+                    if c.love { love_new_play(session.room(), &mut loved) }
                 }
-                Some(RoomEvent::AdmitFailed { name, reason }) => {
-                    eprintln!("could not admit {}: {reason}", name.escape_debug());
+                Some(line) = lines.recv() => press(session.room(), &line),
+                r = songs.changed() => {
+                    if r.is_err() { break }
+                    let lines = describe_songs(&songs.borrow_and_update());
+                    eprintln!("{lines}");
+                    if c.love { love_new_play(session.room(), &mut loved) }
                 }
-                Some(RoomEvent::Loved { name, title }) => eprintln!("{name:?} loved {title:?}"),
-                Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
-                Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
-                Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
-                Some(RoomEvent::Ended) => { outcome = Err(anyhow::anyhow!("the host ended the room")); break }
-                Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
-                Some(RoomEvent::Pressed { key, action, result }) => {
-                    eprintln!("pressed {action:?} on {}:{}: {result:?}", key.member.0, key.source.0);
-                }
-                None => break,
-            },
-            r = state.changed() => {
-                if r.is_err() { break }
-                let (line, now) = {
-                    let s = state.borrow_and_update();
-                    (describe(&s), describe_aliens(&s))
-                };
-                eprintln!("{line}");
-                // Only when an alien changed, joined or left, so the log stays readable.
-                if now != aliens {
-                    eprintln!("{now}");
-                    aliens = now;
-                }
-                if c.love { love_new_play(session.room(), &mut loved) }
-            }
-            Some(line) = lines.recv() => press(session.room(), &line),
-            r = songs.changed() => {
-                if r.is_err() { break }
-                let lines = describe_songs(&songs.borrow_and_update());
-                eprintln!("{lines}");
-                if c.love { love_new_play(session.room(), &mut loved) }
             }
         }
-    }
+        outcome
+    };
     watcher.close();
     keys.close().await;
     eprintln!("leaving: {:?}", session.stats());
@@ -466,6 +503,25 @@ fn stdin_lines() -> tokio::sync::mpsc::Receiver<String> {
         }
     });
     rx
+}
+
+/// One bubble the room showed, without what it says: the CLI never prints a member's words.
+/// Quips and answers are named by their ids, which index the tables in `mosh_core::chatter`.
+fn describe_bubble(s: &RoomState, said: &Said) -> String {
+    let name = s.members.get(&said.from).map_or("?", |m| m.name.as_str());
+    let what = match &said.say {
+        Say::Typed(w) => format!("words ({} graphemes)", w.len()),
+        Say::Quip(q) => {
+            let (cue, line): (Cue, u8) = (*q).into();
+            format!("quip {} {line}", cue.name())
+        }
+        Say::Reply(r) => {
+            let (to, line): (u64, u8) = (*r).into();
+            format!("reply to {to} line {line}")
+        }
+        Say::React(r) => format!("react {}", r.name()),
+    };
+    format!("bubble {} from {name:?}: {what}", said.id)
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.

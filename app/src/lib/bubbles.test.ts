@@ -1,0 +1,115 @@
+// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
+// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
+  REACTION_MS, REACTIONS, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, announces,
+  clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
+  typedWait, wordsOk,
+} from "./bubbles.ts";
+
+const RUST = readFileSync(new URL("../../../crates/mosh-core/src/chatter.rs", import.meta.url), "utf8");
+const rustConst = (name) => Number(RUST.match(new RegExp(`pub const ${name}: \\w+ = ([0-9_]+);`))[1].replaceAll("_", ""));
+
+test("the limits are mosh-core's", () => {
+  assert.equal(MAX_WORDS, rustConst("MAX_WORDS_GRAPHEMES"));
+  assert.equal(MAX_GRAPHEME_CHARS, rustConst("MAX_GRAPHEME_CHARS"));
+  assert.equal(BUBBLE_MS, rustConst("BUBBLE_MS"));
+  assert.equal(TYPED_EVERY_MS, rustConst("TYPED_EVERY_MS"));
+  assert.equal(REACT_BURST, rustConst("REACT_BURST"));
+  assert.equal(REACT_EVERY_MS, rustConst("REACT_EVERY_MS"));
+});
+
+test("the reactions are mosh-core's, in order, each with its own label", () => {
+  const body = RUST.match(/impl Reaction \{[\s\S]*?pub fn name\(self\)[\s\S]*?\[([\s\S]*?)\]\[self as usize\]/)[1];
+  const names = [...body.matchAll(/"([a-zA-Z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(REACTIONS.map((r) => r.name), names);
+  assert.equal(new Set(REACTIONS.map((r) => r.label)).size, REACTIONS.length);
+  assert.deepEqual(REACTIONS.filter((r) => r.scene).map((r) => r.name), ["tractorBeam", "flyby"]);
+});
+
+const words = (id, from, text) => ({ id, from, auto: false, kind: "words", text });
+const quip = (id, from, text) => ({ id, from, auto: true, kind: "quip", text });
+const react = (id, from, reaction) => ({ id, from, auto: false, kind: "react", reaction });
+
+test("each alien shows its newest bubble, and every bubble goes after its time", () => {
+  let b = receive(EMPTY_BOARD, words(1, 0, "hi"), 0);
+  b = receive(b, quip(2, 1, "New song!"), 100);
+  b = receive(b, words(3, 0, "again"), 200);
+  assert.deepEqual(b.bubbles.map((s) => [s.from, s.text]), [[1, "New song!"], [0, "again"]]);
+  assert.equal(nextExpiry(b), 100 + BUBBLE_MS);
+  assert.equal(expire(b, 100 + BUBBLE_MS - 1), b, "nothing gone yet: the same board");
+  b = expire(b, 100 + BUBBLE_MS);
+  assert.deepEqual(b.bubbles.map((s) => s.id), [3]);
+  b = expire(b, 200 + BUBBLE_MS);
+  assert.deepEqual(b, EMPTY_BOARD);
+  assert.equal(nextExpiry(b), null);
+});
+
+test("reactions stack over their alien, a few at most, beside its bubble", () => {
+  let b = receive(EMPTY_BOARD, words(1, 0, "hi"), 0);
+  for (let i = 0; i < MAX_POPS + 2; i++) b = receive(b, react(10 + i, 0, "ufo"), i);
+  b = receive(b, react(20, 1, "tractorBeam"), 9);
+  assert.deepEqual(b.pops.filter((p) => p.from === 0).map((p) => p.id), [12, 13, 14]);
+  assert.equal(b.bubbles.length, 1, "a reaction leaves the bubble");
+  b = expire(b, 9 + REACTION_MS);
+  assert.deepEqual(b.pops, []);
+});
+
+test("words are cleaned and counted as the host does", () => {
+  assert.equal(clean("  hi\nthere\t you  "), "hi there you");
+  assert.equal(clean("a\u202Eb\u2066c\u0007d"), "abcd");
+  assert.equal(clean("one\u2028two"), "one two");
+  assert.equal(clean("שלום\u200F!"), "שלום\u200F!", "direction marks stay");
+  assert.equal(graphemes("👨\u200D👩\u200D👧\u200D👦e\u0301"), 2);
+  assert.ok(wordsOk("a".repeat(MAX_WORDS)));
+  assert.ok(!wordsOk("a".repeat(MAX_WORDS + 1)));
+  assert.ok(wordsOk("👨\u200D👩\u200D👧\u200D👦".repeat(MAX_WORDS)));
+  for (const empty of ["", "   ", "\n\t", "\u202E\u2066", "\u200B\uFE0F", " \u2060 ", "\u200B \u200B", "\uFE0F \u2060", "\u3164 \u3164", "\u2800", "\u2800 \u2800"]) {
+    assert.ok(!wordsOk(empty), JSON.stringify(empty));
+  }
+  // The longest common emoji is one character; a letter under a pile of marks is refused.
+  assert.ok(wordsOk("👩🏽\u200D❤\uFE0F\u200D💋\u200D👨🏿"));
+  assert.ok(wordsOk("a" + "\u0301".repeat(MAX_GRAPHEME_CHARS - 1)));
+  assert.ok(!wordsOk("a" + "\u0301".repeat(MAX_GRAPHEME_CHARS)));
+  assert.ok(!wordsOk("a" + "\u0301\u0316".repeat(255)));
+});
+
+test("the UI waits as the host's floor does", () => {
+  let l = FRESH_LIMITS;
+  assert.equal(typedWait(l, 1000), 0);
+  l = typed(l, 1000);
+  // A little longer than the host, so the next line never reaches it early.
+  assert.equal(typedWait(l, 1000 + TYPED_EVERY_MS), TYPED_MARGIN_MS);
+  assert.equal(typedWait(l, 1000 + TYPED_EVERY_MS + TYPED_MARGIN_MS), 0);
+  // Three reactions at once, then one every 2 s.
+  let r = FRESH_LIMITS;
+  for (let i = 0; i < REACT_BURST; i++) r = reacted(r, 5000);
+  assert.equal(reacted(r, 5000), null);
+  assert.equal(reactWait(r, 5000), REACT_EVERY_MS);
+  assert.equal(reacted(r, 5000 + REACT_EVERY_MS - 1), null);
+  r = reacted(r, 5000 + REACT_EVERY_MS);
+  assert.ok(r);
+  assert.equal(reacted(r, 5000 + REACT_EVERY_MS), null);
+  // A long rest refills the burst.
+  assert.equal(reactWait(r, 5000 + 10 * REACT_EVERY_MS), 0);
+});
+
+test("a screen reader hears typed words always and the rest a little at a time", () => {
+  assert.equal(spoken(words(1, 2, "hi"), "ann", false), "ann says: hi");
+  assert.equal(spoken(words(1, 2, "hi"), "ann", true), "You said: hi");
+  assert.equal(spoken(quip(1, 2, "New song!"), "ann", false), "ann's alien says: New song!");
+  assert.equal(spoken(react(1, 2, "tractorBeam"), "ann", false), "ann reacted: Tractor beam");
+  assert.ok(announces(words(1, 2, "hi"), 0, 1));
+  assert.ok(!announces(quip(1, 2, "x"), 0, ANNOUNCE_GAP_MS - 1));
+  assert.ok(announces(quip(1, 2, "x"), 0, ANNOUNCE_GAP_MS));
+  assert.ok(announces(react(1, 2, "ufo"), null, 0));
+  // The same line twice is still heard twice, and a third time too.
+  const once = relive("", "ann says: hi");
+  const twice = relive(once, "ann says: hi");
+  assert.notEqual(twice, once);
+  assert.notEqual(relive(twice, "ann says: hi"), twice);
+  assert.equal(twice.trim(), "ann says: hi");
+});

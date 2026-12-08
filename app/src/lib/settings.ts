@@ -9,6 +9,8 @@ export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
 export type Motion = "system" | "reduce" | "full";
 export type TextSize = "normal" | "large";
+/** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
+export type Chatter = "off" | "rare" | "lively";
 
 /** As `get_settings` returns it. The Rust `Settings` struct, in camelCase. */
 export interface Settings {
@@ -39,6 +41,10 @@ export interface Settings {
   /** The size kept downloads may take before the library warns, in GB: 1, 2, 5 or 10. Null
    * never warns. */
   libraryCapGb: number | null;
+  /** Rare by default. */
+  chatter: Chatter;
+  /** Show typed words, quips and answers in bubbles. Reactions show either way. On by default. */
+  bubbles: boolean;
   /** Let everyone in the room press Next, Previous and Play/Pause on the players I share while
    * they are on stage. The host and I always may. Off by default. */
   roomControl: boolean;
@@ -63,6 +69,8 @@ export const DEFAULT_SETTINGS: Settings = {
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
   keepDownloads: false,
   libraryCapGb: null,
+  chatter: "rare",
+  bubbles: true,
   roomControl: false,
 };
 

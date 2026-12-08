@@ -4,7 +4,7 @@
   const hosting = $derived(store.view?.me === store.view?.host);
   const d = $derived(store.drops);
   const detail = $derived(
-    `malformed ${d.malformed}, unpublished ${d.unpublished}, rate limited ${d.rateLimited}, send failed ${d.sendFailed}, local queue full ${d.localFull}, intents rate limited ${d.intentsRateLimited}`,
+    `malformed ${d.malformed}, unpublished ${d.unpublished}, rate limited ${d.rateLimited}, send failed ${d.sendFailed}, local queue full ${d.localFull}, intents rate limited ${d.intentsRateLimited}, bubbles hushed ${d.bubblesHushed}`,
   );
 </script>
 

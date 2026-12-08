@@ -48,6 +48,8 @@
     "allow-kick",
     "allow-stats",
     "allow-enqueue-files",
+    "allow-say",
+    "allow-react",
     "allow-update-info",
     "allow-set-handoff",
     "allow-set-show-playing",
