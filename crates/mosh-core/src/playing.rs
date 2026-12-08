@@ -629,6 +629,7 @@ mod tests {
         let info = SourceInfo {
             label: "Spotify".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         for who in [ann, bo] {
             apply(&mut s, who, Intent::Publish(SourceId(0), info.clone()), 0).unwrap();

@@ -10,5 +10,6 @@ pub mod love;
 pub mod migrate;
 pub mod playing;
 pub mod playout;
+pub mod remote;
 pub mod room;
 pub mod wire;

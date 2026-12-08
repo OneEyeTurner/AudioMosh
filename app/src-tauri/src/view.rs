@@ -392,6 +392,7 @@ mod tests {
         let info = SourceInfo {
             label: "tone".into(),
             kind: SourceKind::Device,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId(3), info), 0).unwrap();
         apply(
@@ -469,6 +470,7 @@ mod tests {
         let info = SourceInfo {
             label: title[..64].into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
         let np = room_view(&s, host).now_playing.unwrap();
@@ -503,6 +505,7 @@ mod tests {
         let info = SourceInfo {
             label: "my apps".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId(0), info), 0).unwrap();
         apply(&mut s, host, Intent::SetMode(ModeKind::Queue), 0).unwrap();
@@ -557,6 +560,7 @@ mod tests {
         let info = SourceInfo {
             label: "song".into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
         let (a, b) = (s.queue[0].id, s.queue[1].id);
@@ -609,6 +613,7 @@ mod tests {
         let info = SourceInfo {
             label: "song".into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
         let slowed = Effects {

@@ -136,32 +136,33 @@
       return hit(r.top + 2) && hit(r.bottom - 2);
     };
     await click("solo-1-0");
-    await shown("SOLO width=" + innerWidth);
+    await shown("SOLO width=" + innerWidth + " note=" + (q("listen-solo-note")?.textContent.trim() ?? "none"));
     await zoom(full / 860);
     await shown("SOLO_2COL width=" + innerWidth);
-    await shown("SOLO_2COL_AUDIO seen=" + (await panel("my-share-0")));
+    await shown("SOLO_2COL_AUDIO seen=" + (await panel("my-share-0")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     await zoom(full / 640);
     await shown("SOLO_1COL width=" + innerWidth);
-    await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0")));
-    await shown("SOLO_1COL_ROOM seen=" + (await panel("member-0")));
+    await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
+    await shown("SOLO_1COL_ROOM seen=" + (await panel("room-mode")) + " room=" + q("room-mode").dataset.mode);
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     await zoom(1);
     await click("listen-mix");
-    await shown("MIX volumes=" + document.querySelectorAll('[data-testid^="volume-"]').length);
+    await shown("MIX row=" + !!q("source-1-0")?.querySelector('[data-testid="volume-1-0"]'));
     await click("listen-stage");
     // The host's vote moves the stage to the guest's tone, then back to its own.
     await click("mode-elected");
     await click("vote-1-0");
     await onStage("guest");
-    await shown("ELECTED_OTHER owner=" + owner());
+    await shown("ELECTED_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode + " bar=" + !!q("stage-bar") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
     await click("vote-0-0");
     await onStage("ada");
-    await shown("ELECTED_ME owner=" + owner());
+    // The app's own live share: "Your audio" marks it On stage, and the stage bar leaves out its label and song.
+    await shown("ELECTED_ME owner=" + owner() + " bar=" + !!q("stage-bar") + " barSong=" + (q("stage-song")?.textContent.trim() ?? "none") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none") + " note=" + (q("my-stage-note-0")?.textContent.trim() ?? "none"));
     // The guest's track is the only one queued, so it takes the stage.
     await click("mode-queue");
     await onStage("guest");
-    await shown("QUEUE_OTHER owner=" + owner());
+    await shown("QUEUE_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode);
     // stay until the peer's recording ends, so the app is still sending while it records
     for (let i = 0; i < 600 && q("member-1"); i++) await sleep(100);
     await report("EXIT 0");

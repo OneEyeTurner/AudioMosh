@@ -186,6 +186,7 @@ mod tests {
         let info = SourceInfo {
             label: "x".into(),
             kind,
+            remote: Default::default(),
         };
         go(s, who, Intent::Publish(SourceId(src), info));
     }
