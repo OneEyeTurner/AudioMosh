@@ -5,6 +5,7 @@
   import { BARS, artHue, barHeights, wantLevels } from "./levels";
   import Icon from "./Icon.svelte";
   import StageBar from "./StageBar.svelte";
+  import FavoriteButton from "./FavoriteButton.svelte";
   import { queueNote } from "./notice";
 
   const v = $derived(store.view!);
@@ -115,13 +116,17 @@
         <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
       {/if}
     </div>
-    {#if paused}
-      <span class="chip chip-paused" data-testid="stage-state">Paused</span>
-    {:else}
-      <span class="state num" class:live={playing} data-testid="stage-state">
-        {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
-      </span>
-    {/if}
+    <!-- The heart sits under the state, so the title keeps its width. -->
+    <div class="side">
+      {#if paused}
+        <span class="chip chip-paused" data-testid="stage-state">Paused</span>
+      {:else}
+        <span class="state num" class:live={playing} data-testid="stage-state">
+          {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
+        </span>
+      {/if}
+      <FavoriteButton />
+    </div>
   </div>
   {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
   {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
@@ -140,6 +145,7 @@
   .art { width: 56px; height: 56px; flex: none; border-radius: var(--radius-sm); object-fit: cover; background: var(--surface-2); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
+  .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .hint { font-size: 13px; }

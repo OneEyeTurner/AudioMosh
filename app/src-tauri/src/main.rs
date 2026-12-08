@@ -4,11 +4,13 @@
 mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
+mod favorites;
 mod files;
 mod handoff;
 mod invite_link;
 mod invites;
 mod levels;
+mod library;
 mod links;
 mod playing;
 mod presence;
@@ -74,6 +76,10 @@ macro_rules! handler {
             levels::set_stage_levels,
             commands::enqueue_url,
             commands::cancel_url,
+            library::library_list,
+            library::library_add_files,
+            library::library_remove,
+            library::library_queue,
             tools::url_support,
             tools::tools_status,
             tools::install_tools,
@@ -83,6 +89,9 @@ macro_rules! handler {
             settings::get_settings,
             settings::set_settings,
             settings::reset_settings,
+            favorites::favorites,
+            favorites::add_favorite,
+            favorites::remove_favorites,
             links::open_page,
             $($extra),*
         ]
@@ -130,6 +139,10 @@ fn main() {
                 presence::show(app.handle(), s.discord_presence, s.discord_join);
             }
             app.manage(store);
+            app.manage(favorites::Favorites::load(
+                favorites::path(app.handle()),
+                now,
+            ));
             // Friends' rooms the user chose in Discord fill the join form, as links do.
             if let Some(mut joins) = app.state::<presence::Presence>().joins() {
                 let handle = app.handle().clone();
@@ -140,6 +153,7 @@ fn main() {
                 });
             }
             app.manage(tools::ManagedTools::open(app.handle()));
+            library::setup(app.handle());
             handoff::setup(app.handle());
             recent::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.

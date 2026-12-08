@@ -163,7 +163,9 @@ pub(super) async fn download(
         file: file.into_temp_path(),
         ext,
         title: None,
+        artist: None,
         fallback_title: url.fallback_title(),
+        origin: url.origin(),
         duration_ms: None,
     })
 }

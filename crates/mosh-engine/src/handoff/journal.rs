@@ -32,6 +32,8 @@ const REPAIR_FAST_FOR: Duration = Duration::from_secs(60);
 /// grow the file.
 const MAX_ENTRIES: usize = 32;
 const VERSION: u32 = 1;
+/// The journal's name in the app's config folder. Older builds read it only under this name.
+pub const JOURNAL_FILE: &str = "handoff.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
@@ -265,6 +267,32 @@ mod tests {
 
     fn path(test: &str) -> PathBuf {
         std::env::temp_dir().join(format!("mosh-journal-{test}-{}.json", std::process::id()))
+    }
+
+    #[test]
+    fn the_last_stable_release_reads_the_journal_this_build_writes() {
+        let p = path("downgrade");
+        let entry = |id, muted| Entry { id, muted };
+        let file = File {
+            version: VERSION,
+            mutes: vec![
+                entry(
+                    u64::MAX - 1,
+                    Muted {
+                        apps: vec![
+                            AppMatch::Binary("spotify".into()),
+                            AppMatch::Name("Firefox".into()),
+                        ],
+                        ours: vec![41, 42],
+                        theirs: vec![43],
+                    },
+                ),
+                entry(7, muted("Game")),
+            ],
+        };
+        write(&p, &file).unwrap();
+        crate::downgrade::fixture(JOURNAL_FILE, &std::fs::read(&p).unwrap());
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

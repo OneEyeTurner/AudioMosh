@@ -21,7 +21,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P11 | `feat(engine): file sources and queue playback` | P6 | `main` after P6 | #13 |
 | P11b | `feat(app): queue local files from the app` | P7, P11 | `main` after P7 and P11 | #17 |
 | P12 | `ci(release): build AppImage, dmg and exe on tags` | P7 | `main` after P7 | #10 |
-| P13 | `feat(engine): send-side effects` | P5 | deferred | deferred |
+| P13 | `feat(queue): effects on queued tracks` | P26 | `main` after P26 | |
 | P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | open |
 | P15 | `feat(app): stage control bar` | P11b | `main` | |
 | P16 | `feat(queue): queue a pasted link` | P15 | `main` after P15 | |
@@ -36,9 +36,10 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
 | P26 | `feat(queue): repeat a song` | P21 | `main` | |
 | P27 | `feat(share): show a paused song` | P24 | `main` after P24 | |
-| P28 | `feat(stage): bars that follow the music` | P24 | `main` | |
+| P28 | `feat(library): save downloads and local files in a personal library`, then `feat(app): the Library panel` | P26 | `main` | |
+| P29 | `feat(stage): bars that follow the music` | P24 | `main` | |
 
-P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26).
+P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waited. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26), then for effects on queued tracks (P13).
 
 Status on 2026-12-06: every PR through P12 is merged. Open boxes fall in two groups. P9 and P10 need their ignored live tests run on a Mac and on a Windows PC. P12 needs a tagged release that friends download and run; its manual run on main (Actions run 47657968751) built the AppImage, dmg and exe, and the AppImage opens the lobby on this machine. The rest can run on this machine but have not. P5a's null-sink playback, P6's guarded self-capture test and P7's share of a real app between two app windows play sound into a null sink, so they wait for a run by hand with no Discord screen share live. P11b's file drop needs a person at the window. Known follow-ups include issues #20 to #23, #25 and #26.
 
@@ -183,9 +184,17 @@ Status on 2026-12-06: every PR through P12 is merged. Open boxes fall in two gro
 - [x] Live: a manual run produces the three files, and the AppImage starts on this machine.
 - [x] Perf: n/a.
 
-## P13: send-side effects
+## P13: effects on queued tracks
 
-Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
+No longer deferred: the owner asked for effects on 2026-12-08.
+
+- [x] Depends on: P26.
+- [x] Files: `crates/mosh-core/src/{room,wire,controls}.rs`, `crates/mosh-audio/src/effects.rs`, `crates/mosh-audio/examples/effects_proof.rs`, `crates/mosh-engine/src/session/queue.rs`, `crates/mosh-engine/tests/queue.rs`, `app/src-tauri/src/{view,commands}.rs`, `app/src/lib/{api.ts,store.svelte.ts,effects.ts,effects.test.ts,EffectsPanel.svelte,StageBar.svelte,QueuePanel.svelte,Icon.svelte}`, the verify skill's queue journey and effects charts, `.github/workflows/ci.yml`, `ARCHITECTURE.md` (core types, Queue mode, Wire protocol, queue playback, Stage controls, Security, App shell, Later).
+- [x] Change: an effects chain in the owner's queue playback thread, between `FileSource::read` and `Sender::push`: speed as a `rubato` resample (nightcore at 125 %), bass boost as a low-shelf biquad, and Freeverb reverb, then a peak limiter. One-click presets (Nightcore, Slowed + reverb, Bass boost) and sliders on the stage bar and on each queue entry. Every member sees the effects on the stage card and in the queue. The owner and the host change them (`SetEffects`, a field on `QueueEntry`). Wire change: `audiomosh/11`.
+- [ ] Result: a friend turns on Nightcore and the room hears the track faster and higher.
+- [x] Unit: DSP tests that measure the output: nightcore at 1.25× turns 440 Hz into 550 Hz in 1/1.25 of the time, slowed lowers both, bass boost raises 60 Hz by its gain and leaves 1 kHz within 0.5 dB, reverb rings on past the end, the limiter turns a loud boost down without distortion, each speed keeps its own anti-alias filter, a speed change has no gap or click, no effects pass audio through bit for bit. Reducer and wire tests for the limits, the stage bar's `effects` flag against the reducer, and `effects.ts` under `node --test`. Engine tests record nightcore at the host (550 Hz in four fifths of the packets) and a change while the track plays.
+- [x] Live: the proof gallery's queue journey turns on Nightcore from the stage bar and Slowed + reverb on a queued entry, and screenshots both; charts measure each preset before and after.
+- [x] Perf: the chain runs on the playback thread, one 20 ms frame at a time; with every effect off it copies the frame. A speed change builds one resampler.
 
 ## P14: in-app updates
 
@@ -328,7 +337,17 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Live: journey D pauses mpv and screenshots the stage card and the share row with the paused song, then plays it again.
 - [x] Perf: n/a.
 
-## P28: bars that follow the music
+## P28: a personal library
+
+- [x] Depends on: P20, P21, P26.
+- [x] Files: `crates/mosh-engine/src/fetch/{mod,ytdlp,http}.rs`, `crates/mosh-engine/src/{session.rs,session/queue.rs,lib.rs}`, `crates/mosh-audio/src/file.rs`, `crates/mosh-engine/tests/{queue,queue_url}.rs`, `app/src-tauri/src/{library,commands,settings,main}.rs`, `app/src/lib/settings{.ts,.test.ts}`, `ARCHITECTURE.md` (Links, Library, Settings). The panel and its proof follow in a second PR.
+- [x] Change: an opt-in switch, "Save every download to my library", off by default, moves a fetched link into a library folder in the app's local data folder, under a random name with its media extension, and indexes it in `library.json`. Local files the user picks join the same index by path, never copied. A pasted link the library holds queues its saved file with no download. Removing a saved download deletes its file once the queue lets go; removing a local file only forgets it. No wire change.
+- [ ] Result: a pasted YouTube song stays in the library after it plays and queues again with no download; local files can be added; every entry and the total show sizes; big or old downloads can be removed from the panel.
+- [x] Unit: the index's field-by-field load, its limits, the damaged file kept aside, dedupe by key, totals, kept files outliving their track and the session, a temporary download living through its repeats and a loop, removal of downloads but never local files, holds shared by queued copies, missing files.
+- [ ] Live: the panel in the proof gallery (second PR).
+- [x] Perf: n/a, a listing stats each file once.
+
+## P29: bars that follow the music
 
 - [x] Depends on: P24 (the stage card's song and art).
 - [x] Files: `crates/mosh-audio/{Cargo.toml,src/levels.rs,src/receive.rs,src/playback.rs,src/lib.rs}`, `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/session.rs`, `app/src-tauri/src/{levels.rs,commands.rs,main.rs}`, `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src/lib/{StageCard.svelte,levels.ts,levels.test.ts,api.ts}`, `.claude/skills/verify/**` (journeys B and F), `.github/workflows/ci.yml` (matplotlib for F's chart), `ARCHITECTURE.md` (Stack, Audio pipeline, Stage visualizer, App shell).

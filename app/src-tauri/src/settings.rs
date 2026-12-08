@@ -22,6 +22,8 @@ use crate::view::ModeName;
 pub const MAX_VOLUME: u32 = 200;
 const MIN_TURN_SEC: u64 = MIN_TURN_MS / 1000;
 const MAX_TURN_SEC: u64 = MAX_TURN_MS / 1000;
+/// The limits the library offers for kept downloads, in GB of 1024 MiB.
+pub const LIBRARY_CAPS_GB: [u32; 4] = [1, 2, 5, 10];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +92,11 @@ pub struct Settings {
     pub discord_join: bool,
     /// The alien the room shows beside your name. A first run draws one at random.
     pub avatar: Avatar,
+    /// "Save every download to my library": songs downloaded from links stay in the library
+    /// after they play. Off by default, so a download is deleted once its entry is done with it.
+    pub keep_downloads: bool,
+    /// The size kept downloads may take before the library warns, in GB. None warns never.
+    pub library_cap_gb: Option<u32>,
 }
 
 impl Default for Settings {
@@ -109,6 +116,8 @@ impl Default for Settings {
             discord_presence: false,
             discord_join: false,
             avatar: Avatar::default(),
+            keep_downloads: false,
+            library_cap_gb: None,
         }
     }
 }
@@ -123,6 +132,10 @@ fn output_ok(output: &Option<String>) -> bool {
 
 fn turn_ok(sec: u64) -> bool {
     (MIN_TURN_SEC..=MAX_TURN_SEC).contains(&sec)
+}
+
+fn cap_ok(cap: &Option<u32>) -> bool {
+    cap.is_none_or(|gb| LIBRARY_CAPS_GB.contains(&gb))
 }
 
 impl Settings {
@@ -162,6 +175,9 @@ impl Settings {
         }
         if self.last_apps.len() > MAX_APPS || !self.last_apps.iter().all(|a| text_ok(a)) {
             return Err("The list of apps you shared last is not valid.".into());
+        }
+        if !cap_ok(&self.library_cap_gb) {
+            return Err("The library limit must be 1, 2, 5 or 10 GB, or none.".into());
         }
         if !self.remember_share {
             self.last_apps.clear();
@@ -235,6 +251,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
+        keep_downloads: field(&obj, "keepDownloads", |_: &bool| true).unwrap_or(d.keep_downloads),
+        library_cap_gb: field(&obj, "libraryCapGb", cap_ok).unwrap_or(d.library_cap_gb),
         avatar: avatar.unwrap_or(fallback),
     };
     Some(Loaded {
@@ -243,14 +261,16 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
     })
 }
 
-/// Writes so that a crash or a power loss leaves the old file or the new one.
-fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
-    crate::files::write_atomic(path, &serde_json::to_vec_pretty(settings)?)
+/// Writes so that a crash or a power loss leaves the old file or the new one. `favorites.rs`
+/// saves its file the same way.
+pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    crate::files::write_atomic(path, &serde_json::to_vec_pretty(value)?)
 }
 
 /// A free name beside `path` for the file it cannot read: `settings.bad-<secs>.json`, with a
-/// count after the time if that name is taken, so one backup never replaces another.
-fn backup_path(path: &Path, now_secs: u64) -> PathBuf {
+/// count after the time if that name is taken, so one backup never replaces another. The stem is
+/// the file's own, so `favorites.json` keeps its backups as `favorites.bad-<secs>.json`.
+pub(crate) fn backup_path(path: &Path, now_secs: u64) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -268,7 +288,7 @@ fn backup_path(path: &Path, now_secs: u64) -> PathBuf {
         .expect("some count is free")
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -395,9 +415,12 @@ impl SettingsStore {
     }
 }
 
+/// The settings file's name. Older builds read it only under this name.
+pub const FILE: &str = "settings.json";
+
 /// Beside the identity key, so two instances that each set `MOSH_IDENTITY` keep their own.
 pub fn path(app: &AppHandle) -> Option<PathBuf> {
-    crate::files::beside_identity(app.path().app_config_dir(), "settings.json")
+    crate::files::beside_identity(app.path().app_config_dir(), FILE)
 }
 
 #[derive(Serialize)]
@@ -487,7 +510,41 @@ mod tests {
             discord_presence: true,
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
+            keep_downloads: true,
+            library_cap_gb: Some(5),
         }
+    }
+
+    #[test]
+    fn the_last_stable_release_reads_the_settings_this_build_writes() {
+        let d = dir("downgrade");
+        let path = d.0.join(FILE);
+        write(&path, &full()).unwrap();
+        crate::files::downgrade_fixture(FILE, &std::fs::read(&path).unwrap());
+    }
+
+    #[test]
+    fn saving_downloads_is_off_by_default_with_no_limit() {
+        let d = Settings::default();
+        assert!(!d.keep_downloads);
+        assert_eq!(d.library_cap_gb, None);
+        for gb in LIBRARY_CAPS_GB {
+            let s = parse(&format!(r#"{{"libraryCapGb":{gb}}}"#)).unwrap();
+            assert_eq!(s.library_cap_gb, Some(gb));
+        }
+        for bad in ["3", "0", "-1", "\"5\"", "1.5"] {
+            let s = parse(&format!(r#"{{"libraryCapGb":{bad},"keepDownloads":true}}"#)).unwrap();
+            assert_eq!((s.library_cap_gb, s.keep_downloads), (None, true), "{bad}");
+        }
+        assert!(!parse(r#"{"keepDownloads":"yes"}"#).unwrap().keep_downloads);
+        assert!(
+            Settings {
+                library_cap_gb: Some(3),
+                ..full()
+            }
+            .checked()
+            .is_err()
+        );
     }
 
     #[test]
@@ -556,7 +613,9 @@ mod tests {
             "motion": null,
             "textSize": "huge",
             "discordPresence": "on",
-            "discordJoin": 1
+            "discordJoin": 1,
+            "keepDownloads": null,
+            "libraryCapGb": 4
         }"#;
         let mut s = parse(bad).unwrap();
         // rememberShare fell back to true, so lastApps is read, and it is missing.

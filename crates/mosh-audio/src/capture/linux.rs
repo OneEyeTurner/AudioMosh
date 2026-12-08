@@ -433,25 +433,9 @@ fn slot_gains(slots: &Slots, volumes: &HashMap<u32, Volume>) -> [f32; CHANNELS] 
     gains
 }
 
-/// The gains of [`slot_gains`], as `f32` bits. The capture thread's loop writes them and the
-/// real-time callback reads them, so neither ever waits.
-struct Gains([AtomicU32; CHANNELS]);
-
-impl Gains {
-    fn new() -> Self {
-        Gains(std::array::from_fn(|_| AtomicU32::new(0)))
-    }
-
-    fn store(&self, gains: &[f32; CHANNELS]) {
-        for (a, g) in self.0.iter().zip(gains) {
-            a.store(g.to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    fn load(&self) -> [f32; CHANNELS] {
-        std::array::from_fn(|i| f32::from_bits(self.0[i].load(Ordering::Relaxed)))
-    }
-}
+/// The gains of [`slot_gains`]. The capture thread's loop writes them and the real-time callback
+/// reads them.
+type Gains = gain::Gains<CHANNELS>;
 
 /// Output ports of the nodes in `slots` paired with the input ports of their slot on `own`: FL to
 /// the slot's left, FR to its right, and a mono port to both. Other channels (surround) are not
@@ -919,7 +903,7 @@ fn run(
         }
         _ => false,
     };
-    let gains = Arc::new(Gains::new());
+    let gains = Arc::new(Gains::new(0.0));
     let stream = pw::stream::StreamBox::new(core, "audiomosh-capture", props)?;
     let _listener = stream
         .add_local_listener_with_user_data(Ring {
