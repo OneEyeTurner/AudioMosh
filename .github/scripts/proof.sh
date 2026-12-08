@@ -89,7 +89,7 @@ prepare() {
         while IFS=$'\t' read -r f cap; do
           case $f in
             *.gif) printf '\n\n%s\n\n' "$(img "$BASE$f" "$cap" 720)" ;;
-            *-spec.png | *-wave.png) printf '%s ' "$(img "$BASE$f" "$cap" 440)" ;;
+            *-spec.png | *-heard.png | *-wave.png) printf '%s ' "$(img "$BASE$f" "$cap" 440)" ;;
             *) printf '%s ' "$(img "$BASE$f" "$cap" 360)" ;;
           esac
         done

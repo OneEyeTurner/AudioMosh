@@ -1689,7 +1689,10 @@ mod live {
                     "-P",
                     // A media.role of its own: WirePlumber saves a stream's volume under its role
                     // first, and pw-play's default, Music, is the owner's players' too.
-                    &format!("{{ application.name = \"{app}\" media.role = \"{app}\" }}"),
+                    &format!(
+                        "{{ application.name = \"{app}\" media.role = \"{app}\" \
+                         node.dont-reconnect = true node.dont-fallback = true }}"
+                    ),
                 ])
                 .arg(&wav)
                 .stdout(Stdio::null())
@@ -1824,14 +1827,18 @@ mod live {
 
     /// Sets a stream's `Props` the way a desktop mixer does. Only ever on the rig's own players
     /// and sink: AudioMosh itself never writes an app's volume.
+    /// pw-cli exits 0 on an unknown id or a malformed pod too, so an error shows only on stderr.
     fn set_props(node: u32, props: &str) {
-        let ok = Command::new("pw-cli")
+        let out = Command::new("pw-cli")
             .args(["set-param", &node.to_string(), "Props", props])
             .stdout(Stdio::null())
-            .status()
-            .expect("pw-cli")
-            .success();
-        assert!(ok, "pw-cli set-param {node} Props {props}");
+            .output()
+            .expect("pw-cli");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && err.trim().is_empty(),
+            "pw-cli set-param {node} Props {props}: {err}"
+        );
     }
 
     fn app_node(name: &str) -> u32 {

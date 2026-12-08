@@ -202,11 +202,12 @@ launch_player() {
 # mosh-level-tone, never moves to another sink, and stops after 40 s. WirePlumber saves a stream's
 # volume under its media.role first, and pw-play's default role is Music, which the owner's own
 # players share. So the tone has a role of its own, and its volume steps touch no other app's.
-# launch_tone <null sink> <wav> <log>; sets LAUNCHED to the pid
+# launch_tone <null sink> <wav> <log>; sets LAUNCHED to the pid and LAUNCHED_AT to the start time
 launch_tone() {
   local sink=$1 wav=$2 log=$3
   null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
   if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
+  LAUNCHED_AT=$(now)
   timeout 40 pw-play --target "$sink" \
     -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
     "$wav" </dev/null >"$log" 2>&1 &
@@ -450,9 +451,9 @@ s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
 
 # Run E: a tone app plays into the null sink and `mosh host` shares it. While `mosh join` records what a
 # friend hears, the app's own volume goes 1.0, 0.5, 0.1, muted and 1.0 again, 3 s each and 5 s for
-# the last, as a mixer slider sets it. Each step plays its own frequency, so levels.py finds it in a recording whatever the
-# delay. The null sink's monitor records the app's own output, which is what AudioMosh sent before it
-# undid the app's volume. levels.py measures both and draws e-levels.png.
+# the last, as a mixer slider sets it. Each step plays its own frequency, so levels.py finds it in a
+# recording whatever the delay. The null sink's monitor records the app's own output, which is what
+# AudioMosh sent before it undid the app's volume. levels.py measures both and draws e-levels.png.
 run_app_volume() {
   local sink=mosh-null
   if [ -z "$CI_MODE" ]; then
@@ -482,10 +483,8 @@ run_app_volume() {
     --format f32 --rate 48000 --channels 2 "$OUT/e-app.wav" </dev/null >/dev/null 2>"$OUT/e-monitor.err" &
   local monitor=$!; PIDS+=("$monitor")
   sleep 2
-  local t0
-  t0=$(now)
   launch_tone "$sink" "$OUT/e-tone.wav" "$OUT/e-tone.log"
-  local player=$LAUNCHED id=
+  local player=$LAUNCHED t0=$LAUNCHED_AT id=
   TONE_ID=
   wait_for 5 has_tone_node; id=$TONE_ID
   [ -n "$id" ]; check "E the tone app plays into $sink" $? "node $id"
@@ -493,13 +492,14 @@ run_app_volume() {
     # WirePlumber restores the tone's last volume, so the steps start from full, and end there. Each
     # step is set at its time in the tone, counted from the player's start, so a slow pw-cli or
     # pw-dump delays one step and not the ones after it.
-    local step at set=0
+    local step at err set=0
     for step in '{ volume: 1.0, mute: false, channelVolumes: [ 1.0, 1.0 ] }@0' \
       '{ channelVolumes: [ 0.5, 0.5 ] }@3.1' '{ channelVolumes: [ 0.1, 0.1 ] }@6.1' '{ mute: true }@9.1' \
       '{ mute: false, channelVolumes: [ 1.0, 1.0 ] }@12.1'; do
       at=${step##*@}
       [ "$at" = 0 ] || sleep_until "$(awk -v a="$t0" -v b="$at" 'BEGIN { printf "%.3f", a + b }')"
-      pw-cli set-param "$id" Props "${step%@*}" >/dev/null 2>&1 && set=$((set + 1))
+      # pw-cli exits 0 on an error too, and prints it on stderr.
+      err=$(pw-cli set-param "$id" Props "${step%@*}" 2>&1 >/dev/null) && [ -z "$err" ] && set=$((set + 1))
     done
     [ "$set" = 5 ]; check "E pw-cli set all five volume steps, the last one back to full" $? "$set of 5"
   fi

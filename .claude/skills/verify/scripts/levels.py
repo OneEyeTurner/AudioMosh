@@ -4,16 +4,17 @@ levels.py fixture <out.wav>: E's tone, the five steps below at amplitude 0.5, 48
 
 E's tone app plays five steps, each at its own frequency, so each step can be found in a recording
 whatever its delay: 440 Hz at stream volume 1.0, 550 Hz at 0.5, 660 Hz at 0.1, 770 Hz muted, 3 s
-each, and 880 Hz at 1.0 again for 5 s, so the last volume change lands well before the tone ends. `friend.wav` is what `mosh join` received. `app.wav` is the app's
-own output, recorded from the null sink's monitor: the level after the app's volume, which is what
-AudioMosh sent before it undid that volume.
+each, and 880 Hz at 1.0 again for 5 s, so the last volume change lands well before the tone ends.
+`friend.wav` is what `mosh join` received. `app.wav` is the app's own output, recorded from the
+null sink's monitor: the level after the app's volume, which is what AudioMosh sent before it
+undid that volume.
 
 Prints one line per step, `step=0.5 hz=550 friend=-6.02 app=-12.04`, in dBFS where a full-scale sine
 is 0 (`silent` under -90), then `held=1 silent=1 followed=1`: the friend heard every unmuted step
 within 0.5 dB of the first and the first within 1 dB of the app at full volume, heard the muted
 step as silence, and the app's own output followed its volume within 0.5 dB, so the volume really
-changed. Writes a bar chart of both. Exit 0 when all
-three hold, 1 when one fails or a file cannot be read. Reads WAV the way tone.py does.
+changed. Writes a bar chart of both. Exit 0 when all three hold, 1 when one fails or a file cannot
+be read. Reads WAV the way tone.py does.
 """
 import math
 import os
