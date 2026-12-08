@@ -42,6 +42,7 @@ const COMMANDS: &[&str] = &[
     "say",
     "react",
     "update_info",
+    "check_update",
     "set_handoff",
     "set_show_playing",
     "set_stage_levels",

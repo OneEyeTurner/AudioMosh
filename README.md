@@ -26,7 +26,7 @@ Install once by hand, then AudioMosh updates itself. It checks this repo's Relea
 - **Windows:** the installer shows a short progress window and starts AudioMosh again.
 - **macOS:** the app replaces itself in Applications. Run it from Applications, not from the mounted dmg. macOS may ask for the audio capture permission again after an update.
 
-Dev builds of `main` are becoming a setting in AudioMosh: **Get dev builds** in Settings, Updates. **AudioMosh Dev**, the separate app testers used until now, no longer updates. If you have it, install AudioMosh.
+Testers can follow `main`: tick **Get dev builds (from main)** in Settings, Updates. Dev builds may not join rooms of friends on stable. Untick it to go back to the newest release. **AudioMosh Dev**, the separate app testers used before, no longer updates; if you have it, install AudioMosh and tick the box. Its settings and identity key don't carry over.
 
 A tagged build lands in a draft release. Once the owner publishes it, installed apps offer the update and new friends download the file for their OS from the Releases page. The steps are in `docs/releasing.md`.
 
@@ -34,6 +34,6 @@ A tagged build lands in a draft release. Once the owner publishes it, installed 
 
 Paste a link into a room's queue to play it at your turn. Only your computer downloads it. Direct links to MP3, M4A, FLAC, Ogg Vorbis and WAV files work as they are. YouTube and most other sites need yt-dlp, and YouTube also needs Deno. The queue offers **Enable YouTube links**: one click downloads both from their official GitHub releases into AudioMosh's own folder, checks them against the checksums published with each release, and yt-dlp's checksums against its signing key, before anything runs. Downloading from YouTube may break YouTube's terms, and you are responsible for what you play. While you use links, AudioMosh looks for a new yt-dlp once a day and a new Deno once a week. Settings, under YouTube links, shows the versions and has **Update now** and **Remove**. A yt-dlp you installed yourself always wins, and **Install it yourself** under the button lists the commands for your OS.
 
-Open Settings with the gear to set the name the lobby offers, your output device, the volume streams start at, the mode for rooms you host, and the theme, accent color, motion and text size. Settings live in one file in the app's config folder, separate for AudioMosh and AudioMosh Dev.
+Open Settings with the gear to set the name the lobby offers, your output device, the volume streams start at, the mode for rooms you host, and the theme, accent color, motion and text size. Settings live in one file in the app's config folder, which dev builds share.
 
 Status: early development. See `ARCHITECTURE.md` for the design and `docs/plan.md` for progress.

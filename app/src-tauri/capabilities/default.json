@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the AudioMosh window may call: its own commands, event listening, its version, its zoom, the file dialog, the updater and a restart, nothing else",
+  "description": "What the AudioMosh window may call: its own commands, event listening, its version, its zoom, the file dialog, the updater's download and install, dropping an update it no longer holds, and a restart, nothing else",
   "windows": [
     "main"
   ],
@@ -51,6 +51,7 @@
     "allow-say",
     "allow-react",
     "allow-update-info",
+    "allow-check-update",
     "allow-set-handoff",
     "allow-set-show-playing",
     "allow-set-stage-levels",
@@ -75,7 +76,9 @@
     "allow-set-loves-current",
     "allow-open-page",
     "dialog:allow-open",
-    "updater:default",
+    "updater:allow-download",
+    "updater:allow-install",
+    "core:resources:allow-close",
     "process:allow-restart",
     "allow-e2e-report",
     "allow-e2e-invite-link"

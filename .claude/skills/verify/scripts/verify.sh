@@ -282,11 +282,11 @@ with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
 PY
   rec_start a
-  # As AudioMosh Dev's last build, so the lobby shows the move notice (see e2e.rs).
-  MOSH_E2E_MOVED=1 launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
+  launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot a-lobby
-  wait_for 30 has_line "$log" MOVED_SETTINGS && shot a-moved-settings
+  wait_for 30 has_line "$log" UPDATES_OFF && shot a-updates-off
+  wait_for 30 has_line "$log" UPDATES_ON && shot a-updates-on
   wait_for 30 has_line "$log" MAKER && shot a-maker
   # A maker that fails reports MAKER_FAIL and no ALIENS, and the run goes on to host at once.
   wait_for 30 maker_done "$log" && has_line "$log" ALIENS && shot a-aliens
@@ -308,8 +308,9 @@ PY
   sleep 0.5
   check "A app exit 0" "$rc" "exit $rc"
   check "A mosh join exit 0" "$prc" "exit $prc"
-  grep -q '^E2E MOVED_SETTINGS releases=true check=false' "$log"; check "A AudioMosh Dev's Updates says where dev builds went, with no check" $? "$(grep '^E2E MOVED_SETTINGS' "$log")"
-  grep -q '^E2E MOVED notice=false seen=1' "$log"; check "A the move notice closes for good" $? "$(grep '^E2E MOVED ' "$log")"
+  grep -q '^E2E UPDATES_OFF dev=false disabled=false saved=stable' "$log"; check "A Get dev builds starts off, on the stable channel" $? "$(grep '^E2E UPDATES_OFF' "$log")"
+  grep -q '^E2E UPDATES_ON dev=true saved=dev help=".*go back to the latest stable release' "$log"; check "A ticking Get dev builds saves the dev channel and says how to go back" $? "$(grep '^E2E UPDATES_ON' "$log")"
+  grep -q '^E2E UPDATES_RESET dev=false saved=stable' "$log"; check "A unticking it saves the stable channel again" $? "$(grep '^E2E UPDATES_RESET' "$log")"
   grep -q '^E2E SHARED state=live' "$log"; check "A share is live in the UI" $?
   grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?

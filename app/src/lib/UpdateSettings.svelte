@@ -2,13 +2,17 @@
   import { onMount, tick } from "svelte";
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
-  import { MOVED, actionLabel, ago, canCheck, checkStatus, everyText, megabytes, percent } from "./update";
-  import * as api from "./api";
+  import { DEV_HELP, DEV_LABEL, DEV_OFF_HELP, actionLabel, ago, canCheck, channelFor, channelLocked, checkStatus, everyText, megabytes, percent } from "./update";
   import Icon from "./Icon.svelte";
 
   const s = $derived(updater.state);
   const phase = $derived(s.phase);
-  const status = $derived(checkStatus(s, updater.version, updater.name));
+  const status = $derived(checkStatus(s, updater.version, updater.channel));
+  const dev = $derived(updater.channel === "dev");
+  // The checkbox waits while its save runs, and while the user downloads or installs an update
+  // of this channel. A copy that cannot update keeps the setting for when it can, and says why.
+  let saving = $state(false);
+  const locked = $derived(saving || channelLocked(s));
   const enabled = $derived(canCheck(s));
   // Entering a room counts: a restart would cut the join short.
   const inRoom = $derived(store.phase !== "lobby");
@@ -38,12 +42,14 @@
     });
   });
 
-  async function releases() {
-    try {
-      await api.openPage("latest");
-    } catch (e) {
-      store.toast(e instanceof Error ? e.message : String(e));
-    }
+  // Saved first, because Rust reads the setting to pick the feed. Then the updater checks the new
+  // channel, which offers "Go back to stable" on a dev build. A failed save puts the box back.
+  async function toggle(checked: boolean) {
+    const patch = channelFor(checked);
+    saving = true;
+    const err = await store.saveSettings(patch);
+    saving = false;
+    if (err === null) updater.switched(patch.updateChannel);
   }
 
   // aria-disabled rather than disabled, so focus stays on the button while it checks and the
@@ -65,18 +71,21 @@
 </script>
 
 <div class="updates" data-testid="update-settings" data-phase={phase.kind} data-checking={s.checking}>
-  {#if updater.moved}
-    <!-- AudioMosh Dev no longer updates: say where its testers go instead of the blocker. -->
-    <div class="moved" data-testid="update-moved">
-      <p><b>{MOVED.title}</b> {MOVED.steps}</p>
-      <p class="muted">{MOVED.stays}</p>
-      <div class="actions">
-        <button type="button" class="btn" data-testid="update-moved-releases" onclick={() => void releases()}>
-          <Icon name="external" size={14} />Open Releases
-        </button>
-      </div>
-    </div>
-  {:else}
+  <label class="check">
+    <input
+      type="checkbox"
+      data-testid="update-dev"
+      checked={dev}
+      disabled={locked}
+      aria-describedby="update-dev-help"
+      onchange={(e) => void toggle(e.currentTarget.checked)}
+    />
+    <span>
+      <span class="setting-label">{DEV_LABEL}</span>
+      <span class="help" id="update-dev-help" data-testid="update-dev-help">{dev ? `${DEV_HELP} ${DEV_OFF_HELP}` : DEV_HELP}</span>
+    </span>
+  </label>
+
   <p class={`status ${status.tone}`} id="update-status" role="status" data-testid="update-status">{#if status.text}<bdi>{status.text}</bdi>{/if}</p>
 
   {#if phase.kind === "downloading"}
@@ -97,7 +106,7 @@
       {:else}
         Not checked yet.
       {/if}
-      {updater.name} also checks on its own {everyText(updater.channel)}.
+      AudioMosh also checks on its own {everyText(updater.channel)}.
     </p>
   {/if}
 
@@ -116,11 +125,10 @@
     </button>
     {#if phase.kind === "ready"}
       <button type="button" class="btn btn-primary" data-testid="update-restart" bind:this={restartBtn} onclick={restart}>
-        <Icon name="download" size={14} />{actionLabel(inRoom)}
+        <Icon name="download" size={14} />{actionLabel(inRoom, phase.toStable)}
       </button>
     {/if}
   </div>
-  {/if}
 </div>
 
 <style>
@@ -132,7 +140,10 @@
   .status.accent { color: var(--accent-text); font-weight: 500; }
   .status.error { color: var(--red-text); }
   .small { font-size: 12px; }
-  .moved { display: flex; flex-direction: column; gap: 8px; }
+  .check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+  .check input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 2px 0 0; flex: none; }
+  .check input:disabled, .check input:disabled + span { cursor: not-allowed; opacity: 0.6; }
+  .check > span { display: flex; flex-direction: column; gap: 2px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .btn[aria-disabled="true"] { cursor: not-allowed; opacity: 0.5; }
   .btn[aria-disabled="true"]:hover { border-color: var(--border); }

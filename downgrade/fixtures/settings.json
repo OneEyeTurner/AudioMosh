@@ -25,6 +25,7 @@
     "skin": "tangerine",
     "backdrop": "sand"
   },
+  "updateChannel": "dev",
   "keepDownloads": true,
   "libraryCapGb": 5,
   "chatter": "lively",

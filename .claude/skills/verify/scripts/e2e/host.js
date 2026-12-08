@@ -5,23 +5,26 @@
   try {
     await wait("name-input");
     if (await refuseDuringDiscordShare()) return;
-    // With MOSH_E2E_MOVED=1 the app acts as AudioMosh Dev's last build, which shows its move
-    // notice once. verify.sh screenshots the lobby with it, then Settings, Updates.
-    const moved = (await invoke("update_info")).moved;
-    if (moved) await wait("move-notice");
     await report("LOBBY");
     // verify.sh screenshots the lobby within 2.5 s of LOBBY, before Settings covers it.
-    await sleep(moved ? 2500 : 1500);
-    if (moved) {
-      await click("settings-button");
-      const section = await wait("update-moved");
-      section.scrollIntoView({ block: "center" });
-      await report("MOVED_SETTINGS releases=" + !!q("update-moved-releases") + " check=" + !!q("update-check"));
-      await sleep(2500);
-      await click("settings-close");
-      await click("move-close");
-      await report("MOVED notice=" + !!q("move-notice") + " seen=" + localStorage.getItem("mosh.devMovedSeen"));
-    }
+    await sleep(2500);
+    // Settings, Updates: "Get dev builds (from main)" off, then on, then off again. verify.sh
+    // screenshots both states. A debug build never checks, so this touches no feed.
+    await click("settings-button");
+    (await wait("update-settings")).scrollIntoView({ block: "center" });
+    const dev = await wait("update-dev");
+    const saved = async () => (await invoke("get_settings")).settings.updateChannel;
+    await report("UPDATES_OFF dev=" + dev.checked + " disabled=" + dev.disabled + " saved=" + (await saved()));
+    await sleep(2500);
+    dev.click();
+    for (let i = 0; i < 50 && (await saved()) !== "dev"; i++) await sleep(100);
+    await sleep(300);
+    await report("UPDATES_ON dev=" + q("update-dev").checked + " saved=" + (await saved()) + " help=" + JSON.stringify(q("update-dev-help").textContent));
+    await sleep(2500);
+    q("update-dev").click();
+    for (let i = 0; i < 50 && (await saved()) !== "stable"; i++) await sleep(100);
+    await report("UPDATES_RESET dev=" + q("update-dev").checked + " saved=" + (await saved()));
+    await click("settings-close");
     const shown = async (line) => { await report(line); await sleep(2500); };
     // An alien's SVG without its ids, so two drawings of one alien compare equal.
     const norm = (svg) => svg.innerHTML.replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
