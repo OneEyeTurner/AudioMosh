@@ -80,6 +80,8 @@ SHOTS=(
   "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
+  "C c-effects stage card with Nightcore on and the effects panel open"
+  "C c-effects-queue queued entry with Slowed + reverb and its effects panel"
   "C c-youtube queue panel offering Enable YouTube links, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
@@ -110,6 +112,12 @@ gallery() {
       [ -s "$OUT/$shot.png" ] && convert "$OUT/$shot.png" -strip "$P/$shot.png"
       add "$shot.png" "$cap"
     done
+    # The effects charts, captioned with what effects_proof.py measured.
+    if [ "$id" = C ] && [ -s "$OUT/fx/charts.tsv" ]; then
+      while IFS=$'\t' read -r shot cap; do
+        [ -s "$OUT/$shot" ] && convert "$OUT/$shot" -strip "$P/$shot" && add "$shot" "$cap"
+      done <"$OUT/fx/charts.tsv"
+    fi
     [ -s "$OUT/$j.mkv" ] && gif "$OUT/$j.mkv" "$P/$j.gif"
     add "$j.gif" "recording of the whole journey"
     tone=

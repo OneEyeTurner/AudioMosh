@@ -5,7 +5,9 @@
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::room::{Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target};
+use mosh_core::room::{
+    Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +112,36 @@ impl From<RepeatView> for Repeat {
     }
 }
 
+/// How a queued track sounds: `{"speed":125,"bassDb":0,"reverb":0}`. The UI sends the same
+/// shape back in `setEffects`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectsView {
+    pub speed: u16,
+    pub bass_db: u8,
+    pub reverb: u8,
+}
+
+impl From<Effects> for EffectsView {
+    fn from(e: Effects) -> Self {
+        Self {
+            speed: e.speed,
+            bass_db: e.bass_db,
+            reverb: e.reverb,
+        }
+    }
+}
+
+impl From<EffectsView> for Effects {
+    fn from(e: EffectsView) -> Self {
+        Self {
+            speed: e.speed,
+            bass_db: e.bass_db,
+            reverb: e.reverb,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueView {
@@ -118,6 +150,7 @@ pub struct QueueView {
     pub title: String,
     pub duration_ms: Option<u32>,
     pub repeat: RepeatView,
+    pub effects: EffectsView,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -135,13 +168,15 @@ pub enum RoleView {
     Guest,
 }
 
-/// The controls the stage bar may draw, from [`stage_controls`]. Later effects add fields here.
+/// The controls the stage bar may draw, from [`stage_controls`].
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct CanView {
     pub skip: bool,
     pub volume: bool,
     /// Loop: `setRepeat` on the entry on stage.
     pub repeat: bool,
+    /// Effects: `setEffects` on the entry on stage.
+    pub effects: bool,
 }
 
 /// What is on stage, for the stage card and its control bar.
@@ -162,6 +197,8 @@ pub struct NowPlayingView {
     pub duration_ms: Option<u32>,
     /// Whether the entry on stage plays again. Off for a live share.
     pub repeat: RepeatView,
+    /// How the entry on stage sounds. None of them for a live share.
+    pub effects: EffectsView,
     pub can: CanView,
 }
 
@@ -218,10 +255,12 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
         play: entry.map_or(0, |e| e.played),
         duration_ms: entry.and_then(|e| e.duration_ms),
         repeat: entry.map_or(RepeatView::Off, |e| e.repeat.into()),
+        effects: entry.map_or(Effects::NONE, |e| e.effects).into(),
         can: CanView {
             skip: c.skip,
             volume: c.volume,
             repeat: c.repeat,
+            effects: c.effects,
         },
     })
 }
@@ -271,6 +310,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                 title: e.title.clone(),
                 duration_ms: e.duration_ms,
                 repeat: e.repeat.into(),
+                effects: e.effects.into(),
             })
             .collect(),
         now_playing: now_playing(s, me),
@@ -322,7 +362,7 @@ pub fn reject_text(r: &Reject) -> String {
 mod tests {
     use super::*;
     use mosh_core::ids::{PeerAddr, SourceId};
-    use mosh_core::room::{Intent, Repeat, SourceInfo, apply, join};
+    use mosh_core::room::{Effects, Intent, Repeat, SourceInfo, apply, join};
 
     #[test]
     fn the_view_has_the_documented_shape() {
@@ -383,7 +423,8 @@ mod tests {
                 "play": 0,
                 "durationMs": null,
                 "repeat": {"kind": "off"},
-                "can": {"skip": false, "volume": false, "repeat": false},
+                "effects": {"speed": 100, "bassDb": 0, "reverb": 0},
+                "can": {"skip": false, "volume": false, "repeat": false, "effects": false},
             })
         );
         assert_eq!(
@@ -432,6 +473,7 @@ mod tests {
                 skip: true,
                 volume: true,
                 repeat: true,
+                effects: true,
             }
         );
         assert_eq!(room_view(&RoomState::default(), host).now_playing, None);
@@ -489,6 +531,60 @@ mod tests {
         }
         let back: RepeatView = serde_json::from_str(r#"{"kind":"times","more":3}"#).unwrap();
         assert_eq!(Repeat::from(back), Repeat::Times(3));
+    }
+
+    #[test]
+    fn effects_show_on_the_stage_and_in_the_queue_for_everyone() {
+        let mut s = RoomState::default();
+        let host = join(
+            &mut s,
+            PeerId([0xab; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let guest = join(&mut s, PeerId([1; 32]), "guest".into(), PeerAddr::default()).unwrap();
+        let other = join(&mut s, PeerId([2; 32]), "other".into(), PeerAddr::default()).unwrap();
+        apply(&mut s, host, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        let queued = Intent::Enqueue {
+            title: "song".into(),
+            duration_ms: Some(40_000),
+        };
+        apply(&mut s, guest, queued, 0).unwrap();
+        let info = SourceInfo {
+            label: "song".into(),
+            kind: SourceKind::File,
+        };
+        apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
+        let slowed = Effects {
+            speed: 85,
+            bass_db: 0,
+            reverb: 40,
+        };
+        let id = s.queue[0].id;
+        apply(
+            &mut s,
+            guest,
+            Intent::SetEffects {
+                id,
+                effects: slowed,
+            },
+            0,
+        )
+        .unwrap();
+        let v = serde_json::to_value(room_view(&s, other)).unwrap();
+        let shown = serde_json::json!({"speed": 85, "bassDb": 0, "reverb": 40});
+        assert_eq!(v["queue"][0]["effects"], shown);
+        assert_eq!(v["nowPlaying"]["effects"], shown);
+        assert_eq!(
+            v["nowPlaying"]["can"]["effects"], false,
+            "only the owner and the host change them"
+        );
+        for who in [host, guest] {
+            assert!(room_view(&s, who).now_playing.unwrap().can.effects);
+        }
+        let back: EffectsView = serde_json::from_value(shown).unwrap();
+        assert_eq!(Effects::from(back), slowed);
     }
 
     #[test]

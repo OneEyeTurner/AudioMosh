@@ -4,11 +4,13 @@
   import { vars } from "./actions";
   import { fmtElapsed } from "./util";
   import { repeatLabel, repeatWords, toggleLoop } from "./repeat";
+  import { effectsLabel, effectsWords, playMs, trackPos } from "./effects";
+  import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
-  // Draws only what `np.can` allows. Later controls (seek, speed, pitch, effects) arrive as new
-  // flags in `can`, set only for queued tracks, and a control here for each.
+  // Draws only what `np.can` allows. Later controls (seek, pitch) arrive as new flags in `can`,
+  // set only for queued tracks, and a control here for each.
   // `song` is what a live share's player plays, if its owner shows it.
   let { np, song, ownerName }: { np: NowPlayingView; song?: SongView; ownerName: string } = $props();
   /** What the controls name: the song, else the queue entry's title or the share's label. */
@@ -19,7 +21,7 @@
   const hearing = $derived(
     np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
   );
-  const since = $derived(store.stageTrack?.entry === np.entry && store.stageTrack?.play === np.play ? (store.stageTrack?.since ?? null) : null);
+  const mark = $derived(store.stageTrack?.entry === np.entry && store.stageTrack?.play === np.play ? (store.stageTrack?.mark ?? null) : null);
   const looping = $derived(np.repeat.kind === "loop");
   // Everyone sees that the track plays again. Whoever may loop it has the Loop button instead of
   // the "Loop" chip; a count still shows.
@@ -27,18 +29,28 @@
   function loop() {
     if (np.entry !== null) void store.intent({ kind: "setRepeat", id: np.entry, repeat: toggleLoop(np.repeat) });
   }
-  // Only a queued track has a length (`view.rs` sends none for a share).
-  const total = $derived(np.durationMs);
+  // Only a queued track has a length (`view.rs` sends none for a share). The bar counts the
+  // time the play takes at its speed, and follows the track through a speed change.
+  const length = $derived(np.durationMs);
+  const total = $derived(length === null ? null : playMs(length, np.effects));
 
   let now = $state(performance.now());
   $effect(() => {
-    if (since === null) return;
+    if (mark === null) return;
     now = performance.now();
     const t = setInterval(() => (now = performance.now()), 500);
     return () => clearInterval(t);
   });
-  const elapsed = $derived(since === null ? null : Math.max(0, Math.min(now - since, total ?? Infinity)));
-  const done = $derived(elapsed !== null && total ? `${(100 * elapsed) / total}%` : "0%");
+  /** Where the play is in the track, in track ms. */
+  const pos = $derived(mark === null ? null : Math.min(trackPos(mark, now), length ?? Infinity));
+  const elapsed = $derived(pos === null ? null : (pos * 100) / np.effects.speed);
+  const done = $derived(pos !== null && length ? `${(100 * pos) / length}%` : "0%");
+
+  const fxLabel = $derived(effectsLabel(np.effects));
+  let fxOpen = $state(false);
+  $effect(() => {
+    if (!np.can.effects) fxOpen = false;
+  });
 </script>
 
 <div class="bar" role="group" aria-label="Stage controls" data-testid="stage-bar">
@@ -48,6 +60,9 @@
   </span>
   {#if repeatChip}
     <span class="chip repeat" data-testid="stage-repeat"><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
+  {/if}
+  {#if fxLabel}
+    <span class="chip effects" data-testid="stage-effects"><Icon name="sliders" size={11} /><span aria-hidden="true">{fxLabel}</span><span class="sr-only">Effects: {effectsWords(np.effects)}</span></span>
   {/if}
   {#if song}
     <!-- The card's title is the song now, so the bar keeps the share's label beside it. -->
@@ -66,6 +81,11 @@
     {#if hearing}
       <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${named}`} testid="stage-volume-slider" /></span>
     {/if}
+    {#if np.can.effects}
+      <button class="btn btn-sm" data-testid="stage-effects-open" aria-expanded={fxOpen} aria-controls="stage-effects-panel" title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
+        <Icon name="sliders" size={14} />Effects<span class="sr-only"> for <bdi>{np.title}</bdi></span>
+      </button>
+    {/if}
     {#if np.can.repeat}
       <button class="btn btn-sm loop" data-testid="stage-loop" aria-pressed={looping} title={looping ? "Stop looping" : "Play this track again until you turn Loop off"} onclick={loop}>
         <Icon name="repeat" size={14} />Loop<span class="sr-only"> <bdi>{np.title}</bdi></span>
@@ -77,13 +97,16 @@
       </button>
     {/if}
   </span>
+  {#if fxOpen && np.can.effects && np.entry !== null}
+    <EffectsPanel id={np.entry} effects={np.effects} title={np.title} panelId="stage-effects-panel" testid="stage-fx" />
+  {/if}
 </div>
 
 <style>
   /* 12px padding plus a 28px small button and its border, so the bar keeps its height with no Skip. */
   .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); min-height: 41px; }
-  .kind, .repeat { flex: none; }
-  .repeat { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+  .kind, .repeat, .effects { flex: none; }
+  .repeat, .effects { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
   .loop[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
   .kind.live { color: var(--green-text); border-color: var(--green); }
   .kind .dot { width: 6px; height: 6px; }

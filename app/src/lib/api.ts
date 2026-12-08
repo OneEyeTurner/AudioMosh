@@ -20,9 +20,11 @@ export type ModeView =
   | { kind: "queue" };
 /** Whether a queue entry plays again: `more` plays after this one (1 to 9), or until turned off. */
 export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind: "loop" };
-export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat }
+/** How a queued track sounds: speed in percent (pitch moves with it), bass boost in dB, reverb mix in percent. */
+export interface Effects { speed: number; bassDb: number; reverb: number }
+export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects }
 /** The controls the stage bar may draw. The engine derives them from the room rules. */
-export interface StageCan { skip: boolean; volume: boolean; repeat: boolean }
+export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean }
 export interface NowPlayingView {
   key: KeyView;
   kind: "live" | "queued";
@@ -35,6 +37,8 @@ export interface NowPlayingView {
   play: number;
   durationMs: number | null;
   repeat: Repeat;
+  /** None of them for a live share. */
+  effects: Effects;
   can: StageCan;
 }
 export interface RoomView {
@@ -104,6 +108,7 @@ export type Intent =
   | { kind: "skip"; id: number }
   | { kind: "removeQueued"; id: number }
   | { kind: "setRepeat"; id: number; repeat: Repeat }
+  | { kind: "setEffects"; id: number; effects: Effects }
   | { kind: "setHeir"; member: number | null };
 
 export interface StreamStats {

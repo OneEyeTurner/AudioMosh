@@ -14,7 +14,7 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
 use mosh_core::room::{
-    Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
+    Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
 };
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
@@ -31,7 +31,7 @@ use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::recent::{self, Recent, Visit};
-use crate::view::{KeyView, ModeName, RepeatView, RoomView, reject_text, room_view};
+use crate::view::{EffectsView, KeyView, ModeName, RepeatView, RoomView, reject_text, room_view};
 
 pub(crate) const MAX_TEXT: usize = 256;
 pub(crate) const MAX_APPS: usize = 64;
@@ -1464,6 +1464,11 @@ pub enum IntentSpec {
         id: u32,
         repeat: RepeatView,
     },
+    /// The entry's owner or the host: how it sounds.
+    SetEffects {
+        id: u32,
+        effects: EffectsView,
+    },
 }
 
 #[tauri::command]
@@ -1483,6 +1488,13 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
                 return Err(reject_text(&Reject::BadRepeat));
             }
             Intent::SetRepeat { id, repeat }
+        }
+        IntentSpec::SetEffects { id, effects } => {
+            let effects = Effects::from(effects);
+            if !effects.is_valid() {
+                return Err(reject_text(&Reject::BadEffects));
+            }
+            Intent::SetEffects { id, effects }
         }
     };
     let (session, _) = current(&state).await?;
@@ -1850,6 +1862,21 @@ mod tests {
             IntentSpec::SetRepeat {
                 id: 4,
                 repeat: RepeatView::Loop
+            }
+        ));
+        let fx: IntentSpec = serde_json::from_str(
+            r#"{"kind":"setEffects","id":4,"effects":{"speed":85,"bassDb":0,"reverb":40}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            fx,
+            IntentSpec::SetEffects {
+                id: 4,
+                effects: EffectsView {
+                    speed: 85,
+                    bass_db: 0,
+                    reverb: 40
+                }
             }
         ));
         let solo: ListenSpec =

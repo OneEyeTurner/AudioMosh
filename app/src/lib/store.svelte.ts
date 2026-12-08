@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Setting
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso } from "./notice";
+import { respeed, type PlayMark } from "./effects";
 import type { RecentRoom } from "./recent";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" }
@@ -116,10 +117,11 @@ class RoomStore {
   dragging = $state(false);
   /** Files are being added to the queue. */
   adding = $state(false);
-  /** The queued track on stage and when this window saw it start (`performance.now()`). The
-   * room carries no clock, so `since` is null for a track already playing when the window
-   * first saw the room, and the stage bar then shows its length only. */
-  stageTrack = $state<{ entry: number; play: number; since: number | null } | null>(null);
+  /** The queued track on stage and where it is (`mark`, on `performance.now()`), from when this
+   * window saw it start and each speed change since. The room carries no clock, so `mark` is
+   * null for a track already playing when the window first saw the room, and the stage bar then
+   * shows its length only. */
+  stageTrack = $state<{ entry: number; play: number; mark: PlayMark | null } | null>(null);
   /** The pasted link being downloaded, or null. Only this machine fetches it. */
   fetching = $state<FetchProgress | null>(null);
   linkError = $state("");
@@ -608,8 +610,12 @@ class RoomStore {
     this.view = v;
     const entry = v.nowPlaying?.entry ?? null;
     const play = v.nowPlaying?.play ?? 0;
+    const speed = v.nowPlaying?.effects.speed ?? 100;
+    const now = performance.now();
+    const t = this.stageTrack;
     if (entry === null) this.stageTrack = null;
-    else if (this.stageTrack?.entry !== entry || this.stageTrack.play !== play) this.stageTrack = { entry, play, since: seen ? performance.now() : null };
+    else if (t?.entry !== entry || t.play !== play) this.stageTrack = { entry, play, mark: seen ? { since: now, at: 0, speed } : null };
+    else if (t.mark && t.mark.speed !== speed) this.stageTrack = { ...t, mark: respeed(t.mark, speed, now) };
     if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
     const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
     // The engine forgets a volume when its stream is unpublished.
