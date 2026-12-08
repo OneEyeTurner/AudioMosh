@@ -231,6 +231,14 @@ run_app_hosts() {
   say "--- A: app hosts and shares, mosh joins and records"
   local log=$OUT/a-app.log; : >"$log"
   cat "$E2E/lib.js" "$E2E/host.js" >"$OUT/a-script.js"
+  # The guest's queued track, which takes the stage when the app switches to Queue mode.
+  python3 - "$OUT/a-track.wav" <<'PY'
+import sys, wave, numpy as np
+t = np.arange(48000 * 60) / 48000
+x = (0.5 * np.sin(2 * np.pi * 392 * t) * 32767).astype("<i2")
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
   rec_start a
   # As AudioMosh Dev's last build, so the lobby shows the move notice (see e2e.rs).
   MOSH_E2E_MOVED=1 launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
@@ -240,9 +248,15 @@ run_app_hosts() {
   wait_for 60 has_file "$SECRET/a.ticket"; check "A app hosted (ticket issued)" $?
   [ -s "$SECRET/a.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/a-join.wav" "$SECRET/a.ticket" /dev/null "$OUT/a-join.err" \
-    join - --name guest --identity "$SECRET/a-guest.key" --listen solo:0:0 --relays disabled --duration 12
+    join - --name guest --identity "$SECRET/a-guest.key" --listen solo:0:0 --publish tone:330 --queue "$OUT/a-track.wav" \
+    --relays disabled --duration 50
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot a-room
+  local step
+  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_1COL:a-solo-1col MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
+    wait_for 30 has_line "$log" "${step%%:*} " || break
+    shot "${step#*:}"
+  done
   wait "$app"; local rc=$?
   rec_stop
   wait "$peer"; local prc=$?
@@ -255,6 +269,11 @@ run_app_hosts() {
   grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
+  grep -q '^E2E SOLO width=1100$' "$log" && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
+  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO' "$log" | tr '\n' ' ')"
+  grep -q '^E2E ELECTED_OTHER owner=guest$' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you)$' "$log"
+  check "A in Elected the host's vote moves the stage" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
+  grep -q '^E2E QUEUE_OTHER owner=guest$' "$log"; check "A in Queue the guest's track takes the stage" $? "$(grep '^E2E QUEUE_OTHER' "$log")"
   tone "A mosh join heard the app" "$OUT/a-join.wav" 523
 }
 

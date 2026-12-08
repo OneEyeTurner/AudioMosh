@@ -1,4 +1,5 @@
-// The app hosts a room and shares a 523 Hz tone. A `mosh join` peer records it.
+// The app hosts a room and shares a 523 Hz tone. A `mosh join` peer records it. Then the app shows the
+// room in Solo, Mix, Elected and Queue for verify.sh's screenshots.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
@@ -45,6 +46,40 @@
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, tx: st.packetsSent, underruns: st.underruns }));
     await report("READY");
+    // verify.sh screenshots the window after READY and after each line below, so each waits for that.
+    const shown = async (line) => { await report(line); await sleep(2500); };
+    await sleep(2500);
+    // The room in each listen and room mode, for the proof gallery. The guest shares a tone (1:0) and
+    // queued one track. Its recording listens solo to the app's tone, so none of this changes it.
+    const owner = () => q("stage-owner")?.textContent.trim() ?? "";
+    async function onStage(name) {
+      for (let i = 0; i < 100 && !owner().includes(name); i++) await sleep(100);
+      if (!owner().includes(name)) throw new Error(`timeout waiting for ${name} on stage, it reads "${owner()}"`);
+    }
+    // The window is 1100 px wide. A zoom narrows the page to the 2-column and 1-column layouts.
+    const zoom = async (value) => { await invoke("plugin:webview|set_webview_zoom", { label: "main", value }); await sleep(500); };
+    await click("solo-1-0");
+    await shown("SOLO width=" + innerWidth);
+    await zoom(1100 / 860);
+    await shown("SOLO_2COL width=" + innerWidth);
+    await zoom(1100 / 640);
+    await shown("SOLO_1COL width=" + innerWidth);
+    await zoom(1);
+    await click("listen-mix");
+    await shown("MIX volumes=" + document.querySelectorAll('[data-testid^="volume-"]').length);
+    await click("listen-stage");
+    // The host's vote moves the stage to the guest's tone, then back to its own.
+    await click("mode-elected");
+    await click("vote-1-0");
+    await onStage("guest");
+    await shown("ELECTED_OTHER owner=" + owner());
+    await click("vote-0-0");
+    await onStage("ada");
+    await shown("ELECTED_ME owner=" + owner());
+    // The guest's track is the only one queued, so it takes the stage.
+    await click("mode-queue");
+    await onStage("guest");
+    await shown("QUEUE_OTHER owner=" + owner());
     // stay until the peer's recording ends, so the app is still sending while it records
     for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
     await report("EXIT 0");

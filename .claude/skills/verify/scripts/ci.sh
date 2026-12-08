@@ -79,6 +79,13 @@ JOURNEYS=(
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
   "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
+  "A a-solo the room listening solo to the guest's tone"
+  "A a-solo-2col the same at the 2-column width (860 px)"
+  "A a-solo-1col the same at the 1-column width (640 px), top of the page"
+  "A a-mix the room in Mix"
+  "A a-elected-other Elected, the guest on stage"
+  "A a-elected-me Elected, the app's own share on stage"
+  "A a-queue-other Queue, the guest's queued track on stage"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
