@@ -10,8 +10,8 @@ import { hostChangedText, iso } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import type { RecentRoom } from "./recent";
 
-/** A button on a toast. `aria` says what a press does; the toast closes after it runs. */
-/** `aria` is read when the toast renders, so the button's name can follow the room. */
+/** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
+ * when the toast renders, so the name follows the room. */
 export interface ToastAction { label: string; aria: () => string; run: () => void }
 /** "spotlight": the stage is free in Open mode, with a button to take it. */
 export interface Toast { id: number; text: string; kind: "error" | "info" | "spotlight"; action?: ToastAction }
@@ -362,7 +362,10 @@ class RoomStore {
    * time limit. */
   toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
     const id = ++this.#toastId;
-    this.toasts = [...this.toasts.slice(-3), { id, text, kind, action }];
+    // At most four others at once, and the spotlight offer never makes way for them.
+    const others = this.toasts.filter((t) => t.kind !== "spotlight");
+    const drop = new Set(others.slice(0, Math.max(0, others.length - 3)).map((t) => t.id));
+    this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
   }
   dismissToast(id: number) {
@@ -592,6 +595,7 @@ class RoomStore {
     this.view = null;
     this.#ends = NO_ENDS;
     this.#endSpotlight();
+    this.shareSheet = false;
     this.turnSec = this.settings.turnSec;
     this.stageTrack = null;
     this.#fetchSeq++;
@@ -623,6 +627,9 @@ class RoomStore {
     // Once per empty spell in Open mode; a stage someone took, or another mode, ends the offer.
     if (spotlightFreed(prev, v, this.#ends)) this.#spotlight();
     else if (v.stage || v.mode.kind !== "open") this.#endSpotlight();
+    // A kicked member's index goes to the next who joins, so forget it once the kick has landed.
+    const kicked = this.#ends.kicked;
+    if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
     const entry = v.nowPlaying?.entry ?? null;
     const play = v.nowPlaying?.play ?? 0;
     if (entry === null) this.stageTrack = null;
