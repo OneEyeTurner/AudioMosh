@@ -3,6 +3,7 @@
 // `node --test` runs `settings.test.ts`.
 
 import type { Intent, ModeKind } from "./api";
+import type { Avatar } from "./avatar";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
@@ -30,6 +31,8 @@ export interface Settings {
   /** Let Discord friends ask to join, through an invite that always asks the host first. Only
    * while `discordPresence` is on. Off by default. */
   discordJoin: boolean;
+  /** The alien the room shows beside your name. A first run draws one at random. */
+  avatar: Avatar;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -46,6 +49,9 @@ export const DEFAULT_SETTINGS: Settings = {
   textSize: "normal",
   discordPresence: false,
   discordJoin: false,
+  // The Rust side always sends a saved avatar; this stands in only until settings load. It is
+  // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
+  avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
 };
 
 export const MAX_VOLUME = 200;

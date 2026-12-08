@@ -2,11 +2,13 @@
 //! have different identifiers, so each keeps its own file. Loading reads the file field by
 //! field: a missing or invalid field takes its default, so a file from an older or newer version
 //! still loads. A file that is not a JSON object is moved aside under a new name, never deleted,
-//! and the UI says so once.
+//! and the UI says so once. A file with no valid avatar gets a random alien, saved at once, so
+//! the room sees the same alien every time.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -86,6 +88,8 @@ pub struct Settings {
     /// `discord_presence` is on: turning presence off turns this off too, so it needs its own
     /// opt-in again.
     pub discord_join: bool,
+    /// The alien the room shows beside your name. A first run draws one at random.
+    pub avatar: Avatar,
 }
 
 impl Default for Settings {
@@ -104,6 +108,7 @@ impl Default for Settings {
             text_size: TextSize::default(),
             discord_presence: false,
             discord_join: false,
+            avatar: Avatar::default(),
         }
     }
 }
@@ -121,6 +126,15 @@ fn turn_ok(sec: u64) -> bool {
 }
 
 impl Settings {
+    /// The defaults with a random alien, as a first run or a reset gets them. The caller draws
+    /// the bytes.
+    pub fn fresh(random: [u8; AVATAR_BYTES]) -> Settings {
+        Settings {
+            avatar: Avatar::random(random),
+            ..Settings::default()
+        }
+    }
+
     /// The default gain for streams the user has not set, as the mixer takes it.
     pub fn gain(&self) -> f32 {
         self.volume as f32 / 100.0
@@ -170,9 +184,17 @@ fn field<T: DeserializeOwned>(
         .filter(|v| ok(v))
 }
 
-/// Reads a settings file. Each missing or invalid field takes its default. None when the text is
-/// not a JSON object at all.
-pub fn parse(text: &str) -> Option<Settings> {
+/// A settings file as read.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// The file held no valid avatar, so the fallback stands in and should be saved.
+    pub drawn: bool,
+}
+
+/// Reads a settings file. Each missing or invalid field takes its default, and the avatar takes
+/// `fallback`, a random alien. None when the text is not a JSON object at all.
+pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
     // Some editors start a UTF-8 file with a byte order mark.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) else {
@@ -182,6 +204,9 @@ pub fn parse(text: &str) -> Option<Settings> {
     let remember_share = field(&obj, "rememberShare", |_: &bool| true).unwrap_or(d.remember_share);
     let discord_presence =
         field(&obj, "discordPresence", |_: &bool| true).unwrap_or(d.discord_presence);
+    // Any option the app does not know, a missing field or a field too many makes the whole
+    // avatar invalid, since half an alien chosen by the user is no one's alien.
+    let avatar = field(&obj, "avatar", |_: &Avatar| true);
     // The apps list keeps its valid entries, up to the cap, rather than all or nothing.
     let last_apps = match obj.get("lastApps") {
         Some(Value::Array(a)) if remember_share => a
@@ -193,7 +218,7 @@ pub fn parse(text: &str) -> Option<Settings> {
             .collect(),
         _ => d.last_apps,
     };
-    Some(Settings {
+    let settings = Settings {
         name: field(&obj, "name", |n: &String| name_ok(n.trim()))
             .map(|n| n.trim().to_owned())
             .unwrap_or(d.name),
@@ -210,6 +235,11 @@ pub fn parse(text: &str) -> Option<Settings> {
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
+        avatar: avatar.unwrap_or(fallback),
+    };
+    Some(Loaded {
+        settings,
+        drawn: avatar.is_none(),
     })
 }
 
@@ -255,37 +285,56 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    /// Loads `path`. `now_secs` names the backup of a file that cannot be parsed.
-    pub fn load(path: Option<PathBuf>, now_secs: u64) -> Self {
-        let (path, settings, notice) = match path {
+    /// Loads `path`. `now_secs` names the backup of a file that cannot be parsed, and `random`
+    /// draws the alien of a file that has none.
+    pub fn load(path: Option<PathBuf>, now_secs: u64, random: [u8; AVATAR_BYTES]) -> Self {
+        let fresh = Settings::fresh(random);
+        let (path, Loaded { settings, drawn }, notice) = match path {
             None => (
                 None,
-                Settings::default(),
+                Loaded {
+                    settings: fresh,
+                    drawn: true,
+                },
                 Some(
                     "AudioMosh found no folder for its settings, so changes last until it closes."
                         .to_owned(),
                 ),
             ),
             Some(path) => match std::fs::read(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    (Some(path), Settings::default(), None)
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                    Some(path),
+                    Loaded {
+                        settings: fresh,
+                        drawn: true,
+                    },
+                    None,
+                ),
                 Err(e) => (
                     None,
-                    Settings::default(),
+                    Loaded {
+                        settings: fresh,
+                        drawn: true,
+                    },
                     Some(format!(
                         "AudioMosh could not open its settings file ({e}), so it uses the defaults and keeps changes only until it closes."
                     )),
                 ),
                 // Bytes that are not UTF-8 are as corrupt as text that is not JSON.
-                Ok(bytes) => match String::from_utf8(bytes).ok().and_then(|t| parse(&t)) {
-                    Some(s) => (Some(path), s, None),
+                Ok(bytes) => match String::from_utf8(bytes)
+                    .ok()
+                    .and_then(|t| parse(&t, fresh.avatar))
+                {
+                    Some(loaded) => (Some(path), loaded, None),
                     None => {
                         let backup = backup_path(&path, now_secs);
                         match std::fs::rename(&path, &backup) {
                             Ok(()) => (
                                 Some(path),
-                                Settings::default(),
+                                Loaded {
+                                    settings: fresh,
+                                    drawn: true,
+                                },
                                 Some(format!(
                                     "AudioMosh could not read its settings file, so it uses the defaults. The old file was kept as {}.",
                                     file_name(&backup)
@@ -293,7 +342,10 @@ impl SettingsStore {
                             ),
                             Err(e) => (
                                 None,
-                                Settings::default(),
+                                Loaded {
+                                    settings: fresh,
+                                    drawn: true,
+                                },
                                 Some(format!(
                                     "AudioMosh could not read its settings file or move it aside ({e}), so it uses the defaults and keeps changes only until it closes."
                                 )),
@@ -305,6 +357,12 @@ impl SettingsStore {
         };
         if let Some(n) = &notice {
             eprintln!("mosh: {n}");
+        }
+        // The alien it drew is the user's from now on, so the room sees the same one next time.
+        if let (true, Some(path)) = (drawn, &path)
+            && let Err(e) = write(path, &settings)
+        {
+            eprintln!("mosh: AudioMosh could not save your new alien: {e}");
         }
         SettingsStore {
             path,
@@ -358,8 +416,8 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> SettingsView {
     }
 }
 
-/// Saves `settings`, gives streams the user has not set the new default volume, and shows or
-/// hides the Discord presence.
+/// Saves `settings`, gives streams the user has not set the new default volume, shows the room
+/// a new avatar, and shows or hides the Discord presence.
 #[tauri::command]
 pub async fn set_settings(
     app: AppHandle,
@@ -368,14 +426,17 @@ pub async fn set_settings(
 ) -> Res<Settings> {
     let saved = store.set(settings)?;
     crate::commands::apply_default_gain(&app);
+    crate::commands::apply_avatar(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
 
+/// Puts every setting back to its default, with a new random alien, as on a first run.
 #[tauri::command]
 pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> Res<Settings> {
-    let saved = store.set(Settings::default())?;
+    let saved = store.set(Settings::fresh(rand::random()))?;
     crate::commands::apply_default_gain(&app);
+    crate::commands::apply_avatar(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
@@ -383,6 +444,19 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mosh_core::avatar::{Backdrop, Eyes, Skin};
+
+    /// The random bytes a file with no avatar draws its alien from in these tests.
+    const DRAWN: [u8; AVATAR_BYTES] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+    /// [`super::parse`] with the tests' random alien, settings only.
+    fn parse(text: &str) -> Option<Settings> {
+        super::parse(text, Avatar::random(DRAWN)).map(|l| l.settings)
+    }
+
+    fn load(path: Option<PathBuf>, now_secs: u64) -> SettingsStore {
+        SettingsStore::load(path, now_secs, DRAWN)
+    }
 
     struct Dir(PathBuf);
     impl Drop for Dir {
@@ -412,6 +486,7 @@ mod tests {
             text_size: TextSize::Large,
             discord_presence: true,
             discord_join: true,
+            avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
         }
     }
 
@@ -423,7 +498,7 @@ mod tests {
 
     #[test]
     fn missing_fields_take_their_defaults() {
-        assert_eq!(parse("{}"), Some(Settings::default()));
+        assert_eq!(parse("{}"), Some(Settings::fresh(DRAWN)));
         let s = parse(r#"{"name":"Ada","theme":"dark"}"#).unwrap();
         assert_eq!(s.name, "Ada");
         assert_eq!(s.theme, Theme::Dark);
@@ -434,7 +509,7 @@ mod tests {
 
     #[test]
     fn letting_discord_friends_ask_is_off_until_turned_on() {
-        assert!(!Settings::default().discord_join);
+        assert!(!Settings::fresh(DRAWN).discord_join);
         assert!(
             parse(r#"{"discordPresence":true,"discordJoin":true}"#)
                 .unwrap()
@@ -485,7 +560,7 @@ mod tests {
         }"#;
         let mut s = parse(bad).unwrap();
         // rememberShare fell back to true, so lastApps is read, and it is missing.
-        assert_eq!(s, Settings::default());
+        assert_eq!(s, Settings::fresh(DRAWN));
         s = parse(r#"{"volume": -5, "turnSec": 3601, "accent": "teal"}"#).unwrap();
         assert_eq!((s.volume, s.turn_sec, s.accent), (100, 60, Accent::Teal));
         s = parse(r#"{"volume": 50.5, "turnSec": 10}"#).unwrap();
@@ -545,7 +620,7 @@ mod tests {
         ] {
             assert_eq!(parse(text), None, "{text:?}");
         }
-        assert_eq!(parse("\u{feff}{}"), Some(Settings::default()));
+        assert_eq!(parse("\u{feff}{}"), Some(Settings::fresh(DRAWN)));
     }
 
     #[test]
@@ -640,19 +715,23 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_loads_defaults_and_is_written_on_the_first_save() {
+    fn a_missing_file_loads_defaults_and_keeps_its_random_alien() {
         let d = dir("missing");
         let path = d.0.join("settings.json");
-        let store = SettingsStore::load(Some(path.clone()), 1);
-        assert_eq!(store.get(), Settings::default());
+        let store = load(Some(path.clone()), 1);
+        assert_eq!(store.get(), Settings::fresh(DRAWN));
         assert_eq!(store.take_notice(), None);
-        assert!(!path.exists());
+        // Written at once, for the alien it drew.
+        assert_eq!(
+            parse(&std::fs::read_to_string(&path).unwrap()),
+            Some(Settings::fresh(DRAWN))
+        );
         store.set(full()).unwrap();
         assert_eq!(
             parse(&std::fs::read_to_string(&path).unwrap()),
             Some(full())
         );
-        assert_eq!(SettingsStore::load(Some(path), 2).get(), full());
+        assert_eq!(load(Some(path), 2).get(), full());
     }
 
     #[test]
@@ -660,11 +739,15 @@ mod tests {
         let d = dir("corrupt");
         let path = d.0.join("settings.json");
         std::fs::write(&path, "{ not json").unwrap();
-        let store = SettingsStore::load(Some(path.clone()), 1700000000);
-        assert_eq!(store.get(), Settings::default());
+        let store = load(Some(path.clone()), 1700000000);
+        assert_eq!(store.get(), Settings::fresh(DRAWN));
         let backup = d.0.join("settings.bad-1700000000.json");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "{ not json");
-        assert!(!path.exists());
+        // The new file holds the defaults and the alien drawn for them.
+        assert_eq!(
+            parse(&std::fs::read_to_string(&path).unwrap()),
+            Some(Settings::fresh(DRAWN))
+        );
         let notice = store.take_notice().unwrap();
         assert!(notice.contains("settings.bad-1700000000.json"), "{notice}");
         assert!(
@@ -674,7 +757,7 @@ mod tests {
         assert_eq!(store.take_notice(), None);
         // Saving writes a new file and leaves the backup alone.
         store.set(full()).unwrap();
-        assert_eq!(SettingsStore::load(Some(path), 1700000001).get(), full());
+        assert_eq!(load(Some(path), 1700000001).get(), full());
         assert!(backup.exists());
     }
 
@@ -683,8 +766,8 @@ mod tests {
         let d = dir("bytes");
         let path = d.0.join("settings.json");
         std::fs::write(&path, [0xff, 0xfe, b'{', 0x80]).unwrap();
-        let store = SettingsStore::load(Some(path.clone()), 9);
-        assert_eq!(store.get(), Settings::default());
+        let store = load(Some(path.clone()), 9);
+        assert_eq!(store.get(), Settings::fresh(DRAWN));
         assert!(store.take_notice().unwrap().contains("settings.bad-9.json"));
         assert_eq!(
             std::fs::read(d.0.join("settings.bad-9.json")).unwrap(),
@@ -692,16 +775,14 @@ mod tests {
         );
         // The path stays, so changes are saved again.
         store.set(full()).unwrap();
-        assert_eq!(SettingsStore::load(Some(path), 10).get(), full());
+        assert_eq!(load(Some(path), 10).get(), full());
     }
 
     #[test]
     fn a_save_leaves_no_temporary_file() {
         let d = dir("tmp");
         let path = d.0.join("settings.json");
-        SettingsStore::load(Some(path.clone()), 1)
-            .set(full())
-            .unwrap();
+        load(Some(path.clone()), 1).set(full()).unwrap();
         let names: Vec<_> = std::fs::read_dir(&d.0)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -714,12 +795,12 @@ mod tests {
         let d = dir("twice");
         let path = d.0.join("settings.json");
         std::fs::write(&path, "first").unwrap();
-        SettingsStore::load(Some(path.clone()), 1);
+        load(Some(path.clone()), 1);
         std::fs::write(&path, "second").unwrap();
-        SettingsStore::load(Some(path.clone()), 2);
+        load(Some(path.clone()), 2);
         // Within the same second, the third backup takes a count.
         std::fs::write(&path, "third").unwrap();
-        let store = SettingsStore::load(Some(path.clone()), 2);
+        let store = load(Some(path.clone()), 2);
         assert!(
             store
                 .take_notice()
@@ -740,7 +821,7 @@ mod tests {
         let d = dir("identity");
         let path = d.0.join("alt.settings.json");
         std::fs::write(&path, "[]").unwrap();
-        SettingsStore::load(Some(path), 5);
+        load(Some(path), 5);
         assert_eq!(
             std::fs::read_to_string(d.0.join("alt.settings.bad-5.json")).unwrap(),
             "[]"
@@ -751,7 +832,7 @@ mod tests {
     fn a_refused_save_changes_nothing() {
         let d = dir("refused");
         let path = d.0.join("settings.json");
-        let store = SettingsStore::load(Some(path.clone()), 1);
+        let store = load(Some(path.clone()), 1);
         store.set(full()).unwrap();
         assert!(
             store
@@ -762,20 +843,111 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.get(), full());
-        assert_eq!(SettingsStore::load(Some(path), 2).get(), full());
+        assert_eq!(load(Some(path), 2).get(), full());
     }
 
     #[test]
     fn without_a_folder_settings_live_in_memory() {
-        let store = SettingsStore::load(None, 1);
+        let store = load(None, 1);
         assert!(store.take_notice().is_some());
         assert_eq!(store.set(full()).unwrap(), full());
         assert_eq!(store.get(), full());
     }
 
     #[test]
+    fn the_avatar_saves_and_loads_by_option_name() {
+        let text = serde_json::to_string(&full()).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["avatar"]["skin"], "tangerine", "{text}");
+        let loaded = super::parse(&text, Avatar::random(DRAWN)).unwrap();
+        assert_eq!(loaded.settings.avatar, full().avatar);
+        assert!(!loaded.drawn);
+    }
+
+    #[test]
+    fn a_damaged_avatar_falls_back_to_a_random_alien_and_nothing_else_does() {
+        let good = serde_json::to_value(full().avatar).unwrap();
+        let mut cases = Vec::new();
+        for (key, bad) in [
+            ("skin", Value::from("plaid")),
+            ("eyes", Value::from(2)),
+            ("head", Value::Null),
+            ("backdrop", Value::from("")),
+        ] {
+            let mut a = good.clone();
+            a[key] = bad;
+            cases.push(a);
+        }
+        let mut short = good.clone();
+        short.as_object_mut().unwrap().remove("mouth");
+        cases.push(short);
+        let mut long = good.clone();
+        long["hat"] = "fez".into();
+        cases.push(long);
+        cases.extend([
+            Value::from("https://example.com/alien.png"),
+            Value::from("/home/ada/alien.svg"),
+            serde_json::json!([4, 1, 1, 0, 1, 0, 0, 0]),
+            Value::Null,
+        ]);
+        for avatar in cases {
+            let file = serde_json::json!({ "name": "Ada", "volume": 80, "avatar": avatar });
+            let loaded = super::parse(&file.to_string(), Avatar::random(DRAWN)).unwrap();
+            assert_eq!(loaded.settings.avatar, Avatar::random(DRAWN), "{avatar}");
+            assert!(loaded.drawn, "{avatar}");
+            assert_eq!(
+                (loaded.settings.name.as_str(), loaded.settings.volume),
+                ("Ada", 80)
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_from_before_avatars_gets_one_saved_and_keeps_its_fields() {
+        let d = dir("upgrade");
+        let path = d.0.join("settings.json");
+        std::fs::write(&path, r#"{"name":"Ada","theme":"dark"}"#).unwrap();
+        let store = load(Some(path.clone()), 1);
+        let got = store.get();
+        assert_eq!((got.name.as_str(), got.theme), ("Ada", Theme::Dark));
+        assert_eq!(got.avatar, Avatar::random(DRAWN));
+        assert_eq!(store.take_notice(), None);
+        // The next start, with other random bytes, keeps the same alien.
+        let again = SettingsStore::load(Some(path), 2, [200; AVATAR_BYTES]).get();
+        assert_eq!(again, got);
+    }
+
+    #[test]
+    fn a_chosen_avatar_survives_a_restart_and_a_reset_draws_a_new_one() {
+        let d = dir("chosen");
+        let path = d.0.join("settings.json");
+        let store = load(Some(path.clone()), 1);
+        let mine = Avatar {
+            eyes: Eyes::Four,
+            skin: Skin::Coral,
+            backdrop: Backdrop::Nebula,
+            ..Avatar::default()
+        };
+        store
+            .set(Settings {
+                avatar: mine,
+                ..store.get()
+            })
+            .unwrap();
+        assert_eq!(
+            SettingsStore::load(Some(path.clone()), 2, [77; AVATAR_BYTES])
+                .get()
+                .avatar,
+            mine
+        );
+        let reset = store.set(Settings::fresh([3; AVATAR_BYTES])).unwrap();
+        assert_eq!(reset.avatar, Avatar::random([3; AVATAR_BYTES]));
+        assert_eq!(load(Some(path), 3).get().avatar, reset.avatar);
+    }
+
+    #[test]
     fn the_default_volume_is_a_gain() {
-        assert_eq!(Settings::default().gain(), 1.0);
+        assert_eq!(Settings::fresh(DRAWN).gain(), 1.0);
         assert_eq!(
             Settings {
                 volume: 50,

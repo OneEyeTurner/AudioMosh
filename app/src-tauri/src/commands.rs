@@ -13,7 +13,9 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
-use mosh_core::room::{Intent, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue};
+use mosh_core::room::{
+    Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
+};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
@@ -84,6 +86,30 @@ pub(crate) fn apply_default_gain(app: &AppHandle) {
                 .set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
         }
     });
+}
+
+/// Shows the room the saved avatar, when it differs from the one this member last sent. Like
+/// [`apply_default_gain`], it runs on its own and reads the setting once it holds the room.
+pub(crate) fn apply_avatar(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            let avatar = app.state::<crate::settings::SettingsStore>().get().avatar;
+            let room = a.session.room();
+            if room.avatar() != avatar {
+                room.set_avatar(avatar);
+            }
+        }
+    });
+}
+
+/// The name the lobby gave, and the saved alien.
+fn me(app: &AppHandle, name: String) -> Profile {
+    Profile::new(
+        name,
+        app.state::<crate::settings::SettingsStore>().get().avatar,
+    )
 }
 
 pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
@@ -259,7 +285,13 @@ async fn enter(
     let out = output(device)?;
     let me = room.me();
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
-    session.set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
+    let saved = app.state::<crate::settings::SettingsStore>().get();
+    session.set_default_gain(saved.gain());
+    // A guest's join may have waited on its knock while Settings changed the alien. The slot was
+    // empty then, so `apply_avatar` found no room to tell.
+    if session.room().avatar() != saved.avatar {
+        session.room().set_avatar(saved.avatar);
+    }
     let room = room_view(&session.room().state().borrow(), me);
     let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
@@ -299,7 +331,8 @@ pub async fn host_room(
     if slot.is_some() {
         return Err("You are already in a room.".into());
     }
-    let room = Room::host(endpoint(&app).await?, name).await.map_err(err)?;
+    let me = me(&app, name);
+    let room = Room::host(endpoint(&app).await?, me).await.map_err(err)?;
     enter(&app, &mut slot, room, output).await
 }
 
@@ -390,16 +423,17 @@ async fn join(
         return Err(String::from("You are already in a room.").into());
     }
     let endpoint = endpoint(app).await?;
+    let me = me(app, name);
     let room = match door {
         Door::Ticket(ticket) => {
             let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
             let on_knock = move || {
                 let _ = app.emit("room://knocking", Knocking { device });
             };
-            join_or_cancel(endpoint, ticket, name, on_knock, cancelled).await?
+            join_or_cancel(endpoint, ticket, me, on_knock, cancelled).await?
         }
         Door::Back(id, contacts) => {
-            let back = Room::rejoin(endpoint, id, &contacts, name);
+            let back = Room::rejoin(endpoint, id, &contacts, me);
             tokio::select! {
                 joined = back => joined.map_err(|e| rejoin_failed(app, id, e))?,
                 // Dropping the rejoin closes its endpoint.
@@ -549,12 +583,12 @@ impl Drop for Unregister<'_> {
 async fn join_or_cancel(
     endpoint: mosh_engine::Endpoint,
     ticket: &mosh_engine::RoomTicket,
-    name: String,
+    me: Profile,
     on_knock: impl FnOnce(),
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<Room, JoinFailed> {
     let (knocking, mut knocked) = oneshot::channel();
-    let join = Room::join_knocking(endpoint, ticket, name, Some(knocking));
+    let join = Room::join_knocking(endpoint, ticket, me, Some(knocking));
     tokio::pin!(join);
     let mut on_knock = Some(on_knock);
     loop {

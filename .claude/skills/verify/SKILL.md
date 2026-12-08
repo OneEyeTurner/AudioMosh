@@ -63,6 +63,48 @@ Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.
 
 A file's URL is `base` plus its name. `pr` is null on `main`, and `before` is null until `main` has a gallery.
 
+## Show and tell
+
+Every PR that changes what a user sees or hears shows it in its body, in `## Show and tell`, right after `## Why`. That is the bar in `AGENTS.md` (Workflow), and `.github/pull_request_template.md` has the section. Two or three sentences say what is new and why. A fenced `show` block declares what proves it, one line each:
+
+````markdown
+```show
+b-bars: the stage card while mosh host plays 440 Hz: the bars stand at the tone's band
+c.gif: the whole queue journey, with the loop pressed on the stage bar
+mermaid: how a knock reaches the host
+```
+````
+
+- `<file>: <caption>` names a file of this PR's gallery: the journey's letter, dashed words, then `.png`, `.gif`, `.webp`, `.webm` or `.svg`, with `.png` when left out. Today the gallery makes `.png` and `.gif`: the lobby and room shots, each `SHOTS` entry, `<j>.gif`, `<j>-spec.png` and `<j>-wave.png`. The proof comment lists them all, and so does `proof.json`.
+- `mermaid: <caption>` declares a ```` ```mermaid ```` block in the same section, which GitHub draws itself. No file needed.
+- `none: <reason>` alone, for a refactor, CI or docs that nobody sees or hears.
+- The caption says what to look at, and for a chart its measured number, such as `440 Hz heard, purity 1.0`. Up to 12 lines.
+
+Pick the format by what it shows. This is how a PR body showed each one from a `raw.githubusercontent.com/.../proof/...` URL on 2026-12-08 (#85). GitHub links raw URLs directly, with no camo proxy, and raw serves each by its extension:
+
+| Format | Served as | In a PR body or comment | Use it for |
+|---|---|---|---|
+| `.png` | `image/png` | shows | a still of the exact screen, the default |
+| `.webp` | `image/webp` | shows, and an animated one moves | a short animation of one step, far smaller than a GIF |
+| `.gif` | `image/gif` | shows and moves | an animation where WebP will not do |
+| `.svg` | `image/svg+xml` | shows as an `<img>`; give it a width | a measured chart or a diagram |
+| `.webm` | `audio/webm` | does not play: `<video>` is stripped, `<img>` is broken, a bare URL is a link | a long recording, linked, with a `.webp` or `.gif` of it shown beside it |
+| `mermaid` | no file | GitHub draws it | a flow or state diagram, in a ```` ```mermaid ```` block of the section |
+
+The `show-and-tell` job of `.github/workflows/show-and-tell.yml` runs on every PR and on every edit of its body. It fails when the PR changes code under `app/src`, `app/src-tauri/src` or `crates/*/src` (not `*.test.ts` and not test folders) and the body declares nothing, and on any malformed `show` block. Its log says what to add. `.github/scripts/show-and-tell.cjs` parses the body as untrusted input: it never runs it or echoes it.
+
+**Adding a shot for your change.** The shot should show the exact screen of the change, scripted by a journey. In the journey's e2e script, bring the screen up, report a line such as `REPEAT_SHOWN`, and wait about 2.5 s. In `verify.sh`, add `wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat` at the matching point. In `ci.sh`, add a `SHOTS` line (`"C c-repeat <what it shows>"`). For behavior with no screen, point at the measured files, `<j>-spec.png` and `<j>-wave.png`, with `tone.py`'s numbers in the caption.
+
+**Pasting the images.** Once the proof comment is up, paste the declared files under the block, from the proof branch:
+
+```markdown
+| main `d9cff10` | this PR `d6a3f10` |
+|---|---|
+| <img src="https://raw.githubusercontent.com/OneEyeTurner/AudioMosh/proof/main/d9cff10/b-room.png" width="400"> | <img src="https://raw.githubusercontent.com/OneEyeTurner/AudioMosh/proof/pr-78/d6a3f10/b-bars.png" width="400"> |
+```
+
+The PR's folder is `pr-<N>/<short sha>/`, the comment's "all files" link. main's is the comment's before, `proof.json`'s `before`. Write a shot main lacks as new, with no before. Paste `raw.githubusercontent.com/<owner>/<repo>/proof/...` URLs (or github.com `raw` or `blob` URLs of the branch `proof`), so `publish` can find them. Each publish keeps the newest gallery of every open PR whole. Of older galleries, and after the merge, it keeps only the files a PR body links, up to 24 files and 16 MB per body, so pasted images outlive later pushes. Paste again only to show a newer gallery.
+
 ## Doctor
 
 `verify.sh doctor` checks tools, the X socket and the Discord guard. Run it first when a run fails before building.

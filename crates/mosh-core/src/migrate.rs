@@ -298,7 +298,13 @@ mod tests {
     fn room(n: u8) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..n {
-            join(&mut s, peer(10 + i), format!("m{i}"), PeerAddr::default()).unwrap();
+            join(
+                &mut s,
+                peer(10 + i),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
         }
         s
     }
@@ -409,7 +415,13 @@ mod tests {
     fn falling(n: u8) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..n {
-            join(&mut s, peer(30 - i), format!("m{i}"), PeerAddr::default()).unwrap();
+            join(
+                &mut s,
+                peer(30 - i),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
         }
         s
     }
@@ -741,7 +753,7 @@ mod tests {
             for (op, p) in ops {
                 let who = MemberIdx(p % 8);
                 match op {
-                    0 => { let _ = join(&mut s, peer(p), format!("p{p}"), PeerAddr::default()); }
+                    0 => { let _ = join(&mut s, peer(p), format!("p{p}").into(), PeerAddr::default()); }
                     1 => leave(&mut s, who),
                     2 => s.heir = Some(who).filter(|h| *h != s.host && s.members.contains_key(h)),
                     _ => {

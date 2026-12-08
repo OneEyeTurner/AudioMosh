@@ -47,6 +47,7 @@ Linux is tested on the development machine. The owner tests macOS. Windows is bu
 ## Workflow
 
 - Work on a branch, one change per PR. Title: `type(scope): subject`.
-- PR body headings, in order, empty ones dropped: `## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`. 40 lines at most.
+- PR body headings, in order, empty ones dropped: `## Why`, `## Show and tell`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`. 40 lines at most, besides the `show` block and the images, diagrams and log lines that show the change. `.github/pull_request_template.md` holds them.
+- `## Show and tell` is the PR's own demo, like one section of a release page. In two or three sentences it says what is new for the user and why. Then it shows the change. Use the exact screen, or, for behavior with no screen, a measured chart with its number in the caption. Put main's shot beside the PR's as a before and after, and caption every image. A fenced `show` block lists the gallery files it shows (`b-bars: <caption>`), a `mermaid:` diagram, or `none: <reason>` for a change nobody sees or hears. The `show-and-tell` check fails a PR that changes code under `app/src`, `app/src-tauri/src` or `crates/*/src` without one. Once the proof gallery publishes, paste its images under the block. The verify skill (Show and tell) says how.
 - Commits use the repo-local git identity. Never commit with a work email.
 - Development follows pstack (`/poteto-mode`). Verification uses the project skill in `.claude/skills/verify/` once it exists.

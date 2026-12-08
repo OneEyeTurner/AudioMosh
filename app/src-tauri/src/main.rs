@@ -123,7 +123,8 @@ fn main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            let store = settings::SettingsStore::load(settings::path(app.handle()), now);
+            let store =
+                settings::SettingsStore::load(settings::path(app.handle()), now, rand::random());
             {
                 let s = store.get();
                 presence::show(app.handle(), s.discord_presence, s.discord_join);

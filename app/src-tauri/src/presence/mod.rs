@@ -645,7 +645,7 @@ mod tests {
             join(
                 &mut s,
                 PeerId([i + 1; 32]),
-                format!("member{i}"),
+                format!("member{i}").into(),
                 PeerAddr::default(),
             )
             .unwrap();

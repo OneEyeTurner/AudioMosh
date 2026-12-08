@@ -342,6 +342,7 @@ async fn a_searcher_closes_a_stranger_before_its_hello() {
             invite: ticket.invite,
             name: "eve".into(),
             addr: Default::default(),
+            avatar: Default::default(),
         },
         GuestMsg::Probe,
     ] {

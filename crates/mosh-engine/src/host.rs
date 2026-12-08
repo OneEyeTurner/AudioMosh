@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
+use mosh_core::avatar::{Avatar, Pace};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
@@ -15,8 +16,8 @@ use mosh_core::invite::{
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::room::{
-    Intent, Reject, RoomState, apply, away, expired, forget_former, join, leave, move_host,
-    move_target, tick,
+    Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
+    move_host, move_target, tick,
 };
 use mosh_core::wire::{
     ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
@@ -114,6 +115,7 @@ pub struct GateView {
 pub(crate) struct Arrival {
     peer: PeerId,
     name: String,
+    avatar: Avatar,
     addr: PeerAddr,
     invite: InviteToken,
     conn: Connection,
@@ -142,6 +144,8 @@ impl From<Refusal> for Answer {
 
 /// A knock's connection while the host decides.
 pub(crate) struct Waiting {
+    /// The alien from the knock's `Hello`, for its join once admitted.
+    avatar: Avatar,
     addr: PeerAddr,
     conn: Connection,
     ctrl: mpsc::Sender<HostMsg>,
@@ -280,6 +284,8 @@ pub(crate) struct Actor {
     pub next_session: u64,
     /// Guests' intent limits, by index and the peer that holds it. See `take_intent_token`.
     pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
+    /// Each member's avatar pace, by index and the peer that holds it, like `intent_buckets`.
+    pub avatar_paces: HashMap<MemberIdx, (PeerId, Pace)>,
     pub gate: Gate,
     pub clock: Clock,
     pub waiting: HashMap<KnockId, Waiting>,
@@ -453,6 +459,7 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+        self.release_avatars(now_ms);
     }
 
     /// Closes each guest connection that brought no packet for `SILENT_MS`, and its reader
@@ -527,12 +534,13 @@ impl Actor {
         term: u64,
         found: mpsc::Sender<Probed>,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let (endpoint, name, me) = (self.endpoint.clone(), self.name.clone(), self.host);
+        let me_as = Profile::new(self.name.clone(), self.shared.avatar());
+        let (endpoint, me) = (self.endpoint.clone(), self.host);
         let room = self.state.id;
         async move {
             let dialed = match addr::dial_addr(&endpoint, peer, &hint) {
                 Some(at) => {
-                    let dial = guest::dial(&endpoint, at, ON_KEY, name, PROBE_EVERY, None);
+                    let dial = guest::dial(&endpoint, at, ON_KEY, me_as, PROBE_EVERY, None);
                     // A claimant that stalls, or puts us in its waiting list, is given up on, so
                     // this host can yield to another.
                     match tokio::time::timeout(CLAIM_JOIN, dial).await {
@@ -779,6 +787,13 @@ impl Actor {
                     self.router.count_intent_limited();
                     return;
                 }
+                let intent = match intent {
+                    Intent::SetAvatar(avatar) => match self.pace_avatar(who, avatar, now_ms) {
+                        Some(avatar) => Intent::SetAvatar(avatar),
+                        None => return,
+                    },
+                    intent => intent,
+                };
                 if let Err(reject) = apply(&mut self.state, who, intent, now_ms) {
                     self.reject(who, reject);
                 }
@@ -876,6 +891,36 @@ impl Actor {
         held.1.take(now)
     }
 
+    /// The avatar to show for `who` now, or `None` while it waits for the pace. A pace outlives
+    /// its member, as an intent bucket does, so leaving and rejoining refills nothing.
+    fn pace_avatar(&mut self, who: MemberIdx, avatar: Avatar, now_ms: u64) -> Option<Avatar> {
+        let Some(peer) = self.state.members.get(&who).map(|m| m.peer) else {
+            return Some(avatar); // `apply` refuses a sender that is not in the room
+        };
+        let fresh = || (peer, Pace::new(now_ms));
+        let held = self.avatar_paces.entry(who).or_insert_with(fresh);
+        if held.0 != peer {
+            *held = fresh();
+        }
+        held.1.offer(avatar, now_ms)
+    }
+
+    /// Shows each waiting avatar whose pace allows it now. A waiting avatar whose member left,
+    /// or whose index another peer holds now, goes.
+    fn release_avatars(&mut self, now_ms: u64) {
+        let mut due = Vec::new();
+        for (who, (peer, pace)) in self.avatar_paces.iter_mut() {
+            if self.state.members.get(who).is_none_or(|m| m.peer != *peer) {
+                pace.cancel();
+            } else if let Some(avatar) = pace.release(now_ms) {
+                due.push((*who, avatar));
+            }
+        }
+        for (who, avatar) in due {
+            let _ = apply(&mut self.state, who, Intent::SetAvatar(avatar), now_ms);
+        }
+    }
+
     fn is_current(&self, who: MemberIdx, session: u64) -> bool {
         self.router
             .sinks
@@ -923,6 +968,7 @@ impl Actor {
         let Arrival {
             peer,
             name,
+            avatar,
             addr,
             invite,
             conn,
@@ -939,8 +985,12 @@ impl Actor {
         } else {
             match self.gate.enter(&invite, peer, &members, now) {
                 Err(r) => r.into(),
-                Ok(Door::Rejoin) => self.add(peer, name, addr, conn, ctrl, None),
-                Ok(Door::Join(id)) => self.add(peer, name, addr, conn, ctrl, Some(id)),
+                Ok(Door::Rejoin) => {
+                    self.add(peer, Profile::new(name, avatar), addr, conn, ctrl, None)
+                }
+                Ok(Door::Join(id)) => {
+                    self.add(peer, Profile::new(name, avatar), addr, conn, ctrl, Some(id))
+                }
                 Ok(Door::Knock(id)) => match self.gate.knock(peer, name, id, now) {
                     Err(r) => r.into(),
                     Ok((knock, replaced)) => {
@@ -951,6 +1001,7 @@ impl Actor {
                         self.waiting.insert(
                             knock,
                             Waiting {
+                                avatar,
                                 addr,
                                 conn,
                                 ctrl,
@@ -982,7 +1033,7 @@ impl Actor {
         self.gate_dirty = true;
         let answer = self.add(
             knock.peer,
-            knock.name.clone(),
+            Profile::new(knock.name.clone(), w.avatar),
             w.addr,
             w.conn,
             w.ctrl,
@@ -1020,16 +1071,22 @@ impl Actor {
     fn add(
         &mut self,
         peer: PeerId,
-        name: String,
+        me: Profile,
         addr: PeerAddr,
         conn: Connection,
         ctrl: mpsc::Sender<HostMsg>,
         via: Option<InviteId>,
     ) -> Answer {
-        let idx = match join(&mut self.state, peer, name, addr) {
+        let idx = match join(&mut self.state, peer, me, addr) {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),
         };
+        // Its `Hello` brought the avatar it has now, newer than any change still waiting.
+        if let Some((held, pace)) = self.avatar_paces.get_mut(&idx)
+            && *held == peer
+        {
+            pace.cancel();
+        }
         // It is back, so this host stops probing it. Were it kicked or to leave later, a lost
         // entry would let a device that is no longer a member claim the room.
         self.lost.retain(|g| g.peer != peer);
@@ -1083,6 +1140,7 @@ pub(crate) struct Greeted {
     dec: FrameDecoder<GuestMsg>,
     pub peer: PeerId,
     name: String,
+    avatar: Avatar,
     addr: PeerAddr,
     invite: InviteToken,
 }
@@ -1108,13 +1166,19 @@ pub(crate) async fn first(
     let (send, mut recv) = conn.accept_bi().await?;
     let mut dec = FrameDecoder::<GuestMsg>::new();
     match read_msg(&mut recv, &mut dec).await? {
-        Some(GuestMsg::Hello { invite, name, addr }) => Ok(First::Hello(Box::new(Greeted {
+        Some(GuestMsg::Hello {
+            invite,
+            name,
+            addr,
+            avatar,
+        }) => Ok(First::Hello(Box::new(Greeted {
             conn,
             send,
             recv,
             dec,
             peer,
             name,
+            avatar,
             addr,
             invite,
         }))),
@@ -1164,6 +1228,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         mut dec,
         peer,
         name,
+        avatar,
         addr,
         invite,
     } = greeted;
@@ -1172,6 +1237,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
     let arrival = Arrival {
         peer,
         name,
+        avatar,
         addr,
         invite,
         conn: conn.clone(),
@@ -1857,6 +1923,7 @@ mod tests {
             invite,
             name: "ann".into(),
             addr: PeerAddr::default(),
+            avatar: Avatar::default(),
         };
         write_msg(&mut send, &hello).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
@@ -1913,6 +1980,7 @@ mod tests {
             invite: token,
             name: "eve".into(),
             addr: PeerAddr::default(),
+            avatar: Avatar::default(),
         };
         write_msg(&mut send, &hello).await.unwrap();
         // An arrival that reaches the queue is dropped unanswered, which ends the handshake.
@@ -1976,6 +2044,7 @@ mod tests {
             invite,
             name: "ann".into(),
             addr: PeerAddr::default(),
+            avatar: Avatar::default(),
         };
         write_msg(&mut send, &hello).await.unwrap();
         let Some(HostCmd::Arrive(arrival)) = cmd_rx.recv().await else {
@@ -2073,10 +2142,11 @@ mod tests {
             cmd_rx,
             local_rx,
             events,
-            shared: Arc::new(Shared::new(me)),
+            shared: Arc::new(Shared::new(me, Avatar::default())),
             started: Instant::now(),
             next_session: 1,
             intent_buckets: Default::default(),
+            avatar_paces: Default::default(),
             gate: Gate::default(),
             clock: Arc::new(|| 0),
             waiting: Default::default(),
@@ -2118,6 +2188,7 @@ mod tests {
         let arrival = Arrival {
             peer: PeerId(*guest.id().as_bytes()),
             name: "ann".into(),
+            avatar: Avatar::default(),
             addr: PeerAddr::default(),
             invite,
             conn,
