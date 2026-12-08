@@ -342,9 +342,11 @@ impl Favorites {
     }
 }
 
+pub const FILE: &str = "favorites.json";
+
 /// Beside the identity key, so two instances that each set `MOSH_IDENTITY` keep their own.
 pub fn path(app: &AppHandle) -> Option<PathBuf> {
-    crate::files::beside_identity(app.path().app_config_dir(), "favorites.json")
+    crate::files::beside_identity(app.path().app_config_dir(), FILE)
 }
 
 /// A favorite as the UI sees it: no link, only the link's host.
@@ -675,6 +677,21 @@ mod tests {
         assert_eq!(p.favorites.len(), MAX_FAVORITES);
         assert_eq!(p.left_out, 20);
         assert_eq!(p.favorites[0].title, format!("t{}", MAX_FAVORITES - 1));
+    }
+
+    #[test]
+    fn the_last_stable_release_reads_the_favorites_this_build_writes() {
+        let d = dir("downgrade");
+        let path = d.0.join(FILE);
+        let store = Favorites::load(Some(path.clone()), 1);
+        let now = 1_800_000_000_000;
+        store
+            .add(fav("Night Drive", "Mosh Test", None, now - 60_000))
+            .unwrap();
+        store
+            .add(fav("audio", "", Some("https://a.test/audio.mp3"), now))
+            .unwrap();
+        crate::files::downgrade_fixture(FILE, &std::fs::read(&path).unwrap());
     }
 
     #[test]

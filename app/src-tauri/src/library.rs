@@ -1154,6 +1154,43 @@ pub(crate) mod tests {
     const ABS: &str = "C:\\music\\a.flac";
 
     #[test]
+    fn the_last_stable_release_reads_the_library_this_build_writes() {
+        let d = dir("downgrade");
+        let lib = Library::open(Some(d.0.join(FILE)), Some(d.0.join(DIR)), 1, false, || {});
+        let mut inner = lib.0.lock();
+        lib.0
+            .change(&mut inner, |entries| {
+                entries.push(Entry {
+                    id: 1,
+                    title: "Night Drive".into(),
+                    artist: Some("Mosh Test".into()),
+                    duration_ms: Some(215_000),
+                    bytes: 3_456_789,
+                    added_ms: 1_799_999_940_000,
+                    played_ms: Some(1_800_000_000_000),
+                    source: Source::Download {
+                        file: "0123456789abcdef.m4a".into(),
+                        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                    },
+                });
+                entries.push(Entry {
+                    id: 2,
+                    title: "Field Recording".into(),
+                    artist: None,
+                    duration_ms: None,
+                    bytes: 1_234,
+                    added_ms: 1_800_000_000_000,
+                    played_ms: None,
+                    source: Source::Local {
+                        path: "/music/field-recording.flac".into(),
+                    },
+                });
+            })
+            .unwrap();
+        crate::files::downgrade_fixture(FILE, &std::fs::read(d.0.join(FILE)).unwrap());
+    }
+
+    #[test]
     fn a_saved_index_reads_back_the_same() {
         let entries = vec![
             Entry {
