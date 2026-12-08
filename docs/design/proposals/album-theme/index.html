@@ -363,9 +363,15 @@ select.input { padding-right: 8px; }
 :root[data-ground] .stage .owner { font-size: 15px; }
 :root[data-ground] .stage[data-state="playing"] { border-color: transparent; box-shadow: none; background: var(--card); }
 :root[data-ground] .stage-bar { border-top-color: transparent; }
-:root[data-ground] .queue li.current { background: var(--row); }
-:root[data-ground] .src.on { background: var(--row); }
-:root[data-ground] .share[data-state="live"] { background: var(--row); }
+:root[data-ground] .mine { border-color: transparent; background: transparent; }
+:root[data-ground] .mine[data-state="live"] { background: var(--row); }
+:root[data-ground] .scard { border-color: transparent; background: var(--row); }
+:root[data-ground] .scard.on { box-shadow: inset 0 0 0 1px var(--accent); }
+:root[data-ground] .ready { padding: 0; }
+:root[data-ground][data-surface="glass"] .ready { padding: 14px; }
+:root[data-ground] .qlist { border-color: transparent; background: linear-gradient(var(--row), var(--row)), var(--ground-base); }
+:root[data-ground] .qlist li.next { background: var(--row); }
+:root[data-ground] .people .faces svg { box-shadow: 0 0 0 2px var(--ground-base); }
 
 /* ===== 3. The background layer: one fixed element behind the room ===== */
 #backdrop { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: var(--ground-base, transparent); display: none; }
@@ -392,28 +398,27 @@ select.input { padding-right: 8px; }
 :root[data-bare] .dot.live { animation: none; }
 :root:not([data-look="lines"]) .lines { display: none; }
 
-/* ===== 4. A rough mock of the new room layout (its parts belong to other sessions) ===== */
+/* ===== 4. A rough mock of the owner's new room layout (its parts belong to other sessions) =====
+   No side columns: Your audio and the members sit in the header, and the main column holds the
+   stage, a slim queue bar with a dropdown, and the source cards. Saucers fly in the open space. */
 .app { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; min-height: 0; }
-.hdr { display: flex; align-items: center; gap: 10px 12px; padding: 10px 18px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.wordmark { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; letter-spacing: -0.02em; font-size: 17px; }
+.hdr { display: flex; align-items: center; gap: 8px 10px; padding: 10px 18px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.wordmark { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; letter-spacing: -0.02em; font-size: 17px; margin-right: 6px; }
 .wordmark svg { width: 22px; height: 22px; }
 .wordmark b { font-weight: 800; }
 .spacer { flex: 1; }
-.out { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-.out select { width: 150px; min-height: 34px; }
-.body { flex: 1; min-height: 0; overflow: hidden; padding: 22px 28px; }
-.page { max-width: 1160px; margin: 0 auto; display: grid; gap: 28px; align-items: start; grid-template-columns: 250px minmax(0, 1fr) 270px; }
-.sources { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.rule { font-size: 13px; color: var(--muted); }
-.srcs { display: flex; flex-direction: column; gap: 6px; }
-.src { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 14px; background: var(--surface-2); position: relative; }
-.src.on::before, .queue li.current::before, .share.stage::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--live); }
-.src .thumb { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; flex: none; }
-.src .ic { width: 34px; height: 34px; display: grid; place-items: center; color: var(--muted); flex: none; border-radius: 8px; background: var(--control, var(--surface)); }
-.src .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.src .txt b { font-weight: 600; }
-.src .txt span { font-size: 12px; }
-.center { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.mode, .qdrop { gap: 6px; }
+.people { display: inline-flex; align-items: center; gap: 6px; padding-left: 6px; }
+.people .faces { display: inline-flex; }
+.people .faces svg { width: 22px; height: 22px; border-radius: 50%; margin-left: -8px; box-shadow: 0 0 0 2px var(--surface); }
+.people .faces svg:first-child { margin-left: 0; }
+.mine { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 3px 3px 12px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); }
+.mine .label { font-weight: 600; }
+.mine .live { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--green-text); }
+.mine .held { font-size: 12px; color: var(--amber-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.out select { width: 156px; min-height: 34px; }
+.body { flex: 1; min-height: 0; overflow: hidden; padding: 18px 28px; }
+.main { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
 .stage[data-state="playing"] { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
 .stage .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -435,34 +440,43 @@ select.input { padding-right: 8px; }
 .stage-bar .chip.live { color: var(--green-text); border-color: var(--green); background: transparent; }
 .stage-bar .end { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .stage-bar .vol { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); width: 190px; font-size: 12px; }
-.queue-line { display: flex; align-items: center; gap: 8px; }
-.queue-line .paste { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--muted); padding-left: 14px; }
-.queue-line .paste input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--text); }
-.queue-line .paste input::placeholder { color: var(--muted); }
-.queue { display: flex; flex-direction: column; gap: 2px; }
-.queue li { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 14px; position: relative; }
-.queue .n { color: var(--muted); width: 2ch; text-align: right; }
-.queue .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.queue .text b { font-weight: 500; }
-.queue .text span { font-size: 12px; }
-.queue .dur { font-size: 13px; }
-.audio { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.audio .top { display: flex; align-items: center; justify-content: space-between; }
-.share { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 14px; background: var(--surface-2); }
-.share .row { display: flex; align-items: center; gap: 10px; }
-.share .info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.share .label { font-weight: 600; }
-.share .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--green-text); }
-.share .held { font-size: 12px; color: var(--amber-text); }
-.share .showline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
-.share .showline input { accent-color: var(--accent-strong); margin: 0; }
-.share .handoff { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-.share .handoff select { min-height: 30px; font-size: 13px; color: var(--text); }
+.qbar { position: relative; display: flex; align-items: center; gap: 8px; }
+.qbar .paste { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--muted); padding-left: 14px; }
+.qbar .paste input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--text); }
+.qbar .paste input::placeholder { color: var(--muted); }
+.qlist { position: absolute; z-index: 3; top: calc(100% + 6px); left: 0; right: 0; display: none; padding: 6px; border-radius: 18px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); }
+:root[data-qopen="on"] .qlist { display: block; }
+.qlist li { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 12px; }
+.qlist .n { color: var(--muted); width: 2ch; text-align: right; }
+.qlist .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.qlist .text b { font-weight: 500; }
+.qlist .text span { font-size: 12px; }
+.qlist .dur { font-size: 13px; }
+.ready { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+.ready .head { display: flex; align-items: baseline; gap: 8px; }
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.scard { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--border); }
+.scard.on { border-color: var(--accent); }
+.scard .who { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.scard .who svg.face { width: 16px; height: 16px; flex: none; }
+.scard .who .tag { margin-left: auto; color: var(--green-text); display: inline-flex; align-items: center; gap: 4px; }
+.scard.on .who .tag { color: var(--accent-text); }
+.scard .row { display: flex; align-items: center; gap: 8px; }
+.scard .thumb, .scard .ic { width: 38px; height: 38px; flex: none; border-radius: 8px; object-fit: cover; }
+.scard .ic { display: grid; place-items: center; color: var(--muted); background: var(--control, var(--surface)); }
+.scard .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.scard .txt b, .scard .txt span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scard .txt b { font-weight: 600; }
+.scard .txt span { font-size: 12px; color: var(--muted); }
+.scard .more { display: flex; flex-direction: column; gap: 3px; font-size: 12px; padding-left: 2px; }
+.scard .more li { display: flex; gap: 8px; }
+.scard .more .n, .scard .more .d { color: var(--muted); }
+.scard .more .d { margin-left: auto; }
 .status { display: flex; gap: 4px 20px; padding: 7px 18px; font-size: 12px; color: var(--muted); background: var(--surface); border-top: 1px solid var(--border); }
 .status .item { display: inline-flex; align-items: center; gap: 6px; }
 .status b { color: var(--text); font-weight: 600; }
-@media (max-width: 1060px) { .page { grid-template-columns: 230px minmax(0, 1fr); } .audio { grid-column: 2; } }
-@media (max-width: 760px) { .page { grid-template-columns: minmax(0, 1fr); } .audio { grid-column: auto; } .body { overflow: auto; padding: 14px; } }
+@media (max-width: 1100px) { .mine .held { display: none; } }
+@media (max-width: 860px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .body { overflow: auto; padding: 14px; } .invite span { display: none; } }
 
 /* Placeholder saucers. Session "Bigger aliens" draws the real ones; these show them over the background. */
 #saucers { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
@@ -526,27 +540,19 @@ input[type=file].hidden { position: absolute; width: 1px; height: 1px; opacity: 
 <div class="app">
   <header class="hdr">
     <span class="wordmark"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="wm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><rect x="2" y="9" width="3.5" height="6" rx="1.75" fill="url(#wm)"/><rect x="7.5" y="4" width="3.5" height="16" rx="1.75" fill="url(#wm)"/><rect x="13" y="7" width="3.5" height="10" rx="1.75" fill="url(#wm)"/><rect x="18.5" y="10" width="3.5" height="4" rx="1.75" fill="url(#wm)"/></svg><span>Audio<b>Mosh</b></span></span>
-    <div class="seg" role="group" aria-label="Room mode"><button aria-pressed="true">Open</button><button>Elected</button><button>Round robin</button><button>Queue</button></div>
+    <button class="btn btn-sm mode" aria-label="Room mode: Open"><svg data-i="modes" data-s="14"></svg>Open<svg data-i="chevron" data-s="14"></svg></button>
+    <button class="btn btn-sm people" aria-label="4 people in the room"><span class="faces" data-faces="4"></span><span class="num">4</span></button>
     <span class="spacer"></span>
-    <button class="btn"><svg data-i="link"></svg>Copy invite link</button>
+    <div class="mine" data-state="live" aria-label="Your audio"><svg data-i="apps" data-s="14"></svg><span class="label">Firefox</span><span class="live"><i class="dot live"></i>Live</span><span class="held">paused while Bo is on stage</span><button class="icon-btn" aria-label="Stop sharing"><svg data-i="stop" data-s="13"></svg></button></div>
+    <button class="btn btn-sm btn-primary"><svg data-i="upload" data-s="14"></svg>Share</button>
+    <button class="btn btn-sm invite" aria-label="Copy invite link"><svg data-i="link" data-s="14"></svg><span>Invite</span></button>
     <label class="out"><svg data-i="speaker"></svg><select class="input" aria-label="Output device"><option>System default</option></select></label>
-    <button class="btn btn-danger"><svg data-i="leave"></svg>Leave</button>
+    <button class="icon-btn" aria-label="Leave"><svg data-i="leave" data-s="18"></svg></button>
     <button class="icon-btn" aria-label="Settings"><svg data-i="gear" data-s="18"></svg></button>
   </header>
   <div class="body">
-    <div class="page">
-      <aside class="card sources" aria-label="Sources">
-        <h2 class="card-title">Sources</h2>
-        <p class="rule">Press <svg data-i="stage" data-s="12"></svg> on a source to take the stage.</p>
-        <ul class="srcs">
-          <li class="src on"><img class="thumb" data-cover alt=""><span class="txt"><b>Spotify</b><span class="muted trunc">Bo · <span data-song-title>Amber Hours</span></span></span><span class="chip chip-you">On stage</span></li>
-          <li class="src"><span class="ic"><svg data-i="system"></svg></span><span class="txt"><b>Everything</b><span class="muted">Cy</span></span><button class="icon-btn" aria-label="Solo"><svg data-i="solo"></svg></button><button class="icon-btn" aria-label="Put on stage"><svg data-i="stage"></svg></button></li>
-          <li class="src"><span class="ic"><svg data-i="apps"></svg></span><span class="txt"><b>Firefox</b><span class="muted">Ari (you)</span></span><button class="icon-btn" aria-label="Put on stage"><svg data-i="stage"></svg></button></li>
-          <li class="src"><span class="ic"><svg data-i="file"></svg></span><span class="txt"><b>Your queue</b><span class="muted">2 tracks</span></span><button class="icon-btn" aria-label="Put on stage"><svg data-i="stage"></svg></button></li>
-        </ul>
-      </aside>
-      <main class="center">
-        <section class="card stage" data-state="playing" aria-label="Stage">
+    <main class="main">
+      <section class="card stage" data-state="playing" aria-label="Stage">
           <div class="top">
             <h2 class="card-title">Stage</h2>
             <span class="listen"><span class="muted">Listen</span><span class="seg" role="group"><button aria-pressed="true">Stage</button><button>Solo</button><button>Mix</button></span></span>
@@ -571,26 +577,28 @@ input[type=file].hidden { position: absolute; width: 1px; height: 1px; opacity: 
             </span>
           </div>
         </section>
-        <div class="queue-line">
-          <label class="input paste"><svg data-i="link" data-s="14"></svg><input placeholder="Paste a link to a song, or drop files here" aria-label="Paste a link"></label>
-          <button class="btn btn-sm"><svg data-i="library" data-s="14"></svg>Library</button>
-          <button class="btn btn-sm btn-primary"><svg data-i="plus" data-s="14"></svg>Add files</button>
-        </div>
-        <ol class="queue" aria-label="Queued tracks">
-          <li class="current"><span class="n num">1</span><span class="text"><b class="trunc">Paper Moons (demo).flac</b><span class="muted">Dee</span></span><span class="chip chip-you">Next</span><span class="num muted dur">3:34</span><button class="icon-btn" aria-label="Loop"><svg data-i="repeat"></svg></button><button class="icon-btn" aria-label="Remove"><svg data-i="trash"></svg></button></li>
+      <div class="qbar">
+        <label class="input paste"><svg data-i="link" data-s="14"></svg><input placeholder="Paste a link to a song, or drop files here" aria-label="Paste a link"></label>
+        <button class="btn btn-sm qdrop" aria-expanded="false"><svg data-i="file" data-s="14"></svg>Queue <span class="num">3</span><svg data-i="chevron" data-s="14"></svg></button>
+        <button class="icon-btn" aria-label="Library"><svg data-i="library"></svg></button>
+        <button class="btn btn-sm btn-primary"><svg data-i="plus" data-s="14"></svg>Add files</button>
+        <ol class="qlist" aria-label="Queued tracks">
+          <li class="next"><span class="n num">1</span><span class="text"><b class="trunc">Paper Moons (demo).flac</b><span class="muted">Dee</span></span><span class="chip chip-you">Next</span><span class="num muted dur">3:34</span><button class="icon-btn" aria-label="Loop"><svg data-i="repeat"></svg></button><button class="icon-btn" aria-label="Remove"><svg data-i="trash"></svg></button></li>
           <li><span class="n num">2</span><span class="text"><b class="trunc">Window Seat.mp3</b><span class="muted">Ari (you)</span></span><span class="chip"><svg data-i="repeat" data-s="11"></svg>×2</span><span class="num muted dur">3:07</span><button class="icon-btn" aria-label="Loop"><svg data-i="repeat"></svg></button><button class="icon-btn" aria-label="Remove"><svg data-i="trash"></svg></button></li>
           <li><span class="n num">3</span><span class="text"><b class="trunc">Slow Bloom.ogg</b><span class="muted">Cy</span></span><span class="num muted dur">4:11</span><button class="icon-btn" aria-label="Loop"><svg data-i="repeat"></svg></button><button class="icon-btn" aria-label="Remove"><svg data-i="trash"></svg></button></li>
         </ol>
-      </main>
-      <aside class="card audio" aria-label="Your audio">
-        <div class="top"><h2 class="card-title">Your audio</h2><button class="btn btn-primary btn-sm"><svg data-i="upload" data-s="14"></svg>Share</button></div>
-        <div class="share" data-state="live">
-          <div class="row"><span class="muted"><svg data-i="apps"></svg></span><span class="info"><span class="label">Firefox</span><span class="live"><i class="dot live"></i>Live</span><span class="held">Firefox paused while Bo is on stage</span></span><button class="btn btn-sm btn-danger"><svg data-i="stop" data-s="12"></svg>Stop</button></div>
-          <label class="showline"><input type="checkbox" checked>Show what's playing</label>
-          <label class="handoff">When someone else takes the stage<select class="input"><option>Pause my player</option></select></label>
-        </div>
-      </aside>
-    </div>
+      </div>
+      <section class="card ready" aria-label="Ready to play">
+        <div class="head"><h2 class="card-title">Ready to play</h2><span class="muted num">4</span></div>
+        <ul class="cards">
+          <li class="scard on"><span class="who"><span data-face="1"></span>Bo · Spotify<span class="tag">On stage</span></span><span class="row"><img class="thumb" data-cover alt=""><span class="txt"><b data-song-title>Amber Hours</b><span data-song-artist>The Slow Lanterns</span></span></span></li>
+          <li class="scard"><span class="who"><span data-face="2"></span>Cy · Everything<span class="tag"><i class="dot live"></i>Live</span></span><span class="row"><span class="ic"><svg data-i="system"></svg></span><span class="txt"><b>Everything on Cy's PC</b><span>No song shown</span></span><button class="icon-btn" aria-label="Put on stage"><svg data-i="stage"></svg></button></span></li>
+          <li class="scard"><span class="who"><span data-face="3"></span>Dee · Queue</span><span class="row"><span class="ic"><svg data-i="file"></svg></span><span class="txt"><b>Paper Moons (demo)</b><span>3 songs · 10:52</span></span><button class="icon-btn" aria-label="Put on stage"><svg data-i="stage"></svg></button></span>
+            <ol class="more"><li><span class="n num">2</span>Window Seat<span class="d num">3:07</span></li><li><span class="n num">3</span>Slow Bloom<span class="d num">4:11</span></li></ol></li>
+          <li class="scard"><span class="who"><span data-face="0"></span>Ari (you) · Firefox<span class="tag"><i class="dot live"></i>Live</span></span><span class="row"><img class="thumb" data-cover-of="fern" alt=""><span class="txt"><b>Understory</b><span>Moss &amp; Static</span></span><button class="icon-btn" aria-label="Put on stage"><svg data-i="stage"></svg></button></span></li>
+        </ul>
+      </section>
+    </main>
   </div>
   <footer class="status num"><span class="item"><i class="dot live"></i>Hosting</span><span class="item">In <b>100</b> pkt/s</span><span class="item">Out <b>100</b> pkt/s</span><span class="item">Underruns <b>0</b></span><span class="item">Host drops <b>0</b></span></footer>
 </div>
@@ -612,6 +620,7 @@ input[type=file].hidden { position: absolute; width: 1px; height: 1px; opacity: 
       <button data-v="off">Silent</button><button data-v="demo">Demo beat</button><label class="pick">Your song…<input type="file" accept="audio/*" class="hidden" id="songfile"></label></div></div>
     <div class="grp"><div class="lab">Background reacts to the music <kbd>R</kbd></div><div class="opts" data-key="react">
       <button data-v="off">No</button><button data-v="on">A little</button></div></div>
+    <div class="grp"><div class="lab">Queue list (Q)</div><div class="opts" data-key="qopen"><button data-v="off">Closed</button><button data-v="on">Open</button></div></div>
     <div class="grp"><div class="lab">Drift updates</div><div class="opts" data-key="fps">
       <button data-v="60">Every frame</button><button data-v="12">12 a second</button><button data-v="6">6 a second</button></div></div>
     <p class="note" id="note"></p>
@@ -801,7 +810,7 @@ const ICONS = {
   trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13", speaker: "M4 9v6h4l5 4V5L8 9z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",
   plus: "M12 5v14 M5 12h14", repeat: "M17 2l4 4-4 4 M3 11V9a3 3 0 0 1 3-3h15 M7 22l-4-4 4-4 M21 13v2a3 3 0 0 1-3 3H3",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7 M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
-  library: "M5 4v16 M9.5 4v16 M14 4v16 M17.5 5.5l3.5 14",
+  library: "M5 4v16 M9.5 4v16 M14 4v16 M17.5 5.5l3.5 14", chevron: "M6 9l6 6 6-6", modes: "M4 6h16 M4 12h11 M4 18h6",
   gear: "M10 4.7L10.4 2.1L13.6 2.1L14 4.7L15.8 5.4L17.9 3.9L20.1 6.1L18.6 8.2L19.3 10L21.9 10.4L21.9 13.6L19.3 14L18.6 15.8L20.1 17.9L17.9 20.1L15.8 18.6L14 19.3L13.6 21.9L10.4 21.9L10 19.3L8.2 18.6L6.1 20.1L3.9 17.9L5.4 15.8L4.7 14L2.1 13.6L2.1 10.4L4.7 10L5.4 8.2L3.9 6.1L6.1 3.9L8.2 5.4z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
 };
 for (const el of document.querySelectorAll("svg[data-i]")) {
@@ -1054,6 +1063,11 @@ function lookTokens(g, theme, look, surface) {
 
 // ---------- Covers ----------
 const COVERS = moshCovers();
+for (const img of document.querySelectorAll("[data-cover-of]")) img.src = COVERS.find((c) => c.id === img.dataset.coverOf)?.url ?? "";
+// Members' faces: four in the header's people button, one on each source card.
+const face = (i, size, cls = "") => (ALIENS[i] || "").replace(/width="32" height="32"/, `width="${size}" height="${size}"${cls ? ` class="${cls}"` : ""}`);
+for (const el of document.querySelectorAll("[data-faces]")) el.innerHTML = [0, 1, 2, 3].map((i) => face(i, 22)).join("");
+for (const el of document.querySelectorAll("[data-face]")) el.outerHTML = face(+el.dataset.face, 16, "face");
 const sample = (img, n) => {
   const c = document.createElement("canvas"); c.width = c.height = n;
   const x = c.getContext("2d", { willReadFrequently: true });
@@ -1073,7 +1087,7 @@ function loadCover(entry) {
 }
 
 // ---------- State ----------
-const state = { look: "drift", surface: "open", cover: "amber", theme: "dark", motion: "full", music: "demo", react: "on", fps: "12", paint: "canvas" };
+const state = { look: "drift", surface: "open", cover: "amber", theme: "dark", motion: "full", music: "demo", react: "on", fps: "12", paint: "canvas", qopen: "off" };
 const custom = [];
 const allCovers = () => [...COVERS, ...custom];
 const root = document.documentElement;
@@ -1084,13 +1098,14 @@ async function apply() {
   const entry = allCovers().find((c) => c.id === state.cover) ?? null;
   current = await loadCover(entry);
   root.dataset.theme = state.theme; root.dataset.motion = state.motion;
-  root.dataset.look = state.look; root.dataset.surface = state.surface; root.dataset.paint = state.paint;
+  root.dataset.look = state.look; root.dataset.surface = state.surface; root.dataset.paint = state.paint; root.dataset.qopen = state.qopen;
+  document.querySelector(".qdrop").setAttribute("aria-expanded", String(state.qopen === "on"));
   // Clear the tokens of the last look.
   for (const k of [...root.style]) if (k.startsWith("--")) root.style.removeProperty(k);
   delete root.dataset.mood; delete root.dataset.ground;
   for (const img of document.querySelectorAll("[data-cover]")) { img.src = current?.url ?? ""; img.style.visibility = current ? "" : "hidden"; }
   document.querySelector(".stage").classList.toggle("no-art", !current);
-  document.querySelector(".src.on .thumb").style.display = current ? "" : "none";
+  document.querySelector(".scard.on .thumb").style.display = current ? "" : "none";
   for (const el of document.querySelectorAll("[data-song-title]")) el.textContent = current?.title ?? (entry ? entry.title : "Something without a cover");
   for (const el of document.querySelectorAll("[data-song-artist]")) el.textContent = current?.artist ?? "Unknown artist";
   const report = document.getElementById("readout");
@@ -1321,10 +1336,10 @@ document.getElementById("songfile").addEventListener("change", (e) => {
 
 // ---------- Saucers (placeholders) ----------
 const SAUCERS = [
-  { name: "Ari", alien: 0, path: [[3, 70], [8, 46], [4, 26], [9, 60]], dur: 41 },
-  { name: "Bo", alien: 1, path: [[88, 66], [91, 42], [87, 80], [90, 56]], dur: 37, say: "this one is so good" },
-  { name: "Cy", alien: 2, path: [[30, 84], [48, 88], [62, 83], [44, 86]], dur: 47 },
-  { name: "Dee", alien: 3, path: [[70, 76], [84, 86], [76, 70], [86, 78]], dur: 53 },
+  { name: "Ari", alien: 0, path: [[4, 62], [9, 40], [5, 24], [10, 70]], dur: 41 },
+  { name: "Bo", alien: 1, path: [[86, 58], [90, 36], [85, 74], [89, 50]], dur: 37, say: "this one is so good" },
+  { name: "Cy", alien: 2, path: [[28, 86], [44, 88], [60, 85], [40, 87]], dur: 47 },
+  { name: "Dee", alien: 3, path: [[12, 84], [6, 76], [86, 86], [78, 84]], dur: 53 },
 ];
 const sh = document.getElementById("saucers");
 SAUCERS.forEach((s, i) => {
@@ -1375,6 +1390,7 @@ addEventListener("keydown", (e) => {
   else if (e.key === "s") state.surface = state.surface === "open" ? "glass" : "open";
   else if (e.key === "m") state.music = state.music === "off" ? "demo" : "off";
   else if (e.key === "r") state.react = state.react === "on" ? "off" : "on";
+  else if (e.key === "q") state.qopen = state.qopen === "on" ? "off" : "on";
   else if (e.key === "h") return document.getElementById("proto").classList.toggle("min");
   else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
     const ids = [...allCovers().map((c) => c.id), "none"], i = ids.indexOf(state.cover);
