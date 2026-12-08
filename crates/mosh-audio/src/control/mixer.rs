@@ -18,8 +18,11 @@ pub trait Mixer {
     /// Sets the mute of each stream.
     fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError>;
     /// The streams among `streams` that `apps` picks, AudioMosh's own left out: by default those
-    /// the capture picks.
-    fn pick(&self, streams: &[AppInfo], apps: &[AppMatch], own_pid: u32) -> Vec<u32> {
+    /// the capture picks. `ours` are the streams the mute holds. A platform whose stream ids are
+    /// never reused may keep those too, so a stream of a process the shared app started is still
+    /// unmuted after the app itself quit. PipeWire reuses node ids, so Linux does not.
+    fn pick(&self, streams: &[AppInfo], apps: &[AppMatch], ours: &[u32], own_pid: u32) -> Vec<u32> {
+        let _ = ours;
         selected(streams, &CaptureTarget::Apps(apps.to_vec()), own_pid)
     }
 }
@@ -28,11 +31,12 @@ pub trait Mixer {
 fn streams_of(
     mixer: &impl Mixer,
     apps: &[AppMatch],
+    ours: &[u32],
     own_pid: u32,
 ) -> Result<Vec<(u32, bool)>, ControlError> {
     let streams = mixer.streams()?;
     let infos: Vec<AppInfo> = streams.iter().map(|(a, _)| a.clone()).collect();
-    let picked = mixer.pick(&infos, apps, own_pid);
+    let picked = mixer.pick(&infos, apps, ours, own_pid);
     Ok(streams
         .into_iter()
         .filter(|(a, _)| picked.contains(&a.node))
@@ -49,7 +53,7 @@ pub fn mute(
     own_pid: u32,
     record: &mut dyn FnMut(&Muted) -> bool,
 ) -> Result<Muted, ControlError> {
-    let streams = streams_of(mixer, apps, own_pid)?;
+    let streams = streams_of(mixer, apps, &[], own_pid)?;
     let (theirs, ours): (Vec<_>, Vec<_>) = streams.into_iter().partition(|(_, muted)| *muted);
     let muted = Muted {
         apps: apps.to_vec(),
@@ -69,7 +73,7 @@ pub fn mute(
 /// WirePlumber gives a new stream the app's stored mute. Returns false when the user unmuted one
 /// of ours: the hand-off then unmutes the rest.
 pub fn check(mixer: &impl Mixer, muted: &mut Muted, own_pid: u32) -> Result<bool, ControlError> {
-    let streams = streams_of(mixer, &muted.apps, own_pid)?;
+    let streams = streams_of(mixer, &muted.apps, &muted.ours, own_pid)?;
     let live: Vec<u32> = streams.iter().map(|(n, _)| *n).collect();
     muted.ours.retain(|n| live.contains(n));
     muted.theirs.retain(|n| live.contains(n));
@@ -94,7 +98,7 @@ pub fn check(mixer: &impl Mixer, muted: &mut Muted, own_pid: u32) -> Result<bool
 /// streams the apps have now: with none, WirePlumber may still hold the stored mute, and only the
 /// app's next stream can be unmuted.
 pub fn unmute(mixer: &impl Mixer, muted: &Muted, own_pid: u32) -> Result<usize, ControlError> {
-    let streams = streams_of(mixer, &muted.apps, own_pid)?;
+    let streams = streams_of(mixer, &muted.apps, &muted.ours, own_pid)?;
     let changes: Vec<(u32, bool)> = streams
         .iter()
         .filter(|(n, m)| *m && !muted.theirs.contains(n))
@@ -114,6 +118,10 @@ mod tests {
     struct Fake {
         streams: RefCell<Vec<(AppInfo, bool)>>,
         changes: RefCell<Vec<(u32, bool)>>,
+        /// Keeps the streams a mute holds, as Windows does.
+        keeps: bool,
+        /// A stream whose change fails, after the others are made.
+        fails: Option<u32>,
     }
 
     fn app(node: u32, name: &str, pid: u32) -> AppInfo {
@@ -157,10 +165,36 @@ mod tests {
         }
         fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
             for &(n, m) in changes {
+                if self.fails == Some(n) {
+                    continue;
+                }
                 self.changes.borrow_mut().push((n, m));
                 self.set(n, m);
             }
-            Ok(())
+            match self.fails {
+                Some(n) if changes.iter().any(|c| c.0 == n) => {
+                    Err(ControlError::Backend("refused".into()))
+                }
+                _ => Ok(()),
+            }
+        }
+        fn pick(
+            &self,
+            streams: &[AppInfo],
+            apps: &[AppMatch],
+            ours: &[u32],
+            own_pid: u32,
+        ) -> Vec<u32> {
+            let mut picked = selected(streams, &CaptureTarget::Apps(apps.to_vec()), own_pid);
+            if self.keeps {
+                let kept: Vec<u32> = ours
+                    .iter()
+                    .filter(|n| !picked.contains(n))
+                    .copied()
+                    .collect();
+                picked.extend(kept);
+            }
+            picked
         }
     }
 
@@ -248,5 +282,68 @@ mod tests {
         };
         assert_eq!(unmute(&m, &muted, OWN).unwrap(), 0);
         assert!(m.changes.borrow().is_empty());
+    }
+
+    /// Windows: each audio session is a stream, and an app can have several, one per device.
+    #[test]
+    fn a_session_the_app_opens_on_another_device_is_muted_at_the_next_check() {
+        let f = Fake::with(&[(1, "Spotify", false)]);
+        let mut m = mute(&f, &spotify(), OWN, &mut |_| true).unwrap();
+        f.streams.borrow_mut().push((app(2, "Spotify", 1), false));
+        assert!(
+            check(&f, &mut m, OWN).unwrap(),
+            "a new session is not the user's unmute"
+        );
+        assert!(f.muted(2));
+        assert_eq!(m.ours, [1, 2]);
+        assert_eq!(unmute(&f, &m, OWN).unwrap(), 2);
+        assert!(!f.muted(1) && !f.muted(2));
+    }
+
+    #[test]
+    fn a_mute_that_failed_on_one_stream_is_undone_on_the_others() {
+        let f = Fake {
+            fails: Some(2),
+            ..Fake::with(&[(1, "Spotify", false), (2, "Spotify", false)])
+        };
+        let mut planned = None;
+        assert!(
+            mute(&f, &spotify(), OWN, &mut |m| {
+                planned = Some(m.clone());
+                true
+            })
+            .is_err()
+        );
+        assert!(f.muted(1), "the other stream was muted before the failure");
+        // Repair after a restart knows only the apps, and finds the muted one.
+        let left = Muted {
+            ours: vec![],
+            theirs: vec![],
+            ..planned.unwrap()
+        };
+        assert_eq!(unmute(&f, &left, OWN).unwrap(), 2);
+        assert!(!f.muted(1));
+    }
+
+    #[test]
+    fn a_platform_that_keeps_its_ids_unmutes_a_stream_its_apps_no_longer_pick() {
+        // A launcher's game: picked through the launcher's tree, which has gone.
+        for keeps in [true, false] {
+            let f = Fake {
+                keeps,
+                ..Fake::with(&[(2, "Launcher", false)])
+            };
+            let m = mute(&f, &[AppMatch::Name("Launcher".into())], OWN, &mut |_| true).unwrap();
+            assert_eq!(m.ours, [2]);
+            f.streams.borrow_mut()[0].0 = app(2, "Game", 2);
+            let seen = unmute(&f, &m, OWN).unwrap();
+            if keeps {
+                assert_eq!(seen, 1);
+                assert!(!f.muted(2));
+            } else {
+                assert_eq!(seen, 0, "left to repair, as on Linux");
+                assert!(f.muted(2));
+            }
+        }
     }
 }

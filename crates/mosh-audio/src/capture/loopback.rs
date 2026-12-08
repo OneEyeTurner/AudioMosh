@@ -160,6 +160,24 @@ impl Mixer {
     }
 }
 
+/// The audio sessions among `sessions`, each a stream with its process's pid, whose process is in
+/// `pids`, and those of `keep` still listed.
+pub fn sessions_in(sessions: &[AppInfo], pids: &[u32], keep: &[u32]) -> Vec<u32> {
+    sessions
+        .iter()
+        .filter(|s| s.pid.is_some_and(|p| pids.contains(&p)) || keep.contains(&s.node))
+        .map(|s| s.node)
+        .collect()
+}
+
+/// An audio session's id for the stage hand-off: FNV-1a of its instance identifier, which names
+/// one session of one process on one device, so an id is not reused within a run.
+pub fn session_id(instance: &str) -> u32 {
+    instance.bytes().fold(0x811c_9dc5, |h: u32, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +387,34 @@ mod tests {
     #[should_panic(expected = "whole stereo frames")]
     fn half_a_frame_is_refused() {
         Mixer::new(1).push(0, &[1.0], 0);
+    }
+
+    #[test]
+    fn a_tree_picks_every_session_of_its_processes_and_keeps_those_held() {
+        let session = |node, pid| AppInfo {
+            node,
+            name: format!("pid {pid}"),
+            node_name: String::new(),
+            binary: None,
+            pid: Some(pid),
+        };
+        let sessions = [
+            session(10, 1),
+            session(11, 1),
+            session(20, 2),
+            session(30, 3),
+        ];
+        assert_eq!(sessions_in(&sessions, &[1], &[]), [10, 11]);
+        assert_eq!(sessions_in(&sessions, &[1], &[30, 99]), [10, 11, 30]);
+        assert!(sessions_in(&sessions, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_session_id_is_fnv_1a_of_its_instance_identifier() {
+        assert_eq!(session_id(""), 0x811c_9dc5);
+        assert_eq!(session_id("a"), 0xe40c_292c);
+        let a = r"{0.0.0.00000000}.{guid-a}|\Device\HarddiskVolume3\Spotify.exe%b{x}|1%b4242";
+        let b = r"{0.0.0.00000000}.{guid-b}|\Device\HarddiskVolume3\Spotify.exe%b{x}|1%b4242";
+        assert_ne!(session_id(a), session_id(b), "one app on two devices");
     }
 }

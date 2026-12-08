@@ -141,10 +141,12 @@ pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
     Ok(media::check(&Scripts, paused))
 }
 
-/// The taps of the app shares that run, one stream each. `pick` reads what `streams` listed.
+/// The taps of the app shares that run, one stream each. `pick` reads what `streams` listed, and
+/// `set_mute` touches only taps of the apps `pick` was asked for.
 #[derive(Default)]
 struct Taps {
     listed: RefCell<Vec<capture::macos::LiveTap>>,
+    apps: RefCell<Vec<AppMatch>>,
 }
 
 impl Mixer for Taps {
@@ -168,12 +170,13 @@ impl Mixer for Taps {
     }
 
     fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
-        capture::macos::set_taps_muted(changes).map_err(backend)
+        capture::macos::set_taps_muted(&self.apps.borrow(), changes).map_err(backend)
     }
 
     /// A share's tap, found by the matches the share was opened with: the hand-off's target is
     /// made from the same capture target.
-    fn pick(&self, _: &[AppInfo], apps: &[AppMatch], _: u32) -> Vec<u32> {
+    fn pick(&self, _: &[AppInfo], apps: &[AppMatch], _: &[u32], _: u32) -> Vec<u32> {
+        *self.apps.borrow_mut() = apps.to_vec();
         self.listed
             .borrow()
             .iter()

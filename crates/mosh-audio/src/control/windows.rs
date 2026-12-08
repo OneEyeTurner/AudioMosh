@@ -12,6 +12,7 @@
 //! it as on Linux. All the unsafe code of Windows control is in this file.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
@@ -244,9 +245,16 @@ impl Players for Smtc {
         // Each one is asked, so one that fails does not leave the rest as they were.
         let results: Vec<_> = picked
             .iter()
-            .map(|&i| send(&sessions[i].0, call))
+            .map(|&i| (i, send(&sessions[i].0, call)))
             .collect();
-        results.into_iter().collect()
+        if call == Call::Pause && results.iter().any(|(_, r)| r.is_err()) {
+            // The app plays on, so the pause fails and nothing records the sessions that did
+            // pause: play them again rather than leave them paused for good.
+            for (i, _) in results.iter().filter(|(_, r)| r.is_ok()) {
+                let _ = send(&sessions[*i].0, Call::Play);
+            }
+        }
+        results.into_iter().try_for_each(|(_, r)| r)
     }
 }
 
@@ -293,6 +301,8 @@ pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
 
 /// One app audio session, as the mixer needs it.
 struct Entry {
+    /// [`loopback::session_id`] of the session's instance identifier.
+    id: u32,
     pid: u32,
     name: String,
     muted: bool,
@@ -343,7 +353,9 @@ fn entry(list: &IAudioSessionEnumerator, i: i32) -> Option<Entry> {
             return None;
         }
         let volume: ISimpleAudioVolume = control.cast().ok()?;
+        let instance = capture::windows::take_string(control2.GetSessionInstanceIdentifier().ok()?);
         Some(Entry {
+            id: loopback::session_id(&instance),
             pid: control2.GetProcessId().ok()?,
             name: capture::windows::take_string(control.GetDisplayName().ok()?),
             muted: volume.GetMute().ok()?.as_bool(),
@@ -359,26 +371,27 @@ struct Audio {
 }
 
 impl Mixer for Audio {
-    /// One stream per process, named as the capture names it. A process counts as muted when
-    /// each of its sessions is.
+    /// One stream per audio session, named as the capture names its process. An app has one
+    /// session per output device it plays on, and each is muted or not on its own.
     fn streams(&self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
         let entries = audio_sessions()?;
-        let sessions: Vec<loopback::Session> = entries
+        let own = std::process::id();
+        let mut paths = HashMap::new();
+        let streams = entries
             .iter()
-            .map(|e| loopback::Session {
-                pid: e.pid,
-                display_name: e.name.clone(),
-                exe: capture::windows::image_path(e.pid),
-            })
-            .collect();
-        let streams = loopback::apps(&sessions, std::process::id())
-            .into_iter()
-            .map(|app| {
-                let muted = entries
-                    .iter()
-                    .filter(|e| e.pid == app.node)
-                    .all(|e| e.muted);
-                (app, muted)
+            .filter_map(|e| {
+                let exe = paths
+                    .entry(e.pid)
+                    .or_insert_with(|| capture::windows::image_path(e.pid))
+                    .clone();
+                let session = loopback::Session {
+                    pid: e.pid,
+                    display_name: e.name.clone(),
+                    exe,
+                };
+                let mut info = loopback::apps(std::slice::from_ref(&session), own).pop()?;
+                info.node = e.id;
+                Some((info, e.muted))
             })
             .collect();
         *self.entries.borrow_mut() = entries;
@@ -388,8 +401,8 @@ impl Mixer for Audio {
     fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
         let entries = self.entries.borrow();
         let mut failed = None;
-        for &(pid, mute) in changes {
-            for e in entries.iter().filter(|e| e.pid == pid && e.muted != mute) {
+        for &(id, mute) in changes {
+            for e in entries.iter().filter(|e| e.id == id && e.muted != mute) {
                 // SAFETY: `volume` is a live interface from this thread's COM, and `CONTEXT`
                 // outlives the call.
                 if let Err(err) = unsafe { e.volume.SetMute(mute, &CONTEXT) } {
@@ -400,15 +413,22 @@ impl Mixer for Audio {
         failed.map_or(Ok(()), Err)
     }
 
-    /// The shared apps' processes and those they started, as the capture hears them.
-    fn pick(&self, streams: &[AppInfo], apps: &[AppMatch], own_pid: u32) -> Vec<u32> {
+    /// The sessions of the shared apps' processes and of those they started, as the capture
+    /// hears them, and the sessions this mute holds: a session's id is never reused, so a game
+    /// whose launcher quit is still unmuted.
+    fn pick(&self, streams: &[AppInfo], apps: &[AppMatch], ours: &[u32], own_pid: u32) -> Vec<u32> {
         let picked = selected(streams, &CaptureTarget::Apps(apps.to_vec()), own_pid);
-        let Ok(parents) = capture::windows::parents() else {
-            return picked;
-        };
-        let roots = loopback::roots(&picked, &parents, own_pid);
-        let pids: Vec<u32> = streams.iter().map(|a| a.node).collect();
-        loopback::in_trees(&pids, &roots, &parents, own_pid)
+        let mut pids: Vec<u32> = streams
+            .iter()
+            .filter(|s| picked.contains(&s.node))
+            .filter_map(|s| s.pid)
+            .collect();
+        if let Ok(parents) = capture::windows::parents() {
+            let roots = loopback::roots(&pids, &parents, own_pid);
+            let all: Vec<u32> = streams.iter().filter_map(|s| s.pid).collect();
+            pids = loopback::in_trees(&all, &roots, &parents, own_pid);
+        }
+        loopback::sessions_in(streams, &pids, ours)
     }
 }
 

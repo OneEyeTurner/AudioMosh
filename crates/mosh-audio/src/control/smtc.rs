@@ -80,8 +80,10 @@ impl Call {
     }
 }
 
-/// The sessions, by index, that `call` acts on: a pause each that plays, a play each that is
-/// paused, a toggle or a skip the first that plays, else the first that is paused, else the first.
+/// The sessions, by index, that `call` acts on: a pause each that plays; a play the first that is
+/// paused, never more, since SMTC names no session and a resume could not tell the ones AudioMosh
+/// paused from those the user did; a toggle or a skip the first that plays, else the first that is
+/// paused, else the first.
 pub fn acts_on(call: Call, states: &[Option<Status>]) -> Vec<usize> {
     let each = |want: Status| -> Vec<usize> {
         (0..states.len())
@@ -90,7 +92,11 @@ pub fn acts_on(call: Call, states: &[Option<Status>]) -> Vec<usize> {
     };
     match call {
         Call::Pause => each(Status::Playing),
-        Call::Play => each(Status::Paused),
+        Call::Play => states
+            .iter()
+            .position(|s| *s == Some(Status::Paused))
+            .into_iter()
+            .collect(),
         Call::PlayPause | Call::Next | Call::Previous => {
             let first = |want: Status| states.iter().position(|s| *s == Some(want));
             first(Status::Playing)
@@ -199,6 +205,11 @@ mod tests {
         ];
         assert_eq!(acts_on(Call::Pause, &states), [1, 3]);
         assert_eq!(acts_on(Call::Play, &states), [0]);
+        assert_eq!(
+            acts_on(Call::Play, &[Some(Playing), Some(Paused), Some(Paused)]),
+            [1],
+            "one paused tab, not every tab the user paused too"
+        );
         assert_eq!(acts_on(Call::Next, &states), [1], "the one that plays");
         assert_eq!(acts_on(Call::PlayPause, &states), [1]);
         assert_eq!(Call::of_method("PlayPause"), Some(Call::PlayPause));

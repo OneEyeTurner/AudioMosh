@@ -183,11 +183,12 @@ pub fn taps() -> Vec<LiveTap> {
         .collect()
 }
 
-/// Sets the mute of each listed tap that still runs. A tap that stopped took its mute with it.
-pub fn set_taps_muted(changes: &[(u32, bool)]) -> Result<(), CaptureError> {
+/// Sets the mute of each listed tap of `apps` that still runs. A tap that stopped took its mute
+/// with it, and a tap the HAL gave its id since belongs to another share, so neither is touched.
+pub fn set_taps_muted(apps: &[AppMatch], changes: &[(u32, bool)]) -> Result<(), CaptureError> {
     let mut live = live();
     for &(id, muted) in changes {
-        if let Some(l) = live.iter_mut().find(|l| l.tap.id() == id) {
+        if let Some(l) = live.iter_mut().find(|l| l.tap.id() == id && l.apps == apps) {
             l.tap
                 .set_muted(muted)
                 .map_err(|s| hal::error("muting the shared app", s))?;
