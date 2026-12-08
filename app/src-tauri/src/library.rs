@@ -309,7 +309,7 @@ struct Inner {
 
 struct Shared {
     /// None when changes cannot be saved: no data folder, or an index that could not be read or
-    /// moved aside, which a save would overwrite.
+    /// kept aside, which a save would overwrite.
     index: Option<PathBuf>,
     /// Where kept downloads go. None whenever `index` is None, so no file is kept that the index
     /// cannot name.
@@ -975,13 +975,23 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
         Some(p) => (p.entries, Some(p.dropped)),
         None => (Vec::new(), None),
     };
+    // Saving would drop what did not read, so the file is kept aside first: moved when none of
+    // it read, copied when some did. What read is then written over the index, and until that
+    // write succeeds the next start finds the index as it was.
     let backup = backup_path(&path, now_secs);
-    if let Err(e) = std::fs::rename(&path, &backup) {
+    let aside = match lost {
+        Some(_) => std::fs::copy(&path, &backup).map(|_| {
+            let _ =
+                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
+        }),
+        None => std::fs::rename(&path, &backup),
+    };
+    if let Err(e) = aside {
         return (
             None,
             entries,
             Some(format!(
-                "AudioMosh could not read part of its library or move it aside ({}), so it keeps no downloads and forgets changes when it closes.",
+                "AudioMosh could not read part of its library or keep it aside ({}), so it keeps no downloads and forgets changes when it closes.",
                 e.kind()
             )),
         );
@@ -989,9 +999,6 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
     let kept = file_name(&backup);
     let notice = match lost {
         Some(n) => {
-            // Write back what read, so the next start finds a clean index.
-            let _ =
-                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
             let songs = if n == 1 { "1 song" } else { "some songs" };
             format!(
                 "AudioMosh could not read {songs} in your library. The old file was kept as {kept}."
