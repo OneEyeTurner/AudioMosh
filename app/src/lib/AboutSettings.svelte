@@ -64,7 +64,7 @@
 
 {#if confirming}
   <div class="confirm" role="group" aria-labelledby="settings-reset-q">
-    <p id="settings-reset-q">Put every setting back to its default? This includes your name, audio defaults and appearance.</p>
+    <p id="settings-reset-q">Put every setting back to its default? This includes your name, audio defaults and appearance, and you get a new random alien.</p>
     <div class="actions">
       <button type="button" class="btn btn-sm btn-danger solid" data-testid="settings-reset-confirm" disabled={resetting} onclick={() => void settle(true)}>
         {resetting ? "Resetting…" : "Reset"}

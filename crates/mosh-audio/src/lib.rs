@@ -6,8 +6,12 @@ pub mod control;
 pub mod effects;
 pub mod file;
 pub mod levels;
+#[cfg(target_os = "macos")]
+pub mod main_loop;
 pub mod playback;
 pub mod playing;
 pub mod receive;
 mod resample;
 pub mod send;
+#[cfg(target_os = "windows")]
+mod winrt;

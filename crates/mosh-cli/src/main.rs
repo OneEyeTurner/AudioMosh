@@ -16,6 +16,7 @@ use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
 use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
+use mosh_core::love::{self, Play};
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::playing::{self, Watcher};
@@ -23,9 +24,22 @@ use mosh_engine::{
     Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
 };
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match cli().await {
+/// AppKit sees players start only on the main run loop, so on macOS the CLI runs beside it.
+#[cfg(target_os = "macos")]
+fn main() -> ExitCode {
+    mosh_audio::main_loop::run_beside(start)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() -> ExitCode {
+    start()
+}
+
+fn start() -> ExitCode {
+    let result = tokio::runtime::Runtime::new()
+        .context("starting the runtime")
+        .and_then(|runtime| runtime.block_on(cli()));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {}", report(&e));
@@ -180,6 +194,39 @@ fn describe(s: &RoomState) -> String {
     )
 }
 
+/// An avatar option by the name serde writes for it: the variant in camelCase, as `pointyEars`.
+fn option(o: impl std::fmt::Debug) -> String {
+    let v = format!("{o:?}");
+    let mut c = v.chars();
+    c.next()
+        .map(|f| f.to_ascii_lowercase().to_string() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// Each member's alien, by option name: `aliens: "ada"=bean/three/googly/…`. A peer's alien is
+/// eight checked choices, so only the name needs escaping.
+fn describe_aliens(s: &RoomState) -> String {
+    let aliens: Vec<String> = s
+        .members
+        .values()
+        .map(|m| {
+            let a = &m.avatar;
+            let names = [
+                option(a.head),
+                option(a.eyes),
+                option(a.look),
+                option(a.mouth),
+                option(a.top),
+                option(a.extra),
+                option(a.skin),
+                option(a.backdrop),
+            ];
+            format!("\"{}\"={}", m.name.escape_debug(), names.join("/"))
+        })
+        .collect();
+    format!("aliens: {}", aliens.join(" "))
+}
+
 fn host_name(s: &RoomState) -> String {
     s.members
         .get(&s.host)
@@ -265,8 +312,16 @@ async fn run(room: Room, c: Common) -> Result<()> {
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let line = describe(&state.borrow_and_update());
+    let (line, mut aliens) = {
+        let s = state.borrow_and_update();
+        (describe(&s), describe_aliens(&s))
+    };
     eprintln!("joined as member {}: {line}", session.room().me().0);
+    eprintln!("{aliens}");
+    let mut loved = None;
+    if c.love {
+        love_new_play(session.room(), &mut loved);
+    }
     let mut sleep = std::pin::pin!(async {
         match c.duration {
             Some(d) => tokio::time::sleep(d).await,
@@ -298,6 +353,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 Some(RoomEvent::AdmitFailed { name, reason }) => {
                     eprintln!("could not admit {}: {reason}", name.escape_debug());
                 }
+                Some(RoomEvent::Loved { name, title }) => eprintln!("{name:?} loved {title:?}"),
                 Some(RoomEvent::Reconnecting) => eprintln!("Reconnecting…"),
                 Some(RoomEvent::Reconnected) => eprintln!("Reconnected."),
                 Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
@@ -307,13 +363,23 @@ async fn run(room: Room, c: Common) -> Result<()> {
             },
             r = state.changed() => {
                 if r.is_err() { break }
-                let line = describe(&state.borrow_and_update());
+                let (line, now) = {
+                    let s = state.borrow_and_update();
+                    (describe(&s), describe_aliens(&s))
+                };
                 eprintln!("{line}");
+                // Only when an alien changed, joined or left, so the log stays readable.
+                if now != aliens {
+                    eprintln!("{now}");
+                    aliens = now;
+                }
+                if c.love { love_new_play(session.room(), &mut loved) }
             }
             r = songs.changed() => {
                 if r.is_err() { break }
                 let lines = describe_songs(&songs.borrow_and_update());
                 eprintln!("{lines}");
+                if c.love { love_new_play(session.room(), &mut loved) }
             }
         }
     }
@@ -321,6 +387,21 @@ async fn run(room: Room, c: Common) -> Result<()> {
     eprintln!("leaving: {:?}", session.stats());
     session.close().await;
     outcome
+}
+
+/// With `--love`: favorites the play on stage once, when it is new and another member's.
+fn love_new_play(room: &Room, last: &mut Option<Play>) {
+    let Some(play) = room.stage_play() else {
+        return;
+    };
+    if last.replace(play) == Some(play) {
+        return;
+    }
+    let owner = love::owner(&room.state().borrow(), play);
+    if owner.is_some_and(|o| o != room.me()) {
+        room.love(play);
+        eprintln!("loved the song on stage");
+    }
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.
@@ -395,6 +476,21 @@ mod tests {
         let line = describe(&s);
         assert!(!line.contains(['\x1b', '\x07']), "{line:?}");
         assert!(line.contains("pwned"), "{line:?}");
+        let aliens = describe_aliens(&s);
+        assert!(!aliens.contains(['\x1b', '\x07']), "{aliens:?}");
+        assert!(
+            aliens.ends_with("=round/two/googly/smile/antennae/plain/lime/night"),
+            "{aliens:?}"
+        );
+    }
+
+    #[test]
+    fn aliens_print_as_the_settings_file_names_them() {
+        use mosh_core::avatar::{Skin, Top};
+        // serde's camelCase, which the app's settings and `E2E ALIEN` line use.
+        assert_eq!(option(Top::PointyEars), "pointyEars");
+        assert_eq!(option(Top::RoundEars), "roundEars");
+        assert_eq!(option(Skin::Periwinkle), "periwinkle");
     }
 
     #[test]

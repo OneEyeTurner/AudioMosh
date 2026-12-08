@@ -4,6 +4,7 @@
   import * as api from "./api";
   import { BARS, artHue, barHeights, wantLevels } from "./levels";
   import Icon from "./Icon.svelte";
+  import Avatar from "./Avatar.svelte";
   import StageBar from "./StageBar.svelte";
   import FavoriteButton from "./FavoriteButton.svelte";
   import { queueNote } from "./notice";
@@ -110,7 +111,7 @@
       {#if np && owner}
         {@const title = song?.title ?? np.title}
         <p class="title" data-testid="stage-label" title={title}><bdi>{title}</bdi></p>
-        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
+        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar avatar={owner.avatar} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
       {:else}
         <p class="title idle-text">Nothing on stage</p>
         <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
@@ -146,6 +147,7 @@
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+  .owner-alien { display: inline-block; vertical-align: -3px; margin-right: 4px; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .hint { font-size: 13px; }

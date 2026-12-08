@@ -5,8 +5,8 @@
 
 <div class="toasts" aria-live="polite" aria-atomic="false">
   {#each store.toasts as t (t.id)}
-    <div class="toast card" class:error={t.kind === "error"} data-testid="toast" role={t.kind === "error" ? "alert" : "status"}>
-      <Icon name={t.kind === "error" ? "warning" : "check"} />
+    <div class="toast card" class:error={t.kind === "error"} class:love={t.kind === "love"} data-testid="toast" data-kind={t.kind} role={t.kind === "error" ? "alert" : "status"}>
+      <Icon name={t.kind === "error" ? "warning" : t.kind === "love" ? "heart" : "check"} />
       <span class="text"><bdi>{t.text}</bdi></span>
       <button class="icon-btn" aria-label="Dismiss" onclick={() => store.dismissToast(t.id)}><Icon name="close" size={14} /></button>
     </div>
@@ -24,6 +24,7 @@
   }
   .toast.error { border-color: var(--red); }
   .toast.error > :global(svg) { color: var(--red-text); }
+  .toast.love > :global(svg) { color: var(--red-text); fill: currentColor; }
   .text { flex: 1; overflow-wrap: anywhere; padding-top: 1px; }
   @keyframes in { from { transform: translateY(8px); opacity: 0; } }
   .toast > :global(svg) { margin-top: 2px; flex: none; }
