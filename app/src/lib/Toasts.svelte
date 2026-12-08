@@ -3,18 +3,21 @@
   import Icon from "./Icon.svelte";
 
   // A toast that closes with the focus in it would drop the focus to the page. Svelte detaches it
-  // before any teardown runs, so hand the focus on before the page changes: to the stage heading
-  // after Take the stage, else to the next toast that stays, else the stage heading, else the
-  // page's first control. Moving it first also gives a sheet the button opens a place to return to.
+  // before any teardown runs, so hand the focus on before the page changes: the spotlight toast to
+  // the stage heading, any other to the next toast that stays, else the stage heading, else the
+  // first control of the page, or of the dialog the toast sits in (Settings), which holds the focus.
+  // Moving it first also gives a sheet that Take the stage opens a place to return focus to.
   $effect.pre(() => {
     const stay = new Set(store.toasts.map((t) => t.id));
     const from = document.activeElement?.closest<HTMLElement>("[data-toast-id]");
     if (!from || stay.has(Number(from.dataset.toastId))) return;
-    const stage = document.getElementById("stage-title");
+    const dialog = from.closest("dialog");
+    const stage = dialog ? null : document.getElementById("stage-title");
     const next = [...document.querySelectorAll<HTMLElement>("[data-toast-id]")]
       .find((el) => stay.has(Number(el.dataset.toastId)))
       ?.querySelector<HTMLElement>("[data-testid='toast-dismiss']");
-    const first = document.querySelector<HTMLElement>("#main-view :is(button, input, select, textarea, a[href]):not(:disabled)");
+    const first = [...(dialog ?? document.getElementById("main-view"))?.querySelectorAll<HTMLElement>(":is(button, input, select, textarea, a[href]):not(:disabled)") ?? []]
+      .find((el) => !el.closest("[data-toast-id]"));
     ((from.dataset.kind === "spotlight" ? stage : null) ?? next ?? stage ?? first)?.focus();
   });
 </script>
