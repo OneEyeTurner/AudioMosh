@@ -83,6 +83,8 @@ SHOTS=(
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-effects stage card with Nightcore on and the effects panel open"
   "C c-effects-queue queued entry with Slowed + reverb and its effects panel"
+  "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
+  "C c-queue-back a queued song takes the stage back from the share"
   "C c-youtube queue panel offering Enable YouTube links, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"

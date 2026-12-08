@@ -301,10 +301,16 @@ mod tests {
                     let Some(c) = c else { continue };
                     prop_assert_eq!(Some(c.key), s.stage);
                     prop_assert_eq!(c.volume, c.key.audible_to(me));
-                    // With a stream on stage, the bar offers Skip exactly when a Skip of the head
+                    // With the head on stage, the bar offers Skip exactly when a Skip of the head
                     // from this member is accepted and ends it. A Skip naming a gone head is
-                    // accepted too but changes nothing, so acceptance alone is not enough.
-                    let head = s.queue.first().map(|e| e.id);
+                    // accepted too but changes nothing, so acceptance alone is not enough. A live
+                    // share that keeps the stage until the head's owner publishes is not the
+                    // head, so the bar offers no Skip for it.
+                    let head = s
+                        .queue
+                        .first()
+                        .filter(|e| s.stage == Some(StreamKey { member: e.owner, source: SourceId::QUEUE }))
+                        .map(|e| e.id);
                     let mut after = s.clone();
                     let skipped = head.is_some_and(|h| {
                         apply(&mut after, me, Intent::Skip(h), now).is_ok()

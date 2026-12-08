@@ -347,6 +347,8 @@ PY
   wait_for 60 has_line "$log" READY && shot c-queue
   wait_for 60 has_line "$log" STAGE_FX && shot c-effects
   wait_for 30 has_line "$log" QUEUE_FX && shot c-effects-queue
+  wait_for 90 has_line "$log" FALLBACK && shot c-fallback
+  wait_for 30 has_line "$log" QUEUE_BACK && shot c-queue-back
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
@@ -373,6 +375,13 @@ PY
   check "C Slowed + reverb on a queued entry shows in its row" $? "$(grep '^E2E QUEUE_FX' "$log")"
   grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
   grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
+  grep -q '^E2E FALLBACK mode=queue stage=0:0 state=playing note=Queue mode: playing your audio until someone queues a song.$' "$log"
+  check "C with the queue empty, a live share holds the stage in Queue mode and the card says so" $? "$(grep '^E2E FALLBACK' "$log")"
+  grep -q '^E2E QUEUE_BACK failed=0 stage=0:255 note=none$' "$log"; check "C a queued song takes the stage back from the share" $? "$(grep '^E2E QUEUE_BACK' "$log")"
+  grep -q '^E2E SHARE_BACK stage=0:0 note=Queue mode: playing your audio until someone queues a song.$' "$log"
+  check "C the share gets the stage back when the queue empties" $? "$(grep '^E2E SHARE_BACK' "$log")"
+  grep -q '^E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"
+  check "C with nothing shared, the empty stage says what starts it" $? "$(grep '^E2E SHARE_STOPPED' "$log")"
   grep -q '^E2E YT_OFFER notice=true commands=true open=false$' "$log"
   check "C the queue panel offers Enable YouTube links, the notice and closed install commands" $? "$(grep '^E2E YT_OFFER ' "$log")"
   grep -q '^E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input$' "$log"

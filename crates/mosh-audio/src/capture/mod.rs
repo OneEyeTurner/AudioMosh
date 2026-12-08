@@ -10,7 +10,7 @@ mod convert;
 #[cfg(not(target_os = "linux"))]
 mod device;
 // Pure, so tests on every OS build it and Linux CI runs its tests.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 mod gain;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
