@@ -98,13 +98,23 @@ test("a closed PR that links nothing is removed; one whose files others link kee
   assert.equal(fs.readFileSync(path.join(dir, "pr-71/KEPT"), "utf8"), "");
 });
 
-test("an unread closed body leaves its folder and main as they are", () => {
-  const dir = tree([...gallery("pr-70/aaaaaaa"), ...gallery("main/4444444"), ...gallery("pr-72/ccccccc")]);
-  prune({ tree: dir, dest: "pr-72/ccccccc", repo: REPO, open: { 72: "" }, failed: ["70"] });
-  assert.equal(files(dir).length, 3 * GALLERY.length);
+test("an unread body prunes nothing at all, since it may link files anywhere", () => {
+  // #69 is closed with an empty KEPT, and only #70's body keeps its image alive.
+  const dir = tree([...gallery("pr-69/9999999"), ["pr-69/KEPT", ""], ...gallery("pr-70/aaaaaaa"), ...gallery("main/4444444"),
+    ...gallery("pr-72/bbbbbbb"), ...gallery("pr-72/ccccccc")]);
+  const n = files(dir).length;
+  const report = prune({ tree: dir, dest: "pr-72/ccccccc", repo: REPO, open: { 72: "" }, failed: ["70"] });
+  assert.equal(files(dir).length, n);
+  assert.deepEqual(report, ["nothing pruned: the body of #70 is unread, and may link files anywhere"]);
   // A folder with no KEPT and no body given counts as unread too.
   prune({ tree: dir, dest: "pr-72/ccccccc", repo: REPO, open: { 72: "" } });
-  assert.equal(files(dir).length, 3 * GALLERY.length);
+  assert.equal(files(dir).length, n);
+});
+
+test("an open PR with no folder, such as a fork's, keeps what its body links", () => {
+  const dir = tree([...gallery("main/4444444"), ...gallery("pr-72/ccccccc"), ["main/HISTORY", "1111111\n"]]);
+  prune({ tree: dir, dest: "pr-72/ccccccc", repo: REPO, open: { 72: "", 90: img("main/4444444/a-room.png"), "x": img("main/4444444/c.gif") } });
+  assert.deepEqual(files(dir).filter((p) => p.startsWith("main/4444444/")), ["main/4444444/a-room.png"]);
 });
 
 test("the caps hold per body, in link order", () => {

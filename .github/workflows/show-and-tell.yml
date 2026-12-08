@@ -30,5 +30,6 @@ jobs:
       # shell variable, so it cannot reach a shell.
       - name: Check the PR body's show and tell
         run: |
-          git diff --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
+          # NUL-separated and unquoted, so a path with unusual characters still matches the code rule.
+          git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
           node .github/scripts/show-and-tell.cjs check "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed.txt"

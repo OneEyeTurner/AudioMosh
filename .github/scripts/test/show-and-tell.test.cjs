@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const { parse, links, check, isCode, MAX_BODY, MAX_ENTRIES } = require("../show-and-tell.cjs");
 
 const SCRIPT = path.join(__dirname, "..", "show-and-tell.cjs");
@@ -34,9 +34,10 @@ test("a section with shots of every format and a diagram", () => {
   assert.equal(check(b, CODE).ok, true);
 });
 
-test("captions may hold colons, and blank lines are skipped", () => {
-  const s = parse(section("", "b-bars: at 440 Hz: the fourth band", ""));
-  assert.deepEqual(s.entries, [{ kind: "file", file: "b-bars.png", journey: "b", caption: "at 440 Hz: the fourth band" }]);
+test("captions may hold colons and angle brackets, and blank lines are skipped", () => {
+  const s = parse(section("", "b-bars: at 440 Hz: the fourth band", "", "b-room: the join form's <name> field"));
+  assert.deepEqual(s.errors, []);
+  assert.deepEqual(s.entries.map((e) => e.caption), ["at 440 Hz: the fourth band", "the join form's <name> field"]);
 });
 
 test("none with a reason passes, alone", () => {
@@ -81,6 +82,8 @@ test("malformed show blocks fail, whatever the PR changes", () => {
     ["b-bars: x", /caption of at least/],
     ["b-bars: " + "x".repeat(201), /caption over 200/],
     ["<shot>: <caption>", /placeholder/],
+    ["<journey>-<shot>: the bars", /placeholder/],
+    ["b-bars: <caption>", /placeholder/],
     ["none: <why nothing a user sees or hears changes>", /placeholder/],
     ["b-bars: hidden ‮ text", /control or bidi/],
     ["mermaid: a diagram with no block", /no ```mermaid block/],
@@ -197,18 +200,26 @@ test("links: proof files a body links, in order, once", () => {
 });
 
 // Runs the CLI as the job does, on a payload written to a temp folder.
-function run(cmd, b, files) {
+function run(cmd, b, files, raw) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "show-"));
   const ev = path.join(dir, "event.json");
   const ch = path.join(dir, "changed.txt");
   const summary = path.join(dir, "summary.md");
   fs.writeFileSync(ev, JSON.stringify({ pull_request: { number: 1, body: b } }));
-  fs.writeFileSync(ch, (files || []).join("\n") + "\n");
+  fs.writeFileSync(ch, raw ?? (files || []).join("\n") + "\n");
   const r = spawnSync(process.execPath, [SCRIPT, cmd, ev, ch], { encoding: "utf8", env: { ...process.env, GITHUB_STEP_SUMMARY: summary } });
   const out = { status: r.status, stdout: r.stdout, stderr: r.stderr, summary: fs.existsSync(summary) ? fs.readFileSync(summary, "utf8") : "" };
   fs.rmSync(dir, { recursive: true, force: true });
   return out;
 }
+
+test("the CLI reads the NUL-separated list git diff -z writes, unusual paths included", () => {
+  const r = run("check", "## Why\n\nNo section.", null, "docs/a b.md\0app/src/lib/caf\u00e9.svelte\0");
+  assert.equal(r.status, 1);
+  // It counts as code, and the log names it only as unusual.
+  assert.match(r.stdout, /This PR changes code a user sees or hears \(\(a path with unusual characters\)\)/);
+  assert.equal(run("check", "## Why", null, "docs/a b.md\0README.md\0").status, 0);
+});
 
 test("the CLI passes a declared body and says what it declares", () => {
   const r = run("check", section("b-bars: the bars at 440 Hz", "c.webm: the queue"), CODE);
@@ -234,15 +245,4 @@ test("the CLI fails a missing section with what to add, and never echoes the bod
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /line 1 of the show block/);
   assert.equal(bad.stdout.match(/^::/gm).length, 1);
-});
-
-test("the CLI's parse prints the section as JSON", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "show-"));
-  const ev = path.join(dir, "event.json");
-  fs.writeFileSync(ev, JSON.stringify({ pull_request: { body: section("c-queue: the queue panel") } }));
-  const out = JSON.parse(execFileSync(process.execPath, [SCRIPT, "parse", ev], { encoding: "utf8" }));
-  fs.rmSync(dir, { recursive: true, force: true });
-  assert.equal(out.declared, true);
-  assert.equal(out.entries[0].file, "c-queue.png");
-  assert.equal(spawnSync(process.execPath, [SCRIPT], { encoding: "utf8" }).status, 2);
 });

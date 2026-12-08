@@ -6,9 +6,8 @@
 //   node show-and-tell.cjs check <event.json> <changed files>
 //     The show-and-tell job (.github/workflows/show-and-tell.yml). Fails when the PR changes code a
 //     user sees or hears and its body declares no shot, no diagram and no `none: <reason>`, and
-//     whenever a show block is malformed.
-//   node show-and-tell.cjs parse <event.json>
-//     The parsed section as JSON, for the proof job.
+//     whenever a show block is malformed. The changed files are NUL-separated, as `git diff -z`
+//     writes them, or one per line.
 //
 // The section, after `## Why` in the PR body:
 //
@@ -45,8 +44,8 @@ const SHOT = /^([a-z])((?:-[a-z0-9]+)*)(?:\.(png|gif|webp|webm|svg))?$/;
 const MAX_SHOT = 48;
 // C0 and C1 controls except tab, and the bidi overrides, which could disguise a caption.
 const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/;
-// The template's placeholders, such as <shot> or <why nothing changes>.
-const PLACEHOLDER = /<(?:shot|file|caption|reason|journey|name|why[^<>]{0,80})>/i;
+// The template's placeholders: a name in angle brackets, or a caption or reason that is only one.
+const PLACEHOLDER_TEXT = /^<(?:caption|reason|why[^<>]{0,80})>$/i;
 
 // Code a user sees or hears, by path. Tests are not, by name or folder. Rust unit tests live in the
 // files they test, so a Rust test change still asks for a section, which can say `none: tests only`.
@@ -134,11 +133,11 @@ function parse(body) {
     const t = raw.trim();
     if (!t) return;
     if (t.length > MAX_ENTRY) return err(n, `is over ${MAX_ENTRY} characters`);
-    if (PLACEHOLDER.test(t)) return err(n, "still holds a placeholder such as <shot> or <reason>; replace it");
     const m = /^([^\s:]+)[ \t]*:(.*)$/.exec(t);
     if (!m) return err(n, 'is not "<file>: <caption>", "mermaid: <caption>" or "none: <reason>"');
     const key = m[1];
     const text = m[2].trim().replace(/\t/g, " ");
+    if (key.includes("<") || PLACEHOLDER_TEXT.test(text)) return err(n, "still holds a placeholder such as <shot> or <reason>; replace it");
     if (CONTROL.test(text)) return err(n, "holds a control or bidi character");
     if (key === "none") {
       if (res.none !== null) return err(n, "repeats none");
@@ -252,15 +251,12 @@ function bodyOf(eventFile) {
 
 function main(argv) {
   const [cmd, eventFile, filesFile] = argv;
-  if (cmd === "parse" && eventFile) {
-    process.stdout.write(JSON.stringify(parse(bodyOf(eventFile))) + "\n");
-    return 0;
-  }
   if (cmd !== "check" || !eventFile || !filesFile) {
-    console.error("usage: show-and-tell.cjs check <event.json> <changed files> | parse <event.json>");
+    console.error("usage: show-and-tell.cjs check <event.json> <changed files>");
     return 2;
   }
-  const paths = readLimited(filesFile, MAX_FILES_LIST).split("\n").map((l) => l.trim()).filter(Boolean);
+  const list = readLimited(filesFile, MAX_FILES_LIST);
+  const paths = list.split(list.includes("\0") ? "\0" : "\n").filter((l) => l.trim());
   const v = check(bodyOf(eventFile), paths);
   const summary = process.env.GITHUB_STEP_SUMMARY;
   if (v.ok) {

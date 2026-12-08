@@ -7,16 +7,18 @@
 //     repo         owner/name, whose raw and blob URLs count as links
 //     open.json    {"<N>": "<body>"} for every open PR
 //     closed.json  {"<N>": "<body>"} for each closed PR whose folder has no KEPT yet
-//     failed       numbers, one per line, of closed PRs whose body could not be read
+//     failed       numbers, one per line, of PR folders whose state or body could not be read
 //
 // Kept whole: <dest>, main's galleries that main/HISTORY and main/LATEST name, each main gallery an
 // open PR shows as its before, and every folder of an open PR other than the one publishing, which its
 // own next publish prunes. Every other folder keeps only the files PR bodies link (links() of
-// show-and-tell.cjs), up to the caps below per body, and loses the rest. A closed PR's links are read
-// once, from its body, into pr-<N>/KEPT, which later publishes read instead of asking GitHub again. A
-// closed PR that links nothing and holds nothing linked is deleted. While any closed PR's body could not
-// be read, its folder and all of main/ stay as they are. Bodies are untrusted: only links() reads them,
-// and only paths that match its strict pattern and exist in the tree are kept.
+// show-and-tell.cjs), up to the caps below per body, and loses the rest. Every open PR's body counts,
+// with a folder or without, such as a fork's. A closed PR's links are read once, from its body, into
+// pr-<N>/KEPT, which later publishes read instead of asking GitHub again; a closed PR that never had a
+// folder is never read. A closed PR that links nothing and holds nothing linked is deleted. While any
+// PR folder's body is unread, nothing is pruned at all, since that body may link files anywhere.
+// Bodies are untrusted: only links() reads them, and only paths that match its strict pattern and
+// exist in the tree are kept.
 //
 // shortcut: kept files stay on the branch for good, so it grows by up to MAX_BYTES with each merged PR
 // that links images, and every publish fetches the whole branch. Move kept files to release assets or
@@ -94,12 +96,13 @@ function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles
   const current = destMatch[1] || null;
   const failedSet = new Set(failed.map(String));
 
-  // Each PR folder's links: an open PR's from its body, a closed PR's from its body once, then from KEPT.
+  // Each body's links: every open PR's, and each PR folder's: a closed PR's from its body once, then
+  // from KEPT.
   const prs = list(tree).map((d) => PR_DIR.exec(d)).filter(Boolean).map((m) => m[1]);
   const keep = new Set();
   const kept = {}; // closed PR -> its links, to write to KEPT
-  const skip = new Set(); // closed PRs whose body could not be read
-  for (const n of prs) {
+  const skip = new Set(); // PR folders whose body could not be read
+  for (const n of new Set([...prs, ...Object.keys(open).filter((k) => /^[1-9][0-9]{0,5}$/.test(k))])) {
     let paths;
     const keptFile = path.join(tree, `pr-${n}`, "KEPT");
     if (Object.hasOwn(open, n)) paths = links(open[n], repo);
@@ -112,11 +115,14 @@ function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles
     if (mine.length || dropped) report.push(`pr-${n}: keeps ${mine.length} linked files${dropped ? `, drops ${dropped} past the cap` : ""}`);
   }
   for (const n of failedSet) skip.add(n);
+  if (skip.size) {
+    report.push(`nothing pruned: the body of ${[...skip].map((n) => `#${n}`).join(", ")} is unread, and may link files anywhere`);
+    return report;
+  }
 
   // PR folders.
   for (const n of prs) {
     const rel = `pr-${n}`;
-    if (skip.has(n)) { report.push(`${rel}: body unread, left as is`); continue; }
     if (Object.hasOwn(open, n) && n !== current) continue;
     if (n === current) {
       // The publishing PR: its new gallery whole, its older ones down to their linked files.
@@ -137,10 +143,6 @@ function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles
   }
 
   // main/: whole galleries that main or an open PR shows, linked files of the rest.
-  if (skip.size) {
-    report.push("main: left as is while a closed PR's body is unread");
-    return report;
-  }
   const whole = new Set();
   for (const f of ["HISTORY", "LATEST"]) {
     const p = path.join(tree, "main", f);

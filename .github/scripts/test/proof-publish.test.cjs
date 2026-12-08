@@ -31,13 +31,15 @@ const [p, q = ""] = args[1].split("?");
 const parts = p.split("/");
 let out;
 if (parts[3] === "pulls" && parts.length === 4) {
-  out = /(^|&)page=1(&|$)/.test(q) ? Object.entries(state.open).map(([n, body]) => ({ number: +n, body })) : [];
+  const page = +/(?:^|&)page=([0-9]+)/.exec(q)[1];
+  const size = state.pageSize || 100;
+  out = Object.entries(state.open).map(([n, body]) => ({ number: +n, body })).slice((page - 1) * size, page * size);
 } else if (parts[3] === "pulls") {
   const n = parts[4];
   if ((state.fail || []).includes(n)) { console.error("gh: Server Error (HTTP 502)"); process.exit(1); }
   const pr = state.pulls[n];
   if (!pr) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
-  out = { number: +n, body: pr.body, head: { sha: pr.head } };
+  out = { number: +n, body: pr.body, head: { sha: pr.head }, state: pr.state || "closed" };
 } else if (parts[3] === "commits") out = { sha: state.main };
 else if (parts[3] === "issues" && method === "GET") out = [];
 else if (parts[3] === "issues") out = { html_url: "https://example.invalid/comment" };
@@ -54,7 +56,8 @@ function run(cmd, args, opts = {}) {
   return r.stdout;
 }
 
-test("proof.sh publish keeps linked files through a push and the merge", { skip: !has("jq") || !has("git") }, () => {
+// rig(): a proof job checkout, a bare repo for GitHub and a fake gh, in a temp folder.
+function rig() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "proof-publish-"));
   // The proof job's checkout: the scripts in a repo of their own.
   const repo = path.join(tmp, "repo");
@@ -68,7 +71,7 @@ test("proof.sh publish keeps linked files through a push and the merge", { skip:
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
   const stateFile = path.join(tmp, "state.json");
-  const state = (s) => fs.writeFileSync(stateFile, JSON.stringify(s));
+  const state = (st) => fs.writeFileSync(stateFile, JSON.stringify(st));
   const env = (sha, pr) => ({
     ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_STATE: stateFile,
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`, GIT_CONFIG_VALUE_0: `https://github.com/${REPO}.git`,
@@ -83,16 +86,24 @@ test("proof.sh publish keeps linked files through a push and the merge", { skip:
     return run("bash", [path.join(repo, ".github/scripts/proof.sh"), "publish"], { cwd: repo, env: env(sha, pr) });
   };
   const branch = () => run("git", ["--git-dir", remote, "ls-tree", "-r", "--name-only", "proof"]).split("\n").filter(Boolean).sort();
+  const log = () => (fs.existsSync(stateFile + ".log") ? fs.readFileSync(stateFile + ".log", "utf8") : "");
+  const show = (p) => run("git", ["--git-dir", remote, "show", `proof:${p}`]);
+  return { tmp, state, publish, branch, log, show, clearLog: () => fs.rmSync(stateFile + ".log", { force: true }) };
+}
+const sha = (c) => c.repeat(40);
+
+test("proof.sh publish keeps linked files through a push and the merge", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, publish, branch, log, show, clearLog } = rig();
   const A = "a".repeat(40), B = "b".repeat(40), M = "c".repeat(40), M2 = "d".repeat(40);
   const linked = `## Show and tell\n\n<img src="${RAW}/pr-81/aaaaaaa/b-bars.png" width="400">`;
 
   // #81's first push publishes its gallery; then its author pastes one image into the body.
-  state({ open: { 81: "" }, pulls: { 81: { head: A, body: "" } }, main: M });
+  state({ open: { 81: "" }, pulls: { 81: { head: A, body: "", state: "open" } }, main: M });
   publish(A, "81");
   assert.ok(branch().includes("pr-81/aaaaaaa/a-room.png"));
 
   // A new push: the linked image stays, the rest of the old gallery goes.
-  state({ open: { 81: linked }, pulls: { 81: { head: B, body: linked } }, main: M });
+  state({ open: { 81: linked }, pulls: { 81: { head: B, body: linked, state: "open" } }, main: M });
   publish(B, "81");
   let files = branch();
   assert.deepEqual(files.filter((p) => p.startsWith("pr-81/aaaaaaa/")), ["pr-81/aaaaaaa/b-bars.png"]);
@@ -106,11 +117,44 @@ test("proof.sh publish keeps linked files through a push and the merge", { skip:
   assert.ok(files.includes("main/ccccccc/a-room.png"));
 
   // Later publishes read KEPT: the body is not asked for again, even when GitHub would fail.
-  fs.rmSync(stateFile + ".log", { force: true });
+  clearLog();
   state({ open: {}, pulls: {}, fail: ["81"], main: M2 });
   publish(M2, "");
-  assert.ok(!fs.readFileSync(stateFile + ".log", "utf8").includes("pulls/81"));
+  assert.ok(!log().includes("pulls/81"));
   assert.deepEqual(branch().filter((p) => p.startsWith("pr-81/")), ["pr-81/KEPT", "pr-81/aaaaaaa/b-bars.png"]);
-  assert.equal(run("git", ["--git-dir", remote, "show", "proof:pr-81/aaaaaaa/b-bars.png"]), A + "b-bars.png");
+  assert.equal(show("pr-81/aaaaaaa/b-bars.png"), A + "b-bars.png");
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a stale open list or an unread body prunes nothing; a gone PR links nothing; pages are all read", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, publish, branch, log } = rig();
+  // Four PRs publish while open, two per page of the open list.
+  const open = { 90: "", 91: "", 92: "", 93: "" };
+  const pulls = (st) => Object.fromEntries(["90", "91", "92", "93"].map((n) => [n, { head: sha(n.slice(1)), body: "", state: st[n] || "open" }]));
+  state({ open, pageSize: 2, pulls: pulls({}), main: sha("c") });
+  for (const n of ["90", "91", "92", "93"]) publish(sha(n.slice(1)), n);
+  assert.deepEqual([...new Set(branch().map((p) => p.split("/")[0]))], ["README.md", "pr-90", "pr-91", "pr-92", "pr-93"]);
+  // #93 is on page 2. Had the list stopped at page 1, #93 would count as closed and lose its gallery.
+  publish(sha("2"), "92");
+  assert.ok(branch().includes("pr-93/3333333/a-room.png"));
+
+  // main publishes with a list that misses #90, which is still open: nothing is pruned.
+  const before = branch();
+  state({ open: { 91: "", 92: "", 93: "" }, pageSize: 2, pulls: pulls({}), main: sha("c") });
+  publish(sha("c"), "");
+  const after = branch();
+  assert.ok(before.every((f) => after.includes(f)), "every file is still there");
+  // #91 cannot be read (502): nothing is pruned.
+  state({ open: { 92: "", 93: "" }, pageSize: 2, pulls: pulls({ 90: "closed", 91: "closed" }), fail: ["91"], main: sha("d") });
+  publish(sha("d"), "");
+  assert.ok(branch().includes("pr-90/0000000/a-room.png") && branch().includes("pr-91/1111111/a-room.png"));
+  // #91 is gone (404) and #90 is closed: both link nothing and go. The open PRs stay.
+  const p = pulls({ 90: "closed" });
+  delete p["91"];
+  state({ open: { 92: "", 93: "" }, pageSize: 2, pulls: p, main: sha("e") });
+  publish(sha("e"), "");
+  const left = new Set(branch().map((x) => x.split("/")[0]));
+  assert.ok(!left.has("pr-90") && !left.has("pr-91") && left.has("pr-92") && left.has("pr-93"));
+  assert.match(log(), /pulls\/91/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });

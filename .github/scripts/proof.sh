@@ -124,8 +124,9 @@ open_prs() {
 }
 
 # closed_bodies <tree> <open.json> <closed.json> <failed>: the body of each closed PR that still has a
-# folder without KEPT, read once so proof-keep.cjs can record its links. A body that cannot be read
-# goes to <failed>, and its folder waits for the next publish.
+# folder without KEPT, read once so proof-keep.cjs can record its links. A PR that is not closed after
+# all (it opened after open.json was read) or whose body cannot be read goes to <failed>, and then this
+# publish prunes nothing.
 closed_bodies() {
   local d n
   echo '{}' >"$3"; : >"$4"
@@ -135,7 +136,8 @@ closed_bodies() {
     [[ $n =~ ^[1-9][0-9]{0,5}$ ]] || continue
     jq -e --arg n "$n" 'has($n)' "$2" >/dev/null && continue
     [ -e "$d/KEPT" ] && continue
-    if gh api "repos/$PROOF_REPO/pulls/$n" --jq '{(.number | tostring): (.body // "")}' >"$3.one" 2>"$3.err"; then
+    if gh api "repos/$PROOF_REPO/pulls/$n" --jq 'select(.state == "closed") | {(.number | tostring): (.body // "")}' >"$3.one" 2>"$3.err" &&
+      [ -s "$3.one" ]; then
       jq -s 'add' "$3" "$3.one" >"$3.new" && mv "$3.new" "$3"
     elif grep -q 'HTTP 404' "$3.err"; then
       # A PR that is gone links nothing.
@@ -156,7 +158,6 @@ publish() {
   fi
   local main_head work old attempt
   work=$(mktemp -d)
-  open_prs "$work/open.json" || { echo "could not list open PRs; not publishing" >&2; exit 1; }
   main_head=$(gh api "repos/$PROOF_REPO/commits/main" --jq .sha)
   # Git reads the token through gh, so it never sits in a URL or the git config.
   local g=(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c user.name='github-actions[bot]'
@@ -164,6 +165,9 @@ publish() {
   for attempt in 1 2 3 4 5; do
     rm -r -f -- "$work/w"; git init -q "$work/w"
     old=$("${g[@]}" ls-remote "$GIT_URL" "refs/heads/$BRANCH" | cut -f1)
+    # Read after the branch, so a PR that published before it is in the list.
+    rm -r -f -- "$work/open"
+    open_prs "$work/open.json" || { echo "could not list open PRs; not publishing" >&2; exit 1; }
     if [ -n "$old" ]; then
       "${g[@]}" fetch -q --depth=1 "$GIT_URL" "$old"
       "${g[@]}" checkout -q "$old" -- .
