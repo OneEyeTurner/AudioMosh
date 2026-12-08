@@ -609,12 +609,8 @@ mod tests {
                 return;
             };
             let _child = Kill(child);
-            let _com = apartment().unwrap();
-            let smtc = Smtc::open().unwrap();
-            let apps = smtc.apps();
             let name = until("PowerShell's media session", || {
-                let ids: Vec<String> = smtc
-                    .sessions()
+                let ids: Vec<String> = on_thread(|apps| apps.list.sessions())
                     .ok()?
                     .into_iter()
                     .map(|(id, _)| id)
@@ -626,11 +622,11 @@ mod tests {
             let target = Target::Apps(vec![AppMatch::Binary("powershell".into())]);
             println!(
                 "a share of powershell matches {:?}",
-                smtc.players(&target).unwrap()
+                on_thread(|apps| apps.list.players(&target)).unwrap()
             );
             let status = |want| {
                 until(&format!("{want:?}"), || {
-                    (apps.status(&name) == Some(want)).then_some(())
+                    (on_thread(|apps| apps.status(&name)) == Some(want)).then_some(())
                 })
             };
             status(Status::Playing);
@@ -638,30 +634,49 @@ mod tests {
                 name: name.clone(),
                 owner: name.clone(),
             }];
-            let PauseResult::Paused(paused) = media::pause(&apps, &player) else {
+            // The resume plays the session that the pause kept on a thread that has ended.
+            let PauseResult::Paused(paused) = on_thread(|apps| media::pause(apps, &player)) else {
                 panic!("not paused");
             };
             status(Status::Paused);
             let mut held = paused.clone();
-            assert!(media::check(&apps, &mut held), "still paused, still ours");
-            assert_eq!(media::resume(&apps, &paused), ResumeResult::Resumed);
+            assert!(
+                on_thread(|apps| media::check(apps, &mut held)),
+                "still paused, still ours"
+            );
+            assert_eq!(
+                on_thread(|apps| media::resume(apps, &paused)),
+                ResumeResult::Resumed
+            );
             status(Status::Playing);
             // Paused by hand, so not kept, then picked: the pick plays the first paused session.
-            smtc.of(&name).unwrap()[0].send(Call::Pause).unwrap();
+            on_thread(|apps| apps.list.of(&name).unwrap()[0].send(Call::Pause)).unwrap();
             status(Status::Paused);
-            assert_eq!(media::play(&apps, &player), PlayResult::Played);
+            let play = || on_thread(|apps| media::play(apps, &player));
+            assert_eq!(play(), PlayResult::Played);
             status(Status::Playing);
-            assert_eq!(media::play(&apps, &player), PlayResult::Nothing, "it plays");
+            assert_eq!(play(), PlayResult::Nothing, "it plays");
             // The room's Play/Pause, as `control::press` runs it.
-            assert!(media::can(&apps, &player).play_pause);
+            assert!(on_thread(|apps| media::can(apps, &player)).play_pause);
             let key = crate::control::MediaAction::PlayPause;
-            assert_eq!(
-                media::press(&apps, &player, key).unwrap(),
-                crate::control::PressResult::Done
-            );
+            let press = || on_thread(|apps| media::press(apps, &player, key));
+            assert_eq!(press().unwrap(), crate::control::PressResult::Done);
             status(Status::Paused);
-            media::press(&apps, &player, key).unwrap();
+            press().unwrap();
             status(Status::Playing);
+        }
+
+        /// Runs `f` on a thread of its own, with its own COM and SMTC, as the engine runs each
+        /// control call on a blocking thread.
+        fn on_thread<T: Send>(f: impl FnOnce(&smtc::Apps<'_, Smtc>) -> T + Send) -> T {
+            std::thread::scope(|scope| {
+                let thread = scope.spawn(|| {
+                    let _com = apartment().unwrap();
+                    let smtc = Smtc::open().unwrap();
+                    f(&smtc.apps())
+                });
+                thread.join().unwrap()
+            })
         }
     }
 }

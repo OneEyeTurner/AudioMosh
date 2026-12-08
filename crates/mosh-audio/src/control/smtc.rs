@@ -9,6 +9,8 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use mosh_core::handoff::RESUME_TRIES;
+
 use super::ControlError;
 use super::media::{self, Status};
 use super::{PlayerRef, Target};
@@ -113,8 +115,9 @@ pub fn acts_on(call: Call, states: &[Option<Status>]) -> Vec<usize> {
     }
 }
 
-/// One media session: the real one on Windows, a fake in tests. A clone is the same session.
-pub trait MediaSession: Clone {
+/// One media session: the real one on Windows, a fake in tests. A clone is the same session, and
+/// equal to it.
+pub trait MediaSession: Clone + PartialEq {
     /// How it plays. A session that is opening or changing tracks has not said.
     fn status(&self) -> Option<Status>;
     /// Whether the session takes `call` now.
@@ -130,26 +133,32 @@ pub trait Sessions {
     fn of(&self, aumid: &str) -> Result<Vec<Self::Session>, ControlError>;
 }
 
-/// The sessions AudioMosh paused, by AUMID, and has not played since. Kept across calls, since
-/// each call lists the sessions again and SMTC names no session.
-pub struct Ours<S>(Mutex<Vec<(String, Vec<S>)>>);
+/// The sessions AudioMosh paused, by AUMID, until a play starts them or they fail
+/// [`RESUME_TRIES`] plays. Kept across calls, since each call lists the sessions again and SMTC
+/// names no session.
+pub struct Ours<S>(Mutex<Vec<(String, Vec<Kept<S>>)>>);
+
+/// A session AudioMosh paused, and the plays it failed since.
+struct Kept<S> {
+    session: S,
+    fails: u8,
+}
 
 impl<S: MediaSession> Ours<S> {
     pub const fn new() -> Ours<S> {
         Ours(Mutex::new(Vec::new()))
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<(String, Vec<S>)>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<(String, Vec<Kept<S>>)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The kept sessions of `aumid` that read paused now, not those played, stopped, closed or
-    /// silent since. It only reads: `can` runs beside the calls that pause and play, and a write
-    /// here could undo theirs.
+    /// The kept sessions of `aumid` that read paused now. It only reads: `can` runs beside the
+    /// calls that pause and play, and a write here could undo theirs.
     fn paused(&self, aumid: &str) -> Vec<S> {
-        let kept = (self.lock().iter())
+        let kept: Vec<S> = (self.lock().iter())
             .find(|(id, _)| id == aumid)
-            .map(|(_, sessions)| sessions.clone())
+            .map(|(_, kept)| kept.iter().map(|k| k.session.clone()).collect())
             .unwrap_or_default();
         (kept.into_iter())
             .filter(|s| s.status() == Some(Status::Paused))
@@ -158,10 +167,36 @@ impl<S: MediaSession> Ours<S> {
 
     /// Keeps `sessions` for `aumid`, in place of what it kept before.
     fn set(&self, aumid: &str, sessions: Vec<S>) {
-        let mut kept = self.lock();
-        kept.retain(|(id, _)| id != aumid);
+        let mut all = self.lock();
+        all.retain(|(id, _)| id != aumid);
         if !sessions.is_empty() {
-            kept.push((aumid.to_owned(), sessions));
+            let kept = (sessions.into_iter()).map(|session| Kept { session, fails: 0 });
+            all.push((aumid.to_owned(), kept.collect()));
+        }
+    }
+
+    /// After a play went to kept sessions of `aumid`, each with whether it started: lets go of one
+    /// that started or has failed [`RESUME_TRIES`] plays. A session it no longer keeps, since a
+    /// newer pause took its place, changes nothing.
+    fn played(&self, aumid: &str, sent: impl IntoIterator<Item = (S, bool)>) {
+        let mut all = self.lock();
+        let Some(at) = all.iter().position(|(id, _)| id == aumid) else {
+            return;
+        };
+        let kept = &mut all[at].1;
+        for (session, started) in sent {
+            let Some(i) = kept.iter().position(|k| k.session == session) else {
+                continue;
+            };
+            let fails = kept[i].fails + u8::from(!started);
+            if started || fails >= RESUME_TRIES {
+                kept.remove(i);
+            } else {
+                kept[i].fails = fails;
+            }
+        }
+        if kept.is_empty() {
+            all.remove(at);
         }
     }
 }
@@ -176,7 +211,7 @@ pub struct Apps<'a, L: Sessions> {
 enum Pick<S> {
     /// Sessions that play, which the call pauses: kept once paused.
     Pauses(Vec<S>),
-    /// Kept sessions, which the call starts: let go once started.
+    /// Kept sessions, which the call starts: let go once started, or out of tries.
     Starts(Vec<S>),
     /// What is kept stays as it was.
     Other(Vec<S>),
@@ -274,12 +309,9 @@ impl<L: Sessions> media::Players for Apps<'_, L> {
                 }
             }
             Pick::Starts(kept) => {
-                // One that did not start stays kept, so the shared rules' retry reaches it again.
-                let unstarted = (kept.into_iter().zip(&results))
-                    .filter(|(_, r)| r.is_err())
-                    .map(|(s, _)| s)
-                    .collect();
-                self.ours.set(name, unstarted);
+                // One that did not start stays kept for a later play, while it has tries left.
+                let started = results.iter().map(Result::is_ok);
+                self.ours.played(name, kept.into_iter().zip(started));
             }
             Pick::Pauses(_) | Pick::Other(_) => {}
         }
@@ -417,6 +449,12 @@ mod tests {
         #[derive(Clone)]
         struct Tab(Rows, usize);
 
+        impl PartialEq for Tab {
+            fn eq(&self, other: &Tab) -> bool {
+                Rc::ptr_eq(&self.0, &other.0) && self.1 == other.1
+            }
+        }
+
         const EDGE: &str = "MSEdge";
 
         impl Tabs {
@@ -438,6 +476,14 @@ mod tests {
             /// Tab `i` closes: SMTC lists it no more, and it answers nothing.
             fn close(&self, i: usize) {
                 self.0.borrow_mut()[i] = (String::new(), Some(Status::Stopped), false);
+            }
+            /// Edge restarts with tab `i` paused: SMTC lists it no more, it still reads as it did
+            /// and answers nothing, and Edge opens a new paused session in its place, at the end.
+            fn restart(&self, i: usize) {
+                let mut rows = self.0.borrow_mut();
+                rows[i].0 = String::new();
+                rows[i].2 = false;
+                rows.push((EDGE.into(), Some(Status::Paused), true));
             }
         }
 
@@ -620,6 +666,37 @@ mod tests {
                 (tabs.state(0), tabs.state(1)),
                 (Some(Paused), Some(Playing)),
                 "the retry played the tab the user paused"
+            );
+        }
+
+        /// The room paused Edge's tab with Play/Pause, and Edge restarted: the old session still
+        /// reads paused and answers nothing, and Edge opened a new paused one. The room's
+        /// Play/Pause goes to the old session as many times as a resume is tried, then to the new.
+        #[test]
+        fn a_kept_tab_that_stopped_answering_gets_its_tries_then_the_new_one_plays() {
+            use crate::control::{MediaAction, PressResult};
+            use Status::{Paused, Playing};
+            let tabs = Tabs::edge(&[Playing]);
+            let ours = Ours::new();
+            let s = Apps {
+                list: &tabs,
+                ours: &ours,
+            };
+            let press = || media::press(&s, &edge(), MediaAction::PlayPause);
+            assert_eq!(press().unwrap(), PressResult::Done);
+            tabs.restart(0);
+            for _ in 0..RESUME_TRIES {
+                assert!(
+                    matches!(press(), Err(ControlError::Timeout)),
+                    "the press went to the old session, which does not answer"
+                );
+                assert_eq!(tabs.state(1), Some(Paused), "the new session got no press");
+            }
+            assert_eq!(press().unwrap(), PressResult::Done);
+            assert_eq!(
+                tabs.state(1),
+                Some(Playing),
+                "out of tries, the new one plays"
             );
         }
 
