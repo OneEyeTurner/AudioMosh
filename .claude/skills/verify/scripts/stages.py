@@ -129,13 +129,13 @@ def measure(segs, h):
 
 def chart(path, segs, h, m):
     """Two lanes on the app's clock: who held the stage, and what the guest heard, aligned on the
-    start of the guest's queue turn and of its first track."""
+    start of the guest's queue turn and of its first track. Both end where the timeline ends, and a
+    segment too narrow for its label leaves it to the key below."""
     w, ht, left, right = 900, 330, 120, 20
     blue, orange, ink, ink2, rule = "#257de0", "#f47230", "#191919", "#666666", "#d0d0d8"
     turn = next((a for a, _, who in segs if who == "1:255"), None)
     shift = turn - h["one"][0] * WIN if turn is not None and "one" in h else None
-    end = max([b for _, b, _ in segs] + ([(max(r[1] for r in h.values()) + 1) * WIN + shift] if shift is not None else []))
-    span = max(end, 1.0)
+    span = max([b for _, b, _ in segs] + [1.0])
     x = lambda s: left + s / span * (w - left - right)  # noqa: E731
     draw, text = [], []
     lanes = [(110, "Stage", "who holds it"), (200, "Guest heard", "on the stage")]
@@ -147,13 +147,17 @@ def chart(path, segs, h, m):
 
     def bar(y, a, b, fill, label):
         # A 2 px surface gap between neighbours, 4 px rounded ends.
+        a, b = max(a, 0.0), min(b, span)
+        if b <= a:
+            return
         x0, x1 = x(a) + 1, x(b) - 1
         if fill:
             draw.extend(["-stroke", "none", "-fill", fill, "-draw", f"roundrectangle {x0:.0f},{y + 4} {x1:.0f},{y + 40} 4,4"])
         else:
             draw.extend(["-fill", "none", "-stroke", ink2, "-strokewidth", "1", "-draw",
                          f"stroke-dasharray 5 4 roundrectangle {x0:.0f},{y + 4} {x1:.0f},{y + 40} 4,4"])
-        text.append((ink, 12, x0 + 4, y - 2, label))
+        if x1 - x0 >= 7 * len(label):
+            text.append((ink, 12, x0 + 4, y - 2, label))
 
     names = {"0:0": (blue, "ada's tone"), "1:255": (orange, "guest's queue"), "none": (None, "free")}
     for a, b, who in segs:

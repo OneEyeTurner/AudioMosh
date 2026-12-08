@@ -99,7 +99,7 @@ SHOTS=(
   "F f-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
   "F f-claimed Take the stage put the app's share on stage, and the toast is gone"
   "F f-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
-  "F f-heard spectrogram, 0 to 2 kHz, of what the guest heard: the app's 523 Hz, its own 440 and 660 Hz tracks, the free stage, the app again"
+  "F f-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.

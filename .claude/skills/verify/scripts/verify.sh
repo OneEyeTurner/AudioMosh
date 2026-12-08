@@ -611,7 +611,7 @@ run_personal_queue() {
   local js; js=$(cat "$E2E/lib.js" "$E2E/spotlight.js")
   printf '%s' "$js" >"$OUT/f-script.js"
   rec_start f
-  launch_app none "$OUT/f-script.js" "$SECRET/f-app.key" "$OUT/f-app.fifo" "$OUT/f-app.err"
+  launch_app "wav:$OUT/f-app.wav" "$OUT/f-script.js" "$SECRET/f-app.key" "$OUT/f-app.fifo" "$OUT/f-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/f.ticket"; check "F app hosted (ticket issued)" $?
   [ -s "$SECRET/f.ticket" ] || { kill "$app" 2>/dev/null; return; }
@@ -628,8 +628,8 @@ run_personal_queue() {
   sleep 0.5
   check "F app exit 0" "$rc" "exit $rc"
   check "F mosh join exit 0" "$prc" "exit $prc"
-  grep -q "^E2E TURN stage=1:255 current=guest note=Each friend's tracks play when they take the stage.$" "$log"
-  check "F the guest's own queue holds the stage, its first track marked On stage" $? "$(grep '^E2E TURN' "$log")"
+  grep -q "^E2E TURN stage=1:255 state=playing current=guest note=Each friend's tracks play when they take the stage.$" "$log"
+  check "F the guest's own queue holds the stage and plays in the app, its first track marked On stage" $? "$(grep '^E2E TURN' "$log")"
   grep -q "^E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with .* focus=false count=1$" "$log"
   check "F the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
   grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
@@ -642,7 +642,7 @@ run_personal_queue() {
   check "F the stage went ada, the guest's queue, free, ada, and the guest heard both tracks in full" $? "$(head -n1 <<<"$r")"
   if command -v sox >/dev/null && [ -s "$OUT/f-join.wav" ]; then
     sox "$OUT/f-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
-      -t "F: what the guest heard: ada 523 Hz, its own 440 and 660 Hz tracks, the free stage, ada" -o "$OUT/f-heard.png"
+      -t "F: what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz" -o "$OUT/f-heard.png"
   fi
 }
 

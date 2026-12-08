@@ -40,11 +40,15 @@
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
     // The guest's own queue on stage: the app's tone waits, and its first track is the one on stage.
     for (let i = 0; i < 50 && !q("queue-current"); i++) await sleep(100);
+    // The app records the stage, so its card plays once the guest's first packets arrive.
+    for (let i = 0; i < 30 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
     const current = q("queue-current")?.closest("li")?.querySelector(".owner")?.textContent.trim();
-    await report("TURN stage=" + (await stageOf()) + " current=" + current + " note=" + q("queue-open-note")?.textContent.trim());
+    await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " current=" + current + " note=" + q("queue-open-note")?.textContent.trim());
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots f-turn
     const toast = await wait("spotlight-toast", 30000);
+    // The shot waits for the toast's fade-in to end.
+    await Promise.all(toast.getAnimations().map((a) => a.finished));
     const button = toast.querySelector('[data-testid="toast-action"]');
     const count = () => document.querySelectorAll('[data-testid="spotlight-toast"]').length;
     await report("SPOTLIGHT stage=" + (await stageOf()) + " role=" + toast.getAttribute("role") +
