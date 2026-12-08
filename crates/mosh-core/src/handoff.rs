@@ -233,8 +233,8 @@ impl Handoff {
         }
         // Picked: the share moved onto the stage after it was off it for a second. Not the stage
         // it started on, nor a blip. The play runs once, on the move, so a pause the user presses
-        // while on stage stays. A pick that loses the stage before it plays keeps when the share
-        // left, so a flip that ends back on the share still plays.
+        // while on stage stays. A pick that loses the stage before it plays, while still within
+        // its time, keeps when the share left, so a flip that ends back on the share still plays.
         if stage == Stage::Mine {
             let picked = self
                 .off_since_ms
@@ -244,7 +244,8 @@ impl Handoff {
                 self.off_since_ms = None;
             }
         } else {
-            if self.stage == Stage::Mine && !self.play_due {
+            let live_pick = self.play_due && now_ms <= self.play_by();
+            if self.stage == Stage::Mine && !live_pick {
                 self.off_since_ms = Some(now_ms);
             }
             self.play_due = false;
@@ -310,7 +311,7 @@ impl Handoff {
             self.play_due = false;
             // A restore or a slow action that held it up for longer than a retry drops it: a
             // player started late would surprise, and could undo a pause pressed on stage.
-            if now_ms <= at.saturating_add(RETRY_MS) {
+            if now_ms <= self.play_by() {
                 return self.act(Action::Play);
             }
         }
@@ -373,6 +374,11 @@ impl Handoff {
     fn act(&mut self, action: Action) -> Step {
         self.pending = Some((action, self.policy));
         Step::Act(action)
+    }
+
+    /// The last moment a pick may still play: a retry after it was due.
+    fn play_by(&self) -> u64 {
+        self.since_ms.saturating_add(PICK_MS + RETRY_MS)
     }
 
     /// Nothing is held any more.
@@ -950,6 +956,26 @@ mod tests {
     }
 
     #[test]
+    fn a_blip_does_not_bring_back_a_play_past_its_time() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(run(&mut h, 1_000, Outcome::Failed), Some(Action::Pause));
+        assert_eq!(run(&mut h, 1_000, Outcome::Done), Some(Action::Mute));
+        h.stage(Stage::Mine, 20_000);
+        // The unmute fails for a minute, then the stage blips away and back.
+        let mut now = 20_250;
+        while now < 80_000 {
+            assert_eq!(run(&mut h, now, Outcome::Failed), Some(Action::Unmute));
+            now += RETRY_MS;
+        }
+        h.stage(Stage::Other, 80_000);
+        h.stage(Stage::Mine, 80_500);
+        assert_eq!(run(&mut h, 80_750, Outcome::Done), Some(Action::Unmute));
+        assert_eq!(h.next(81_500), Step::Idle);
+        assert_eq!(h.next(120_000), Step::Idle);
+    }
+
+    #[test]
     fn a_share_back_on_stage_after_a_blip_plays_nothing() {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Other, 0);
@@ -1079,7 +1105,8 @@ mod tests {
                         self.off_since = None;
                     }
                 } else {
-                    if self.stage == Stage::Mine && !self.armed {
+                    let live = self.armed && now <= self.since + PICK_MS + RETRY_MS;
+                    if self.stage == Stage::Mine && !live {
                         self.off_since = Some(now);
                     }
                     self.armed = false;
