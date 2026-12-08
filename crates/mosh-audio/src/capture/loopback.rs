@@ -73,6 +73,23 @@ pub fn roots(selected: &[u32], parents: &HashMap<u32, u32>, own_pid: u32) -> Vec
         .collect()
 }
 
+/// The pids among `pids` that are one of `roots` or a descendant of one, the processes a capture of
+/// `roots` in include-tree mode hears, never AudioMosh's own.
+pub fn in_trees(
+    pids: &[u32],
+    roots: &[u32],
+    parents: &HashMap<u32, u32>,
+    own_pid: u32,
+) -> Vec<u32> {
+    let roots: HashSet<u32> = roots.iter().copied().collect();
+    let lineage =
+        |pid| std::iter::successors(Some(pid), |p| parents.get(p).copied()).take(parents.len() + 1);
+    pids.iter()
+        .copied()
+        .filter(|&p| p != own_pid && lineage(p).any(|a| roots.contains(&a)))
+        .collect()
+}
+
 /// The index in `roots` of the captured tree that process `pid` belongs to: its own, or that of
 /// its nearest ancestor among them. As in [`roots`], the walk stops at a parent that has exited,
 /// and a reused pid can tie a process to a tree it never belonged to.
@@ -228,6 +245,24 @@ impl Mixer {
     }
 }
 
+/// The audio sessions among `sessions`, each a stream with its process's pid, whose process is in
+/// `pids`, and those of `keep` still listed.
+pub fn sessions_in(sessions: &[AppInfo], pids: &[u32], keep: &[u32]) -> Vec<u32> {
+    sessions
+        .iter()
+        .filter(|s| s.pid.is_some_and(|p| pids.contains(&p)) || keep.contains(&s.node))
+        .map(|s| s.node)
+        .collect()
+}
+
+/// An audio session's id for the stage hand-off: FNV-1a of its instance identifier, which names
+/// one session of one process on one device, so an id is not reused within a run.
+pub fn session_id(instance: &str) -> u32 {
+    instance.bytes().fold(0x811c_9dc5, |h: u32, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +367,18 @@ mod tests {
         // The terminal 20 started both AudioMosh and app 21.
         let parents = HashMap::from([(OWN, 20), (21, 20)]);
         assert_eq!(roots(&[20, 21], &parents, OWN), [21]);
+    }
+
+    #[test]
+    fn a_tree_holds_its_root_and_every_descendant_but_audiomosh() {
+        // 1 starts 2, which starts 3; 4 stands alone; AudioMosh (9) runs under 2.
+        let parents = HashMap::from([(1, 0), (2, 1), (3, 2), (4, 0), (9, 2)]);
+        assert_eq!(in_trees(&[1, 2, 3, 4, 9], &[2], &parents, 9), [2, 3]);
+        assert_eq!(in_trees(&[3, 4], &[1, 4], &parents, 9), [3, 4]);
+        assert!(in_trees(&[1, 4], &[], &parents, 9).is_empty());
+        // A loop in the parents ends the walk.
+        let looped = HashMap::from([(5, 6), (6, 5)]);
+        assert!(in_trees(&[5], &[7], &looped, 9).is_empty());
     }
 
     #[test]
@@ -521,5 +568,34 @@ mod tests {
     #[should_panic(expected = "whole stereo frames")]
     fn half_a_frame_is_refused() {
         Mixer::new(1).push(0, &[1.0], 0);
+    }
+
+    #[test]
+    fn a_tree_picks_every_session_of_its_processes_and_keeps_those_held() {
+        let session = |node, pid| AppInfo {
+            node,
+            name: format!("pid {pid}"),
+            node_name: String::new(),
+            binary: None,
+            pid: Some(pid),
+        };
+        let sessions = [
+            session(10, 1),
+            session(11, 1),
+            session(20, 2),
+            session(30, 3),
+        ];
+        assert_eq!(sessions_in(&sessions, &[1], &[]), [10, 11]);
+        assert_eq!(sessions_in(&sessions, &[1], &[30, 99]), [10, 11, 30]);
+        assert!(sessions_in(&sessions, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_session_id_is_fnv_1a_of_its_instance_identifier() {
+        assert_eq!(session_id(""), 0x811c_9dc5);
+        assert_eq!(session_id("a"), 0xe40c_292c);
+        let a = r"{0.0.0.00000000}.{guid-a}|\Device\HarddiskVolume3\Spotify.exe%b{x}|1%b4242";
+        let b = r"{0.0.0.00000000}.{guid-b}|\Device\HarddiskVolume3\Spotify.exe%b{x}|1%b4242";
+        assert_ne!(session_id(a), session_id(b), "one app on two devices");
     }
 }
