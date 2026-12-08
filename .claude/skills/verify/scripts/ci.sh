@@ -99,6 +99,7 @@ SHOTS=(
   "A a-solo-1col the same at the 1-column width (640 px), top of the page"
   "A a-solo-1col-audio the 1-column width, scrolled to Your audio"
   "A a-solo-1col-room the 1-column width, scrolled to In the room"
+  "A a-settings-narrow Settings at the 1-column width: the categories as a row of tabs across the top"
   "A a-mix the room in Mix"
   "A a-elected-other Elected, the guest on stage"
   "A a-elected-me Elected, the app's own share on stage"
