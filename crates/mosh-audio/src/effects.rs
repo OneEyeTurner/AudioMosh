@@ -503,6 +503,15 @@ fn render_resampled(r: &mut Async<f32>, input: &[f32], out: &mut [f32]) {
         .expect("buffers sized by the resampler");
 }
 
+/// What [`Chain::shape`] played before a change of bass, reverb or the limiter: the settings, and
+/// the bass shelves and the limiter with their state.
+#[derive(Clone, Copy)]
+struct Shaped {
+    fx: Effects,
+    bass: [Biquad; 2],
+    limiter: Limiter,
+}
+
 /// The effects chain of one play. Build it when the play starts and change it with [`Chain::set`]
 /// while it plays.
 pub struct Chain {
@@ -511,6 +520,9 @@ pub struct Chain {
     path: Option<Path>,
     /// The way the room heard before the last change, faded out over the next frame.
     fading: Option<Path>,
+    /// The bass, reverb and limiter the room heard before the last change, faded out over the
+    /// next frame.
+    shaped: Option<Shaped>,
     bass: [Biquad; 2],
     reverb: Option<Reverb>,
     limiter: Limiter,
@@ -529,6 +541,7 @@ impl Chain {
             fx: Effects::NONE,
             path: None,
             fading: None,
+            shaped: None,
             bass: [Biquad::default(); 2],
             reverb: None,
             limiter: Limiter::new(),
@@ -542,6 +555,8 @@ impl Chain {
             tail: TAIL_FRAMES,
         };
         chain.set(fx);
+        // A play starts with its effects on: there is nothing to fade from.
+        chain.shaped = None;
         chain
     }
 
@@ -549,9 +564,20 @@ impl Chain {
         self.fx
     }
 
-    /// Takes new settings at the next frame. A change of way (direct, a resampler for a speed,
-    /// or a stretcher) crossfades in over that frame.
+    /// Takes new settings at the next frame, and crossfades them in over that frame: a change of
+    /// way (direct, a resampler for a speed, or a stretcher), of bass, of reverb, or of whether
+    /// the limiter runs.
     pub fn set(&mut self, fx: Effects) {
+        // A second change before the next frame keeps the first record: that is what the room
+        // heard.
+        let shaping = |fx: Effects| (fx.bass_db, fx.reverb, limits(fx));
+        if self.shaped.is_none() && shaping(fx) != shaping(self.fx) {
+            self.shaped = Some(Shaped {
+                fx: self.fx,
+                bass: self.bass,
+                limiter: self.limiter,
+            });
+        }
         if fx.bass_db != self.fx.bass_db {
             for b in &mut self.bass {
                 b.set_low_shelf(SHELF_HZ, f32::from(fx.bass_db));
@@ -561,10 +587,7 @@ impl Chain {
                 }
             }
         }
-        // A reverb turned off lets its tail go, so turning it on again never replays an old one.
-        if fx.reverb == 0 {
-            self.reverb = None;
-        } else if self.reverb.is_none() {
+        if fx.reverb > 0 && self.reverb.is_none() {
             self.reverb = Some(Reverb::new());
         }
         self.fx = fx;
@@ -638,32 +661,71 @@ impl Chain {
         out.iter().any(|s| s.abs() >= TAIL_FLOOR)
     }
 
-    /// Bass, reverb and the limiter, in place. Untouched with every effect off.
+    /// Bass, reverb and the limiter, in place. Untouched with every effect off. After a change,
+    /// the frame is shaped both as the room heard it and as it is now, through one reverb, and
+    /// crossfades from the first to the second.
     fn shape(&mut self, out: &mut [f32]) {
-        if !limits(self.fx) {
+        let mut shaped = self.shaped.take();
+        let was = shaped.map_or(self.fx, |s| s.fx);
+        if !limits(was) && !limits(self.fx) {
             // The limiter forgets old peaks while nothing it shapes is on.
             self.limiter.reset();
             return;
         }
-        let (bass, mix) = (self.fx.bass_db > 0, f32::from(self.fx.reverb) / 100.0);
-        let (frames, _) = out.as_chunks_mut::<CHANNELS>();
-        for f in frames {
-            let (mut l, mut r) = (f[0], f[1]);
-            if bass {
-                l = self.bass[0].run(l);
-                r = self.bass[1].run(r);
+        let shelf = |b: &mut [Biquad; 2], fx: Effects, (l, r): (f32, f32)| {
+            if fx.bass_db > 0 {
+                (b[0].run(l), b[1].run(r))
+            } else {
+                (l, r)
             }
-            if mix > 0.0
-                && let Some(rev) = &mut self.reverb
-            {
-                let (wl, wr) = rev.run(l, r);
+        };
+        // The dry and the wet signal at one side's mix, limited if that side limits.
+        let side = |fx: Effects, (l, r): (f32, f32), (wl, wr): (f32, f32), lim: &mut Limiter| {
+            let (l, r) = if fx.reverb > 0 {
+                let mix = f32::from(fx.reverb) / 100.0;
                 let dry = 1.0 - 0.4 * mix;
-                l = l * dry + wl * mix;
-                r = r * dry + wr * mix;
+                (l * dry + wl * mix, r * dry + wr * mix)
+            } else {
+                (l, r)
+            };
+            if limits(fx) { lim.run(l, r) } else { (l, r) }
+        };
+        let (frames, _) = out.as_chunks_mut::<CHANNELS>();
+        for (i, f) in frames.iter_mut().enumerate() {
+            let input = (f[0], f[1]);
+            let now = shelf(&mut self.bass, self.fx, input);
+            // The same ramp as a change of way.
+            let (t, then) = match &mut shaped {
+                Some(s) => (
+                    (i + 1) as f32 / FRAME_SAMPLES as f32,
+                    shelf(&mut s.bass, was, input),
+                ),
+                None => (1.0, now),
+            };
+            let wet = match &mut self.reverb {
+                Some(rev) if was.reverb > 0 || self.fx.reverb > 0 => {
+                    let (l, r) = blend(then, now, t);
+                    rev.run(l, r)
+                }
+                _ => (0.0, 0.0),
+            };
+            let mut played = side(self.fx, now, wet, &mut self.limiter);
+            if let Some(s) = &mut shaped {
+                played = blend(side(was, then, wet, &mut s.limiter), played, t);
             }
-            (f[0], f[1]) = self.limiter.run(l, r);
+            (f[0], f[1]) = played;
+        }
+        // A reverb turned off lets its tail go once it has faded out, so turning it on again
+        // never replays an old one.
+        if self.fx.reverb == 0 {
+            self.reverb = None;
         }
     }
+}
+
+/// From `from` at `t` = 0 to exactly `to` at 1, in both channels.
+fn blend((fl, fr): (f32, f32), (tl, tr): (f32, f32), t: f32) -> (f32, f32) {
+    (fl * (1.0 - t) + tl * t, fr * (1.0 - t) + tr * t)
 }
 
 /// Whether `fx` can raise a peak, so the limiter runs: any effect but the track as it is.
@@ -878,6 +940,7 @@ mod tests {
             "the shelf and the reverb ring on"
         );
         chain.set(Effects::NONE);
+        frame(&mut chain, &silence); // the tail fades out
         assert_eq!(frame(&mut chain, &silence), 0.0);
         chain.set(fx(100, 12, 100));
         assert_eq!(frame(&mut chain, &silence), 0.0, "no old tail comes back");
@@ -1368,8 +1431,8 @@ mod mid_track_changes {
     }
 
     /// The largest step between two samples of the left channel of a tone, over the 20 frames
-    /// before a change made at frame 50, and over the change.
-    fn steps(start: Effects, change: Effects, hz: f64, amp: f32) -> (f32, f32) {
+    /// before a change made at frame 50, over the change, and over 20 frames well after it.
+    fn steps(start: Effects, change: Effects, hz: f64, amp: f32) -> (f32, f32, f32) {
         let mut chain = Chain::new(start);
         let mut read = source(move |t| (std::f64::consts::TAU * hz * t).sin() as f32 * amp);
         let mut frame = vec![0.0; FRAME_LEN];
@@ -1390,11 +1453,12 @@ mod mid_track_changes {
         (
             step(&left[at - 20 * FRAME_SAMPLES..at - 1]),
             step(&left[at - 1..at + 2 * FRAME_SAMPLES]),
+            step(&left[60 * FRAME_SAMPLES..80 * FRAME_SAMPLES]),
         )
     }
 
     #[test]
-    fn turning_bass_or_reverb_off_mid_track_is_not_a_click() {
+    fn a_bass_or_reverb_change_mid_track_is_not_a_click() {
         let mut clicks = Vec::new();
         for (start, change, what) in [
             (fx(100, None, 9, 0), Effects::NONE, "Bass boost preset off"),
@@ -1415,15 +1479,38 @@ mod mid_track_changes {
                 Effects::NONE,
                 "Slowed + reverb preset to None",
             ),
+            (Effects::NONE, fx(100, None, 9, 0), "Bass boost preset on"),
+            (Effects::NONE, fx(100, None, 12, 0), "bass +12 on"),
+            (Effects::NONE, fx(100, None, 0, 40), "reverb 40 on"),
+            (Effects::NONE, fx(100, None, 0, 100), "reverb 100 on"),
+            (
+                Effects::NONE,
+                fx(85, None, 0, 40),
+                "Slowed + reverb preset on",
+            ),
+            (fx(100, None, 9, 0), fx(100, None, 12, 0), "bass 9 to 12"),
+            (fx(100, None, 12, 0), fx(100, None, 9, 0), "bass 12 to 9"),
+            (
+                fx(100, None, 0, 100),
+                fx(100, None, 0, 40),
+                "reverb 100 to 40",
+            ),
         ] {
-            let (steady, at_change) = steps(start, change, 60.0, 0.3);
-            println!("{what}: steady step {steady:.4}, step at the change {at_change:.4}");
-            clicks.push((what, steady, at_change));
+            let (before, at_change, after) = steps(start, change, 60.0, 0.3);
+            println!(
+                "{what}: steady step {before:.4} before, {at_change:.4} at the change, \
+                 {after:.4} after"
+            );
+            clicks.push((what, before, at_change, after));
         }
-        for (what, steady, at_change) in clicks {
+        for (what, before, at_change, after) in clicks {
+            // Some settings step further on their own once the fade is done: a fuller reverb mix,
+            // or the dry tone a reverb no longer partly cancels. The change is held to the larger
+            // of the two steady steps it fades between.
+            let steady = before.max(after);
             assert!(
                 at_change < steady * 1.5,
-                "{what}: a step of {at_change:.4} at the change against {steady:.4} before it"
+                "{what}: a step of {at_change:.4} at the change against {steady:.4} around it"
             );
         }
     }
