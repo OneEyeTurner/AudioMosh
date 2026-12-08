@@ -10,6 +10,7 @@
   made up. The tokens and base styles are copied from app/src/app.css on main (0.4.0).
   URL parameters set the state, for screenshots: ?mode=elected&n=8&me=0&q=B&fill=1&motion=full
   &theme=dark&w=1100&notes=0&rig=0&people=1&qopen=1&all=1&listen=mix&free=1&more=1&tile=3&rrleft=24
+  &qcand=1&move=host&rrboth=queue&rrstage=2:queue&overtime=1
 -->
 <style>
 @property --mood-1 { syntax: "<color>"; inherits: true; initial-value: #8b5cf6; }
@@ -514,7 +515,9 @@ const S = {
   rig: q.get("rig") !== "0",
   stage: null, claimable: q.get("free") === "1", fallback: null,
   votes: structuredClone(VOTES0), voteStep: 0,
-  rr: { turnMs: 30000, endsAt: Date.now() + (+(q.get("rrleft") || 24)) * 1000 },
+  rr: { turnMs: 30000, endsAt: Date.now() + (+(q.get("rrleft") || 24)) * 1000, overtime: q.get("overtime") === "1", songEndsAt: Date.now() + 6000 },
+  // The owner on 2026-12-08: "Round robin should be able to play queues if its that persons turn."
+  rrboth: q.get("rrboth") || "queue",
   queue: q.get("fill") === "0" ? [] : structuredClone(QUEUE0),
   nextId: 20,
   listen: q.get("listen") === "mix" ? { kind: "mix" } : { kind: "stage" },
@@ -554,14 +557,19 @@ function plurality() {
   if (leaders.some((k) => keq(k, S.stage))) return S.stage;
   return leaders[0];
 }
-/** Round robin's turns: one per member, in member order: the first share, and with the rule
- * change, the queue of a member who shares nothing. */
+/** What a member's round robin turn plays: their queue while it has songs, else their share
+ * (or the other way round, under the rig's "Share first"). */
+function turnSource(m) {
+  const qk = queueOf(m).length ? { m, s: "queue" } : null, lk = LIVE[m] ? { m, s: "live" } : null;
+  return S.rrboth === "queue" ? qk ?? lk : lk ?? qk;
+}
+/** Round robin's turns: one per member who has something to play, in member order. */
 function rotation() {
   const out = [];
   for (let m = 0; m < S.n; m++) {
     if (AWAY.has(m)) continue;
-    if (LIVE[m]) out.push({ m, s: "live" });
-    else if (S.qcand && queueOf(m).length) out.push({ m, s: "queue" });
+    const k = turnSource(m);
+    if (k) out.push(k);
   }
   return out;
 }
@@ -579,7 +587,15 @@ function settle() {
       if (S.stage) S.claimable = false;
       break;
     case "elected": S.claimable = false; S.stage = plurality(); break;
-    case "roundRobin": S.claimable = false; if (!rotation().some((k) => keq(k, S.stage))) S.stage = rrNext(null); break;
+    case "roundRobin": {
+      S.claimable = false;
+      if (rotation().some((k) => keq(k, S.stage))) break;
+      // The member's queue ran out mid-turn: their share plays the rest of the turn.
+      const same = S.stage && has(S.stage.m) && !AWAY.has(S.stage.m) ? turnSource(S.stage.m) : null;
+      if (same) { S.stage = same; break; }
+      S.stage = rrNext(S.stage); S.rr.endsAt = Date.now() + S.rr.turnMs; S.rr.overtime = false;
+      break;
+    }
     case "queue":
       S.claimable = false;
       if (S.queue.length) { if (validLive(S.stage)) S.fallback = S.stage; S.stage = { m: S.queue[0].owner, s: "queue" }; }
@@ -642,7 +658,7 @@ function renderRig() {
   const tries = {
     open: `<button data-act="sim:take" data-k="sim:take">A friend takes the stage</button><button data-act="sim:free" data-k="sim:free">The spotlight frees up</button>`,
     elected: `<button data-act="sim:vote" data-k="sim:vote">A friend votes</button>`,
-    roundRobin: `<button data-act="sim:rr" data-k="sim:rr">Skip to 3 s before the switch</button>`,
+    roundRobin: `<button data-act="sim:rr" data-k="sim:rr">Skip to 3 s before the switch</button><button data-act="sim:rrend" data-k="sim:rrend">The song ends</button>`,
     queue: `<button data-act="sim:end" data-k="sim:end">The song ends</button><button data-act="sim:move" data-k="sim:move">A friend moves a song</button>`,
   }[S.mode];
   document.getElementById("rig").innerHTML = `<b>Prototype</b>` +
@@ -651,7 +667,8 @@ function renderRig() {
     seg("me", [[0, "Host (Ada)"], [1, "Guest (Bo)"]], S.me, "You are") +
     seg("q", [["A", "A Dropdown"], ["B", "B Grows when filled ★"], ["C", "C Filmstrip"]], S.qopt, "Queue bar") +
     seg("fill", [[1, "Songs queued"], [0, "Empty"]], S.fill ? 1 : 0, "Queue") +
-    seg("qcand", [[0, "Fold (today's rule)"], [1, "Can play (rule change)"]], S.qcand ? 1 : 0, "Queues in Elected and Round robin") +
+    seg("qcand", [[0, "Fold (today's rule)"], [1, "Can win (rule change)"]], S.qcand ? 1 : 0, "Queues in Elected") +
+    seg("rrboth", [["queue", "Queue first ★"], ["live", "Share first"]], S.rrboth, "Round robin, both") +
     seg("move", [["own", "Own songs"], ["host", "Own, host any ★"], ["any", "Anyone, anything"]], S.move, "Who may move a song") +
     seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion") +
     seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme") +
@@ -687,7 +704,7 @@ function renderCard(k, idx, next) {
   // The state chip on the owner line.
   let chip = "";
   if (onStage) chip = `<span class="chip chip-stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>`;
-  else if (isNext && S.mode === "roundRobin") chip = `<span class="chip chip-next" title="Takes the stage when this turn ends">Next · <span class="num" data-rr-left>${fmt(rrLeft())}</span></span>`;
+  else if (isNext && S.mode === "roundRobin") chip = S.rr.overtime ? `<span class="chip chip-next">Next · after this song</span>` : `<span class="chip chip-next" title="Takes the stage when this turn ends">Next · <span class="num" data-rr-left>${fmt(rrLeft())}</span></span>`;
   else if (isNext) chip = `<span class="chip chip-next">Next</span>`;
   else if (song?.paused) chip = `<span class="chip chip-paused">Paused</span>`;
   else if (!isQ) chip = `<span class="chip chip-live"><i class="dot live"></i>Live</span>`;
@@ -740,6 +757,7 @@ function renderCard(k, idx, next) {
   }
   if (S.mode === "roundRobin" && onStage) {
     foot += `<div class="drain" aria-hidden="true"><i data-rr-drain style="width:${(rrLeft() / S.rr.turnMs) * 100}%"></i></div>`;
+    if (S.rr.overtime) foot += `<p class="hint">Time's up: this song finishes, then the turn passes</p>`;
   }
   if (isQ) {
     const rows = [];
@@ -773,7 +791,7 @@ function rule() {
   switch (S.mode) {
     case "open": return S.claimable ? `<b>The spotlight's free.</b> Press ${icon("stage", 11)}<span class="sr-only">Put on stage</span> on any card to take it.` : `Anyone can put a share on stage. A queue goes on stage only with its owner.`;
     case "elected": return S.qcand ? `One vote each, for a share or a queue. The most voted holds the stage.` : `One vote each. The most voted share holds the stage.`;
-    case "roundRobin": return S.qcand ? `Every <b class="num">30 s</b> the stage moves to the next member: their share, else their queue.` : `Every <b class="num">30 s</b> the stage moves to the next share, in the order shown.`;
+    case "roundRobin": return `Every <b class="num">30 s</b> the stage moves to the next member: their ${S.rrboth === "queue" ? "queue if it has songs, else their share" : "share, else their queue"}. A song always finishes.`;
     case "queue": return `The stage plays the queue, each friend's songs in turn. <b>#</b> is a song's place.`;
   }
 }
@@ -783,7 +801,7 @@ function renderMembers() {
   const next = nextKey();
   const act = srcs.filter((k) => role(k) === "active");
   const fold = srcs.filter((k) => role(k) === "fold");
-  const foldTitle = { elected: "Queues play in Open or Queue mode", roundRobin: S.qcand ? "Their owner's share takes the turn" : "Queues play in Open or Queue mode", queue: S.queue.length ? "Shares wait while the queue plays" : "Shares wait in Queue mode" }[S.mode];
+  const foldTitle = { elected: "Queues play in Open or Queue mode", roundRobin: S.rrboth === "queue" ? "Play on their turn once their queue is empty" : "Play on their turn once they stop sharing", queue: S.queue.length ? "Shares wait while the queue plays" : "Shares wait in Queue mode" }[S.mode];
   const notSharing = M.slice(0, S.n).filter((m) => !LIVE[m.idx] && !queueOf(m.idx).length);
   const nextHost = S.heir ?? M.slice(0, S.n).find((m) => m.idx !== host() && !AWAY.has(m.idx))?.idx ?? null;
   const people = M.slice(0, S.n).map((m) => {
@@ -900,7 +918,7 @@ function queueList() {
   const note = room ? "Everyone's songs, in turn" : {
     open: keq(S.stage, { m: S.me, s: "queue" }) ? "On stage now" : "Plays when you take the stage",
     elected: S.qcand ? "Plays when it wins the vote" : "Plays in Open or Queue mode",
-    roundRobin: S.qcand ? (LIVE[S.me] ? "Your share takes your turn" : "Plays on your turn") : "Plays in Open or Queue mode",
+    roundRobin: S.rrboth === "live" && LIVE[S.me] ? "Your share takes your turn" : "Plays on your turn",
   }[S.mode];
   return { room, list, title, note };
 }
@@ -956,8 +974,12 @@ function renderAudio() {
 function renderNotes() {
   const modeNotes = {
     open: `<p>Every live share has a round ${icon("stage", 11)} button, and so does your own queue. A friend's queue shows its songs but has no button: only its owner puts a queue on stage, where it plays as their table.</p><p>Try <b>The spotlight frees up</b>: the stage empties and every ${icon("stage", 11)} button breathes until someone claims it.</p>`,
-    elected: `<p>The pill holds the count and the vote. The voters' aliens sit under the card, with a bar for its share of the votes. When a vote lands, the count pops <b>+1</b> and the voter's alien drops in.</p><p>The runner-up says what it needs: "One more vote takes the stage". A tie keeps the stage, as the rule says. Press <b>A friend votes</b> twice to watch Fen's share win and fly to the stage.</p>${S.qcand ? `<p class="gap">Rule change shown: a queue with songs can win the vote and plays its owner's songs, as in Open.</p>` : `<p>Queues fold to one line: today's Elected plays no queue. The rig's <b>Can play</b> shows the rule change.</p>`}`,
-    roundRobin: `<p>Numbers give the turn order, which is the member order. The card on stage drains over its turn, and the next card counts down to the switch. At zero, the next card flies to the stage.</p><p class="gap">Data gap: the page knows the turn length but not when the turn started. Smallest change: <code>view.rs</code> adds <code>turnLeftMs</code>, measured from the snapshot that started the turn (null until this member has seen one start, so a fresh joiner sees "Next" without a time). No wire or mosh-core change.</p>${S.qcand ? `<p class="gap">Rule change shown: a member who shares nothing takes their turn with their queue. A member who shares takes it with the share, so Ada's and Fen's queues fold.</p>` : `<p>Queues fold: today's round robin plays no queue.</p>`}`,
+    elected: `<p>The pill holds the count and the vote. The voters' aliens sit under the card, with a bar for its share of the votes. When a vote lands, the count pops <b>+1</b> and the voter's alien drops in.</p><p>The runner-up says what it needs: "One more vote takes the stage". A tie keeps the stage, as the rule says. Press <b>A friend votes</b> twice to watch Fen's share win and fly to the stage.</p>${S.qcand ? `<p class="gap">Shown: a queue with songs can win the vote and plays its owner's songs, as in Open. A rule change; open for the owner.</p>` : `<p>Queues fold to one line: today's Elected plays no queue. Whether a queue may win a vote is open for the owner; the rig's <b>Can win</b> shows it.</p>`}`,
+    roundRobin: `<p>Numbers give the turn order, which is the member order. A member with songs queued takes their turn with their queue, the way the owner asked ("Round robin should be able to play queues if its that persons turn"). The card on stage drains over its turn, and the next card counts down. At zero, the next card flies to the stage.</p>
+      <p><b>Both a share and a queue:</b> ${S.rrboth === "queue" ? "the queue plays first (my pick): the queue is the songs they chose for their time on stage, and the share fills in once it is empty. The rig's Share first is the other way round, and then a sharer's queue plays only when they stop sharing." : "the share plays first. A sharer's queue plays only once they stop sharing, so a friend who leaves Spotify on never hears their queue. Queue first is my pick."}</p>
+      <p><b>The turn ends mid-song:</b> the song finishes, then the turn passes. Cutting it would never finish a song with 30 s turns, and pausing to resume next round chops songs apart and needs the play position on the wire. With turns shorter than songs, a queue plays one song per turn. Anyone can Skip a long song, as in Open. Try <b>Skip to 3 s before the switch</b> on a queue's turn.</p>
+      <p><b>The queue runs out before the turn ends:</b> their share plays the rest of the turn. With no share, the turn passes at once, so the stage is never silent. Try <b>The song ends</b> on Fen's turn.</p>
+      <p class="gap">Data gap: the page knows the turn length but not when the turn started. Smallest change: <code>view.rs</code> adds <code>turnLeftMs</code>, measured from the snapshot that started the turn, null until this member has seen one start and while a song runs over ("after this song"). No wire change.</p>`,
     queue: `<p>Each queue card lists its songs with their <b>#</b> place in the room's one queue, so the rounds show: Cy has #1, #4, #6 and #7. The card whose song is #2 says Next. Press <b>The song ends</b> to watch the next card fly to the stage.</p><p>Live shares fold while songs play. With the queue empty, the share that holds the stage stays a card and says so.</p>`,
   }[S.mode];
   const qNotes = {
@@ -990,7 +1012,7 @@ function renderNotes() {
     <p>Drag the grip ${icon("grip", 11)}, or focus it and press Space, move with ↑ ↓, and Space again to put it down (Escape puts it back). The playing song never moves. Everyone else sees the row slide to its place and "Cy moved Kite Season up to #4" for a moment; screen readers hear it once. In your own queue outside Queue mode, you always reorder freely: those are your songs.</p>
     <p class="gap">Rule and wire: <code>Intent::MoveQueued { id, to }</code>, <code>to</code> the entry id whose place it takes. The reducer checks the rule above, never moves the playing entry, and rejects a move whose <code>id</code> or <code>to</code> is gone or is now playing (a Skip or TrackEnded crossed it), so a stale move changes nothing and the sender's list snaps back to the next snapshot. A new Intent variant changes the wire, so the ALPN goes to <code>audiomosh/21</code>: a 0.4.0 member cannot join a newer room and sees "The room runs another version of AudioMosh", as after every wire change.</p>
     <h3>Not changed</h3>
-    <p>No persisted file changes. Besides the move, no rule changes unless the owner picks <b>Can play</b> for queues in Elected and Round robin, which is its own rule change and ALPN step. The stage card, its bar and the bars belong to other sessions and are drawn here plainly.</p>`;
+    <p>No persisted file changes. Two rule changes ride one protocol step, <code>audiomosh/21</code>: the move, and round robin's queue turns (no new message or field; a promoted guest runs the reducer, so mixed rules must not meet). Queues in Elected stay open. The stage card, its bar and the bars belong to other sessions and are drawn here plainly.</p>`;
 }
 
 // ---------- Flair ----------
@@ -1059,6 +1081,7 @@ document.addEventListener("click", (ev) => {
       else if (key === "q") { S.qopt = v; S.qopen = S.more = false; S.tile = null; }
       else if (key === "fill") { S.fill = v === "1"; S.queue = S.fill ? structuredClone(QUEUE0) : []; settle(); }
       else if (key === "qcand") { S.qcand = v === "1"; settle(); }
+      else if (key === "rrboth") { S.rrboth = v; S.rr.overtime = false; settle(); }
       else if (key === "move") { S.move = v; S.grab = null; }
       else if (key === "motion") S.motion = v;
       else if (key === "theme") S.theme = v;
@@ -1206,6 +1229,8 @@ function simulate(what) {
       return;
     }
     S.votes = structuredClone(VOTES0); S.voteStep = 0; settle(); render();
+  } else if (what === "rrend") {
+    if (S.stage?.s === "queue") rrSongEnds();
   } else if (what === "rr") {
     S.rr.endsAt = Date.now() + 3000; tickRR();
   } else if (what === "move") {
@@ -1235,6 +1260,12 @@ function tickRR() {
   if (S.mode !== "roundRobin") return;
   const left = rrLeft();
   if (left <= 0 && S.stage) {
+    // A queue's song finishes first: the turn passes at the end of the song that plays.
+    if (S.stage.s === "queue") {
+      if (!S.rr.overtime) { S.rr.overtime = true; S.rr.songEndsAt = Date.now() + 6000; render(); announce(`Time's up. ${nameOf(S.stage.m)}'s song finishes, then the turn passes.`); return; }
+      if (Date.now() >= S.rr.songEndsAt) rrSongEnds();
+      return;
+    }
     S.rr.endsAt = Date.now() + S.rr.turnMs;
     const next = rrNext(S.stage);
     stageChange(() => { S.stage = next; }, (s) => `Round robin: ${describe(s)} is on stage.`);
@@ -1244,8 +1275,22 @@ function tickRR() {
   document.querySelectorAll("[data-rr-drain]").forEach((el) => (el.style.width = `${(left / S.rr.turnMs) * 100}%`));
 }
 setInterval(tickRR, 250);
+/** The song that plays on a round robin turn ends (its TrackEnded, a Skip or a removal). */
+function rrSongEnds() {
+  const k = S.stage;
+  if (!k || k.s !== "queue") return;
+  const e = queueOf(k.m)[0];
+  const over = S.rr.overtime || rrLeft() <= 0;
+  stageChange(() => {
+    S.queue = S.queue.filter((x) => x !== e);
+    if (over) { S.rr.overtime = false; S.stage = rrNext(k); S.rr.endsAt = Date.now() + S.rr.turnMs; }
+  }, (s) => s.m === k.m ? `${nameOf(k.m)}'s queue is empty, so ${describe(s)} plays the rest of the turn.` : `Round robin: ${describe(s)} is on stage.`);
+  if (keq(S.stage, k)) announce(`${e.title} ended. ${nameOf(k.m)}'s next song plays.`);
+}
+
 
 initialStage();
+if (q.get("rrstage")) { const [m, src] = q.get("rrstage").split(":"); S.stage = { m: +m, s: src }; settle(); }
 render();
 </script>
 </body>
