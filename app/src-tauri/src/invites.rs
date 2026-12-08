@@ -327,9 +327,12 @@ impl Attention {
     }
 }
 
+/// The known devices' file. Older builds read it only under this name.
+const KNOWN_FILE: &str = "known.json";
+
 /// `known.json` in the config folder, or `<MOSH_IDENTITY>.known.json` beside a test identity.
 fn known_path(app: &AppHandle) -> Option<PathBuf> {
-    crate::files::beside_identity(app.path().app_config_dir(), "known.json")
+    crate::files::beside_identity(app.path().app_config_dir(), KNOWN_FILE)
 }
 
 fn load_known(path: &Path) -> Vec<PeerId> {
@@ -818,6 +821,11 @@ mod tests {
         assert!(k[1].kicked_before);
         assert!(!k[2].same_name);
         assert!(k[3].same_name, "the name of someone in the room");
+    }
+
+    #[test]
+    fn the_last_stable_release_reads_the_known_devices_this_build_writes() {
+        crate::files::downgrade_fixture(KNOWN_FILE, known_json(&[peer(1), peer(2)]).as_bytes());
     }
 
     #[test]

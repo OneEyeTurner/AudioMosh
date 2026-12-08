@@ -436,6 +436,7 @@ pub(super) async fn download(
         ext: meta.ext,
         title: meta.title,
         fallback_title: url.fallback_title(),
+        origin: url.origin(),
         duration_ms: meta.duration_ms,
     })
 }

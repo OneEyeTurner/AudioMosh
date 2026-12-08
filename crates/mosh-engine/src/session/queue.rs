@@ -64,6 +64,8 @@ pub(super) struct TrackFile {
     path: PathBuf,
     /// A decoder hint for a file whose name has no extension, such as a download.
     ext: Option<String>,
+    /// The link a download came from. It never leaves this machine.
+    origin: Option<String>,
     _temp: Option<tempfile::TempPath>,
 }
 
@@ -72,14 +74,20 @@ impl TrackFile {
         Self {
             path,
             ext: None,
+            origin: None,
             _temp: None,
         }
     }
 
-    pub(super) fn temporary(temp: tempfile::TempPath, ext: Option<String>) -> Self {
+    pub(super) fn temporary(
+        temp: tempfile::TempPath,
+        ext: Option<String>,
+        origin: Option<String>,
+    ) -> Self {
         Self {
             path: temp.to_path_buf(),
             ext,
+            origin,
             _temp: Some(temp),
         }
     }
@@ -148,6 +156,11 @@ impl Files {
             self.mapped.notify_waiters();
         }
         orphans
+    }
+
+    /// The link behind my entry `id`, if it is a download that is still queued.
+    fn origin(&self, id: u32) -> Option<String> {
+        self.lock().my_paths.get(&id)?.as_ref()?.origin.clone()
     }
 
     async fn wait_mapped(&self, ticket: u64) {
@@ -255,6 +268,10 @@ impl Queue {
     pub(super) async fn stop(mut self) {
         self.stop.notify_one();
         let _ = (&mut self.task.0).await;
+    }
+
+    pub(super) fn origin(&self, id: u32) -> Option<String> {
+        self.files.origin(id)
     }
 
     /// Returns the title the entry was queued under.
@@ -696,6 +713,24 @@ mod tests {
     }
 
     #[test]
+    fn only_my_queued_downloads_name_their_link() {
+        let files = Files::default();
+        let link = Some("https://example.com/a.mp3".to_owned());
+        let temp = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        files.lock().pending.push_back((1, local("a")));
+        files
+            .lock()
+            .pending
+            .push_back((2, Arc::new(TrackFile::temporary(temp, None, link.clone()))));
+        files.sync(&state(ModeKind::Queue, &[(5, 1), (6, 1), (7, 2)]), ME);
+        assert_eq!(files.origin(5), None, "a local file");
+        assert_eq!(files.origin(6), link);
+        assert_eq!(files.origin(7), None, "another member's entry");
+        files.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
+        assert_eq!(files.origin(6), None, "it left the queue");
+    }
+
+    #[test]
     fn a_long_title_makes_a_label_the_host_accepts() {
         let files = Files::default();
         files.lock().pending.push_back((1, local("a")));
@@ -713,9 +748,13 @@ mod tests {
         let temp = tempfile::NamedTempFile::new().unwrap().into_temp_path();
         let path = temp.to_path_buf();
         let mut i = Inner::default();
-        i.pending
-            .push_back((0, Arc::new(TrackFile::temporary(temp, Some("mp3".into())))));
+        let link = Some("https://example.com/a.mp3".to_owned());
+        i.pending.push_back((
+            0,
+            Arc::new(TrackFile::temporary(temp, Some("mp3".into()), link.clone())),
+        ));
         i.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
+        assert_eq!(i.my_paths[&5].as_ref().unwrap().origin, link);
         let playing = i.my_paths[&5].clone().unwrap();
         i.sync(&state(ModeKind::Queue, &[]), ME);
         assert!(path.exists(), "the playback thread still holds it");
