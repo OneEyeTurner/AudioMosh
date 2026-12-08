@@ -403,15 +403,12 @@ impl Shared {
         let mut inner = self.lock();
         // A loop starts its entry again every play, as often as once a second for a short clip:
         // the index is saved and the panel lists again at most once a minute per entry.
-        let recent = inner
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| e.played_ms);
-        if recent
-            .and_then(|t| now_ms.checked_sub(t))
-            .is_some_and(|ago| ago < PLAYED_EVERY_MS)
-        {
+        // A removed entry still loops until the queue lets go of it: there is nothing to record.
+        let Some(entry) = inner.entries.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let ago = entry.played_ms.and_then(|t| now_ms.checked_sub(t));
+        if ago.is_some_and(|ago| ago < PLAYED_EVERY_MS) {
             return;
         }
         let r = self.change(&mut inner, |entries| {
@@ -1681,6 +1678,14 @@ pub(crate) mod tests {
         lib.0.played(id, 50_000);
         assert_eq!(lib.list().entries[0].played_ms, Some(50_000));
         assert_eq!(saves.load(Ordering::Relaxed), before.0 + 3);
+        // A removed entry that still loops in the queue saves nothing.
+        lib.remove(&[id]).unwrap();
+        let (generation, saved) = (lib.list().generation, std::fs::read(&index).unwrap());
+        let saves_now = saves.load(Ordering::Relaxed);
+        lib.0.played(id, 500_000);
+        assert_eq!(saves.load(Ordering::Relaxed), saves_now);
+        assert_eq!(lib.list().generation, generation);
+        assert_eq!(std::fs::read(&index).unwrap(), saved);
     }
 
     #[test]
