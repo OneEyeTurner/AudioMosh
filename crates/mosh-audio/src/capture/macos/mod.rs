@@ -180,10 +180,13 @@ mod live {
         }
     }
 
-    /// macOS has no null sink, so the tone plays out loud.
+    /// macOS has no null sink, so the tone plays out loud. A tap hears an app before the output
+    /// device's volume and mute, so the tone must arrive at its own level: run it once more with the
+    /// output turned down or muted to check that on this Mac.
     #[test]
     #[ignore = "plays a tone out loud: stop any screen share with audio, then run with \
-                MOSH_TEST_TONE=1; needs macOS 14.2 and audio capture permission"]
+                MOSH_TEST_TONE=1, once at any output volume and once turned down or muted; needs \
+                macOS 14.2 and audio capture permission"]
     fn captures_the_tone_of_afplay() {
         if std::env::var_os("MOSH_TEST_TONE").is_none() {
             println!("skipped: set MOSH_TEST_TONE to play the test tone out loud");
@@ -228,6 +231,14 @@ mod live {
              System Audio Recording"
         );
         assert!((hz - 440.0).abs() <= 1.0, "{hz} Hz");
+        let db = 20.0 * (at_440 / 0.2).log10();
+        println!("440 Hz at {at_440:.3}, {db:+.2} dB from the tone's own level");
+        assert!(
+            db.abs() < 1.0,
+            "the tap heard the tone {db:+.1} dB from its own level. If the output volume changes \
+             this number, macOS scales the tap by it and AudioMosh must undo that. If it is the \
+             same at full volume, it comes from the tap's stereo mixdown"
+        );
         let (_, at_1k) = peak(&settled, 48_000.0, 995.0, 1_005.0);
         assert!(at_1k < at_440 / 20.0, "1 kHz amplitude {at_1k}");
     }

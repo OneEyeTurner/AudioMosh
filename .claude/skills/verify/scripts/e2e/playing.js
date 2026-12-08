@@ -47,6 +47,9 @@
     await report("SWITCH default=" + sw.checked);
     if (!sw.checked) { sw.click(); await sleep(200); }
     await report("SWITCH on=" + q("show-playing-check").checked);
+    // The sheet stays open a moment for verify.sh's screenshot of the app volume hint.
+    await report("APPS hint=" + !!q("app-volume-hint"));
+    await sleep(2500);
     // Nothing may pause mpv while the journey reads it.
     await click("handoff-off");
     await click("share-submit");
