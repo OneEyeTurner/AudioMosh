@@ -150,7 +150,9 @@ test("advice: wait for the last blocker, rebase now, or no rebase", () => {
   const wait = advice([me(["a", "b"]), mk(2, { files: ["a"] }), mk(3, { files: ["b"] }), mk(4, { files: ["a", "b"], ci: "failure" })]);
   assert.match(wait, /^wait: #2, #3 share your files and are about to land; rebase once after #\d$/);
   assert.match(wait, /after #3$/);
-  assert.match(advice([me(["a"]), mk(2, { files: ["a"], draft: true, auto: true })]), /^wait: #2 .*after #2$/);
+  assert.match(advice([me(["a"]), mk(2, { files: ["a"], draft: true, auto: true })]), /^wait: #2 shares your files and is about to land; rebase once after #2$/);
+  // Auto-merge on a conflicting PR waits for its own rebase, so it is not about to land.
+  assert.equal(advice([me(["a"]), mk(2, { files: ["a"], state: "dirty", auto: true })]), "no rebase needed now");
   assert.match(advice([me(["a"], "dirty"), mk(2, { files: ["z"] })]), /^rebase now:/);
   assert.match(advice([me(["a"], "dirty"), mk(2, { files: ["a"], ci: "failure" })]), /^rebase now:/);
   assert.equal(advice([me(["a"]), mk(2, { files: ["z"] })]), "no rebase needed now");

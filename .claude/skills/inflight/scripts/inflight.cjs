@@ -530,7 +530,8 @@ function analyze(board) {
   ].sort((a, b) => a.at - b.at);
 
   const order = mergeOrder(prs);
-  const landing = new Set([...prs.filter((p) => isReady(p) || p.autoMerge).map((p) => p.number)]);
+  // Ready PRs, and PRs with auto-merge on that do not conflict: a conflicting one lands only after its own rebase.
+  const landing = new Set([...prs.filter((p) => isReady(p) || (p.autoMerge && p.mergeable !== "dirty")).map((p) => p.number)]);
   landing.delete(mine);
   const blockers = overlaps.filter((o) => landing.has(o.pr)).map((o) => o.pr);
   const chains = chainsOf(prs);
@@ -563,7 +564,8 @@ function analyze(board) {
   else if (stackOn) advice = `stack on #${stackOn.pr}: you share ${stackOn.files.length} files with it; commands under ACTIONS`;
   else if (blockers.length) {
     const ranked = [...order.map((o) => o.pr).filter((n) => blockers.includes(n)), ...blockers.filter((n) => !order.some((o) => o.pr === n)).sort((a, b) => a - b)];
-    advice = `wait: ${blockers.sort((a, b) => a - b).map((n) => `#${n}`).join(", ")} share your files and are about to land; rebase once after #${ranked[ranked.length - 1]}`;
+    const one = blockers.length === 1;
+    advice = `wait: ${blockers.sort((a, b) => a - b).map((n) => `#${n}`).join(", ")} ${one ? "shares" : "share"} your files and ${one ? "is" : "are"} about to land; rebase once after #${ranked[ranked.length - 1]}`;
   } else if (me.pr && me.pr.mergeable === "dirty") advice = "rebase now: you conflict with main and nothing that shares your files is about to land";
   else advice = "no rebase needed now";
 
