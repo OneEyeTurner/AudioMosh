@@ -201,9 +201,11 @@ run_app_hosts() {
   local log=$OUT/a-app.log; : >"$log"
   cat "$E2E/lib.js" "$E2E/host.js" >"$OUT/a-script.js"
   rec_start a
-  launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
+  # As AudioMosh Dev's last build, so the lobby shows the move notice (see e2e.rs).
+  MOSH_E2E_MOVED=1 launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot a-lobby
+  wait_for 30 has_line "$log" MOVED_SETTINGS && shot a-moved-settings
   wait_for 60 has_file "$SECRET/a.ticket"; check "A app hosted (ticket issued)" $?
   [ -s "$SECRET/a.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/a-join.wav" "$SECRET/a.ticket" /dev/null "$OUT/a-join.err" \
@@ -216,6 +218,8 @@ run_app_hosts() {
   sleep 0.5
   check "A app exit 0" "$rc" "exit $rc"
   check "A mosh join exit 0" "$prc" "exit $prc"
+  grep -q '^E2E MOVED_SETTINGS releases=true check=false' "$log"; check "A AudioMosh Dev's Updates says where dev builds went, with no check" $? "$(grep '^E2E MOVED_SETTINGS' "$log")"
+  grep -q '^E2E MOVED notice=false seen=1' "$log"; check "A the move notice closes for good" $? "$(grep '^E2E MOVED ' "$log")"
   grep -q '^E2E SHARED state=live' "$log"; check "A share is live in the UI" $?
   grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?

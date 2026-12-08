@@ -2,7 +2,8 @@
   import { onMount, tick } from "svelte";
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
-  import { actionLabel, ago, canCheck, checkStatus, everyText, megabytes, percent } from "./update";
+  import { MOVED, actionLabel, ago, canCheck, checkStatus, everyText, megabytes, percent } from "./update";
+  import * as api from "./api";
   import Icon from "./Icon.svelte";
 
   const s = $derived(updater.state);
@@ -37,6 +38,14 @@
     });
   });
 
+  async function releases() {
+    try {
+      await api.openPage("latest");
+    } catch (e) {
+      store.toast(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   // aria-disabled rather than disabled, so focus stays on the button while it checks and the
   // status line announces the outcome.
   function checkNow() {
@@ -56,6 +65,18 @@
 </script>
 
 <div class="updates" data-testid="update-settings" data-phase={phase.kind} data-checking={s.checking}>
+  {#if updater.moved}
+    <!-- AudioMosh Dev no longer updates: say where its testers go instead of the blocker. -->
+    <div class="moved" data-testid="update-moved">
+      <p><b>{MOVED.title}</b> {MOVED.steps}</p>
+      <p class="muted">{MOVED.stays}</p>
+      <div class="actions">
+        <button type="button" class="btn" data-testid="update-moved-releases" onclick={() => void releases()}>
+          <Icon name="external" size={14} />Open Releases
+        </button>
+      </div>
+    </div>
+  {:else}
   <p class={`status ${status.tone}`} id="update-status" role="status" data-testid="update-status">{#if status.text}<bdi>{status.text}</bdi>{/if}</p>
 
   {#if phase.kind === "downloading"}
@@ -99,6 +120,7 @@
       </button>
     {/if}
   </div>
+  {/if}
 </div>
 
 <style>
@@ -110,6 +132,7 @@
   .status.accent { color: var(--accent-text); font-weight: 500; }
   .status.error { color: var(--red-text); }
   .small { font-size: 12px; }
+  .moved { display: flex; flex-direction: column; gap: 8px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .btn[aria-disabled="true"] { cursor: not-allowed; opacity: 0.5; }
   .btn[aria-disabled="true"]:hover { border-color: var(--border); }
