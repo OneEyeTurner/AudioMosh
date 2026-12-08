@@ -1,8 +1,8 @@
 //! Queue playback: the local files behind this member's queue entries.
 //!
 //! The room holds titles and lengths, never paths or URLs. `Files` maps this member's entries
-//! back to files, local or fetched from a URL, and one task plays the file of the queue head on
-//! the reserved queue source when the head is mine.
+//! back to files, local or fetched from a URL, and one task plays the file of the room's current
+//! track (`RoomState::current_track`) on the reserved queue source when that track is mine.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ const TAIL: Duration = Duration::from_millis(TARGET_FRAMES as u64 * 1000 / SAMPL
 /// Playback further behind its clock than this goes on from now. A burst of the missed frames
 /// would overrun the host's per-source rate limit and cut holes in the song.
 const MAX_LAG: Duration = Duration::from_millis(100);
-/// While my entry is the head, the task checks it this often. A `TrackEnded` the host never
+/// While my entry plays, the task checks it this often. A `TrackEnded` the host never
 /// applied goes out again, so a lost one stalls the queue for at most this long.
 const END_RETRY: Duration = Duration::from_secs(1);
 /// A play of a repeating entry lasts at least this long, so looping a click sends the host at
@@ -522,8 +522,8 @@ fn next_due(due: Instant, now: Instant) -> Instant {
 }
 
 /// Plays one file, the play `n` of entry `id`, in 20 ms frames on the monotonic clock, then ends
-/// it with `TrackEnded`. A stop sends nothing: a mode change, or in Open mode another member
-/// taking the stage, stops the track but leaves its entry in the queue, to play again from the
+/// it with `TrackEnded`. A stop sends nothing: a mode change, or in Open mode anyone taking the
+/// stage, stops the track but leaves its entry in the queue, to play again from the
 /// start when it is the current track again. A file that does not open leaves the queue,
 /// and `unplayable` tells the task so, which sends the same again if that intent is lost.
 fn play(
