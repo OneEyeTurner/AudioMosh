@@ -5,6 +5,7 @@ pub mod codec;
 pub mod control;
 pub mod effects;
 pub mod file;
+pub mod levels;
 #[cfg(target_os = "macos")]
 pub mod main_loop;
 pub mod playback;

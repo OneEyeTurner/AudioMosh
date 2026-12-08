@@ -3570,6 +3570,7 @@ dependencies = [
  "objc2-foundation",
  "opus",
  "pipewire",
+ "realfft",
  "rtrb",
  "rubato",
  "serde",
