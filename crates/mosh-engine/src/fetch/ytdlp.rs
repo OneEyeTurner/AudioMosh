@@ -15,8 +15,8 @@ use tokio::sync::mpsc;
 
 use super::tree::Tree;
 use super::{
-    FetchError, FetchOptions, Fetched, MediaUrl, Progress, UNDECODABLE, YtDlp, redact_urls,
-    temp_file,
+    FetchError, FetchOptions, Fetched, MediaUrl, Progress, TempDownload, UNDECODABLE, YtDlp,
+    redact_urls, temp_file,
 };
 use crate::tools::Managed;
 
@@ -435,7 +435,7 @@ pub(super) async fn download(
     }
     let meta = meta.unwrap_or_default();
     Ok(Fetched {
-        file: file.into_temp_path(),
+        file: TempDownload::new(file.into_temp_path()),
         ext: meta.ext,
         title: meta.title,
         artist: meta.artist,

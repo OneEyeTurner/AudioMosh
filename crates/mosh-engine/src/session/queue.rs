@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 
 use super::{AbortOnDrop, PUBLISH_WAIT, Worker, retire};
 use crate::Room;
+use crate::fetch::TempDownload;
 
 const FRAME: Duration = Duration::from_millis(20);
 const ENQUEUE_WAIT: Duration = Duration::from_secs(5);
@@ -76,7 +77,7 @@ pub(super) struct TrackFile {
     ext: Option<String>,
     /// The link a download came from. It never leaves this machine.
     origin: Option<String>,
-    _temp: Option<tempfile::TempPath>,
+    _temp: Option<TempDownload>,
     hold: Option<Arc<dyn TrackHold>>,
 }
 
@@ -92,12 +93,12 @@ impl TrackFile {
     }
 
     pub(super) fn temporary(
-        temp: tempfile::TempPath,
+        temp: TempDownload,
         ext: Option<String>,
         origin: Option<String>,
     ) -> Self {
         Self {
-            path: temp.to_path_buf(),
+            path: temp.path().to_path_buf(),
             ext,
             origin,
             _temp: Some(temp),
@@ -780,7 +781,7 @@ mod tests {
     fn only_my_queued_downloads_name_their_link() {
         let files = Files::default();
         let link = Some("https://example.com/a.mp3".to_owned());
-        let temp = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let temp = TempDownload::new(tempfile::NamedTempFile::new().unwrap().into_temp_path());
         files.lock().pending.push_back((1, local("a")));
         files
             .lock()
@@ -809,8 +810,8 @@ mod tests {
 
     #[test]
     fn a_temporary_file_lives_until_its_last_handle_drops() {
-        let temp = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-        let path = temp.to_path_buf();
+        let temp = TempDownload::new(tempfile::NamedTempFile::new().unwrap().into_temp_path());
+        let path = temp.path().to_path_buf();
         let mut i = Inner::default();
         let link = Some("https://example.com/a.mp3".to_owned());
         i.pending.push_back((

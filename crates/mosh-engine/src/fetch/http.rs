@@ -7,7 +7,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{
     CONNECT_TIMEOUT, FetchError, FetchOptions, Fetched, MediaUrl, Progress, READ_TIMEOUT,
-    extension, temp_file,
+    TempDownload, extension, temp_file,
 };
 
 /// A chain longer than this is a loop or a tracker, not a file.
@@ -160,7 +160,7 @@ pub(super) async fn download(
     out.flush().await?;
     drop(out);
     Ok(Fetched {
-        file: file.into_temp_path(),
+        file: TempDownload::new(file.into_temp_path()),
         ext,
         title: None,
         artist: None,
