@@ -76,7 +76,7 @@ JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
-  "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, which loves them, and the app favorites one"
+  "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, which loves them, the app favorites one, and both aliens dance for it"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
   "G 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
@@ -114,6 +114,7 @@ SHOTS=(
   "C c-library-again the queue after Queue in the Library panel and a second paste of the saved link, with no download"
   "D d-share the share sheet with mpv picked, and the hint to keep the player at full"
   "D d-loved the toast the app, the song's owner, shows when mosh join loves Night Drive"
+  "D d-fans-still with reduced motion, both aliens keep still and a heart badge says they love Night Drive"
   "D d-song2 the stage after mpv moved to its second track"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "D d-favorites Settings listing the favorited song"
@@ -132,6 +133,7 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
+  "D d-dance 8,6,4,3,2 both aliens cheer, then dance, while their members love Night Drive"
   "G g-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
 )
 

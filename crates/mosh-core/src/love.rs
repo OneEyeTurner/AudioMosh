@@ -7,7 +7,7 @@
 //! again against its own view, so a host cannot make it show a name or a title the room does not
 //! hold, nor show one love twice.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +138,71 @@ impl Loves {
         let loved = told(state, stage_song, me, by, play)?;
         let peer = state.members.get(&by)?.peer;
         self.first(peer, play).then_some(loved)
+    }
+}
+
+/// How many times a member may turn its [`Member::loves_current`] flag on or off during one play.
+/// Each change sends the room a new state, so a member cannot make the host flood it.
+///
+/// [`Member::loves_current`]: crate::room::Member::loves_current
+pub const MAX_FLAG_CHANGES: u8 = 4;
+
+/// The host's record behind each member's `loves_current` flag: the play the flags are for, and
+/// how often each member changed its flag during it, by peer key, so a member who takes the index
+/// of one who left starts with none. Pure: the caller passes [`current_play`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Fans {
+    play: Option<Play>,
+    changes: BTreeMap<PeerId, u8>,
+}
+
+impl Fans {
+    /// Clears every member's flag when the play on stage is no longer the one they were set for.
+    /// Returns true when that changed the state, whose epoch it then bumps. The host calls it
+    /// after every change to the state or the songs.
+    pub fn follow(&mut self, state: &mut RoomState, now: Option<Play>) -> bool {
+        if self.play == now {
+            return false;
+        }
+        self.play = now;
+        self.changes.clear();
+        let mut cleared = false;
+        for m in state.members.values_mut() {
+            cleared |= std::mem::take(&mut m.loves_current);
+        }
+        if cleared {
+            state.epoch = state.epoch.saturating_add(1);
+        }
+        cleared
+    }
+
+    /// `from` says it loves `named`, or with None that it loves nothing on stage. Sets its flag
+    /// only for the play on stage, clears it for any, and only for a member the room lists, at
+    /// most [`MAX_FLAG_CHANGES`] times per play. Returns true when the flag changed, and bumps
+    /// the epoch then.
+    pub fn set(
+        &mut self,
+        state: &mut RoomState,
+        now: Option<Play>,
+        from: MemberIdx,
+        named: Option<Play>,
+    ) -> bool {
+        self.follow(state, now);
+        let on = named.is_some();
+        if on && named != now {
+            return false;
+        }
+        let Some(m) = state.members.get_mut(&from) else {
+            return false;
+        };
+        let n = self.changes.entry(m.peer).or_default();
+        if m.loves_current == on || *n >= MAX_FLAG_CHANGES {
+            return false;
+        }
+        *n += 1;
+        m.loves_current = on;
+        state.epoch = state.epoch.saturating_add(1);
+        true
     }
 }
 
@@ -483,5 +548,96 @@ mod tests {
             stage_song(&s, &shown).map(|p| p.title.as_str()),
             Some("One")
         );
+    }
+
+    fn flags(s: &RoomState) -> Vec<u8> {
+        s.members
+            .iter()
+            .filter(|(_, m)| m.loves_current)
+            .map(|(i, _)| i.0)
+            .collect()
+    }
+
+    #[test]
+    fn a_flag_is_set_for_the_play_on_stage_and_cleared_when_it_changes() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let mut fans = Fans::default();
+        let epoch = s.epoch;
+        assert!(fans.set(&mut s, now, m(2), now));
+        assert!(
+            fans.set(&mut s, now, m(1), now),
+            "the owner may love its own song"
+        );
+        assert_eq!(flags(&s), [1, 2]);
+        assert_eq!(s.epoch, epoch + 2);
+        assert!(!fans.set(&mut s, now, m(2), now), "no change");
+        assert!(!fans.follow(&mut s, now), "the same play");
+
+        // A flag for a song no longer on stage is dropped, and the next song clears every flag.
+        let two = song("Two");
+        let next = current_play(&s, Some(&two));
+        assert!(!fans.set(&mut s, next, m(0), now));
+        assert!(flags(&s).is_empty());
+        assert_eq!(s.epoch, epoch + 3, "one bump for clearing both");
+        assert!(fans.set(&mut s, next, m(0), next));
+        assert!(fans.follow(&mut s, None), "nothing on stage");
+        assert!(flags(&s).is_empty());
+        assert!(!fans.follow(&mut s, None));
+    }
+
+    #[test]
+    fn a_flag_needs_a_member_and_changes_at_most_a_few_times_per_play() {
+        let mut s = queued();
+        let now = current_play(&s, None);
+        let mut fans = Fans::default();
+        assert!(!fans.set(&mut s, now, m(9), now), "not in the room");
+        let mut changes = 0;
+        for i in 0..10 {
+            let named = (i % 2 == 0).then_some(now.unwrap());
+            changes += usize::from(fans.set(&mut s, now, m(2), named));
+        }
+        assert_eq!(changes, usize::from(MAX_FLAG_CHANGES));
+        assert!(flags(&s).is_empty(), "the last change it got was off");
+        // Clearing needs no play on stage, and a new play gives a member its changes back.
+        let mut q = queued();
+        let mut fans = Fans::default();
+        assert!(!fans.set(&mut q, now, m(2), None), "already off");
+        let other = Some(Play::Queued { entry: 99 });
+        fans.follow(&mut q, other);
+        assert!(fans.set(&mut q, other, m(2), other));
+        assert!(
+            fans.set(&mut q, other, m(2), None),
+            "off, whatever is on stage"
+        );
+    }
+
+    #[test]
+    fn a_member_who_leaves_takes_its_flag_along() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let mut fans = Fans::default();
+        assert!(fans.set(&mut s, now, m(2), now));
+        leave(&mut s, m(2));
+        assert!(flags(&s).is_empty());
+    }
+
+    #[test]
+    fn a_member_who_takes_the_index_of_one_who_left_has_its_own_changes() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let mut fans = Fans::default();
+        for i in 0..MAX_FLAG_CHANGES {
+            fans.set(&mut s, now, m(2), (i % 2 == 0).then_some(now.unwrap()));
+        }
+        assert!(!fans.set(&mut s, now, m(2), now), "out of changes");
+        leave(&mut s, m(2));
+        let newcomer = join(&mut s, PeerId([7; 32]), "m7".into(), PeerAddr::default()).unwrap();
+        assert_eq!(newcomer, m(2));
+        assert!(fans.set(&mut s, now, m(2), now));
+        assert_eq!(flags(&s), [2]);
     }
 }

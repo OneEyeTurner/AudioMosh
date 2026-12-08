@@ -238,3 +238,37 @@ async fn a_love_flood_is_dropped_without_ending_the_session() {
     let me = raw.me;
     assert!(host.state().borrow().members.contains_key(&me));
 }
+
+#[tokio::test]
+async fn a_members_flag_reaches_everyone_and_clears_when_the_play_changes() {
+    let (host, ticket) = host().await;
+    let ann = guest(&ticket, "ann").await;
+    let bo = guest(&ticket, "bo").await;
+    ann.intent(info());
+    let k = key(ann.me(), 1);
+    wait_state(&host, |s| s.is_published(k)).await;
+    ann.intent(Intent::TakeStage(k));
+    ann.set_playing(SourceId(1), Some(song("One"))).unwrap();
+    let live = |p: Play| matches!(p, Play::Live { key, .. } if key == k);
+    let play = wait_play(&bo, live).await;
+    wait_play(&host, live).await;
+    let b = bo.me();
+    let flag =
+        move |s: &mosh_core::room::RoomState| s.members.get(&b).is_some_and(|m| m.loves_current);
+
+    bo.love_current(Some(play));
+    for room in [&host, &ann, &bo] {
+        wait_state(room, flag).await;
+    }
+    // The next song clears every flag, for everyone.
+    ann.set_playing(SourceId(1), Some(song("Two"))).unwrap();
+    for room in [&host, &ann, &bo] {
+        wait_state(room, |s| s.members.values().all(|m| !m.loves_current)).await;
+    }
+    // Set for the new play, then cleared at the member's word.
+    let next = wait_play(&bo, |p| live(p) && p != play).await;
+    bo.love_current(Some(next));
+    wait_state(&ann, flag).await;
+    bo.love_current(None);
+    wait_state(&ann, move |s| !flag(s)).await;
+}

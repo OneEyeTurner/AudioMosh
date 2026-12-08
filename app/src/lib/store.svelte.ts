@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, ModeKind, RoomView, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, MemberView, ModeKind, RoomView, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -13,7 +13,8 @@ import {
   typedWait, wordsOk, type Board, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
-import { matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import { Cheers } from "./fans";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" | "love" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -353,6 +354,22 @@ class RoomStore {
     }
   }
 
+  #lovesSent = "";
+  #cheers = new Cheers();
+  /** True once per member and song on stage, when the member starts to love it: its alien cheers. */
+  cheers(m: MemberView): boolean {
+    return m.lovesCurrent && this.#cheers.first(m.peerShort, loveKey(this.stageSong, true));
+  }
+
+  /** Tells the room whether the song on stage is one of my favorites, once per song and answer.
+   * The host keeps it for the play on stage only. */
+  announceLove(s: StageSong | null, on: boolean) {
+    const key = loveKey(s, on);
+    if (key === this.#lovesSent) return;
+    this.#lovesSent = key;
+    void api.setLovesCurrent(on && s ? { title: s.title, artist: s.artist, entry: s.entry } : null).catch(() => {});
+  }
+
   /** The stage card's heart: favorites the song on stage, or removes every favorite that is it. */
   async toggleFavorite() {
     const s = this.stageSong;
@@ -666,6 +683,8 @@ class RoomStore {
 
   #toLobby(notice: string, detail = "") {
     this.#reset();
+    this.#lovesSent = "";
+    this.#cheers.clear();
     this.phase = "lobby";
     this.lobbyNotice = notice;
     this.lobbyDetail = detail;

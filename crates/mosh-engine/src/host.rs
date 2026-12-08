@@ -14,7 +14,7 @@ use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
-use mosh_core::love::{self, Loves, Play};
+use mosh_core::love::{self, Fans, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
@@ -210,6 +210,13 @@ pub(crate) enum HostCmd {
         session: u64,
         say: Say,
     },
+    /// A member's word on whether the play on stage is one of its favorites. See
+    /// [`mosh_core::love::Fans`].
+    LovesCurrent {
+        who: MemberIdx,
+        session: u64,
+        play: Option<Play>,
+    },
     Leave {
         who: MemberIdx,
         session: u64,
@@ -346,6 +353,8 @@ pub(crate) struct Actor {
     pub loves: Loves,
     /// The loves this host showed for its own plays: a second guard, as each guest owner keeps.
     pub loved_mine: Loves,
+    /// The play the members' `loves_current` flags are for.
+    pub fans: Fans,
 }
 
 /// When the host last heard a guest's connection: the datagrams it had received by then.
@@ -421,6 +430,9 @@ impl Actor {
                 }
             }
             self.board.retain(&self.state);
+            // A new play clears every member's flag, before the state goes out.
+            let now = self.stage_play();
+            self.fans.follow(&mut self.state, now);
             self.publish();
             self.publish_playing();
             self.publish_gate();
@@ -996,6 +1008,17 @@ impl Actor {
                     self.tell_presser(a);
                 }
             }
+            HostCmd::LovesCurrent { who, session, play } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                if who != self.me && !self.take_intent_token(who) {
+                    self.router.count_intent_limited();
+                    return;
+                }
+                let now = self.stage_play();
+                self.fans.set(&mut self.state, now, who, play);
+            }
             HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
                     match why {
@@ -1119,6 +1142,14 @@ impl Actor {
                 conn.close(code.into(), reason);
             });
         }
+    }
+
+    /// The play on stage, from the state and the board's song for the stage.
+    fn stage_play(&self) -> Option<Play> {
+        love::current_play(
+            &self.state,
+            love::stage_song(&self.state, self.board.shown()),
+        )
     }
 
     /// Forwards `who`'s love for `play` to the play's owner, once, and only for the play on
@@ -1661,6 +1692,7 @@ async fn control_reader(
                 id,
                 result,
             },
+            Ok(Some(GuestMsg::LovesCurrent(play))) => HostCmd::LovesCurrent { who, session, play },
             Ok(Some(GuestMsg::Bye)) => break leave(Why::Left),
             // A broken protocol ends the session too: a repeated Hello, a Probe, a bad frame.
             Ok(Some(_)) => break leave(Why::Broke),
@@ -2390,6 +2422,7 @@ mod tests {
             board: Board::default(),
             loves: Loves::default(),
             loved_mine: Loves::default(),
+            fans: Fans::default(),
         }
     }
 

@@ -2,7 +2,9 @@
 // verify.sh plays two tagged tracks in mpv, silent and into a null sink, and moves mpv to the
 // second track once this script reports SONG1. Once it reports SONG2, verify.sh pauses mpv, and
 // once it reports PAUSED, plays it again. A `mosh join --love` peer prints every song it hears and
-// loves each one, so this app, the songs' owner, shows who loved them.
+// loves each one, so this app, the songs' owner, shows who loved them. Both members love Night
+// Drive, so both aliens cheer, then dance: verify.sh records a clip of them, and a screenshot of
+// the heart badges that stand in for the dance with reduced motion.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   const text = (id) => q(id)?.textContent.trim() ?? "";
@@ -80,12 +82,34 @@
     await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
     // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
     await report("LOVED " + (await waitToast("love", 20000)));
-    await sleep(1500);
+    // This app's member is 0 and mosh join's is 1. Each alien cheers when its member starts to love
+    // the song on stage, then dances. verify.sh records the member list for 3 s once DANCE is out.
+    const mood = (i) => q(`alien-${i}`)?.dataset.mood ?? "none";
+    const loving = (m) => m === "cheer" || m === "dance";
+    for (let i = 0; i < 150 && !(loving(mood(0)) && loving(mood(1))); i++) await sleep(100);
+    await report(`DANCE me=${mood(0)} guest=${mood(1)}`);
+    await sleep(3500);
+    await report(`DANCING me=${mood(0)} guest=${mood(1)}`);
+    // With reduced motion the aliens keep still and a heart badge says it, for verify.sh's shot.
+    const root = document.documentElement;
+    const motion = root.dataset.motion;
+    const badge = (i) => (q(`fan-${i}`) ? getComputedStyle(q(`fan-${i}`)).display : "absent");
+    const still = () => getComputedStyle(q("alien-0").querySelector(".body")).animationName;
+    root.dataset.motion = "reduce";
+    await sleep(300);
+    await report(`BADGE reduce=${badge(0)},${badge(1)} anim=${still()}`);
+    await sleep(2500);
+    root.dataset.motion = motion;
+    await sleep(300);
+    await report(`BADGE_OFF ${root.dataset.motion}=${badge(0)}`);
     await report("SONG1 " + (await song()));
     await waitText("stage-label", "Second Wind", 30000);
     await report("SONG2 " + (await song()));
     // Second Wind is not a favorite, so its heart is empty.
     await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
+    // The new song cleared both flags. mosh join loves this one too, so its alien dances again.
+    for (let i = 0; i < 100 && !(mood(0) === "idle" && loving(mood(1))); i++) await sleep(100);
+    await report(`FANS2 me=${mood(0)} guest=${mood(1)}`);
     // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
     await waitText("stage-state", "Paused", 30000);
     await report("PAUSED " + (await held()));

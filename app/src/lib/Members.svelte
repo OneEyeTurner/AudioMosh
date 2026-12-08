@@ -26,7 +26,7 @@
       <li class="member" data-testid={`member-${m.idx}`}>
         <div class="head">
           <TalkingAlien member={m} />
-          <span class="name trunc"><bdi>{m.name}</bdi></span>
+          <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}</span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}

@@ -62,6 +62,7 @@ const COMMANDS: &[&str] = &[
     "favorites",
     "add_favorite",
     "remove_favorites",
+    "set_loves_current",
     "open_page",
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.

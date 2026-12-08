@@ -331,6 +331,8 @@ struct Replay {
     /// This member's alien as it last chose it. Every `Hello` carries it, and a new host whose
     /// state shows another hears it again.
     avatar: Avatar,
+    /// The play on stage this member loves, restated last. See [`Room::love_current`].
+    loves_current: Option<Play>,
 }
 
 impl Replay {
@@ -875,6 +877,28 @@ impl Room {
         }
     }
 
+    /// Says whether the play on stage is one of this member's favorites: `Some` with the play, or
+    /// None. The host sets this member's `loves_current` flag for the play on stage only, clears
+    /// it when the play changes, and takes a few changes per play. Every new host hears it again.
+    pub fn love_current(&self, play: Option<Play>) {
+        let mut replay = self.shared.replay();
+        replay.loves_current = play;
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::LovesCurrent {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    play,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::LovesCurrent(play));
+            }
+            Link::Down => {}
+        }
+    }
+
     /// Replaces the set of streams the host forwards to us. Extra keys beyond the protocol limit are cut.
     /// Returns false, with nothing queued, when the command queue is full or the room has closed.
     /// Every new host gets the last set.
@@ -1174,6 +1198,9 @@ impl Driver {
                 for (source, song) in replay.songs() {
                     let _ = cmd.try_send(GuestMsg::Playing(source, Some(song)));
                 }
+                if let Some(play) = replay.loves_current {
+                    let _ = cmd.try_send(GuestMsg::LovesCurrent(Some(play)));
+                }
                 tokio::spawn(guest::datagram_reader(
                     c.conn.clone(),
                     self.audio_tx.clone(),
@@ -1231,6 +1258,13 @@ impl Driver {
                 playing: Some(song),
             });
         }
+        if let Some(play) = replay.loves_current {
+            let _ = local_tx.send(HostCmd::LovesCurrent {
+                who: me,
+                session: LOCAL_SESSION,
+                play: Some(play),
+            });
+        }
         self.shared.set_link(Link::Host {
             cmd: local_tx,
             router: router.clone(),
@@ -1268,6 +1302,7 @@ impl Driver {
             board: Default::default(),
             loves: Default::default(),
             loved_mine: Default::default(),
+            fans: Default::default(),
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.playing_tx.send_replace(Shown::new());
