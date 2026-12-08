@@ -80,6 +80,8 @@ JOURNEYS=(
 SHOTS=(
   "A a-updates-off Settings, Updates: Get dev builds (from main) off, the stable channel"
   "A a-updates-on Settings, Updates: Get dev builds (from main) on, with how to go back to stable"
+  "A a-maker the alien maker in Settings, opened from the lobby's alien"
+  "A a-aliens eight aliens from Randomize, side by side"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-effects stage card with Nightcore on and the effects panel open"

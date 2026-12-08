@@ -3,6 +3,7 @@
   import { updater } from "./updater.svelte";
   import Wordmark from "./Wordmark.svelte";
   import SettingsButton from "./SettingsButton.svelte";
+  import Avatar from "./Avatar.svelte";
   import { clock } from "./invite";
   import { company } from "./recent";
   import { DEV_HELP, ago, devBuild } from "./update";
@@ -11,6 +12,11 @@
   // An installing update restarts the app in a moment, which would cut a new room short.
   const installing = $derived(updater.state.phase.kind === "installing");
   const busy = $derived(store.phase === "connecting" || installing);
+
+  function changeAlien() {
+    store.settingsAt = "alien";
+    store.settingsOpen = true;
+  }
 </script>
 
 <div class="lobby">
@@ -22,10 +28,17 @@
     </div>
     <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>
 
-    <label class="field">
-      <span>Your name</span>
-      <input class="input" data-testid="name-input" bind:value={store.name} maxlength="32" autocomplete="off" spellcheck="false" disabled={busy} />
-    </label>
+    <div class="you">
+      <!-- The saved alien loads with the settings; until then the button holds its place. -->
+      <button type="button" class="alien" data-testid="lobby-alien" aria-label="Change your alien" aria-haspopup="dialog" title="Change your alien" onclick={changeAlien}>
+        {#if store.settingsReady}<Avatar avatar={store.settings.avatar} size={44} />{/if}
+        <span class="pen" aria-hidden="true">✎</span>
+      </button>
+      <label class="field">
+        <span>Your name</span>
+        <input class="input" data-testid="name-input" bind:value={store.name} maxlength="32" autocomplete="off" spellcheck="false" disabled={busy} />
+      </label>
+    </div>
 
     <button type="button" class="btn btn-primary big" data-testid="host-button" disabled={busy} onclick={() => void store.host()}>
       {#if store.phase === "connecting" && !store.joining}<span class="spinner"></span> Connecting{:else}Host a room{/if}
@@ -118,6 +131,17 @@
   .panel { width: min(400px, 100%); padding: 28px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--shadow); }
   .tag { margin-top: -4px; }
   .field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; font-size: 13px; }
+  .you { display: flex; align-items: flex-end; gap: 12px; }
+  .you .field { flex: 1; min-width: 0; }
+  .alien {
+    position: relative; flex: none; width: 48px; height: 48px; padding: 2px; border: 0; border-radius: 50%;
+    background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .alien:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+  .pen {
+    position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 20px; height: 20px;
+    border-radius: 50%; font-size: 11px; color: #fff; background: var(--accent-strong); box-shadow: 0 0 0 2px var(--surface);
+  }
   .big { min-height: 40px; }
   .mono { font-family: var(--mono); }
   .version { font-size: 12px; text-align: center; }

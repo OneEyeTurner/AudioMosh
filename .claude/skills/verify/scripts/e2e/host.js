@@ -24,6 +24,58 @@
     for (let i = 0; i < 50 && (await saved()) !== "stable"; i++) await sleep(100);
     await report("UPDATES_RESET dev=" + q("update-dev").checked + " saved=" + (await saved()));
     await click("settings-close");
+    const shown = async (line) => { await report(line); await sleep(2500); };
+    // An alien's SVG without its ids, so two drawings of one alien compare equal.
+    const norm = (svg) => svg.innerHTML.replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
+    // The aliens' steps report what failed and go on, so a broken maker costs its own checks only,
+    // not the room and the sound after them.
+    let myAlien = null;
+    try {
+      // The alien maker, opened from the lobby's alien. Each step and swatch saves at once. A run
+      // starts on a first run, so the alien is random: the head must move on from where it was.
+      await click("lobby-alien");
+      await wait("avatar-maker", 10000);
+      const before = q("avatar-head-value").dataset.value;
+      await click("avatar-head-next");
+      await click("avatar-look-next");
+      await click("avatar-skin-orchid");
+      const after = q("avatar-head-value").dataset.value;
+      let saved = null;
+      for (let i = 0; i < 50 && !(saved?.head === after && saved?.skin === "orchid"); i++) {
+        await sleep(100);
+        saved = (await invoke("get_settings")).settings.avatar;
+      }
+      await shown("MAKER stepped=" + (!!after && after !== before) + " saved=" + (saved?.head === after && saved?.skin === "orchid") + " focus=" + document.activeElement?.dataset.testid);
+      // Eight aliens side by side: the preview after each Randomize, copied with its ids renamed.
+      const copies = [];
+      for (let i = 0; i < 8; i++) {
+        await click("avatar-randomize");
+        await sleep(250);
+        const c = q("avatar-preview").querySelector("svg").cloneNode(true);
+        for (const el of c.querySelectorAll("[id]")) {
+          const id = el.id + "-copy" + i;
+          for (const r of c.querySelectorAll(`[clip-path="url(#${el.id})"]`)) r.setAttribute("clip-path", `url(#${id})`);
+          el.id = id;
+        }
+        c.setAttribute("class", c.getAttribute("class").replace(/mood-\w+/, "mood-idle"));
+        c.setAttribute("width", "132"); c.setAttribute("height", "132");
+        copies.push(c);
+      }
+      await sleep(1500);
+      myAlien = norm(q("avatar-preview").querySelector("svg"));
+      saved = (await invoke("get_settings")).settings.avatar;
+      await report("ALIEN " + ["head", "eyes", "look", "mouth", "top", "extra", "skin", "backdrop"].map((f) => saved[f]).join("/"));
+      await click("settings-close");
+      const strip = document.createElement("div");
+      strip.style.cssText = "position:fixed;inset:0;z-index:99999;display:grid;grid-template-columns:repeat(4,132px);place-content:center;gap:28px;background:#0b0d12";
+      strip.append(...copies);
+      document.body.append(strip);
+      await shown("ALIENS " + copies.length + " focus=" + document.activeElement?.dataset.testid);
+      strip.remove();
+    } catch (e) {
+      await report("MAKER_FAIL " + String(e?.message ?? e));
+      if (q("settings-close")) await click("settings-close");
+    }
     await type("name-input", "ada");
     await click("host-button");
     await wait("copy-invite", 30000);
@@ -44,6 +96,12 @@
     knock.click();
     await wait("member-1", 30000);
     await report("GUEST_JOINED");
+    // The member list draws the app's alien as the maker did, and the CLI guest's default alien.
+    const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
+    const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
+    try {
+      await report("ROOM_ALIENS mine=" + (norm(drawn(0)) === myAlien) + " guest=" + colours(drawn(1)));
+    } catch (e) { await report("ROOM_ALIENS_FAIL " + String(e?.message ?? e)); }
     await sleep(5000);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, tx: st.packetsSent, underruns: st.underruns }));
