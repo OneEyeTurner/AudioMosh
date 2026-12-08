@@ -331,7 +331,7 @@ PY
   grep -q '^E2E QUEUE_BACK failed=0 stage=0:255 note=none$' "$log"; check "C a queued song takes the stage back from the share" $? "$(grep '^E2E QUEUE_BACK' "$log")"
   grep -q '^E2E SHARE_BACK stage=0:0 note=Queue mode: playing your audio until someone queues a song.$' "$log"
   check "C the share gets the stage back when the queue empties" $? "$(grep '^E2E SHARE_BACK' "$log")"
-  grep -q '^E2E SHARE_STOPPED gone=true stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"
+  grep -q '^E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"
   check "C with nothing shared, the empty stage says what starts it" $? "$(grep '^E2E SHARE_STOPPED' "$log")"
   grep -q '^E2E YT_OFFER notice=true commands=true open=false$' "$log"
   check "C the queue panel offers Enable YouTube links, the notice and closed install commands" $? "$(grep '^E2E YT_OFFER ' "$log")"

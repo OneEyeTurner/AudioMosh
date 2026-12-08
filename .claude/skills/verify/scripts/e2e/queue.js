@@ -86,10 +86,12 @@
     if (playing) q("queue-remove-" + playing.id)?.click();
     for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     await report("SHARE_BACK stage=" + (await stageOf()) + " note=" + noteOf());
+    // A stopped share stays listed under "Your audio", no longer live.
     await click("stop-share-0");
-    for (let i = 0; i < 50 && q("my-share-0"); i++) await sleep(100);
+    const live = () => q("my-share-0")?.dataset.state === "live";
+    for (let i = 0; i < 50 && live(); i++) await sleep(100);
     for (let i = 0; i < 50 && (await stageOf()) !== "none"; i++) await sleep(100);
-    await report("SHARE_STOPPED gone=" + !q("my-share-0") + " stage=" + (await stageOf()) + " note=" + noteOf());
+    await report("SHARE_STOPPED live=" + live() + " stage=" + (await stageOf()) + " note=" + noteOf());
     // verify.sh screenshots the window after each YT_ line, so each one waits for that.
     const shown = async (line) => { await report(line); await sleep(2500); };
     const optin = await wait("youtube-enable");
