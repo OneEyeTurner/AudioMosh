@@ -32,9 +32,10 @@ ring = "0.17"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
-# Ends yt-dlp's process group on cancel. Already in the tree through tempfile.
+# Ends yt-dlp's process group on cancel, raises the open-file limit, and opens the sweep's files
+# without blocking. Already in the tree, with "fs", through tempfile.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 proptest = "1.12.0"

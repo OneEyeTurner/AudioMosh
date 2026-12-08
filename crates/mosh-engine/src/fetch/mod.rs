@@ -291,7 +291,7 @@ pub struct Progress {
 
 /// A downloaded track, kept in a temporary file that is deleted when the last handle drops.
 pub struct Fetched {
-    pub(crate) file: tempfile::TempPath,
+    pub(crate) file: TempDownload,
     /// The media's own extension, a hint for the decoder: the temporary file has none.
     pub(crate) ext: Option<String>,
     /// The title from `yt-dlp`, already cleaned for the wire.
@@ -324,7 +324,7 @@ impl Fetched {
     }
 
     pub fn path(&self) -> &std::path::Path {
-        &self.file
+        self.file.path()
     }
 
     pub fn title(&self) -> Option<&str> {
@@ -349,7 +349,7 @@ impl Fetched {
     /// another drive. Gives the download back when it has no extension `symphonia` decodes, or
     /// the move fails: the caller then queues it as a temporary file. Blocks on the file system.
     pub fn keep_in(self, dir: &Path) -> Result<PathBuf, Box<(Fetched, std::io::Error)>> {
-        let Some(ext) = media_ext(self.ext.as_deref(), &head(&self.file)) else {
+        let Some(ext) = media_ext(self.ext.as_deref(), &head(self.path())) else {
             let e = std::io::Error::new(std::io::ErrorKind::InvalidData, "no media extension");
             return Err(Box::new((self, e)));
         };
@@ -357,7 +357,10 @@ impl Fetched {
             return Err(Box::new((self, e)));
         }
         let Fetched {
-            mut file,
+            file: TempDownload {
+                lock,
+                path: mut file,
+            },
             ext: hint,
             title,
             artist,
@@ -400,7 +403,7 @@ impl Fetched {
             tries += 1;
         };
         let back = Fetched {
-            file,
+            file: TempDownload { lock, path: file },
             ext: hint,
             title,
             artist,
@@ -561,8 +564,34 @@ pub async fn fetch(
 
 const PREFIX: &str = "audiomosh-";
 const SUFFIX: &str = ".part";
-/// A download this old was left by a crash or a kill: a track rarely waits a day for its turn.
+/// A download older than this is done: none runs that long. Its lock alone then says whether a
+/// running instance still holds it.
 const STALE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A finished download's temporary file, deleted when this drops. Until then it holds a shared
+/// lock on the file, so another launch's [`sweep_stale_downloads`] spares it however long its
+/// queue entry waits.
+pub(crate) struct TempDownload {
+    /// None on a file system without locks. Declared first, so it unlocks before `path` deletes
+    /// the file.
+    lock: Option<std::fs::File>,
+    path: tempfile::TempPath,
+}
+
+impl TempDownload {
+    /// Locks the finished download at `path`. On a file system without locks it stays unlocked,
+    /// and the sweep spares it, as it spares any file it cannot lock.
+    pub(crate) fn new(path: tempfile::TempPath) -> Self {
+        let lock = std::fs::File::open(&path)
+            .ok()
+            .filter(|f| f.try_lock_shared().is_ok());
+        Self { lock, path }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
 
 /// Where downloads wait for their turn: a per-user cache folder. The shared temp folder is RAM
 /// on many Linux systems, and other users can list it.
@@ -598,9 +627,10 @@ fn temp_file() -> std::io::Result<tempfile::NamedTempFile> {
     }
 }
 
-/// Deletes downloads a crash or a kill left behind. A running instance deletes its own when
-/// their entries leave the queue, so only files older than a day go, which spares another
-/// instance's queue. Blocks on the file system, so run it off the async threads.
+/// Deletes downloads a crash or a kill left behind. A running instance locks each of its
+/// downloads until it deletes it, when its entry leaves the queue, so only files older than a day
+/// that nobody locks go, and another instance's queue keeps its files however long they wait.
+/// Blocks on the file system, so run it off the async threads.
 pub fn sweep_stale_downloads() {
     let now = SystemTime::now();
     sweep(&downloads_dir(), now);
@@ -618,10 +648,59 @@ fn sweep(dir: &Path, now: SystemTime) {
         if !name.starts_with(PREFIX) || !name.ends_with(SUFFIX) {
             continue;
         }
-        let modified = e.metadata().and_then(|m| m.modified());
+        // Another user can plant a FIFO or a link in the shared temp folder: opening a FIFO
+        // blocks, and a link leads elsewhere. The metadata does not follow links.
+        let Ok(meta) = e.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified();
         let age = modified.ok().and_then(|t| now.duration_since(t).ok());
-        if age.is_some_and(|a| a > STALE) {
+        // A held download carries a shared lock. Delete only under an exclusive one.
+        if age.is_some_and(|a| a > STALE)
+            && let Ok(f) = open_to_lock(&e.path())
+            && f.try_lock().is_ok()
+        {
             let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Opens a file the sweep found, for its lock. On Unix it neither waits on a FIFO nor follows a
+/// link swapped in since the sweep looked.
+fn open_to_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NONBLOCK | OFlags::NOFOLLOW).bits() as i32);
+    }
+    options.open(path)
+}
+
+/// macOS refuses a soft limit on open files above `OPEN_MAX`, even when the hard one is unlimited.
+#[cfg(unix)]
+const OPEN_FILES: u64 = 10240;
+
+/// Raises the soft limit on open files toward the hard one, to at most 10240. Each held download
+/// keeps its file open, and macOS gives an app started from Finder 256. Never lowers the limit,
+/// and keeps it when the OS refuses. Windows has no such limit, so it does nothing there.
+pub fn raise_open_file_limit() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let Rlimit { current, maximum } = getrlimit(Resource::Nofile);
+        let target = maximum.map_or(OPEN_FILES, |hard| hard.min(OPEN_FILES));
+        if current.is_some_and(|soft| soft < target) {
+            let _ = setrlimit(
+                Resource::Nofile,
+                Rlimit {
+                    current: Some(target),
+                    maximum,
+                },
+            );
         }
     }
 }
@@ -646,6 +725,87 @@ mod tests {
         sweep(dir.path(), SystemTime::now());
         assert!(!old.exists());
         assert!(fresh.exists() && other.exists());
+    }
+
+    #[test]
+    fn a_held_download_outlives_the_sweep_until_its_lock_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = fetched(dir.path(), b"fLaC", None).file;
+        assert!(held.lock.is_some(), "this file system takes locks");
+        let path = held.path().to_owned();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(25 * 3600))
+            .unwrap();
+        sweep(dir.path(), SystemTime::now());
+        assert!(path.exists(), "a running queue still holds it");
+        // A crash lets go of the lock and leaves the file.
+        let TempDownload { lock, path: temp } = held;
+        drop(lock);
+        let left = temp.keep().unwrap();
+        sweep(dir.path(), SystemTime::now());
+        assert!(!left.exists());
+    }
+
+    /// Another user can plant these in the shared temp folder, with an old time.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_passes_over_a_fifo_and_a_link() {
+        use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("audiomosh-abc.part");
+        let fifo = dir.path().join("audiomosh-fifo.part");
+        let link = dir.path().join("audiomosh-link.part");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        std::os::unix::fs::symlink(&fifo, &link).unwrap();
+        std::fs::File::create(&stale).unwrap();
+        let day_ago = SystemTime::now() - Duration::from_secs(25 * 3600);
+        let secs = day_ago.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        let old = Timespec {
+            tv_sec: secs.as_secs() as i64,
+            tv_nsec: 0,
+        };
+        let times = Timestamps {
+            last_access: old,
+            last_modification: old,
+        };
+        for p in [&stale, &fifo, &link] {
+            utimensat(CWD, p, &times, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        }
+        let (done, swept) = std::sync::mpsc::channel();
+        let swept_dir = dir.path().to_owned();
+        std::thread::spawn(move || {
+            sweep(&swept_dir, SystemTime::now());
+            let _ = done.send(());
+        });
+        swept
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the sweep returns");
+        assert!(!stale.exists(), "the sweep ran");
+        assert!(fifo.exists() && link.symlink_metadata().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_open_file_limit_only_rises() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let soft = || getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX);
+        let maximum = getrlimit(Resource::Nofile).maximum;
+        let target = maximum.map_or(OPEN_FILES, |hard| hard.min(OPEN_FILES));
+        let before = soft();
+        raise_open_file_limit();
+        assert!(soft() >= before.max(target), "{before} -> {}", soft());
+        // Below the target, as on macOS from Finder.
+        let low = Rlimit {
+            current: Some(target - 1),
+            maximum,
+        };
+        setrlimit(Resource::Nofile, low).unwrap();
+        raise_open_file_limit();
+        assert_eq!(soft(), target);
     }
 
     #[test]
@@ -803,7 +963,7 @@ mod tests {
             .unwrap();
         std::io::Write::write_all(&mut f, bytes).unwrap();
         Fetched {
-            file: f.into_temp_path(),
+            file: TempDownload::new(f.into_temp_path()),
             ext: ext.map(str::to_owned),
             title: None,
             artist: None,

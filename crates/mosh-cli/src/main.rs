@@ -39,6 +39,8 @@ fn main() -> ExitCode {
 }
 
 fn start() -> ExitCode {
+    // A queued download keeps its file open, and the queue holds up to 200.
+    mosh_engine::fetch::raise_open_file_limit();
     let result = tokio::runtime::Runtime::new()
         .context("starting the runtime")
         .and_then(|runtime| runtime.block_on(cli()));
