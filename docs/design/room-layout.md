@@ -6,11 +6,12 @@ The owner asked for this on 2026-12-08: "some of these toasts I think could live
 
 | Fact | Before | Now |
 |---|---|---|
-| Your own live share is on stage, and you do not hear it through the room | The stage card's footer: a Live chip with the app and song, then "You are on stage. Your audio is not played back to you." | Your share in "Your audio": an On stage chip beside Live, and "Not played back to you". The stage card keeps the song, artist, art and owner, and draws a bar for your share only when the room gives it a control. |
+| Your own live share is on stage, and you do not hear it through the room | The stage card's footer: a Live chip with the app and song, then "You are on stage. Your audio is not played back to you." | Your share in "Your audio": an On stage chip beside Live, and "Not played back to you". The stage card keeps the song, artist, art and owner. Its bar keeps the Live badge and leaves the share's label and song to "Your audio". |
+| Your own queued track is on stage | The stage card's footer: "Your queued track is on stage. You hear it with the same short delay as the rest of the room." | Gone: the owner line says "(you)", and you hear your track as you hear anything on stage |
 | What you hear | A Listen card: the Stage / Solo / Mix switch, then "You hear what is on stage." | The switch sits in the stage card's heading. The pressed button says it. |
 | Solo plays one source | Twice: the Listen card's "You hear only …" and the stage card's "You are listening to something else." | Once, in the stage card: "You hear only <member> / <source>. Pick Stage to hear the room again." |
 | Mix's volumes | A list in the Listen card | On each source in "In the room", the slider a source you hear already had in Stage and Solo |
-| The room's mode and what its buttons do | A mode card in the middle column (hidden in Queue mode) | The first line of "In the room": a mode chip and one rule, beside the ▷ and ✓ buttons it explains |
+| The room's mode and what its buttons do | A mode card in the middle column (hidden in Queue mode) | The header's mode switch names the mode, as before. The first line of "In the room" says what it means, beside the ▷ and ✓ buttons it explains |
 | Elected's votes | A tally card with bars, sorted | A count beside each source's vote button; the winner is the source marked on stage |
 | Round robin's order | A numbered card | "In the room" lists members in turn order; the rule says the stage moves down the list |
 | Why the stage holds a live share in Queue mode (#87) | The stage card | Unchanged: it explains the stage, so it stays on the stage card |
@@ -39,4 +40,4 @@ Each was rendered from the app's Svelte components in Chromium with a stubbed ba
 
 ## Layout stability
 
-The On stage chip sits on the line that already says Live, so it moves nothing. "Not played back to you" adds a line under your share's song while it is on stage, so that share's controls move down one line when the stage comes to it. The stage card is shorter while your own share is on stage, as it is when nothing is: its bar is gone. Before, that state was the tallest, with the bar and a hint.
+The On stage chip sits on the line that already says Live, so it moves nothing. Every live share keeps one line under its song: "Not played back to you" while it is on stage, the hand-off's note ("Spotify paused while bo is on stage") while someone else is, else nothing. The two never show at once, so the share's controls, and at one column "In the room" below them, stay put when the stage moves. Before, the hand-off's note came and went under the share's controls. The stage bar shows whenever something is on stage, so the stage card keeps its height when the stage moves between members. Before, your own share on stage added a hint under the bar.

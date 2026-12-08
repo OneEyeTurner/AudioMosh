@@ -12,11 +12,11 @@
 
 <section class="card list">
   <h2 class="card-title">In the room <span class="num">{v.members.length}</span></h2>
-  <!-- The room's mode, and what it means for the buttons on the sources below. -->
+  <!-- What the mode means for the buttons on the sources below. The header's switch shows the mode. -->
   <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
-    <span class="chip mode">{MODE_LABEL[mode.kind]}<span class="sr-only"> mode.</span></span>
+    <span class="sr-only">{MODE_LABEL[mode.kind]} mode.</span>
     {#if mode.kind === "open"}Press <Icon name="stage" size={13} /><span class="sr-only">the Put on stage button</span> on any source to take the stage.
-    {:else if mode.kind === "elected"}Vote with <Icon name="check" size={13} /><span class="sr-only">a source's Vote button</span>. The most voted source takes the stage.
+    {:else if mode.kind === "elected"}Vote with <Icon name="check" size={13} /><span class="sr-only">a source's Vote button</span>, one vote each. The most voted source takes the stage.
     {:else if mode.kind === "roundRobin"}Every <b class="num">{fmtTurn(mode.turnMs)}</b> the stage moves to the next member down this list.
     {:else}The stage plays the queue, each friend's songs in turn.{/if}
   </p>
@@ -61,7 +61,6 @@
   .rule { font-size: 13px; color: var(--muted); margin-top: -2px; }
   .rule :global(svg) { vertical-align: -2px; color: var(--text); }
   .rule b { color: var(--text); font-weight: 600; }
-  .mode { margin-right: 4px; color: var(--text); }
   .members { display: flex; flex-direction: column; gap: 6px; }
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .head { display: flex; align-items: center; gap: 8px; }

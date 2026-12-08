@@ -17,7 +17,7 @@
   const named = $derived(song?.title ?? np.title);
 
   const live = $derived(np.kind === "live");
-  // "Your audio" already says your own live share is live, on stage, and what it plays.
+  // "Your audio" already names your own live share and what it plays.
   const own = $derived(live && np.role === "owner");
   // The local volume changes what you hear only while you hear the stage.
   const hearing = $derived(
@@ -56,12 +56,10 @@
 </script>
 
 <div class="bar" role="group" aria-label="Stage controls" data-testid="stage-bar">
-  {#if !own}
-    <span class="chip kind" class:live data-testid="stage-kind">
-      {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
-      {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
-    </span>
-  {/if}
+  <span class="chip kind" class:live data-testid="stage-kind">
+    {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
+    {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
+  </span>
   {#if repeatChip}
     <span class="chip repeat" data-testid="stage-repeat"><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
   {/if}

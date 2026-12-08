@@ -14,10 +14,6 @@
   const owner = $derived(np ? findMember(v, np.key.member) : undefined);
   const playing = $derived(store.stagePlaying);
   const mineOnStage = $derived(np?.role === "owner");
-  // "Your audio" marks your own live share On stage, with its song, and you do not hear it through
-  // the room. So its bar shows only when the room gives it a control.
-  const bar = $derived(!!np && (!(mineOnStage && np.kind === "live") || Object.values(np.can).some(Boolean)));
-  const away = $derived(store.listen.kind === "solo");
   // In Queue mode a live share holds the stage while the queue is empty: say so, and that a queued
   // song takes it back.
   const note = $derived(queueNote({ mode: v.mode.kind, onStage: np && owner ? { kind: np.kind, owner: owner.name, mine: mineOnStage } : null, queued: v.queue.length }));
@@ -73,9 +69,8 @@
       <FavoriteButton />
     </div>
   </div>
-  {#if np && owner && bar}<StageBar {np} {song} ownerName={owner.name} />{/if}
+  {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
   {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
-  {#if mineOnStage && np?.kind === "queued" && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>{/if}
   <ListenNote />
 </section>
 

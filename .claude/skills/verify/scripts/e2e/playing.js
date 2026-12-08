@@ -27,7 +27,7 @@
     throw new Error(`timeout waiting for a ${kind} toast`);
   }
   const song = async () =>
-    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} mine=${text("my-song-0")} ${text("my-stage-0")}`;
+    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} barSong=${text("stage-song") || "none"} mine=${text("my-song-0")} ${text("my-stage-0")}`;
   // The stage card, the share's row in the room and "Your audio" while mpv holds its song paused.
   const held = async () =>
     `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +

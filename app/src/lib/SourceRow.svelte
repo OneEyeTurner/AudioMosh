@@ -45,7 +45,7 @@
       {#if song.paused}<span class="chip chip-paused" data-testid={`source-paused-${member.idx}-${source.id}`}>Paused</span>{/if}
     </div>
   {/if}
-  {#if showVolume}<div class="volline"><VolumeSlider member={member.idx} source={source.id} label={source.label} /></div>{/if}
+  {#if showVolume}<div class="volline"><VolumeSlider member={member.idx} source={source.id} label={`${member.name} ${source.label}`} /></div>{/if}
 </li>
 
 <style>
