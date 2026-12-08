@@ -8,8 +8,9 @@
 //!
 //! A mute sets every audio session, on every active output device, of the processes the share
 //! captures: the shared apps and the processes they started, as process loopback takes them. Its
-//! stream ids are pids. Windows keeps an app's mute for its next session, so the hand-off journals
-//! it as on Linux. All the unsafe code of Windows control is in this file.
+//! stream ids are audio sessions, by a hash of the session's instance identifier. Windows keeps an
+//! app's mute for its next session, so the hand-off journals it as on Linux. All the unsafe code of
+//! Windows control is in this file.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
