@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
 import type { CopiedUi, GateUi, LinkSettings } from "./invites";
 import type { RecentRoom } from "./recent";
+import type { FavoriteView } from "./favorites";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -20,9 +21,11 @@ export type ModeView =
   | { kind: "queue" };
 /** Whether a queue entry plays again: `more` plays after this one (1 to 9), or until turned off. */
 export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind: "loop" };
-export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat }
+/** How a queued track sounds: speed in percent (pitch moves with it), bass boost in dB, reverb mix in percent. */
+export interface Effects { speed: number; bassDb: number; reverb: number }
+export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects }
 /** The controls the stage bar may draw. The engine derives them from the room rules. */
-export interface StageCan { skip: boolean; volume: boolean; repeat: boolean }
+export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean }
 export interface NowPlayingView {
   key: KeyView;
   kind: "live" | "queued";
@@ -35,6 +38,8 @@ export interface NowPlayingView {
   play: number;
   durationMs: number | null;
   repeat: Repeat;
+  /** None of them for a live share. */
+  effects: Effects;
   can: StageCan;
 }
 export interface RoomView {
@@ -52,6 +57,8 @@ export interface RoomView {
   members: MemberView[];
   queue: QueueView[];
   nowPlaying: NowPlayingView | null;
+  /** The link id of my own queued download on stage, never the link. */
+  stageLink: string | null;
 }
 
 /** "When someone else takes the stage", for one share. */
@@ -104,6 +111,7 @@ export type Intent =
   | { kind: "skip"; id: number }
   | { kind: "removeQueued"; id: number }
   | { kind: "setRepeat"; id: number; repeat: Repeat }
+  | { kind: "setEffects"; id: number; effects: Effects }
   | { kind: "setHeir"; member: number | null };
 
 export interface StreamStats {
@@ -230,6 +238,14 @@ export const removeTools = () => call<ToolsView>("remove_tools");
 export interface FetchProgress { title: string | null; bytes: number }
 
 export interface SettingsView { settings: Settings; notice: string | null }
+export interface FavoritesView { favorites: FavoriteView[]; notice: string | null }
+/** Favorites stay on this machine, in `favorites.json`. */
+export const favorites = () => call<FavoritesView>("favorites");
+/** Favorites the song the stage card shows. `entry` names a queued track, so Rust can keep the
+ * link of a download this machine queued. Resolves to the whole list, the newest first. */
+export const addFavorite = (song: { title: string; artist: string; entry: number | null }) =>
+  call<FavoriteView[]>("add_favorite", { song });
+export const removeFavorites = (keys: string[]) => call<FavoriteView[]>("remove_favorites", { keys });
 export const getSettings = () => call<SettingsView>("get_settings");
 export const saveSettings = (settings: Settings) => call<Settings>("set_settings", { settings });
 export const resetSettings = () => call<Settings>("reset_settings");

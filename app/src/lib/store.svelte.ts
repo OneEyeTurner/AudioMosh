@@ -8,7 +8,9 @@ import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSo
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
+import { respeed, type PlayMark } from "./effects";
 import type { RecentRoom } from "./recent";
+import { matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -115,6 +117,10 @@ class RoomStore {
   toasts = $state<Toast[]>([]);
   /** The Share sheet is open. The spotlight toast opens it too. */
   shareSheet = $state(false);
+  /** This machine's favorite songs, the newest first, as Rust saved them. */
+  favorites = $state<FavoriteView[]>([]);
+  /** A favorite is being saved or removed, so the heart waits. */
+  favoriteBusy = $state(false);
 
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
@@ -123,10 +129,11 @@ class RoomStore {
   dragging = $state(false);
   /** Files are being added to the queue. */
   adding = $state(false);
-  /** The queued track on stage and when this window saw it start (`performance.now()`). The
-   * room carries no clock, so `since` is null for a track already playing when the window
-   * first saw the room, and the stage bar then shows its length only. */
-  stageTrack = $state<{ entry: number; play: number; since: number | null } | null>(null);
+  /** The queued track on stage and where it is (`mark`, on `performance.now()`), from when this
+   * window saw it start and each speed change since. The room carries no clock, so `mark` is
+   * null for a track already playing when the window first saw the room, and the stage bar then
+   * shows its length only. */
+  stageTrack = $state<{ entry: number; play: number; mark: PlayMark | null } | null>(null);
   /** The pasted link being downloaded, or null. Only this machine fetches it. */
   fetching = $state<FetchProgress | null>(null);
   linkError = $state("");
@@ -151,6 +158,12 @@ class RoomStore {
     return this.settings.output;
   }
 
+  /** The song the stage card shows, which its heart favorites, or null. */
+  get stageSong(): StageSong | null {
+    const np = this.view?.nowPlaying;
+    return stageSong(np, np?.kind === "live" ? this.songFor(np.key) : undefined, this.view?.stageLink ?? null);
+  }
+
   #timers: ReturnType<typeof setInterval>[] = [];
   /** The settings as the Rust side last saved them. `settings` adds the saves still on their
    * way. */
@@ -172,6 +185,7 @@ class RoomStore {
 
   async init(): Promise<() => void> {
     await this.#loadSettings();
+    void this.#loadFavorites();
     const off = await api.subscribe({
       state: (v) => this.#onState(v),
       // A Leave sends no event: `leave` goes to the lobby itself.
@@ -288,6 +302,44 @@ class RoomStore {
     // A name that could not be saved this time still fills the lobby.
     this.name = this.settings.name || patch?.name || "";
     this.settingsReady = true;
+  }
+
+  async #loadFavorites() {
+    try {
+      const { favorites, notice } = await api.favorites();
+      this.favorites = favorites;
+      if (notice) this.toast(notice);
+    } catch (e) {
+      this.toast(errText(e));
+    }
+  }
+
+  /** The stage card's heart: favorites the song on stage, or removes every favorite that is it. */
+  async toggleFavorite() {
+    const s = this.stageSong;
+    if (!s || this.favoriteBusy) return;
+    this.favoriteBusy = true;
+    try {
+      const keys = matchingKeys(this.favorites, s);
+      this.favorites = keys.length
+        ? await api.removeFavorites(keys)
+        : await api.addFavorite({ title: s.title, artist: s.artist, entry: s.entry });
+    } catch (e) {
+      this.#fail(e);
+    } finally {
+      this.favoriteBusy = false;
+    }
+  }
+
+  /** Settings' remove button. Resolves false when it failed, after a toast. */
+  async removeFavorite(key: string): Promise<boolean> {
+    try {
+      this.favorites = await api.removeFavorites([key]);
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
   }
 
   /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
@@ -632,8 +684,12 @@ class RoomStore {
     if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
     const entry = v.nowPlaying?.entry ?? null;
     const play = v.nowPlaying?.play ?? 0;
+    const speed = v.nowPlaying?.effects.speed ?? 100;
+    const now = performance.now();
+    const t = this.stageTrack;
     if (entry === null) this.stageTrack = null;
-    else if (this.stageTrack?.entry !== entry || this.stageTrack.play !== play) this.stageTrack = { entry, play, since: seen ? performance.now() : null };
+    else if (t?.entry !== entry || t.play !== play) this.stageTrack = { entry, play, mark: seen ? { since: now, at: 0, speed } : null };
+    else if (t.mark && t.mark.speed !== speed) this.stageTrack = { ...t, mark: respeed(t.mark, speed, now) };
     if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
     const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
     // The engine forgets a volume when its stream is unpublished.

@@ -1,1 +1,2 @@
 crates/mosh-engine/src/tools/testdata/** -text
+downgrade/fixtures/** -text
