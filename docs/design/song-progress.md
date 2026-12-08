@@ -8,12 +8,13 @@ Before this change, a queued track showed elapsed time counted from when the mem
 
 ## What the user sees
 
-- **At rest.** The stage card's divider is a 2 px line that fills with the cover's two colors (`--mood-1`, `--mood-2`) as the song plays. The stage bar shows `1:12 / 3:20` beside the Live or Queued chip, so the times are always readable, and a screen reader reads them there. The line itself is hidden from assistive technology.
-- **Pointer over the line.** It opens into a 6 px track inside the 24 px of empty space around the divider, so nothing below it moves. Time played and time left sit at the track's two ends, on the same line. A bubble shows the time under the pointer. Moving away closes it.
+- **At rest.** The stage card's divider is a 2 px line that fills with the cover's two colors (`--mood-1`, `--mood-2`) as the song plays. One time sits at the line's right end: the time left, as `−2:08`. It is text, so a screen reader reads it as "Time left 2:08". The line itself is hidden from assistive technology.
+- **Pointer over the line.** It opens into a 6 px track inside the 24 px of empty space around the divider, so nothing below it moves. A bubble above the pointer shows the time at that point, and the time on the right shows the time left from there. Moving away closes the track, and the right time goes back to the song's.
 - **Seeking.** Only the member on stage, on their own queued track, can seek. They get a thumb, and a click or drag moves the song for everyone. Their keyboard reaches the scrubber with Tab: arrow keys move 5 s, Page Up and Page Down 30 s, and focus opens the scrubber as the pointer does. Everyone else gets the preview and no thumb.
 - **Paused.** The fill holds and turns grey, like the Paused chip. The preview still works.
 - **No timeline.** A share whose player reports no position or no length, a device, or the test tone keeps a plain divider that never opens.
 - **Reduced motion.** The fill moves once a second with no easing, and the scrubber opens without a transition.
+- **The stage bar.** The player keys are the ones the sharer's player offers (`StageCan`), for every member the room lets press them, the sharer included: Previous shows whenever `can.previous` is true. Play and Pause are one button that shows what a press does: Pause while the song plays, Play while it is paused, and its accessible name says the same. A press still sends `MediaAction::PlayPause`. A share that does not say what it plays tells the room nothing about pause, so its button keeps the combined glyph and the name "Play or pause". The volume is a speaker icon pinned to the bar's right end. Hover or keyboard focus opens it leftwards into the full slider, over the bar, so nothing moves. The sharer of a live share hears none of it and has no volume.
 - **A 0.4.0 member** sees what it saw before: no time for a live share, and for a queued track the elapsed time from when its window saw the start.
 
 ## The wire
@@ -80,6 +81,8 @@ The prototype compared three placements on a copy of the 0.4.0 stage card, each 
 | As a seek handle | 3 px, too thin | 4 px with a thumb | Opens to 6 px with a thumb |
 
 The owner picked C and asked for the scrubber. For a share with no timeline the prototype also showed a dashed "Live" line, which repeated the Live chip, so it shows nothing.
+
+The second round showed time played and time left at the two ends of the open track, and `1:12 / 3:20` in the stage bar. The owner kept one time, on the right, that follows the pointer. In the same round they asked for the Play/Pause button that shows its state, the volume pinned to the right, and Previous for the sharer too. The Listen switch belongs to the room's listen-mode design, so the prototype left it out.
 
 ## Later
 

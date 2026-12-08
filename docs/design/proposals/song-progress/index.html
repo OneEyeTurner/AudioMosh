@@ -95,8 +95,6 @@ button { cursor: pointer; }
 .stage { width: var(--card-w, 445px); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); position: relative; }
 .stage[data-state="playing"] { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
-.listen { display: inline-flex; align-items: center; gap: 8px; }
-.listen .lab { font-size: 12px; }
 .mainrow { display: flex; align-items: center; gap: 18px; }
 .who { flex: 1; min-width: 0; }
 .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -162,25 +160,30 @@ button { cursor: pointer; }
    member who may seek gets a thumb. At rest the stage bar keeps "1:12 / 3:20" readable. */
 .bar.pc { border-top-color: transparent; }
 .scrub { position: absolute; left: 0; right: 0; top: -15px; height: 28px; z-index: 2; touch-action: none; }
-/* The rail holds the track, thumb, bubble and slider. Opening insets it, so the times sit at its ends
-   on the same line. */
-.s-rail { position: absolute; left: 0; right: 0; top: 6px; height: 16px; transition: left 0.12s, right 0.12s; }
+/* The rail holds the track, thumb, bubble and slider. It stops short of the card's right edge, where
+   the one time sits: the time left, or while the pointer aims, the time left from the pointer. */
+.s-rail { position: absolute; left: 0; right: 50px; top: 6px; height: 16px; }
 .s-track { position: absolute; left: 0; right: 0; top: 7px; height: 2px; border-radius: 1px; background: var(--border); transition: top 0.12s, height 0.12s; overflow: hidden; }
 .s-aim { position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--p, 0) * 100%); background: color-mix(in srgb, var(--text) 22%, transparent); opacity: 0; }
-.s-el, .s-left { position: absolute; top: 8px; font-size: 11px; line-height: 12px; font-weight: 600; color: var(--muted); opacity: 0; transition: opacity 0.12s; pointer-events: none; }
-.s-el { left: 0; }
-.s-left { right: 0; }
+.s-left { position: absolute; right: 0; top: 8px; font-size: 11px; line-height: 12px; font-weight: 600; color: var(--muted); }
+.scrub.aiming .s-left { color: var(--text); }
 .scrub .bubble { position: absolute; bottom: calc(100% + 4px); left: calc(var(--p, 0) * 100%); transform: translateX(-50%); padding: 2px 7px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 11px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; }
 .scrub .thumb { top: 8px; }
-.scrub:hover .s-rail, .scrub:focus-within .s-rail, .scrub.open .s-rail { left: 42px; right: 48px; }
 .scrub:hover .s-track, .scrub:focus-within .s-track, .scrub.open .s-track { top: 5px; height: 6px; border-radius: 3px; }
-.scrub:hover .s-el, .scrub:hover .s-left, .scrub:focus-within .s-el, .scrub:focus-within .s-left, .scrub.open .s-el, .scrub.open .s-left { opacity: 1; }
 .scrub.aiming .bubble, .scrub.aiming .s-aim { opacity: 1; }
 .scrub.seekable { cursor: pointer; }
 .scrub.seekable:hover .thumb, .scrub.seekable:focus-within .thumb, .scrub.seekable.open .thumb { opacity: 1; }
 .s-rail input[type="range"] { position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; width: 100%; height: calc(100% + 12px); margin: 0; opacity: 0; cursor: pointer; }
 .s-rail:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
-.ctime { font-size: 12px; flex: none; }
+/* The volume, pinned to the right end of the stage bar: a speaker that opens into the slider on
+   hover or keyboard focus. It opens leftwards over the bar, so nothing in the bar moves. */
+.vol2 { position: relative; flex: none; width: 30px; height: 30px; }
+.vpanel { position: absolute; right: 0; top: 0; height: 30px; width: 30px; box-sizing: border-box; display: flex; flex-direction: row-reverse; align-items: center; gap: 8px; padding: 0 6px; border: 1px solid transparent; border-radius: 8px; overflow: hidden; color: var(--muted); z-index: 3; transition: width 0.15s, background 0.15s, border-color 0.15s; }
+.vpanel svg { flex: none; }
+.vpanel .range { flex: none; width: 120px; opacity: 0; transition: opacity 0.15s; }
+.vol2:hover .vpanel, .vol2:focus-within .vpanel, .vol2.open .vpanel { width: 170px; background: var(--surface-2); border-color: var(--border); color: var(--text); }
+.vol2:hover .range, .vol2:focus-within .range, .vol2.open .range { opacity: 1; }
+.keys .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .pc-line { position: absolute; left: 0; right: 0; top: -1px; height: 1px; }
 .pc-line.quiet { background: repeating-linear-gradient(90deg, var(--muted) 0 6px, var(--surface) 6px 10px); opacity: 0.6; }
 
@@ -243,11 +246,18 @@ button { cursor: pointer; }
   <section class="card notes">
     <h2>The scrubber</h2>
     <ul>
-      <li>At rest the card's divider is a 2 px line that fills with the cover's two colors. The stage bar says <code>1:12 / 3:20</code>, so the times are always readable, and a screen reader reads them there.</li>
-      <li>Pointer over the line: it opens into a 6 px track inside the empty space around the divider, so nothing below moves. Time played and time left sit at its two ends on the same line, and a bubble shows the time under the pointer. Moving away closes it.</li>
+      <li>At rest the card's divider is a 2 px line that fills with the cover's two colors. One time sits at its right end: the time left, as <code>−2:08</code>. It is text, so a screen reader reads it.</li>
+      <li>Pointer over the line: it opens into a 6 px track inside the empty space around the divider, so nothing below moves. A bubble above the pointer shows the time at that point, and the time on the right shows the time left from there. Moving away closes it, and the right time goes back to the song's.</li>
       <li>Only the member on stage, on their own queued track, can seek. They get a thumb; a click or a drag moves the song for everyone. Their keyboard reaches it with Tab: arrow keys move 5 s, Page Up and Page Down 30 s, and focus opens the scrubber as the pointer does. Everyone else gets the preview and no seek.</li>
       <li>Paused, the fill holds and turns grey. With reduced motion the fill steps once a second and the scrubber opens without easing.</li>
       <li>A follow-up, not built now: a live share whose player can seek (MPRIS <code>SetPosition</code> on Linux, SMTC <code>TryChangePlaybackPositionAsync</code> on Windows, <code>set player position</code> in Spotify and Music on macOS) could take a seek from the room when its sharer turns on "Let the room control my player", as the media keys do. That needs a seek action on the wire, gated by version like <code>Progress</code>.</li>
+    </ul>
+    <h2>The stage bar</h2>
+    <ul>
+      <li>The player keys are the ones the sharer's player offers now (<code>StageCan</code>), for every member the room lets press them, the sharer included. Main's proof shots show no Previous only because their mpv plays one file and offers none.</li>
+      <li>Play and Pause are one button that shows what a press does: Pause while the song plays, Play while it is paused, and its name says the same. A press still sends <code>PlayPause</code>. A share that does not say what it plays tells the room nothing about pause, so its button keeps the combined glyph and the name "Play or pause".</li>
+      <li>The volume is a speaker pinned to the right end of the bar. Hover or keyboard focus opens it leftwards into the full slider, over the bar, so nothing moves. The sharer of a live share hears none of it, so has none, as on main.</li>
+      <li>The Listen switch is left out of this mock: another session redesigns listening. The 0.4.0 card keeps main's controls for comparison.</li>
     </ul>
     <h2>What each placement costs</h2>
     <table>
@@ -279,6 +289,7 @@ const P = {
   apps: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
   file: "M9 18V5l12-2v13 M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 13a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   heart: "M12 20.3l-1.3-1.2C5.6 14.5 2.5 11.6 2.5 8a4.9 4.9 0 0 1 5-5c1.7 0 3.4.8 4.5 2.1A6 6 0 0 1 16.5 3a4.9 4.9 0 0 1 5 5c0 3.6-3.1 6.5-8.2 11.1z",
+  play: "M7 4l13 8-13 8z", pause: "M8 5v14 M16 5v14",
   skip: "M5 5l10 7-10 7z M19 5v14", previous: "M19 5L9 12l10 7z M5 5v14", playPause: "M3 5l8 7-8 7z M15 5v14 M20 5v14",
   speaker: "M4 9v6h4l5 4V5L8 9z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",
   sliders: "M4 6h9 M17 6h3 M4 12h3 M11 12h9 M4 18h11 M19 18h1 M15 4v4 M9 10v4 M17 16v4",
@@ -383,7 +394,7 @@ function card(variant, viewer, old) {
   const bars = `<div class="bars" aria-hidden="true">${[14, 22, 9, 18, 26, 12, 20, 8].map((h) => `<i style="height:${h}px"></i>`).join("")}</div>`;
   const times = has ? { el: clock(p), total: clock(s.len), left: left(p, s.len) } : null;
 
-  let a = "", b = "", cLine = "", cTime = "";
+  let a = "", b = "", cLine = "";
   if (!old && variant === "a" && has) {
     a = `<div class="pa ${paused ? "paused" : ""}">${track("track", viewer, f, s)}<div class="times num muted"><span><span class="sr-only">Played </span>${times.el}</span><span><span class="sr-only">of </span>${times.total}</span></div></div>`;
   }
@@ -393,8 +404,7 @@ function card(variant, viewer, old) {
   if (!old && variant === "c" && has) {
     const seek = canSeek(viewer);
     const input = seek ? `<span class="thumb"></span><input type="range" min="0" max="${s.len}" step="1000" value="${Math.round(p)}" aria-label="Seek, ${s.title}" aria-valuetext="${times.el} of ${times.total}" data-seek>` : "";
-    cLine = `<div class="scrub ${paused ? "paused" : ""} ${seek ? "seekable" : ""}" data-len="${s.len}"><span class="s-el num" aria-hidden="true">${times.el}</span><span class="s-left num" aria-hidden="true">${times.left}</span><div class="s-rail"><div class="s-track" aria-hidden="true"><span class="fill"></span><span class="s-aim"></span></div>${input}<span class="bubble num" aria-hidden="true"></span></div></div>`;
-    cTime = `<span class="ctime num muted"><span class="sr-only">Played </span>${times.el}<span aria-hidden="true"> / </span><span class="sr-only"> of </span>${times.total}</span>`;
+    cLine = `<div class="scrub ${paused ? "paused" : ""} ${seek ? "seekable" : ""}" data-len="${s.len}"><span class="s-left num"><span class="sr-only">Time left </span><span class="t">${times.left}</span></span><div class="s-rail"><div class="s-track" aria-hidden="true"><span class="fill"></span><span class="s-aim"></span></div>${input}<span class="bubble num" aria-hidden="true"></span></div></div>`;
   }
 
   // A share whose player gives no timeline: nothing, or a quiet dashed line that says Live.
@@ -417,18 +427,25 @@ function card(variant, viewer, old) {
     ? `<span class="chip kind live"><i class="dot live" aria-hidden="true"></i>Live</span>`
     : `<span class="chip kind">${icon("file", 11)}Queued</span>`;
   const songChip = live && !owner ? `<span class="song trunc muted">${s.len === null ? "Firefox" : "mpv"} · <bdi>${s.title}</bdi></span>` : "";
-  const keys = live ? `<span class="keys">${owner ? "" : `<button class="icon-btn" aria-label="Previous">${icon("previous", 15)}</button>`}<button class="icon-btn" aria-label="Play or pause">${icon("playPause", 15)}</button><button class="icon-btn" aria-label="Next">${icon("skip", 15)}</button></span>` : "";
-  const vol = owner && live ? "" : `<span class="vol">${icon("speaker")}<input class="range" type="range" value="80" style="--fill:80%" aria-label="Volume"></span>`;
+  // The keys the player offers, for every member the room lets press them, the sharer included.
+  // Play and Pause are one button that shows what a press does.
+  const keys = !live ? "" : old
+    ? `<span class="keys"><button class="icon-btn" aria-label="Previous">${icon("previous", 15)}</button><button class="icon-btn" aria-label="Play or pause">${icon("playPause", 15)}</button><button class="icon-btn" aria-label="Next">${icon("skip", 15)}</button></span>`
+    : `<span class="keys"><button class="icon-btn" data-key-act="previous" aria-label="Previous" title="Previous">${icon("previous", 15)}</button><button class="icon-btn" data-key-act="playPause" aria-label="${paused ? "Play" : "Pause"}" title="${paused ? "Play" : "Pause"}">${icon(paused ? "play" : "pause", 15)}</button><button class="icon-btn" data-key-act="next" aria-label="Next" title="Next">${icon("skip", 15)}</button></span>`;
+  // The sharer of a live share hears none of it, so has no volume, as on main.
+  const vol = owner && live ? "" : old
+    ? `<span class="vol">${icon("speaker")}<input class="range" type="range" value="80" style="--fill:80%" aria-label="Volume"></span>`
+    : `<span class="vol2"><span class="vpanel">${icon("speaker", 16)}<input class="range" type="range" value="80" style="--fill:80%" aria-label="Volume"></span></span>`;
   const ownerBtns = !live ? (owner ? `<button class="btn btn-sm">${icon("sliders")}Effects</button><button class="btn btn-sm">${icon("repeat")}Loop</button>` : "") + `<button class="btn btn-sm">${icon("skip")}Skip</button>` : "";
 
   return `<section class="card stage" data-state="${state}" aria-label="Stage">
-    <div class="top"><h2 class="card-title">Stage</h2><span class="listen"><span class="muted lab">Listen</span><span class="seg"><button aria-pressed="true">Stage</button><button>Solo</button><button>Mix</button></span></span></div>
+    <div class="top"><h2 class="card-title">Stage</h2></div>
     <div class="mainrow">${art}
       <div class="who"><p class="title" title="${s.title}"><bdi>${s.title}</bdi></p>${ownerLine}${a}${bars}</div>
       <div class="side">${paused ? `<span class="chip chip-paused">Paused</span>` : `<span class="state live num"><i class="dot live"></i>Playing</span>`}<button class="icon-btn" aria-label="Favorite">${icon("heart", 18)}</button></div>
     </div>
     ${b}
-    <div class="bar ${variant === "c" && has ? "pc" : ""}">${cLine}${kindChip}${oldTime}${songChip}${cTime}<span class="end">${keys}${vol}${ownerBtns}</span></div>
+    <div class="bar ${variant === "c" && has ? "pc" : ""}">${cLine}${kindChip}${oldTime}${songChip}<span class="end">${keys}${ownerBtns}${vol}</span></div>
   </section>`;
 }
 
@@ -452,7 +469,8 @@ function draw() {
   bindSeek();
   bindScrub();
   if (focused) document.querySelector(".scrub [data-seek]")?.focus();
-  if (q.has("open")) document.querySelectorAll(".scrub").forEach((x) => { x.classList.add("open"); const f = Number(q.get("open")); x.style.setProperty("--p", f); x.querySelector(".bubble").textContent = clock(f * song().len); x.classList.add("aiming"); });
+  document.querySelectorAll("[data-key-act]").forEach((b) => b.addEventListener("click", () => press(b.dataset.keyAct)));
+  if (q.has("vol")) document.querySelectorAll(".vol2").forEach((x) => x.classList.add("open"));
   tick(true);
 }
 
@@ -472,11 +490,9 @@ function tick(force) {
     el.querySelectorAll(".fill, .thumb").forEach((x) => x.parentElement.style.setProperty("--f", f));
     el.querySelectorAll(".pa .times span:first-child, .pb .t:first-child").forEach((x) => (x.lastChild.textContent = clock(p)));
     el.querySelectorAll(".pb .t:last-child").forEach((x) => (x.lastChild.textContent = left(p, s.len)));
-    el.querySelectorAll(".ctime").forEach((x) => (x.childNodes[1].textContent = clock(p)));
     el.querySelectorAll(".scrub").forEach((x) => {
       x.style.setProperty("--f", f);
-      x.querySelector(".s-el").textContent = clock(p);
-      x.querySelector(".s-left").textContent = left(p, s.len);
+      if (!x.classList.contains("aiming")) x.querySelector(".s-left .t").textContent = left(p, s.len);
     });
     el.querySelectorAll(".oldtime").forEach((x) => {
       if (!T.seenStart) return;
@@ -496,9 +512,10 @@ function bindScrub() {
   document.querySelectorAll(".scrub").forEach((box) => {
     const len = Number(box.dataset.len);
     const bubble = box.querySelector(".bubble");
-    const aim = (x) => { box.style.setProperty("--p", x); bubble.textContent = clock(x * len); box.classList.add("aiming"); };
+    const right = box.querySelector(".s-left .t");
+    const aim = (x) => { box.style.setProperty("--p", x); bubble.textContent = clock(x * len); right.textContent = left(x * len, len); box.classList.add("aiming"); };
     box.addEventListener("pointermove", (e) => { const r = box.querySelector(".s-rail").getBoundingClientRect(); aim(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))); });
-    box.addEventListener("pointerleave", () => { if (!T.dragging) box.classList.remove("aiming"); });
+    box.addEventListener("pointerleave", () => { if (T.dragging === null) { box.classList.remove("aiming"); tick(true); } });
     const input = box.querySelector("[data-seek]");
     if (!input) return;
     input.addEventListener("input", () => { T.dragging = Number(input.value) / len; aim(T.dragging); tick(true); });
@@ -540,6 +557,16 @@ function next(why) {
   T.index++; T.at = 0; T.since = performance.now(); T.paused = false; T.seenStart = true;
   progressMsg(S.source, 0, why);
   draw();
+}
+// A listener's press goes to the sharer through the host; the sharer's own press stays on her machine.
+function press(action) {
+  const name = { previous: "Previous", playPause: "PlayPause", next: "Next" }[action];
+  if (S.viewer === "owner") wire("Ada", "her player", name, "her own key, pressed on her machine");
+  else { wire("Bo", "host", `Press(ada/1, ${name})`, "a media key"); wire("host", "Ada", `Press { from: Bo, ${name} }`, "her app presses her player"); }
+  if (action === "playPause") return actions.pause();
+  if (action === "next") return next("the player moved to the next song");
+  T.index += SONGS[S.source].length - 2;
+  next("the player went back a song");
 }
 const actions = {
   pause() {
