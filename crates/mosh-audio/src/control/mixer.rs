@@ -11,10 +11,41 @@ use crate::capture::{AppInfo, AppMatch, CaptureTarget, selected};
 
 use super::{ControlError, Muted};
 
+/// What the audio server listed: the app streams it could read, each with whether it is muted,
+/// and why a part of it could not be read, such as one output device on Windows.
+pub struct Listing {
+    pub streams: Vec<(AppInfo, bool)>,
+    pub unread: Option<ControlError>,
+}
+
+impl From<Result<Vec<(AppInfo, bool)>, ControlError>> for Listing {
+    fn from(read: Result<Vec<(AppInfo, bool)>, ControlError>) -> Listing {
+        match read {
+            Ok(streams) => Listing {
+                streams,
+                unread: None,
+            },
+            Err(e) => Listing {
+                streams: Vec::new(),
+                unread: Some(e),
+            },
+        }
+    }
+}
+
+impl Listing {
+    /// The streams, if every part was read.
+    fn whole(self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
+        self.unread.map_or(Ok(self.streams), Err)
+    }
+}
+
 /// What the hand-off needs from the audio server.
 pub trait Mixer {
-    /// Every app stream with whether it is muted. A stream whose mute is unknown is left out.
-    fn streams(&self) -> Result<Vec<(AppInfo, bool)>, ControlError>;
+    /// Every app stream with whether it is muted. A stream whose mute is unknown is left out, and
+    /// so are the streams of a part that cannot be read. Nothing read at all is `unread` with no
+    /// streams.
+    fn streams(&self) -> Listing;
     /// Sets the mute of each stream.
     fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError>;
     /// The streams among `streams` that `apps` picks, AudioMosh's own left out: by default those
@@ -27,21 +58,21 @@ pub trait Mixer {
     }
 }
 
-/// The streams of `apps` with their mute, AudioMosh's own left out.
+/// The streams of `apps` among `streams` with their mute, AudioMosh's own left out.
 fn streams_of(
     mixer: &impl Mixer,
+    streams: Vec<(AppInfo, bool)>,
     apps: &[AppMatch],
     ours: &[u32],
     own_pid: u32,
-) -> Result<Vec<(u32, bool)>, ControlError> {
-    let streams = mixer.streams()?;
+) -> Vec<(u32, bool)> {
     let infos: Vec<AppInfo> = streams.iter().map(|(a, _)| a.clone()).collect();
     let picked = mixer.pick(&infos, apps, ours, own_pid);
-    Ok(streams
+    streams
         .into_iter()
         .filter(|(a, _)| picked.contains(&a.node))
         .map(|(a, muted)| (a.node, muted))
-        .collect())
+        .collect()
 }
 
 /// Mutes every stream of `apps` that is not muted. Streams the user muted already are noted as
@@ -53,7 +84,7 @@ pub fn mute(
     own_pid: u32,
     record: &mut dyn FnMut(&Muted) -> bool,
 ) -> Result<Muted, ControlError> {
-    let streams = streams_of(mixer, apps, &[], own_pid)?;
+    let streams = streams_of(mixer, mixer.streams().whole()?, apps, &[], own_pid);
     let (theirs, ours): (Vec<_>, Vec<_>) = streams.into_iter().partition(|(_, muted)| *muted);
     let muted = Muted {
         apps: apps.to_vec(),
@@ -73,7 +104,8 @@ pub fn mute(
 /// WirePlumber gives a new stream the app's stored mute. Returns false when the user unmuted one
 /// of ours: the hand-off then unmutes the rest.
 pub fn check(mixer: &impl Mixer, muted: &mut Muted, own_pid: u32) -> Result<bool, ControlError> {
-    let streams = streams_of(mixer, &muted.apps, &muted.ours, own_pid)?;
+    let all = mixer.streams().whole()?;
+    let streams = streams_of(mixer, all, &muted.apps, &muted.ours, own_pid);
     let live: Vec<u32> = streams.iter().map(|(n, _)| *n).collect();
     muted.ours.retain(|n| live.contains(n));
     muted.theirs.retain(|n| live.contains(n));
@@ -96,16 +128,18 @@ pub fn check(mixer: &impl Mixer, muted: &mut Muted, own_pid: u32) -> Result<bool
 
 /// Unmutes every muted stream of the apps except those the user had muted. Returns how many
 /// streams the apps have now: with none, WirePlumber may still hold the stored mute, and only the
-/// app's next stream can be unmuted.
+/// app's next stream can be unmuted. A part that could not be read fails it after the rest is
+/// unmuted, since that part may still hold the mute.
 pub fn unmute(mixer: &impl Mixer, muted: &Muted, own_pid: u32) -> Result<usize, ControlError> {
-    let streams = streams_of(mixer, &muted.apps, &muted.ours, own_pid)?;
+    let Listing { streams, unread } = mixer.streams();
+    let streams = streams_of(mixer, streams, &muted.apps, &muted.ours, own_pid);
     let changes: Vec<(u32, bool)> = streams
         .iter()
         .filter(|(n, m)| *m && !muted.theirs.contains(n))
         .map(|&(n, _)| (n, false))
         .collect();
     mixer.set_mute(&changes)?;
-    Ok(streams.len())
+    unread.map_or(Ok(streams.len()), Err)
 }
 
 #[cfg(test)]
@@ -162,15 +196,19 @@ mod tests {
     }
 
     impl Mixer for Fake {
-        fn streams(&self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
-            let streams = self.streams.borrow();
-            if streams
+        fn streams(&self) -> Listing {
+            let unreadable = self.unreadable.borrow();
+            let (unread, streams): (Vec<_>, Vec<_>) = self
+                .streams
+                .borrow()
                 .iter()
-                .any(|(a, _)| self.unreadable.borrow().contains(&a.node))
-            {
-                return Err(ControlError::Backend("a device cannot be read".into()));
+                .cloned()
+                .partition(|(a, _)| unreadable.contains(&a.node));
+            Listing {
+                streams,
+                unread: (!unread.is_empty())
+                    .then(|| ControlError::Backend("a device cannot be read".into())),
             }
-            Ok(streams.clone())
         }
         fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
             for &(n, m) in changes {

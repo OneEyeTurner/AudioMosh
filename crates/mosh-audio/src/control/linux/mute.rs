@@ -18,7 +18,7 @@ use pw::types::ObjectType;
 use super::super::super::capture::AppInfo;
 use super::super::super::capture::linux::{APP_CLASS, Conn, fresh_graph, watch};
 use super::super::ControlError;
-use super::super::mixer::Mixer;
+use super::super::mixer::{Listing, Mixer};
 
 fn backend(what: &str) -> impl Fn(pw::Error) -> ControlError + '_ {
     move |e| ControlError::Backend(format!("{what}: {e}"))
@@ -103,8 +103,8 @@ fn roundtrip(conn: &Conn) -> Result<(), ControlError> {
         .map_err(|e| ControlError::Backend(e.to_string()))
 }
 
-impl Mixer for Pw {
-    fn streams(&self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
+impl Pw {
+    fn read_streams(&self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
         let conn = Conn::new().map_err(backend("connecting to PipeWire"))?;
         let graph = fresh_graph();
         let _watch = watch(&conn.core, &graph).map_err(backend("watching PipeWire"))?;
@@ -138,6 +138,13 @@ impl Mixer for Pw {
                 Some((a, m))
             })
             .collect())
+    }
+}
+
+impl Mixer for Pw {
+    /// PipeWire lists every stream or none.
+    fn streams(&self) -> Listing {
+        self.read_streams().into()
     }
 
     fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
