@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod codec;
 pub mod control;
+pub mod effects;
 pub mod file;
 pub mod playback;
 pub mod playing;

@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use mosh_audio::codec::FRAME_LEN;
+use mosh_audio::effects::Chain;
 use mosh_audio::file::FileSource;
 use mosh_audio::receive::TARGET_FRAMES;
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::room::{
-    Intent, Mode, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
+    Effects, Intent, Mode, Repeat, RoomState, SourceInfo, SourceKind, apply, may_enqueue,
 };
 use mosh_core::wire::{MAX_LABEL_CHARS, MAX_SOURCES_PER_MEMBER, SAMPLE_RATE};
 use tokio::sync::Notify;
@@ -518,23 +519,33 @@ fn play(
         room.send_audio(SourceId::QUEUE, seq, payload);
         sent.fetch_add(1, Ordering::Relaxed);
     };
-    let (mut due, mut pcm) = (Instant::now(), Vec::new());
+    // The entry's effects as the room holds them. Its owner or the host can change them while
+    // it plays, and the next frame takes them.
+    let mut state = room.state();
+    // An entry that left the queue (a skip, a removal) keeps the effects it had: the task stops
+    // this thread at once, and the frames until then must not jump to normal speed.
+    let effects_of = |s: &RoomState| s.queue.iter().find(|e| e.id == id).map(|e| e.effects);
+    let mut chain = Chain::new(effects_of(&state.borrow_and_update()).unwrap_or(Effects::NONE));
+    let mut read = |buf: &mut Vec<f32>| file.read(buf);
+    let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
     loop {
         if stopped_before(due, stop) {
             return;
         }
+        if state.has_changed().unwrap_or(false)
+            && let Some(fx) = effects_of(&state.borrow_and_update())
+        {
+            chain.set(fx);
+        }
         // shortcut: an open or read that never returns (a FIFO, a dead network share) holds a
         // skip and `close` until it returns, read on a thread they can abandon if users hit that.
-        while pcm.len() < FRAME_LEN && file.read(&mut pcm) > 0 {}
-        if pcm.is_empty() {
+        if !chain.frame(&mut read, &mut frame) {
             break;
         }
-        pcm.resize(pcm.len().max(FRAME_LEN), 0.0);
         sender
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(&pcm[..FRAME_LEN], &mut emit);
-        pcm.drain(..FRAME_LEN);
+            .push(&frame, &mut emit);
         due = next_due(due, Instant::now());
     }
     let end = Intent::TrackEnded { id, play: n };
@@ -597,6 +608,7 @@ mod tests {
                 duration_ms: None,
                 repeat: Repeat::Off,
                 played: 0,
+                effects: Effects::NONE,
             })
             .collect();
         s
