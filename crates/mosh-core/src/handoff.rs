@@ -233,18 +233,21 @@ impl Handoff {
         }
         // Picked: the share moved onto the stage after it was off it for a second. Not the stage
         // it started on, nor a blip. The play runs once, on the move, so a pause the user presses
-        // while on stage stays.
+        // while on stage stays. A pick that loses the stage before it plays keeps when the share
+        // left, so a flip that ends back on the share still plays.
         if stage == Stage::Mine {
             let picked = self
                 .off_since_ms
                 .is_some_and(|t| now_ms >= t.saturating_add(PICK_MS));
             self.play_due = picked && self.policy == Policy::Pause && self.support.pause;
-            self.off_since_ms = None;
+            if !self.play_due {
+                self.off_since_ms = None;
+            }
         } else {
-            self.play_due = false;
-            if self.stage == Stage::Mine {
+            if self.stage == Stage::Mine && !self.play_due {
                 self.off_since_ms = Some(now_ms);
             }
+            self.play_due = false;
         }
         self.stage = stage;
         self.since_ms = now_ms;
@@ -301,12 +304,15 @@ impl Handoff {
         if self.play_due {
             // Only on stage: leaving it drops the play.
             let at = self.since_ms.saturating_add(PICK_MS);
-            return if now_ms >= at {
-                self.play_due = false;
-                self.act(Action::Play)
-            } else {
-                Step::Wait(at)
-            };
+            if now_ms < at {
+                return Step::Wait(at);
+            }
+            self.play_due = false;
+            // A restore or a slow action that held it up for longer than a retry drops it: a
+            // player started late would surprise, and could undo a pause pressed on stage.
+            if now_ms <= at.saturating_add(RETRY_MS) {
+                return self.act(Action::Play);
+            }
         }
         if self.stage != Stage::Other || self.tried {
             return Step::Idle;
@@ -536,8 +542,9 @@ mod tests {
         assert_eq!(h.held(), Held::Nothing);
         assert_eq!(h.next(60_000), Step::Idle, "no mute, no second try");
         h.stage(Stage::Mine, 60_000);
+        assert_eq!(h.next(60_000), Step::Wait(61_000));
         assert_eq!(
-            run(&mut h, 70_000, Outcome::Done),
+            run(&mut h, 61_000, Outcome::Done),
             Some(Action::Play),
             "nothing to resume: picked, it plays"
         );
@@ -903,6 +910,46 @@ mod tests {
     }
 
     #[test]
+    fn a_flip_that_ends_back_on_the_share_still_plays() {
+        // Two friends grab the stage: the share is picked, loses it, and gets it back.
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Nothing);
+        h.stage(Stage::Mine, 10_000);
+        h.stage(Stage::Other, 10_400);
+        h.stage(Stage::Mine, 10_800);
+        assert_eq!(h.next(11_000), Step::Wait(11_800));
+        assert_eq!(run(&mut h, 11_800, Outcome::Done), Some(Action::Play));
+        assert_eq!(h.next(120_000), Step::Idle);
+    }
+
+    #[test]
+    fn a_play_held_up_by_a_restore_for_longer_than_a_retry_is_dropped() {
+        // The pause failed and fell back to a mute, which must come off before the play.
+        let picked = |unmute_failures: usize| {
+            let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+            h.stage(Stage::Other, 0);
+            assert_eq!(run(&mut h, 1_000, Outcome::Failed), Some(Action::Pause));
+            assert_eq!(run(&mut h, 1_000, Outcome::Done), Some(Action::Mute));
+            h.stage(Stage::Mine, 20_000);
+            let mut now = 20_250;
+            for _ in 0..unmute_failures {
+                assert_eq!(run(&mut h, now, Outcome::Failed), Some(Action::Unmute));
+                now += RETRY_MS;
+            }
+            assert_eq!(run(&mut h, now, Outcome::Done), Some(Action::Unmute));
+            (h, now)
+        };
+        // One retry: the play runs at once, still within a retry of its time.
+        let (mut h, now) = picked(1);
+        assert_eq!(run(&mut h, now, Outcome::Done), Some(Action::Play));
+        // Two: too late, and the user may have pressed pause on stage meanwhile.
+        let (mut h, now) = picked(2);
+        assert_eq!(h.next(now), Step::Idle);
+        assert_eq!(h.next(120_000), Step::Idle);
+    }
+
+    #[test]
     fn a_share_back_on_stage_after_a_blip_plays_nothing() {
         let mut h = Handoff::new(Policy::Pause, BOTH, 0);
         h.stage(Stage::Other, 0);
@@ -1027,13 +1074,15 @@ mod tests {
             if stage != self.stage {
                 if stage == Stage::Mine {
                     let off_long = self.off_since.is_some_and(|t| now >= t + PICK_MS);
-                    self.armed = off_long && h.policy == Policy::Pause;
-                    self.off_since = None;
+                    self.armed = off_long && h.policy == Policy::Pause && self.support.pause;
+                    if !self.armed {
+                        self.off_since = None;
+                    }
                 } else {
-                    self.armed = false;
-                    if self.stage == Stage::Mine {
+                    if self.stage == Stage::Mine && !self.armed {
                         self.off_since = Some(now);
                     }
+                    self.armed = false;
                 }
                 self.stage = stage;
                 self.since = now;
@@ -1113,7 +1162,8 @@ mod tests {
                             prop_assert_eq!(held, Held::Nothing);
                             prop_assert_eq!(self.stage, Stage::Mine);
                             prop_assert!(
-                                now >= self.since + PICK_MS,
+                                now >= self.since + PICK_MS
+                                    && now <= self.since + PICK_MS + RETRY_MS,
                                 "a play {} ms after the move",
                                 now - self.since
                             );
@@ -1137,8 +1187,8 @@ mod tests {
         /// stage has been elsewhere for a second, with nothing held, and only as the platform
         /// allows. It undoes only what it holds, and not before the restore delay unless the share
         /// ended, the setting is Off or the user undid part of a mute. It plays at most once per
-        /// pick, under Pause, with nothing held, a second after a move onto the stage that came a
-        /// second or more after the share left it. It runs
+        /// pick, under Pause, with nothing held, one to three seconds after a move onto the stage
+        /// that came a second or more after the share left it. It runs
         /// one action at a time. Then, once the share is heard again, turned off or ended, and the
         /// platform fails at most twice, it holds nothing.
         #[test]

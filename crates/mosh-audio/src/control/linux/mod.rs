@@ -88,12 +88,14 @@ pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
 }
 
 pub fn play(target: &Target) -> Result<PlayResult, ControlError> {
-    if !matches!(target, Target::Apps(_)) {
+    let Target::Apps(matches) = target else {
         return Ok(PlayResult::Nothing);
-    }
+    };
     let bus = ZBus::session()?;
     let all = bus.players()?;
-    Ok(mpris::play(&bus, &matched(&all, target)?))
+    let streams = streams_of(matches)?;
+    let ours = players::to_play(&all, &streams, matches, &ProcFs, std::process::id());
+    Ok(mpris::play(&bus, &ours))
 }
 
 pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {

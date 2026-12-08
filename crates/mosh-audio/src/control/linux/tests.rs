@@ -77,6 +77,7 @@ const PAUSE: Support = Support {
 struct Driver {
     bus: ZBus,
     ours: Vec<PlayerInfo>,
+    to_play: Vec<PlayerInfo>,
     paused: Option<Paused>,
 }
 
@@ -91,9 +92,14 @@ impl Driver {
             .cloned()
             .collect();
         assert_eq!(ours.len(), 1, "{all:?}");
+        let to_play = players::to_play(&all, &[], &wanted, &ProcFs, u32::MAX)
+            .into_iter()
+            .cloned()
+            .collect();
         Driver {
             bus,
             ours,
+            to_play,
             paused: None,
         }
     }
@@ -132,11 +138,13 @@ impl Driver {
                     Outcome::Nothing
                 }
             }
-            Action::Play => match mpris::play(&self.bus, &ours) {
-                PlayResult::Played => Outcome::Done,
-                PlayResult::Nothing => Outcome::Nothing,
-                PlayResult::Unable => Outcome::Failed,
-            },
+            Action::Play => {
+                match mpris::play(&self.bus, &self.to_play.iter().collect::<Vec<_>>()) {
+                    PlayResult::Played => Outcome::Done,
+                    PlayResult::Nothing => Outcome::Nothing,
+                    PlayResult::Unable => Outcome::Failed,
+                }
+            }
             Action::Mute | Action::Unmute => Outcome::Failed,
         }
     }

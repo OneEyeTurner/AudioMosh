@@ -159,6 +159,27 @@ pub fn for_apps<'p>(
     }
 }
 
+/// The players a pick may play: those [`for_apps`] gives, except that a browser-style player, one
+/// with `.instance` in its bus name, counts only when it matches by pid. Its base name, such as
+/// `chromium`, is every Chromium and Electron app's, so a match by name could start another app's
+/// paused media.
+pub fn to_play<'p>(
+    players: &'p [PlayerInfo],
+    apps: &[AppInfo],
+    wanted: &[AppMatch],
+    procs: &impl Procs,
+    own_pid: u32,
+) -> Vec<&'p PlayerInfo> {
+    let pid = by_pid(players, apps, procs, own_pid);
+    if !pid.is_empty() {
+        return pid;
+    }
+    by_name(players, apps, wanted, own_pid)
+        .into_iter()
+        .filter(|p| !p.name.contains(".instance"))
+        .collect()
+}
+
 /// Every player but AudioMosh's own and those of the excluded apps, for a share of everything.
 /// An excluded app's player is skipped when it matches by pid or by name, so one with no stream
 /// right now is skipped too.
@@ -323,6 +344,34 @@ mod tests {
         assert_eq!(
             names(&for_apps(&players, &apps, &[], &tree(), OWN)),
             ["chromium.instance200"]
+        );
+    }
+
+    #[test]
+    fn a_pick_plays_a_browser_player_only_when_it_matches_by_pid() {
+        // An Electron app's player goes by `chromium` too.
+        let players = [
+            player("chromium.instance200", 200),
+            player("chromium.instance9000", 9_000),
+            player("spotify", 300),
+        ];
+        let wanted = [AppMatch::Name("Chromium".into())];
+        assert_eq!(
+            names(&for_apps(&players, &[], &wanted, &tree(), OWN)).len(),
+            2,
+            "pause and now-playing still match both by name"
+        );
+        assert!(to_play(&players, &[], &wanted, &tree(), OWN).is_empty());
+        let apps = [app("Chromium", Some("chrome"), Some(210))];
+        assert_eq!(
+            names(&to_play(&players, &apps, &wanted, &tree(), OWN)),
+            ["chromium.instance200"]
+        );
+        // A player without an instance suffix, such as a Flatpak Spotify, still plays by name.
+        let wanted = [AppMatch::Name("Spotify".into())];
+        assert_eq!(
+            names(&to_play(&players, &[], &wanted, &tree(), OWN)),
+            ["spotify"]
         );
     }
 
