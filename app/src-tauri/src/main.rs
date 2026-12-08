@@ -8,6 +8,7 @@ mod files;
 mod handoff;
 mod invite_link;
 mod invites;
+mod levels;
 mod links;
 mod playing;
 mod presence;
@@ -70,6 +71,7 @@ macro_rules! handler {
             update::update_info,
             handoff::set_handoff,
             playing::set_show_playing,
+            levels::set_stage_levels,
             commands::enqueue_url,
             commands::cancel_url,
             tools::url_support,
@@ -111,6 +113,7 @@ fn main() {
         .manage(commands::AppState::default())
         .manage(commands::Joining::default())
         .manage(invites::ForgetKnown::default())
+        .manage(levels::Wanted::default())
         // Rust writes invite links to the clipboard. The webview has no clipboard permission.
         .plugin(tauri_plugin_clipboard_manager::init())
         // Off until setup reads the user's setting, and without a task in a build that has no

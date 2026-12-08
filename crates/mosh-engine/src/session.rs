@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
+use mosh_audio::levels::{Analyzer, BANDS, Levels};
 use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
@@ -44,6 +45,9 @@ const PUBLISH_WAIT: Duration = Duration::from_secs(3);
 const TONE_AMPLITUDE: f32 = 0.5;
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const CLOSE_POLL: Duration = Duration::from_millis(25);
+/// A capture that hands over nothing for this many polls in a row is taken as silent, as a paused
+/// app's often is, so the stage bars of my own share fall.
+const DRY_POLLS: u32 = 5;
 
 pub enum Output {
     /// An ID from `mosh_audio::playback::list_output_devices`, or the default device.
@@ -171,6 +175,7 @@ enum Cmd {
     Packet(StreamKey, u32, Vec<u8>),
     Subscribe(Vec<StreamKey>),
     Gain(StreamKey, f32),
+    Analyze(Option<StreamKey>),
 }
 
 /// Local volume per stream. The mixer resets a stream to gain 1 when it subscribes, so the
@@ -195,6 +200,7 @@ enum Sink {
     Wav {
         tx: mpsc::Sender<Arrived>,
         stats: SharedStats,
+        levels: Arc<Levels>,
         _worker: Worker,
     },
 }
@@ -233,6 +239,7 @@ impl Sink {
                 let wav = WavWriter::create(&path)
                     .with_context(|| format!("create {}", path.display()))?;
                 let mixer = Mixer::new(SAMPLE_RATE)?;
+                let levels = mixer.levels();
                 let (tx, rx) = mpsc::channel();
                 let stats = SharedStats::default();
                 let worker = {
@@ -244,6 +251,7 @@ impl Sink {
                 Ok(Sink::Wav {
                     tx,
                     stats,
+                    levels,
                     _worker: worker,
                 })
             }
@@ -290,6 +298,28 @@ impl Sink {
                     cmd: Cmd::Subscribe(keep.to_vec()),
                 });
             }
+        }
+    }
+
+    /// Measures the band levels of `stream`, the stage when this member hears it.
+    fn analyze(&self, stream: Option<StreamKey>) {
+        match self {
+            Sink::None => {}
+            Sink::Device { handle, .. } => handle.analyze(stream),
+            Sink::Wav { tx, .. } => {
+                let _ = tx.send(Arrived {
+                    at: Instant::now(),
+                    cmd: Cmd::Analyze(stream),
+                });
+            }
+        }
+    }
+
+    fn levels(&self) -> [f32; BANDS] {
+        match self {
+            Sink::None => [0.0; BANDS],
+            Sink::Device { handle, .. } => handle.levels(),
+            Sink::Wav { levels, .. } => levels.load(),
         }
     }
 
@@ -341,6 +371,7 @@ fn wav_loop(
                 Cmd::Packet(k, seq, p) => mixer.push_packet(k, seq, p),
                 Cmd::Subscribe(keep) => mixer.subscribe(&keep),
                 Cmd::Gain(k, g) => mixer.set_gain(k, g),
+                Cmd::Analyze(k) => mixer.analyze(k),
             }
         }
         mixer.render(&mut block);
@@ -374,14 +405,81 @@ enum Running {
     Feed(Box<dyn Feed>),
 }
 
+/// Measures a source of mine while it holds the stage, for the stage bars: I hear my own live
+/// audio from the app itself, not through the room, so no mixer measures it. Runs on the source's
+/// thread, beside the encoder.
+struct StageTap<'a> {
+    room: &'a Room,
+    state: watch::Receiver<RoomState>,
+    source: SourceId,
+    levels: &'a Levels,
+    analyzer: Analyzer,
+    on: bool,
+    dry: u32,
+}
+
+impl<'a> StageTap<'a> {
+    fn new(room: &'a Room, source: SourceId, levels: &'a Levels) -> Self {
+        Self {
+            room,
+            state: room.state(),
+            source,
+            levels,
+            analyzer: Analyzer::new(SAMPLE_RATE),
+            on: false,
+            dry: 0,
+        }
+    }
+
+    /// Takes what one read returned, interleaved 48 kHz stereo, empty when nothing came.
+    fn feed(&mut self, samples: &[f32]) {
+        let mine = StreamKey {
+            member: self.room.me(),
+            source: self.source,
+        };
+        if self.state.borrow().stage != Some(mine) {
+            self.leave();
+            return;
+        }
+        self.on = true;
+        if samples.is_empty() {
+            self.dry = self.dry.saturating_add(1);
+            if self.dry >= DRY_POLLS {
+                let frames = SAMPLE_RATE as usize * CAPTURE_POLL.as_millis() as usize / 1000;
+                self.analyzer.silence(frames);
+            }
+        } else {
+            self.dry = 0;
+            self.analyzer.push(samples);
+        }
+        self.levels.store(&self.analyzer.levels());
+    }
+
+    /// The source left the stage or stopped: it no longer speaks for the bars.
+    fn leave(&mut self) {
+        if std::mem::take(&mut self.on) {
+            self.analyzer.reset();
+            self.levels.store(&[0.0; BANDS]);
+        }
+    }
+}
+
+impl Drop for StageTap<'_> {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
 fn run_source(
     room: &Room,
     source: SourceId,
     input: Running,
     sent: &AtomicU64,
+    own_stage: &Levels,
     stopped: &tmpsc::UnboundedSender<SourceStopped>,
     stop: &AtomicBool,
 ) {
+    let mut tap = StageTap::new(room, source, own_stage);
     let mut sender = Sender::new(rand::random());
     let mut emit = |seq: u32, payload: &[u8]| {
         room.send_audio(source, seq, payload);
@@ -407,6 +505,7 @@ fn run_source(
                     .fract();
                     pair.fill((cycles * std::f64::consts::TAU).sin() as f32 * TONE_AMPLITUDE);
                 }
+                tap.feed(&frame);
                 sender.push(&frame, &mut emit);
             }
         }
@@ -429,6 +528,7 @@ fn run_source(
                     return;
                 }
                 cap.read(&mut samples);
+                tap.feed(&samples);
                 sender.push(&samples, &mut emit);
                 samples.clear();
             }
@@ -449,6 +549,8 @@ pub struct Session {
     stopped: tokio::sync::Mutex<tmpsc::UnboundedReceiver<SourceStopped>>,
     sent: Arc<AtomicU64>,
     received: Arc<AtomicU64>,
+    /// The band levels of my own live source while it holds the stage, from its `StageTap`.
+    own_stage: Arc<Levels>,
     tasks: [AbortOnDrop; 2],
     queue: Queue,
 }
@@ -504,6 +606,7 @@ impl Session {
             stopped: stopped.into(),
             sent,
             received,
+            own_stage: Arc::default(),
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
             queue,
         })
@@ -570,13 +673,14 @@ impl Session {
                 PUBLISH_WAIT.as_secs()
             );
         }
-        let (room, sent, stopped) = (
+        let (room, sent, own_stage, stopped) = (
             self.room.clone(),
             self.sent.clone(),
+            self.own_stage.clone(),
             self.stopped_tx.clone(),
         );
         let worker = Worker::spawn("mosh-source", move |stop| {
-            run_source(&room, source, running, &sent, &stopped, stop)
+            run_source(&room, source, running, &sent, &own_stage, &stopped, stop)
         })?;
         sources.insert(source, worker);
         Ok(())
@@ -703,6 +807,21 @@ impl Session {
         })
     }
 
+    /// The stage's seven band levels, 0 to 1 from bass to treble, as this member hears it: measured
+    /// after decode from the stage stream before its local volume, or for my own live share on
+    /// stage, from its capture. They fall to 0 within `mosh_audio::levels::DECAY_MS` when the stage
+    /// goes quiet, stops, empties or is not what this member listens to. Lock-free.
+    pub fn stage_levels(&self) -> [f32; BANDS] {
+        let stage = self.room.state().borrow().stage;
+        match stage {
+            Some(k) if !k.audible_to(self.room.me()) => self.own_stage.load(),
+            // `follow` points the sink at the stage while this member hears it, and at nothing
+            // otherwise.
+            Some(_) => self.sink.borrow().levels(),
+            None => [0.0; BANDS],
+        }
+    }
+
     pub fn stats(&self) -> SessionStats {
         let sink = self.sink.borrow();
         SessionStats {
@@ -769,6 +888,8 @@ async fn follow(
     // A new sink knows no subscriptions yet.
     let mut new_sink = true;
     let mut new_default = false;
+    // The stream the sink measures for the stage bars, `None` until the sink is told.
+    let mut analyzed: Option<Option<StreamKey>> = None;
     loop {
         let mut pending = false;
         {
@@ -805,11 +926,17 @@ async fn follow(
                 }
                 new_default = false;
             }
+            // The stage bars show the stage only while this member hears it.
+            let stage = state.stage.filter(|k| applied.contains(k));
+            if analyzed != Some(stage) {
+                sink.analyze(stage);
+                analyzed = Some(stage);
+            }
         }
         tokio::select! {
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
-            r = sink.changed() => if r.is_err() { return } else { new_sink = true },
+            r = sink.changed() => if r.is_err() { return } else { new_sink = true; analyzed = None },
             r = default_gain.changed() => if r.is_err() { return } else { new_default = true },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }

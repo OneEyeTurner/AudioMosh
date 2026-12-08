@@ -28,6 +28,15 @@
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, underruns: st.underruns, streams: st.streams.length, lost: st.streams.map((s) => s.lost) }));
     await report("UI in=" + q("stat-in").textContent.trim() + " underruns=" + q("stat-underruns").textContent.trim() + " stage=" + q("stage-card").dataset.state);
+    // The stage bars follow what the app hears: the 440 Hz tone lifts the band that holds it, the
+    // bass and treble bars rest on the floor, and no animation moves them.
+    const bars = [...q("stage-eq").children];
+    const heights = bars.map((i) => Number(/scaleY\(([\d.]+)\)/.exec(i.style.transform)?.[1] ?? -1));
+    const animated = bars.some((i) => getComputedStyle(i).animationName !== "none");
+    const card = q("stage-card").getBoundingClientRect();
+    await report("BARS h=" + heights.map((h) => h.toFixed(2)).join(",") + " animated=" + animated + " card=" + [card.x, card.y, card.width, card.height].map(Math.round).join(","));
+    // verify.sh takes the stage card's close-up for the gallery meanwhile.
+    await sleep(1500);
     await report("READY");
     await sleep(2000);
     await click("leave-button");

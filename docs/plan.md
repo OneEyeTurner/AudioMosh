@@ -35,6 +35,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P24 | `feat(app): show what's playing` | P23 | `main` after P23 | |
 | P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
 | P26 | `feat(queue): repeat a song` | P21 | `main` | |
+| P27 | `feat(stage): bars that follow the music` | P24 | `main` | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waits. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26).
 
@@ -315,3 +316,12 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Unit: reducer tests per rule, a property test that every requeue leaves each slot's owner as an `Enqueue` would, the stage bar's `repeat` flag against the reducer, and `repeat.ts` under `node --test`. Engine tests record a guest's track set to ×3 at the host (440 Hz for three times its length) and loop a track until it is turned off.
 - [x] Live: the proof gallery's queue journey loops the track on stage and sets a queued entry to ×3, and screenshots both.
 - [x] Perf: n/a, one requeue per play.
+## P27: bars that follow the music
+
+- [x] Depends on: P24 (the stage card's song and art).
+- [x] Files: `crates/mosh-audio/{Cargo.toml,src/levels.rs,src/receive.rs,src/playback.rs,src/lib.rs}`, `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/session.rs`, `app/src-tauri/src/{levels.rs,commands.rs,main.rs}`, `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src/lib/{StageCard.svelte,levels.ts,levels.test.ts,api.ts}`, `.claude/skills/verify/**` (journey B), `ARCHITECTURE.md` (Stack, Audio pipeline, Stage visualizer, App shell).
+- [x] Change: each member measures the stage it hears after decode, or its own live share on stage from what it sends, in seven log-spaced bands with attack and decay, off the audio callback. The app sends the levels as `stage://levels` about 30 times a second while the stage card shows and the stage sounds, and the bars follow them in place of the canned animation. Reduced motion holds a calm level. The bars take the hue of the song's art. No wire change.
+- [ ] Result: the owner sees the bars follow a song on Linux and macOS, and a friend on Windows.
+- [x] Unit: a 60 Hz tone lifts the lowest band and leaves the top band low, 5 kHz does the reverse, silence falls to 0 within 500 ms, equal sines read equally in every band, the mixer measures only the analyzed stream, a loopback guest and host follow the stage, the frames sent, the bar heights, when the page asks, the art's hue.
+- [x] Live: journey B reads the bar heights while `mosh host` plays 440 Hz, and the gallery shows the stage card. No audio server in the cloud session, so the band math was tested on synthetic signals.
+- [x] Perf: 4.4 to 6 µs per 10 ms block, about 0.05% of one core; a one-stream mix block goes from 32 µs to 36 to 38 µs.

@@ -199,6 +199,11 @@ export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | n
 /** Turns "Show what's playing" on or off for a live share. Off clears the song at once. */
 export const setShowPlaying = (source: number, show: boolean) => call<void>("set_show_playing", { source, show });
 export const setHandoff = (source: number, policy: HandoffPolicy) => call<void>("set_handoff", { source, policy });
+/** The page shows the stage bars, or stops. Levels come as `stage://levels` only while it does. */
+export const setStageLevels = (on: boolean) => call<void>("set_stage_levels", { on });
+/** The stage's band levels, 0 to 255 each, bass first, about 30 times a second while the stage
+ * sounds, then one frame of zeros when it falls silent. */
+export const onStageLevels = (f: (levels: number[]) => void) => listen<number[]>("stage://levels", (e) => f(e.payload));
 export const stopShare = (source: number) => call<void>("stop_share", { source });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>

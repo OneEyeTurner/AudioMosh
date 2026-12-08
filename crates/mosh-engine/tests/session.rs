@@ -235,6 +235,60 @@ fn amplitude_at_reads_a_tone_the_drift_correction_shifted() {
     }
 }
 
+/// Waits until `levels()` passes `ok`, or fails with `what` and the last levels.
+async fn levels_reach(levels: impl Fn() -> [f32; 7], ok: impl Fn(&[f32; 7]) -> bool, what: &str) {
+    let r = tokio::time::timeout(WAIT, async {
+        while !ok(&levels()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(r.is_ok(), "{what}: {:?}", levels());
+}
+
+#[tokio::test]
+async fn the_stage_levels_follow_the_stage_each_member_hears() {
+    use mosh_audio::levels::BANDS;
+    let bass = |l: &[f32; 7]| l[0] > 0.9 && l[BANDS - 1] < 0.05;
+    let quiet = |l: &[f32; 7]| *l == [0.0; BANDS];
+    let path = wav_path("levels");
+    let (host_room, ticket) = host().await;
+    let host = Session::start(host_room, Output::None).await.unwrap();
+    // The first source in an open room takes the stage.
+    host.publish(SourceId(1), label("bass"), SourceInput::Tone { hz: 60.0 })
+        .await
+        .unwrap();
+    let guest = Session::start(guest(&ticket, "g").await, Output::Wav(path.clone()))
+        .await
+        .unwrap();
+    // The guest measures the stream it decodes; the host, whose own share is not played back to
+    // it, measures the tone it sends.
+    levels_reach(|| guest.stage_levels(), bass, "the guest hears 60 Hz").await;
+    levels_reach(|| host.stage_levels(), bass, "the host sends 60 Hz").await;
+    // A guest that listens to something else does not hear the stage, so its bars fall.
+    guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
+    levels_reach(|| guest.stage_levels(), quiet, "solo elsewhere").await;
+    guest.listen(Listen::Stage);
+    levels_reach(|| guest.stage_levels(), bass, "back on the stage").await;
+    // The share stops: the stage empties and everyone's bars fall.
+    host.unpublish(SourceId(1)).await.unwrap();
+    levels_reach(
+        || guest.stage_levels(),
+        quiet,
+        "guest after the share stopped",
+    )
+    .await;
+    levels_reach(
+        || host.stage_levels(),
+        quiet,
+        "host after the share stopped",
+    )
+    .await;
+    guest.close().await;
+    host.close().await;
+    std::fs::remove_file(path).unwrap();
+}
+
 #[tokio::test]
 async fn output_none_subscribes_to_nothing() {
     let (host, guest, _) = tone_pair(Output::None).await;

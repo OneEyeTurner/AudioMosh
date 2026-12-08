@@ -77,6 +77,7 @@ JOURNEYS=(
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
+  "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-youtube queue panel offering Enable YouTube links, before any download"

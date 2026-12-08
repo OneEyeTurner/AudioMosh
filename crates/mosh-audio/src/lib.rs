@@ -4,6 +4,7 @@ pub mod capture;
 pub mod codec;
 pub mod control;
 pub mod file;
+pub mod levels;
 pub mod playback;
 pub mod playing;
 pub mod receive;

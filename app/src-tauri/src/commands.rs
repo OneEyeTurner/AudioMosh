@@ -970,7 +970,8 @@ fn forward(
         }
     });
     let gate = spawn(crate::invites::follow(app.clone(), session.clone()));
-    vec![state, events, stopped, gate]
+    let levels = crate::levels::follow(app, session);
+    vec![state, events, stopped, gate, levels]
 }
 
 #[derive(Deserialize)]

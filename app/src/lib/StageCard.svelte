@@ -1,6 +1,8 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import { findMember } from "./util";
+  import * as api from "./api";
+  import { BARS, artHue, barHeights, wantLevels } from "./levels";
   import Icon from "./Icon.svelte";
   import StageBar from "./StageBar.svelte";
 
@@ -12,6 +14,63 @@
   const away = $derived(store.listen.kind === "solo");
   // A queued track's title is its own; only a live share has a player to show.
   const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
+
+  // The bars follow the stage's band levels, which the backend measures from what this member
+  // hears. It sends them only while the page asks: the stage plays, the window shows, motion is
+  // allowed and Settings does not cover the room.
+  const root = document.documentElement;
+  let levels = $state<number[] | null>(null);
+  let visible = $state(document.visibilityState === "visible");
+  let reduce = $state(root.dataset.motion === "reduce");
+  $effect(() => {
+    const onVisible = () => (visible = document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisible);
+    // `App` sets the motion on the root from Settings and the system.
+    const motion = new MutationObserver(() => (reduce = root.dataset.motion === "reduce"));
+    motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
+    let off: (() => void) | undefined;
+    let gone = false;
+    void api.onStageLevels((l) => (levels = l)).then((f) => (gone ? f() : (off = f)));
+    return () => {
+      gone = true;
+      off?.();
+      document.removeEventListener("visibilitychange", onVisible);
+      motion.disconnect();
+      void api.setStageLevels(false).catch(() => {});
+    };
+  });
+  const want = $derived(wantLevels(playing, reduce, visible, store.settingsOpen));
+  $effect(() => {
+    // A page that asks again starts the bars at rest, as the backend does.
+    if (!want) levels = null;
+    void api.setStageLevels(want).catch(() => {});
+  });
+  const heights = $derived(barHeights(playing, reduce, levels));
+
+  // The bars take the hue of the song's art, when it has one with some color. A string, so a new
+  // song list with the same art does not run the effect again.
+  const art = $derived(song?.art);
+  let hue = $state<number | null>(null);
+  $effect(() => {
+    const src = art;
+    hue = null;
+    if (!src) return;
+    let live = true;
+    const img = new Image();
+    img.onload = () => {
+      // A 16 x 16 sample is plenty for a hue. The art is a `data:` URL, so the canvas stays readable.
+      const c = document.createElement("canvas");
+      c.width = c.height = 16;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      if (!live || !ctx) return;
+      ctx.drawImage(img, 0, 0, 16, 16);
+      hue = artHue(ctx.getImageData(0, 0, 16, 16).data);
+    };
+    img.src = src;
+    return () => {
+      live = false;
+    };
+  });
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
   // any teardown runs, so note the focus before the page changes and give it to the heading after.
@@ -30,8 +89,8 @@
 <section class="card stage" data-testid="stage-card" data-state={playing ? "playing" : "idle"} aria-labelledby="stage-title">
   <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
   <div class="row">
-    <div class="eq" class:on={playing} aria-hidden="true">
-      <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+    <div class="eq" class:on={heights !== null} class:tinted={hue !== null} style:--eq-hue={hue} aria-hidden="true" data-testid="stage-eq">
+      {#each { length: BARS }, i}<i style:transform={heights ? `scaleY(${heights[i].toFixed(3)})` : null}></i>{/each}
     </div>
     {#if song?.art}<img class="art" src={song.art} alt="" width="56" height="56" data-testid="stage-art" />{/if}
     <div class="who">
@@ -68,16 +127,10 @@
   .state.live { color: var(--green-text); }
   .hint { font-size: 13px; }
 
+  /* Idle: short gray bars. Playing: full-height bars scaled to the stage's levels about 30 times a
+     second; the short transition smooths the steps between frames, and reduced motion drops it. */
   .eq { display: flex; align-items: flex-end; gap: 4px; height: 56px; width: 76px; flex: none; }
   .eq i { flex: 1; height: 12%; border-radius: 3px; background: var(--border); transform-origin: bottom; }
-  .eq.on i { background: var(--live); height: 100%; animation: bounce 0.9s ease-in-out infinite alternate; }
-  .eq.on i:nth-child(1) { animation-duration: 0.7s; }
-  .eq.on i:nth-child(2) { animation-duration: 1.1s; animation-delay: -0.3s; }
-  .eq.on i:nth-child(3) { animation-duration: 0.8s; animation-delay: -0.5s; }
-  .eq.on i:nth-child(4) { animation-duration: 1.3s; animation-delay: -0.1s; }
-  .eq.on i:nth-child(5) { animation-duration: 0.9s; animation-delay: -0.6s; }
-  .eq.on i:nth-child(6) { animation-duration: 1.2s; animation-delay: -0.2s; }
-  .eq.on i:nth-child(7) { animation-duration: 0.75s; animation-delay: -0.4s; }
-  @keyframes bounce { from { transform: scaleY(0.15); } to { transform: scaleY(1); } }
-  :global(:root[data-motion="reduce"]) .eq.on i { transform: scaleY(0.7); }
+  .eq.on i { background: var(--live); height: 100%; transition: transform 70ms linear; }
+  .eq.on.tinted i { background: linear-gradient(0deg, hsl(var(--eq-hue) 70% 45%), hsl(calc(var(--eq-hue) + 30) 85% 62%)); }
 </style>

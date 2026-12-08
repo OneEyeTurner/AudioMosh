@@ -121,6 +121,13 @@ wait_for() { # wait_for <secs> <command...>: poll until the command succeeds
 has_line() { grep -q "^E2E $2" "$1" 2>/dev/null; } # has_line <log> <prefix>
 has_file() { [ -s "$1" ]; }
 
+crop_card() { # crop_card <name> <log>: cut a screenshot down to the stage card the BARS line places
+  local r; r=$(grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' "$2" | head -n1 | cut -d= -f2)
+  [ -n "$r" ] || return 0
+  IFS=, read -r x y w h <<<"$r"
+  convert "$OUT/$1.png" -crop "$((w + 16))x$((h + 16))+$((x > 8 ? x - 8 : 0))+$((y > 8 ? y - 8 : 0))" +repage "$OUT/$1.png"
+}
+
 shot() { # shot <name>: screenshot the app window
   local f=$OUT/$1.png colors
   env "${APP_ENV[@]}" timeout 20 import -window AudioMosh "$f" 2>"$OUT/$1.shot.err"
@@ -238,6 +245,7 @@ run_app_joins() {
   launch_app "wav:$OUT/b-app.wav" "$SECRET/b-script.js" "$SECRET/b-app.key" "$OUT/b-app.fifo" "$OUT/b-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot b-lobby
+  wait_for 90 has_line "$log" BARS && shot b-bars && crop_card b-bars "$log"
   wait_for 90 has_line "$log" READY && shot b-room
   wait "$app"; local rc=$?
   rec_stop
@@ -253,6 +261,13 @@ run_app_joins() {
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
   check "B app received packets, no underruns, one stream" $? "$st"
   grep -q '^E2E UI .*stage=playing' "$log"; check "B stage shows playing" $?
+  # 440 Hz sits in the fourth of the seven bands, near its lower edge, so the third may rise too.
+  local bars; bars=$(grep '^E2E BARS' "$log")
+  python3 -c 'import re, sys
+m = re.search(r"h=([\d.,]+) animated=false", sys.argv[1])
+h = [float(x) for x in m.group(1).split(",")] if m else []
+sys.exit(0 if len(h) == 7 and h[3] >= 0.8 and max(h[0], h[1], h[4], h[5], h[6]) <= 0.1 else 1)' "$bars"
+  check "B the stage bars follow the 440 Hz tone, with no animation" $? "$bars"
   grep -q '^E2E LEFT' "$log"; check "B app left cleanly" $?
   tone "B app heard mosh host" "$OUT/b-app.wav" 440
 }
