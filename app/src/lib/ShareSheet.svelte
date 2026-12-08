@@ -171,7 +171,7 @@
               {#if o.reason}<span class="muted reason">{o.reason}</span>{/if}
             </label>
           {/each}
-          <p class="muted help" id="handoff-help">Your app comes back when your share is on stage again, and when you stop sharing or leave. Friends who listen to this share in Mix or Solo hear the silence too.{#if tab !== "everything"} With Pause, a paused player also starts when someone picks your share for the stage.{/if}</p>
+          <p class="muted help" id="handoff-help">Your app comes back when your share is on stage again, and when you stop sharing or leave. {#if store.os === "macos" && tab === "everything"}Pause reaches Spotify and Music. Friends who listen to this share in Mix or Solo hear the pause too.{:else if store.os === "macos"}Pause reaches Spotify and Music, and mutes any other app instead. Friends who listen to this share in Mix or Solo hear a pause too, but a muted app still plays to them.{:else if store.os === "windows" && tab === "everything"}Friends who listen to this share in Mix or Solo hear the pause too.{:else}Friends who listen to this share in Mix or Solo hear the silence too.{/if}{#if tab !== "everything"} With Pause, a paused player also starts when someone picks your share for the stage.{/if}</p>
         {:else}
           <p class="muted help" id="handoff-help">Pausing or muting the shared app while someone else is on stage is not available on this system yet.</p>
         {/if}

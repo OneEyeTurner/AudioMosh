@@ -19,17 +19,14 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
-use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::core::{HSTRING, Owned, PWSTR};
+use windows::core::HSTRING;
 
 use super::aumid::{self, Ident};
 use super::{
     Answer, ArtRef, Found, MAX_ART_SOURCE, Meta, PlayingError, Target, first_playing, found,
     shows_paused,
 };
-use crate::capture::{self, AppMatch};
+use crate::control::windows::{ident, idents, own_binary};
 use crate::winrt::{Mta, wait};
 
 /// One SMTC call.
@@ -236,43 +233,4 @@ fn read_thumbnail(
     let mut bytes = vec![0u8; loaded.min(size) as usize];
     reader.ReadBytes(&mut bytes).map_err(backend)?;
     Ok(bytes)
-}
-
-/// The processes of the apps `ms` picks among those that play.
-fn idents(ms: &[AppMatch]) -> Vec<Ident> {
-    capture::list_apps()
-        .unwrap_or_default()
-        .iter()
-        .filter(|a| ms.iter().any(|m| m.matches(a)))
-        .filter_map(|a| Some(ident(a.pid?, a.binary.clone())))
-        .collect()
-}
-
-fn ident(pid: u32, binary: Option<String>) -> Ident {
-    Ident {
-        binary,
-        packaged: packaged_id(pid),
-    }
-}
-
-fn own_binary() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.file_stem()?.to_str()?.to_owned())
-}
-
-/// The AUMID of a packaged app's process, or `None` for any other process.
-fn packaged_id(pid: u32) -> Option<String> {
-    // SAFETY: the handle is ours and `Owned` closes it. `buf` holds `len` u16s, and the call
-    // writes at most that many and sets `len` to the count, its NUL included.
-    unsafe {
-        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        let mut buf = [0u16; 256];
-        let mut len = buf.len() as u32;
-        let err = GetApplicationUserModelId(*process, &mut len, Some(PWSTR(buf.as_mut_ptr())));
-        if err == ERROR_INSUFFICIENT_BUFFER || err != ERROR_SUCCESS {
-            return None;
-        }
-        let chars = buf.get(..(len as usize).saturating_sub(1))?;
-        Some(String::from_utf16_lossy(chars))
-    }
 }
