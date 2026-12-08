@@ -35,7 +35,7 @@
     {#if library.loaded}Saved downloads use <span class="num" data-testid="library-download-bytes">{fmtBytes(library.view.downloadBytes)}</span>.{/if}
   </span>
 </div>
-<button type="button" class="btn btn-sm open" data-testid="library-open-from-settings" onclick={() => { store.settingsOpen = false; library.show(); }}>Open Library</button>
+<button type="button" class="btn btn-sm open" data-testid="library-open-from-settings" onclick={() => { store.settingsAt = null; store.settingsOpen = false; library.show(); }}>Open Library</button>
 
 <style>
   .check { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; cursor: pointer; }
