@@ -309,7 +309,7 @@ struct Inner {
 
 struct Shared {
     /// None when changes cannot be saved: no data folder, or an index that could not be read or
-    /// moved aside, which a save would overwrite.
+    /// kept aside, which a save would overwrite.
     index: Option<PathBuf>,
     /// Where kept downloads go. None whenever `index` is None, so no file is kept that the index
     /// cannot name.
@@ -968,20 +968,32 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
     };
     // Bytes that are not UTF-8 are as damaged as text that is not JSON.
     let parsed = bytes
-        .and_then(|b| String::from_utf8(b).ok())
-        .and_then(|t| parse(&t));
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(parse);
     let (entries, lost) = match parsed {
         Some(p) if p.dropped == 0 => return (Some(path), p.entries, None),
         Some(p) => (p.entries, Some(p.dropped)),
         None => (Vec::new(), None),
     };
+    // Saving would drop what did not read, so the file is kept aside first: moved when none of
+    // it read, copied when some did. The copy is the bytes read, written and flushed like the
+    // index, before what read is written over the index; until that write succeeds the next
+    // start finds the index as it was.
     let backup = backup_path(&path, now_secs);
-    if let Err(e) = std::fs::rename(&path, &backup) {
+    let aside = match lost {
+        Some(_) => write_private(&backup, bytes.as_deref().unwrap_or_default()).map(|()| {
+            let _ =
+                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
+        }),
+        None => std::fs::rename(&path, &backup),
+    };
+    if let Err(e) = aside {
         return (
             None,
             entries,
             Some(format!(
-                "AudioMosh could not read part of its library or move it aside ({}), so it keeps no downloads and forgets changes when it closes.",
+                "AudioMosh could not read part of its library or keep it aside ({}), so it keeps no downloads and forgets changes when it closes.",
                 e.kind()
             )),
         );
@@ -989,9 +1001,6 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
     let kept = file_name(&backup);
     let notice = match lost {
         Some(n) => {
-            // Write back what read, so the next start finds a clean index.
-            let _ =
-                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
             let songs = if n == 1 { "1 song" } else { "some songs" };
             format!(
                 "AudioMosh could not read {songs} in your library. The old file was kept as {kept}."
@@ -1307,6 +1316,48 @@ pub(crate) mod tests {
         std::fs::write(&path, vec![b' '; MAX_FILE + 1]).unwrap();
         open(&d, 5);
         assert!(d.0.join("library.bad-5.json").exists());
+    }
+
+    #[test]
+    fn a_failed_write_back_leaves_the_library_for_the_next_launch() {
+        let d = dir("failed-writeback");
+        let path = d.0.join("library.json");
+        let good = local(1, ABS);
+        // One song reads, one does not (a relative path), as after a rule changed between builds.
+        let index = json(&[good.clone(), local(2, "relative")]);
+        std::fs::write(&path, &index).unwrap();
+        // The write-back fails, as on a full disk: a folder sits where its temporary file goes.
+        let tmp = d.0.join(format!("library.json.{}.tmp", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let lib = open(&d, 7);
+        let first = lib.list();
+        assert_eq!(
+            first.entries.len(),
+            1,
+            "this launch lists the song that read"
+        );
+        println!("first launch notice: {:?}", first.notice);
+        drop(lib);
+        // On the bug library.json is gone; the assertion below catches that.
+        if path.exists() {
+            let left = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                left, index,
+                "the write-back failed, so library.json is as it was"
+            );
+        }
+        std::fs::remove_dir(&tmp).unwrap(); // the disk has room again
+        println!(
+            "library.json exists before the next launch: {}",
+            path.exists()
+        );
+        let next = open(&d, 8).list();
+        assert_eq!(
+            next.entries.len(),
+            1,
+            "the next launch lost the song that read, with notice {:?}",
+            next.notice
+        );
     }
 
     #[test]
