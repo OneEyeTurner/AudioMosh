@@ -15,7 +15,7 @@ use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
 use mosh_core::chatter::{Cue, Said, Say, TYPED_EVERY_MS, Words};
-use mosh_core::ids::SourceId;
+use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::love::{self, Play};
 use mosh_core::remote::Remote;
@@ -353,6 +353,13 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
         keys.close().await;
         session.close().await;
         return Err(e);
+    }
+    if c.play_queue {
+        let me = session.room().me();
+        session.room().intent(Intent::TakeStage(StreamKey {
+            member: me,
+            source: SourceId::QUEUE,
+        }));
     }
 
     let mut state = session.room().state();

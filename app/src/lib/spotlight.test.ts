@@ -1,0 +1,72 @@
+// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
+// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { claimFor, claimLabel, currentTrack, myQueueOnStage, openQueueNote, spotlightFreed } from "./spotlight.ts";
+
+const Q = 255;
+// Me (1) and a friend (2). The friend shares a tone; the queue holds a track of each of us.
+const view = (over = {}) => ({
+  me: 1,
+  mode: { kind: "open" },
+  stage: null,
+  members: [
+    { idx: 1, sources: [] },
+    { idx: 2, sources: [{ id: 0, label: "Tone" }] },
+  ],
+  queue: [{ id: 7, owner: 2 }, { id: 8, owner: 1 }, { id: 9, owner: 1 }],
+  ...over,
+});
+
+test("in Open mode the track on stage is the first of the stage owner's queue", () => {
+  assert.equal(currentTrack(view({ stage: { member: 1, source: Q } })), 8);
+  assert.equal(currentTrack(view({ stage: { member: 2, source: 0 } })), null, "a live share");
+  assert.equal(currentTrack(view()), null, "nothing on stage");
+  assert.equal(currentTrack(view({ mode: { kind: "queue" } })), 7, "Queue mode plays the head");
+  assert.equal(currentTrack(view({ mode: { kind: "elected" }, stage: { member: 1, source: Q } })), null);
+  assert.equal(myQueueOnStage(view({ stage: { member: 1, source: Q } })), true);
+  assert.equal(myQueueOnStage(view({ stage: { member: 2, source: Q } })), false);
+});
+
+test("the spotlight toast starts once, when an Open stage goes empty", () => {
+  const held = view({ stage: { member: 2, source: 0 } });
+  const empty = view();
+  assert.equal(spotlightFreed(held, empty), true);
+  assert.equal(spotlightFreed(empty, view()), false, "still empty: not again");
+  assert.equal(spotlightFreed(null, empty), false, "a first view is no change");
+  assert.equal(spotlightFreed(held, view({ stage: { member: 2, source: 1 } })), false, "someone holds it");
+  assert.equal(spotlightFreed(view({ mode: { kind: "queue" }, stage: { member: 2, source: Q } }), view({ mode: { kind: "queue" } })), false, "only in Open mode");
+});
+
+test("the member who emptied the stage gets no toast, unless their queue ran out", () => {
+  assert.equal(spotlightFreed(view({ stage: { member: 1, source: 0 } }), view()), false, "I stopped my share");
+  assert.equal(spotlightFreed(view({ stage: { member: 1, source: Q } }), view()), true, "my queue ran out");
+  assert.equal(spotlightFreed(view({ stage: { member: 2, source: Q } }), view()), true, "a friend's queue ran out");
+  const theirs = view({ stage: { member: 2, source: Q }, queue: [{ id: 7, owner: 2 }] });
+  const empty = view({ queue: [] });
+  assert.equal(spotlightFreed(theirs, empty, { entry: 7, kicked: null }), false, "I skipped or removed their last track");
+  assert.equal(spotlightFreed(theirs, empty, { entry: 6, kicked: null }), true, "an older entry I ended is no cause");
+  assert.equal(spotlightFreed(view({ stage: { member: 2, source: 0 } }), view(), { entry: null, kicked: 2 }), false, "I kicked the member on stage");
+  const mineOnStage = view({ stage: { member: 1, source: Q }, queue: [{ id: 8, owner: 1 }] });
+  assert.equal(spotlightFreed(mineOnStage, empty, { entry: 8, kicked: null }), true, "I skipped my own last track: my queue ran out");
+});
+
+test("Take the stage uses my live share, else my queue, else opens the Share sheet", () => {
+  const sharing = view({ members: [{ idx: 1, sources: [{ id: Q, label: "song" }, { id: 3, label: "Cider" }] }] });
+  const share = claimFor(sharing);
+  assert.deepEqual(share, { kind: "share", source: 3, label: "Cider" });
+  assert.equal(claimLabel(share), "Take the stage with Cider");
+  const queue = claimFor(view());
+  assert.deepEqual(queue, { kind: "queue" });
+  assert.equal(claimLabel(queue), "Take the stage with your queue");
+  const sheet = claimFor(view({ queue: [{ id: 7, owner: 2 }] }));
+  assert.deepEqual(sheet, { kind: "sheet" });
+  assert.equal(claimLabel(sheet), "Share audio to take the stage");
+});
+
+test("in Open mode the queue panel says the tracks play when you take the stage", () => {
+  assert.equal(openQueueNote(view()), "Your tracks play when you take the stage.");
+  assert.equal(openQueueNote(view({ queue: [{ id: 7, owner: 2 }] })), "Each friend's tracks play when they take the stage.");
+  assert.equal(openQueueNote(view({ queue: [] })), "Queue songs, then take the stage to play them.");
+  assert.equal(openQueueNote(view({ mode: { kind: "queue" } })), null, "Queue mode keeps its copy");
+});

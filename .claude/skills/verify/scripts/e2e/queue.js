@@ -20,7 +20,7 @@
     await report("BAD_FILES " + bad.length);
     const failed = await invoke("enqueue_files", { paths: ["__TRACK__", "__TRACK__", "__TRACK__"] });
     await report("QUEUED failed=" + failed.length);
-    // The host refuses Skip outside Queue mode, so the panel enables it only there.
+    // Skip is enabled only while a track plays: nothing is on stage until Queue mode starts.
     await wait("queue-count");
     const skipOutside = q("queue-skip").disabled;
     await click("mode-queue");
