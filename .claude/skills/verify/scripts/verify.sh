@@ -363,8 +363,28 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
   (cd "$d/deno" && sha256sum "deno-$triple.zip" >"deno-$triple.zip.sha256sum")
 }
 
+# start_web <dir>: serves <dir> on 127.0.0.1 for the library's pasted link. Writes the port to
+# <dir>.port and one line per request ("GET /name") to <dir>.log, so a check can count downloads.
+start_web() {
+  local d=$1
+  python3 -I - "$d" "$d.port" "$d.log" <<'PY' &
+import functools, http.server, sys
+d, port_file, log = sys.argv[1:4]
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        with open(log, "a") as f:
+            f.write("%s %s\n" % (self.command, self.path))
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=d))
+with open(port_file, "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+  PIDS+=($!)
+}
+
 # Run C: the app hosts in Queue mode and queues a generated WAV through `enqueue_files`, `mosh join` queues it once and records the stage.
 # Then it turns on YouTube links from the queue panel against tools_fixture, and updates and removes them in Settings.
+# Last, the library: it saves a link from start_web, lists the WAV, queues both again and removes them.
 run_app_queues() {
   say "--- C: app queues a file in Queue mode, mosh joins and records"
   local log=$OUT/c-app.log track=$OUT/c-track.wav; : >"$log"
@@ -375,8 +395,12 @@ x = (0.5 * np.sin(2 * np.pi * 660 * t) * 32767).astype("<i2")
 with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
 PY
+  mkdir -p "$OUT/c-web" && cp "$track" "$OUT/c-web/c-link.wav" && start_web "$OUT/c-web"
+  wait_for 10 has_file "$OUT/c-web.port"; check "C a local server for the library's link" $?
+  local link; link="http://127.0.0.1:$(cat "$OUT/c-web.port" 2>/dev/null)/c-link.wav"
   local js; js=$(cat "$E2E/lib.js" "$E2E/queue.js")
-  printf '%s' "${js//__TRACK__/$track}" >"$OUT/c-script.js"
+  js=${js//__TRACK__/$track}
+  printf '%s' "${js//__LINK__/$link}" >"$OUT/c-script.js"
   tools_fixture "$OUT/tools"; check "C stand-in for the yt-dlp and Deno releases" $?
   rec_start c
   MOSH_E2E_TOOLS=$OUT/tools launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
@@ -397,6 +421,9 @@ PY
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
+  wait_for 60 has_line "$log" LIB_KEEP && shot c-library-setting
+  wait_for 60 has_line "$log" LIB_PANEL && shot c-library
+  wait_for 60 has_line "$log" LIB_AGAIN && shot c-library-again
   wait "$app"; local rc=$?
   rec_stop
   wait "$peer"; local prc=$?
@@ -438,6 +465,19 @@ PY
   grep -q '^E2E YT_REMOVED installed=false left=null$' "$log"; check "C Remove deletes AudioMosh's copies" $? "$(grep '^E2E YT_REMOVED' "$log")"
   grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
+  grep -q '^E2E LIB_KEEP before=false after=true$' "$log"; check "C saving downloads is off until Settings turns it on" $? "$(grep '^E2E LIB_KEEP' "$log")"
+  grep -q '^E2E LIB_LINK queued=1$' "$log"; check "C a pasted link queues" $? "$(grep '^E2E LIB_LINK' "$log")"
+  grep -q '^E2E LIB_ADD failed=2 entries=2 download=true local=c-track.wav$' "$log"
+  check "C the library lists the saved download and the local file, and refuses a folder and a missing file" $? "$(grep '^E2E LIB_ADD' "$log")"
+  grep -Eq '^E2E LIB_PANEL rows=2 summary=2 songs · [0-9.]+ MB sizes=[0-9.]+ MB,[0-9.]+ MB$' "$log"
+  check "C the Library panel shows both songs, their sizes and the total" $? "$(grep '^E2E LIB_PANEL' "$log")"
+  grep -q '^E2E LIB_AGAIN queued=2 pasted=1$' "$log"; check "C Queue in the panel and the same link pasted again both queue" $? "$(grep '^E2E LIB_AGAIN' "$log")"
+  local gets; gets=$(grep -c '^GET /c-link.wav' "$OUT/c-web.log" 2>/dev/null)
+  [ "$gets" = 1 ]; check "C the link downloaded once: the saved file queued again" $? "GET $gets"
+  grep -q '^E2E LIB_REMOVED left=0 summary=No songs yet$' "$log"; check "C both entries removed from the library" $? "$(grep '^E2E LIB_REMOVED' "$log")"
+  [ -d "$SECRET/c-app.key.library" ] && [ -z "$(ls -A "$SECRET/c-app.key.library")" ]
+  check "C removing the saved download deleted its file" $?
+  [ -s "$track" ]; check "C removing the local file left it on disk" $?
   tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
   run_effects_charts
 }
