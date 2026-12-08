@@ -5,7 +5,8 @@
 // plays it again. A `mosh join --love` peer prints every song it hears and loves each one, so this
 // app, the songs' owner, shows who loved them. Both members love Night Drive, so both aliens cheer,
 // then dance: verify.sh records a clip of the app's heart turning its alien to a cheer and a dance,
-// and a screenshot of the heart badges that stand in for the dance with reduced motion.
+// and a screenshot of the heart badges that stand in for the dance with reduced motion. Last, the
+// app queues the WAV at __TRACK__, which verify.sh fills in, to make the hand-off pause mpv.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   const text = (id) => q(id)?.textContent.trim() ?? "";
@@ -165,6 +166,23 @@
     q("show-playing-0").click();
     await waitText("stage-label", "mpv", 10000);
     await report("CLEARED art=" + !!q("stage-art") + " mine=" + !!q("my-song-0") + " switch=" + q("show-playing-0").checked);
+    // The hand-off acts for the first time: with Pause set for mpv, the app's own queued track takes
+    // the stage, AudioMosh pauses mpv, and "Your audio" explains it once. verify.sh cuts its shot
+    // down to the card.
+    const policy = await wait("handoff-select-0");
+    policy.value = "pause";
+    policy.dispatchEvent(new Event("change", { bubbles: true }));
+    const unqueued = await invoke("enqueue_files", { paths: ["__TRACK__"] });
+    await click("stage-0-255");
+    const hint = await wait("handoff-explain", 20000);
+    for (let i = 0; i < 50 && !q("handoff-note-0"); i++) await sleep(100);
+    const audio = q("share-button").closest("section").getBoundingClientRect();
+    await report("HINT failed=" + unqueued.length + " role=" + hint.getAttribute("role") + " lead=" + (hint.querySelector("strong")?.textContent.trim() ?? "none") +
+      " items=" + hint.querySelectorAll("li").length + " held=" + (q("handoff-note-0")?.textContent.trim() ?? "none") +
+      " card=" + [audio.x, audio.y, audio.width, audio.height].map((v) => Math.round(v * devicePixelRatio)).join(","));
+    await sleep(2500);
+    await click("handoff-explain-ok");
+    await report("HINT_OK gone=" + !q("handoff-explain"));
     // The guest prints the cleared song before verify.sh stops it.
     await sleep(3000);
     await report("EXIT 0");

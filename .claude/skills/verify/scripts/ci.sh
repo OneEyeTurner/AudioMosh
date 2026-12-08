@@ -124,6 +124,7 @@ SHOTS=(
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "D d-favorites Settings listing the favorited song"
   "D d-appearance Settings, Appearance: Album art is the accent a new install picks, and the window takes the cover's color"
+  "D d-hint Your audio the first time the hand-off pauses mpv, for the app's own queued track: the note that explains it"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
