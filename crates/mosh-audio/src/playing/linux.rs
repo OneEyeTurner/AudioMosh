@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use zbus::zvariant::{OwnedValue, Value};
 
-use super::{Answer, Found, Meta, PlayingError, Target, first_playing, found, shows_paused};
+use super::{
+    Answer, Meta, Now, PlayingError, Target, Timeline, first_playing, found, shows_paused,
+};
 use crate::control::ControlError;
 use crate::control::linux::matched;
 use crate::control::linux::mpris::{Bus, Late, ZBus};
@@ -15,7 +17,7 @@ fn backend(e: ControlError) -> PlayingError {
     PlayingError::Backend(e.to_string())
 }
 
-pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
+pub fn read(target: &Target) -> Result<Option<Now>, PlayingError> {
     let bus = ZBus::session().map_err(backend)?;
     let all = bus.players().map_err(backend)?;
     let ours = matched(&all, target).map_err(backend)?;
@@ -34,13 +36,14 @@ fn now_playing(
     bus: &ZBus,
     players: &[&PlayerInfo],
     paused_shows: bool,
-) -> Result<Option<Found>, PlayingError> {
+) -> Result<Option<Now>, PlayingError> {
     let mut players = players.to_vec();
     players.sort_by(|a, b| a.name.cmp(&b.name));
     first_playing(players.iter().map(|p| ask(bus, &p.name, paused_shows)))
 }
 
-/// A playing player's song, or a paused one's when `paused_shows`. MPRIS has three states:
+/// A playing player's song and timeline, or a paused one's when `paused_shows`. MPRIS has three
+/// states:
 /// `Playing`, `Paused` and `Stopped`, which shows nothing, and so does anything else a player
 /// says. A paused player keeps its track's metadata; one with no track names no title. A paused
 /// player that does not show is quiet, unasked for its metadata.
@@ -57,7 +60,40 @@ fn ask(bus: &ZBus, name: &str, paused_shows: bool) -> Answer {
     match bus.player_property::<HashMap<String, OwnedValue>>(name, "Metadata") {
         Err(Late) => Answer::Late,
         Ok(Err(e)) => Answer::Failed(e),
-        Ok(Ok(m)) => found(meta(&m), paused).map_or(Answer::Quiet, Answer::Song),
+        Ok(Ok(m)) => match found(meta(&m), paused) {
+            Some(song) => Answer::Song(Now {
+                song,
+                timeline: timeline(bus, name, &m),
+            }),
+            None => Answer::Quiet,
+        },
+    }
+}
+
+/// Where the player stands in its track: `Position`, a property MPRIS never signals, so read
+/// each time; `mpris:length` from the metadata; both in microseconds; and `Rate`, 1 when the
+/// player names none. `None` when the player does not say, or says what [`Timeline::new`]
+/// refuses. A late or failed answer costs only the timeline, never the song.
+fn timeline(bus: &ZBus, name: &str, m: &HashMap<String, OwnedValue>) -> Option<Timeline> {
+    let length_us = m.get("mpris:length").and_then(|v| number(v))?;
+    let number_of = |property| match bus.player_property::<OwnedValue>(name, property) {
+        Ok(Ok(v)) => number(&v),
+        _ => None,
+    };
+    let position_us = number_of("Position")?;
+    let rate = number_of("Rate").unwrap_or(1.0);
+    Timeline::new(position_us / 1_000.0, length_us / 1_000.0, rate)
+}
+
+/// A number of any of the kinds players send where MPRIS wants an `x` or a `d`.
+fn number(v: &Value) -> Option<f64> {
+    match unwrap(v) {
+        Value::I64(n) => Some(*n as f64),
+        Value::U64(n) => Some(*n as f64),
+        Value::I32(n) => Some(f64::from(*n)),
+        Value::U32(n) => Some(f64::from(*n)),
+        Value::F64(n) => Some(*n),
+        _ => None,
     }
 }
 
@@ -97,7 +133,7 @@ mod tests {
     use super::*;
     use crate::control::linux::mpris::PATH;
     use crate::control::linux::testbus::{daemon, on_thread};
-    use crate::playing::ArtRef;
+    use crate::playing::{ArtRef, Found};
     use std::sync::{Arc, Mutex};
 
     fn owned(v: Value) -> OwnedValue {
@@ -122,6 +158,20 @@ mod tests {
     }
 
     #[test]
+    fn numbers_read_in_every_kind_players_send() {
+        assert_eq!(number(&Value::from(180_000_000_i64)), Some(180_000_000.0));
+        assert_eq!(number(&Value::from(180_000_000_u64)), Some(180_000_000.0));
+        assert_eq!(number(&Value::from(7_u32)), Some(7.0));
+        assert_eq!(number(&Value::from(-7_i32)), Some(-7.0));
+        assert_eq!(number(&Value::from(1.5_f64)), Some(1.5));
+        assert_eq!(
+            number(&Value::Value(Box::new(Value::from(3_i64)))),
+            Some(3.0)
+        );
+        assert_eq!(number(&Value::from("180000000")), None);
+    }
+
+    #[test]
     fn metadata_that_bends_the_spec_still_reads() {
         let mut m = HashMap::new();
         // One string for the artist, and a title wrapped in a variant.
@@ -142,6 +192,18 @@ mod tests {
     struct State {
         status: &'static str,
         title: &'static str,
+        position_us: i64,
+        /// `None` for a player that has no `Rate`.
+        rate: Option<f64>,
+    }
+
+    fn state(status: &'static str, title: &'static str) -> State {
+        State {
+            status,
+            title,
+            position_us: 72_000_000,
+            rate: None,
+        }
     }
 
     struct Root;
@@ -161,6 +223,15 @@ mod tests {
         #[zbus(property)]
         fn playback_status(&self) -> String {
             self.0.lock().unwrap().status.into()
+        }
+        #[zbus(property)]
+        fn position(&self) -> i64 {
+            self.0.lock().unwrap().position_us
+        }
+        #[zbus(property)]
+        fn rate(&self) -> zbus::fdo::Result<f64> {
+            let rate = self.0.lock().unwrap().rate;
+            rate.ok_or_else(|| zbus::fdo::Error::NotSupported("no rate".into()))
         }
         #[zbus(property)]
         fn metadata(&self) -> HashMap<String, OwnedValue> {
@@ -197,14 +268,8 @@ mod tests {
         };
         let address = daemon.address.clone();
         on_thread(move || {
-            let a = Arc::new(Mutex::new(State {
-                status: "Playing",
-                title: "One",
-            }));
-            let b = Arc::new(Mutex::new(State {
-                status: "Playing",
-                title: "Not shared",
-            }));
+            let a = Arc::new(Mutex::new(state("Playing", "One")));
+            let b = Arc::new(Mutex::new(state("Playing", "Not shared")));
             let _a = serve(&address, "org.mpris.MediaPlayer2.mosh_a", &a);
             let _b = serve(&address, "org.mpris.MediaPlayer2.mosh_b", &b);
             let bus = ZBus::at(&address).unwrap();
@@ -212,7 +277,7 @@ mod tests {
             let shared: Vec<&PlayerInfo> = all.iter().filter(|p| p.name.ends_with("_a")).collect();
             assert_eq!(shared.len(), 1, "{all:?}");
 
-            let read = || now_playing(&bus, &shared, true).unwrap();
+            let read = || now_playing(&bus, &shared, true).unwrap().map(|n| n.song);
             let one = Found {
                 title: "One".into(),
                 artist: "Ann, Bo".into(),
@@ -220,6 +285,22 @@ mod tests {
                 paused: false,
             };
             assert_eq!(read(), Some(one.clone()));
+            // Where it stands: 72 s into 180 s, at its own speed when it names no rate.
+            let timeline = || now_playing(&bus, &shared, true).unwrap().unwrap().timeline;
+            let at = |position_ms, rate| Timeline {
+                position_ms,
+                length_ms: 180_000,
+                rate,
+            };
+            assert_eq!(timeline(), Some(at(72_000, 1.0)));
+            a.lock().unwrap().position_us = 90_500_000;
+            a.lock().unwrap().rate = Some(1.5);
+            assert_eq!(timeline(), Some(at(90_500, 1.5)), "Position is read anew");
+            // A rate it cannot play at costs the timeline, never the song.
+            a.lock().unwrap().rate = Some(0.0);
+            assert_eq!(timeline(), None);
+            assert_eq!(read(), Some(one.clone()));
+            a.lock().unwrap().rate = None;
             // Paused, the shared player shows its song, marked paused, and the unshared one that
             // plays never takes its place. A share of everything shows no paused song.
             a.lock().unwrap().status = "Paused";
@@ -237,29 +318,23 @@ mod tests {
             // Stopped, or paused with no track loaded, shows nothing.
             a.lock().unwrap().status = "Stopped";
             assert_eq!(read(), None);
-            *a.lock().unwrap() = State {
-                status: "Paused",
-                title: "",
-            };
+            *a.lock().unwrap() = state("Paused", "");
             assert_eq!(read(), None);
             // Both shared: a playing player beats a paused one, whatever the order of their bus
             // names, and with both playing the first by bus name wins.
             let both: Vec<&PlayerInfo> = all.iter().collect();
-            *a.lock().unwrap() = State {
-                status: "Paused",
-                title: "Two",
-            };
+            *a.lock().unwrap() = state("Paused", "Two");
             assert_eq!(
-                now_playing(&bus, &both, true).unwrap().unwrap().title,
+                now_playing(&bus, &both, true).unwrap().unwrap().song.title,
                 "Not shared"
             );
             b.lock().unwrap().status = "Paused";
-            let first = now_playing(&bus, &both, true).unwrap().unwrap();
+            let first = now_playing(&bus, &both, true).unwrap().unwrap().song;
             assert_eq!((first.title.as_str(), first.paused), ("Two", true));
             a.lock().unwrap().status = "Playing";
             b.lock().unwrap().status = "Playing";
             assert_eq!(
-                now_playing(&bus, &both, true).unwrap().unwrap().title,
+                now_playing(&bus, &both, true).unwrap().unwrap().song.title,
                 "Two"
             );
         });
@@ -310,10 +385,7 @@ mod tests {
         };
         let address = daemon.address.clone();
         on_thread(move || {
-            let a = Arc::new(Mutex::new(State {
-                status: "Paused",
-                title: "One",
-            }));
+            let a = Arc::new(Mutex::new(state("Paused", "One")));
             let _a = serve(&address, "org.mpris.MediaPlayer2.mosh_a", &a);
             let _l = serve_odd(&address, "org.mpris.MediaPlayer2.mosh_l", Odd::Late);
             let _r = serve_odd(&address, "org.mpris.MediaPlayer2.mosh_r", Odd::Refusing);
@@ -335,7 +407,7 @@ mod tests {
             let held = now_playing(&bus, &these(&["_a", "_r"]), true)
                 .unwrap()
                 .unwrap();
-            assert!(held.paused);
+            assert!(held.song.paused);
             // A share of everything never asks a paused player what it holds, so one that hangs
             // there clears the song like any player that does not play.
             assert!(now_playing(&bus, &these(&["_p"]), true).is_err());
@@ -347,7 +419,7 @@ mod tests {
             );
             a.lock().unwrap().status = "Playing";
             let song = now_playing(&bus, &these(&["_a", "_l", "_r"]), true).unwrap();
-            assert_eq!(song.unwrap().title, "One");
+            assert_eq!(song.unwrap().song.title, "One");
         });
     }
 }

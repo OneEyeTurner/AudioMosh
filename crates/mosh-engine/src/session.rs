@@ -855,8 +855,11 @@ impl Session {
     /// saying goodbye; close the watcher first, so no announce is under way then.
     pub fn announce_playing(&self) -> crate::playing::Announce {
         let room = Arc::downgrade(&self.room);
-        Arc::new(move |source, song| match room.upgrade() {
-            Some(room) => room.set_playing(source, song),
+        Arc::new(move |source, news| match room.upgrade() {
+            Some(room) => match news {
+                crate::playing::News::Song(song) => room.set_playing(source, song),
+                crate::playing::News::Progress(p) => room.set_progress(source, p),
+            },
             None => Err("the room closed"),
         })
     }

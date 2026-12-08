@@ -51,6 +51,28 @@ impl Progress {
     }
 }
 
+/// Where a play stands that is `position_ms` into a track of `length_ms`, both in the track's
+/// own time, while it plays at `rate` times its own speed: both divided by the rate, to the
+/// nearest millisecond. A position outside the track is taken to its nearer end. `None` for a
+/// length or rate that is not a positive finite number, a position that is not finite, or a
+/// length at that rate under 1 ms or over [`MAX_LENGTH_MS`].
+pub fn at_rate(position_ms: f64, length_ms: f64, rate: f64, paused: bool) -> Option<Progress> {
+    let positive = |x: f64| x.is_finite() && x > 0.0;
+    if !positive(length_ms) || !positive(rate) || !position_ms.is_finite() {
+        return None;
+    }
+    let length = (length_ms / rate).round();
+    if !(1.0..=f64::from(MAX_LENGTH_MS)).contains(&length) {
+        return None;
+    }
+    let at = (position_ms / rate).round().clamp(0.0, length);
+    Some(Progress {
+        at_ms: at as u32,
+        length_ms: length as u32,
+        paused,
+    })
+}
+
 /// Why a [`Progress`] is refused.
 pub fn check(p: &Progress) -> Result<(), &'static str> {
     if !(1..=MAX_LENGTH_MS).contains(&p.length_ms) {
@@ -236,6 +258,56 @@ mod tests {
             p(MAX_LENGTH_MS, MAX_LENGTH_MS)
         );
         assert_eq!(paused(1_000, 10_000).after(5_000), paused(1_000, 10_000));
+    }
+
+    #[test]
+    fn a_play_at_a_rate_takes_the_time_it_takes_at_that_rate() {
+        assert_eq!(
+            at_rate(60_000.0, 200_000.0, 1.0, false),
+            Some(p(60_000, 200_000))
+        );
+        // Twice as fast: half the time; at half speed, twice.
+        assert_eq!(
+            at_rate(60_000.0, 200_000.0, 2.0, false),
+            Some(p(30_000, 100_000))
+        );
+        assert_eq!(
+            at_rate(60_000.0, 200_000.0, 0.5, true),
+            Some(paused(120_000, 400_000))
+        );
+        // 125 %: to the nearest millisecond.
+        assert_eq!(at_rate(1_000.0, 3_001.0, 1.25, false), Some(p(800, 2_401)));
+        // A position before the start or past the end is taken to that end.
+        assert_eq!(at_rate(-5.0, 1_000.0, 1.0, false), Some(p(0, 1_000)));
+        assert_eq!(at_rate(1_500.0, 1_000.0, 1.0, false), Some(p(1_000, 1_000)));
+        assert_eq!(
+            at_rate(0.0, f64::from(MAX_LENGTH_MS), 1.0, false),
+            Some(p(0, MAX_LENGTH_MS))
+        );
+        for (position, length, rate) in [
+            (0.0, 0.0, 1.0),
+            (0.0, -1.0, 1.0),
+            (0.0, f64::NAN, 1.0),
+            (0.0, f64::INFINITY, 1.0),
+            (0.0, 1_000.0, 0.0),
+            (0.0, 1_000.0, -1.0),
+            (0.0, 1_000.0, f64::NAN),
+            (0.0, 1_000.0, f64::INFINITY),
+            (f64::NAN, 1_000.0, 1.0),
+            (f64::NEG_INFINITY, 1_000.0, 1.0),
+            // Under a millisecond, or over a day, at its rate.
+            (0.0, 0.4, 1.0),
+            (0.0, 1_000.0, 4_000.0),
+            (0.0, f64::from(MAX_LENGTH_MS) + 1.0, 1.0),
+            (0.0, f64::from(MAX_LENGTH_MS), 0.5),
+        ] {
+            assert_eq!(
+                at_rate(position, length, rate, false),
+                None,
+                "{position} {length} {rate}"
+            );
+        }
+        assert!(at_rate(0.0, 1_000.0, 1.0, false).is_some_and(|p| check(&p).is_ok()));
     }
 
     #[test]
