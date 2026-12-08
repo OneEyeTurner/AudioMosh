@@ -39,10 +39,11 @@ export function moveTo(list: readonly Category[], at: Category, key: string): Ca
   }
 }
 
-/** Places that open Settings at a spot: the category, and the control (a data-testid) to focus. */
+/** Places that open Settings at a spot: the category, the control to focus, and the control that
+ *  takes the focus back on close. Controls are data-testids. */
 export const ENTRY = {
-  alien: { category: "profile", focus: "avatar-randomize" },
-  library: { category: "library", focus: "library-keep" },
+  alien: { category: "profile", focus: "avatar-randomize", opener: "lobby-alien" },
+  library: { category: "library", focus: "library-keep", opener: "library-button" },
 } as const;
 export type Entry = keyof typeof ENTRY;
 

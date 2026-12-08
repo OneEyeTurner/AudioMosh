@@ -88,10 +88,10 @@
   });
 
   // Esc and the close button both end here. Focus goes back to what opened Settings: the lobby's
-  // alien, or the gear. Either may have gone with the lobby or the room, so focus whichever the
-  // page shows now. The category stays, so the gear reopens where the user left off.
+  // alien, Library's button, or the gear. It may have gone with the lobby or the room, so focus
+  // the gear the page shows now. The category stays, so the gear reopens where the user left off.
   async function onclose() {
-    const from = store.settingsAt === "alien" ? "lobby-alien" : "settings-button";
+    const from = store.settingsAt ? ENTRY[store.settingsAt].opener : "settings-button";
     store.settingsOpen = false;
     store.settingsAt = null;
     await tick();
@@ -114,7 +114,7 @@
 
   <div class="rail">
     <h2 id="settings-title">Settings</h2>
-    <div role="tablist" aria-label="Settings sections" aria-orientation={narrow ? "horizontal" : "vertical"} class="tabs" tabindex="-1" onkeydown={onTabKeys}>
+    <div role="tablist" aria-label="Settings sections" aria-orientation={narrow ? "horizontal" : "vertical"} class="tabs">
       {#each list as c (c)}
         <button
           type="button"
@@ -126,6 +126,7 @@
           aria-selected={c === tab}
           tabindex={c === tab ? 0 : -1}
           onclick={() => select(c)}
+          onkeydown={onTabKeys}
         ><Icon name={ICON[c]} /><span>{LABEL[c]}</span></button>
       {/each}
     </div>
@@ -251,7 +252,7 @@
     .tabs { flex-direction: row; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--border); }
     .tab { width: auto; flex: none; min-height: 38px; padding: 0 9px; border-radius: 0; background: none; }
     .tab :global(svg) { display: none; }
-    .tab[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
+    .tab[aria-selected="true"] { background: none; box-shadow: inset 0 -2px 0 var(--accent); }
     .tab:focus-visible { outline-offset: -2px; border-radius: 6px; }
     .ver, .head { display: none; }
     .main { flex: 1; }
