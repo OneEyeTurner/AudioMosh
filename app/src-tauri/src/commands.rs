@@ -267,7 +267,7 @@ fn identity_path(app: &AppHandle) -> Res<PathBuf> {
         .path()
         .app_config_dir()
         .map_err(|e| format!("No config folder for your identity key: {e}"))?;
-    Ok(dir.join("identity.key"))
+    Ok(dir.join(mosh_engine::IDENTITY_FILE))
 }
 
 async fn endpoint(app: &AppHandle) -> Res<mosh_engine::Endpoint> {
