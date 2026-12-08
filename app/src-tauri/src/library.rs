@@ -869,6 +869,11 @@ fn sweep(dir: &Path, index: &Path, entries: &[Entry]) {
     }
 }
 
+/// The index's name, and the folder of saved downloads beside it. A build that reads them reads
+/// them only under these names (ARCHITECTURE.md, Persisted files).
+pub const FILE: &str = "library.json";
+pub const DIR: &str = "library";
+
 /// How long after a recorded play another start of the same entry saves nothing.
 const PLAYED_EVERY_MS: u64 = 60_000;
 
@@ -1002,8 +1007,8 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
 /// `library.json` and the `library` folder in the app's local data folder, or beside the
 /// identity key when `MOSH_IDENTITY` names one, so two instances keep their own.
 pub fn paths(app: &AppHandle) -> (Option<PathBuf>, Option<PathBuf>) {
-    let index = beside_identity(app.path().app_local_data_dir(), "library.json");
-    let dir = beside_identity(app.path().app_local_data_dir(), "library");
+    let index = beside_identity(app.path().app_local_data_dir(), FILE);
+    let dir = beside_identity(app.path().app_local_data_dir(), DIR);
     (index, dir)
 }
 
