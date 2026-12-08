@@ -44,6 +44,7 @@
     "allow-set-volume",
     "allow-set-output",
     "allow-room-intent",
+    "allow-press",
     "allow-kick",
     "allow-stats",
     "allow-enqueue-files",

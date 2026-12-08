@@ -6,6 +6,7 @@
   import { repeatLabel, repeatWords, toggleLoop } from "./repeat";
   import { effectsLabel, effectsWords, playMs, trackPos } from "./effects";
   import EffectsPanel from "./EffectsPanel.svelte";
+  import { LABELS, keyId, pressStatus, type MediaKey } from "./presses";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
@@ -53,6 +54,18 @@
   $effect(() => {
     if (!np.can.effects) fxOpen = false;
   });
+
+  // A live share's player keys, in the order players draw them, each where the room lets this
+  // member press it. The engine sets the flags; one press waits for its answer at a time.
+  const KEYS = [
+    { action: "previous", icon: "previous" },
+    { action: "playPause", icon: "playPause" },
+    { action: "next", icon: "skip" },
+  ] as const satisfies readonly { action: MediaKey; icon: string }[];
+  const keys = $derived(live ? KEYS.filter((k) => np.can[k.action]) : []);
+  const mine = $derived(store.press?.key === keyId(np.key) ? store.press : null);
+  const waiting = $derived(store.press?.state === "waiting");
+  const status = $derived(pressStatus(store.press, np.key));
 </script>
 
 <div class="bar" role="group" aria-label="Stage controls" data-testid="stage-bar">
@@ -80,6 +93,26 @@
     </span>
   {/if}
   <span class="end">
+    {#if keys.length}
+      <span class="keys" role="group" aria-label={`${ownerName}'s player`} data-testid="stage-keys">
+        {#each keys as k (k.action)}
+          <!-- aria-disabled, not disabled, so a key that waits keeps the keyboard focus. -->
+          <button
+            class="icon-btn key"
+            class:done={mine?.state === "done" && mine.action === k.action}
+            data-testid={`stage-${k.action}`}
+            aria-label={`${LABELS[k.action]}, ${named}`}
+            title={LABELS[k.action]}
+            aria-disabled={waiting}
+            class:busy={mine?.state === "waiting" && mine.action === k.action}
+            onclick={() => void store.pressKey(np.key, k.action)}
+          >
+            <Icon name={mine?.state === "done" && mine.action === k.action ? "check" : k.icon} size={15} />
+          </button>
+        {/each}
+        <span class="sr-only" aria-live="polite" data-testid="stage-key-status">{status}</span>
+      </span>
+    {/if}
     {#if hearing}
       <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${named}`} testid="stage-volume-slider" /></span>
     {/if}
@@ -122,4 +155,10 @@
   .end { display: flex; align-items: center; gap: 12px; margin-left: auto; min-width: 0; }
   .vol { display: flex; align-items: center; gap: 6px; width: 190px; min-width: 120px; color: var(--muted); }
   .vol :global(svg) { flex: none; }
+  .keys { display: flex; align-items: center; gap: 2px; }
+  .key[aria-disabled="true"] { cursor: default; }
+  .key[aria-disabled="true"]:not(.busy) { opacity: 0.45; }
+  .key.busy { color: var(--accent-text); border-color: var(--accent); animation: waiting 1s ease-in-out infinite alternate; }
+  .key.done { color: var(--green-text); }
+  @keyframes waiting { to { opacity: 0.45; } }
 </style>

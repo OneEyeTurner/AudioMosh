@@ -10,6 +10,7 @@ import { hostChangedText, iso, lovedText } from "./notice";
 import { respeed, type PlayMark } from "./effects";
 import type { RecentRoom } from "./recent";
 import { matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
 
 export interface Toast { id: number; text: string; kind: "error" | "info" | "love" }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
@@ -108,6 +109,9 @@ class RoomStore {
   songs = $state<Record<string, SongView>>({});
   /** "Show what's playing", by source id, for live app and "Everything" shares. */
   showPlaying = $state<Record<number, boolean>>({});
+  /** The last media key this window pressed on the stage: waiting for its answer, or done a
+   * moment ago. Raw, so a timer can tell whether the press it was set for is still the one. */
+  press = $state.raw<Press | null>(null);
 
   toasts = $state<Toast[]>([]);
   /** This machine's favorite songs, the newest first, as Rust saved them. */
@@ -170,6 +174,7 @@ class RoomStore {
   #defaultName = "";
   #prev: { t: number; s: api.Stats } | null = null;
   #toastId = 0;
+  #pressTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts rooms entered, so a reply from an earlier room is told apart. Guests have no ticket. */
   #rooms = 0;
   /** Counts link fetches, so one that ends after a Leave or a cancel touches no newer state. */
@@ -194,6 +199,10 @@ class RoomStore {
         this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
+        // The last host's answer to a press in flight never comes.
+        const left = hostLeft(this.press);
+        this.#setPress(left.press);
+        if (left.message) this.toast(left.message);
       },
       reconnecting: (on) => {
         if (this.phase === "room") this.reconnecting = on;
@@ -207,6 +216,11 @@ class RoomStore {
       },
       loved: (e) => {
         if (this.phase === "room") this.toast(lovedText(e), "love");
+      },
+      pressed: (e) => {
+        const a = answered(this.press, e, performance.now());
+        this.#setPress(a.press);
+        if (a.message) this.toast(a.message);
       },
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
       handoff: (e) => {
@@ -654,6 +668,7 @@ class RoomStore {
     this.handoffExplain = false;
     this.songs = {};
     this.showPlaying = {};
+    this.#setPress(null);
     this.inPps = this.outPps = this.underruns = 0;
     this.drops = ZERO_DROPS;
     this.streamPps = {};
@@ -827,6 +842,33 @@ class RoomStore {
     if (this.view?.mode.kind === "roundRobin") void this.setMode("roundRobin");
   }
   takeStage = (m: number, s: number) => this.intent({ kind: "takeStage", member: m, source: s });
+
+  /** Presses `action` on the live share on stage, one press at a time. The bar shows it waiting
+   * until the room answers: a tick when it went through, a toast with the reason when not. */
+  async pressKey(key: KeyView, action: MediaKey) {
+    if (this.press?.state === "waiting") return;
+    const p = started(key, action, performance.now());
+    this.#setPress(p);
+    try {
+      await api.pressKey(key, action);
+    } catch (e) {
+      if (this.press === p) this.#setPress(null);
+      this.#fail(e);
+    }
+  }
+
+  /** Sets the press and wakes when it is due to change: a tick ends, or a wait gives up. */
+  #setPress(p: Press | null) {
+    this.press = p;
+    clearTimeout(this.#pressTimer);
+    if (!p) return;
+    const due = p.at + (p.state === "waiting" ? PRESS_WAIT_MS : DONE_MS) - performance.now();
+    this.#pressTimer = setTimeout(() => {
+      const s = settled(this.press, performance.now());
+      this.#setPress(s.press);
+      if (s.message) this.toast(s.message);
+    }, Math.max(0, due));
+  }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */
   setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });
   vote(m: number, s: number) {

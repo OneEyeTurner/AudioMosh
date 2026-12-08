@@ -35,6 +35,7 @@ const COMMANDS: &[&str] = &[
     "set_volume",
     "set_output",
     "room_intent",
+    "press",
     "kick",
     "stats",
     "enqueue_files",

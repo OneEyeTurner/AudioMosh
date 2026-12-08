@@ -1,5 +1,6 @@
-//! The stage hand-off in the app: each share's setting, the events behind its note, and the
-//! journal of mutes. See `docs/design/stage-handoff.md`.
+//! The stage hand-off in the app: each share's setting, the events behind its note, the journal
+//! of mutes, and the room's presses on this member's players. See `docs/design/stage-handoff.md`
+//! and the Room control section of `ARCHITECTURE.md`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,7 +9,9 @@ use mosh_audio::control::{self, Target};
 use mosh_core::ids::SourceId;
 use mosh_core::wire::MAX_SOURCES_PER_MEMBER;
 use mosh_engine::Session;
-use mosh_engine::handoff::{Handoff, HandoffEvent, Held, Journal, Policy, Support, System, repair};
+use mosh_engine::handoff::{
+    Handoff, HandoffEvent, Held, Journal, Policy, Support, System, repair, serve,
+};
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -138,7 +141,8 @@ struct HeldEvent {
     held: HeldName,
 }
 
-/// The hand-off for a room the app just entered.
+/// The hand-off for a room the app just entered. It tells the room which keys each share's
+/// player offers.
 pub fn start(
     app: &AppHandle,
     session: &Session,
@@ -150,7 +154,17 @@ pub fn start(
         Arc::new(System),
         journal,
     );
-    (Arc::new(handoff), events)
+    (
+        Arc::new(handoff.with_announce(session.announce_can())),
+        events,
+    )
+}
+
+/// Runs the room's presses on this member's shares, each in its share's hand-off task. `None`
+/// when the room's presses are already served.
+pub fn serve_presses(session: &Session, handoff: &Arc<Handoff>) -> Option<JoinHandle<()>> {
+    let presses = session.take_presses()?;
+    Some(spawn(serve(presses, handoff.clone())))
 }
 
 /// Sends each change of what a share holds to the UI as `share://handoff`.

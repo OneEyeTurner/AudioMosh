@@ -71,5 +71,6 @@ test("the defaults match the Rust defaults", () => {
     avatar: DEFAULT_AVATAR,
     keepDownloads: false,
     libraryCapGb: null,
+    roomControl: false,
   });
 });

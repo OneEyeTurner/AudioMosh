@@ -97,6 +97,9 @@ pub struct Settings {
     pub keep_downloads: bool,
     /// The size kept downloads may take before the library warns, in GB. None warns never.
     pub library_cap_gb: Option<u32>,
+    /// Whether every member may press Next, Previous and Play/Pause on the players this member
+    /// shares. The host and this member always may. Off by default.
+    pub room_control: bool,
 }
 
 impl Default for Settings {
@@ -118,6 +121,7 @@ impl Default for Settings {
             avatar: Avatar::default(),
             keep_downloads: false,
             library_cap_gb: None,
+            room_control: false,
         }
     }
 }
@@ -253,6 +257,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
         keep_downloads: field(&obj, "keepDownloads", |_: &bool| true).unwrap_or(d.keep_downloads),
         library_cap_gb: field(&obj, "libraryCapGb", cap_ok).unwrap_or(d.library_cap_gb),
+        room_control: field(&obj, "roomControl", |_: &bool| true).unwrap_or(d.room_control),
         avatar: avatar.unwrap_or(fallback),
     };
     Some(Loaded {
@@ -450,6 +455,7 @@ pub async fn set_settings(
     let saved = store.set(settings)?;
     crate::commands::apply_default_gain(&app);
     crate::commands::apply_avatar(&app);
+    crate::commands::apply_room_control(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
@@ -460,6 +466,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
     let saved = store.set(Settings::fresh(rand::random()))?;
     crate::commands::apply_default_gain(&app);
     crate::commands::apply_avatar(&app);
+    crate::commands::apply_room_control(&app);
     crate::presence::show(&app, saved.discord_presence, saved.discord_join);
     Ok(saved)
 }
@@ -512,6 +519,7 @@ mod tests {
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
             keep_downloads: true,
             library_cap_gb: Some(5),
+            room_control: true,
         }
     }
 
@@ -545,6 +553,14 @@ mod tests {
             .checked()
             .is_err()
         );
+    }
+
+    #[test]
+    fn room_control_is_off_until_chosen() {
+        assert!(!Settings::default().room_control);
+        assert!(!parse("{}").unwrap().room_control);
+        assert!(!parse(r#"{"roomControl":"yes"}"#).unwrap().room_control);
+        assert!(parse(r#"{"roomControl":true}"#).unwrap().room_control);
     }
 
     #[test]

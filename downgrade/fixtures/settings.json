@@ -26,5 +26,6 @@
     "backdrop": "sand"
   },
   "keepDownloads": true,
-  "libraryCapGb": 5
+  "libraryCapGb": 5,
+  "roomControl": true
 }

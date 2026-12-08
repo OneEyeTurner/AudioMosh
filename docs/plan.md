@@ -364,13 +364,18 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [x] Depends on: P15 (stage controls), P23 (players matched to a share).
 - [x] Files: `crates/mosh-core/src/{remote,room,wire,controls,handoff,lib}.rs`, `crates/mosh-audio/src/control/`, `crates/mosh-engine/src/{room,host,guest,session,lib}.rs`, `crates/mosh-engine/src/handoff/`, `crates/mosh-engine/tests/remote.rs` (new), `crates/mosh-cli/src/*`, `.claude/skills/verify/**` (journey F), `ARCHITECTURE.md` (Core types, Wire protocol, Stage controls, Room control, Security).
 - [x] Change: ALPN `audiomosh/15`. A member presses a fixed `MediaAction` on the stage share; the host checks who may, limits the rate and passes it to the sharer alone; the sharer runs it in the share's hand-off task on its matched MPRIS player, only while the share holds the stage, and the answer goes back to the presser alone. The sharer publishes what its player offers and whether guests may press (off by default). `StageControls` gains `next`, `previous` and `play_pause`. The CLI gains `--let-room-press` and `--keys-from-stdin`.
-- [ ] Result: on Linux a member presses Next on the stage card and the sharer's player skips (the app's keys land in P31).
+- [x] Result: on Linux a member presses Next on the stage card and the sharer's player skips (the app's keys landed in P31).
 - [x] Unit: permissions, rate limits, forwarding to the sharer alone, answers to the presser alone, the flood cap, the stage flags against the desk, the press and the hand-off in a model test, MPRIS keys on a private bus, the sharer's own consent check.
 - [x] Live: journey F, `mosh host --publish app:mpv --let-room-press` and `mosh join --keys-from-stdin` pressing Next on mpv through mpv-mpris, in CI's proof job.
 - [x] Perf: n/a, a press is a few bytes, at most one per share per second.
 
 ## P31: media keys on the stage bar
 
-- [ ] Depends on: P30.
-- [ ] Change: Next, Previous and Play/Pause on the stage bar, each only when `StageControls` allows it, with a pressed state and a short message for a refusal. Settings gains "Let the room control my player", off by default, applied to the current shares. Journey D presses Next from `mosh join` and screenshots the keys.
-- [ ] Windows and macOS: `control::can` and `control::press` are `Unsupported` until their backends land (issues #37 and #39).
+- [x] Depends on: P30.
+- [x] Files: `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src-tauri/src/{main,commands,handoff,settings,view}.rs`, `app/src/lib/{presses.ts,presses.test.ts,StageBar.svelte,AudioSettings.svelte,Icon.svelte,api.ts,store.svelte.ts,settings.ts,settings.test.ts}`, `.claude/skills/verify/**` (journey G), `ARCHITECTURE.md` (Stage controls, Room control, Settings).
+- [x] Change: Previous, Play/Pause and Next on the stage bar for a live share, each only when `StageControls` allows it. A press waits for its answer, shows a tick when done and a toast when refused. The app serves the room's presses and announces each share's keys. Settings gains "Let the room control my player" (`roomControl`), off by default, applied to live shares at once. No wire change.
+- [x] Result: on Linux a member presses Next on the stage card and the sharer's MPRIS player skips; the host refuses a guest until the sharer lets the room.
+- [x] Unit: the stage flags in `RoomView` per member and consent, the press answers' text, the settings field, the setting reaching a new share and every live share at this member and the host, the press state machine (wait, tick, refusal, give up, host change), and every registered command allowed in `build.rs` and the capability.
+- [x] Live: journey G, the app and a `mosh join` guest pressing mpv's keys through mpv-mpris, in CI's proof job.
+- [x] Perf: n/a.
+- [ ] Windows and macOS: `control::can` and `control::press` are `Unsupported` until their backends land (issues #37 and #39), so the bar offers no keys there.
