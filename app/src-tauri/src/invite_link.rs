@@ -287,15 +287,11 @@ fn wall_ms() -> u64 {
 
 /// The marker a relaunch for an update leaves, beside the identity key.
 fn relaunch_marker<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        p.push(".relaunch");
-        return Some(p.into());
-    }
-    app.path().app_config_dir().ok().map(|d| d.join("relaunch"))
+    crate::files::beside_identity(app.path().app_config_dir(), "relaunch")
 }
 
-/// How long a relaunch marker counts. On Windows it has to outlast the passive installer.
-const RELAUNCH_FRESH: Duration = Duration::from_secs(5 * 60);
+/// How long a relaunch marker counts, as long as the room an update leaves to rejoin.
+const RELAUNCH_FRESH: Duration = Duration::from_millis(crate::update::RELAUNCH_MS);
 
 /// `on`: the updater is about to install, which relaunches the app with the same arguments (on
 /// Windows the installer does, after the app exits). The new process finds this marker and

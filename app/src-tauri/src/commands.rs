@@ -232,10 +232,8 @@ pub struct Joined {
 }
 
 fn identity_path(app: &AppHandle) -> Res<PathBuf> {
-    // The override works in every build, so two instances can run on one machine: iroh refuses
-    // to connect an endpoint to itself.
-    if let Some(p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        return Ok(p.into());
+    if let Some(p) = crate::files::identity_override() {
+        return Ok(p);
     }
     let dir = app
         .path()
@@ -263,11 +261,11 @@ async fn enter(
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
     session.set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
     let room = room_view(&session.room().state().borrow(), me);
-    remember(app, &session);
+    let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
     let watcher = crate::playing::start(&session);
     let share_lock: Arc<Mutex<()>> = Arc::default();
-    let mut tasks = forward(app, &session, &watcher, &share_lock);
+    let mut tasks = forward(app, &session, &watcher, &share_lock, kept);
     tasks.push(handoff::forward(app, events));
     tasks.push(crate::playing::forward(app, &session));
     tasks.push(crate::presence::follow(app, &session));
@@ -584,12 +582,28 @@ fn rejoin_failed(app: &AppHandle, id: RoomId, e: RejoinError) -> JoinFailed {
     message.into()
 }
 
-/// Keeps the room `session` is in at the front of the recent rooms, as it is now.
-fn remember(app: &AppHandle, session: &Session) {
+/// Keeps the room `session` is in at the front of the recent rooms, as it is now, and returns
+/// the members it kept.
+fn remember(app: &AppHandle, session: &Session) -> Vec<recent::Member> {
     let room = session.room();
     let now = recent::now_ms();
     let visit = Visit::of(&room.state().borrow(), room.peer(), now);
+    let members = visit.members.clone();
     app.state::<Recent>().remember(visit, now);
+    members
+}
+
+/// Keeps `visit` in the recent rooms while `session` still holds the room slot. Whoever takes
+/// the slot keeps or forgets the room as it leaves, and a late state must not undo that.
+async fn remember_while_in(app: &AppHandle, session: &Arc<Session>, visit: Visit) {
+    let state = app.state::<AppState>();
+    let slot = state.0.lock().await;
+    if slot
+        .as_ref()
+        .is_some_and(|a| Arc::ptr_eq(&a.session, session))
+    {
+        app.state::<Recent>().remember(visit, recent::now_ms());
+    }
 }
 
 fn join_failed(e: anyhow::Error) -> JoinFailed {
@@ -669,7 +683,9 @@ async fn close_active(a: Active) {
     tokio::join!(a.handoff.close(), Session::close_shared(a.session));
 }
 
-pub async fn close_room(state: &AppState) {
+/// Leaves the room without touching the recent rooms, as tests do.
+#[cfg(test)]
+async fn close_room(state: &AppState) {
     let taken = state.0.lock().await.take();
     if let Some(a) = taken {
         close_active(a).await;
@@ -710,20 +726,32 @@ pub async fn leave_room(
     end_for_everyone: Option<bool>,
 ) -> Res<()> {
     app.state::<Joining>().cancel();
-    if let Some(a) = state.0.lock().await.as_ref() {
-        let room = a.session.room();
+    // The slot goes first, so the state task can no longer keep a room this forgets.
+    let taken = state.0.lock().await.take();
+    if let Some(a) = taken {
         if end_for_everyone == Some(true) {
+            let room = a.session.room();
             room.end_on_leave(true);
             let id = recent::room_hex(room.state().borrow().id);
             app.state::<Recent>().forget(&id, recent::now_ms());
         } else {
             remember(&app, &a.session);
         }
+        // The page goes to the lobby itself once this returns. An event here could arrive after
+        // the page had entered a newer room, and send that room to the lobby.
+        close_active(a).await;
     }
-    // The page goes to the lobby itself once this returns. An event here could arrive after the
-    // page had entered a newer room, and send that room to the lobby.
-    close_room(&state).await;
     Ok(())
+}
+
+/// Leaves the room as the app exits, as Leave does: the room stays in the recent rooms, and a
+/// host hands it to the next member in line.
+pub async fn close_room_on_exit(app: &AppHandle, state: &AppState) {
+    let taken = state.0.lock().await.take();
+    if let Some(a) = taken {
+        remember(app, &a.session);
+        close_active(a).await;
+    }
 }
 
 /// Acts only while `session` still holds the slot, so a room the user already left never ends twice.
@@ -824,11 +852,13 @@ struct ShareStopped {
     reason: String,
 }
 
+/// `kept`: the members the recent rooms hold for this room.
 fn forward(
     app: &AppHandle,
     session: &Arc<Session>,
     watcher: &Arc<Watcher>,
     share_lock: &Arc<Mutex<()>>,
+    mut kept: Vec<recent::Member>,
 ) -> Vec<JoinHandle<()>> {
     let state = spawn({
         let (app, session) = (app.clone(), session.clone());
@@ -836,9 +866,21 @@ fn forward(
             let mut rx = session.room().state();
             loop {
                 // A guest that follows the room to a new host can get a new index.
-                let me = session.room().me();
-                let view = room_view(&rx.borrow_and_update(), me);
+                let room = session.room();
+                let (view, visit) = {
+                    let s = rx.borrow_and_update();
+                    (
+                        room_view(&s, room.me()),
+                        Visit::of(&s, room.peer(), recent::now_ms()),
+                    )
+                };
                 let _ = app.emit("room://state", view);
+                // Who is in the room changed: keep it as it is now, so a host who entered alone
+                // has the room once someone joins, and a crash leaves it as it last was.
+                if visit.members != kept {
+                    kept = visit.members.clone();
+                    remember_while_in(&app, &session, visit).await;
+                }
                 if rx.changed().await.is_err() {
                     return;
                 }

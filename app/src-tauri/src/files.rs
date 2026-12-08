@@ -1,0 +1,75 @@
+//! Where the app keeps its files, and how it writes them.
+
+use std::path::{Path, PathBuf};
+
+/// The identity key `MOSH_IDENTITY` names, if set. The override works in every build, so two
+/// instances can run on one machine: iroh refuses to connect an endpoint to itself.
+pub fn identity_override() -> Option<PathBuf> {
+    std::env::var_os("MOSH_IDENTITY")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `<MOSH_IDENTITY>.<name>` beside an overridden identity key, so two instances on one machine
+/// keep their own files, else `<name>` in `folder`, one of the app's folders.
+pub fn beside_identity<E>(folder: Result<PathBuf, E>, name: &str) -> Option<PathBuf> {
+    match identity_override() {
+        Some(key) => {
+            let mut p = key.into_os_string();
+            p.push(format!(".{name}"));
+            Some(p.into())
+        }
+        None => folder.ok().map(|d| d.join(name)),
+    }
+}
+
+/// Writes `bytes` through a temporary file, flushed to disk, and a rename, so a crash or a power
+/// loss leaves the old file or the new one. The temporary name carries the process id, so two
+/// instances never write the same one. Two writers in one process must take turns.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_replaces_the_file_and_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("mosh-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("sub").join("x.json");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["x.json"]);
+        // A write that cannot rename over a folder fails and cleans up after itself.
+        std::fs::create_dir(dir.join("sub").join("d")).unwrap();
+        std::fs::write(dir.join("sub").join("d").join("keep"), b"").unwrap();
+        assert!(write_atomic(&dir.join("sub").join("d"), b"x").is_err());
+        let left = std::fs::read_dir(dir.join("sub")).unwrap().count();
+        assert_eq!(left, 2, "x.json and d, no temporary file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

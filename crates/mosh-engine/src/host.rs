@@ -1,7 +1,7 @@
 //! Host side: accept loop, handshake, and the actor that owns the room state.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
@@ -1476,23 +1476,48 @@ struct Watches {
     playing: watch::Receiver<Shown>,
 }
 
-/// The `Playing` messages that bring a guest that was sent `sent` up to `now`, and `sent`
-/// updated to match. Entries are told apart by their allocation: the board makes a new one for
-/// every change.
-fn playing_changes(sent: &mut HashMap<StreamKey, Arc<Playing>>, now: &Shown) -> Vec<HostMsg> {
-    let mut out: Vec<HostMsg> = sent
+/// The songs a guest was sent, by allocation. A `Weak` keeps the allocation's address, so no new
+/// song can take it, but not the song itself, so a writer that waits on a slow guest holds no
+/// songs the board has replaced.
+type Sent = HashMap<StreamKey, Weak<Playing>>;
+
+/// The shares whose song differs from what the guest was sent: gone from `now`, or a new entry.
+/// Entries are told apart by their allocation: the board makes a new one for every change.
+fn songs_to_send(sent: &Sent, now: &Shown) -> Vec<StreamKey> {
+    let mut out: Vec<StreamKey> = sent
         .keys()
         .filter(|k| !now.contains_key(k))
-        .map(|k| HostMsg::Playing(*k, None))
+        .copied()
         .collect();
-    sent.retain(|k, _| now.contains_key(k));
-    for (k, p) in now {
-        if sent.get(k).is_none_or(|old| !Arc::ptr_eq(old, p)) {
-            sent.insert(*k, p.clone());
-            out.push(HostMsg::Playing(*k, Some((**p).clone())));
-        }
-    }
+    out.extend(
+        now.iter()
+            .filter(|(k, p)| sent.get(k).is_none_or(|old| !same_song(old, p)))
+            .map(|(k, _)| *k),
+    );
     out
+}
+
+fn same_song(sent: &Weak<Playing>, now: &Arc<Playing>) -> bool {
+    std::ptr::eq(sent.as_ptr(), Arc::as_ptr(now))
+}
+
+/// The message that brings share `k` from what the guest was sent to `now`, with `sent`
+/// updated to match, or nothing when it already matches. Copies one song at most.
+fn song_update(sent: &mut Sent, k: StreamKey, now: Option<Arc<Playing>>) -> Option<HostMsg> {
+    let Some(p) = now else {
+        return sent.remove(&k).map(|_| HostMsg::Playing(k, None));
+    };
+    if sent.get(&k).is_some_and(|old| same_song(old, &p)) {
+        return None;
+    }
+    sent.insert(k, Arc::downgrade(&p));
+    Some(HostMsg::Playing(k, Some((*p).clone())))
+}
+
+/// What a writer sends next: one message, or the songs that changed.
+enum Next {
+    Msg(HostMsg),
+    Songs(Vec<StreamKey>),
 }
 
 /// Writes the welcome, then the latest snapshot after each change, and what each share plays
@@ -1518,47 +1543,63 @@ async fn control_writer(
     }
     // Every song that shows now follows the welcome.
     playing_rx.mark_changed();
-    let mut sent = HashMap::new();
+    let mut sent = Sent::new();
     loop {
-        let msgs = tokio::select! {
+        let next = tokio::select! {
             changed = state_rx.changed() => {
                 if changed.is_err() { break }
-                vec![HostMsg::State(state_rx.borrow_and_update().clone())]
+                Next::Msg(HostMsg::State(state_rx.borrow_and_update().clone()))
             }
             m = ctrl_rx.recv() => match m {
-                Some(m) => vec![m],
+                Some(m) => Next::Msg(m),
                 // The sink was removed. Whoever removed it closes the connection with the right
                 // code: `Actor::remove` after its grace period, or the replacing join at once.
                 None => return,
             },
             changed = playing_rx.changed() => {
                 if changed.is_err() { break }
-                // The actor publishes a state before the songs it allows, so a state read after
-                // the songs lists every share they name. It goes first when it is new.
-                let now = playing_rx.borrow_and_update().clone();
-                let mut msgs = Vec::new();
-                if state_rx.has_changed().unwrap_or(false) {
-                    msgs.push(HostMsg::State(state_rx.borrow_and_update().clone()));
-                }
-                msgs.extend(playing_changes(&mut sent, &now));
-                msgs
+                Next::Songs(songs_to_send(&sent, &playing_rx.borrow_and_update()))
             }
             _ = conn.closed() => return,
         };
-        for msg in msgs {
-            let last = match msg {
-                HostMsg::Kicked => Some((CLOSE_KICKED, &b"kicked"[..])),
-                HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
-                _ => None,
-            };
-            if write_msg(send, &msg).await.is_err() {
-                return;
+        let msg = match next {
+            Next::Msg(msg) => msg,
+            Next::Songs(keys) => {
+                // The actor publishes a state before the songs it allows, so a state read after
+                // the songs lists every share they name. It goes first when it is new.
+                if state_rx.has_changed().unwrap_or(false) {
+                    let state = HostMsg::State(state_rx.borrow_and_update().clone());
+                    if write_msg(send, &state).await.is_err() {
+                        return;
+                    }
+                }
+                // Each song is read and copied only when its turn to be written comes, so a guest
+                // that withholds stream credit makes this writer hold one song, not a board of
+                // copies. A song newer than the list belongs to a share the guest's state already
+                // lists, and a share that left reads as `None`.
+                for k in keys {
+                    let now = playing_rx.borrow().get(&k).cloned();
+                    if let Some(msg) = song_update(&mut sent, k, now)
+                        && write_msg(send, &msg).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                continue;
             }
-            if let Some((code, reason)) = last {
-                finish_flush(send).await;
-                conn.close(code.into(), reason);
-                return;
-            }
+        };
+        let last = match msg {
+            HostMsg::Kicked => Some((CLOSE_KICKED, &b"kicked"[..])),
+            HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
+            _ => None,
+        };
+        if write_msg(send, &msg).await.is_err() {
+            return;
+        }
+        if let Some((code, reason)) = last {
+            finish_flush(send).await;
+            conn.close(code.into(), reason);
+            return;
         }
     }
     conn.close(CLOSE_ROOM_ENDED.into(), b"left the room");
@@ -1667,24 +1708,68 @@ mod tests {
             member: MemberIdx(1),
             source: SourceId(s),
         };
-        let mut sent = HashMap::new();
+        // What a writer sends for `now`, reading each song from `now` as it goes.
+        let send = |sent: &mut Sent, now: &Shown| -> Vec<HostMsg> {
+            songs_to_send(sent, now)
+                .into_iter()
+                .filter_map(|key| song_update(sent, key, now.get(&key).cloned()))
+                .collect()
+        };
+        let mut sent = Sent::new();
         let one = song("one");
         let mut now = Shown::from([(k(0), one.clone())]);
         assert_eq!(
-            playing_changes(&mut sent, &now),
+            send(&mut sent, &now),
             [HostMsg::Playing(k(0), Some((*one).clone()))]
         );
-        assert_eq!(playing_changes(&mut sent, &now), [], "nothing changed");
+        assert_eq!(send(&mut sent, &now), [], "nothing changed");
         // An equal song in a new allocation is a change the board made, so it goes out again.
         now.insert(k(0), song("one"));
         now.insert(k(1), song("two"));
-        assert_eq!(playing_changes(&mut sent, &now).len(), 2);
+        assert_eq!(send(&mut sent, &now).len(), 2);
         now.remove(&k(0));
-        assert_eq!(
-            playing_changes(&mut sent, &now),
-            [HostMsg::Playing(k(0), None)]
-        );
+        assert_eq!(send(&mut sent, &now), [HostMsg::Playing(k(0), None)]);
         assert_eq!(sent.len(), 1);
+    }
+
+    #[test]
+    fn a_writer_holds_no_song_the_board_replaced() {
+        let k = StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(0),
+        };
+        let old = Arc::new(Playing {
+            title: "old".into(),
+            artist: String::new(),
+            art: None,
+        });
+        let mut sent = Sent::new();
+        assert!(song_update(&mut sent, k, Some(old.clone())).is_some());
+        let weak = Arc::downgrade(&old);
+        drop(old);
+        assert!(
+            weak.upgrade().is_none(),
+            "the record of what was sent keeps no song alive"
+        );
+        // The list is read before a slow write, the song after it: a song that changed in between
+        // goes out as it is now, and one that left goes out as `None`.
+        let newer = Arc::new(Playing {
+            title: "newer".into(),
+            artist: String::new(),
+            art: None,
+        });
+        let keys = songs_to_send(&sent, &Shown::new());
+        assert_eq!(keys, [k]);
+        assert_eq!(
+            song_update(&mut sent, k, Some(newer.clone())),
+            Some(HostMsg::Playing(k, Some((*newer).clone())))
+        );
+        assert_eq!(song_update(&mut sent, k, Some(newer)), None);
+        assert_eq!(
+            song_update(&mut sent, k, None),
+            Some(HostMsg::Playing(k, None))
+        );
+        assert_eq!(song_update(&mut sent, k, None), None);
     }
 
     /// The actor may answer a queued join late. The handshake must still be waiting for the

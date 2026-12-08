@@ -18,13 +18,14 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::{AppState, Res};
+use crate::files::beside_identity;
 
 /// How many rooms the lobby lists.
 pub const MAX_RECENT: usize = 5;
 /// How long a room stays in the list after this device was last in it.
 pub const RECENT_MS: u64 = 24 * 60 * 60 * 1000;
-/// How long the resume file an update leaves stays good.
-pub const RESUME_MS: u64 = 2 * 60 * 1000;
+/// How long the resume file an update leaves stays good, as long as the relaunch marker.
+pub const RESUME_MS: u64 = crate::update::RELAUNCH_MS;
 /// The longest relay hint kept. A relay URL is far shorter.
 const MAX_RELAY: usize = 256;
 /// How far ahead of the clock a visit's time may be, as after the clock stepped back.
@@ -208,24 +209,7 @@ fn read_list(path: &Path) -> (Vec<Visit>, bool) {
 
 /// Writes through a temporary file and a rename, so a crash leaves the old file or the new one.
 fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(name);
-    let result = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&serde_json::to_vec(value)?)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    crate::files::write_atomic(path, &serde_json::to_vec(value)?)
 }
 
 /// Takes the resume file: it is read once and removed, whether or not it was still good.
@@ -335,18 +319,9 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// `<name>` in the app config directory, or `<MOSH_IDENTITY>.<name>` with the override.
-fn beside_identity(app: &AppHandle, name: &str) -> Option<PathBuf> {
-    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        p.push(format!(".{name}"));
-        return Some(p.into());
-    }
-    app.path().app_config_dir().ok().map(|d| d.join(name))
-}
-
 pub fn setup(app: &AppHandle) {
-    let rooms = beside_identity(app, "rooms.json");
-    let resume = beside_identity(app, "resume.json");
+    let rooms = beside_identity(app.path().app_config_dir(), "rooms.json");
+    let resume = beside_identity(app.path().app_config_dir(), "resume.json");
     app.manage(Recent::open(rooms, resume, now_ms()));
 }
 

@@ -470,6 +470,12 @@ impl<A: Fn() -> Vec<PathBuf>> Discord<A> {
         if self.conn.is_none() {
             return Some(self.next_try);
         }
+        let old = self.shown.as_ref().and_then(|s| s.join());
+        if sent.is_err() && old.is_some() && want.join() != old {
+            // Discord still shows the old code, which admits no one new. Keep it as shown, so
+            // the next step hangs up to take it away, as for a change inside the gap.
+            return Some(now);
+        }
         // Sending a refused activity again would be refused again. The next change tries anew.
         self.shown = Some(want.clone());
         if sent.is_ok() && want.join().is_some() && !self.requests {
@@ -912,6 +918,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fresh_code_that_discord_refuses_takes_the_old_one_away() {
+        let mut server = Server::bind(addr("refused-code"));
+        let p = start(server.addr(), FAST);
+        p.set_ask(true);
+        let guard = p.enter(HOST, &room(2));
+        let (old, _) = code(7);
+        guard.set_join(Some(old.clone()));
+        p.set_enabled(true);
+        let mut peer = connected(&mut server).await;
+        assert_eq!(peer.activity().await["secrets"]["join"], old.as_str());
+        peer.command().await;
+        // Past the gap, the fresh code goes out on the same connection, and Discord refuses it.
+        // The old code would stay on the profile, so the app hangs up to clear it.
+        tokio::time::sleep(FAST.gap).await;
+        let (fresh, _) = code(8);
+        guard.set_join(Some(fresh.clone()));
+        peer.refuse().await;
+        assert_eq!(peer.read().await, None);
+        // The next connection tries the fresh code once the gap has passed.
+        let mut again = connected(&mut server).await;
+        assert_eq!(again.activity().await["secrets"]["join"], fresh.as_str());
+        drop(guard);
+        p.close().await;
+    }
+
+    #[tokio::test]
     async fn a_friend_who_asks_once_the_code_is_gone_is_turned_away() {
         let mut server = Server::bind(addr("late-ask"));
         let p = start(server.addr(), FAST);
@@ -1246,10 +1278,19 @@ mod tests {
     #[tokio::test]
     async fn a_room_that_will_not_make_the_invite_is_asked_again_only_after_the_retry() {
         let host = Room::host(ep().await, "host".into()).await.unwrap();
+        // The host's own links never block Discord's: only other invites that share knocks do.
         let mut links = Vec::new();
         for _ in 0..mosh_core::invite::MAX_LIVE_INVITES {
             let policy = mosh_core::invite::InvitePolicy::OPEN;
-            links.push(host.invite(policy, Some("Raid".into())).await.unwrap().0);
+            host.invite(policy, Some("Mine".into())).await.unwrap();
+        }
+        for _ in 0..mosh_core::invite::MAX_LIVE_SHARED {
+            links.push(
+                host.invite(offer::POLICY, Some("Raid".into()))
+                    .await
+                    .unwrap()
+                    .0,
+            );
         }
         let p = Presence::start_with(None, Vec::new, FAST);
         let slow = Offering {
