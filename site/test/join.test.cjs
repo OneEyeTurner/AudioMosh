@@ -96,6 +96,15 @@ test("the page loads only its own files and links only to the releases", () => {
   }
 });
 
+// Discord's preview card links to the page without the fragment, so whoever clicks it lands here
+// with no invite. Sending them back to "the link from Discord" sends them to the card again.
+test("without an invite, the page sends the reader to the message's link, not the card", () => {
+  const html = fs.readFileSync(path.join(ROOT, "site/join/index.html"), "utf8");
+  const none = /<p id="none">([^<]*)<\/p>/.exec(html)[1];
+  assert.match(none, /link in the message/);
+  assert.match(none, /not the preview card/);
+});
+
 test("the script never stores, sends or opens anything on its own", () => {
   const js = fs.readFileSync(path.join(ROOT, "site/join/join.js"), "utf8");
   for (const api of ["fetch", "XMLHttpRequest", "sendBeacon", "localStorage", "sessionStorage", "indexedDB", "cookie", "WebSocket", "location.href =", "location.assign", "location.replace", "window.open", "eval", "innerHTML", "postMessage", ".click()"]) {
