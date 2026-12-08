@@ -170,9 +170,29 @@ rec_card() {
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
   x=$((x > 8 ? x - 8 : 0)); y=$((y > 8 ? y - 8 : 0)); w=$(((w + 16) / 2 * 2)); h=$(((h + 16) / 2 * 2))
+  # The crop stays inside the recorded screen (even sizes, as x264 needs), or ffmpeg fails and the clip is lost.
+  local sw=${REC_SIZE%x*} sh=${REC_SIZE#*x}
+  [ $((x + w)) -le "$sw" ] || w=$(((sw - x) / 2 * 2))
+  [ $((y + h)) -le "$sh" ] || h=$(((sh - y) / 2 * 2))
+  [ "$w" -ge 2 ] && [ "$h" -ge 2 ] || return 0
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 20 -video_size "${w}x$h" -i "$DISP+$x,$y" \
     -t "$3" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err" &
   PIDS+=($!)
+}
+
+# rec_window <name>: CI only, record the whole window at 10 frames a second until rec_window_stop, for a
+# close-up GIF of a change that takes a few seconds, such as the colors changing with the song.
+CLIP_PID=
+rec_window() {
+  [ -n "$CI_MODE" ] || return 0
+  rec_window_stop
+  ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 10 -video_size "$REC_SIZE" -i "$DISP" \
+    -t 30 -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err" &
+  CLIP_PID=$!; PIDS+=("$CLIP_PID")
+}
+rec_window_stop() {
+  [ -n "$CLIP_PID" ] || return 0
+  kill -INT "$CLIP_PID" 2>/dev/null; wait "$CLIP_PID" 2>/dev/null; CLIP_PID=
 }
 
 tone() { # tone <name> <wav> <hz>
@@ -603,12 +623,16 @@ run_app_shows_playing() {
   local peer=$LAUNCHED
   wait_for 30 has_line "$log" APPS && shot d-share
   wait_for 60 has_line "$log" LOVED && shot d-loved
-  if wait_for 60 has_line "$log" SONG1; then
+  # THEME1 comes once the first cover's colors have settled, and THEME2 once the second's have.
+  if wait_for 60 has_line "$log" THEME1; then
     shot d-song1
+    rec_window d-theme
     mpv_ipc "$ipc" '["playlist-next"]'
     check "D mpv moved to the second track" $?
-    if wait_for 40 has_line "$log" SONG2; then
+    if wait_for 40 has_line "$log" THEME2; then
       shot d-song2
+      sleep 3
+      rec_window_stop
       mpv_ipc "$ipc" '["set_property", "pause", true]'
       check "D mpv paused" $?
       if wait_for 40 has_line "$log" PAUSED; then
@@ -618,11 +642,13 @@ run_app_shows_playing() {
       fi
     fi
     wait_for 40 has_line "$log" FAVLIST && shot d-favorites
+    wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
   fi
   # Before the app exits: the secret folder holds its identity, and its favorites beside it.
   local favs; favs=$(cat "$SECRET/d-app.key.favorites.json" 2>/dev/null)
   wait "$app"; local rc=$?
   rec_stop
+  rec_window_stop
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
   sleep 0.5
   check "D app exit 0" "$rc" "exit $rc"
@@ -636,6 +662,19 @@ run_app_shows_playing() {
   check "D the stage shows mpv's song, its artist and its art, and Your audio marks the share On stage" $? "$one"
   grep -q 'title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage$' <<<"$two"
   check "D the stage follows the track change" $? "$two"
+  # The room's colors follow the cover: each song sets its own accent and mood on the root, and white text
+  # on the strong accent keeps 4.5:1 for both, measured in the page.
+  local t1 t2 a1 a2 m1 m2 c1 c2
+  t1=$(grep '^E2E THEME1 ' "$log"); t2=$(grep '^E2E THEME2 ' "$log")
+  grep -q ' mood=album accent=#[0-9a-f]\{6\} ' <<<"$t1" && grep -q ' mood=album accent=#[0-9a-f]\{6\} ' <<<"$t2"
+  check "D with Album art each cover sets the accent and the mood on the root" $? "$t1 | $t2"
+  a1=$(sed -nE 's/.* accent=(#[0-9a-f]+) .*/\1/p' <<<"$t1"); a2=$(sed -nE 's/.* accent=(#[0-9a-f]+) .*/\1/p' <<<"$t2")
+  m1=$(sed -nE 's/.* mood1=(#[0-9a-f]+) .*/\1/p' <<<"$t1"); m2=$(sed -nE 's/.* mood1=(#[0-9a-f]+) .*/\1/p' <<<"$t2")
+  [ -n "$a1" ] && [ -n "$a2" ] && [ "$a1" != "$a2" ] && [ -n "$m1" ] && [ -n "$m2" ] && [ "$m1" != "$m2" ]
+  check "D the two covers give different accents and moods" $? "accent $a1 then $a2, mood $m1 then $m2"
+  c1=$(sed -nE 's/.* contrast=([0-9.]+)$/\1/p' <<<"$t1"); c2=$(sed -nE 's/.* contrast=([0-9.]+)$/\1/p' <<<"$t2")
+  [ -n "$c1" ] && [ -n "$c2" ] && awk -v a="$c1" -v b="$c2" 'BEGIN { exit !(a >= 4.5 && b >= 4.5) }'
+  check "D white on --accent-strong is at least 4.5:1 for both covers" $? "$c1 and $c2"
   local held resumed
   held=$(grep '^E2E PAUSED' "$log"); resumed=$(grep '^E2E RESUMED' "$log")
   grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=true row=Second Wind · Mosh Test rowPaused=true minePaused=true bars=idle' <<<"$held"
@@ -651,6 +690,7 @@ run_app_shows_playing() {
   grep -q '^loved the song on stage$' "$OUT/d-join.err"; check "D mosh join loved the song on stage" $?
   ! grep -q '" loved "' "$OUT/d-join.err"; check "D the guest that loved hears nothing back" $?
   grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
+  grep -q '^E2E APPEARANCE accent=album mood=album$' "$log"; check "D Settings shows Album art picked, as a new install has it" $? "$(grep '^E2E APPEARANCE' "$log")"
   python3 -I -c '
 import json, sys
 f = json.loads(sys.argv[1])["favorites"]
@@ -810,7 +850,7 @@ run_app_follows_beat() {
   python3 "$HERE/beat.py" make "$beat"; check "G beat fixture" $?
   [ -s "$beat" ] || return
   launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
-    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 60
+    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 120
   local host=$LAUNCHED
   wait_for 30 has_file "$SECRET/g.ticket"; check "G mosh host ready (ticket issued)" $?
   [ -s "$SECRET/g.ticket" ] || return
@@ -820,16 +860,29 @@ run_app_follows_beat() {
   launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
   local app=$LAUNCHED
   wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 && shot g-room
+  # The page presses the style button through the other three styles, 4 s each: a close-up of each.
+  # Peaks starts a second before a rest of the beat, so its close-up shows the caps landing.
+  local st
+  for st in mirror peaks wave; do
+    wait_for 90 has_line "$log" "STYLE_START $st" && rec_card "g-$st" "$log" 3.5
+  done
   wait "$app"; local rc=$?
   rec_stop
   kill "$host" 2>/dev/null; wait "$host" 2>/dev/null
   sleep 0.5
   check "G app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E MASKED type=password$' "$log"; check "G the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "G app joined the room" $?
   grep -q '^E2E PLAYING state=playing on=true' "$log"; check "G the stage plays the beat and the bars are on" $? "$(grep '^E2E PLAYING' "$log")"
   grep -q '^E2E SAMPLED n=[0-9]* animated=false' "$log"; check "G the page sampled the bars, with no animation" $? "$(grep '^E2E SAMPLED' "$log")"
   local r; r=$(python3 "$HERE/beat.py" check "$OUT/g-app.wav" "$log" "$OUT/g-chart.png" 2>&1)
   check "G the bass and treble bars follow their bands of the beat, r >= 0.8" $? "$r"
+  for st in mirror peaks wave; do
+    grep -q "^E2E STYLE_START $st label=Bar style: ${st^}\$" "$log"; check "G the style button names $st after a press" $? "$(grep "^E2E STYLE_START $st" "$log")"
+    grep -q "^E2E STYLE $st rendered=true .*moved=true" "$log"; check "G the $st style drew itself and moved with the beat" $? "$(grep "^E2E STYLE $st " "$log")"
+  done
+  grep -q '^E2E STYLE peaks .*capsAbove=true' "$log"; check "G the peaks caps ride at or above their bars" $? "$(grep '^E2E STYLE peaks ' "$log")"
+  grep -q '^E2E STYLE peaks .* landed=true' "$log"; check "G the peaks caps land on their bars in a rest of the beat" $? "$(grep -o 'rest=.*' <<<"$(grep '^E2E STYLE peaks ' "$log")")"
   grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
 }
 

@@ -1,8 +1,9 @@
 // The app hosts, shares mpv with "Show what's playing" on, and shows its song on the stage.
 // verify.sh plays two tagged tracks in mpv, silent and into a null sink, and moves mpv to the
-// second track once this script reports SONG1. Once it reports SONG2, verify.sh pauses mpv, and
-// once it reports PAUSED, plays it again. A `mosh join --love` peer prints every song it hears and
-// loves each one, so this app, the songs' owner, shows who loved them.
+// second track once this script reports THEME1, the first cover's accent and mood once they settle.
+// Once it reports THEME2, the second cover's, verify.sh pauses mpv, and once it reports PAUSED,
+// plays it again. A `mosh join --love` peer prints every song it hears and loves each one, so this
+// app, the songs' owner, shows who loved them.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   const text = (id) => q(id)?.textContent.trim() ?? "";
@@ -33,6 +34,22 @@
     `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
     ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
     ` minePaused=${!!q("my-paused-0")} bars=${q("stage-eq").classList.contains("on") ? "on" : "idle"}`;
+  // The root's accent, in the page's own words: what `--accent` and the two mood colors compute to,
+  // and the contrast of white text on `--accent-strong`, which must be at least 4.5.
+  const root = document.documentElement;
+  const css = (n) => getComputedStyle(root).getPropertyValue(n).trim();
+  const hex = (c) => { if (c.startsWith("#")) return c; const m = /(\d+)\D+(\d+)\D+(\d+)/.exec(c); return m ? "#" + [1, 2, 3].map((i) => Number(m[i]).toString(16).padStart(2, "0")).join("") : c; };
+  const lum = (c) => { const m = /#(..)(..)(..)/.exec(c); const f = (h) => { const v = parseInt(h, 16) / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(m[1]) + 0.7152 * f(m[2]) + 0.0722 * f(m[3]); };
+  // Waits for the cover's colors to take hold (the accent differs from `not`), then for the 2 s fade of the mood.
+  async function theme(not) {
+    const end = Date.now() + 15000;
+    while (Date.now() < end && !(root.dataset.mood === "album" && css("--accent") !== "" && (not === undefined || hex(css("--accent")) !== not))) await sleep(100);
+    await sleep(2600);
+    const accent = hex(css("--accent"));
+    const strong = hex(css("--accent-strong"));
+    const ratio = (1.05 / (lum(strong) + 0.05)).toFixed(2);
+    return { accent, line: `mood=${root.dataset.mood} accent=${accent} strong=${strong} mood1=${hex(css("--mood-1"))} mood2=${hex(css("--mood-2"))} contrast=${ratio}` };
+  }
   try {
     await wait("name-input");
     if (await refuseDuringDiscordShare()) return;
@@ -82,10 +99,13 @@
     await report("LOVED " + (await waitToast("love", 20000)));
     await sleep(1500);
     await report("SONG1 " + (await song()));
+    const t1 = await theme();
+    await report("THEME1 " + t1.line);
     await waitText("stage-label", "Second Wind", 30000);
     await report("SONG2 " + (await song()));
     // Second Wind is not a favorite, so its heart is empty.
     await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
+    await report("THEME2 " + (await theme(t1.accent)).line);
     // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
     await waitText("stage-state", "Paused", 30000);
     await report("PAUSED " + (await held()));
@@ -98,6 +118,12 @@
     list.scrollIntoView({ block: "center" });
     await sleep(300);
     await report(`FAVLIST ${[...list.querySelectorAll("[data-testid='favorite']")].map((e) => e.textContent.replace(/\s+/g, " ").trim()).join(" | ")}`);
+    await sleep(3000);
+    // Appearance, with Album art picked as a new install has it, for verify.sh's screenshot.
+    const album = await wait("settings-accent-album", 5000);
+    album.closest("fieldset").scrollIntoView({ block: "center" });
+    await sleep(300);
+    await report(`APPEARANCE accent=${document.querySelector("input[name='settings-accent']:checked")?.value} mood=${root.dataset.mood}`);
     await sleep(3000);
     await click("settings-close");
     q("show-playing-0").click();

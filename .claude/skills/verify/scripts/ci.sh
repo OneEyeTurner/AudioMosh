@@ -114,9 +114,10 @@ SHOTS=(
   "C c-library-again the queue after Queue in the Library panel and a second paste of the saved link, with no download"
   "D d-share the share sheet with mpv picked, and the hint to keep the player at full"
   "D d-loved the toast the app, the song's owner, shows when mosh join loves Night Drive"
-  "D d-song2 the stage after mpv moved to its second track"
+  "D d-song2 the stage after mpv moved to its second track: the second cover's accent, glow and haze"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "D d-favorites Settings listing the favorited song"
+  "D d-appearance Settings, Appearance: Album art is the accent a new install picks, and the window takes the cover's color"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
@@ -132,7 +133,11 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
+  "D d-theme 10,8,6,4,3 the window as mpv moves to its second track: the accent, glow and haze fade from one cover's colors to the other's"
   "G g-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
+  "G g-mirror 20,15,10 the Mirror style: each bar grows from the middle with its band"
+  "G g-peaks 20,15,10 the Peaks style: a cap rides above each bar and falls slowly"
+  "G g-wave 20,15,10 the Wave style: a smooth curve through the seven bands"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
