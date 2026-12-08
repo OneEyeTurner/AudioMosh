@@ -272,7 +272,7 @@
   .trim { display: flex; flex-direction: column; gap: 2px; max-height: 120px; overflow: auto; }
   .trim li { display: flex; justify-content: space-between; gap: 12px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
-  .scroll { overflow: auto; min-height: 0; flex: 1; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .scroll { overflow: auto; min-height: 0; flex: 1 1 auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
   thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); text-align: left; font-weight: 500; border-bottom: 1px solid var(--border); padding: 0; }
   th .sort { display: flex; align-items: center; gap: 4px; width: 100%; padding: 8px 10px; background: transparent; border: 0; color: var(--muted); font-weight: 500; cursor: pointer; }

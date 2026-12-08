@@ -474,7 +474,7 @@ PY
   grep -q '^E2E LIB_LINK queued=1$' "$log"; check "C a pasted link queues" $? "$(grep '^E2E LIB_LINK' "$log")"
   grep -q '^E2E LIB_ADD failed=2 entries=2 download=true local=c-track.wav$' "$log"
   check "C the library lists the saved download and the local file, and refuses a folder and a missing file" $? "$(grep '^E2E LIB_ADD' "$log")"
-  grep -Eq '^E2E LIB_PANEL rows=2 summary=2 songs · [0-9.]+ MB sizes=[0-9.]+ MB,[0-9.]+ MB$' "$log"
+  grep -Eq '^E2E LIB_PANEL rows=2 shown=2 summary=2 songs · [0-9.]+ MB sizes=[0-9.]+ MB,[0-9.]+ MB$' "$log"
   check "C the Library panel shows both songs, their sizes and the total" $? "$(grep '^E2E LIB_PANEL' "$log")"
   grep -q '^E2E LIB_AGAIN queued=2 pasted=1$' "$log"; check "C Queue in the panel and the same link pasted again both queue" $? "$(grep '^E2E LIB_AGAIN' "$log")"
   local gets; gets=$(grep -c '^GET /c-link.wav' "$OUT/c-web.log" 2>/dev/null)
