@@ -13,6 +13,7 @@ use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
+use mosh_core::love::{self, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
@@ -182,6 +183,12 @@ pub(crate) enum HostCmd {
         source: SourceId,
         playing: Option<Playing>,
     },
+    /// A member favorited `play`. See [`mosh_core::love`].
+    Love {
+        who: MemberIdx,
+        session: u64,
+        play: Play,
+    },
     /// A member pressed a media key on the stage stream `key`.
     Press {
         who: MemberIdx,
@@ -326,6 +333,10 @@ pub(crate) struct Actor {
     pub heard: HashMap<MemberIdx, Heard>,
     /// What each share plays, at most one change per share every 2 s.
     pub board: Board,
+    /// Who loved the play on stage, so each member's love reaches its owner once.
+    pub loves: Loves,
+    /// The loves this host showed for its own plays: a second guard, as each guest owner keeps.
+    pub loved_mine: Loves,
 }
 
 /// When the host last heard a guest's connection: the datagrams it had received by then.
@@ -908,6 +919,16 @@ impl Actor {
                     self.board.offer(key, playing, now_ms);
                 }
             }
+            HostCmd::Love { who, session, play } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                if who != self.me && !self.take_intent_token(who) {
+                    self.router.count_intent_limited();
+                    return;
+                }
+                self.love(who, play);
+            }
             HostCmd::Press {
                 who,
                 session,
@@ -1072,6 +1093,33 @@ impl Actor {
                 tokio::time::sleep(CLOSE_GRACE).await;
                 conn.close(code.into(), reason);
             });
+        }
+    }
+
+    /// Forwards `who`'s love for `play` to the play's owner, once, and only for the play on
+    /// stage. The sender hears nothing back. A love for the host's own play shows here.
+    fn love(&mut self, who: MemberIdx, play: Play) {
+        let song = love::stage_song(&self.state, self.board.shown());
+        let now = love::current_play(&self.state, song);
+        let Some(to) = self.loves.take(&self.state, now, who, play) else {
+            return;
+        };
+        if to == self.me {
+            if let Some(l) = self.loved_mine.heard(&self.state, song, self.me, who, play) {
+                let _ = self.events.try_send(RoomEvent::Loved {
+                    name: l.name,
+                    title: l.title,
+                });
+            }
+        } else if let Some(ctrl) = self
+            .router
+            .sinks
+            .read()
+            .unwrap()
+            .get(&to)
+            .and_then(|s| s.ctrl.as_ref())
+        {
+            let _ = ctrl.try_send(HostMsg::Loved { by: who, play });
         }
     }
 
@@ -1573,6 +1621,7 @@ async fn control_reader(
                     None => continue,
                 }
             }
+            Ok(Some(GuestMsg::Love(play))) => HostCmd::Love { who, session, play },
             Ok(Some(GuestMsg::Press(key, action))) => HostCmd::Press {
                 who,
                 session,
@@ -2300,6 +2349,8 @@ mod tests {
             lost: VecDeque::new(),
             heard: HashMap::new(),
             board: Board::default(),
+            loves: Loves::default(),
+            loved_mine: Loves::default(),
         }
     }
 

@@ -49,3 +49,12 @@ export function queueNote(s: StageSeen): string | null {
     ? "Queue mode: waiting for the next song to start."
     : "Queue mode: queue a song or share some audio to start the stage.";
 }
+
+/** Another member favorited my song on stage, as `room://loved` tells it. */
+export interface Loved {
+  name: string;
+  title: string;
+}
+
+/** "Ada loved Night Drive", both isolated: the name is a peer's, the title a player's. */
+export const lovedText = (e: Loved) => `${iso(e.name)} loved ${iso(e.title)}`;

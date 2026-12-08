@@ -821,6 +821,13 @@ struct Rejected {
     message: String,
 }
 
+/// Another member favorited this member's song on stage. A peer's name and a title the room holds.
+#[derive(Serialize, Clone)]
+struct Loved {
+    name: String,
+    title: String,
+}
+
 /// Another member hosts the room now. Names are a peer's words.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -956,6 +963,9 @@ fn forward(
                     }
                     Some(RoomEvent::HostChanged { from, lost }) => {
                         host_changed(&app, &session, from, lost).await;
+                    }
+                    Some(RoomEvent::Loved { name, title }) => {
+                        let _ = app.emit("room://loved", Loved { name, title });
                     }
                     Some(RoomEvent::Reconnecting) => {
                         let _ = app.emit("room://reconnecting", true);
@@ -1983,7 +1993,7 @@ mod tests {
             }
         ));
         let fx: IntentSpec = serde_json::from_str(
-            r#"{"kind":"setEffects","id":4,"effects":{"speed":85,"bassDb":0,"reverb":40}}"#,
+            r#"{"kind":"setEffects","id":4,"effects":{"speed":85,"pitch":null,"bassDb":0,"reverb":40}}"#,
         )
         .unwrap();
         assert!(matches!(
@@ -1992,9 +2002,24 @@ mod tests {
                 id: 4,
                 effects: EffectsView {
                     speed: 85,
+                    pitch: None,
                     bass_db: 0,
                     reverb: 40
                 }
+            }
+        ));
+        let apart: IntentSpec = serde_json::from_str(
+            r#"{"kind":"setEffects","id":4,"effects":{"speed":100,"pitch":-5,"bassDb":0,"reverb":0}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            apart,
+            IntentSpec::SetEffects {
+                effects: EffectsView {
+                    pitch: Some(-5),
+                    ..
+                },
+                ..
             }
         ));
         let solo: ListenSpec =

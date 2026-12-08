@@ -240,6 +240,14 @@ run_app_hosts() {
   say "--- A: app hosts and shares, mosh joins and records"
   local log=$OUT/a-app.log; : >"$log"
   cat "$E2E/lib.js" "$E2E/host.js" >"$OUT/a-script.js"
+  # The guest's queued track, which takes the stage when the app switches to Queue mode.
+  python3 - "$OUT/a-track.wav" <<'PY'
+import sys, wave, numpy as np
+t = np.arange(48000 * 60) / 48000
+x = (0.5 * np.sin(2 * np.pi * 392 * t) * 32767).astype("<i2")
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
   rec_start a
   # As AudioMosh Dev's last build, so the lobby shows the move notice (see e2e.rs).
   MOSH_E2E_MOVED=1 launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
@@ -252,9 +260,15 @@ run_app_hosts() {
   wait_for 60 has_file "$SECRET/a.ticket"; check "A app hosted (ticket issued)" $?
   [ -s "$SECRET/a.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/a-join.wav" "$SECRET/a.ticket" /dev/null "$OUT/a-join.err" \
-    join - --name guest --identity "$SECRET/a-guest.key" --listen solo:0:0 --relays disabled --duration 12
+    join - --name guest --identity "$SECRET/a-guest.key" --listen solo:0:0 --publish tone:330 --queue "$OUT/a-track.wav" \
+    --relays disabled --duration 50
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot a-room
+  local step
+  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_2COL_AUDIO:a-solo-2col-audio SOLO_1COL:a-solo-1col SOLO_1COL_AUDIO:a-solo-1col-audio SOLO_1COL_ROOM:a-solo-1col-room MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
+    wait_for 30 has_line "$log" "${step%%:*} " || break
+    shot "${step#*:}"
+  done
   wait "$app"; local rc=$?
   rec_stop
   wait "$peer"; local prc=$?
@@ -275,6 +289,15 @@ run_app_hosts() {
   local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
   [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's alien" $? "$alien"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
+  # The window's own width only has to draw the 3-column layout; the zoom brings it to 860 and 640.
+  local w; w=$(sed -n 's/^E2E SOLO width=\([0-9]*\).*/\1/p' "$log")
+  [ "${w:-0}" -ge 1000 ] && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
+  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO(_[12]COL)? ' "$log" | tr '\n' ' ')"
+  grep -q '^E2E SOLO_2COL_AUDIO seen=true$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true$' "$log"
+  check "A the narrow shots scroll to Your audio and In the room" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
+  grep -q '^E2E ELECTED_OTHER owner=guest$' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you)$' "$log"
+  check "A in Elected the host's vote moves the stage" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
+  grep -q '^E2E QUEUE_OTHER owner=guest$' "$log"; check "A in Queue the guest's track takes the stage" $? "$(grep '^E2E QUEUE_OTHER' "$log")"
   tone "A mosh join heard the app" "$OUT/a-join.wav" 523
 }
 
@@ -362,6 +385,7 @@ PY
   wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue
   wait_for 60 has_line "$log" STAGE_FX && shot c-effects
+  wait_for 30 has_line "$log" PITCH_FX && shot c-effects-pitch
   wait_for 30 has_line "$log" QUEUE_FX && shot c-effects-queue
   wait_for 90 has_line "$log" FALLBACK && shot c-fallback
   wait_for 30 has_line "$log" QUEUE_BACK && shot c-queue-back
@@ -387,6 +411,8 @@ PY
   grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on the looping track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
   grep -q '^E2E STAGE_FX chip=Nightcore speed=125 pressed=true open=true$' "$log"
   check "C Nightcore from the stage bar shows on the stage card" $? "$(grep '^E2E STAGE_FX' "$log")"
+  grep -q '^E2E PITCH_FX chip=125% · pitch +2 effects=125,2 follows=false$' "$log"
+  check "C the pitch set apart from the speed shows on the stage card" $? "$(grep '^E2E PITCH_FX' "$log")"
   grep -q '^E2E QUEUE_FX chip=Slowed + reverb effects=85,0,40$' "$log"
   check "C Slowed + reverb on a queued entry shows in its row" $? "$(grep '^E2E QUEUE_FX' "$log")"
   grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
@@ -427,7 +453,7 @@ run_effects_charts() {
     esac
   done <"$OUT/fx-measure.log"
   [ "$rc" = 0 ] || grep -q '^FAIL ' "$OUT/fx-measure.log" || check "C effects charts" 1 "$(tail -n1 "$OUT/fx-measure.log")"
-  for line in nightcore slowed bass; do
+  for line in nightcore slowed pitch tempo bass; do
     [ -s "$OUT/c-fx-$line.png" ]; check "C chart c-fx-$line" $? "target/verify/c-fx-$line.png"
   done
 }
@@ -473,9 +499,9 @@ s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 }
 
 # Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
-# "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
-# shows the first song, mpv moves to the second, then pauses and plays again. Then the app turns
-# the switch off.
+# "Show what's playing" on and puts it on stage; `mosh join --love` prints the songs it hears and
+# loves each, which the app shows as a toast. When the app shows the first song, mpv moves to the
+# second, then pauses and plays again. Then the app turns the switch off.
 run_app_shows_playing() {
   media_sink D || return
   local sink=$MEDIA_SINK
@@ -495,9 +521,10 @@ run_app_shows_playing() {
   wait_for 60 has_file "$SECRET/d.ticket"; check "D app hosted (ticket issued)" $?
   [ -s "$SECRET/d.ticket" ] || { kill "$app" "$player" 2>/dev/null; return; }
   launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
-    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120
+    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120 --love
   local peer=$LAUNCHED
   wait_for 30 has_line "$log" APPS && shot d-share
+  wait_for 60 has_line "$log" LOVED && shot d-loved
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
     mpv_ipc "$ipc" '["playlist-next"]'
@@ -541,6 +568,10 @@ run_app_shows_playing() {
   grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
+  grep -q '^E2E LOVED guest loved Night Drive$' "$log"
+  check "D the app, the song's owner, shows that guest loved it" $? "$(grep '^E2E LOVED' "$log")"
+  grep -q '^loved the song on stage$' "$OUT/d-join.err"; check "D mosh join loved the song on stage" $?
+  ! grep -q '" loved "' "$OUT/d-join.err"; check "D the guest that loved hears nothing back" $?
   grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
   python3 -I -c '
 import json, sys

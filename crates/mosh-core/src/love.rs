@@ -1,0 +1,487 @@
+//! A member who favorites the song on stage tells its owner, through the host.
+//!
+//! The member names the play it saw, never a title: the host knows the play's owner and title from
+//! the room state and its song board. The host forwards a love only for the play on stage now, at
+//! most once per member and play, never from the play's own owner, and only to that owner. Nothing
+//! goes back to the member who loved, so it learns nothing new. The owner checks the message
+//! again against its own view, so a host cannot make it show a name or a title the room does not
+//! hold, nor show one love twice.
+
+use std::collections::{BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use crate::playing::{Playing, Shown};
+use crate::room::{Mode, RoomState};
+
+/// A song on stage, as a member names it. Fixed size, with no text in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Play {
+    /// The queued track on stage, by its queue entry.
+    Queued { entry: u32 },
+    /// A live share's song, by its stream and the [`song_digest`] of its title and artist, so a
+    /// love that crosses a track change in flight names a song that is no longer on stage.
+    Live { key: StreamKey, song: u32 },
+}
+
+/// The owner's toast: `name` loved `title`. Both come from the owner's own view of the room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loved {
+    pub name: String,
+    pub title: String,
+}
+
+/// A short fingerprint of a song's title and artist: FNV-1a 32 over both, apart by a control
+/// character neither may hold. The same in every build, since members compare it.
+pub fn song_digest(p: &Playing) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in p.title.bytes().chain([0x1f]).chain(p.artist.bytes()) {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// The song the room shows for the stream on stage, if any.
+pub fn stage_song<'a>(state: &RoomState, shown: &'a Shown) -> Option<&'a Playing> {
+    shown.get(&state.stage?).map(|p| &**p)
+}
+
+/// The play on stage, given [`stage_song`]. None when nothing is on stage, when a live share shows
+/// no song, and when the queue source is on stage outside Queue mode or without its owner's entry
+/// at the head: then nothing plays that a member can name. The same rule as
+/// [`crate::controls::stage_controls`] gives the entry.
+pub fn current_play(state: &RoomState, stage_song: Option<&Playing>) -> Option<Play> {
+    let key = state.stage.filter(|k| state.is_published(*k))?;
+    if key.source == SourceId::QUEUE {
+        let head = state.queue.first()?;
+        (state.mode == Mode::Queue && head.owner == key.member)
+            .then_some(Play::Queued { entry: head.id })
+    } else {
+        stage_song.map(|p| Play::Live {
+            key,
+            song: song_digest(p),
+        })
+    }
+}
+
+/// The member whose play `play` is, while the room lists it.
+pub fn owner(state: &RoomState, play: Play) -> Option<MemberIdx> {
+    let who = match play {
+        Play::Queued { entry } => state.queue.iter().find(|e| e.id == entry)?.owner,
+        Play::Live { key, .. } => key.member,
+    };
+    state.members.contains_key(&who).then_some(who)
+}
+
+/// How many loves a [`Loves`] keeps. Past it, it forgets the oldest first.
+pub const MAX_LOVES_KEPT: usize = 1024;
+
+/// Which member loved which play: one love per member and play, whatever plays come between, so a
+/// member who takes the stage away and gives it back cannot love the same play again. The host
+/// keeps one to forward, and each owner one to show. A member is its peer, not its index, which a
+/// member who joins later may take. It keeps at most [`MAX_LOVES_KEPT`] loves and forgets the
+/// oldest first. Each love it keeps was for a play on stage when it came, so forgetting one takes
+/// that many newer loves over many plays, and an owner keeps only loves of its own plays.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Loves {
+    kept: BTreeSet<(PeerId, Play)>,
+    order: VecDeque<(PeerId, Play)>,
+}
+
+impl Loves {
+    /// Keeps `who`'s love for `play`. True the first time, false when it is kept already.
+    fn first(&mut self, who: PeerId, play: Play) -> bool {
+        if !self.kept.insert((who, play)) {
+            return false;
+        }
+        self.order.push_back((who, play));
+        if self.order.len() > MAX_LOVES_KEPT
+            && let Some(old) = self.order.pop_front()
+        {
+            self.kept.remove(&old);
+        }
+        true
+    }
+
+    /// The host: a love from `from` that names `named`, while `now` is the play on stage. Returns
+    /// the member to tell, the play's owner, or None to drop it without a word: a play that is not
+    /// on stage, the sender's own play, a sender the room does not list, or a second love from the
+    /// sender for this play.
+    pub fn take(
+        &mut self,
+        state: &RoomState,
+        now: Option<Play>,
+        from: MemberIdx,
+        named: Play,
+    ) -> Option<MemberIdx> {
+        if now != Some(named) {
+            return None;
+        }
+        let peer = state.members.get(&from)?.peer;
+        let to = owner(state, named).filter(|o| *o != from)?;
+        self.first(peer, named).then_some(to)
+    }
+
+    /// The owner `me`: the host says `by` loved `play`. Returns [`told`]'s toast the first time
+    /// `by` loves this play, and None after. A love that does not hold up is dropped without being
+    /// kept, so it cannot use up a later one.
+    pub fn heard(
+        &mut self,
+        state: &RoomState,
+        stage_song: Option<&Playing>,
+        me: MemberIdx,
+        by: MemberIdx,
+        play: Play,
+    ) -> Option<Loved> {
+        let loved = told(state, stage_song, me, by, play)?;
+        let peer = state.members.get(&by)?.peer;
+        self.first(peer, play).then_some(loved)
+    }
+}
+
+/// The toast for the owner `me` when `by` loved `play`, given this member's [`stage_song`], or
+/// None when the love does not hold up against this member's view: a play that is not on stage or
+/// not mine, or a love from myself or from a member the room does not list. The name and title
+/// come from this member's own view.
+pub fn told(
+    state: &RoomState,
+    stage_song: Option<&Playing>,
+    me: MemberIdx,
+    by: MemberIdx,
+    play: Play,
+) -> Option<Loved> {
+    if current_play(state, stage_song) != Some(play) || owner(state, play) != Some(me) || by == me {
+        return None;
+    }
+    let name = state.members.get(&by)?.name.clone();
+    let title = match play {
+        Play::Queued { entry } => state.queue.iter().find(|e| e.id == entry)?.title.clone(),
+        Play::Live { .. } => stage_song?.title.clone(),
+    };
+    Some(Loved { name, title })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::ids::{PeerAddr, PeerId};
+    use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join, leave};
+
+    fn key(m: u8, s: u8) -> StreamKey {
+        StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(s),
+        }
+    }
+
+    fn go(s: &mut RoomState, who: u8, intent: Intent) {
+        apply(s, MemberIdx(who), intent, 0).unwrap();
+    }
+
+    fn publish(s: &mut RoomState, who: u8, src: u8, kind: SourceKind) {
+        let info = SourceInfo {
+            label: "x".into(),
+            kind,
+            remote: Default::default(),
+        };
+        go(s, who, Intent::Publish(SourceId(src), info));
+    }
+
+    fn song(title: &str) -> Playing {
+        Playing {
+            title: title.into(),
+            artist: "The Artist".into(),
+            art: None,
+            paused: false,
+        }
+    }
+
+    /// Members 0 (the host), 1 and 2, with member 1's live share on stage.
+    fn live() -> RoomState {
+        let mut s = RoomState::default();
+        for i in 0..3 {
+            join(
+                &mut s,
+                PeerId([i; 32]),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
+        }
+        publish(&mut s, 1, 1, SourceKind::System);
+        go(&mut s, 1, Intent::TakeStage(key(1, 1)));
+        s
+    }
+
+    /// Members 0, 1 and 2 in Queue mode, with member 1's track `Night` at the head and playing.
+    fn queued() -> RoomState {
+        let mut s = live();
+        go(&mut s, 1, Intent::Unpublish(SourceId(1)));
+        go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
+        let title = "Night".into();
+        go(
+            &mut s,
+            1,
+            Intent::Enqueue {
+                title,
+                duration_ms: None,
+            },
+        );
+        publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
+        s
+    }
+
+    fn m(i: u8) -> MemberIdx {
+        MemberIdx(i)
+    }
+
+    #[test]
+    fn a_digest_is_the_same_in_every_build() {
+        assert_eq!(song_digest(&song("")), song_digest(&song("")));
+        let p = Playing {
+            title: "a".into(),
+            artist: String::new(),
+            art: None,
+            paused: false,
+        };
+        // FNV-1a 32 of "a\x1f".
+        assert_eq!(song_digest(&p), 0x3224_db49);
+        let mut moved = song("One");
+        moved.artist = String::new();
+        let mut q = song("One");
+        q.title = "One\u{1f}".into();
+        q.artist = String::new();
+        assert_ne!(song_digest(&moved), song_digest(&q));
+    }
+
+    #[test]
+    fn the_play_on_stage_is_a_live_song_or_the_queued_head() {
+        let s = live();
+        assert_eq!(current_play(&s, None), None, "a share that shows no song");
+        let one = song("One");
+        let play = current_play(&s, Some(&one)).unwrap();
+        assert_eq!(
+            play,
+            Play::Live {
+                key: key(1, 1),
+                song: song_digest(&one)
+            }
+        );
+        assert_eq!(owner(&s, play), Some(m(1)));
+
+        let s = queued();
+        let entry = s.queue[0].id;
+        assert_eq!(current_play(&s, Some(&one)), Some(Play::Queued { entry }));
+        assert_eq!(owner(&s, Play::Queued { entry }), Some(m(1)));
+        assert_eq!(owner(&s, Play::Queued { entry: entry + 1 }), None);
+
+        // Outside Queue mode the queue source names no entry.
+        let mut open = queued();
+        go(&mut open, 0, Intent::SetMode(ModeKind::Open));
+        go(&mut open, 1, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
+        assert_eq!(open.stage, Some(key(1, SourceId::QUEUE.0)));
+        assert_eq!(current_play(&open, None), None);
+        assert_eq!(current_play(&RoomState::default(), Some(&one)), None);
+    }
+
+    #[test]
+    fn the_host_forwards_a_love_for_the_play_on_stage_to_its_owner_only_once() {
+        let s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)), "to the owner");
+        assert_eq!(loves.take(&s, now, m(2), play), None, "once per member");
+        assert_eq!(
+            loves.take(&s, now, m(0), play),
+            Some(m(1)),
+            "the host loves too"
+        );
+        assert_eq!(
+            loves.take(&s, now, m(1), play),
+            None,
+            "own track: not forwarded"
+        );
+        assert_eq!(loves.take(&s, now, m(9), play), None, "not in the room");
+
+        // The next song is a new play, and a love for the last one is dropped.
+        let two = song("Two");
+        let next = current_play(&s, Some(&two));
+        assert_eq!(
+            loves.take(&s, next, m(2), play),
+            None,
+            "not the play on stage"
+        );
+        assert_eq!(loves.take(&s, next, m(2), next.unwrap()), Some(m(1)));
+        assert_eq!(
+            loves.take(&s, None, m(0), next.unwrap()),
+            None,
+            "nothing on stage"
+        );
+    }
+
+    #[test]
+    fn a_queued_track_is_loved_by_its_entry() {
+        let s = queued();
+        let now = current_play(&s, None);
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)));
+        assert_eq!(loves.take(&s, now, m(2), play), None);
+        assert_eq!(loves.take(&s, now, m(1), play), None, "own track");
+        let other = Play::Queued { entry: 77 };
+        assert_eq!(loves.take(&s, now, m(0), other), None, "not on stage");
+    }
+
+    #[test]
+    fn a_love_needs_its_sender_and_the_owner_in_the_room() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let mut loves = Loves::default();
+        assert_eq!(loves.take(&s, now, m(2), now.unwrap()), Some(m(1)));
+        leave(&mut s, m(2));
+        assert_eq!(loves.take(&s, now, m(2), now.unwrap()), None);
+        // The owner left: its play is gone from stage.
+        leave(&mut s, m(1));
+        let gone = current_play(&s, Some(&one));
+        assert_eq!(gone, None);
+        assert_eq!(loves.take(&s, gone, m(0), now.unwrap()), None);
+    }
+
+    #[test]
+    fn the_owner_shows_a_love_once_with_names_from_its_own_view() {
+        let s = live();
+        let one = song("One");
+        let play = current_play(&s, Some(&one)).unwrap();
+        let mut heard = Loves::default();
+        let shown = Loved {
+            name: "m2".into(),
+            title: "One".into(),
+        };
+        assert_eq!(heard.heard(&s, Some(&one), m(1), m(2), play), Some(shown));
+        assert_eq!(heard.heard(&s, Some(&one), m(1), m(2), play), None, "twice");
+        assert_eq!(
+            heard.heard(&s, Some(&one), m(1), m(1), play),
+            None,
+            "from myself"
+        );
+        assert_eq!(
+            heard.heard(&s, Some(&one), m(1), m(9), play),
+            None,
+            "a stranger"
+        );
+        assert_eq!(
+            heard.heard(&s, Some(&one), m(2), m(0), play),
+            None,
+            "not mine"
+        );
+        let two = song("Two");
+        assert_eq!(
+            heard.heard(&s, Some(&two), m(1), m(0), play),
+            None,
+            "not on stage"
+        );
+
+        let s = queued();
+        let play = current_play(&s, None).unwrap();
+        let toast = heard.heard(&s, None, m(1), m(0), play).unwrap();
+        assert_eq!((toast.name.as_str(), toast.title.as_str()), ("m0", "Night"));
+    }
+
+    #[test]
+    fn a_play_that_comes_back_is_not_loved_again() {
+        let s = live();
+        let (one, two) = (song("One"), song("Two"));
+        let x = current_play(&s, Some(&one));
+        let y = current_play(&s, Some(&two));
+        let mut loves = Loves::default();
+        assert_eq!(loves.take(&s, x, m(2), x.unwrap()), Some(m(1)));
+        assert_eq!(loves.take(&s, y, m(2), x.unwrap()), None, "not on stage");
+        assert_eq!(
+            loves.take(&s, y, m(2), y.unwrap()),
+            Some(m(1)),
+            "the next song"
+        );
+        assert_eq!(
+            loves.take(&s, x, m(2), x.unwrap()),
+            None,
+            "the first song came back"
+        );
+
+        // The owner: a love it dropped is not kept, and one it showed is not shown again.
+        let mut heard = Loves::default();
+        let x = x.unwrap();
+        assert!(heard.heard(&s, Some(&one), m(1), m(2), x).is_some());
+        assert_eq!(
+            heard.heard(&s, Some(&two), m(1), m(0), x),
+            None,
+            "not on stage"
+        );
+        assert!(
+            heard.heard(&s, Some(&one), m(1), m(0), x).is_some(),
+            "the dropped love was not kept"
+        );
+        assert_eq!(
+            heard.heard(&s, Some(&one), m(1), m(2), x),
+            None,
+            "came back"
+        );
+    }
+
+    #[test]
+    fn a_member_who_takes_the_index_of_one_who_left_may_love() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        let mut heard = Loves::default();
+        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)));
+        assert!(heard.heard(&s, Some(&one), m(1), m(2), play).is_some());
+        leave(&mut s, m(2));
+        let newcomer = join(&mut s, PeerId([7; 32]), "m7".into(), PeerAddr::default()).unwrap();
+        assert_eq!(newcomer, m(2), "the lowest free index");
+        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)));
+        let toast = heard.heard(&s, Some(&one), m(1), m(2), play).unwrap();
+        assert_eq!(toast.name, "m7");
+    }
+
+    #[test]
+    fn loves_forget_the_oldest_past_the_limit() {
+        let mut loves = Loves::default();
+        let p = PeerId([1; 32]);
+        let entry = |e: usize| Play::Queued { entry: e as u32 };
+        for e in 0..=MAX_LOVES_KEPT {
+            assert!(loves.first(p, entry(e)));
+        }
+        assert_eq!(
+            (loves.kept.len(), loves.order.len()),
+            (MAX_LOVES_KEPT, MAX_LOVES_KEPT)
+        );
+        assert!(loves.first(p, entry(0)), "the oldest was forgotten");
+        assert!(
+            !loves.first(p, entry(MAX_LOVES_KEPT)),
+            "a newer one is kept"
+        );
+    }
+
+    #[test]
+    fn the_stage_song_is_the_one_the_room_shows_for_the_stage() {
+        let s = live();
+        let mut shown = Shown::new();
+        assert_eq!(stage_song(&s, &shown), None);
+        shown.insert(key(2, 1), Arc::new(song("Elsewhere")));
+        assert_eq!(stage_song(&s, &shown), None);
+        shown.insert(key(1, 1), Arc::new(song("One")));
+        assert_eq!(
+            stage_song(&s, &shown).map(|p| p.title.as_str()),
+            Some("One")
+        );
+    }
+}

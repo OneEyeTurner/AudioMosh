@@ -7,6 +7,7 @@ import type { InboxView, LinkEvent } from "./invite";
 import type { CopiedUi, GateUi, LinkSettings } from "./invites";
 import type { RecentRoom } from "./recent";
 import type { FavoriteView } from "./favorites";
+import type { Loved } from "./notice";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -22,7 +23,8 @@ export type ModeView =
 /** Whether a queue entry plays again: `more` plays after this one (1 to 9), or until turned off. */
 export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind: "loop" };
 /** How a queued track sounds: speed in percent (pitch moves with it), bass boost in dB, reverb mix in percent. */
-export interface Effects { speed: number; bassDb: number; reverb: number }
+/** `pitch` is null when it moves with the speed, else semitones set apart from it. */
+export interface Effects { speed: number; pitch: number | null; bassDb: number; reverb: number }
 export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects }
 /** The controls the stage bar may draw. The engine derives them from the room rules. */
 export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean }
@@ -267,6 +269,8 @@ export interface RoomEvents {
   link(e: LinkEvent): void;
   gate(g: GateUi): void;
   knocking(device: string): void;
+  /** Another member favorited my song on stage. */
+  loved(e: Loved): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -283,6 +287,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<LinkEvent>("invite://link", (e) => h.link(e.payload)),
     listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),
     listen<{ device: string }>("room://knocking", (e) => h.knocking(e.payload.device)),
+    listen<Loved>("room://loved", (e) => h.loved(e.payload)),
   ]);
   return () => offs.forEach((off) => off());
 }

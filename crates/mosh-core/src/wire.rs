@@ -12,12 +12,13 @@ use thiserror::Error;
 use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
+use crate::love::Play;
 use crate::playing::{self, Playing};
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/12";
+pub const ALPN: &[u8] = b"audiomosh/15";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -36,6 +37,8 @@ pub const MAX_QUEUE: usize = 200;
 pub const MAX_REPEAT: u8 = 9;
 /// Speeds a queued track may play at, in percent.
 pub const SPEEDS: std::ops::RangeInclusive<u16> = 50..=200;
+/// How far a queued track's pitch may move from the track's own, in semitones either way.
+pub const MAX_PITCH: u8 = 12;
 /// The most bass boost a queued track may get, in dB.
 pub const MAX_BASS_DB: u8 = 12;
 /// The most reverb mix a queued track may get, in percent.
@@ -97,6 +100,8 @@ pub enum GuestMsg {
     Probe,
     /// What one of the sender's live shares plays now, or `None` to show nothing.
     Playing(SourceId, Option<Playing>),
+    /// The sender favorited the play on stage. See [`crate::love`].
+    Love(Play),
     /// A media key pressed on the stream the sender sees on stage. The host checks it and sends
     /// it on to that stream's member only.
     Press(StreamKey, MediaAction),
@@ -125,6 +130,11 @@ pub enum HostMsg {
     /// What a share plays now, or `None` to show nothing. After `Welcome`, one for each share
     /// that shows something, then one whenever that changes.
     Playing(StreamKey, Option<Playing>),
+    /// Sent only to the owner of `play`: member `by` favorited it. See [`crate::love`].
+    Loved {
+        by: MemberIdx,
+        play: Play,
+    },
     /// A member pressed a media key on the receiver's share `source`, which is on stage. `from`
     /// is the sender the host saw. Answer with `GuestMsg::Answer(id, ..)`.
     Press {
@@ -156,10 +166,11 @@ impl Message for GuestMsg {
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
             }
-            // Fixed-size values the host checks against the room.
+            // Fixed-size values the host checks against the room: a play names the play on stage.
             GuestMsg::Subscribe(_)
             | GuestMsg::Bye
             | GuestMsg::Probe
+            | GuestMsg::Love(_)
             | GuestMsg::Press(..)
             | GuestMsg::Answer(..) => Ok(()),
             GuestMsg::Playing(_, p) => check_playing(p),
@@ -179,6 +190,7 @@ impl Message for HostMsg {
             | HostMsg::Knocking
             | HostMsg::Ended
             | HostMsg::Claim { .. }
+            | HostMsg::Loved { .. }
             | HostMsg::Press { .. }
             | HostMsg::Answer { .. } => Ok(()),
             HostMsg::Playing(_, p) => check_playing(p),
@@ -617,6 +629,7 @@ mod tests {
             played: 1,
             effects: Effects {
                 speed: 125,
+                pitch: Some(-3),
                 bass_db: 6,
                 reverb: 0,
             },
@@ -671,6 +684,7 @@ mod tests {
                 id: 3,
                 effects: Effects {
                     speed: *SPEEDS.end(),
+                    pitch: Some(MAX_PITCH as i8),
                     bass_db: MAX_BASS_DB,
                     reverb: MAX_REVERB,
                 },
@@ -694,6 +708,11 @@ mod tests {
                 }),
             ),
             GuestMsg::Playing(SourceId(1), None),
+            GuestMsg::Love(Play::Queued { entry: u32::MAX }),
+            GuestMsg::Love(Play::Live {
+                key: key(1, 2),
+                song: 0xDEAD_BEEF,
+            }),
         ]
     }
 
@@ -735,6 +754,17 @@ mod tests {
                 }),
             ),
             HostMsg::Playing(key(1, 0), None),
+            HostMsg::Loved {
+                by: MemberIdx(2),
+                play: Play::Queued { entry: 3 },
+            },
+            HostMsg::Loved {
+                by: MemberIdx(0),
+                play: Play::Live {
+                    key: key(1, 0),
+                    song: 7,
+                },
+            },
         ]
     }
 
@@ -833,6 +863,7 @@ mod tests {
         }
         let fx = |speed, bass_db, reverb| Effects {
             speed,
+            pitch: None,
             bass_db,
             reverb,
         };
@@ -843,6 +874,14 @@ mod tests {
             fx(u16::MAX, 0, 0),
             fx(100, MAX_BASS_DB + 1, 0),
             fx(100, 0, MAX_REVERB + 1),
+            Effects {
+                pitch: Some(MAX_PITCH as i8 + 1),
+                ..Effects::NONE
+            },
+            Effects {
+                pitch: Some(-(MAX_PITCH as i8) - 1),
+                ..Effects::NONE
+            },
         ] {
             rejected(&GuestMsg::Intent(Intent::SetEffects { id: 1, effects }));
         }
@@ -1031,6 +1070,7 @@ mod tests {
         mutate(|s| s.queue[0].repeat = Repeat::Times(0));
         mutate(|s| s.queue[0].repeat = Repeat::Times(MAX_REPEAT + 1));
         mutate(|s| s.queue[0].effects.speed = *SPEEDS.end() + 1);
+        mutate(|s| s.queue[0].effects.pitch = Some(MAX_PITCH as i8 + 1));
         mutate(|s| s.queue[0].effects.bass_db = MAX_BASS_DB + 1);
         mutate(|s| s.queue[0].effects.reverb = MAX_REVERB + 1);
         mutate(|s| {
@@ -1170,6 +1210,7 @@ mod tests {
                 played: u32::MAX,
                 effects: Effects {
                     speed: *SPEEDS.end(),
+                    pitch: Some(-(MAX_PITCH as i8)),
                     bass_db: MAX_BASS_DB,
                     reverb: MAX_REVERB,
                 },

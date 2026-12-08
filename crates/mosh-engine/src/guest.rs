@@ -7,6 +7,7 @@ use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, Transp
 use iroh::{Endpoint, EndpointAddr};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
+use mosh_core::love::{self, Loves};
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::room::{Profile, Reject, RoomState};
@@ -299,11 +300,14 @@ impl Task<'_> {
         } = self;
         let Connected {
             conn,
+            me,
             mut send,
             mut recv,
             mut dec,
             ..
         } = c;
+        // Who loved my play on stage, so a host cannot show one love twice.
+        let mut heard = Loves::default();
         let end = loop {
             tokio::select! {
                 // Writes stay bounded by `stop`, so a host that withholds stream credit cannot
@@ -350,6 +354,14 @@ impl Task<'_> {
                     }
                     Ok(Some(HostMsg::Playing(key, song))) => {
                         show(playing_tx, &state_tx.borrow(), key, song);
+                    }
+                    Ok(Some(HostMsg::Loved { by, play })) => {
+                        let state = state_tx.borrow();
+                        let shown = playing_tx.borrow();
+                        let song = love::stage_song(&state, &shown);
+                        if let Some(l) = heard.heard(&state, song, me, by, play) {
+                            let _ = events.try_send(RoomEvent::Loved { name: l.name, title: l.title });
+                        }
                     }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     // Full, it is dropped, and the host answers `NoAnswer` when it gives up.
