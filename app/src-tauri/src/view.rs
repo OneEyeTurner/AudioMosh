@@ -64,6 +64,8 @@ pub struct MemberView {
     pub away: bool,
     /// The member's alien, as named options. The UI draws it from these alone.
     pub avatar: Avatar,
+    /// The song on stage is one of this member's favorites.
+    pub loves_current: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -374,6 +376,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                 vote: m.vote.map(Into::into),
                 away: m.is_away(),
                 avatar: m.avatar,
+                loves_current: m.loves_current,
             })
             .collect(),
         queue: s

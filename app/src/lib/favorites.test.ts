@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { favoriteDate, heart, isFavorite, matchingKeys, songKey, stageSong, textKey } from "./favorites.ts";
+import { favoriteDate, heart, isFavorite, loveKey, matchingKeys, songKey, stageSong, textKey } from "./favorites.ts";
 
 const fav = (title, artist, link = null, key = `${title}|${artist}|${link ?? ""}`) => ({
   key,
@@ -82,4 +82,14 @@ test("the heart removes every favorite that is the song, and only those", () => 
 test("a favorite's date is a day, or nothing when unknown", () => {
   assert.equal(favoriteDate(0), "");
   assert.equal(favoriteDate(Date.UTC(2026, 11, 8, 12), "en-US"), "Dec 8, 2026");
+});
+
+test("the room hears once per song whether it is a favorite", () => {
+  const night = stageSong(live(), song("Night Drive", "Mosh Test"), null);
+  assert.equal(loveKey(night, false), "");
+  assert.equal(loveKey(null, true), "");
+  assert.equal(loveKey(night, true), loveKey(stageSong(live(), song("night drive", "MOSH TEST"), null), true));
+  assert.notEqual(loveKey(night, true), loveKey(stageSong(live(), song("Second Wind", "Mosh Test"), null), true));
+  // The same title queued twice is two plays.
+  assert.notEqual(loveKey(stageSong(queued("guest", "a", 1), undefined, null), true), loveKey(stageSong(queued("guest", "a", 2), undefined, null), true));
 });

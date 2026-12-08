@@ -17,7 +17,7 @@ export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
-export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar }
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar; lovesCurrent: boolean }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
@@ -271,6 +271,9 @@ export const favorites = () => call<FavoritesView>("favorites");
 export const addFavorite = (song: { title: string; artist: string; entry: number | null }) =>
   call<FavoriteView[]>("add_favorite", { song });
 export const removeFavorites = (keys: string[]) => call<FavoriteView[]>("remove_favorites", { keys });
+/** Tells the room whether the song on stage is one of my favorites: the song, or null. */
+export const setLovesCurrent = (song: { title: string; artist: string; entry: number | null } | null) =>
+  call<void>("set_loves_current", { song });
 export const getSettings = () => call<SettingsView>("get_settings");
 export const saveSettings = (settings: Settings) => call<Settings>("set_settings", { settings });
 export const resetSettings = () => call<Settings>("reset_settings");
