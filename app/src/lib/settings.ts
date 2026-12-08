@@ -58,6 +58,10 @@ export interface Settings {
   /** Let everyone in the room press Next, Previous and Play/Pause on the players I share while
    * they are on stage. The host and I always may. Off by default. */
   roomControl: boolean;
+  /** A room on macOS reminds me that a Discord screen share with audio would also broadcast
+   * AudioMosh's playback, since AudioMosh cannot tell there whether one is live. Closing the
+   * reminder turns this off. On by default. */
+  discordShareReminder: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -85,6 +89,7 @@ export const DEFAULT_SETTINGS: Settings = {
   chatter: "rare",
   bubbles: true,
   roomControl: false,
+  discordShareReminder: true,
 };
 
 export const MAX_VOLUME = 200;

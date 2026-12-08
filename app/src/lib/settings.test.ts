@@ -87,5 +87,6 @@ test("the defaults match the Rust defaults", () => {
     chatter: "rare",
     bubbles: true,
     roomControl: false,
+    discordShareReminder: true,
   });
 });

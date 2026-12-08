@@ -10,17 +10,32 @@
   import Icon from "./Icon.svelte";
   import KnockCards from "./KnockCards.svelte";
   import InvitePanel from "./InvitePanel.svelte";
+
+  // AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
+  // close the reminder.
+  const banner = $derived(
+    store.os === "macos" ? (store.settingsReady && store.settings.discordShareReminder ? "reminder" : null) : store.discord ? "live" : null,
+  );
+
+  // Closing by keyboard would drop the focus to the page with the button: hand it to the stage
+  // heading first. A click can focus the button too, and must not scroll the room.
+  function closeReminder(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const button = e.currentTarget;
+    if (document.activeElement === button) document.getElementById("stage-title")?.focus({ preventScroll: !button.matches(":focus-visible") });
+    void store.saveSettings({ discordShareReminder: false });
+  }
 </script>
 
 <div class="room">
   <Header />
   <!-- Nothing that comes and goes sits above the cards, so they do not move under a click. -->
   <KnockCards />
-  {#if store.discord}
+  {#if banner}
     <div class="banner" data-testid="discord-banner" role="status">
       <Icon name="warning" />
-      {#if store.os === "macos"}
+      {#if banner === "reminder"}
         <span><b>AudioMosh cannot tell on macOS whether Discord is sharing your screen with audio.</b> If it is, Discord also broadcasts AudioMosh's playback to the call.</span>
+        <button type="button" class="icon-btn close" data-testid="discord-banner-close" aria-label="Close the Discord reminder" onclick={closeReminder}><Icon name="close" /></button>
       {:else}
         <span><b>Discord screen share is live.</b> Discord would also broadcast AudioMosh's playback to the call.</span>
       {/if}
@@ -48,6 +63,7 @@
     background: var(--amber-bg); color: var(--amber-text); border-bottom: 1px solid var(--amber);
   }
   .banner :global(svg) { flex: none; }
+  .close { flex: none; margin: -6px 0 -6px auto; color: inherit; }
   .body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
   .page {
     max-width: 1600px; margin: 0 auto; gap: 16px;
