@@ -117,6 +117,8 @@ class RoomStore {
 
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
+  /** Where Settings opened: at the alien maker from the lobby, or at the top from a gear. */
+  settingsAt = $state<"alien" | null>(null);
 
   /** Files are being dragged over the window. */
   dragging = $state(false);
