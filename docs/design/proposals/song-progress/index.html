@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Song progress: proposals</title>
+<!-- A throwaway prototype for the owner's sign-off. Self-contained: no external requests. The covers
+     are drawn here as SVG. The stage card copies the app's tokens and markup from app.css,
+     StageCard.svelte and StageBar.svelte as of 0.4.0. -->
+<style>
+@property --mood-1 { syntax: "<color>"; inherits: true; initial-value: #8b5cf6; }
+@property --mood-2 { syntax: "<color>"; inherits: true; initial-value: #22d3ee; }
+:root {
+  color-scheme: dark;
+  --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #242a36;
+  --text: #e8eaf0; --muted: #8b93a7;
+  --accent: #8b5cf6; --accent-strong: #7c3aed; --accent-deep: #5b3bd6; --accent-text: #a78bfa;
+  --cyan: #22d3ee; --green: #22c55e; --green-text: #4ade80;
+  --live: linear-gradient(135deg, #8b5cf6, #22d3ee);
+  --live-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(34, 211, 238, 0.12));
+  --focus: #a78bfa; --radius: 14px; --radius-sm: 10px;
+  --mood-1: var(--accent); --mood-2: var(--cyan);
+  transition: --mood-1 2s ease, --mood-2 2s ease;
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f9; --surface: #ffffff; --surface-2: #eef0f6; --border: #d8dce6;
+  --text: #12151c; --muted: #586178;
+  --accent: #7c3aed; --accent-strong: #6d28d9; --accent-deep: #5b3bd6; --accent-text: #6d28d9;
+  --cyan: #0891b2; --green: #16a34a; --green-text: #15753a;
+  --live: linear-gradient(135deg, #7c3aed, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(124, 58, 237, 0.1), rgba(8, 145, 178, 0.08));
+  --focus: #6d28d9;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+.trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.card-title { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); font-weight: 500; white-space: nowrap; }
+.btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }
+.icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--muted); }
+.seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); flex-wrap: wrap; }
+.seg button { min-height: 28px; padding: 0 12px; background: transparent; border: 0; border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap; }
+.seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+.chip-paused { color: var(--text); border-color: var(--muted); }
+.art-paused { opacity: 0.45; filter: grayscale(0.7); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; display: inline-block; }
+.dot.live { background: var(--green); animation: pulse 1.8s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55); } 70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); } 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); } }
+.range { flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
+.range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--border) var(--fill, 50%)); }
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--text); border: 2px solid var(--accent); }
+.range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--border); }
+.range::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+
+/* ---------- the page around the mock ---------- */
+.page { max-width: 1180px; margin: 0 auto; padding: 24px 24px 48px; display: grid; gap: 20px; }
+.intro h1 { font-size: 22px; letter-spacing: -0.01em; }
+.intro p { margin-top: 6px; max-width: 76ch; }
+.controls { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; padding: 14px 16px; }
+.controls .lab { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.controls .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.stagewrap { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+.col { display: grid; gap: 8px; }
+.col > .cap { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
+.col > .cap b { color: var(--text); }
+.wire { padding: 14px 16px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 120px; }
+.wire h2 { font: 600 12px/1 var(--font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.wire ol { display: grid; gap: 2px; max-height: 196px; overflow: auto; }
+.wire li { display: grid; grid-template-columns: 64px 150px 1fr; gap: 10px; }
+.wire li .why { color: var(--muted); }
+.wire li.old { color: var(--muted); }
+.wire li.quiet { display: block; color: var(--muted); font-family: var(--font); }
+.notes { padding: 16px 18px; display: grid; gap: 12px; }
+.notes h2 { font-size: 15px; }
+.notes p, .notes li { max-width: 92ch; }
+.notes ul { list-style: disc; padding-left: 20px; display: grid; gap: 4px; }
+.notes table { border-collapse: collapse; font-size: 13px; }
+.notes th, .notes td { text-align: left; vertical-align: top; padding: 6px 10px; border-top: 1px solid var(--border); }
+.notes th { color: var(--muted); font-weight: 600; }
+.notes code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+/* ---------- the stage card, as StageCard.svelte draws it ---------- */
+.stage { width: var(--card-w, 445px); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); position: relative; }
+.stage[data-state="playing"] { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
+.listen { display: inline-flex; align-items: center; gap: 8px; }
+.listen .lab { font-size: 12px; }
+.mainrow { display: flex; align-items: center; gap: 18px; }
+.who { flex: 1; min-width: 0; }
+.title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-glow { position: relative; flex: none; width: 112px; height: 112px; }
+.art-glow::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: linear-gradient(135deg, var(--mood-1), var(--mood-2)); filter: blur(22px); opacity: 0.55; }
+:root[data-theme="light"] .art-glow::before { opacity: 0.4; }
+.art { position: relative; display: block; width: 112px; height: 112px; border-radius: var(--radius); object-fit: cover; background: var(--surface-2); }
+.owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.owner svg { flex: none; }
+.side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; align-self: flex-start; padding-top: 30px; }
+.state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.state.live { color: var(--green-text); }
+.alien { display: inline-block; vertical-align: -3px; margin-right: 4px; }
+/* StageBars belongs to another session; this is a still stand-in of the idle look. */
+.bars { display: flex; align-items: flex-end; gap: 4px; height: 26px; margin-top: 10px; }
+.bars i { width: 14px; border-radius: 2px; background: linear-gradient(var(--mood-1), var(--mood-2)); opacity: 0.85; }
+.stage[data-state="paused"] .bars i, .stage[data-state="idle"] .bars i { height: 3px !important; opacity: 0.6; }
+
+/* StageBar.svelte */
+.bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); min-height: 41px; position: relative; }
+.kind { flex: none; }
+.kind.live { color: var(--green-text); border-color: var(--green); }
+.kind .dot { width: 6px; height: 6px; }
+.song { flex: 1 1 160px; min-width: 0; font-size: 12px; }
+.end { display: flex; align-items: center; gap: 12px; margin-left: auto; min-width: 0; }
+.vol { display: flex; align-items: center; gap: 6px; width: 150px; min-width: 110px; color: var(--muted); }
+.keys { display: flex; align-items: center; gap: 2px; }
+/* main's queued-track time, kept for the 0.4.0 column */
+.oldtime { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; flex: 1 1 120px; min-width: 0; }
+.oldtrack { flex: 1; min-width: 40px; max-width: 280px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.oldtrack i { display: block; height: 100%; background: var(--live); }
+
+/* ---------- the progress, three ways ---------- */
+/* The fill is a scaled bar, so a frame redraws one layer. Paused: it holds and greys like the
+   Paused chip. Reduced motion: the page moves it once a second, with no easing. */
+.fill { position: absolute; inset: 0; transform-origin: left center; transform: scaleX(var(--f, 0)); background: linear-gradient(90deg, var(--mood-1), var(--mood-2)); border-radius: inherit; }
+.paused .fill { background: var(--muted); }
+.seekable { position: relative; }
+.seekable input[type="range"] { position: absolute; inset: -8px 0; width: 100%; height: calc(100% + 16px); margin: 0; opacity: 0; cursor: pointer; }
+.thumb { position: absolute; top: 50%; left: calc(var(--f, 0) * 100%); width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--text); border: 2px solid var(--accent); opacity: 0; transition: opacity 0.15s; pointer-events: none; }
+.seekable:hover .thumb, .seekable:focus-within .thumb, .seekable.dragging .thumb { opacity: 1; }
+.preview { position: absolute; bottom: 14px; left: calc(var(--p, 0) * 100%); transform: translateX(-50%); padding: 2px 6px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 11px; font-weight: 600; pointer-events: none; display: none; white-space: nowrap; }
+.seekable.dragging .preview { display: block; }
+
+/* A: a thin line under the title, times beneath it */
+.pa { margin-top: 8px; }
+.pa .track { height: 3px; border-radius: 2px; background: var(--border); position: relative; }
+.pa .seekable:hover .track, .pa .seekable.dragging .track { height: 5px; margin-top: -1px; }
+.pa .times { display: flex; justify-content: space-between; margin-top: 3px; font-size: 11px; line-height: 1.2; }
+.pa .bars { margin-top: 6px; }
+
+/* B: a timeline row of its own, elapsed and remaining at its ends */
+.pb { display: grid; grid-template-columns: 40px 1fr 40px; align-items: center; gap: 10px; font-size: 12px; margin-top: -2px; }
+.pb .t:last-child { text-align: right; }
+.pb .track { height: 4px; border-radius: 2px; background: var(--border); position: relative; }
+.pb .seekable:hover .track, .pb .seekable.dragging .track { height: 6px; }
+.pb.quiet .track, .pa.quiet .track { background: repeating-linear-gradient(90deg, var(--border) 0 6px, transparent 6px 10px); }
+.pc-line.quiet { height: 1px; top: -1px; background: repeating-linear-gradient(90deg, var(--muted) 0 6px, var(--surface) 6px 10px); opacity: 0.6; }
+
+/* C: the divider fills, times in the stage bar */
+.pc-line { position: absolute; left: 0; right: 0; top: -1px; height: 2px; border-radius: 1px; overflow: visible; }
+.pc-line .fill { border-radius: 1px; }
+.bar.pc { border-top-color: var(--border); }
+.ctime { font-size: 12px; flex: none; }
+.pc-line.seekable:hover, .pc-line.seekable.dragging { height: 4px; top: -2px; }
+
+/* A queued track's length when the window missed its start, as main shows it */
+.livenote { font-size: 11px; }
+
+.hidden { display: none !important; }
+@media (max-width: 760px) { .controls { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main class="page">
+  <section class="intro">
+    <h1>Song progress: three ways to show it</h1>
+    <p class="muted">Everyone in the room sees how far the song on stage has played. Pick a placement, a source and who you are, then pause, seek, skip or join late to see what each member sees, and what travels on the wire. The prototype is throwaway; the stage card copies the app's 0.4.0 card.</p>
+  </section>
+
+  <section class="card controls" aria-label="Prototype controls">
+    <span class="lab">Placement</span>
+    <div class="row"><div class="seg" data-key="variant">
+      <button data-v="a">A · Thin line</button><button data-v="b">B · Timeline row</button><button data-v="c">C · Divider fills</button><button data-v="all">All three</button>
+    </div></div>
+    <span class="lab">On stage</span>
+    <div class="row"><div class="seg" data-key="source">
+      <button data-v="queued">Queued track</button><button data-v="live">Live share, player with a timeline</button><button data-v="none">Live share, no timeline</button>
+    </div></div>
+    <span class="lab">You are</span>
+    <div class="row"><div class="seg" data-key="viewer">
+      <button data-v="listener">Bo, listening</button><button data-v="owner">Ada, on stage</button>
+    </div>
+    <div class="seg" data-key="compare"><button data-v="on">Beside a 0.4.0 member</button><button data-v="off">Alone</button></div></div>
+    <span class="lab">No timeline</span>
+    <div class="row"><div class="seg" data-key="quiet">
+      <button data-v="none">No bar (pick)</button><button data-v="line">Quiet live line</button>
+    </div></div>
+    <span class="lab">Seek</span>
+    <div class="row"><div class="seg" data-key="seek">
+      <button data-v="off">Display only</button><button data-v="on">Option: Ada drags her own queued track</button>
+    </div></div>
+    <span class="lab">Look</span>
+    <div class="row">
+      <div class="seg" data-key="theme"><button data-v="dark">Dark</button><button data-v="light">Light</button></div>
+      <div class="seg" data-key="motion"><button data-v="full">Full motion</button><button data-v="reduce">Reduced motion</button></div>
+      <div class="seg" data-key="width"><button data-v="narrow">3 columns</button><button data-v="wide">1 column</button></div>
+    </div>
+    <span class="lab">Happens</span>
+    <div class="row">
+      <button class="btn btn-sm" data-act="pause">Ada pauses / plays</button>
+      <button class="btn btn-sm" data-act="seek">Ada seeks to 2:30</button>
+      <button class="btn btn-sm" data-act="next">Next song</button>
+      <button class="btn btn-sm" data-act="late">Bo joins late</button>
+    </div>
+  </section>
+
+  <section class="stagewrap" id="cards" aria-label="Stage cards"></section>
+
+  <section class="card wire" aria-label="What travels">
+    <h2>On the wire</h2>
+    <ol id="log"></ol>
+  </section>
+
+  <section class="card notes">
+    <h2>What each placement costs</h2>
+    <table>
+      <thead><tr><th></th><th>A · Thin line</th><th>B · Timeline row (pick)</th><th>C · Divider fills</th></tr></thead>
+      <tbody>
+        <tr><th>Where</th><td>Under the title and owner, above the stage bars</td><td>Its own row under the art, above the stage bar</td><td>The card's divider is the track; times sit in the stage bar</td></tr>
+        <tr><th>Height</th><td>None: fits beside the 112 px art</td><td>About 18 px more</td><td>None</td></tr>
+        <tr><th>Reads as</th><td>A quiet hint, times small</td><td>A music player: elapsed, a bar, time left</td><td>Very quiet; easy to miss</td></tr>
+        <tr><th>Seek target</th><td>3 px, too thin to drag well</td><td>4 px with a 20 px hit area and a thumb</td><td>2 px along a border, hard to find</td></tr>
+        <tr><th>Narrow card</th><td>Shares the column with the title and bars</td><td>Full card width at every size</td><td>Full width, but times compete with keys and volume</td></tr>
+        <tr><th>No timeline</th><td>Nothing shows</td><td>Nothing shows (or a dashed "live" line, below)</td><td>A plain divider</td></tr>
+      </tbody>
+    </table>
+    <h2>The wire change</h2>
+    <ul>
+      <li>A new type, <code>Progress { at_ms: u32, length_ms: u32, paused: bool }</code>: where the play is and how long it lasts, in the time it takes to play (a queued track's length over its speed), and whether it holds. About 15 bytes a message.</li>
+      <li>New variants at the end of both enums: <code>GuestMsg::Progress(SourceId, Option&lt;Progress&gt;)</code> from the sharer, <code>HostMsg::Progress(StreamKey, Option&lt;Progress&gt;)</code> to members. Nothing else changes, so every message 0.4.0 knows keeps its bytes.</li>
+      <li>The sharer sends one only when the play jumps: a new song, pause, play, a seek, a speed change, or a read more than 1.5 s off where the last one predicts. While a song just plays, nothing is sent: each member moves the bar on its own clock.</li>
+      <li>The host keeps the newest per share with its own receive time and advances it by the time it held it before it forwards it, so a member who joins late, a slow member, and a new host after a hand-off all get the position as of now. One change per share every 2 s, like songs.</li>
+      <li>The control stream is reliable QUIC, so no message drops; a reconnect gets the current progress after <code>Welcome</code>. A bar that reaches the end holds full until the next song's message lands.</li>
+      <li>0.4.0 keeps working: a new build accepts <code>audiomosh/21</code> and <code>audiomosh/20</code> and dials offering both. The handshake picks one per connection, and a connection on <code>/20</code> never carries a <code>Progress</code>. So a 0.4.0 member joins and sees what it sees today, and a 0.4.0 host runs the room without progress.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+// ---------- icons, from Icon.svelte ----------
+const P = {
+  apps: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+  file: "M9 18V5l12-2v13 M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 13a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  heart: "M12 20.3l-1.3-1.2C5.6 14.5 2.5 11.6 2.5 8a4.9 4.9 0 0 1 5-5c1.7 0 3.4.8 4.5 2.1A6 6 0 0 1 16.5 3a4.9 4.9 0 0 1 5 5c0 3.6-3.1 6.5-8.2 11.1z",
+  skip: "M5 5l10 7-10 7z M19 5v14", previous: "M19 5L9 12l10 7z M5 5v14", playPause: "M3 5l8 7-8 7z M15 5v14 M20 5v14",
+  speaker: "M4 9v6h4l5 4V5L8 9z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",
+  sliders: "M4 6h9 M17 6h3 M4 12h3 M11 12h9 M4 18h11 M19 18h1 M15 4v4 M9 10v4 M17 16v4",
+  repeat: "M17 2l4 4-4 4 M3 11V9a3 3 0 0 1 3-3h15 M7 22l-4-4 4-4 M21 13v2a3 3 0 0 1-3 3H3",
+};
+const icon = (n, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+const alien = (c) => `<svg class="alien" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="${c}"/><ellipse cx="5.5" cy="7.5" rx="2" ry="2.4" fill="#fff"/><ellipse cx="10.5" cy="7.5" rx="2" ry="2.4" fill="#fff"/><circle cx="5.8" cy="7.9" r="1" fill="#111"/><circle cx="10.2" cy="7.9" r="1" fill="#111"/></svg>`;
+
+// ---------- covers, drawn here ----------
+function cover(c1, c2, shapes) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs><rect width="128" height="128" fill="url(#g)"/>${shapes}</svg>`;
+  return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+}
+const SONGS = {
+  live: [
+    { title: "Night Drive", artist: "Paper Moons", len: 200000, c: ["#fb7185", "#6d28d9"], art: '<circle cx="86" cy="42" r="18" fill="#fde68a" opacity=".9"/><path d="M0 98 L40 70 L72 92 L104 66 L128 84 V128 H0z" fill="#1e1b4b" opacity=".7"/>' },
+    { title: "Glass Harbor", artist: "Juniper Static", len: 245000, c: ["#2dd4bf", "#1d4ed8"], art: '<rect x="24" y="24" width="80" height="80" rx="40" fill="none" stroke="#e0f2fe" stroke-width="6" opacity=".8"/><rect x="48" y="48" width="32" height="32" rx="16" fill="#e0f2fe" opacity=".8"/>' },
+    { title: "Neon Orchard", artist: "Kite Hours", len: 178000, c: ["#facc15", "#db2777"], art: '<g fill="#111827" opacity=".55"><rect x="18" y="70" width="12" height="40"/><rect x="38" y="50" width="12" height="60"/><rect x="58" y="30" width="12" height="80"/><rect x="78" y="58" width="12" height="52"/><rect x="98" y="40" width="12" height="70"/></g>' },
+  ],
+  queued: [
+    { title: "Sunday Tape", artist: "", len: 168000, file: true },
+    { title: "Low Tide (radio edit)", artist: "", len: 201000, file: true },
+  ],
+  none: [{ title: "Moshwave FM", artist: "Live radio", len: null, c: ["#a3e635", "#0f766e"], art: '<g fill="none" stroke="#ecfccb" stroke-width="5" stroke-linecap="round" opacity=".85"><path d="M40 64a24 24 0 0 1 48 0"/><path d="M26 64a38 38 0 0 1 76 0"/></g><circle cx="64" cy="72" r="8" fill="#ecfccb"/>' }],
+};
+for (const k of ["live", "none"]) for (const s of SONGS[k]) s.cover = cover(s.c[0], s.c[1], s.art);
+
+// ---------- state ----------
+const q = new URLSearchParams(location.search);
+const S = {
+  variant: q.get("variant") || "b", source: q.get("source") || "live", viewer: q.get("viewer") || "listener",
+  compare: q.get("compare") || "off", seek: q.get("seek") || "off", theme: q.get("theme") || "dark",
+  motion: q.get("motion") || "full", width: q.get("width") || "narrow", quiet: q.get("quiet") || "none",
+};
+const freeze = q.has("at") ? Number(q.get("at")) : null; // pins the clock, for screenshots
+const T = { index: 0, at: freeze ?? 72000, since: performance.now(), paused: q.get("paused") === "1", seenStart: q.get("seen") !== "0", dragging: null };
+const song = () => SONGS[S.source][T.index % SONGS[S.source].length];
+function pos(now = performance.now()) {
+  const s = song();
+  if (s.len === null) return null;
+  const p = T.paused || freeze !== null ? T.at : T.at + (now - T.since);
+  return Math.min(p, s.len);
+}
+const clock = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const left = (ms, len) => "\u2212" + clock(Math.max(0, len - Math.floor(ms / 1000) * 1000));
+
+// ---------- the wire log ----------
+const log = [];
+function wire(from, to, what, why, old = false) {
+  const t = new Date();
+  log.unshift({ t: t.toTimeString().slice(0, 8), from, to, what, why, old });
+  if (log.length > 40) log.pop();
+  drawLog();
+}
+function drawLog() {
+  const el = document.getElementById("log");
+  el.innerHTML = log.length
+    ? log.map((l) => `<li class="${l.old ? "old" : ""}"><span>${l.t}</span><span>${l.from} → ${l.to}</span><span>${l.what} <span class="why">${l.why}</span></span></li>`).join("")
+    : `<li class="quiet">Nothing while a song just plays: each member moves the bar on its own clock.</li>`;
+}
+function progressMsg(src, at, why) {
+  const s = song();
+  const key = S.source === "queued" ? "queue" : "src 1";
+  if (s.len === null) {
+    wire("Ada", "host", `Progress(${key}, None)`, why);
+    wire("host", "Bo", `Progress(ada/${key}, None)`, "no bar");
+  } else {
+    const p = `${clock(at)} of ${clock(s.len)}${T.paused ? ", paused" : ""}`;
+    wire("Ada", "host", `Progress(${key}, ${p})`, why);
+    wire("host", "Bo", `Progress(ada/${key}, ${p})`, "aged by the time the host held it");
+  }
+  wire("host", "Cy (0.4.0)", "nothing", "its connection speaks audiomosh/20", true);
+}
+
+// ---------- drawing ----------
+function seg(key) {
+  document.querySelectorAll(`.seg[data-key="${key}"] button`).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === S[key])));
+}
+function canSeek(viewer) { return S.seek === "on" && viewer === "owner" && S.source === "queued"; }
+
+function track(kind, viewer, f, s) {
+  // One progress track; `kind` picks its class. A seekable one carries a range input on top.
+  const seekable = canSeek(viewer);
+  const label = `Seek, ${s.title}`;
+  const input = seekable ? `<input type="range" min="0" max="${s.len}" step="1000" value="${Math.round(f * s.len)}" aria-label="${label}" aria-valuetext="${clock(f * s.len)} of ${clock(s.len)}" data-seek><span class="thumb"></span><span class="preview num"></span>` : "";
+  return `<div class="${kind} ${seekable ? "seekable" : ""}" aria-hidden="${seekable ? "false" : "true"}"><span class="fill"></span>${input}</div>`;
+}
+
+function card(variant, viewer, old) {
+  const s = song();
+  const live = S.source !== "queued";
+  const owner = viewer === "owner";
+  const p = pos();
+  const has = !old && p !== null && s.len !== null;
+  const f = has ? p / s.len : 0;
+  const paused = T.paused && live;
+  const state = paused ? "paused" : "playing";
+  const artist = s.artist ? `<bdi>${s.artist}</bdi> · ` : "";
+  const ownerLine = `<p class="owner muted">${icon(live ? "apps" : "file")}<span class="trunc">${artist}${alien("#22c55e")}<bdi>Ada</bdi>${owner ? " (you)" : ""}</span></p>`;
+  const art = s.cover ? `<div class="art-glow"><img class="art ${paused ? "art-paused" : ""}" src="${s.cover}" alt="" width="112" height="112"></div>` : "";
+  const bars = `<div class="bars" aria-hidden="true">${[14, 22, 9, 18, 26, 12, 20, 8].map((h) => `<i style="height:${h}px"></i>`).join("")}</div>`;
+  const times = has ? { el: clock(p), total: clock(s.len), left: left(p, s.len) } : null;
+
+  let a = "", b = "", cLine = "", cTime = "";
+  if (!old && variant === "a" && has) {
+    a = `<div class="pa ${paused ? "paused" : ""}">${track("track", viewer, f, s)}<div class="times num muted"><span><span class="sr-only">Played </span>${times.el}</span><span><span class="sr-only">of </span>${times.total}</span></div></div>`;
+  }
+  if (!old && variant === "b" && has) {
+    b = `<div class="pb ${paused ? "paused" : ""}"><span class="t num muted"><span class="sr-only">Played </span>${times.el}</span>${track("track", viewer, f, s)}<span class="t num muted" title="Time left"><span class="sr-only">, left </span>${times.left}</span></div>`;
+  }
+  if (!old && variant === "c" && has) {
+    cLine = `<div class="pc-line ${paused ? "paused" : ""} ${canSeek(viewer) ? "seekable" : ""}">${track("pc-line-in", viewer, f, s).replace('class="pc-line-in', 'style="position:absolute;inset:0" class="')}</div>`;
+    cTime = `<span class="ctime num muted"><span class="sr-only">Played </span>${times.el}<span aria-hidden="true"> / </span><span class="sr-only"> of </span>${times.total}</span>`;
+  }
+
+  // A share whose player gives no timeline: nothing, or a quiet dashed line that says Live.
+  if (!old && s.len === null && S.quiet === "line") {
+    if (variant === "a") a = `<div class="pa quiet"><div class="track" aria-hidden="true"></div><div class="times muted"><span>Live, no timeline</span></div></div>`;
+    if (variant === "b") b = `<div class="pb quiet"><span class="t muted">Live</span><div class="track" aria-hidden="true"></div><span class="t"></span></div>`;
+    if (variant === "c") cLine = `<div class="pc-line quiet" aria-hidden="true"></div>`;
+  }
+
+  // main's own queued-track time: elapsed and a bar from when this window saw the start, else the length.
+  let oldTime = "";
+  if (old && !live) {
+    const ms = pos();
+    oldTime = T.seenStart
+      ? `<span class="oldtime num muted"><span>${clock(ms)}</span><span class="oldtrack"><i style="width:${(100 * ms) / s.len}%"></i></span><span>${clock(s.len)}</span></span>`
+      : `<span class="oldtime num muted"><span>${clock(s.len)}</span></span>`;
+  }
+
+  const kindChip = live
+    ? `<span class="chip kind live"><i class="dot live" aria-hidden="true"></i>Live</span>`
+    : `<span class="chip kind">${icon("file", 11)}Queued</span>`;
+  const songChip = live && !owner ? `<span class="song trunc muted">${s.len === null ? "Firefox" : "mpv"} · <bdi>${s.title}</bdi></span>` : "";
+  const keys = live ? `<span class="keys">${owner ? "" : `<button class="icon-btn" aria-label="Previous">${icon("previous", 15)}</button>`}<button class="icon-btn" aria-label="Play or pause">${icon("playPause", 15)}</button><button class="icon-btn" aria-label="Next">${icon("skip", 15)}</button></span>` : "";
+  const vol = owner && live ? "" : `<span class="vol">${icon("speaker")}<input class="range" type="range" value="80" style="--fill:80%" aria-label="Volume"></span>`;
+  const ownerBtns = !live ? (owner ? `<button class="btn btn-sm">${icon("sliders")}Effects</button><button class="btn btn-sm">${icon("repeat")}Loop</button>` : "") + `<button class="btn btn-sm">${icon("skip")}Skip</button>` : "";
+
+  return `<section class="card stage" data-state="${state}" aria-label="Stage">
+    <div class="top"><h2 class="card-title">Stage</h2><span class="listen"><span class="muted lab">Listen</span><span class="seg"><button aria-pressed="true">Stage</button><button>Solo</button><button>Mix</button></span></span></div>
+    <div class="mainrow">${art}
+      <div class="who"><p class="title" title="${s.title}"><bdi>${s.title}</bdi></p>${ownerLine}${a}${bars}</div>
+      <div class="side">${paused ? `<span class="chip chip-paused">Paused</span>` : `<span class="state live num"><i class="dot live"></i>Playing</span>`}<button class="icon-btn" aria-label="Favorite">${icon("heart", 18)}</button></div>
+    </div>
+    ${b}
+    <div class="bar ${variant === "c" ? "pc" : ""}">${cLine}${kindChip}${oldTime}${songChip}${cTime}<span class="end">${keys}${vol}${ownerBtns}</span></div>
+  </section>`;
+}
+
+function draw() {
+  const root = document.documentElement;
+  root.dataset.theme = S.theme;
+  root.dataset.motion = S.motion;
+  root.style.setProperty("--card-w", S.width === "wide" ? "600px" : "445px");
+  const s = song();
+  root.style.setProperty("--mood-1", s.c ? s.c[0] : "var(--accent)");
+  root.style.setProperty("--mood-2", s.c ? s.c[1] : "var(--cyan)");
+  for (const k of ["variant", "source", "viewer", "compare", "seek", "theme", "motion", "width", "quiet"]) seg(k);
+  const variants = S.variant === "all" ? ["a", "b", "c"] : [S.variant];
+  const names = { a: "A · Thin line", b: "B · Timeline row", c: "C · Divider fills" };
+  const who = S.viewer === "owner" ? "Ada, on stage" : "Bo, listening";
+  let html = variants.map((v) => `<div class="col"><span class="cap"><b>${names[v]}</b> · ${who}</span>${card(v, S.viewer, false)}</div>`).join("");
+  if (S.compare === "on") html += `<div class="col"><span class="cap"><b>A 0.4.0 member</b> · Cy, listening</span>${card("b", "listener", true)}</div>`;
+  document.getElementById("cards").innerHTML = html;
+  bindSeek();
+  tick(true);
+}
+
+// The fill moves every frame with full motion and once a second with reduced motion.
+let last = 0;
+function tick(force) {
+  const now = performance.now();
+  const reduce = S.motion === "reduce";
+  if (!force && reduce && now - last < 1000) return;
+  last = now;
+  const s = song();
+  const p = pos(now);
+  if (p !== null && s.len !== null && p >= s.len && !T.paused && freeze === null) return next("the song ended");
+  document.querySelectorAll(".stage").forEach((el, i) => {
+    if (p === null) return;
+    const f = T.dragging ?? p / s.len;
+    el.querySelectorAll(".fill, .thumb").forEach((x) => x.parentElement.style.setProperty("--f", f));
+    el.querySelectorAll(".pa .times span:first-child, .pb .t:first-child").forEach((x) => (x.lastChild.textContent = clock(p)));
+    el.querySelectorAll(".pb .t:last-child").forEach((x) => (x.lastChild.textContent = left(p, s.len)));
+    el.querySelectorAll(".ctime").forEach((x) => (x.childNodes[1].textContent = clock(p)));
+    el.querySelectorAll(".oldtime").forEach((x) => {
+      if (!T.seenStart) return;
+      x.firstChild.textContent = clock(p);
+      x.querySelector(".oldtrack i").style.width = `${(100 * p) / s.len}%`;
+    });
+  });
+}
+function loop() { tick(false); requestAnimationFrame(loop); }
+
+function bindSeek() {
+  document.querySelectorAll("[data-seek]").forEach((input) => {
+    const box = input.parentElement;
+    const len = song().len;
+    const show = () => {
+      const v = Number(input.value);
+      T.dragging = v / len;
+      box.classList.add("dragging");
+      box.style.setProperty("--p", v / len);
+      box.querySelector(".preview").textContent = clock(v);
+      tick(true);
+    };
+    input.addEventListener("input", show);
+    input.addEventListener("change", () => {
+      box.classList.remove("dragging");
+      T.dragging = null;
+      T.at = Number(input.value);
+      T.since = performance.now();
+      progressMsg(S.source, T.at, "Ada dragged the bar");
+      draw();
+    });
+  });
+}
+
+function next(why) {
+  T.index++; T.at = 0; T.since = performance.now(); T.paused = false; T.seenStart = true;
+  progressMsg(S.source, 0, why);
+  draw();
+}
+const actions = {
+  pause() {
+    if (S.source === "queued") { wire("—", "—", "A queued track has no pause key", "only Skip", true); return; }
+    const p = pos();
+    T.at = p ?? 0; T.since = performance.now(); T.paused = !T.paused;
+    if (song().len === null) wire("Ada", "host", "Progress(src 1, None)", "no timeline, nothing to send", true);
+    else progressMsg(S.source, T.at, T.paused ? "the player paused" : "the player plays again");
+    draw();
+  },
+  seek() {
+    if (song().len === null) return;
+    T.at = Math.min(150000, song().len - 1000); T.since = performance.now();
+    progressMsg(S.source, T.at, S.source === "queued" ? "Ada dragged the bar (seek option)" : "a read 1.5 s off the prediction: a seek");
+    draw();
+  },
+  next() { next(S.source === "queued" ? "her next queued track starts" : "a new song"); },
+  late() {
+    T.seenStart = false;
+    const p = pos();
+    if (p === null) wire("host", "Bo", "Welcome, then no Progress", "the share has no timeline");
+    else wire("host", "Bo", `Welcome, then Progress(ada/${S.source === "queued" ? "queue" : "src 1"}, ${clock(p)} of ${clock(song().len)})`, "the host advanced what it holds to now");
+    wire("host", "Cy (0.4.0)", "Welcome only", S.source === "queued" ? "a late 0.4.0 member sees a queued track's length only, as today" : "no progress, as today", true);
+    draw();
+  },
+};
+
+document.querySelectorAll(".seg[data-key]").forEach((g) => g.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const key = g.dataset.key;
+  if (key === "source" && S.source !== b.dataset.v) { T.index = 0; T.at = 0; T.since = performance.now(); T.paused = false; T.seenStart = true; S.source = b.dataset.v; progressMsg(S.source, 0, "a new share takes the stage"); }
+  S[key] = b.dataset.v;
+  draw();
+}));
+document.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => actions[b.dataset.act]()));
+drawLog();
+draw();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
