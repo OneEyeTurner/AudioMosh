@@ -220,9 +220,9 @@
     await click("library-queue-" + dl.id);
     for (let i = 0; i < 50 && (await queueNow()).length === inQueue; i++) await sleep(100);
     await click("library-close");
-    const again = await paste();
+    const pastedAgain = await paste();
     q("queue-panel").scrollIntoView({ block: "center" });
-    await report("LIB_AGAIN queued=" + ((await queueNow()).length - inQueue) + " pasted=" + again);
+    await report("LIB_AGAIN queued=" + ((await queueNow()).length - inQueue) + " pasted=" + pastedAgain);
     await sleep(2500); // verify.sh screenshots the queue after LIB_AGAIN
     // Empty the queue, so nothing holds the saved file, then remove both entries.
     for (let n = 0, e; n < 10 && (e = document.querySelector('[data-testid^="queue-remove-"]')); n++) { e.click(); await sleep(500); }
