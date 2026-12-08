@@ -61,7 +61,7 @@
         <p class="title idle-text">Nothing on stage</p>
         <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
       {/if}
-      <StageBars sounding={playing && !paused} />
+      <StageBars />
     </div>
     <!-- The heart sits under the state, so the title keeps its width. -->
     <div class="side">

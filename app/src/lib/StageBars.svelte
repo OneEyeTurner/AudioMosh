@@ -1,55 +1,34 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { store } from "./store.svelte";
-  import * as api from "./api";
-  import { BARS, IDLE, barHeights, wantLevels } from "./levels";
+  import { stageLevels } from "./levels.svelte";
+  import { BARS, IDLE, barHeights } from "./levels";
   import { STILL, STYLE_LABEL, capsFalling, holdPeaks, nextStyle, wavePath } from "./bars";
 
-  // Whether the stage sounds: it plays and its share is not paused. A paused share may still send
-  // silence, so its bars rest, as on an empty stage.
-  let { sounding }: { sounding: boolean } = $props();
-
-  // The bars follow the stage's band levels, which the backend measures from what this member
-  // hears. It sends them only while the page asks: the stage plays, the window shows, motion is
-  // allowed and Settings does not cover the room.
+  // The bars follow the stage's band levels. `stageLevels` asks the backend for them while the
+  // stage plays, the window shows, motion is allowed and Settings does not cover the room, and
+  // drops each frame that arrives after it stopped asking.
   const root = document.documentElement;
-  let levels = $state<number[] | null>(null);
-  let visible = $state(document.visibilityState === "visible");
   let reduce = $state(root.dataset.motion === "reduce");
-  const want = $derived(wantLevels(sounding, reduce, visible, store.settingsOpen));
   $effect(() => {
-    const onVisible = () => (visible = document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", onVisible);
     // `App` sets the motion on the root from Settings and the system.
     const motion = new MutationObserver(() => (reduce = root.dataset.motion === "reduce"));
     motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
-    let off: (() => void) | undefined;
-    let gone = false;
-    // A frame already on its way when the page stopped asking must not stay up.
-    const show = (l: number[]) => {
-      if (want) levels = l;
-    };
-    void api.onStageLevels(show).then((f) => (gone ? f() : (off = f)));
+    const release = stageLevels.read();
     return () => {
-      gone = true;
-      off?.();
-      document.removeEventListener("visibilitychange", onVisible);
+      release();
       motion.disconnect();
-      void api.setStageLevels(false).catch(() => {});
     };
-  });
-  $effect(() => {
-    // A page that asks again starts the bars at rest, as the backend does.
-    if (!want) levels = null;
-    void api.setStageLevels(want).catch(() => {});
   });
 
+  // Whether the stage sounds: it plays and its share is not paused. A paused share may still send
+  // silence, so its bars rest, as on an empty stage.
+  const sounding = $derived(stageLevels.sounding);
   const style = $derived(store.settings.stageBars);
   const label = $derived(`Bar style: ${STYLE_LABEL[style]}`);
-  const live = $derived(sounding);
   // Reduced motion holds the style's own still frame instead of the calm level every style shares.
   const heights = $derived.by(() => {
-    const h = barHeights(sounding, reduce, levels);
+    const h = barHeights(sounding, reduce, stageLevels.frame?.bands ?? null);
     return h && reduce ? [...STILL[style].heights] : h;
   });
 
@@ -86,7 +65,7 @@
 </script>
 
 <div class="stage-bars">
-  <div class="eq" class:on={live} data-style={style} aria-hidden="true" data-testid="stage-eq">
+  <div class="eq" class:on={sounding} data-style={style} aria-hidden="true" data-testid="stage-eq">
     {#if style === "wave"}
       <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none">
         <defs>
