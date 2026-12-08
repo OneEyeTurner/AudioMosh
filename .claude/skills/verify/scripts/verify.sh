@@ -253,7 +253,7 @@ PY
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot a-room
   local step
-  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_1COL:a-solo-1col MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
+  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_2COL_AUDIO:a-solo-2col-audio SOLO_1COL:a-solo-1col SOLO_1COL_AUDIO:a-solo-1col-audio SOLO_1COL_ROOM:a-solo-1col-room MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
     wait_for 30 has_line "$log" "${step%%:*} " || break
     shot "${step#*:}"
   done
@@ -269,8 +269,12 @@ PY
   grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
-  grep -q '^E2E SOLO width=1100$' "$log" && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
-  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO' "$log" | tr '\n' ' ')"
+  # The window's own width only has to draw the 3-column layout; the zoom brings it to 860 and 640.
+  local w; w=$(sed -n 's/^E2E SOLO width=\([0-9]*\).*/\1/p' "$log")
+  [ "${w:-0}" -ge 1000 ] && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
+  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO(_[12]COL)? ' "$log" | tr '\n' ' ')"
+  grep -q '^E2E SOLO_2COL_AUDIO seen=true$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true$' "$log"
+  check "A the narrow shots scroll to Your audio and In the room" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
   grep -q '^E2E ELECTED_OTHER owner=guest$' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you)$' "$log"
   check "A in Elected the host's vote moves the stage" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
   grep -q '^E2E QUEUE_OTHER owner=guest$' "$log"; check "A in Queue the guest's track takes the stage" $? "$(grep '^E2E QUEUE_OTHER' "$log")"

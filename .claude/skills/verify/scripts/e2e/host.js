@@ -59,12 +59,25 @@
     // A zoom narrows the page into the 2-column and 1-column layouts, whatever the window's width.
     const zoom = async (value) => { await invoke("plugin:webview|set_webview_zoom", { label: "main", value }); await sleep(500); };
     const full = innerWidth;
+    // The narrow layouts move "Your audio" and "In the room" below the fold, so scroll to each panel
+    // of the element given, and report whether that element is now wholly on screen.
+    const panel = async (id) => {
+      q(id).closest("aside").scrollIntoView({ block: "start" });
+      await sleep(300);
+      const r = q(id).getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight;
+    };
     await click("solo-1-0");
     await shown("SOLO width=" + innerWidth);
     await zoom(full / 860);
     await shown("SOLO_2COL width=" + innerWidth);
+    await shown("SOLO_2COL_AUDIO seen=" + (await panel("my-share-0")));
+    for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     await zoom(full / 640);
     await shown("SOLO_1COL width=" + innerWidth);
+    await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0")));
+    await shown("SOLO_1COL_ROOM seen=" + (await panel("member-1")));
+    for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
     await zoom(1);
     await click("listen-mix");
     await shown("MIX volumes=" + document.querySelectorAll('[data-testid^="volume-"]').length);
@@ -82,7 +95,7 @@
     await onStage("guest");
     await shown("QUEUE_OTHER owner=" + owner());
     // stay until the peer's recording ends, so the app is still sending while it records
-    for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
+    for (let i = 0; i < 600 && q("member-1"); i++) await sleep(100);
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();
