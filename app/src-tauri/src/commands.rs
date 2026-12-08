@@ -2,8 +2,8 @@
 //! only as trustworthy as the page it shows.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use mosh_audio::capture::{self, AppMatch, CaptureError, CaptureTarget};
@@ -124,61 +124,92 @@ pub(crate) fn apply_room_control(app: &AppHandle) {
                 .get()
                 .room_control
         };
-        apply_room_control_in(&session, &lock, on).await;
+        // Only a weak hold between tries, so a leave never waits on a room that stays busy.
+        let session = Arc::downgrade(&session);
+        apply_room_control_in(session, &lock, on).await;
     });
 }
 
-/// How often [`apply_room_control_in`] tries a share again while the room's command queue is full,
-/// and how many times it tries to let the room in before it gives up.
-const GRANT_TRIES: u32 = 20;
+/// How long [`keep_trying`] waits before it tries a busy room again.
 const REMOTE_RETRY: Duration = Duration::from_millis(100);
+/// How many times [`keep_trying`] tries to let guests in before it gives up and leaves them out.
+const GRANT_TRIES: u32 = 20;
 
-/// [`apply_room_control`] on a session. `on` is read once no share is starting: a share that is
-/// starting read the setting before it changed. Every live share this member publishes takes it,
+/// [`apply_room_control`] on a session. Every live share this member publishes takes the setting,
 /// as this member published it (`Room::remote`), not as the host lists it: after a host change
-/// the new host's list can lag, and a share missing from it would keep the old choice. A full
-/// command queue takes the change back, so it is tried again while the share lasts (see
-/// [`set_guests`]).
-async fn apply_room_control_in(session: &Session, lock: &Mutex<()>, on: impl FnOnce() -> bool) {
-    let _one_at_a_time = lock.lock().await;
-    let on = on();
-    let room = session.room();
-    let mine = (0..MAX_SOURCES_PER_MEMBER as u8)
-        .map(SourceId)
-        .filter(|&s| s != SourceId::QUEUE && room.remote(s).is_some());
-    for source in mine {
-        let update = || room.update_remote(source, |r| r.guests = on);
-        let gone = || room.remote(source).is_none();
-        if let Err(e) = set_guests(on, REMOTE_RETRY, update, gone).await {
-            eprintln!(
-                "room control: share {} still keeps guests out: {e}",
-                source.0
-            );
+/// the new host's list can lag, and a share missing from it would keep the old choice. Each try
+/// reads the setting under the share lock, so a share that is starting has read it already, and a
+/// newer change, which applies itself, ends this one. A busy room drops a change, so the shares
+/// it dropped are tried again while they last and the session does (see [`keep_trying`]).
+async fn apply_room_control_in(session: Weak<Session>, lock: &Mutex<()>, on: impl Fn() -> bool) {
+    let mut want = None;
+    let mut left: Option<Vec<SourceId>> = None;
+    let step = || {
+        let now = on();
+        if *want.get_or_insert(now) != now {
+            return Try::Done;
         }
+        let Some(session) = session.upgrade() else {
+            return Try::Done;
+        };
+        let room = session.room();
+        let shares = left.get_or_insert_with(|| {
+            (0..MAX_SOURCES_PER_MEMBER as u8)
+                .map(SourceId)
+                .filter(|&s| s != SourceId::QUEUE && room.remote(s).is_some())
+                .collect()
+        });
+        let mut busy = None;
+        shares.retain(|&s| match room.update_remote(s, |r| r.guests = now) {
+            Ok(_) => false,
+            // The share stopped meanwhile: nothing is left to change.
+            Err(_) if room.remote(s).is_none() => false,
+            Err(e) => {
+                busy = Some(e);
+                true
+            }
+        });
+        match busy {
+            None => Try::Done,
+            Some(error) => Try::Busy { grant: now, error },
+        }
+    };
+    if let Err(e) = keep_trying(lock, REMOTE_RETRY, step).await {
+        eprintln!("room control: a share still keeps guests out: {e}");
     }
 }
 
-/// Sets one share's guest choice with `update`, again every `retry` while it fails, until the
-/// share is `gone`. Letting guests in gives up after [`GRANT_TRIES`], which leaves them out.
-/// Keeping them out never gives up: a share must not go on letting guests in after its sharer
-/// said no, and the sharer checks the published choice before a press runs. It ends all the
-/// same, because a queue that stays full ends in a reconnect, and a link that is down keeps the
-/// change and restates it.
-async fn set_guests(
-    on: bool,
+/// One try of [`keep_trying`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Try {
+    /// Nothing is left to change.
+    Done,
+    /// The room dropped a change. `grant` says it would have let guests in.
+    Busy { grant: bool, error: &'static str },
+}
+
+/// Runs `step` under the share lock, again every `retry` while the room is busy, and never holds
+/// the lock between tries, so a stop or a new share does not wait on a busy room. Letting guests
+/// in gives up after [`GRANT_TRIES`], and a dropped change leaves them out. Keeping them out does
+/// not give up: a share must not go on letting guests in after its sharer said no, since the
+/// sharer checks the published choice before a press runs. It ends when the share stops, the
+/// session ends or the setting changes again.
+async fn keep_trying(
+    lock: &Mutex<()>,
     retry: Duration,
-    mut update: impl FnMut() -> Result<bool, &'static str>,
-    gone: impl Fn() -> bool,
+    mut step: impl FnMut() -> Try,
 ) -> Result<(), &'static str> {
-    let mut attempt = 0u32;
+    let mut tries = 0u32;
     loop {
-        attempt = attempt.saturating_add(1);
-        match update() {
-            Ok(_) => return Ok(()),
-            // The share stopped meanwhile: nothing is left to change.
-            Err(_) if gone() => return Ok(()),
-            Err(e) if on && attempt >= GRANT_TRIES => return Err(e),
-            Err(_) => tokio::time::sleep(retry).await,
+        let tried = {
+            let _one_at_a_time = lock.lock().await;
+            step()
+        };
+        tries = tries.saturating_add(1);
+        match tried {
+            Try::Done => return Ok(()),
+            Try::Busy { grant: true, error } if tries >= GRANT_TRIES => return Err(error),
+            Try::Busy { .. } => tokio::time::sleep(retry).await,
         }
     }
 }
@@ -2679,35 +2710,59 @@ mod tests {
         );
     }
 
-    /// A busy room drops a change of a share's guest choice. Turning guests away tries until it
-    /// takes; letting them in gives up after a while and leaves them out.
-    #[tokio::test]
-    async fn keeping_guests_out_never_gives_up_while_letting_them_in_does() {
-        use std::cell::Cell;
-        let busy_for = GRANT_TRIES + 30;
-        let tries = Cell::new(0);
-        let update = || {
-            tries.set(tries.get() + 1);
-            if tries.get() <= busy_for {
-                Err("the room is busy")
-            } else {
-                Ok(true)
-            }
+    /// A busy room drops a change of a share's guest choice. Keeping guests out tries until it
+    /// takes, letting them in gives up, and no try holds the share lock while it waits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keeping_guests_out_never_gives_up_and_never_holds_the_share_lock_while_it_waits() {
+        use std::sync::atomic::AtomicBool;
+        let busy = |grant| Try::Busy {
+            grant,
+            error: "the room is busy",
         };
-        let out = set_guests(false, Duration::ZERO, update, || false).await;
-        assert_eq!((out, tries.get()), (Ok(()), busy_for + 1));
+        let lock = Arc::new(Mutex::new(()));
+        let busy_for = GRANT_TRIES + 30;
+        let mut tries = 0;
+        let out = keep_trying(&lock, Duration::ZERO, || {
+            tries += 1;
+            if tries <= busy_for {
+                busy(false)
+            } else {
+                Try::Done
+            }
+        })
+        .await;
+        assert_eq!((out, tries), (Ok(()), busy_for + 1));
+        let mut tries = 0;
+        let r#in = keep_trying(&lock, Duration::ZERO, || {
+            tries += 1;
+            busy(true)
+        })
+        .await;
+        assert_eq!((r#in, tries), (Err("the room is busy"), GRANT_TRIES));
 
-        tries.set(0);
-        let r#in = set_guests(true, Duration::ZERO, update, || false).await;
-        assert_eq!((r#in, tries.get()), (Err("the room is busy"), GRANT_TRIES));
+        // A room that stays busy: Stop and a new share still get the lock between tries.
+        let stop = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn({
+            let (lock, stop) = (lock.clone(), stop.clone());
+            async move {
+                let step = || match stop.load(Ordering::SeqCst) {
+                    true => Try::Done,
+                    false => busy(false),
+                };
+                keep_trying(&lock, Duration::from_millis(20), step).await
+            }
+        });
+        for _ in 0..5 {
+            let held = tokio::time::timeout(Duration::from_secs(2), lock.lock()).await;
+            assert!(held.is_ok(), "the share lock waited on a busy room");
+            drop(held);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(task.await.unwrap(), Ok(()));
 
-        tries.set(0);
-        let gone = set_guests(false, Duration::ZERO, update, || tries.get() >= 3).await;
-        assert_eq!(
-            (gone, tries.get()),
-            (Ok(()), 3),
-            "a share that stopped needs nothing"
-        );
+        // A session that ended has nothing left to change.
+        apply_room_control_in(Weak::new(), &lock, || false).await;
     }
 
     /// "Let the room control my player" reaches a share as it starts, and a change reaches every
@@ -2750,10 +2805,10 @@ mod tests {
         };
         assert_eq!(room.remote(source).map(|r| r.guests), Some(true));
         assert!(host_says(true).await, "the host lists {:?}", at_host());
-        apply_room_control_in(&session, &lock, || false).await;
+        apply_room_control_in(Arc::downgrade(&session), &lock, || false).await;
         assert_eq!(room.remote(source).map(|r| r.guests), Some(false));
         assert!(host_says(false).await, "the host lists {:?}", at_host());
-        apply_room_control_in(&session, &lock, || true).await;
+        apply_room_control_in(Arc::downgrade(&session), &lock, || true).await;
         assert!(host_says(true).await, "the host lists {:?}", at_host());
         close_room(&state).await;
         host.end().await;
