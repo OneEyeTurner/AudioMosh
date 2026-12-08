@@ -63,12 +63,14 @@ jobs:
           npm test
           node --test ../site/test/join.test.cjs
           npm run build
-      # The show-and-tell check's parser and the proof branch's pruning. They run on Linux runners only.
-      - name: Test the proof scripts
+      # The show-and-tell and PR title checks, the proof branch's pruning and the inflight report. They run
+      # on Linux runners only.
+      - name: Test the proof, title and inflight scripts
         if: runner.os == 'Linux'
         run: |
           node --test .github/scripts/test/show-and-tell.test.cjs .github/scripts/test/proof-keep.test.cjs \
-            .github/scripts/test/proof-publish.test.cjs
+            .github/scripts/test/proof-publish.test.cjs .github/scripts/test/pr-title.test.cjs \
+            .claude/skills/inflight/test/inflight.test.cjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt

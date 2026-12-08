@@ -1,0 +1,37 @@
+name: overlap
+
+# Keeps one sticky comment on each PR, marked <!-- audiomosh-overlap -->, that lists the other open
+# PRs changing the same files, with the shared files, and any clash over the wire's ALPN number. It
+# names PRs by number only. The inflight skill (.claude/skills/inflight) shows the live picture; this
+# comment is the snapshot at each push. See AGENTS.md (Workflow).
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+# A newer push to the same PR replaces the older comment run.
+concurrency:
+  group: overlap-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  overlap:
+    name: overlap
+    # A fork's token cannot comment, and a fork's code must not run with one that can.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # main's wire.rs, for the ALPN number
+      pull-requests: write # the open PRs and their files, and the sticky comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Post the overlap comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INFLIGHT_REPO: ${{ github.repository }}
+          INFLIGHT_PR: ${{ github.event.pull_request.number }}
+        run: node .claude/skills/inflight/scripts/inflight.cjs comment
