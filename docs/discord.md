@@ -25,7 +25,7 @@ Presence needs a Discord application. Until its id is in the code, builds hide t
    pub const DISCORD_APP_ID: &str = "123456789012345678";
    ```
 
-7. Merge that through a PR. The next release shows the setting, and so do dev builds of `main` (Get dev builds in Settings, Updates, once that ships).
+7. Merge that through a PR. The next release shows the setting, and so do dev builds of `main` (Get dev builds in Settings, About, Updates, once that ships).
 
 The app needs nothing else: no secret, no OAuth, no redirect URL. **Rich Presence Invite Image** is optional: Discord shows it when someone sends an invite to join in a chat. `docs/discord-logo.png` works there too.
 
@@ -66,7 +66,7 @@ What Discord gets: the join code alone, which is a `mosh2` ticket with the host'
 
 ### Test Ask to Join by hand
 
-You need two Discord accounts that are friends, on two computers (or one computer and a friend). Use dev builds of `main` on both: AudioMosh with Get dev builds (from main) ticked in Settings, Updates.
+You need two Discord accounts that are friends, on two computers (or one computer and a friend). Use dev builds of `main` on both: AudioMosh with Get dev builds (from main) ticked in Settings, About, Updates.
 
 1. On the host, turn on **Show AudioMosh on my Discord profile** and **Let Discord friends ask to join**, then host a room.
 2. On the friend's Discord, open the host's profile. It shows **Ask to Join**, not **Get AudioMosh**. If it shows the button, Discord ignores the join secret: stop and report it.

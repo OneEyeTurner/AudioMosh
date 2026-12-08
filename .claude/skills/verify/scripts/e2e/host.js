@@ -19,7 +19,7 @@
     document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     await sleep(300);
     await report("SETTINGS_KEYS tab=" + tabNow() + " focus=" + focusNow());
-    // Settings, Updates (in About): "Get dev builds (from main)" off, then on, then off again.
+    // Settings, About, Updates: "Get dev builds (from main)" off, then on, then off again.
     // verify.sh screenshots both states. A debug build never checks, so this touches no feed.
     (await wait("update-settings")).scrollIntoView({ block: "center" });
     const dev = await wait("update-dev");

@@ -25,6 +25,7 @@
       // Only macOS shows the reminder's box, and only once the settings load, so the banner is
       // read after it shows: a page that has not learned its OS yet cannot pass.
       await click("settings-button");
+      await click("settings-tab-discord");
       const box = await wait("settings-discord-reminder");
       const shown = !!q("discord-banner");
       await report("RESTART banner=" + shown + " saved=" + (await saved()) + " checked=" + box.checked);
