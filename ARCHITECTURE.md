@@ -310,7 +310,7 @@ A member can favorite the song on stage with the heart on the stage card: a live
 
 ## Stage controls
 
-The stage card ends in a control bar. `mosh_core::controls::stage_controls(state, me)` derives what the bar may offer from the room state alone, so it is pure and every member computes what the host would enforce. It returns nothing when nothing is on stage, and otherwise:
+The stage card ends in a control bar. `mosh_core::controls::stage_controls(state, me)` derives what the bar may offer from the room state alone, so it is pure and every member computes what the host would enforce. It returns nothing when nothing is on stage, or while an Open-mode queue holds the stage before its owner's queue task publishes it (the card shows nothing on stage for that round trip), and otherwise:
 
 ```rust
 pub struct StageControls {
