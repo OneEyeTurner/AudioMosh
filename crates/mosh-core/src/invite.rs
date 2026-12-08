@@ -19,8 +19,13 @@ use crate::ids::PeerId;
 use crate::room::Reject;
 use crate::wire::valid_name;
 
-/// Invites that still admit new people. Making one more fails with [`InviteError::TooMany`].
+/// Invites that still admit new people, besides those that set `shared_knocks`. Making one more
+/// fails with [`InviteError::TooMany`].
 pub const MAX_LIVE_INVITES: usize = 32;
+/// Live invites that set `shared_knocks`, counted apart: the app makes them for Discord and its
+/// invite panel hides them, so they never take a slot from the links the host makes. One is shown,
+/// and a fresh one replaces it, so two are live for a moment.
+pub const MAX_LIVE_SHARED: usize = 4;
 /// Records kept in all, live or not. The oldest record that no longer admits anyone goes first.
 pub const MAX_INVITE_RECORDS: usize = 64;
 /// Guests waiting for the host at once.
@@ -28,7 +33,7 @@ pub const MAX_KNOCKS: usize = 8;
 /// Guests waiting through any one invite, so a leaked link cannot take every slot.
 pub const MAX_KNOCKS_PER_INVITE: usize = 4;
 // A full table always holds a dead record with no guest waiting, which `Gate::create` prunes.
-const _: () = assert!(MAX_INVITE_RECORDS - MAX_LIVE_INVITES > MAX_KNOCKS);
+const _: () = assert!(MAX_INVITE_RECORDS - MAX_LIVE_INVITES - MAX_LIVE_SHARED > MAX_KNOCKS);
 /// How long a knock waits for the host's answer.
 pub const KNOCK_TIMEOUT_MS: u64 = 120_000;
 /// How long a device the host denied is turned away before it may knock again.
@@ -432,17 +437,24 @@ impl Gate {
         if self.find(&token).is_some() {
             return Err(InviteError::Duplicate);
         }
+        let shared = policy.shared_knocks;
         let live = self
             .records
             .iter()
-            .filter(|r| r.status(now) == InviteStatus::Live)
+            .filter(|r| r.policy.shared_knocks == shared && r.status(now) == InviteStatus::Live)
             .count();
-        if live >= MAX_LIVE_INVITES {
+        if live
+            >= if shared {
+                MAX_LIVE_SHARED
+            } else {
+                MAX_LIVE_INVITES
+            }
+        {
             return Err(InviteError::TooMany);
         }
         if self.records.len() >= MAX_INVITE_RECORDS {
-            // Fewer than MAX_LIVE_INVITES are live, so more than MAX_INVITE_RECORDS -
-            // MAX_LIVE_INVITES are dead, and at most MAX_KNOCKS of those have a guest waiting.
+            // At most MAX_LIVE_INVITES + MAX_LIVE_SHARED are live, so more than MAX_KNOCKS are
+            // dead, and at most MAX_KNOCKS of those have a guest waiting.
             // Records stay in creation order, so the first dead one without a knock is the
             // oldest. A record with a knock stays, so the knock's card never names a missing
             // invite.

@@ -79,7 +79,7 @@ Why a table of random tokens and not tokens derived from the room secret, such a
 
 Today's guarantee is kept: an attacker must guess 128 random bits, and the comparison leaks no timing about the token's bytes.
 
-The table is bounded: at most 32 live invites, and at most 64 records in all. A live invite is never evicted: with 32 live, making another fails, and the app says "32 links are live. Turn one off first." When the table is full, the oldest record that no longer admits anyone and has no guest waiting on it goes. A pruned token is unknown, so its holder gets the generic refusal instead of "expired" or "turned off". Nothing else depends on old records: a member, or a device the host vouched for, rejoins on its key alone, and a pruned record counts as a dead invite (decision 6).
+The table is bounded: at most 32 live invites, and at most 64 records in all. A live invite is never evicted: with 32 live, making another fails, and the app says "32 links are live. Turn one off first." The invites made for Discord (they set `shared_knocks`, and the panel hides them) count apart, at most 4 live, so they never take a slot from the links the host makes. When the table is full, the oldest record that no longer admits anyone and has no guest waiting on it goes. A pruned token is unknown, so its holder gets the generic refusal instead of "expired" or "turned off". Nothing else depends on old records: a member, or a device the host vouched for, rejoins on its key alone, and a pruned record counts as a dead invite (decision 6).
 
 ### 2. Expiry
 
