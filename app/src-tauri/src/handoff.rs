@@ -175,14 +175,10 @@ pub struct Journaled(Journal);
 
 /// Beside the identity key, so two instances that each set `MOSH_IDENTITY` keep their own.
 fn journal_path(app: &AppHandle) -> Option<PathBuf> {
-    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        p.push(format!(".{}", mosh_engine::handoff::JOURNAL_FILE));
-        return Some(p.into());
-    }
-    app.path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join(mosh_engine::handoff::JOURNAL_FILE))
+    crate::files::beside_identity(
+        app.path().app_config_dir(),
+        mosh_engine::handoff::JOURNAL_FILE,
+    )
 }
 
 /// Opens the journal and starts the repair of any mute a crash left behind.

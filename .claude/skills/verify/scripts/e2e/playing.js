@@ -1,7 +1,8 @@
 // The app hosts, shares mpv with "Show what's playing" on, and shows its song on the stage.
 // verify.sh plays two tagged tracks in mpv, silent and into a null sink, and moves mpv to the
 // second track once this script reports SONG1. Once it reports SONG2, verify.sh pauses mpv, and
-// once it reports PAUSED, plays it again. A `mosh join` peer prints every song it hears.
+// once it reports PAUSED, plays it again. A `mosh join --love` peer prints every song it hears and
+// loves each one, so this app, the songs' owner, shows who loved them.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   const text = (id) => q(id)?.textContent.trim() ?? "";
@@ -14,6 +15,16 @@
     const img = await wait("stage-art", 10000);
     for (let i = 0; i < 50 && !(img.complete && img.naturalWidth); i++) await sleep(100);
     return `${img.naturalWidth}x${img.naturalHeight} data=${img.src.startsWith("data:image/jpeg;base64,")}`;
+  }
+  // The text of the first toast of `kind`, without its bidi isolates.
+  async function waitToast(kind, ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const t = document.querySelector(`[data-testid='toast'][data-kind='${kind}']`);
+      if (t) return t.textContent.replace(/[\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+      await sleep(100);
+    }
+    throw new Error(`timeout waiting for a ${kind} toast`);
   }
   const song = async () =>
     `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${text("stage-song")}`;
@@ -67,6 +78,9 @@
     for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
     const saved = (await invoke("favorites")).favorites.map((f) => `${f.title} · ${f.artist}`).join(",");
     await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
+    // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
+    await report("LOVED " + (await waitToast("love", 20000)));
+    await sleep(1500);
     await report("SONG1 " + (await song()));
     await waitText("stage-label", "Second Wind", 30000);
     await report("SONG2 " + (await song()) + " mine=" + text("my-song-0"));

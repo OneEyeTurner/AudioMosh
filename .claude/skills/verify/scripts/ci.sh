@@ -72,13 +72,15 @@ JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
-  "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, and the app favorites one"
+  "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, which loves them, and the app favorites one"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
   "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
+  "A a-maker the alien maker in Settings, opened from the lobby's alien"
+  "A a-aliens eight aliens from Randomize, side by side"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-effects stage card with Nightcore on and the effects panel open"
@@ -90,6 +92,7 @@ SHOTS=(
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-share the share sheet with mpv picked, and the hint to keep the player at full"
+  "D d-loved the toast the app, the song's owner, shows when mosh join loves Night Drive"
   "D d-song2 the stage after mpv moved to its second track"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "D d-favorites Settings listing the favorited song"

@@ -30,13 +30,13 @@ impl Reader for Player {
         Ok(self.0.lock().unwrap().clone().map(|title| Found {
             title,
             artist: "The Artist".into(),
-            art: Some(ArtRef::Bytes(png())),
+            art: Some(ArtRef::File("cover.png".into())),
             paused: self.1.load(Ordering::SeqCst),
         }))
     }
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
         match art {
-            ArtRef::Bytes(b) => Ok(b.clone()),
+            ArtRef::File(_) => Ok(png()),
             _ => Err(PlayingError::Unsupported),
         }
     }

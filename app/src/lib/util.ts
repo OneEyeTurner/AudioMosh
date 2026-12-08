@@ -5,17 +5,6 @@ export const sameKey = (a: KeyView | null | undefined, m: number, s: number) =>
 
 export const keyOf = (m: number, s: number) => `${m}:${s}`;
 
-export function hueOf(peer: string): number {
-  const n = parseInt(peer.slice(0, 8), 16);
-  return Number.isFinite(n) ? n % 360 : 0;
-}
-
-export function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  const letters = words.length > 1 ? [words[0], words[1]] : [words[0] ?? "?"];
-  return letters.map((w) => Array.from(w)[0]).join("").toUpperCase();
-}
-
 /** The reserved source of a member's queued playback. It is not something the member shares. */
 export const QUEUE_SOURCE = 255;
 

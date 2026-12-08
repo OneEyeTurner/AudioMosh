@@ -127,6 +127,7 @@ wait_for() { # wait_for <secs> <command...>: poll until the command succeeds
 }
 has_line() { grep -q "^E2E $2" "$1" 2>/dev/null; } # has_line <log> <prefix>
 has_file() { [ -s "$1" ]; }
+maker_done() { has_line "$1" ALIENS || has_line "$1" MAKER_FAIL; } # maker_done <log>: A's alien steps ended
 
 shot() { # shot <name>: screenshot the app window
   local f=$OUT/$1.png colors
@@ -241,6 +242,9 @@ run_app_hosts() {
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot a-lobby
   wait_for 30 has_line "$log" MOVED_SETTINGS && shot a-moved-settings
+  wait_for 30 has_line "$log" MAKER && shot a-maker
+  # A maker that fails reports MAKER_FAIL and no ALIENS, and the run goes on to host at once.
+  wait_for 30 maker_done "$log" && has_line "$log" ALIENS && shot a-aliens
   wait_for 60 has_file "$SECRET/a.ticket"; check "A app hosted (ticket issued)" $?
   [ -s "$SECRET/a.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/a-join.wav" "$SECRET/a.ticket" /dev/null "$OUT/a-join.err" \
@@ -258,6 +262,14 @@ run_app_hosts() {
   grep -q '^E2E SHARED state=live' "$log"; check "A share is live in the UI" $?
   grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?
+  grep -q '^E2E MAKER stepped=true saved=true focus=avatar-' "$log"
+  check "A the lobby's alien opens the maker, and a step and a swatch save" $? "$(grep '^E2E MAKER' "$log")"
+  grep -q '^E2E ALIENS 8 focus=lobby-alien' "$log"; check "A eight Randomize presses, and closing Settings returns focus to the lobby's alien" $? "$(grep '^E2E ALIENS' "$log")"
+  # The CLI guest has the default alien: lime skin on the night background.
+  grep -q '^E2E ROOM_ALIENS mine=true guest=#a3e635/#1e1b4b' "$log"
+  check "A the member list draws the app's alien as saved and the guest's default alien" $? "$(grep '^E2E ROOM_ALIENS' "$log")"
+  local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
+  [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's alien" $? "$alien"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
   tone "A mosh join heard the app" "$OUT/a-join.wav" 523
 }
@@ -441,9 +453,9 @@ s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 }
 
 # Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
-# "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
-# shows the first song, mpv moves to the second, then pauses and plays again. Then the app turns
-# the switch off.
+# "Show what's playing" on and puts it on stage; `mosh join --love` prints the songs it hears and
+# loves each, which the app shows as a toast. When the app shows the first song, mpv moves to the
+# second, then pauses and plays again. Then the app turns the switch off.
 run_app_shows_playing() {
   local sink=mosh-null
   if [ -z "$CI_MODE" ]; then
@@ -472,9 +484,10 @@ run_app_shows_playing() {
   wait_for 60 has_file "$SECRET/d.ticket"; check "D app hosted (ticket issued)" $?
   [ -s "$SECRET/d.ticket" ] || { kill "$app" "$player" 2>/dev/null; return; }
   launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
-    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120
+    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120 --love
   local peer=$LAUNCHED
   wait_for 30 has_line "$log" APPS && shot d-share
+  wait_for 60 has_line "$log" LOVED && shot d-loved
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
     mpv_ipc "$ipc" '["playlist-next"]'
@@ -518,6 +531,10 @@ run_app_shows_playing() {
   grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
+  grep -q '^E2E LOVED guest loved Night Drive$' "$log"
+  check "D the app, the song's owner, shows that guest loved it" $? "$(grep '^E2E LOVED' "$log")"
+  grep -q '^loved the song on stage$' "$OUT/d-join.err"; check "D mosh join loved the song on stage" $?
+  ! grep -q '" loved "' "$OUT/d-join.err"; check "D the guest that loved hears nothing back" $?
   grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
   python3 -I -c '
 import json, sys

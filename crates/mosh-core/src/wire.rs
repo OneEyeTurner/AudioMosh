@@ -12,11 +12,12 @@ use thiserror::Error;
 use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
+use crate::love::Play;
 use crate::playing::{self, Playing};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/12";
+pub const ALPN: &[u8] = b"audiomosh/13";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -98,6 +99,8 @@ pub enum GuestMsg {
     Probe,
     /// What one of the sender's live shares plays now, or `None` to show nothing.
     Playing(SourceId, Option<Playing>),
+    /// The sender favorited the play on stage. See [`crate::love`].
+    Love(Play),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +124,11 @@ pub enum HostMsg {
     /// What a share plays now, or `None` to show nothing. After `Welcome`, one for each share
     /// that shows something, then one whenever that changes.
     Playing(StreamKey, Option<Playing>),
+    /// Sent only to the owner of `play`: member `by` favorited it. See [`crate::love`].
+    Loved {
+        by: MemberIdx,
+        play: Play,
+    },
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -138,7 +146,8 @@ impl Message for GuestMsg {
             GuestMsg::Subscribe(keys) if keys.len() > MAX_SUBSCRIPTIONS => {
                 Err(WireError::Limit("too many subscriptions"))
             }
-            GuestMsg::Subscribe(_) | GuestMsg::Bye | GuestMsg::Probe => Ok(()),
+            // A play is fixed-size: the host checks it names the play on stage.
+            GuestMsg::Subscribe(_) | GuestMsg::Bye | GuestMsg::Probe | GuestMsg::Love(_) => Ok(()),
             GuestMsg::Playing(_, p) => check_playing(p),
         }
     }
@@ -155,7 +164,8 @@ impl Message for HostMsg {
             | HostMsg::Kicked
             | HostMsg::Knocking
             | HostMsg::Ended
-            | HostMsg::Claim { .. } => Ok(()),
+            | HostMsg::Claim { .. }
+            | HostMsg::Loved { .. } => Ok(()),
             HostMsg::Playing(_, p) => check_playing(p),
         }
     }
@@ -670,6 +680,11 @@ mod tests {
                 }),
             ),
             GuestMsg::Playing(SourceId(1), None),
+            GuestMsg::Love(Play::Queued { entry: u32::MAX }),
+            GuestMsg::Love(Play::Live {
+                key: key(1, 2),
+                song: 0xDEAD_BEEF,
+            }),
         ]
     }
 
@@ -711,6 +726,17 @@ mod tests {
                 }),
             ),
             HostMsg::Playing(key(1, 0), None),
+            HostMsg::Loved {
+                by: MemberIdx(2),
+                play: Play::Queued { entry: 3 },
+            },
+            HostMsg::Loved {
+                by: MemberIdx(0),
+                play: Play::Live {
+                    key: key(1, 0),
+                    song: 7,
+                },
+            },
         ]
     }
 
