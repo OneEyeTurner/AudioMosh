@@ -300,6 +300,9 @@ impl Drop for Hold {
 
 struct Inner {
     entries: Vec<Entry>,
+    /// Counts the changes saved since the app started, so the panel can tell an older list from
+    /// a newer one whatever order they arrive in.
+    generation: u64,
     next_id: u64,
     holds: HashMap<u64, Weak<Hold>>,
 }
@@ -367,6 +370,8 @@ pub struct LibraryView {
     pub can_keep: bool,
     /// What went wrong, once.
     pub notice: Option<String>,
+    /// The changes saved before this list was taken: a list with a lower number is older.
+    pub generation: u64,
 }
 
 impl Shared {
@@ -390,11 +395,25 @@ impl Shared {
                 .map_err(|e| format!("AudioMosh could not save your library: {e}"))?;
         }
         inner.entries = entries;
+        inner.generation += 1;
         Ok(r)
     }
 
     fn played(&self, id: u64, now_ms: u64) {
         let mut inner = self.lock();
+        // A loop starts its entry again every play, as often as once a second for a short clip:
+        // the index is saved and the panel lists again at most once a minute per entry.
+        let recent = inner
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.played_ms);
+        if recent
+            .and_then(|t| now_ms.checked_sub(t))
+            .is_some_and(|ago| ago < PLAYED_EVERY_MS)
+        {
+            return;
+        }
         let r = self.change(&mut inner, |entries| {
             if let Some(e) = entries.iter_mut().find(|e| e.id == id) {
                 e.played_ms = Some(now_ms);
@@ -469,6 +488,7 @@ impl Library {
             dir,
             inner: Mutex::new(Inner {
                 entries,
+                generation: 0,
                 next_id,
                 holds: HashMap::new(),
             }),
@@ -488,13 +508,17 @@ impl Library {
     /// Every entry, the newest first, with each file's size read again. Blocks on the file
     /// system.
     pub fn list(&self) -> LibraryView {
-        let entries = self.0.lock().entries.clone();
+        let (entries, generation) = {
+            let inner = self.0.lock();
+            (inner.entries.clone(), inner.generation)
+        };
         let mut view = LibraryView {
             entries: Vec::with_capacity(entries.len()),
             total_bytes: 0,
             download_bytes: 0,
             can_keep: self.0.dir.is_some(),
             notice: self.take_notice(),
+            generation,
         };
         for e in entries.into_iter().rev() {
             let size = self.0.path_of(&e.source).and_then(|p| regular_size(&p));
@@ -845,6 +869,9 @@ fn sweep(dir: &Path, index: &Path, entries: &[Entry]) {
         }
     }
 }
+
+/// How long after a recorded play another start of the same entry saves nothing.
+const PLAYED_EVERY_MS: u64 = 60_000;
 
 /// A backup bigger than this stops the sweep rather than be read.
 const MAX_BACKUP: u64 = 64 * 1024 * 1024;
@@ -1557,7 +1584,13 @@ pub(crate) mod tests {
         std::fs::write(&wav, silence()).unwrap();
         lib.add_files(vec![wav.display().to_string()], 1).unwrap();
         let mine = lib.list().entries[0].id;
+        let generation = lib.list().generation;
         assert_eq!(lib.remove(&[dl, mine, 999]).unwrap(), 2);
+        assert_eq!(
+            lib.list().generation,
+            generation + 1,
+            "one change, one count"
+        );
         assert!(!d.0.join("library").join("abc.wav").exists());
         assert!(wav.exists(), "a local file is only forgotten");
         assert!(lib.list().entries.is_empty());
@@ -1601,6 +1634,53 @@ pub(crate) mod tests {
         }
         let saved = parse(&std::fs::read_to_string(d.0.join("library.json")).unwrap()).unwrap();
         assert!(saved.entries[0].played_ms.is_some(), "saved too");
+    }
+
+    #[test]
+    fn a_loop_saves_its_last_played_time_at_most_once_a_minute() {
+        let d = dir("played-loop");
+        let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = saves.clone();
+        let lib = Library::open(
+            Some(d.0.join("library.json")),
+            Some(d.0.join("library")),
+            1,
+            true,
+            move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        let id = kept(&lib, &d, "abc.wav", "https://example.com/a.wav", 0);
+        let index = d.0.join("library.json");
+        let before = (
+            saves.load(Ordering::Relaxed),
+            std::fs::read(&index).unwrap(),
+        );
+        let generation = lib.list().generation;
+        lib.0.played(id, 100_000);
+        assert_eq!(lib.list().entries[0].played_ms, Some(100_000));
+        assert_eq!(
+            lib.list().generation,
+            generation + 1,
+            "a saved change counts"
+        );
+        assert_eq!(saves.load(Ordering::Relaxed), before.0 + 1);
+        let saved = std::fs::read(&index).unwrap();
+        assert_ne!(saved, before.1);
+        // Plays of the same entry within the minute change nothing, on disk or in the panel.
+        for t in [101_000, 130_000, 159_999] {
+            lib.0.played(id, t);
+        }
+        assert_eq!(lib.list().entries[0].played_ms, Some(100_000));
+        assert_eq!(saves.load(Ordering::Relaxed), before.0 + 1);
+        assert_eq!(std::fs::read(&index).unwrap(), saved);
+        assert_eq!(lib.list().generation, generation + 1, "nothing changed");
+        // A minute on, or a clock set back, records the time again.
+        lib.0.played(id, 160_000);
+        assert_eq!(lib.list().entries[0].played_ms, Some(160_000));
+        lib.0.played(id, 50_000);
+        assert_eq!(lib.list().entries[0].played_ms, Some(50_000));
+        assert_eq!(saves.load(Ordering::Relaxed), before.0 + 3);
     }
 
     #[test]
