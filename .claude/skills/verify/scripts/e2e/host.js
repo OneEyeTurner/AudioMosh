@@ -8,9 +8,19 @@
     await report("LOBBY");
     // verify.sh screenshots the lobby within 2.5 s of LOBBY, before Settings covers it.
     await sleep(2500);
-    // Settings, Updates: "Get dev builds (from main)" off, then on, then off again. verify.sh
-    // screenshots both states. A debug build never checks, so this touches no feed.
+    // Settings opens on Profile with the focus on its tab. The keyboard reaches About, where
+    // Updates lives: End on the focused tab.
     await click("settings-button");
+    const tabNow = () => document.querySelector('[role=tab][aria-selected=true]')?.dataset.testid;
+    const focusNow = () => document.activeElement?.dataset.testid;
+    await wait("settings-tab-profile");
+    await sleep(300);
+    await report("SETTINGS_OPEN tab=" + tabNow() + " focus=" + focusNow());
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await sleep(300);
+    await report("SETTINGS_KEYS tab=" + tabNow() + " focus=" + focusNow());
+    // Settings, Updates (in About): "Get dev builds (from main)" off, then on, then off again.
+    // verify.sh screenshots both states. A debug build never checks, so this touches no feed.
     (await wait("update-settings")).scrollIntoView({ block: "center" });
     const dev = await wait("update-dev");
     const saved = async () => (await invoke("get_settings")).settings.updateChannel;

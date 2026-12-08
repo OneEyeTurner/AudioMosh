@@ -21,6 +21,7 @@
     await sleep(1500);
     // Settings, Your alien: Lively quips at most once in 2 minutes, Rare once in 5.
     await click("settings-button");
+    await click("settings-tab-profile");
     const lively = await wait("settings-chatter-lively");
     lively.closest("fieldset").scrollIntoView({ block: "center" });
     lively.click();

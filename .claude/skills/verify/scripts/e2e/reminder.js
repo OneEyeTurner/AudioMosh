@@ -46,8 +46,9 @@
     await sleep(2500); // verify.sh screenshots k-closed
 
     await click("settings-button");
+    await click("settings-tab-discord");
     const box = await wait("settings-discord-reminder");
-    box.closest("section").scrollIntoView({ block: "center" });
+    box.closest("[role=tabpanel]").scrollIntoView({ block: "center" });
     await sleep(500); // the shot follows the line at once, so the scroll must paint first
     await report("SETTINGS checked=" + box.checked + " label=" + box.closest("label").querySelector(".setting-label").textContent.trim());
     await sleep(2500); // verify.sh screenshots k-settings

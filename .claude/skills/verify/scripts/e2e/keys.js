@@ -67,6 +67,7 @@
     // Time for verify.sh's screenshot of the keys.
     await sleep(2500);
     await click("settings-button");
+    await click("settings-tab-rooms");
     const consent = await wait("settings-room-control");
     consent.scrollIntoView({ block: "center" });
     await report("CONSENT before=" + consent.checked);
