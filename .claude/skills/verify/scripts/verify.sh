@@ -813,10 +813,10 @@ press_until() {
 }
 
 # Run J: mpv plays the two tracks of D, silent and into the null sink. The app hosts, shares mpv
-# and puts it on stage, and its stage bar offers mpv's keys. A `mosh join` guest presses Next, which
-# the host refuses while the app does not let the room control its player. The app presses Next on
-# its own stage bar, which moves mpv on. Then the app turns on "Let the room control my player" in
-# Settings, and the guest's Previous moves mpv back.
+# and puts it on stage, and its stage bar offers the keys mpv offers. A `mosh join` guest presses
+# Next, which the host refuses while the app does not let the room control its player. The app
+# presses Next on its own stage bar, which moves mpv on, and Previous shows. Then the app turns on
+# "Let the room control my player" in Settings, and the guest's Previous moves mpv back.
 run_app_offers_keys() {
   media_sink J || return
   local sink=$MEDIA_SINK
@@ -858,6 +858,7 @@ run_app_offers_keys() {
     wait_for 5 mpv_is "$ipc" playlist-pos 1
     check "J the app's Next on its stage bar moves mpv to its second track" $? "playlist-pos $(mpv_get "$ipc" playlist-pos)"
   fi
+  wait_for 30 has_line "$log" KEYS2 && shot j-song2
   if wait_for 30 has_line "$log" "CONSENT on="; then
     sleep 1; shot j-settings
     after=$(press_until "$keys" "$OUT/j-join.err" previous Previous Done "$ipc")
@@ -871,8 +872,11 @@ run_app_offers_keys() {
   exec {keys}>&-
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
   check "J app exit 0" "$rc" "exit $rc"
-  grep -q '^E2E KEYS previous,playPause,next roomControl=false$' "$log"
-  check "J the stage bar offers mpv's keys to the sharer, with the room's control off" $? "$(grep '^E2E KEYS' "$log")"
+  # mpv-mpris 1.x offers no Previous on a first track; 0.7 does.
+  grep -qE '^E2E KEYS (previous,)?playPause,next roomControl=false$' "$log"
+  check "J the stage bar offers mpv's Play/Pause and Next to the sharer, with the room's control off" $? "$(grep '^E2E KEYS ' "$log")"
+  grep -q '^E2E KEYS2 previous,playPause,next$' "$log"
+  check "J the stage bar offers Previous too once mpv plays its second track" $? "$(grep '^E2E KEYS2' "$log")"
   grep -q '^E2E PRESSED tick=true status=Next: done\.$' "$log"
   check "J the app's key shows its tick and says it is done" $? "$(grep '^E2E PRESSED' "$log")"
   grep -q '^E2E CONSENT before=false$' "$log" && grep -q '^E2E CONSENT on=true checked=true$' "$log"

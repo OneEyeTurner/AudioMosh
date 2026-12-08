@@ -123,6 +123,7 @@ SHOTS=(
   "I i-beam the tractor beam lifting the app's alien"
   "I i-timeline every song change and every bubble and reaction the room showed, over time, with the measured count"
   "J j-pressed the stage bar right after the app pressed Next on mpv, its key showing the tick"
+  "J j-song2 the stage bar on mpv's second track, now offering Previous, Play/Pause and Next"
   "J j-settings Settings with Let the room control my player turned on, after the host refused the guest's Next"
   "J j-back the stage back on mpv's first track after the guest's Previous"
 )
@@ -145,7 +146,7 @@ gallery() {
     add "$j-lobby.png" "lobby as the app opens"
     case $j in
       i) add "$room.png" "room as the first song change brings a quip" ;;
-      j) add "$room.png" "the stage bar offering mpv's Previous, Play/Pause and Next on the live share, the room's control still off" ;;
+      j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
     for f in "${SHOTS[@]}"; do

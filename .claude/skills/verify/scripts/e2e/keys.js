@@ -1,8 +1,8 @@
 // The app hosts, shares mpv with "Show what's playing" on and puts it on stage. Its stage bar offers
-// mpv's keys, since the sharer may always press them. A `mosh join` guest presses Next while the
-// app does not let the room control its player, and the host refuses it. The app presses Next on
-// its own stage bar, and mpv moves to its second track. Then the app turns on "Let the room
-// control my player" in Settings, and the guest's Previous moves mpv back.
+// the keys mpv offers, since the sharer may always press them. A `mosh join` guest presses Next
+// while the app does not let the room control its player, and the host refuses it. The app presses
+// Next on its own stage bar, mpv moves to its second track, and Previous shows. Then the app turns
+// on "Let the room control my player" in Settings, and the guest's Previous moves mpv back.
 // verify.sh plays the tracks in mpv, silent and into a null sink, writes the guest's keys and takes
 // the screenshots. The TICKET line carries the room secret. verify.sh strips it from stdout before
 // anything is stored.
@@ -58,9 +58,15 @@
       (toasts().length ? " toast=" + toasts().join(" | ") : ""));
     await waitText("stage-label", "Second Wind", 20000);
     await report("SONG2");
+    // mpv-mpris 1.x offers Previous only past the first track, and the sharer reads the keys again
+    // every 3 s. Older builds offer it on every track.
+    for (let i = 0; i < 100 && !q("stage-previous"); i++) await sleep(100);
+    await report("KEYS2 " + keys());
+    // Time for verify.sh's screenshot of the keys.
     await sleep(2500);
     await click("settings-button");
     const consent = await wait("settings-room-control");
+    consent.scrollIntoView({ block: "center" });
     await report("CONSENT before=" + consent.checked);
     consent.click();
     for (let i = 0; i < 50 && !(await roomControl()); i++) await sleep(100);
