@@ -416,7 +416,8 @@ class RoomStore {
     const id = ++this.#toastId;
     // At most four others at once, and the spotlight offer never makes way for them.
     const others = this.toasts.filter((t) => t.kind !== "spotlight");
-    const drop = new Set(others.slice(0, Math.max(0, others.length - 3)).map((t) => t.id));
+    const room = kind === "spotlight" ? 4 : 3;
+    const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
   }
