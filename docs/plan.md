@@ -41,7 +41,8 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P30 | `feat(room): let the room press Next, Previous and Play/Pause` | P15, P23 | `main` | |
 | P31 | `feat(app): media keys on the stage bar` | P30 | `main` after P30 | |
 | P32 | `feat(stage): bars that follow the music` | P24 | `main` | |
-| P33 | `feat(stage): theme the room from the song on stage` | P32 | `main` after P32 | |
+| P33 | `feat(update): one app, with Get dev builds in Settings` | P14 | `main` | |
+| P34 | `feat(stage): theme the room from the song on stage` | P32 | `main` after P32 | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waited. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26), then for effects on queued tracks (P13).
 
@@ -387,7 +388,17 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [x] Live: journey B reads the bar heights while `mosh host` plays 440 Hz, and the gallery shows the stage card. Journey G has `mosh host` play a beat from its queue: the app samples its bars for 10 s, and `beat.py` correlates each bar with its band of the recording, with a chart and a close-up GIF in the gallery. The cloud session ran the proof job itself on a private PipeWire with only a null sink.
 - [x] Perf: 5 to 6 µs per 10 ms block at 48 kHz, about 0.06% of one core, adding 3 to 6 µs to a one-stream mix block of 32 to 35 µs, and nothing while no one shows the bars.
 
-## P33: theme the room from the song on stage
+## P33: one app, with Get dev builds
+
+- [x] Depends on: P14 (updates), the move notice in AudioMosh Dev's last builds, the downgrade check, and the owner's ask on 2026-12-08: "lets make it so that the prod and dev versions can be 'the same client' and I just have a checkbox that lets me pick the dev branch for updates and if I uncheck that toggle I can go back to the last stable prod release."
+- [x] Files: `app/src-tauri/{Cargo.toml,tauri.conf.json,capabilities/default.json,src/{update,settings,links,invites,invite_link,e2e,main}.rs}` (`tauri.dev.conf.json` and `MoveNotice.svelte` go), `app/src/lib/{update.ts,updater.svelte.ts,settings.ts,api.ts,UpdateSettings,UpdateBanner,AboutSettings,Lobby,App}.svelte`, `.github/scripts/{channel-version,check-signing,updater-manifest,publish-dev,test-channels}.sh`, `.github/workflows/{bundle,dev,ci}.yml`, `.claude/skills/verify/**`, `ARCHITECTURE.md` (Updates, Distribution, Settings), `docs/releasing.md`, `README.md`.
+- [x] Change: dev builds are AudioMosh itself. `updateChannel` in `settings.json` picks the endpoint at run time: `latest.json` of the newest release, or `update.json` on the `dev` prerelease. A comparator allows an older version only for a dev build going back to stable, never below its base. `dev/latest.json` and AudioMosh Dev's files stay frozen for its old installs.
+- [ ] Result: the owner ticks the box on a stable install, gets a dev build, unticks it and goes back to stable, on Windows, macOS and Linux.
+- [x] Unit: the comparator (dev to stable only, no older stable, no older dev), the endpoint per channel, the settings round trip, the channel's versions, manifests and publish rules (`test-channels.sh`), the checkbox's labels and the switch in `update.test.ts`.
+- [x] Live: journey A screenshots Settings, Updates with the box off and on.
+- [x] Perf: n/a.
+
+## P34: theme the room from the song on stage
 
 - [ ] Depends on: P32 (the stage bars) and P24 (the song's art).
 - [ ] Files: `app/src/lib/{theme.ts,theme.test.ts,bars.ts,bars.test.ts,album.svelte.ts,StageBars.svelte,StageCard.svelte,appearance.ts,appearance.test.ts,css.test-util.ts,levels.ts,levels.test.ts,settings.ts,settings.test.ts,AppearanceSettings.svelte}`, `app/src/{App.svelte,app.css}`, `app/tsconfig.json`, `app/src-tauri/src/settings.rs`, `downgrade/fixtures/settings.json`, `.claude/skills/verify/**` (journeys D and G, `beat.py`, `verify.sh`, `ci.sh`), `ARCHITECTURE.md` (Stage visualizer, App shell, Settings).

@@ -16,6 +16,8 @@ tauri-plugin-process = "~2.4"
 # Opens the two GitHub pages that `links::open_page` names. The webview gets no opener permission.
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "~2.14"
+# The updater's version comparator takes semver versions.
+semver = "1"
 # Writes invite links to the clipboard from Rust, so a link never passes through the webview. The
 # webview gets no clipboard permission.
 tauri-plugin-clipboard-manager = "2"

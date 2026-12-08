@@ -14,7 +14,6 @@
   import Settings from "./lib/Settings.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
-  import MoveNotice from "./lib/MoveNotice.svelte";
 
   // Appearance follows Settings, and the system where Settings says System.
   const lightQuery = matchMedia("(prefers-color-scheme: light)");
@@ -72,7 +71,6 @@
 </script>
 
 <div class="shell">
-  <MoveNotice />
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>

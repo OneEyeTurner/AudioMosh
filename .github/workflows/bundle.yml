@@ -1,7 +1,8 @@
 name: bundle
 
 # Builds, signs and verifies the installers and updater files of one channel. release.yml calls it
-# for a version tag (AudioMosh), dev.yml for each push to main (AudioMosh Dev). See
+# for a version tag (stable), dev.yml for each push to main (dev builds). Both build the same app,
+# AudioMosh, from tauri.conf.json: only the version and the manifest's name differ. See
 # docs/releasing.md.
 #
 # The build jobs never see the release key. They run npm, Vite and every crate's build script, so
@@ -31,6 +32,9 @@ on:
       tag:
         description: The release the files belong to (vX.Y.Z or dev)
         value: ${{ jobs.prepare.outputs.tag }}
+      manifest:
+        description: The updater manifest the build writes (latest.json or update.json)
+        value: ${{ jobs.prepare.outputs.manifest }}
 
 permissions:
   contents: read
@@ -47,6 +51,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      manifest: ${{ steps.version.outputs.manifest }}
     steps:
       - uses: actions/checkout@v4
       - name: Check the signing secret and the public key
@@ -112,18 +117,12 @@ jobs:
           echo "TAURI_SIGNING_PRIVATE_KEY=$RUNNER_TEMP/throwaway.key" >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
       # The version goes in through a config file, which needs no quoting on any runner's shell.
-      # AudioMosh Dev adds tauri.dev.conf.json: its own name, identifier, data and endpoint.
+      # It is the only difference between the channels' builds: same name, identifier and key.
       - name: Build ${{ env.BUNDLES }}
         shell: bash
         working-directory: app
-        env:
-          CHANNEL: ${{ inputs.channel }}
         run: |
-          if [ "$CHANNEL" = dev ]; then
-            jq --arg v "$VERSION" '. + {version: $v}' src-tauri/tauri.dev.conf.json > src-tauri/build.conf.json
-          else
-            jq -n --arg v "$VERSION" '{version: $v}' > src-tauri/build.conf.json
-          fi
+          jq -n --arg v "$VERSION" '{version: $v}' > src-tauri/build.conf.json
           cat src-tauri/build.conf.json
           npm run tauri build -- --bundles "$BUNDLES" --config src-tauri/build.conf.json
       # linuxdeploy's built-in excludelist keeps libpipewire-0.3 and libasound out of the AppImage.
@@ -158,7 +157,7 @@ jobs:
               name=$(basename "$b"/dmg/*.dmg .dmg)
               cp "$b"/macos/*.app.tar.gz "release/$name.app.tar.gz" ;;
           esac
-          # Download URLs carry the file names, so "AudioMosh Dev_..." becomes "AudioMosh_Dev_...".
+          # Download URLs carry the file names, so a space in one becomes "_".
           for f in release/*; do
             case $f in *' '*) mv "$f" "${f// /_}" ;; esac
           done
@@ -176,6 +175,7 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
+      MANIFEST: ${{ needs.prepare.outputs.manifest }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -201,11 +201,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: .github/scripts/sign-updates.sh dist "$VERSION"
       # Every signature must verify against plugins.updater.pubkey and name this version. A run
-      # that built all three platforms also writes latest.json.
-      - name: Verify the signatures and write latest.json
+      # that built all three platforms also writes the manifest: latest.json or update.json.
+      - name: Verify the signatures and write the manifest
         env:
           PARTIAL: ${{ inputs.os != 'all' && '1' || '' }}
-        run: .github/scripts/updater-manifest.sh dist "$GITHUB_REPOSITORY" "$VERSION" "$TAG"
+        run: .github/scripts/updater-manifest.sh dist "$GITHUB_REPOSITORY" "$VERSION" "$TAG" "$MANIFEST"
       - uses: actions/upload-artifact@v4
         with:
           name: AudioMosh-${{ inputs.channel }}

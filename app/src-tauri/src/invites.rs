@@ -87,8 +87,8 @@ pub fn not_discord(view: &GateView, id: u32, what: &str) -> Res<()> {
 }
 
 /// What goes on the clipboard: the page link, or for Discord a masked link that shows words.
-pub fn link_text(ticket: &RoomTicket, dev: bool, discord: bool) -> String {
-    let link = ticket.page_link(dev);
+pub fn link_text(ticket: &RoomTicket, discord: bool) -> String {
+    let link = ticket.page_link(false);
     match discord {
         // The angle brackets stop Discord from showing a preview of the page.
         true => format!("[Join my AudioMosh room](<{link}>)"),
@@ -519,7 +519,7 @@ async fn copy(
     ticket: &RoomTicket,
     discord: bool,
 ) -> Res<CopiedView> {
-    let text = link_text(ticket, crate::invite_link::is_dev(app), discord);
+    let text = link_text(ticket, discord);
     app.clipboard()
         .write_text(text)
         .map_err(|_| "Could not copy the link to the clipboard.".to_string())?;
@@ -750,10 +750,9 @@ mod tests {
     #[test]
     fn a_link_is_the_page_and_discord_gets_it_masked() {
         let t = ticket();
-        assert_eq!(link_text(&t, false, false), t.page_link(false));
-        assert_eq!(link_text(&t, true, false), t.page_link(true));
+        assert_eq!(link_text(&t, false), t.page_link(false));
         assert_eq!(
-            link_text(&t, false, true),
+            link_text(&t, true),
             format!("[Join my AudioMosh room](<{}>)", t.page_link(false))
         );
     }

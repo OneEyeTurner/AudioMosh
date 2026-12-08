@@ -66,7 +66,7 @@ What Discord gets: the join code alone, which is a `mosh2` ticket with the host'
 
 ### Test Ask to Join by hand
 
-You need two Discord accounts that are friends, on two computers (or one computer and a friend). Use dev builds of `main` on both: AudioMosh with Get dev builds, once that ships. AudioMosh Dev no longer updates.
+You need two Discord accounts that are friends, on two computers (or one computer and a friend). Use dev builds of `main` on both: AudioMosh with Get dev builds (from main) ticked in Settings, Updates.
 
 1. On the host, turn on **Show AudioMosh on my Discord profile** and **Let Discord friends ask to join**, then host a room.
 2. On the friend's Discord, open the host's profile. It shows **Ask to Join**, not **Get AudioMosh**. If it shows the button, Discord ignores the join secret: stop and report it.

@@ -29,7 +29,7 @@ pub const EVENT: &str = "invite://link";
 const LAPSED: &str = "That invite link has lapsed or changed. Open it again from Discord.";
 
 /// The schemes this build opens: `plugins.deep-link.desktop.schemes` in its config, which the
-/// bundler also registers with the OS. AudioMosh has `audiomosh`, AudioMosh Dev `audiomosh-dev`.
+/// bundler also registers with the OS: `audiomosh`, and Discord's scheme for Ask to Join.
 pub fn schemes(plugins: &serde_json::Value) -> Vec<String> {
     let list = &plugins["deep-link"]["desktop"]["schemes"];
     list.as_array()
@@ -326,13 +326,6 @@ fn take_marker(p: &Path) -> bool {
     fresh
 }
 
-/// Whether this build is AudioMosh Dev, whose links open the page with `?dev`.
-pub fn is_dev<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app_schemes(app)
-        .iter()
-        .any(|s| s == mosh_engine::DEV_SCHEME)
-}
-
 fn app_schemes<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     let plugins = serde_json::to_value(&app.config().plugins).unwrap_or_default();
     schemes(&plugins)
@@ -529,13 +522,8 @@ mod tests {
         );
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        // Dev builds are AudioMosh too, so no build registers `audiomosh-dev` any more.
         assert_eq!(schemes(&conf["plugins"]), ["audiomosh", discord.as_str()]);
-        let dev: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.dev.conf.json")).unwrap();
-        assert_eq!(
-            schemes(&dev["plugins"]),
-            ["audiomosh-dev", discord.as_str()]
-        );
     }
 
     #[test]
