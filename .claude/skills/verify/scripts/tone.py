@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""tone.py <wav> <hz>: check that a WAV holds a clean tone at <hz> within 1 Hz.
+"""tone.py <wav> <hz>: check that a WAV holds a clean tone at <hz> within 0.6%.
 
 Prints one line, `freq=... hz min_rms_1s=... purity=... seconds=...`, and exits 0 on a pass, 1 on a fail.
 Reads PCM16 and float32 WAV, which is what `Output::Wav` writes.
+
+The tolerance is what the receiver's drift correction can cause. Each stream's `DriftController`
+resamples by up to 0.5% to steer its queue fill to the target, which moves the tone by up to 0.5%
+(2.2 Hz at 440 Hz). In CI the sender and the WAV writer run on one machine's monotonic clock, so
+there is no clock skew to add. The other 0.1% covers the estimate. A wrong sample rate still fails:
+44.1 kHz audio played at 48 kHz moves 440 Hz to 479 Hz, 8.8% off.
 """
 import struct
 import sys
 
 import numpy as np
 
-TOL_HZ = 1.0
+TOL = 0.006
 
 
 def read_wav(path):
@@ -35,9 +41,8 @@ def read_wav(path):
     return x[: len(x) // ch * ch].reshape(-1, ch)[:, 0], rate
 
 
-def main():
-    path, want = sys.argv[1], float(sys.argv[2])
-    x, rate = read_wav(path)
+def check(x, rate, want):
+    """Returns (ok, freq, min_rms_1s, purity, seconds) for mono samples `x` at `rate`."""
     seconds = len(x) / rate
     # Skip the first second (join, jitter fill) and look at up to 8 s.
     seg = x[rate : rate * 9] if len(x) > rate * 2 else x
@@ -54,9 +59,17 @@ def main():
         freq = (k + 0.5 * (a - c) / (a - 2 * b + c)) * rate / n
         near = abs(np.arange(len(spec)) * rate / n - freq) <= 20
         purity = float(spec[near].sum() / spec.sum())
-        ok = abs(freq - want) <= TOL_HZ and purity > 0.8
+        ok = abs(freq - want) <= TOL * want and purity > 0.8
+    return ok, freq, rms, purity, seconds
+
+
+def main():
+    path, want = sys.argv[1], float(sys.argv[2])
+    x, rate = read_wav(path)
+    ok, freq, rms, purity, seconds = check(x, rate, want)
     print(f"freq={freq:.2f} hz min_rms_1s={rms:.3f} purity={purity:.2f} seconds={seconds:.1f}")
     sys.exit(0 if ok else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
