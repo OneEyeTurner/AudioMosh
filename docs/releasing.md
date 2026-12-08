@@ -44,7 +44,7 @@ A tag with a hyphen, such as `v0.3.0-rc.1`, makes a draft prerelease. Publishing
 
 ## The dev channel
 
-Every push to `main` runs `dev.yml`. It builds AudioMosh version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit, uploads the new files and then `update.json` to the `dev` prerelease, and deletes the last dev build's files. AudioMosh on the dev channel checks `update.json` every 5 minutes, downloads a new build in the background and asks to restart. A newer push cancels a dev build still in progress.
+Every push to `main` runs `dev.yml`. It builds AudioMosh version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit, uploads the new files and then `update.json` to the `dev` prerelease, and deletes the last dev build's files. AudioMosh on the dev channel checks `update.json` every 5 minutes, downloads a new build in the background and asks to restart. A dev build in progress on `main` finishes, and the newest push waiting behind it builds next.
 
 - **Opting in.** A tester installs AudioMosh from the newest release and ticks Get dev builds. The help under the box says dev builds may not join rooms of friends on stable.
 - **Going back.** Unticking the box checks the newest release at once, and the banner offers "Go back to stable X.Y.Z" with the usual restart. It installs a release older than the dev build only in this case, and never below the release the dev build grew from, so a replayed old manifest cannot roll anyone back. Everything a dev build writes loads in that release (`ARCHITECTURE.md`, Persisted files).
