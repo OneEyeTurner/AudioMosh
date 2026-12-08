@@ -12,4 +12,4 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
 | Per-stream volume, listen modes solo and mix | not mapped yet | no |
-| App capture (`app:<name>`, everything) | not mapped yet | no, needs a real app playing into PipeWire |
+| App capture (`app:<name>`, everything) | covered in SKILL.md | partly: run E shares a `pw-play` tone app through `mosh host --publish app:` and checks that its own volume and mute do not change what a friend hears; everything is not run |

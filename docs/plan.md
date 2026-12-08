@@ -336,7 +336,7 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Change: ALPN `audiomosh/10`. A member presses a fixed `MediaAction` on the stage share; the host checks who may, limits the rate and passes it to the sharer alone; the sharer runs it in the share's hand-off task on its matched MPRIS player, only while the share holds the stage, and the answer goes back to the presser alone. The sharer publishes what its player offers and whether guests may press (off by default). `StageControls` gains `next`, `previous` and `play_pause`. The CLI gains `--let-room-press` and `--keys-from-stdin`.
 - [ ] Result: on Linux a member presses Next on the stage card and the sharer's player skips (the app's keys land in P29).
 - [x] Unit: permissions, rate limits, forwarding to the sharer alone, answers to the presser alone, the flood cap, the stage flags against the desk, the press and the hand-off in a model test, MPRIS keys on a private bus, the sharer's own consent check.
-- [x] Live: journey E, `mosh host --publish app:mpv --let-room-press` and `mosh join --keys-from-stdin` pressing Next on mpv through mpv-mpris, in CI's proof job.
+- [x] Live: journey F, `mosh host --publish app:mpv --let-room-press` and `mosh join --keys-from-stdin` pressing Next on mpv through mpv-mpris, in CI's proof job.
 - [x] Perf: n/a, a press is a few bytes, at most one per share per second.
 
 ## P29: media keys on the stage bar
