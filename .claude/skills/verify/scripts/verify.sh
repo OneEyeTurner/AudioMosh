@@ -622,15 +622,8 @@ run_app_shows_playing() {
   local ipc=$MPV_DIR/ipc
   launch_player "$sink" "$ipc" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
   local player=$LAUNCHED
-  # The app's queued track, which takes the stage at the end so the hand-off pauses mpv.
-  python3 - "$OUT/d-track.wav" <<'PY'
-import sys, wave, numpy as np
-x = (0.5 * np.sin(2 * np.pi * 392 * np.arange(48000 * 30) / 48000) * 32767).astype("<i2")
-with wave.open(sys.argv[1], "wb") as w:
-    w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
-PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/playing.js")
-  printf '%s' "${js//__TRACK__/$OUT/d-track.wav}" >"$OUT/d-script.js"
+  printf '%s' "${js//__TRACK__/$OUT/d-media/2/track.flac}" >"$OUT/d-script.js"
   rec_start d
   launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
   local app=$LAUNCHED
