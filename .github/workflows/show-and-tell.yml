@@ -1,0 +1,35 @@
+name: show-and-tell
+
+# Every PR that changes what a user sees or hears declares, in a `## Show and tell` section of its
+# body, the shots that show it, or `none: <reason>`. This job fails a PR whose body does not. It runs
+# again when the body is edited, so fixing the body turns it green without a push. See
+# .github/scripts/show-and-tell.cjs for the rules and AGENTS.md (Workflow) for the bar.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: show-and-tell-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  show-and-tell:
+    name: show-and-tell
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The merge commit and its two parents: the base branch and the PR's head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # The body is read from the event payload by the script, never through an expression or a
+      # shell variable, so it cannot reach a shell.
+      - name: Check the PR body's show and tell
+        run: |
+          # NUL-separated and unquoted, so a path with unusual characters still matches the code rule.
+          git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
+          node .github/scripts/show-and-tell.cjs check "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed.txt"
