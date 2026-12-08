@@ -24,9 +24,9 @@
   </span>
 </label>
 
-<label class="setting">
-  <span class="setting-label">Library limit</span>
-  <select class="input" data-testid="library-cap" value={cap === null ? "" : String(cap)} onchange={(e) => pickCap(e.currentTarget.value)} aria-describedby="library-cap-help">
+<div class="setting">
+  <label class="setting-label" for="settings-library-cap">Library limit</label>
+  <select class="input" id="settings-library-cap" data-testid="library-cap" value={cap === null ? "" : String(cap)} onchange={(e) => pickCap(e.currentTarget.value)} aria-describedby="library-cap-help">
     <option value="">No limit</option>
     {#each CAP_OPTIONS as gb (gb)}<option value={String(gb)}>{gb} GB</option>{/each}
   </select>
@@ -34,7 +34,7 @@
     Past the limit, Library suggests saved downloads to remove. Nothing is deleted without you.
     {#if library.loaded}Saved downloads use <span class="num" data-testid="library-download-bytes">{fmtBytes(library.view.downloadBytes)}</span>.{/if}
   </span>
-</label>
+</div>
 <button type="button" class="btn btn-sm open" data-testid="library-open-from-settings" onclick={() => { store.settingsOpen = false; library.show(); }}>Open Library</button>
 
 <style>

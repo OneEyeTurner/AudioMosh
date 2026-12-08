@@ -44,19 +44,19 @@ export const capBytes = (gb: number) => gb * GB;
 
 const UNITS = ["KB", "MB", "GB", "TB"] as const;
 
-/** A size in B, KB, MB, GB or TB of 1024: one decimal under 10, none above. */
+/** A size in B, KB, MB, GB or TB of 1024: one decimal under 10, none above. A size that would
+ * round to 1024 of one unit reads as 1.0 of the next. */
 export function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const digits = (v: number) => (v < 9.95 ? 1 : 0); // 9.96 reads better as 10 than 10.0
+  const shown = (v: number, unit: number) => (unit < 0 ? Math.round(v) : Number(v.toFixed(digits(v))));
   let v = bytes;
-  let unit = -1;
-  while (v >= 1024 && unit < UNITS.length - 1) {
+  let unit = -1; // bytes
+  while (unit < UNITS.length - 1 && shown(v, unit) >= 1024) {
     v /= 1024;
     unit++;
   }
-  // 9.96 rounds up to 10.0, which reads better as 10.
-  const digits = v < 9.95 ? 1 : 0;
-  return `${v.toFixed(digits)} ${UNITS[unit]}`;
+  return unit < 0 ? `${Math.round(v)} B` : `${v.toFixed(digits(v))} ${UNITS[unit]}`;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

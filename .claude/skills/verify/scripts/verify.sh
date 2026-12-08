@@ -26,7 +26,10 @@ FX=$ROOT/target/debug/examples/effects_proof
 E2E=$HERE/e2e
 DISP=${VERIFY_DISPLAY:-:1}
 # XDG_DATA_HOME keeps the WebKit profile (localStorage) out of the owner's ~/.local/share/dev.audiomosh.desktop.
-APP_ENV=(GDK_BACKEND=x11 "DISPLAY=$DISP" WEBKIT_DISABLE_DMABUF_RENDERER=1 "XDG_DATA_HOME=$OUT/xdg")
+# NO_PROXY keeps C's link to the local server (start_web) off a proxy the shell may name.
+LOOPBACK="127.0.0.1,localhost"
+APP_ENV=(GDK_BACKEND=x11 "DISPLAY=$DISP" WEBKIT_DISABLE_DMABUF_RENDERER=1 "XDG_DATA_HOME=$OUT/xdg"
+  "NO_PROXY=$LOOPBACK${NO_PROXY:+,$NO_PROXY}" "no_proxy=$LOOPBACK${no_proxy:+,$no_proxy}")
 REPORT=$OUT/report.txt
 CI_MODE=${VERIFY_CI:-}
 # The window's size in tauri.conf.json, which is also ci.sh's Xvfb screen, so a recording holds only the window.
@@ -367,16 +370,18 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
 # <dir>.port and one line per request ("GET /name") to <dir>.log, so a check can count downloads.
 start_web() {
   local d=$1
+  rm -f -- "$d.port" "$d.log" # a run before this one left its own
   python3 -I - "$d" "$d.port" "$d.log" <<'PY' &
-import functools, http.server, sys
+import functools, http.server, os, sys
 d, port_file, log = sys.argv[1:4]
 class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         with open(log, "a") as f:
             f.write("%s %s\n" % (self.command, self.path))
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=d))
-with open(port_file, "w") as f:
+with open(port_file + ".tmp", "w") as f:  # renamed whole, so a reader never sees half a port
     f.write(str(srv.server_address[1]))
+os.replace(port_file + ".tmp", port_file)
 srv.serve_forever()
 PY
   PIDS+=($!)

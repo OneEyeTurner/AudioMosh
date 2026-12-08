@@ -24,10 +24,11 @@ class Library {
   adding = $state(false);
   /** Entry ids being removed or queued, so their buttons wait. */
   busy = $state<Record<number, true>>({});
-  /** Whether saved downloads were over the limit at the last list, so a warning shows once per
-   * crossing. */
-  #over = false;
-  #loads = 0;
+  /** Saved downloads' bytes at the last list, so a save that crosses the limit warns once. */
+  #bytes: number | null = null;
+  /** Each list or change is numbered when it starts. The view shows the newest that answered. */
+  #asked = 0;
+  #shown = 0;
 
   /** Listens for changes Rust makes: a saved download, a play, a removal. Returns a function
    * that stops. */
@@ -48,25 +49,33 @@ class Library {
   }
 
   async refresh() {
-    const load = ++this.#loads;
+    const n = ++this.#asked;
     try {
-      const v = await api.libraryList();
-      if (load === this.#loads) this.#show(v);
+      this.#show(n, await api.libraryList());
     } catch (e) {
       console.warn("Library:", errText(e));
     }
   }
 
-  #show(v: LibraryView) {
-    const first = !this.loaded;
+  /** Shows `v`, the answer to call `n`, unless a call that started later answered first. A change
+   * answered late lists again, since a list that started after it may not include it. */
+  #show(n: number, v: LibraryView, change = false) {
+    if (n < this.#shown) {
+      if (change) void this.refresh();
+      return;
+    }
+    this.#shown = n;
     this.view = v;
     this.loaded = true;
     if (v.notice) store.toast(v.notice);
-    const over = this.over;
-    // A save that takes the library past its limit says so once, and never removes anything. A
-    // library already over it at launch waits for the panel to say so.
-    if (over && !this.#over && !first && !this.open) store.toast("Your library is over its limit. Open Library to choose what to remove.", "info");
-    this.#over = over;
+    // Saved downloads growing past the limit say so once, and never remove anything. A library
+    // already over it at launch, or over a limit the user just lowered, waits for the panel.
+    const cap = this.capBytes;
+    const before = this.#bytes;
+    this.#bytes = v.downloadBytes;
+    if (cap !== null && before !== null && before <= cap && v.downloadBytes > cap && !this.open) {
+      store.toast("Your library is over its limit. Open Library to choose what to remove.", "info");
+    }
   }
 
   show() {
@@ -75,6 +84,10 @@ class Library {
   }
 
   async addFiles() {
+    if (this.adding) {
+      store.toast("Still adding the last files. Try again in a moment.", "info");
+      return;
+    }
     let picked: string[] | null;
     try {
       picked = await open({
@@ -98,9 +111,9 @@ class Library {
     }
     this.adding = true;
     try {
+      const n = ++this.#asked;
       const r = await api.libraryAddFiles(paths);
-      this.#loads++;
-      this.#show(r.library);
+      this.#show(n, r.library, true);
       report(r.failed, "files could not be added");
       const added = paths.length - r.failed.length;
       if (added > 0) store.toast(added === 1 ? "Added 1 song to your library." : `Added ${added} songs to your library.`, "info");
@@ -127,9 +140,8 @@ class Library {
   async remove(ids: number[]): Promise<boolean> {
     let ok = false;
     await this.#with(ids, async () => {
-      const v = await api.libraryRemove(ids);
-      this.#loads++;
-      this.#show(v);
+      const n = ++this.#asked;
+      this.#show(n, await api.libraryRemove(ids), true);
       ok = true;
     });
     return ok;

@@ -42,6 +42,12 @@ test("sizes read in human units of 1024", () => {
   assert.equal(fmtBytes(1024 * MB), "1.0 GB");
   assert.equal(fmtBytes(2.25 * 1024 * MB), "2.3 GB");
   assert.equal(fmtBytes(12 * 1024 * MB), "12 GB");
+  // Just under a unit never reads as 1024 of the smaller one.
+  assert.equal(fmtBytes(1023.7), "1.0 KB");
+  assert.equal(fmtBytes(MB - 1), "1.0 MB");
+  assert.equal(fmtBytes(1023.7 * MB), "1.0 GB");
+  assert.equal(fmtBytes(1024 * 1024 * MB - 1), "1.0 TB");
+  assert.equal(fmtBytes(1023.4 * MB), "1023 MB");
   for (const odd of [-5, NaN, Infinity]) assert.equal(fmtBytes(odd), "0 B", String(odd));
 });
 

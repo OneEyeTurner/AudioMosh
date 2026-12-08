@@ -22,7 +22,8 @@
   import Toasts from "./Toasts.svelte";
 
   let dlg: HTMLDialogElement;
-  let heading: HTMLHeadingElement;
+  // Null once the panel closes, which a removal still in flight may outlive.
+  let heading: HTMLHeadingElement | null = null;
   let query = $state("");
   let sortKey = $state<SortKey>("added");
   let sortDir = $state<SortDir>("desc");
@@ -75,11 +76,12 @@
     document.querySelector<HTMLElement>(`[data-testid="library-remove-cancel-${e.id}"]`)?.focus();
   }
   async function remove(e: LibraryEntry) {
+    if (library.busy[e.id]) return; // a second press while the first works
     const done = await library.remove([e.id]);
     if (confirming === e.id) confirming = null;
     await tick();
     // The row's buttons go with it.
-    if (done) heading.focus();
+    if (done) heading?.focus();
     else document.querySelector<HTMLElement>(`[data-testid="library-remove-${e.id}"]`)?.focus();
   }
   async function cancelRemove(e: LibraryEntry) {
@@ -87,12 +89,25 @@
     await tick();
     document.querySelector<HTMLElement>(`[data-testid="library-remove-${e.id}"]`)?.focus();
   }
+  const focusOn = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)?.focus();
+  /** The suggestion replaces the buttons that asked for it, so focus moves to its Delete. */
+  async function suggest(order: Trim) {
+    trim = order;
+    await tick();
+    focusOn("library-trim-confirm");
+  }
+  async function cancelTrim() {
+    const order = trim ?? "oldest";
+    trim = null;
+    await tick();
+    focusOn(`library-trim-${order}`);
+  }
   async function trimNow() {
     if (!suggestion?.entries.length) return;
     if (await library.remove(suggestion.entries.map((e) => e.id))) {
       trim = null;
       await tick();
-      heading.focus();
+      heading?.focus();
     }
   }
   const songs = (n: number) => (n === 1 ? "1 song" : `${n} songs`);
@@ -121,7 +136,8 @@
       <span class="sr-only">Search the library</span>
       <input class="input" type="search" data-testid="library-search" placeholder="Search titles, artists, sources" bind:value={query} autocomplete="off" spellcheck="false" />
     </label>
-    <button type="button" class="btn btn-sm btn-primary" data-testid="library-add" disabled={library.adding} onclick={() => void library.addFiles()}>
+    <!-- Never disabled while it works: a disabled button drops the keyboard focus. -->
+    <button type="button" class="btn btn-sm btn-primary" data-testid="library-add" aria-busy={library.adding} onclick={() => void library.addFiles()}>
       {#if library.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}
     </button>
   </div>
@@ -136,12 +152,12 @@
         </ul>
         <div class="actions">
           <button type="button" class="btn btn-sm btn-danger solid" data-testid="library-trim-confirm" disabled={!suggestion.entries.length} onclick={() => void trimNow()}>Delete {songs(suggestion.entries.length)}</button>
-          <button type="button" class="btn btn-sm" onclick={() => (trim = null)}>Cancel</button>
+          <button type="button" class="btn btn-sm" data-testid="library-trim-cancel" onclick={() => void cancelTrim()}>Cancel</button>
         </div>
       {:else}
         <div class="actions">
-          <button type="button" class="btn btn-sm" data-testid="library-trim-oldest" onclick={() => (trim = "oldest")}>Suggest the oldest</button>
-          <button type="button" class="btn btn-sm" data-testid="library-trim-largest" onclick={() => (trim = "largest")}>Suggest the largest</button>
+          <button type="button" class="btn btn-sm" data-testid="library-trim-oldest" onclick={() => void suggest("oldest")}>Suggest the oldest</button>
+          <button type="button" class="btn btn-sm" data-testid="library-trim-largest" onclick={() => void suggest("largest")}>Suggest the largest</button>
         </div>
       {/if}
     </div>
@@ -190,11 +206,12 @@
                   type="button"
                   class="btn btn-sm"
                   data-testid={`library-queue-${e.id}`}
-                  disabled={!inRoom || e.missing || busy}
+                  disabled={!inRoom || e.missing}
+                  aria-busy={busy}
                   title={!inRoom ? "Join or host a room to queue songs" : e.missing ? "The file is missing" : undefined}
                   aria-label={`Queue ${e.title}`}
                   onclick={() => void library.queue(e)}>Queue</button>
-                <button type="button" class="icon-btn" data-testid={`library-remove-${e.id}`} aria-label={`Remove ${e.title} from your library`} aria-expanded={asks(e) ? confirming === e.id : undefined} title="Remove" disabled={busy} onclick={() => void (confirming === e.id ? cancelRemove(e) : askRemove(e))}><Icon name="trash" /></button>
+                <button type="button" class="icon-btn" data-testid={`library-remove-${e.id}`} aria-label={`Remove ${e.title} from your library`} aria-expanded={asks(e) ? confirming === e.id : undefined} title="Remove" aria-busy={busy} onclick={() => void (confirming === e.id ? cancelRemove(e) : askRemove(e))}><Icon name="trash" /></button>
               </td>
             </tr>
             {#if confirming === e.id}
@@ -202,8 +219,8 @@
                 <td colspan="7">
                   <div class="confirm" role="group" aria-labelledby={`library-q-${e.id}`}>
                     <span id={`library-q-${e.id}`}>{removeQuestion(e)}</span>
-                    <button type="button" class="btn btn-sm btn-danger solid" data-testid={`library-remove-confirm-${e.id}`} disabled={busy} onclick={() => void remove(e)}>Delete</button>
-                    <button type="button" class="btn btn-sm" data-testid={`library-remove-cancel-${e.id}`} disabled={busy} onclick={() => void cancelRemove(e)}>Cancel</button>
+                    <button type="button" class="btn btn-sm btn-danger solid" data-testid={`library-remove-confirm-${e.id}`} aria-busy={busy} onclick={() => void remove(e)}>Delete</button>
+                    <button type="button" class="btn btn-sm" data-testid={`library-remove-cancel-${e.id}`} onclick={() => void cancelRemove(e)}>Cancel</button>
                   </div>
                 </td>
               </tr>
