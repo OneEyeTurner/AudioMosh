@@ -56,13 +56,14 @@
       for (let i = 0; i < 100 && !owner().includes(name); i++) await sleep(100);
       if (!owner().includes(name)) throw new Error(`timeout waiting for ${name} on stage, it reads "${owner()}"`);
     }
-    // The window is 1100 px wide. A zoom narrows the page to the 2-column and 1-column layouts.
+    // A zoom narrows the page into the 2-column and 1-column layouts, whatever the window's width.
     const zoom = async (value) => { await invoke("plugin:webview|set_webview_zoom", { label: "main", value }); await sleep(500); };
+    const full = innerWidth;
     await click("solo-1-0");
     await shown("SOLO width=" + innerWidth);
-    await zoom(1100 / 860);
+    await zoom(full / 860);
     await shown("SOLO_2COL width=" + innerWidth);
-    await zoom(1100 / 640);
+    await zoom(full / 640);
     await shown("SOLO_1COL width=" + innerWidth);
     await zoom(1);
     await click("listen-mix");
