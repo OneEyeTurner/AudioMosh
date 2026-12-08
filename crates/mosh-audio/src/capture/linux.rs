@@ -1,16 +1,20 @@
 //! PipeWire capture.
 //!
-//! Apps: one AudioMosh capture stream that is never autoconnected, plus a link from each
-//! selected app's output ports to its input ports, matched by channel. PipeWire mixes several
-//! apps on the shared input port, and each app keeps playing to its own sink. The link set
-//! follows the registry as apps start and stop. Devices: a plain autoconnected capture stream.
+//! Apps: one AudioMosh capture stream that is never autoconnected, with [`SLOTS`] stereo slots of
+//! input ports, and a link from each selected app's output ports to its own slot, matched by
+//! channel. Each app keeps playing to its own sink. PipeWire applies an app stream's own volume
+//! before its output ports, so the capture callback multiplies each slot by the inverse of its
+//! app's volume, read from the node's `Props`, and mixes the slots. The link set follows the
+//! registry as apps start and stop. Devices: a plain autoconnected stereo capture stream.
 
+use super::gain;
 use super::{AppInfo, CaptureError, CaptureTarget, selected};
 use pipewire as pw;
 use pw::client::ClientChangeMask;
 use pw::link::Link;
 use pw::node::NodeChangeMask;
 use pw::properties::properties;
+use pw::spa::param::ParamType;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
 use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
 use pw::spa::utils::dict::DictRef;
@@ -19,7 +23,7 @@ use pw::types::ObjectType;
 use rtrb::Producer;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -27,6 +31,19 @@ use std::thread::JoinHandle;
 
 pub(crate) const APP_CLASS: &str = "Stream/Output/Audio";
 const SOURCE_CLASS: &str = "Audio/Source";
+
+/// Stereo slots of the app capture stream. Each captured app stream gets one of its own, so its
+/// volume can be undone apart from the others: PipeWire sums every link into an input port, and
+/// no gain after that sum could undo two apps at different volumes.
+const SLOTS: usize = 16;
+/// The last slot. Apps past the first `SHARED` share it at gain 1, so their volume is not undone.
+const SHARED: usize = SLOTS - 1;
+/// Input channels of the app capture stream, `AUX0` to `AUX31`: slot `k` is `AUX(2k)` on the left
+/// and `AUX(2k+1)` on the right.
+const CHANNELS: usize = 2 * SLOTS;
+/// The highest volume PipeWire's audioconvert applies when a stream does not set its own
+/// `channelmix.max-volume`.
+const MAX_VOLUME: f32 = 10.0;
 
 impl From<pw::Error> for CaptureError {
     fn from(e: pw::Error) -> Self {
@@ -39,6 +56,8 @@ enum Chan {
     Fl,
     Fr,
     Mono,
+    /// `AUX0` and up: the capture stream's own input ports.
+    Aux(u32),
     Other,
 }
 
@@ -64,10 +83,137 @@ struct Proc {
     own: bool,
 }
 
+/// An app stream's own volume, from its node's `Props`: what its audioconvert multiplies the
+/// samples by before its output ports. `channels` are in the order of `map`, which holds SPA
+/// channel positions. pipewire-pulse and WirePlumber set `channelVolumes` and `mute` on streams,
+/// and `volume` stays 1 unless the app sets it. audioconvert would apply `softVolumes` instead if
+/// a client set them, which no standard client does on a stream, so they are not read. `min` and
+/// `max` are the stream's `channelmix.min-volume` and `channelmix.max-volume`, which audioconvert
+/// clamps every factor to.
+#[derive(Clone, Debug, PartialEq)]
+struct Volume {
+    volume: f32,
+    mute: bool,
+    channels: Vec<f32>,
+    map: Vec<u32>,
+    min: f32,
+    max: f32,
+}
+
+/// The elements of an array pod of 32-bit children of SPA type `ty`, in native byte order, or
+/// `None` for any other pod. Read straight from the bytes, so a pod of an unexpected shape is
+/// refused rather than handed to a decoder that may panic on it.
+fn array32(pod: &Pod, ty: u32) -> Option<Vec<[u8; 4]>> {
+    let bytes = pod.as_bytes();
+    let word = |at: usize| Some(u32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    // The pod's size and type, then the array body: its children's size and type, and them.
+    let (size, kind) = (word(0)? as usize, word(4)?);
+    if kind != pw::spa::sys::SPA_TYPE_Array || word(8)? != 4 || word(12)? != ty {
+        return None;
+    }
+    Some(
+        bytes
+            .get(16..size.checked_add(8)?)?
+            .as_chunks::<4>()
+            .0
+            .to_vec(),
+    )
+}
+
+/// `channelmix.min-volume` and `channelmix.max-volume` from a `Props` param's `params`, a struct
+/// of names and values.
+fn volume_range(params: &Pod) -> (f32, f32) {
+    let (mut min, mut max) = (0.0, MAX_VOLUME);
+    let Ok(params) = params.as_struct() else {
+        return (min, max);
+    };
+    let mut fields = params.fields();
+    while let (Some(name), Some(value)) = (fields.next(), fields.next()) {
+        let (Ok(Some(name)), Ok(value)) = (name.get_string_raw(), value.get_float()) else {
+            continue;
+        };
+        match name.to_bytes() {
+            b"channelmix.min-volume" => min = value,
+            b"channelmix.max-volume" => max = value,
+            _ => {}
+        }
+    }
+    (min, max)
+}
+
+impl Volume {
+    /// The volume in a `Props` param, or `None` when it carries no volume at all. Only the keys
+    /// it needs are read, each checked for its type.
+    fn parse(pod: &Pod) -> Option<Volume> {
+        use pw::spa::sys::{
+            SPA_PROP_channelMap, SPA_PROP_channelVolumes, SPA_PROP_mute, SPA_PROP_params,
+            SPA_PROP_volume, SPA_TYPE_Float, SPA_TYPE_Id,
+        };
+        let obj = pod.as_object().ok()?;
+        let prop = |key| obj.find_prop(pw::spa::utils::Id(key)).map(|p| p.value());
+        let volume = prop(SPA_PROP_volume).and_then(|v| v.get_float().ok());
+        let mute = prop(SPA_PROP_mute).and_then(|v| v.get_bool().ok());
+        let channels = prop(SPA_PROP_channelVolumes)
+            .and_then(|v| array32(v, SPA_TYPE_Float))
+            .map(|c| c.into_iter().map(f32::from_ne_bytes).collect::<Vec<_>>());
+        if volume.is_none() && mute.is_none() && channels.is_none() {
+            return None;
+        }
+        let map = prop(SPA_PROP_channelMap)
+            .and_then(|v| array32(v, SPA_TYPE_Id))
+            .map(|m| m.into_iter().map(u32::from_ne_bytes).collect())
+            .unwrap_or_default();
+        let (min, max) = prop(SPA_PROP_params).map_or((0.0, MAX_VOLUME), volume_range);
+        Some(Volume {
+            volume: volume.unwrap_or(1.0),
+            mute: mute.unwrap_or(false),
+            channels: channels.unwrap_or_default(),
+            map,
+            min,
+            max,
+        })
+    }
+
+    /// The factor applied to the channel at SPA position `chan`. A mono stream's one channel
+    /// feeds both sides. Without a usable map the volumes go by position, left first.
+    fn factor(&self, chan: u32) -> f32 {
+        let c = &self.channels;
+        if c.len() == self.map.len() {
+            let at = |want| self.map.iter().position(|&m| m == want);
+            if let Some(i) = at(chan).or_else(|| at(pw::spa::sys::SPA_AUDIO_CHANNEL_MONO)) {
+                return c[i];
+            }
+        }
+        match c.len() {
+            0 => 1.0,
+            1 => c[0],
+            _ => c[usize::from(chan == pw::spa::sys::SPA_AUDIO_CHANNEL_FR)],
+        }
+    }
+
+    /// The gains that undo this volume on the left and right of the app's slot. Each factor is
+    /// clamped the way audioconvert clamps it (`fmaxf`, then `fminf`), so a NaN becomes `min`:
+    /// silence by default, as in PipeWire.
+    fn undo(&self) -> (f32, f32) {
+        if self.mute {
+            return (0.0, 0.0);
+        }
+        let clamp = |x: f32| x.max(self.min).min(self.max);
+        let side = |chan| gain::undo(clamp(self.volume) * clamp(self.factor(chan)));
+        (
+            side(pw::spa::sys::SPA_AUDIO_CHANNEL_FL),
+            side(pw::spa::sys::SPA_AUDIO_CHANNEL_FR),
+        )
+    }
+}
+
 /// Mirror of the registry objects capture cares about.
 #[derive(Default)]
 pub(crate) struct Graph {
     streams: BTreeMap<u32, Stream>,
+    /// App streams' own volumes, by node, once their `Props` have arrived. Only a capture
+    /// subscribes to them.
+    volumes: HashMap<u32, Volume>,
     clients: HashMap<u32, Proc>,
     sources: BTreeMap<u32, String>,
     ports: HashMap<u32, Port>,
@@ -113,7 +259,11 @@ impl Graph {
                     Some("FL") => Chan::Fl,
                     Some("FR") => Chan::Fr,
                     Some("MONO") => Chan::Mono,
-                    _ => Chan::Other,
+                    Some(c) => c
+                        .strip_prefix("AUX")
+                        .and_then(|n| n.parse().ok())
+                        .map_or(Chan::Other, Chan::Aux),
+                    None => Chan::Other,
                 };
                 self.ports.insert(
                     id,
@@ -200,8 +350,17 @@ impl Graph {
             .collect()
     }
 
+    /// Records an app stream's `Props`. Returns true when its volume changed.
+    fn props(&mut self, id: u32, pod: &Pod) -> bool {
+        let Some(v) = Volume::parse(pod) else {
+            return false;
+        };
+        self.volumes.insert(id, v.clone()) != Some(v)
+    }
+
     fn remove(&mut self, id: u32) {
         self.streams.remove(&id);
+        self.volumes.remove(&id);
         self.clients.remove(&id);
         self.sources.remove(&id);
         self.ports.remove(&id);
@@ -212,28 +371,110 @@ impl Graph {
     }
 }
 
-/// Output ports of `selected` nodes paired with `own`'s input ports: FL to FL, FR to FR, and a
-/// mono port to both. Other channels (surround) are not captured.
+/// Which stereo slot of the capture stream each captured app stream feeds. An app keeps its slot
+/// while it is captured, so a change of its volume moves only a gain, never a link. A freed slot
+/// goes to the back of the line: a new app takes it only after the other free slots, so it does
+/// not meet the last audio of the app that left. Apps past the free slots share [`SHARED`], and
+/// move to a slot of their own once one is free.
+#[derive(Debug)]
+struct Slots {
+    of: BTreeMap<u32, usize>,
+    free: VecDeque<usize>,
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Slots {
+            of: BTreeMap::new(),
+            free: (0..SHARED).collect(),
+        }
+    }
+}
+
+impl Slots {
+    /// Gives each of `nodes` a slot, keeps the slots of nodes that stay, and frees the rest. New
+    /// and shared nodes take only slots that were free before this call, since a slot freed now
+    /// may still have its old links on the server.
+    fn assign(&mut self, nodes: &[u32]) {
+        let gone: Vec<u32> = self
+            .of
+            .keys()
+            .filter(|n| !nodes.contains(n))
+            .copied()
+            .collect();
+        let freed: Vec<usize> = gone
+            .iter()
+            .map(|n| self.of.remove(n).expect("key came from of"))
+            .filter(|&slot| slot != SHARED)
+            .collect();
+        for &n in nodes {
+            if self.of.get(&n).is_none_or(|&slot| slot == SHARED) {
+                let slot = self.free.pop_front().unwrap_or(SHARED);
+                self.of.insert(n, slot);
+            }
+        }
+        self.free.extend(freed);
+    }
+}
+
+/// The gain of each capture channel. Each app's slot undoes its volume, or passes it at 1 while
+/// its `Props` are unknown, so it is never louder than the app plays. The shared slot is at 1 and
+/// unused slots are at 0.
+fn slot_gains(slots: &Slots, volumes: &HashMap<u32, Volume>) -> [f32; CHANNELS] {
+    let mut gains = [0.0; CHANNELS];
+    for (node, &slot) in &slots.of {
+        let (l, r) = match volumes.get(node) {
+            Some(v) if slot != SHARED => v.undo(),
+            _ => (1.0, 1.0),
+        };
+        gains[2 * slot] = l;
+        gains[2 * slot + 1] = r;
+    }
+    gains
+}
+
+/// The gains of [`slot_gains`], as `f32` bits. The capture thread's loop writes them and the
+/// real-time callback reads them, so neither ever waits.
+struct Gains([AtomicU32; CHANNELS]);
+
+impl Gains {
+    fn new() -> Self {
+        Gains(std::array::from_fn(|_| AtomicU32::new(0)))
+    }
+
+    fn store(&self, gains: &[f32; CHANNELS]) {
+        for (a, g) in self.0.iter().zip(gains) {
+            a.store(g.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn load(&self) -> [f32; CHANNELS] {
+        std::array::from_fn(|i| f32::from_bits(self.0[i].load(Ordering::Relaxed)))
+    }
+}
+
+/// Output ports of the nodes in `slots` paired with the input ports of their slot on `own`: FL to
+/// the slot's left, FR to its right, and a mono port to both. Other channels (surround) are not
+/// captured.
 // shortcut: stereo only, upgrade when a surround app must be downmixed rather than skipped.
-fn wanted_links(g: &Graph, selected: &[u32], own: u32) -> BTreeSet<(u32, u32)> {
-    let input = |chan| {
+fn wanted_links(g: &Graph, slots: &Slots, own: u32) -> BTreeSet<(u32, u32)> {
+    let input = |ch: usize| {
         g.ports
             .iter()
-            .find(|(_, p)| p.node == own && !p.out && p.chan == chan)
+            .find(|(_, p)| p.node == own && !p.out && p.chan == Chan::Aux(ch as u32))
             .map(|(id, _)| *id)
     };
-    let (fl, fr) = (input(Chan::Fl), input(Chan::Fr));
     let mut want = BTreeSet::new();
-    for (&id, p) in g
-        .ports
-        .iter()
-        .filter(|(_, p)| p.out && selected.contains(&p.node))
-    {
+    for (&id, p) in g.ports.iter().filter(|(_, p)| p.out) {
+        let Some(&slot) = slots.of.get(&p.node) else {
+            continue;
+        };
+        let (l, r) = (input(2 * slot), input(2 * slot + 1));
         let dests: &[Option<u32>] = match p.chan {
-            Chan::Fl => &[fl],
-            Chan::Fr => &[fr],
-            Chan::Mono => &[fl, fr],
-            Chan::Other => &[],
+            Chan::Fl => &[l],
+            Chan::Fr => &[r],
+            Chan::Mono => &[l, r],
+            Chan::Aux(_) | Chan::Other => &[],
         };
         want.extend(dests.iter().flatten().map(|&d| (id, d)));
     }
@@ -242,6 +483,8 @@ fn wanted_links(g: &Graph, selected: &[u32], own: u32) -> BTreeSet<(u32, u32)> {
 
 struct State {
     graph: Graph,
+    slots: Slots,
+    gains: Arc<Gains>,
     // Declared before `core`: proxies go before the connection they belong to.
     links: HashMap<(u32, u32), Link>,
     core: pw::core::CoreRc,
@@ -249,16 +492,17 @@ struct State {
 }
 
 impl State {
-    /// Brings the live links in line with the registry. Errors are ignored: the next registry
-    /// event retries.
+    /// Brings the slots, their gains and the live links in line with the registry. The gains go
+    /// first, so a new link never delivers at the gain of the slot's last app. Errors are
+    /// ignored: the next registry event retries.
     fn sync(&mut self) {
         let Some(own) = self.graph.own else { return };
         let apps = self.graph.apps();
-        let want = wanted_links(
-            &self.graph,
-            &selected(&apps, &self.target, self.graph.own_pid),
-            own,
-        );
+        self.slots
+            .assign(&selected(&apps, &self.target, self.graph.own_pid));
+        self.gains
+            .store(&slot_gains(&self.slots, &self.graph.volumes));
+        let want = wanted_links(&self.graph, &self.slots, own);
         let stale: Vec<_> = self
             .links
             .keys()
@@ -394,6 +638,8 @@ impl Conn {
 
 /// What a registry watch feeds: the graph, and a hook run after each change.
 pub(crate) trait Mirror {
+    /// Whether the watch subscribes to each app stream's `Props`, for its volume.
+    const PROPS: bool = false;
     fn graph(&mut self) -> &mut Graph;
     fn changed(&mut self) {}
 }
@@ -405,6 +651,7 @@ impl Mirror for Graph {
 }
 
 impl Mirror for State {
+    const PROPS: bool = true;
     fn graph(&mut self) -> &mut Graph {
         &mut self.graph
     }
@@ -461,11 +708,25 @@ pub(crate) fn watch<S: Mirror + 'static>(
                 } else {
                     registry.bind::<pw::node::Node, _>(g).ok().map(|n| {
                         let feed = on_info(&state, g.id, Graph::node_info);
-                        let l = n.add_listener_local().info(move |i| {
+                        let mut l = n.add_listener_local().info(move |i| {
                             let changed = i.change_mask().contains(NodeChangeMask::PROPS);
                             feed(i.props().filter(|_| changed))
                         });
-                        Box::new((l.register(), n)) as _
+                        if S::PROPS {
+                            let (state, id) = (state.clone(), g.id);
+                            l = l.param(move |_, _, _, _, pod| {
+                                let mut s = state.borrow_mut();
+                                if pod.is_some_and(|pod| s.graph().props(id, pod)) {
+                                    s.changed();
+                                }
+                            });
+                        }
+                        let l = l.register();
+                        if S::PROPS {
+                            // The server sends the current `Props` now, then each change.
+                            n.subscribe_params(&[ParamType::Props]);
+                        }
+                        Box::new((l, n)) as _
                     })
                 };
                 if let Some(kept) = kept {
@@ -545,14 +806,14 @@ pub fn list_input_devices() -> Result<Vec<String>, CaptureError> {
     Ok(names)
 }
 
-fn format_pod() -> Vec<u8> {
+/// Interleaved 48 kHz `f32` with these channel positions.
+fn format_pod(positions: &[u32]) -> Vec<u8> {
     let mut info = AudioInfoRaw::new();
     info.set_format(AudioFormat::F32LE);
     info.set_rate(48_000);
-    info.set_channels(2);
+    info.set_channels(positions.len() as u32);
     let mut position = [0; pw::spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
-    position[0] = pw::spa::sys::SPA_AUDIO_CHANNEL_FL;
-    position[1] = pw::spa::sys::SPA_AUDIO_CHANNEL_FR;
+    position[..positions.len()].copy_from_slice(positions);
     info.set_position(position);
     let obj = Object {
         type_: pw::spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
@@ -568,10 +829,14 @@ fn format_pod() -> Vec<u8> {
 struct Ring {
     producer: Producer<f32>,
     dropped: Arc<AtomicU64>,
+    /// The slot gains of an app capture, which delivers [`CHANNELS`] channels. `None` for a
+    /// device, which delivers stereo.
+    gains: Option<Arc<Gains>>,
 }
 
-/// Real-time callback: no locks, no allocation. When the ring is full the newest samples are
-/// dropped, always in whole stereo frames.
+/// Real-time callback: no locks, no allocation. An app capture's slots are scaled by their gains
+/// and mixed to stereo. When the ring is full the newest samples are dropped, always in whole
+/// stereo frames.
 fn on_process(stream: &pw::stream::Stream, ring: &mut Ring) {
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return;
@@ -583,17 +848,35 @@ fn on_process(stream: &pw::stream::Stream, ring: &mut Ring) {
     let Some(bytes) = data.data() else { return };
     let end = (offset + size).min(bytes.len());
     let bytes = &bytes[offset.min(end)..end];
-    let total = (bytes.len() / 4) & !1;
-    let n = ring.producer.slots().min(total) & !1;
-    if let Ok(chunk) = ring.producer.write_chunk_uninit(n) {
-        chunk.fill_from_iter(
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| f32::from_le_bytes(*b)),
-        );
-    }
+    let samples = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b));
+    let (total, n) = match &ring.gains {
+        None => {
+            let total = (bytes.len() / 4) & !1;
+            let n = ring.producer.slots().min(total) & !1;
+            if let Ok(chunk) = ring.producer.write_chunk_uninit(n) {
+                chunk.fill_from_iter(samples);
+            }
+            (total, n)
+        }
+        Some(gains) => {
+            let gains = gains.load();
+            let frames = bytes.as_chunks::<{ 4 * CHANNELS }>().0;
+            let total = frames.len() * 2;
+            let n = ring.producer.slots().min(total) & !1;
+            if let Ok(chunk) = ring.producer.write_chunk_uninit(n) {
+                chunk.fill_from_iter(frames.iter().flat_map(|f| {
+                    let f = f.as_chunks::<4>().0;
+                    let frame: [f32; CHANNELS] = std::array::from_fn(|i| f32::from_le_bytes(f[i]));
+                    gain::mix_frame(&frame, &gains)
+                }));
+            }
+            (total, n)
+        }
+    };
     if total > n {
         ring.dropped
             .fetch_add((total - n) as u64, Ordering::Relaxed);
@@ -636,9 +919,14 @@ fn run(
         }
         _ => false,
     };
+    let gains = Arc::new(Gains::new());
     let stream = pw::stream::StreamBox::new(core, "audiomosh-capture", props)?;
     let _listener = stream
-        .add_local_listener_with_user_data(Ring { producer, dropped })
+        .add_local_listener_with_user_data(Ring {
+            producer,
+            dropped,
+            gains: (!device).then(|| gains.clone()),
+        })
         .process(on_process)
         .register()?;
     // Its own listener, so the real-time callback's data is never shared with this one.
@@ -654,7 +942,17 @@ fn run(
             }
         })
         .register()?;
-    let pod = format_pod();
+    let positions: Vec<u32> = if device {
+        vec![
+            pw::spa::sys::SPA_AUDIO_CHANNEL_FL,
+            pw::spa::sys::SPA_AUDIO_CHANNEL_FR,
+        ]
+    } else {
+        (0..CHANNELS as u32)
+            .map(|i| pw::spa::sys::SPA_AUDIO_CHANNEL_AUX0 + i)
+            .collect()
+    };
+    let pod = format_pod(&positions);
     let mut params = [Pod::from_bytes(&pod).expect("format_pod builds a valid pod")];
     let mut flags = pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS;
     if device {
@@ -670,6 +968,8 @@ fn run(
     };
     let state = Rc::new(RefCell::new(State {
         graph,
+        slots: Slots::default(),
+        gains,
         links: HashMap::new(),
         core: core.clone(),
         target,
@@ -767,22 +1067,295 @@ mod tests {
         assert!(!connection_lost(pw::core::PW_ID_CORE, -libc::ENOENT));
     }
 
+    fn slots(nodes: &[u32]) -> Slots {
+        let mut s = Slots::default();
+        s.assign(nodes);
+        s
+    }
+
     #[test]
     fn links_match_channels_and_mono_feeds_both() {
-        // own node 9 has inputs 90 (FL) and 91 (FR); app 1 is stereo, app 2 is mono, app 3 unselected.
+        // own node 9 has inputs 90 to 93 (AUX0 to AUX3); app 1 is stereo, app 2 is mono, app 3
+        // unselected.
         let g = graph(&[
-            (90, 9, false, Chan::Fl),
-            (91, 9, false, Chan::Fr),
+            (90, 9, false, Chan::Aux(0)),
+            (91, 9, false, Chan::Aux(1)),
+            (92, 9, false, Chan::Aux(2)),
+            (93, 9, false, Chan::Aux(3)),
             (10, 1, true, Chan::Fl),
             (11, 1, true, Chan::Fr),
             (20, 2, true, Chan::Mono),
             (30, 3, true, Chan::Fl),
             (12, 1, true, Chan::Other),
         ]);
-        let want = wanted_links(&g, &[1, 2], 9);
+        let want = wanted_links(&g, &slots(&[1, 2]), 9);
         assert_eq!(
             want,
-            BTreeSet::from([(10, 90), (11, 91), (20, 90), (20, 91)])
+            BTreeSet::from([(10, 90), (11, 91), (20, 92), (20, 93)])
+        );
+    }
+
+    #[test]
+    fn several_apps_never_share_an_input_port() {
+        let mut ports = vec![];
+        for ch in 0..CHANNELS as u32 {
+            ports.push((100 + ch, 9, false, Chan::Aux(ch)));
+        }
+        for app in 1..=4 {
+            ports.push((10 * app, app, true, Chan::Fl));
+            ports.push((10 * app + 1, app, true, Chan::Fr));
+        }
+        let g = graph(&ports);
+        let want = wanted_links(&g, &slots(&[1, 2, 3, 4]), 9);
+        let inputs: BTreeSet<u32> = want.iter().map(|&(_, i)| i).collect();
+        assert_eq!((want.len(), inputs.len()), (8, 8));
+    }
+
+    #[test]
+    fn an_app_keeps_its_slot_and_a_freed_slot_waits_its_turn() {
+        let mut s = slots(&[5, 6, 7]);
+        assert_eq!(s.of, BTreeMap::from([(5, 0), (6, 1), (7, 2)]));
+        s.assign(&[5, 7]);
+        s.assign(&[5, 7, 8]);
+        assert_eq!(s.of[&5], 0);
+        assert_eq!(s.of[&7], 2);
+        assert_eq!(s.of[&8], 3, "slot 1 was freed just now, so it goes last");
+        s.assign(&[]);
+        assert!(s.of.is_empty());
+        assert_eq!(s.free.len(), SHARED);
+    }
+
+    #[test]
+    fn a_slot_freed_in_this_sync_is_not_handed_out_in_it() {
+        let mut s = slots(&(1..=15).collect::<Vec<_>>());
+        assert!(s.free.is_empty());
+        // Node 1 leaves as node 99 arrives: 99 shares, and 1's slot is free from the next sync.
+        s.assign(&(2..=15).chain([99]).collect::<Vec<_>>());
+        assert_eq!(s.of[&99], SHARED);
+        assert_eq!(s.free, [0]);
+        // Then 99 moves into it, and a newer node shares.
+        s.assign(&(2..=15).chain([99, 100]).collect::<Vec<_>>());
+        assert_eq!((s.of[&99], s.of[&100]), (0, SHARED));
+        assert!(s.free.is_empty());
+    }
+
+    #[test]
+    fn apps_past_the_free_slots_share_the_last_one() {
+        let nodes: Vec<u32> = (1..=20).collect();
+        let s = slots(&nodes);
+        let shared: Vec<u32> =
+            s.of.iter()
+                .filter(|&(_, &slot)| slot == SHARED)
+                .map(|(&n, _)| n)
+                .collect();
+        assert_eq!(shared, (16..=20).collect::<Vec<_>>());
+        let mut s = s;
+        s.assign(&nodes[1..]);
+        assert_eq!(
+            s.free,
+            [0],
+            "node 1's slot is free, the shared slot never is"
+        );
+    }
+
+    fn volume(volume: f32, mute: bool, channels: &[f32], map: &[u32]) -> Volume {
+        Volume {
+            volume,
+            mute,
+            channels: channels.to_vec(),
+            map: map.to_vec(),
+            min: 0.0,
+            max: MAX_VOLUME,
+        }
+    }
+
+    const FL: u32 = pw::spa::sys::SPA_AUDIO_CHANNEL_FL;
+    const FR: u32 = pw::spa::sys::SPA_AUDIO_CHANNEL_FR;
+    const MONO: u32 = pw::spa::sys::SPA_AUDIO_CHANNEL_MONO;
+
+    #[test]
+    fn the_undo_is_the_inverse_of_volume_times_each_channel() {
+        let (l, r) = volume(0.5, false, &[0.25, 0.1], &[FL, FR]).undo();
+        assert!((l - 8.0).abs() < 1e-4 && (r - 20.0).abs() < 1e-3, "{l} {r}");
+        // The map decides which volume is left: here FR comes first.
+        let (l, r) = volume(1.0, false, &[0.1, 0.25], &[FR, FL]).undo();
+        assert!((l - 4.0).abs() < 1e-5 && (r - 10.0).abs() < 1e-4, "{l} {r}");
+        // Without a map, by position. One volume for both. None at all is unity.
+        assert_eq!(volume(1.0, false, &[0.5, 0.25], &[]).undo(), (2.0, 4.0));
+        assert_eq!(volume(1.0, false, &[0.5], &[]).undo(), (2.0, 2.0));
+        assert_eq!(volume(1.0, false, &[], &[]).undo(), (1.0, 1.0));
+        // A mono stream's one channel feeds both sides.
+        assert_eq!(volume(1.0, false, &[0.5], &[MONO]).undo(), (2.0, 2.0));
+        // A boost above 1 is undone too, so friends get the app's own level.
+        assert_eq!(
+            volume(2.0, false, &[1.0, 1.0], &[FL, FR]).undo(),
+            (0.5, 0.5)
+        );
+    }
+
+    #[test]
+    fn a_muted_stream_and_one_under_the_floor_stay_silent() {
+        assert_eq!(volume(1.0, true, &[1.0, 1.0], &[FL, FR]).undo(), (0.0, 0.0));
+        assert_eq!(
+            volume(1.0, false, &[0.0005, 1.0], &[FL, FR]).undo(),
+            (0.0, 1.0)
+        );
+        assert_eq!(volume(0.0, false, &[1.0], &[]).undo(), (0.0, 0.0));
+        assert_eq!(volume(f32::NAN, false, &[1.0], &[]).undo(), (0.0, 0.0));
+        assert_eq!(volume(1.0, false, &[-1.0], &[]).undo(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn factors_are_clamped_to_the_stream_s_own_range() {
+        // PipeWire applies at most `max`, so the undo must not undo more.
+        let v = Volume {
+            max: 2.0,
+            ..volume(4.0, false, &[1.0], &[])
+        };
+        assert_eq!(v.undo(), (0.5, 0.5));
+        let v = Volume {
+            min: 0.5,
+            ..volume(0.25, false, &[1.0], &[])
+        };
+        assert_eq!(v.undo(), (2.0, 2.0));
+    }
+
+    #[test]
+    fn gains_follow_the_slots() {
+        let s = slots(&[5, 6, 7]);
+        let volumes = HashMap::from([
+            (5, volume(1.0, false, &[0.25, 0.25], &[FL, FR])),
+            (6, volume(1.0, true, &[1.0, 1.0], &[FL, FR])),
+        ]);
+        let g = slot_gains(&s, &volumes);
+        assert_eq!(
+            g[..6],
+            [4.0, 4.0, 0.0, 0.0, 1.0, 1.0],
+            "7's Props are unknown"
+        );
+        assert!(g[6..].iter().all(|&x| x == 0.0), "unused slots are silent");
+        // An app in the shared slot passes at 1, whatever its volume.
+        let mut s = slots(&(1..=15).collect::<Vec<_>>());
+        s.assign(&(1..=16).collect::<Vec<_>>());
+        let volumes = HashMap::from([(16, volume(1.0, false, &[0.25], &[]))]);
+        let g = slot_gains(&s, &volumes);
+        assert_eq!(g[2 * SHARED..], [1.0, 1.0]);
+    }
+
+    fn props_pod(props: Vec<(u32, Value)>) -> Vec<u8> {
+        let obj = Object {
+            type_: pw::spa::utils::SpaTypes::ObjectParamProps.as_raw(),
+            id: ParamType::Props.as_raw(),
+            properties: props
+                .into_iter()
+                .map(|(key, value)| pw::spa::pod::Property {
+                    key,
+                    flags: pw::spa::pod::PropertyFlags::empty(),
+                    value,
+                })
+                .collect(),
+        };
+        PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj))
+            .unwrap()
+            .0
+            .into_inner()
+    }
+
+    #[test]
+    fn props_parse_into_a_volume() {
+        use pw::spa::pod::ValueArray;
+        use pw::spa::sys::{
+            SPA_PROP_channelMap, SPA_PROP_channelVolumes, SPA_PROP_mute, SPA_PROP_params,
+            SPA_PROP_softVolumes, SPA_PROP_volume,
+        };
+        use pw::spa::utils::Id;
+        let bytes = props_pod(vec![
+            (SPA_PROP_volume, Value::Float(0.5)),
+            (SPA_PROP_mute, Value::Bool(true)),
+            (
+                SPA_PROP_channelVolumes,
+                Value::ValueArray(ValueArray::Float(vec![0.25, 0.125])),
+            ),
+            (
+                SPA_PROP_channelMap,
+                Value::ValueArray(ValueArray::Id(vec![Id(FL), Id(FR)])),
+            ),
+            (
+                SPA_PROP_softVolumes,
+                Value::ValueArray(ValueArray::Float(vec![1.0, 1.0])),
+            ),
+            (
+                SPA_PROP_params,
+                Value::Struct(vec![
+                    Value::String("channelmix.min-volume".into()),
+                    Value::Float(0.0),
+                    Value::String("resample.quality".into()),
+                    Value::Int(4),
+                    Value::String("channelmix.max-volume".into()),
+                    Value::Float(2.0),
+                ]),
+            ),
+        ]);
+        let mut g = Graph::default();
+        assert!(g.props(7, Pod::from_bytes(&bytes).unwrap()));
+        assert_eq!(
+            g.volumes[&7],
+            Volume {
+                max: 2.0,
+                ..volume(0.5, true, &[0.25, 0.125], &[FL, FR])
+            }
+        );
+        assert!(!g.props(7, Pod::from_bytes(&bytes).unwrap()), "no change");
+        // A Props without any volume leaves what is known, and a removed node forgets it.
+        let other = props_pod(vec![(SPA_PROP_softVolumes, Value::Float(1.0))]);
+        assert!(!g.props(7, Pod::from_bytes(&other).unwrap()));
+        assert!(g.volumes.contains_key(&7));
+        g.remove(7);
+        assert!(g.volumes.is_empty());
+    }
+
+    #[test]
+    fn props_of_unexpected_shapes_are_skipped_not_decoded() {
+        use pw::spa::pod::ValueArray;
+        use pw::spa::sys::{SPA_PROP_channelVolumes, SPA_PROP_volume};
+        // Channel volumes as integers, a pointer, and a volume of the wrong type.
+        let bytes = props_pod(vec![
+            (
+                SPA_PROP_channelVolumes,
+                Value::ValueArray(ValueArray::Int(vec![1, 2])),
+            ),
+            (77, Value::Pointer(0, std::ptr::null())),
+            (SPA_PROP_volume, Value::Int(1)),
+        ]);
+        assert_eq!(Volume::parse(Pod::from_bytes(&bytes).unwrap()), None);
+        // A bitmap pod (type 12), which the generic decoder refuses, beside a good volume.
+        let mut bytes = props_pod(vec![(SPA_PROP_volume, Value::Float(0.5))]);
+        let prop: Vec<u8> = [78u32, 0, 4, pw::spa::sys::SPA_TYPE_Bitmap, 0xff, 0]
+            .iter()
+            .flat_map(|w| w.to_ne_bytes())
+            .collect();
+        bytes.extend(&prop);
+        let size = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) + prop.len() as u32;
+        bytes[..4].copy_from_slice(&size.to_ne_bytes());
+        let v = Volume::parse(Pod::from_bytes(&bytes).unwrap()).unwrap();
+        assert_eq!(v.volume, 0.5);
+    }
+
+    #[test]
+    fn aux_ports_are_parsed_by_number() {
+        let mut g = Graph::default();
+        for (id, chan) in [(1, "AUX0"), (2, "AUX31"), (3, "AUXx"), (4, "FC")] {
+            let p = props(&[
+                ("node.id", "9"),
+                ("port.direction", "in"),
+                ("audio.channel", chan),
+            ]);
+            g.add(id, &ObjectType::Port, p.dict());
+        }
+        let chan = |id| g.ports[&id].chan;
+        assert_eq!(
+            [chan(1), chan(2), chan(3), chan(4)],
+            [Chan::Aux(0), Chan::Aux(31), Chan::Other, Chan::Other]
         );
     }
 
@@ -1114,7 +1687,12 @@ mod live {
                     "--target",
                     SINK,
                     "-P",
-                    &format!("{{ application.name = \"{app}\" }}"),
+                    // A media.role of its own: WirePlumber saves a stream's volume under its role
+                    // first, and pw-play's default, Music, is the owner's players' too.
+                    &format!(
+                        "{{ application.name = \"{app}\" media.role = \"{app}\" \
+                         node.dont-reconnect = true node.dont-fallback = true }}"
+                    ),
                 ])
                 .arg(&wav)
                 .stdout(Stdio::null())
@@ -1245,6 +1823,144 @@ mod live {
             !String::from_utf8_lossy(&listing).contains(&prefix),
             "capture ports or links remain"
         );
+    }
+
+    /// Sets a stream's `Props` the way a desktop mixer does. Only ever on the rig's own players
+    /// and sink: AudioMosh itself never writes an app's volume.
+    /// pw-cli exits 0 on an unknown id or a malformed pod too, so an error shows only on stderr.
+    fn set_props(node: u32, props: &str) {
+        let out = Command::new("pw-cli")
+            .args(["set-param", &node.to_string(), "Props", props])
+            .stdout(Stdio::null())
+            .output()
+            .expect("pw-cli");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && err.trim().is_empty(),
+            "pw-cli set-param {node} Props {props}: {err}"
+        );
+    }
+
+    fn app_node(name: &str) -> u32 {
+        list_apps()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == name)
+            .unwrap_or_else(|| panic!("{name} is not listed"))
+            .node
+    }
+
+    /// The amplitude of `hz` in fresh capture, once a volume change has settled.
+    fn level(cap: &mut Capture, hz: f32) -> f32 {
+        std::thread::sleep(Duration::from_millis(300));
+        cap.read(&mut Vec::new());
+        tone(&record(cap), hz)
+    }
+
+    fn report(what: &str, amp: f32, full: f32) {
+        println!(
+            "{what:<34} 440 Hz amplitude {amp:.5}  {:>7.1} dB",
+            20.0 * (amp.max(1e-9) / full).log10()
+        );
+    }
+
+    /// The measurement behind the volume undo, with a tone of amplitude 0.5: the app's own stream
+    /// volume, then the null sink's volume, then a mute and a level under the floor. WirePlumber
+    /// saves a stream's volume under its role, which `Rig::play` makes the app's name, and restores
+    /// it on the next run, so the test resets it first and last.
+    #[test]
+    #[ignore]
+    fn capture_level_ignores_stream_and_sink_volume() {
+        const APP: &str = "mosh-test-volume";
+        let mut rig = Rig::new();
+        rig.play(APP, 440.0);
+        wait_for_app(APP);
+        let node = app_node(APP);
+        set_props(
+            node,
+            "{ mute: false, volume: 1.0, channelVolumes: [ 1.0, 1.0 ] }",
+        );
+        let mut cap = open(CaptureTarget::Apps(vec![AppMatch::Name(APP.into())])).unwrap();
+        let full = level(&mut cap, 440.0);
+        report("stream 1.0, sink 1.0", full, 0.5);
+        set_props(node, "{ channelVolumes: [ 0.25, 0.25 ] }");
+        let quarter = level(&mut cap, 440.0);
+        report("stream 0.25 (-12 dB), sink 1.0", quarter, 0.5);
+        set_props(node, "{ channelVolumes: [ 1.0, 1.0 ] }");
+        let sink = Command::new("pactl")
+            .args(["set-sink-volume", SINK, "0.25"])
+            .status()
+            .expect("pactl");
+        assert!(sink.success());
+        let sink_quarter = level(&mut cap, 440.0);
+        report("stream 1.0, sink 0.25 (-12 dB)", sink_quarter, 0.5);
+        let _ = Command::new("pactl")
+            .args(["set-sink-volume", SINK, "1.0"])
+            .status();
+        set_props(node, "{ mute: true }");
+        let muted = level(&mut cap, 440.0);
+        report("stream muted", muted, 0.5);
+        set_props(node, "{ mute: false, channelVolumes: [ 0.0005, 0.0005 ] }");
+        let floor = level(&mut cap, 440.0);
+        report("stream 0.0005 (-66 dB)", floor, 0.5);
+        set_props(
+            node,
+            "{ mute: false, volume: 1.0, channelVolumes: [ 1.0, 1.0 ] }",
+        );
+        assert!(full > 0.45, "full level {full}");
+        assert!((quarter / full - 1.0).abs() < 0.01, "stream volume shows");
+        assert!(
+            (sink_quarter / full - 1.0).abs() < 0.01,
+            "sink volume shows"
+        );
+        assert!(muted < 1e-4, "a muted stream is heard");
+        assert!(floor < 1e-4, "a stream under the floor is heard");
+    }
+
+    /// Two apps at different stream volumes, captured together: each reaches the capture at its
+    /// full level, which no single gain after PipeWire's mix could do.
+    #[test]
+    #[ignore]
+    fn two_apps_at_different_volumes_both_reach_full_level() {
+        const A: &str = "mosh-test-volume-a";
+        const B: &str = "mosh-test-volume-b";
+        let mut rig = Rig::new();
+        rig.play(A, 440.0);
+        rig.play(B, 660.0);
+        wait_for_app(A);
+        wait_for_app(B);
+        let (a, b) = (app_node(A), app_node(B));
+        set_props(
+            a,
+            "{ mute: false, volume: 1.0, channelVolumes: [ 0.25, 0.25 ] }",
+        );
+        set_props(
+            b,
+            "{ mute: false, volume: 0.5, channelVolumes: [ 0.1, 0.1 ] }",
+        );
+        let mut cap = open(CaptureTarget::Apps(vec![
+            AppMatch::Name(A.into()),
+            AppMatch::Name(B.into()),
+        ]))
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        cap.read(&mut Vec::new());
+        let left = record(&mut cap);
+        let (la, lb) = (tone(&left, 440.0), tone(&left, 660.0));
+        for (node, _) in [(a, A), (b, B)] {
+            set_props(
+                node,
+                "{ mute: false, volume: 1.0, channelVolumes: [ 1.0, 1.0 ] }",
+            );
+        }
+        report("app A at 0.25 (-12 dB)", la, 0.5);
+        println!(
+            "{:<34} 660 Hz amplitude {lb:.5}  {:>7.1} dB",
+            "app B at 0.5 x 0.1 (-26 dB)",
+            20.0 * (lb.max(1e-9) / 0.5).log10()
+        );
+        assert!((la / 0.5 - 1.0).abs() < 0.01, "app A at {la}");
+        assert!((lb / 0.5 - 1.0).abs() < 0.01, "app B at {lb}");
     }
 
     /// Read-only: lists the session's app streams and creates nothing, so it is safe while
@@ -1599,12 +2315,19 @@ mod private {
         .unwrap();
         // Without a session manager no one gives the capture stream ports, so do it here.
         let own = format!("audiomosh-capture-{}-0", std::process::id());
-        let config = r#"{ "direction": "Input", "mode": "dsp", "format": { "mediaType": "audio",
-            "mediaSubtype": "raw", "format": "F32P", "rate": 48000, "channels": 2,
-            "position": [ "FL", "FR" ] } }"#;
+        let position: Vec<String> = (0..super::CHANNELS)
+            .map(|i| format!("\"AUX{i}\""))
+            .collect();
+        let config = format!(
+            r#"{{ "direction": "Input", "mode": "dsp", "format": {{ "mediaType": "audio",
+            "mediaSubtype": "raw", "format": "F32P", "rate": 48000, "channels": {},
+            "position": [ {} ] }} }}"#,
+            super::CHANNELS,
+            position.join(", ")
+        );
         until("the capture has ports", || {
             let _ = Command::new("pw-cli")
-                .args(["set-param", &own, "PortConfig", config])
+                .args(["set-param", &own, "PortConfig", &config])
                 .output();
             let inputs = Command::new("pw-link").arg("-i").output().unwrap().stdout;
             String::from_utf8_lossy(&inputs).contains(&own)
