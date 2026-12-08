@@ -133,7 +133,7 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
-  "D d-dance 8,6,4,3,2 both aliens cheer, then dance, while their members love Night Drive"
+  "D d-dance 8,6,4,3,2 the app hearts Night Drive: its alien cheers, then dances, beside the guest's, which loves it too"
   "G g-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
 )
 

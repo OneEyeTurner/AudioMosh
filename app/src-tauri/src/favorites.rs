@@ -474,8 +474,11 @@ pub async fn set_loves_current(state: State<'_, AppState>, song: Option<SongIn>)
         let state = room.state().borrow().clone();
         stage_play_of(&state, &room.playing().borrow(), &song)
     });
-    room.love_current(play);
-    Ok(())
+    if room.love_current(play) {
+        Ok(())
+    } else {
+        Err("the room is busy".into())
+    }
 }
 
 /// The play on stage, when `song` is it and it is not `me`'s. See [`stage_play_of`].

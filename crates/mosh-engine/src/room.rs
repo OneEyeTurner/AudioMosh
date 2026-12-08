@@ -331,7 +331,8 @@ struct Replay {
     /// This member's alien as it last chose it. Every `Hello` carries it, and a new host whose
     /// state shows another hears it again.
     avatar: Avatar,
-    /// The play on stage this member loves, restated last. See [`Room::love_current`].
+    /// This member's last word on the play on stage it loves, said again to every host it reaches.
+    /// See [`Room::love_current`].
     loves_current: Option<Play>,
 }
 
@@ -878,25 +879,28 @@ impl Room {
     }
 
     /// Says whether the play on stage is one of this member's favorites: `Some` with the play, or
-    /// None. The host sets this member's `loves_current` flag for the play on stage only, clears
-    /// it when the play changes, and takes a few changes per play. Every new host hears it again.
-    pub fn love_current(&self, play: Option<Play>) {
+    /// None. The host keeps the word, sets this member's `loves_current` flag while the word names
+    /// the play on stage, and takes a few changes per play. Every host this member reaches, the
+    /// same one after a lost link included, hears the last word again. Returns false, with nothing
+    /// queued, when the command queue is full or the room has closed.
+    pub fn love_current(&self, play: Option<Play>) -> bool {
         let mut replay = self.shared.replay();
-        replay.loves_current = play;
-        let me = self.me();
-        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
-            Link::Host { cmd, .. } => {
-                let _ = cmd.send(HostCmd::LovesCurrent {
-                    who: me,
+        let link = self.shared.link.read().unwrap_or_else(|e| e.into_inner());
+        let sent = match &*link {
+            Link::Host { cmd, .. } => cmd
+                .send(HostCmd::LovesCurrent {
+                    who: self.me(),
                     session: LOCAL_SESSION,
                     play,
-                });
-            }
-            Link::Guest { cmd, .. } => {
-                let _ = cmd.try_send(GuestMsg::LovesCurrent(play));
-            }
-            Link::Down => {}
+                })
+                .is_ok(),
+            Link::Guest { cmd, .. } => cmd.try_send(GuestMsg::LovesCurrent(play)).is_ok(),
+            Link::Down => !self.task.is_finished(),
+        };
+        if sent {
+            replay.loves_current = play;
         }
+        sent
     }
 
     /// Replaces the set of streams the host forwards to us. Extra keys beyond the protocol limit are cut.
@@ -1198,9 +1202,7 @@ impl Driver {
                 for (source, song) in replay.songs() {
                     let _ = cmd.try_send(GuestMsg::Playing(source, Some(song)));
                 }
-                if let Some(play) = replay.loves_current {
-                    let _ = cmd.try_send(GuestMsg::LovesCurrent(Some(play)));
-                }
+                let _ = cmd.try_send(GuestMsg::LovesCurrent(replay.loves_current));
                 tokio::spawn(guest::datagram_reader(
                     c.conn.clone(),
                     self.audio_tx.clone(),
@@ -1258,19 +1260,17 @@ impl Driver {
                 playing: Some(song),
             });
         }
-        if let Some(play) = replay.loves_current {
-            let _ = local_tx.send(HostCmd::LovesCurrent {
-                who: me,
-                session: LOCAL_SESSION,
-                play: Some(play),
-            });
-        }
+        let _ = local_tx.send(HostCmd::LovesCurrent {
+            who: me,
+            session: LOCAL_SESSION,
+            play: replay.loves_current,
+        });
         self.shared.set_link(Link::Host {
             cmd: local_tx,
             router: router.clone(),
         });
         drop(replay);
-        let actor = Actor {
+        let mut actor = Actor {
             endpoint: self.endpoint.clone(),
             router,
             host: self.peer,
@@ -1306,6 +1306,8 @@ impl Driver {
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.playing_tx.send_replace(Shown::new());
+        // The flags the old host set are for its view of the stage: each member says its word again.
+        actor.follow_play();
         actor.publish();
         actor.publish_playing();
         // Told once the link is up and the state names this member, so the handle can invite.

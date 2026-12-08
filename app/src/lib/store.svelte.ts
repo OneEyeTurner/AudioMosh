@@ -362,12 +362,16 @@ class RoomStore {
   }
 
   /** Tells the room whether the song on stage is one of my favorites, once per song and answer.
-   * The host keeps it for the play on stage only. */
+   * The host keeps it for the play on stage only. An answer the room could not take goes again
+   * the next time the stage card changes. */
   announceLove(s: StageSong | null, on: boolean) {
     const key = loveKey(s, on);
     if (key === this.#lovesSent) return;
     this.#lovesSent = key;
-    void api.setLovesCurrent(on && s ? { title: s.title, artist: s.artist, entry: s.entry } : null).catch(() => {});
+    void api.setLovesCurrent(on && s ? { title: s.title, artist: s.artist, entry: s.entry } : null).catch(() => {
+      // A key no answer has, so the same answer goes again.
+      if (this.#lovesSent === key) this.#lovesSent = "\u0000";
+    });
   }
 
   /** The stage card's heart: favorites the song on stage, or removes every favorite that is it. */

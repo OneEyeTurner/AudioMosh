@@ -489,7 +489,11 @@ fn love_new_play(room: &Room, last: &mut Option<Play>) {
     if last.replace(play) == Some(play) {
         return;
     }
-    room.love_current(Some(play));
+    if !room.love_current(Some(play)) {
+        // The room is busy: try again at the next change.
+        *last = None;
+        return;
+    }
     let owner = love::owner(&room.state().borrow(), play);
     if owner.is_some_and(|o| o != room.me()) {
         room.love(play);

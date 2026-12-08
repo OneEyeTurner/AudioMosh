@@ -610,8 +610,11 @@ run_app_shows_playing() {
     join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120 --love
   local peer=$LAUNCHED
   wait_for 30 has_line "$log" APPS && shot d-share
+  # From just before the app hearts Night Drive: its alien cheers, then dances. In the background,
+  # so the toast's shot is not held up.
+  local clipping=
+  if wait_for 60 has_line "$log" CLIP; then clip d-dance 5 & clipping=$!; fi
   wait_for 60 has_line "$log" LOVED && shot d-loved
-  wait_for 30 has_line "$log" DANCE && clip d-dance 3
   wait_for 30 has_line "$log" BADGE && shot d-fans-still
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
@@ -633,6 +636,7 @@ run_app_shows_playing() {
   local favs; favs=$(cat "$SECRET/d-app.key.favorites.json" 2>/dev/null)
   wait "$app"; local rc=$?
   rec_stop
+  [ -n "$clipping" ] && wait "$clipping"
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
   sleep 0.5
   check "D app exit 0" "$rc" "exit $rc"
@@ -660,6 +664,7 @@ run_app_shows_playing() {
   check "D the app, the song's owner, shows that guest loved it" $? "$(grep '^E2E LOVED' "$log")"
   grep -q '^loved the song on stage$' "$OUT/d-join.err"; check "D mosh join loved the song on stage" $?
   ! grep -q '" loved "' "$OUT/d-join.err"; check "D the guest that loved hears nothing back" $?
+  grep -q '^E2E CHEER me=cheer$' "$log"; check "D the app's alien cheers when its member hearts the song" $? "$(grep '^E2E CHEER' "$log")"
   grep -qE '^E2E DANCE me=(cheer|dance) guest=(cheer|dance)$' "$log"
   check "D both aliens cheer or dance while their members love the song on stage" $? "$(grep '^E2E DANCE ' "$log")"
   grep -q '^E2E DANCING me=dance guest=dance$' "$log"; check "D after the cheer, both dance" $? "$(grep '^E2E DANCING' "$log")"

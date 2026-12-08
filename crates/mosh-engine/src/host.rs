@@ -430,9 +430,7 @@ impl Actor {
                 }
             }
             self.board.retain(&self.state);
-            // A new play clears every member's flag, before the state goes out.
-            let now = self.stage_play();
-            self.fans.follow(&mut self.state, now);
+            self.follow_play();
             self.publish();
             self.publish_playing();
             self.publish_gate();
@@ -1142,6 +1140,13 @@ impl Actor {
                 conn.close(code.into(), reason);
             });
         }
+    }
+
+    /// Sets the members' `loves_current` flags for the play on stage when it changed, before the
+    /// state goes out. On a new host, the first call replaces every flag it inherited.
+    pub(crate) fn follow_play(&mut self) {
+        let now = self.stage_play();
+        self.fans.follow(&mut self.state, now);
     }
 
     /// The play on stage, from the state and the board's song for the stage.
