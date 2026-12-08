@@ -23,9 +23,22 @@ use mosh_engine::{
     Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
 };
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match cli().await {
+/// AppKit sees players start only on the main run loop, so on macOS the CLI runs beside it.
+#[cfg(target_os = "macos")]
+fn main() -> ExitCode {
+    mosh_audio::main_loop::run_beside(start)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() -> ExitCode {
+    start()
+}
+
+fn start() -> ExitCode {
+    let result = tokio::runtime::Runtime::new()
+        .context("starting the runtime")
+        .and_then(|runtime| runtime.block_on(cli()));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {}", report(&e));
