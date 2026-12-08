@@ -12,8 +12,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::capture::{self, AppInfo, AppMatch, CaptureTarget, selected};
+use super::media;
+use super::mixer;
 use super::players::{self, PlayerInfo, Procs};
-use super::{ControlError, Muted, PauseResult, Paused, PlayResult, ResumeResult, Support, Target};
+use super::{
+    ControlError, Muted, PauseResult, Paused, PlayResult, PlayerRef, ResumeResult, Support, Target,
+};
 use mpris::{Bus, ZBus};
 use mute::Pw;
 
@@ -81,10 +85,18 @@ pub(crate) fn matched<'p>(
     })
 }
 
+/// The players among `all` that `target` captures, as the hand-off records them.
+fn refs(all: &[PlayerInfo], target: &Target) -> Result<Vec<PlayerRef>, ControlError> {
+    Ok(matched(all, target)?
+        .into_iter()
+        .map(PlayerInfo::player_ref)
+        .collect())
+}
+
 pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     let bus = ZBus::session()?;
     let all = bus.players()?;
-    Ok(mpris::pause(&bus, &matched(&all, target)?))
+    Ok(media::pause(&bus, &refs(&all, target)?))
 }
 
 pub fn play(target: &Target) -> Result<PlayResult, ControlError> {
@@ -94,16 +106,20 @@ pub fn play(target: &Target) -> Result<PlayResult, ControlError> {
     let bus = ZBus::session()?;
     let all = bus.players()?;
     let streams = streams_of(matches)?;
-    let ours = players::to_play(&all, &streams, matches, &ProcFs, std::process::id());
-    Ok(mpris::play(&bus, &ours))
+    let ours: Vec<PlayerRef> =
+        players::to_play(&all, &streams, matches, &ProcFs, std::process::id())
+            .into_iter()
+            .map(PlayerInfo::player_ref)
+            .collect();
+    Ok(media::play(&bus, &ours))
 }
 
 pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {
-    Ok(mpris::resume(&ZBus::session()?, paused))
+    Ok(media::resume(&ZBus::session()?, paused))
 }
 
 pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
-    Ok(mpris::check(&ZBus::session()?, paused))
+    Ok(media::check(&ZBus::session()?, paused))
 }
 
 pub fn mute(
@@ -111,15 +127,15 @@ pub fn mute(
     record: &mut dyn FnMut(&Muted) -> bool,
 ) -> Result<Muted, ControlError> {
     match target {
-        Target::Apps(matches) => mute::mute(&Pw, matches, std::process::id(), record),
+        Target::Apps(matches) => mixer::mute(&Pw, matches, std::process::id(), record),
         Target::Everything { .. } => Err(ControlError::Unsupported),
     }
 }
 
 pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
-    mute::check(&Pw, muted, std::process::id())
+    mixer::check(&Pw, muted, std::process::id())
 }
 
 pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
-    mute::unmute(&Pw, muted, std::process::id())
+    mixer::unmute(&Pw, muted, std::process::id())
 }

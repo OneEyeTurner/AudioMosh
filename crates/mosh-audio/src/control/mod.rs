@@ -1,10 +1,16 @@
 //! Pausing or muting the app a member shares, for the stage hand-off.
 //!
-//! `mosh_core::handoff` decides when. This module only does it, where the OS allows: on Linux,
-//! players pause and play through MPRIS and apps mute through their PipeWire streams. macOS and
-//! Windows support nothing yet, and `support` says so. Every call blocks, for up to a second or so
-//! per player that does not answer, so callers on an async runtime run them on a blocking thread.
-//! Nothing here touches AudioMosh's own playback: its own streams and players are always left out.
+//! `mosh_core::handoff` decides when. This module only does it, where the OS allows:
+//!
+//! - Linux: players pause and play through MPRIS, apps mute through their PipeWire streams.
+//! - Windows: media sessions (SMTC) pause and play, apps mute through their audio sessions.
+//! - macOS 14.2 and later: Spotify and Music pause and play through AppleScript, and an app share
+//!   mutes through its process tap.
+//!
+//! `media` and `mixer` hold the rules every OS shares, `support` says what this one can do, and
+//! other systems support nothing. Every call blocks, for up to a second or two per player that
+//! does not answer, so callers on an async runtime run them on a blocking thread. Nothing here
+//! touches AudioMosh's own playback: its own streams and players are always left out.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,15 +18,33 @@ pub use mosh_core::handoff::Support;
 
 use crate::capture::{AppMatch, CaptureTarget};
 
+// Pure, so tests on every OS build it.
+#[cfg(any(target_os = "macos", test))]
+mod apple;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
+pub(crate) mod media;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
+pub(crate) mod mixer;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod players;
-#[cfg(not(target_os = "linux"))]
+// Pure, so tests on every OS build it.
+#[cfg(any(target_os = "windows", test))]
+mod smtc;
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 mod unsupported;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;
+#[cfg(target_os = "windows")]
+use self::windows as sys;
 #[cfg(target_os = "linux")]
 use linux as sys;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+use macos as sys;
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 use unsupported as sys;
 
 #[derive(Debug, thiserror::Error)]
@@ -153,7 +177,8 @@ pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
 
 /// Unmutes what `muted` muted, and any new stream of the app that came up muted. Returns how many
 /// streams the app has now: with none, the audio server may still hold the mute for the app's
-/// next stream.
+/// next stream. On macOS the stream is the share's tap and the mute ends with it, so this is never
+/// 0 there.
 pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
     sys::unmute(muted)
 }

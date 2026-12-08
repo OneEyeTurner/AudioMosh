@@ -128,7 +128,7 @@ fn check_version() -> Result<(), CaptureError> {
 
 /// # Safety
 /// `p` is null or a string from `CoTaskMemAlloc` that nothing else frees.
-unsafe fn take_string(p: PWSTR) -> String {
+pub(crate) unsafe fn take_string(p: PWSTR) -> String {
     if p.is_null() {
         return String::new();
     }
@@ -140,7 +140,7 @@ unsafe fn take_string(p: PWSTR) -> String {
     }
 }
 
-fn image_path(pid: u32) -> Option<String> {
+pub(crate) fn image_path(pid: u32) -> Option<String> {
     // SAFETY: the handle is ours and `Owned` closes it. `buf` and `len` describe the same
     // 1024 `u16`s, and the call writes at most `len` of them and sets `len` to the count.
     unsafe {
@@ -435,7 +435,7 @@ impl Drop for Client {
     }
 }
 
-fn parents() -> Result<HashMap<u32, u32>, CaptureError> {
+pub(crate) fn parents() -> Result<HashMap<u32, u32>, CaptureError> {
     // SAFETY: the snapshot handle is ours and `Owned` closes it. `entry` is a PROCESSENTRY32W
     // with its size set, which both calls fill in.
     unsafe {

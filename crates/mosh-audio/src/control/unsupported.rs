@@ -1,4 +1,4 @@
-//! macOS and Windows: nothing yet. `docs/design/stage-handoff.md` says what each could use.
+//! Systems other than Linux, Windows and macOS: nothing to pause or mute.
 
 use super::{ControlError, Muted, PauseResult, Paused, PlayResult, ResumeResult, Support, Target};
 
