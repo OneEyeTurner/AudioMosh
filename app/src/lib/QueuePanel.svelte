@@ -3,7 +3,7 @@
   import { QUEUE_SOURCE, findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
   import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
-  import { currentTrack, myQueueOnStage, openQueueNote } from "./spotlight";
+  import { currentTrack, myQueueOnStage, panelNote, panelTracks } from "./spotlight";
   import { effectsLabel, effectsWords, playMs } from "./effects";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
@@ -14,8 +14,10 @@
   const live = $derived(v.mode.kind === "queue");
   // In Open mode each member's queue is their own and plays while it holds the stage.
   const open = $derived(v.mode.kind === "open");
-  const playing = $derived(currentTrack(v));
-  const mine = $derived(v.queue.some((q) => q.owner === v.me));
+  // Outside Queue mode the panel lists only my tracks, and Skip ends only one of them.
+  const tracks = $derived(panelTracks(v));
+  const note = $derived(panelNote(v));
+  const playing = $derived(tracks.find((q) => q.id === currentTrack(v))?.id ?? null);
   const myTurn = $derived(myQueueOnStage(v));
   let title: HTMLHeadingElement;
 
@@ -44,9 +46,9 @@
 
 <section class="card panel" data-testid="queue-panel" aria-labelledby="queue-title">
   <div class="head">
-    <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if v.queue.length}<span class="sr-only">, {v.queue.length === 1 ? "1 track" : `${v.queue.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{v.queue.length}</span>{/if}</h2>
+    <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if tracks.length}<span class="sr-only">, {tracks.length === 1 ? "1 track" : `${tracks.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{tracks.length}</span>{/if}</h2>
     <div class="actions">
-      {#if open && mine}
+      {#if open && tracks.length}
         <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
       {/if}
       <LibraryButton />
@@ -57,14 +59,12 @@
     </div>
   </div>
   <LinkBox />
-  {#if open}
-    <p class="muted" data-testid="queue-open-note">{openQueueNote(v)}</p>
-  {:else if !live}
-    <p class="muted">{v.queue.length ? "These tracks play when the room is in Queue mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it."}</p>
+  {#if note}
+    <p class="muted" data-testid="queue-note">{note}</p>
   {/if}
-  {#if v.queue.length}
+  {#if tracks.length}
     <ol class="queue" aria-label="Queued tracks">
-      {#each v.queue as q, i (q.id)}
+      {#each tracks as q, i (q.id)}
         {@const owner = findMember(v, q.owner)}
         {@const current = q.id === playing}
         <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
@@ -99,7 +99,7 @@
   {:else}
     <div class="empty" data-testid="queue-empty">
       <Icon name="file" size={22} />
-      <p>The queue is empty.</p>
+      <p>{live ? "The queue is empty." : "Your queue is empty."}</p>
       <p class="muted">Press Add files, drop audio files anywhere on this window, or paste a link above. WAV, FLAC, MP3, Ogg Vorbis and AAC .m4a work.</p>
     </div>
   {/if}

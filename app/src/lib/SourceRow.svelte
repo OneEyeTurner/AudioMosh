@@ -5,10 +5,13 @@
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
-  let { member, source }: { member: MemberView; source: SourceView } = $props();
+  /** `next`: the first track of a queue that waits off stage. */
+  let { member, source, next }: { member: MemberView; source: SourceView; next?: string } = $props();
 
   const view = $derived(store.view!);
   const mine = $derived(member.idx === view.me);
+  // A queue that waits is not published, so nobody can hear it yet.
+  const published = $derived(member.sources.some((s) => s.id === source.id));
   const onStage = $derived(sameKey(view.stage, member.idx, source.id));
   const myVote = $derived(view.members.find((m) => m.idx === view.me)?.vote);
   const voted = $derived(sameKey(myVote, member.idx, source.id));
@@ -16,7 +19,7 @@
   const mode = $derived(view.mode.kind);
   const votes = $derived(view.members.filter((m) => sameKey(m.vote, member.idx, source.id)).length);
   // A source you hear has its volume here, so Mix shows one on every row.
-  const showVolume = $derived(store.heard(member.idx, source.id));
+  const showVolume = $derived(published && store.heard(member.idx, source.id));
   // What the share's player plays or holds paused, if its owner shows it.
   const song = $derived(store.songFor({ member: member.idx, source: source.id }));
 </script>
@@ -34,7 +37,7 @@
         <span class="votes num" class:none={!votes} data-testid={`tally-${member.idx}-${source.id}`}>{votes}<span class="sr-only">{votes === 1 ? " vote" : " votes"}</span></span>
         <button class="icon-btn" data-testid={`vote-${member.idx}-${source.id}`} aria-label={`Vote for ${source.label}`} title={voted ? "Remove vote" : "Vote"} aria-pressed={voted} onclick={() => void store.vote(member.idx, source.id)}><Icon name="check" /></button>
       {/if}
-      {#if !mine}
+      {#if !mine && published}
         <button class="icon-btn" data-testid={`solo-${member.idx}-${source.id}`} aria-label={`Listen solo to ${source.label}`} title="Listen solo" aria-pressed={solo} onclick={() => void store.toggleSolo(member.idx, source.id)}><Icon name="solo" /></button>
       {/if}
     </span>
@@ -45,6 +48,9 @@
       <span class="song trunc" class:muted={song.paused}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>
       {#if song.paused}<span class="chip chip-paused" data-testid={`source-paused-${member.idx}-${source.id}`}>Paused</span>{/if}
     </div>
+  {/if}
+  {#if next}
+    <div class="songline" data-testid={`source-next-${member.idx}-${source.id}`}><span class="song trunc muted">Next: <bdi>{next}</bdi></span></div>
   {/if}
   {#if showVolume}<div class="volline"><VolumeSlider member={member.idx} source={source.id} label={`${member.name} ${source.label}`} /></div>{/if}
 </li>
