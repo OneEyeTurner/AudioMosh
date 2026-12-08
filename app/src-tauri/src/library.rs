@@ -883,12 +883,18 @@ const MAX_BACKUP: u64 = 64 * 1024 * 1024;
 /// read as raw bytes so a backup that is not JSON still counts. None when one cannot be read.
 fn backed_up_names(index: &Path) -> Option<HashSet<String>> {
     let mut names = HashSet::new();
-    let (Some(folder), Some(stem)) = (index.parent(), index.file_stem()) else {
-        return Some(names);
-    };
+    let stem = index.file_stem()?;
+    // A relative `MOSH_IDENTITY` puts the index in the current folder.
+    let folder = index
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let prefix = format!("{}.bad-", stem.to_string_lossy());
-    let Ok(files) = std::fs::read_dir(folder) else {
-        return Some(names);
+    let files = match std::fs::read_dir(folder) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(names),
+        // A folder that cannot be listed may hold a backup.
+        Err(_) => return None,
     };
     for f in files.flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
@@ -1007,7 +1013,8 @@ pub fn setup(app: &AppHandle) {
     let (index, dir) = paths(app);
     // A debug build without `MOSH_IDENTITY` shares the release app's data folder but not its
     // single-instance lock, so a file the other instance just kept may not be in this index.
-    let sweep = !cfg!(debug_assertions) || std::env::var_os("MOSH_IDENTITY").is_some();
+    let identity = std::env::var_os("MOSH_IDENTITY").is_some_and(|p| !p.is_empty());
+    let sweep = !cfg!(debug_assertions) || identity;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -1710,6 +1717,32 @@ pub(crate) mod tests {
         drop(open(&d, 4));
         assert!(!folder.join(named).exists() && !folder.join(lost).exists());
         assert!(other.exists());
+    }
+
+    #[test]
+    fn backups_beside_a_relative_index_are_read_and_an_unlistable_folder_stops_the_sweep() {
+        // A relative index lives in the current folder: the crate's, under `cargo test`.
+        let name = format!("mosh-test-{}.library", std::process::id());
+        let backup = PathBuf::from(format!("{name}.bad-1.json"));
+        std::fs::write(
+            &backup,
+            r#"{"entries":[{"source":{"file":"0011223344556677.ogg"}"#,
+        )
+        .unwrap();
+        let names = backed_up_names(Path::new(&format!("{name}.json")));
+        std::fs::remove_file(&backup).unwrap();
+        let names = names.unwrap();
+        assert!(names.contains("0011223344556677.ogg"), "{names:?}");
+        // A folder that is a file cannot be listed: no sweep.
+        let d = dir("unlistable");
+        std::fs::write(d.0.join("file"), "").unwrap();
+        assert_eq!(
+            backed_up_names(&d.0.join("file").join("library.json")),
+            None
+        );
+        // A folder that is not there holds no backup.
+        let none = backed_up_names(&d.0.join("gone").join("library.json"));
+        assert_eq!(none, Some(HashSet::new()));
     }
 
     #[test]
