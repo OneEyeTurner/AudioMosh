@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A, B, C and D against a `mosh` peer. Default.
+#   run     doctor, build, then journeys A to E against a `mosh` peer. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`, and
 # launch_player plays mpv at volume 0 into a null sink only.
@@ -146,6 +146,18 @@ rec_start() { # rec_start <name>; also ends a recording that a journey's early r
 rec_stop() {
   [ -n "$REC_PID" ] || return 0
   kill -INT "$REC_PID" 2>/dev/null; wait "$REC_PID" 2>/dev/null; REC_PID=
+}
+# rec_card <name> <log> <secs>: CI only, record just the stage card a CARD line places, at 20 frames
+# a second, for the gallery's close-up GIF. It stops by itself after <secs>.
+rec_card() {
+  [ -n "$CI_MODE" ] || return 0
+  local r; r=$(grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' "$2" | head -n1 | cut -d= -f2)
+  [ -n "$r" ] || return 0
+  IFS=, read -r x y w h <<<"$r"
+  x=$((x > 8 ? x - 8 : 0)); y=$((y > 8 ? y - 8 : 0)); w=$(((w + 16) / 2 * 2)); h=$(((h + 16) / 2 * 2))
+  ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 20 -video_size "${w}x$h" -i "$DISP+$x,$y" \
+    -t "$3" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err" &
+  PIDS+=($!)
 }
 
 tone() { # tone <name> <wav> <hz>
@@ -433,6 +445,38 @@ s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
   check "D mosh join hears the song cleared" $?
 }
 
+# Run E: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
+# hears. The page samples its stage bars for 10 s, and beat.py lines them up with the recording:
+# each bar must rise and fall with its band of the input, which a canned animation cannot.
+run_app_follows_beat() {
+  say "--- E: mosh hosts a beat from its queue, the app joins and its stage bars follow it"
+  local log=$OUT/e-app.log beat=$OUT/e-beat.wav; : >"$log"
+  python3 "$HERE/beat.py" make "$beat"; check "E beat fixture" $?
+  [ -s "$beat" ] || return
+  launch_mosh none /dev/null "$OUT/e-host.fifo" "$OUT/e-host.err" \
+    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/e-host.key" --duration 60
+  local host=$LAUNCHED
+  wait_for 30 has_file "$SECRET/e.ticket"; check "E mosh host ready (ticket issued)" $?
+  [ -s "$SECRET/e.ticket" ] || return
+  local t js; t=$(<"$SECRET/e.ticket"); js=$(cat "$E2E/lib.js" "$E2E/beat.js")
+  printf '%s' "${js//__TICKET__/$t}" >"$SECRET/e-script.js"; t=
+  rec_start e
+  launch_app "wav:$OUT/e-app.wav" "$SECRET/e-script.js" "$SECRET/e-app.key" "$OUT/e-app.fifo" "$OUT/e-app.err"
+  local app=$LAUNCHED
+  wait_for 90 has_line "$log" CARD && rec_card e-bars "$log" 11 && shot e-room
+  wait "$app"; local rc=$?
+  rec_stop
+  kill "$host" 2>/dev/null; wait "$host" 2>/dev/null
+  sleep 0.5
+  check "E app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E JOINED' "$log"; check "E app joined the room" $?
+  grep -q '^E2E PLAYING state=playing on=true' "$log"; check "E the stage plays the beat and the bars are on" $? "$(grep '^E2E PLAYING' "$log")"
+  grep -q '^E2E SAMPLED n=[0-9]* animated=false' "$log"; check "E the page sampled the bars, with no animation" $? "$(grep '^E2E SAMPLED' "$log")"
+  local r; r=$(python3 "$HERE/beat.py" check "$OUT/e-app.wav" "$log" "$OUT/e-chart.png" 2>&1)
+  check "E the bass and treble bars follow their bands of the beat, r >= 0.8" $? "$r"
+  grep -q '^E2E LEFT' "$log"; check "E app left cleanly" $?
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -454,17 +498,20 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-app e-host; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
 strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
+strip "$SECRET/e.ticket" "$OUT/e-app.log" <"$OUT/e-app.fifo" & PIDS+=($!)
+strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
 run_app_queues
 run_app_shows_playing
+run_app_follows_beat
 rec_stop
 
 cleanup

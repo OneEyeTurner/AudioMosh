@@ -50,29 +50,32 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
-# gif <mkv> <out>: two-pass palette GIF in real time at the window's full size, at fewer frames per
-# second until it fits GIF_MAX. It never shrinks the picture, so proof-scan.sh reads text at the size
-# its canary proves. On failure it leaves no GIF behind.
+# gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
+# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX. It never shrinks the picture, so
+# proof-scan.sh reads text at the size its canary proves. On failure it leaves no GIF behind.
 gif() {
-  local fps pal=$OUT/palette.png
-  for fps in 8 6 4 3 2; do
-    if ! { ffmpeg -nostdin -loglevel error -i "$1" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
-      ffmpeg -nostdin -loglevel error -i "$1" -i "$pal" \
-        -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$2"; }; then
+  local src=$1 dst=$2 fps pal=$OUT/palette.png
+  shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
+  for fps in "$@"; do
+    if ! { ffmpeg -nostdin -loglevel error -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
+      ffmpeg -nostdin -loglevel error -i "$src" -i "$pal" \
+        -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
       break
     fi
-    [ "$(stat -c %s "$2")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
+    [ "$(stat -c %s "$dst")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
   done
-  rm -f "$2" "$pal"; return 1
+  rm -f "$dst" "$pal"; return 1
 }
 
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
-# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-).
+# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E plays a
+# beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up GIF in CLIPS.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join"
+  "E 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -84,6 +87,13 @@ SHOTS=(
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
+  "E e-room the room while mosh host plays the beat from its queue"
+  "E e-chart each bar's height against its band of the input the app recorded, with Pearson r"
+)
+
+# Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
+CLIPS=(
+  "E e-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
@@ -93,7 +103,7 @@ num() { sed -nE "s/.*(^| )$1=([0-9.]+).*/\2/p" <<<"$tone"; }
 
 gallery() {
   rm -r -f -- "$P"; mkdir -p "$P"
-  local line id hz wav room what j f pass files tone sid shot cap
+  local line id hz wav room what j f pass files tone sid shot cap fps
   touch "$OUT/report.txt"
   : >"$P/journeys.ndjson"
   for line in "${JOURNEYS[@]}"; do
@@ -108,6 +118,13 @@ gallery() {
       [ "$sid" = "$id" ] || continue
       [ -s "$OUT/$shot.png" ] && convert "$OUT/$shot.png" -strip "$P/$shot.png"
       add "$shot.png" "$cap"
+    done
+    for f in "${CLIPS[@]}"; do
+      read -r sid shot fps cap <<<"$f"
+      [ "$sid" = "$id" ] || continue
+      # shellcheck disable=SC2086 # the frame rates split on commas
+      [ -s "$OUT/$shot.mkv" ] && gif "$OUT/$shot.mkv" "$P/$shot.gif" ${fps//,/ }
+      add "$shot.gif" "$cap"
     done
     [ -s "$OUT/$j.mkv" ] && gif "$OUT/$j.mkv" "$P/$j.gif"
     add "$j.gif" "recording of the whole journey"
