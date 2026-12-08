@@ -1,0 +1,67 @@
+// Effects on a queued track, as the room holds them. Pure, so `effects.test.ts` runs it in node.
+// The limits match `mosh_core::wire` (SPEEDS, MAX_BASS_DB, MAX_REVERB): the room refuses more.
+import type { Effects } from "./api";
+
+export const SPEED = { min: 50, max: 200, step: 5 } as const;
+export const BASS = { min: 0, max: 12, step: 1 } as const;
+export const REVERB = { min: 0, max: 100, step: 5 } as const;
+
+export const NONE: Effects = { speed: 100, bassDb: 0, reverb: 0 };
+
+/** One-click settings. Each replaces all three, so a preset never keeps half of another. */
+export const PRESETS: readonly { name: string; effects: Effects }[] = [
+  { name: "Nightcore", effects: { speed: 125, bassDb: 0, reverb: 0 } },
+  { name: "Slowed + reverb", effects: { speed: 85, bassDb: 0, reverb: 40 } },
+  { name: "Bass boost", effects: { speed: 100, bassDb: 9, reverb: 0 } },
+];
+
+export const same = (a: Effects, b: Effects) => a.speed === b.speed && a.bassDb === b.bassDb && a.reverb === b.reverb;
+export const isNone = (e: Effects) => same(e, NONE);
+
+/** The preset these effects are, if any. */
+export const presetOf = (e: Effects) => PRESETS.find((p) => same(p.effects, e))?.name ?? null;
+
+/** Within the room's limits, on whole steps. */
+export function valid(e: Effects): boolean {
+  const ok = (v: number, r: { min: number; max: number }) => Number.isInteger(v) && v >= r.min && v <= r.max;
+  return ok(e.speed, SPEED) && ok(e.bassDb, BASS) && ok(e.reverb, REVERB);
+}
+
+/** The chip: a preset's name, else what is on ("85% · +6 dB bass · reverb 40%"), or "" for none. */
+export function effectsLabel(e: Effects): string {
+  const preset = presetOf(e);
+  if (preset) return preset;
+  const parts: string[] = [];
+  if (e.speed !== 100) parts.push(`${e.speed}%`);
+  if (e.bassDb > 0) parts.push(`+${e.bassDb} dB bass`);
+  if (e.reverb > 0) parts.push(`reverb ${e.reverb}%`);
+  return parts.join(" · ");
+}
+
+/** What a screen reader hears after the title. */
+export function effectsWords(e: Effects): string {
+  if (isNone(e)) return "";
+  const parts: string[] = [];
+  if (e.speed !== 100) parts.push(`at ${e.speed}% speed`);
+  if (e.bassDb > 0) parts.push(`bass boosted ${e.bassDb} decibels`);
+  if (e.reverb > 0) parts.push(`reverb ${e.reverb}%`);
+  const preset = presetOf(e);
+  return preset ? `${preset}: ${parts.join(", ")}` : parts.join(", ");
+}
+
+/** How long `ms` of the track takes to play at this speed. */
+export const playMs = (ms: number, e: Effects) => Math.floor((ms * 100) / e.speed);
+
+/**
+ * Where a play is in the track, in track milliseconds. The bar's clock runs on the wall clock,
+ * and a speed change moves the track faster or slower from then on, so the play keeps a mark:
+ * the track position `at` the wall time `since`, and the speed since then.
+ */
+export type PlayMark = { since: number; at: number; speed: number };
+
+export const trackPos = (m: PlayMark, now: number) => m.at + (Math.max(0, now - m.since) * m.speed) / 100;
+
+/** The mark after the speed changes at `now`. The same mark when the speed is the same. */
+export function respeed(m: PlayMark, speed: number, now: number): PlayMark {
+  return m.speed === speed ? m : { since: now, at: trackPos(m, now), speed };
+}

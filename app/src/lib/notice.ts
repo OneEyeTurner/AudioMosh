@@ -24,3 +24,28 @@ export function hostChangedText(e: HostChange): string {
   if (e.from === null) return now;
   return e.lost ? `Lost ${iso(e.from)}. ${now}` : `${iso(e.from)} left. ${now}`;
 }
+
+/** What the stage card shows, as far as the Queue-mode line needs it. */
+export interface StageSeen {
+  mode: string;
+  /** What holds the stage: a live share or a queued track, its owner's name, and whether it is mine. */
+  onStage: { kind: "live" | "queued"; owner: string; mine: boolean } | null;
+  /** How many entries wait in the queue, the head included. */
+  queued: number;
+}
+
+/** In Queue mode, why the stage holds what it holds: a live share keeps it while the queue is
+ * empty and gives it to the queue when someone queues a song. `null` outside Queue mode, and while
+ * a queued track plays, which the card already shows. */
+export function queueNote(s: StageSeen): string | null {
+  if (s.mode !== "queue") return null;
+  if (s.onStage?.kind === "live") {
+    const whose = s.onStage.mine ? "your" : `${iso(s.onStage.owner)}'s`;
+    const until = s.queued > 0 ? "the next song starts" : "someone queues a song";
+    return `Queue mode: playing ${whose} audio until ${until}.`;
+  }
+  if (s.onStage) return null;
+  return s.queued > 0
+    ? "Queue mode: waiting for the next song to start."
+    : "Queue mode: queue a song or share some audio to start the stage.";
+}

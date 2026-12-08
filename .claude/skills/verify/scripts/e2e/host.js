@@ -4,8 +4,23 @@
   try {
     await wait("name-input");
     if (await refuseDuringDiscordShare()) return;
+    // With MOSH_E2E_MOVED=1 the app acts as AudioMosh Dev's last build, which shows its move
+    // notice once. verify.sh screenshots the lobby with it, then Settings, Updates.
+    const moved = (await invoke("update_info")).moved;
+    if (moved) await wait("move-notice");
     await report("LOBBY");
-    await sleep(1500);
+    // verify.sh screenshots the lobby within 2.5 s of LOBBY, before Settings covers it.
+    await sleep(moved ? 2500 : 1500);
+    if (moved) {
+      await click("settings-button");
+      const section = await wait("update-moved");
+      section.scrollIntoView({ block: "center" });
+      await report("MOVED_SETTINGS releases=" + !!q("update-moved-releases") + " check=" + !!q("update-check"));
+      await sleep(2500);
+      await click("settings-close");
+      await click("move-close");
+      await report("MOVED notice=" + !!q("move-notice") + " seen=" + localStorage.getItem("mosh.devMovedSeen"));
+    }
     await type("name-input", "ada");
     await click("host-button");
     await wait("copy-invite", 30000);

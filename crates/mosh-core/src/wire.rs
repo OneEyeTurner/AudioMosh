@@ -9,14 +9,15 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
+use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
 use crate::playing::{self, Playing};
 use crate::remote::{MediaAction, MediaResult};
-use crate::room::{Intent, ModeKind, Reject, RoomState, SourceInfo};
+use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/7";
+pub const ALPN: &[u8] = b"audiomosh/12";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -31,6 +32,14 @@ pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_LABEL_CHARS: usize = 64;
 pub const MAX_TITLE_CHARS: usize = 128;
 pub const MAX_QUEUE: usize = 200;
+/// How many more times a queue entry may be set to play: 10 plays in all.
+pub const MAX_REPEAT: u8 = 9;
+/// Speeds a queued track may play at, in percent.
+pub const SPEEDS: std::ops::RangeInclusive<u16> = 50..=200;
+/// The most bass boost a queued track may get, in dB.
+pub const MAX_BASS_DB: u8 = 12;
+/// The most reverb mix a queued track may get, in percent.
+pub const MAX_REVERB: u8 = 100;
 pub const MAX_SOURCES_PER_MEMBER: usize = 8;
 pub const MAX_SUBSCRIPTIONS: usize = MAX_MEMBERS * MAX_SOURCES_PER_MEMBER;
 pub const MIN_TURN_MS: u64 = 10_000;
@@ -71,12 +80,13 @@ pub enum WireError {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GuestMsg {
-    /// The invite token from the ticket, which the host checks in constant time, and where the
-    /// sender can be reached if it becomes the host.
+    /// The invite token from the ticket, which the host checks in constant time, where the
+    /// sender can be reached if it becomes the host, and its alien, which decoding checks.
     Hello {
         invite: InviteToken,
         name: String,
         addr: PeerAddr,
+        avatar: Avatar,
     },
     Intent(Intent),
     Subscribe(Vec<StreamKey>),
@@ -234,7 +244,15 @@ fn is_ignorable(c: char) -> bool {
 /// Two members' names clash when this matches. It drops the characters that render as nothing
 /// and collapses whitespace, so neither can make a second name that looks like the first.
 pub(crate) fn name_key(name: &str) -> String {
-    let key: String = name
+    text_key(name)
+}
+
+/// Text as a person reads it, for telling whether two texts are the same: without the characters
+/// that render as nothing, lowercased, with whitespace trimmed and collapsed to single spaces.
+/// Member names clash by it, and a favorite song matches by it. The app's `favorites.ts` does the
+/// same, and `favorites.cases.json` holds the cases both must agree on.
+pub fn text_key(s: &str) -> String {
+    let key: String = s
         .chars()
         .filter(|c| !is_ignorable(*c))
         .flat_map(char::to_lowercase)
@@ -331,12 +349,30 @@ pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
         Intent::Publish(_, info) => check_info(info),
         Intent::Enqueue { title, .. } => check_title(title),
         Intent::SetMode(ModeKind::RoundRobin { turn_ms }) => check_turn(*turn_ms),
+        Intent::SetRepeat { repeat, .. } => check_repeat(*repeat),
+        Intent::SetEffects { effects, .. } => check_effects(*effects),
         _ => Ok(()),
     }
 }
 
-/// Checks every limit, plus that the host, the heir, the stage, votes and queue owners point at
-/// things that exist.
+fn check_repeat(repeat: Repeat) -> Result<(), WireError> {
+    if repeat.is_valid() {
+        Ok(())
+    } else {
+        Err(WireError::Limit("repeat count out of range"))
+    }
+}
+
+fn check_effects(effects: Effects) -> Result<(), WireError> {
+    if effects.is_valid() {
+        Ok(())
+    } else {
+        Err(WireError::Limit("effects out of range"))
+    }
+}
+
+/// Checks every limit, plus that the host, the heir, the stage, the fallback, votes and queue
+/// owners point at things that exist.
 pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     use crate::room::Mode;
     if state.members.len() > MAX_MEMBERS {
@@ -385,12 +421,21 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     }
     for e in &state.queue {
         check_title(&e.title)?;
+        check_repeat(e.repeat)?;
+        check_effects(e.effects)?;
         if !state.members.contains_key(&e.owner) {
             return Err(WireError::Limit("queue entry without owner"));
         }
     }
     if state.stage.is_some_and(|s| !state.is_published(s)) {
         return Err(WireError::Limit("stage on unpublished stream"));
+    }
+    if state.fallback.is_some_and(|k| {
+        state.mode != Mode::Queue || k.source == SourceId::QUEUE || !state.is_published(k)
+    }) {
+        return Err(WireError::Limit(
+            "fallback is not a live share in Queue mode",
+        ));
     }
     Ok(())
 }
@@ -568,6 +613,13 @@ mod tests {
             owner: MemberIdx(0),
             title: "song".into(),
             duration_ms: Some(1000),
+            repeat: Repeat::Times(2),
+            played: 1,
+            effects: Effects {
+                speed: 125,
+                bass_db: 6,
+                reverb: 0,
+            },
         });
         s.epoch = 9;
         s
@@ -588,6 +640,7 @@ mod tests {
                 invite: invite(),
                 name: "ann".into(),
                 addr: relay(),
+                avatar: Avatar::random([200; 8]),
             },
             GuestMsg::Intent(Intent::SetHeir(Some(MemberIdx(2)))),
             GuestMsg::Intent(Intent::SetHeir(None)),
@@ -604,11 +657,42 @@ mod tests {
             }),
             GuestMsg::Intent(Intent::RemoveQueued(3)),
             GuestMsg::Intent(Intent::Skip(3)),
-            GuestMsg::Intent(Intent::TrackEnded(3)),
+            GuestMsg::Intent(Intent::TrackEnded { id: 3, play: 2 }),
+            GuestMsg::Intent(Intent::SetRepeat {
+                id: 3,
+                repeat: Repeat::Loop,
+            }),
+            GuestMsg::Intent(Intent::SetRepeat {
+                id: 3,
+                repeat: Repeat::Times(MAX_REPEAT),
+            }),
+            GuestMsg::Intent(Intent::SetAvatar(Avatar::random([9; 8]))),
+            GuestMsg::Intent(Intent::SetEffects {
+                id: 3,
+                effects: Effects {
+                    speed: *SPEEDS.end(),
+                    bass_db: MAX_BASS_DB,
+                    reverb: MAX_REVERB,
+                },
+            }),
+            GuestMsg::Intent(Intent::SetEffects {
+                id: 3,
+                effects: Effects {
+                    speed: *SPEEDS.start(),
+                    ..Effects::NONE
+                },
+            }),
             GuestMsg::Subscribe(vec![key(0, 0), key(3, 255)]),
             GuestMsg::Bye,
             GuestMsg::Probe,
             GuestMsg::Playing(SourceId(0), Some(song())),
+            GuestMsg::Playing(
+                SourceId(0),
+                Some(Playing {
+                    paused: true,
+                    ..song()
+                }),
+            ),
             GuestMsg::Playing(SourceId(1), None),
         ]
     }
@@ -620,6 +704,7 @@ mod tests {
             art: Some(crate::playing::Art(crate::playing::test_jpeg(
                 0xC0, 128, 128, 3,
             ))),
+            paused: false,
         }
     }
     fn host_msgs() -> Vec<HostMsg> {
@@ -640,6 +725,15 @@ mod tests {
             HostMsg::Claim { term: MAX_COUNT },
             HostMsg::Ended,
             HostMsg::Playing(key(1, 0), Some(song())),
+            HostMsg::Playing(
+                key(1, 0),
+                Some(Playing {
+                    paused: true,
+                    artist: String::new(),
+                    art: None,
+                    ..song()
+                }),
+            ),
             HostMsg::Playing(key(1, 0), None),
         ]
     }
@@ -731,11 +825,33 @@ mod tests {
         rejected(&GuestMsg::Intent(Intent::SetMode(ModeKind::RoundRobin {
             turn_ms: 5,
         })));
+        for n in [0, MAX_REPEAT + 1, u8::MAX] {
+            rejected(&GuestMsg::Intent(Intent::SetRepeat {
+                id: 1,
+                repeat: Repeat::Times(n),
+            }));
+        }
+        let fx = |speed, bass_db, reverb| Effects {
+            speed,
+            bass_db,
+            reverb,
+        };
+        for effects in [
+            fx(*SPEEDS.start() - 1, 0, 0),
+            fx(*SPEEDS.end() + 1, 0, 0),
+            fx(0, 0, 0),
+            fx(u16::MAX, 0, 0),
+            fx(100, MAX_BASS_DB + 1, 0),
+            fx(100, 0, MAX_REVERB + 1),
+        ] {
+            rejected(&GuestMsg::Intent(Intent::SetEffects { id: 1, effects }));
+        }
         rejected(&GuestMsg::Subscribe(vec![key(0, 0); MAX_SUBSCRIPTIONS + 1]));
         let hello = |addr| GuestMsg::Hello {
             invite: invite(),
             name: "ann".into(),
             addr,
+            avatar: Avatar::default(),
         };
         let mut wide = relay();
         wide.direct = vec![wide.direct[0]; MAX_DIRECT_ADDRS + 1];
@@ -773,6 +889,87 @@ mod tests {
         }
     }
 
+    /// The paused flag is the song's last byte and the frame's. Postcard reads a `bool` only as 0
+    /// or 1, so a peer cannot slip any other value past the boundary.
+    #[test]
+    fn a_paused_flag_that_is_not_0_or_1_fails_the_frame_both_ways() {
+        let paused = Playing {
+            paused: true,
+            ..song()
+        };
+        fn flipped<T: Message + std::fmt::Debug>(msg: &T) {
+            let mut frame = encode_frame(msg);
+            assert_eq!(frame.last(), Some(&1), "{msg:?}");
+            for bad in [2, 0x80, 0xFF] {
+                *frame.last_mut().unwrap() = bad;
+                let mut d = FrameDecoder::<T>::new();
+                d.push(&frame);
+                assert!(matches!(d.next_msg(), Err(WireError::Decode(_))), "{bad}");
+            }
+        }
+        flipped(&GuestMsg::Playing(SourceId(0), Some(paused.clone())));
+        flipped(&HostMsg::Playing(key(0, 0), Some(paused)));
+    }
+
+    /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.
+    fn with_avatar_bytes<T: Message>(msg: &T, from: Avatar, to: [u8; 8]) -> Vec<u8> {
+        let body = postcard::to_stdvec(msg).unwrap();
+        let from = from.to_bytes();
+        let at = body
+            .windows(8)
+            .position(|w| w == from)
+            .expect("the avatar is in the body");
+        let mut body = body;
+        body[at..at + 8].copy_from_slice(&to);
+        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(&body);
+        frame
+    }
+
+    #[test]
+    fn a_bad_avatar_fails_the_frame_it_came_in() {
+        // Distinctive bytes, so the search above finds the avatar and nothing else.
+        let marked = Avatar::from_bytes([5, 3, 4, 5, 5, 4, 11, 9]).unwrap();
+        let hello = GuestMsg::Hello {
+            invite: invite(),
+            name: "ann".into(),
+            addr: PeerAddr::default(),
+            avatar: marked,
+        };
+        let set = GuestMsg::Intent(Intent::SetAvatar(marked));
+        let mut state = sample_state();
+        state.members.get_mut(&MemberIdx(1)).unwrap().avatar = marked;
+        let welcome = HostMsg::Welcome {
+            you: MemberIdx(1),
+            state,
+        };
+        for field in 0..8 {
+            let mut bad = marked.to_bytes();
+            bad[field] = u8::MAX;
+            for frame in [
+                with_avatar_bytes(&hello, marked, bad),
+                with_avatar_bytes(&set, marked, bad),
+            ] {
+                let mut d = FrameDecoder::<GuestMsg>::new();
+                d.push(&frame);
+                assert!(
+                    matches!(d.next_msg(), Err(WireError::Decode(_))),
+                    "field {field}"
+                );
+            }
+            let mut d = FrameDecoder::<HostMsg>::new();
+            d.push(&with_avatar_bytes(&welcome, marked, bad));
+            assert!(
+                matches!(d.next_msg(), Err(WireError::Decode(_))),
+                "field {field}"
+            );
+        }
+        // The same frames with the avatar intact decode.
+        let mut d = FrameDecoder::<GuestMsg>::new();
+        d.push(&with_avatar_bytes(&hello, marked, marked.to_bytes()));
+        assert_eq!(d.next_msg(), Ok(Some(hello)));
+    }
+
     #[test]
     fn over_limit_room_states_are_rejected() {
         let member = |name: &str| Member {
@@ -783,6 +980,7 @@ mod tests {
             joined: 0,
             addr: PeerAddr::default(),
             away_until: None,
+            avatar: Avatar::default(),
         };
         let mut s = sample_state();
         for i in 2..=16 {
@@ -817,8 +1015,24 @@ mod tests {
         mutate(|s| s.queue = vec![s.queue[0].clone(); MAX_QUEUE + 1]);
         mutate(|s| s.former = vec![PeerId([7; 32]); MAX_FORMER + 1]);
         mutate(|s| s.stage = Some(key(5, 5)));
+        mutate(|s| s.fallback = Some(key(1, 0)));
+        mutate(|s| {
+            s.mode = Mode::Queue;
+            s.fallback = Some(key(5, 5));
+        });
+        mutate(|s| {
+            s.mode = Mode::Queue;
+            let m = s.members.get_mut(&MemberIdx(1)).unwrap();
+            m.sources.insert(SourceId::QUEUE, info("song"));
+            s.fallback = Some(key(1, 255));
+        });
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
+        mutate(|s| s.queue[0].repeat = Repeat::Times(0));
+        mutate(|s| s.queue[0].repeat = Repeat::Times(MAX_REPEAT + 1));
+        mutate(|s| s.queue[0].effects.speed = *SPEEDS.end() + 1);
+        mutate(|s| s.queue[0].effects.bass_db = MAX_BASS_DB + 1);
+        mutate(|s| s.queue[0].effects.reverb = MAX_REVERB + 1);
         mutate(|s| {
             s.mode = Mode::RoundRobin {
                 turn_ms: 1,
@@ -845,6 +1059,10 @@ mod tests {
             term: MAX_COUNT + 1,
         };
         assert_eq!(claim.validate(), Err(WireError::Limit("counter too large")));
+        let mut s = sample_state();
+        s.mode = Mode::Queue;
+        s.fallback = Some(key(1, 0));
+        assert!(validate_state(&s).is_ok(), "a live share in Queue mode");
         // An away guest is fine; only the host must be connected.
         let mut s = sample_state();
         s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(1);
@@ -933,10 +1151,12 @@ mod tests {
                 },
                 // Every guest is away; the host must not be.
                 away_until: (m != 0).then_some(u64::MAX),
+                avatar: Avatar::random([u8::MAX; 8]),
             };
             s.members.insert(MemberIdx(m), member);
         }
         s.stage = Some(key(0, 200));
+        // No fallback: only Queue mode holds one, and its 3 bytes are less than round robin's.
         s.former = (0..MAX_FORMER as u8)
             .map(|i| PeerId([0xf0 + i; 32]))
             .collect();
@@ -946,6 +1166,13 @@ mod tests {
                 owner: MemberIdx(15),
                 title: wide(MAX_TITLE_CHARS),
                 duration_ms: Some(u32::MAX),
+                repeat: Repeat::Times(MAX_REPEAT),
+                played: u32::MAX,
+                effects: Effects {
+                    speed: *SPEEDS.end(),
+                    bass_db: MAX_BASS_DB,
+                    reverb: MAX_REVERB,
+                },
             });
         }
         let msg = HostMsg::Welcome {

@@ -108,7 +108,7 @@ h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
-button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity: 0.5; }
+button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.5; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
@@ -158,7 +158,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   background: transparent; border: 1px solid transparent; border-radius: 8px;
   color: var(--muted);
 }
-.icon-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.icon-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-2); color: var(--text); }
 .icon-btn[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
 
 .input {
@@ -209,6 +209,9 @@ select.input { padding-right: 8px; }
 }
 .chip-host { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
 .chip-you { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+/* A song the sharer's player holds paused: a muted badge, and its art dimmed. */
+.chip-paused { color: var(--text); border-color: var(--muted); }
+.art-paused { opacity: 0.45; filter: grayscale(0.7); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .dot.live { background: var(--green); box-shadow: 0 0 0 0 var(--green); animation: pulse 1.8s infinite; }

@@ -42,6 +42,12 @@ pub struct StageControls {
     /// This member hears the stream when it listens to the stage, so a local volume changes
     /// what it hears. A member never hears its own live share.
     pub volume: bool,
+    /// The host accepts `Intent::SetRepeat` for the entry on stage from this member: its owner
+    /// or the host, so Loop works on it.
+    pub repeat: bool,
+    /// The host accepts `Intent::SetEffects` for the entry on stage from this member: the same
+    /// members as `repeat`.
+    pub effects: bool,
     /// The host forwards this member's press of Next, Previous or Play/Pause to the sharer
     /// (`remote::may_press`): a live share whose player can do it, pressed by the sharer, the
     /// host, or a guest the sharer lets in.
@@ -83,6 +89,9 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
         // Any member may skip in Queue mode, and Skip pops the head, which is the entry on stage.
         skip: entry.is_some(),
         volume: key.audible_to(me),
+        // The entry's owner is the stage stream's member.
+        repeat: entry.is_some() && (role == Role::Owner || me == state.host),
+        effects: entry.is_some() && (role == Role::Owner || me == state.host),
         next: may_press(state, me, key, MediaAction::Next).is_ok(),
         previous: may_press(state, me, key, MediaAction::Previous).is_ok(),
         play_pause: may_press(state, me, key, MediaAction::PlayPause).is_ok(),
@@ -94,7 +103,9 @@ mod tests {
     use super::*;
     use crate::ids::{PeerAddr, PeerId};
     use crate::remote::{Can, Desk, Remote};
-    use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, away, join, leave, tick};
+    use crate::room::{
+        Effects, Intent, ModeKind, Repeat, SourceInfo, SourceKind, apply, away, join, leave, tick,
+    };
     use proptest::prelude::*;
 
     fn key(m: u8, s: u8) -> StreamKey {
@@ -136,7 +147,7 @@ mod tests {
             join(
                 &mut s,
                 PeerId([i; 32]),
-                format!("m{i}"),
+                format!("m{i}").into(),
                 PeerAddr::default(),
             )
             .unwrap();
@@ -168,6 +179,8 @@ mod tests {
                 entry: None,
                 skip: false,
                 volume: true,
+                repeat: false,
+                effects: false,
                 next: false,
                 previous: false,
                 play_pause: false,
@@ -256,6 +269,11 @@ mod tests {
                 c.volume,
                 "member {me}: the owner hears its own queued track"
             );
+            assert_eq!(
+                (c.repeat, c.effects),
+                (me != 2, me != 2),
+                "member {me}: only the owner and the host loop it or change its effects"
+            );
         }
     }
 
@@ -266,7 +284,10 @@ mod tests {
         publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
         go(&mut s, 2, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
         let c = controls(&s, 2);
-        assert_eq!((c.kind, c.entry, c.skip), (StageKind::Queued, None, false));
+        assert_eq!(
+            (c.kind, c.entry, c.skip, c.repeat, c.effects),
+            (StageKind::Queued, None, false, false, false)
+        );
     }
 
     #[test]
@@ -324,7 +345,9 @@ mod tests {
             }),
             (0u32..6).prop_map(Intent::RemoveQueued),
             (0u32..6).prop_map(Intent::Skip),
-            (0u32..6).prop_map(Intent::TrackEnded),
+            (0u32..6, 0u32..2).prop_map(|(id, play)| Intent::TrackEnded { id, play }),
+            (0u32..6, prop_oneof![Just(Repeat::Off), Just(Repeat::Loop)])
+                .prop_map(|(id, repeat)| Intent::SetRepeat { id, repeat }),
         ];
         let op = prop_oneof![
             (0u8..6).prop_map(Op::Join),
@@ -347,7 +370,7 @@ mod tests {
             for (dt, op) in ops {
                 now += dt;
                 match op {
-                    Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}"), PeerAddr::default()); }
+                    Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}").into(), PeerAddr::default()); }
                     Op::Leave(m) => leave(&mut s, MemberIdx(m)),
                     Op::Away(m) => away(&mut s, MemberIdx(m), now + 20_000),
                     Op::Apply(m, i) => { let _ = apply(&mut s, MemberIdx(m), i, now); }
@@ -360,10 +383,16 @@ mod tests {
                     let Some(c) = c else { continue };
                     prop_assert_eq!(Some(c.key), s.stage);
                     prop_assert_eq!(c.volume, c.key.audible_to(me));
-                    // With a stream on stage, the bar offers Skip exactly when a Skip of the head
+                    // With the head on stage, the bar offers Skip exactly when a Skip of the head
                     // from this member is accepted and ends it. A Skip naming a gone head is
-                    // accepted too but changes nothing, so acceptance alone is not enough.
-                    let head = s.queue.first().map(|e| e.id);
+                    // accepted too but changes nothing, so acceptance alone is not enough. A live
+                    // share that keeps the stage until the head's owner publishes is not the
+                    // head, so the bar offers no Skip for it.
+                    let head = s
+                        .queue
+                        .first()
+                        .filter(|e| s.stage == Some(StreamKey { member: e.owner, source: SourceId::QUEUE }))
+                        .map(|e| e.id);
                     let mut after = s.clone();
                     let skipped = head.is_some_and(|h| {
                         apply(&mut after, me, Intent::Skip(h), now).is_ok()
@@ -375,8 +404,22 @@ mod tests {
                         prop_assert!(after.queue.iter().all(|e| Some(e.id) != c.entry), "Skip left the entry");
                         prop_assert_eq!(after.queue.len() + 1, s.queue.len(), "Skip ended more than the entry");
                     }
+                    // Loop is offered exactly when the host takes a SetRepeat of the entry on stage
+                    // from this member.
+                    let looped = c.entry.is_some_and(|h| {
+                        let mut after = s.clone();
+                        apply(&mut after, me, Intent::SetRepeat { id: h, repeat: Repeat::Loop }, now).is_ok()
+                    });
+                    prop_assert_eq!(c.repeat, looped, "Loop offered and accepted differ");
+                    // Effects likewise, with a change the reducer takes as one.
+                    let nightcore = Effects { speed: 125, ..Effects::NONE };
+                    let shaped = c.entry.is_some_and(|h| {
+                        let mut after = s.clone();
+                        apply(&mut after, me, Intent::SetEffects { id: h, effects: nightcore }, now).is_ok()
+                    });
+                    prop_assert_eq!(c.effects, shaped, "effects offered and accepted differ");
                     if c.kind == StageKind::Live {
-                        prop_assert!(c.entry.is_none() && !c.skip);
+                        prop_assert!(c.entry.is_none() && !c.skip && !c.repeat && !c.effects);
                     }
                     // The bar offers a media key exactly when the host's desk, with no press
                     // before, forwards it to the sharer.

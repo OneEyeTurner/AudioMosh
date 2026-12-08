@@ -1,6 +1,7 @@
 // The app hosts, shares mpv with "Show what's playing" on, and shows its song on the stage.
 // verify.sh plays two tagged tracks in mpv, silent and into a null sink, and moves mpv to the
-// second track once this script reports SONG1. A `mosh join` peer prints every song it hears.
+// second track once this script reports SONG1. Once it reports SONG2, verify.sh pauses mpv, and
+// once it reports PAUSED, plays it again. A `mosh join` peer prints every song it hears.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   const text = (id) => q(id)?.textContent.trim() ?? "";
@@ -16,6 +17,11 @@
   }
   const song = async () =>
     `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${text("stage-song")}`;
+  // The stage card, the share's row in the room and "Your audio" while mpv holds its song paused.
+  const held = async () =>
+    `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
+    ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
+    ` mine=${text("my-song-0")} minePaused=${!!q("my-paused-0")}`;
   try {
     await wait("name-input");
     if (await refuseDuringDiscordShare()) return;
@@ -50,11 +56,33 @@
     await report("GUEST_JOINED");
     await click("stage-0-0");
     await waitText("stage-label", "Night Drive", 20000);
+    // The heart favorites the song on this machine, before verify.sh's screenshot of it.
+    const heart = await wait("stage-favorite", 10000);
+    const before = heart.dataset.state;
+    const had = (await invoke("favorites")).favorites.length;
+    heart.click();
+    for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
+    const saved = (await invoke("favorites")).favorites.map((f) => `${f.title} · ${f.artist}`).join(",");
+    await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
     await report("SONG1 " + (await song()));
     await waitText("stage-label", "Second Wind", 30000);
     await report("SONG2 " + (await song()) + " mine=" + text("my-song-0"));
-    // Time for verify.sh's screenshot of the second song.
-    await sleep(5000);
+    // Second Wind is not a favorite, so its heart is empty.
+    await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
+    // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
+    await waitText("stage-state", "Paused", 30000);
+    await report("PAUSED " + (await held()));
+    // verify.sh screenshots the paused song and plays mpv again: the same song goes live.
+    await waitText("stage-state", "Playing", 30000);
+    await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0"));
+    // Settings lists the favorite, for verify.sh's screenshot.
+    await click("settings-button");
+    const list = await wait("favorites-list", 5000);
+    list.scrollIntoView({ block: "center" });
+    await sleep(300);
+    await report(`FAVLIST ${[...list.querySelectorAll("[data-testid='favorite']")].map((e) => e.textContent.replace(/\s+/g, " ").trim()).join(" | ")}`);
+    await sleep(3000);
+    await click("settings-close");
     q("show-playing-0").click();
     await waitText("stage-label", "mpv", 10000);
     await report("CLEARED art=" + !!q("stage-art") + " bar=" + !!q("stage-song") + " switch=" + q("show-playing-0").checked);

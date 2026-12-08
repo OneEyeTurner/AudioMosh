@@ -13,7 +13,9 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
-use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, may_enqueue};
+use mosh_core::room::{
+    Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
+};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
@@ -29,7 +31,10 @@ use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::recent::{self, Recent, Visit};
-use crate::view::{KeyView, ModeName, RoomView, reject_text, room_view};
+use crate::view::{
+    EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView, reject_text,
+    room_view,
+};
 
 pub(crate) const MAX_TEXT: usize = 256;
 pub(crate) const MAX_APPS: usize = 64;
@@ -84,6 +89,30 @@ pub(crate) fn apply_default_gain(app: &AppHandle) {
                 .set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
         }
     });
+}
+
+/// Shows the room the saved avatar, when it differs from the one this member last sent. Like
+/// [`apply_default_gain`], it runs on its own and reads the setting once it holds the room.
+pub(crate) fn apply_avatar(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            let avatar = app.state::<crate::settings::SettingsStore>().get().avatar;
+            let room = a.session.room();
+            if room.avatar() != avatar {
+                room.set_avatar(avatar);
+            }
+        }
+    });
+}
+
+/// The name the lobby gave, and the saved alien.
+fn me(app: &AppHandle, name: String) -> Profile {
+    Profile::new(
+        name,
+        app.state::<crate::settings::SettingsStore>().get().avatar,
+    )
 }
 
 pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
@@ -239,7 +268,7 @@ fn identity_path(app: &AppHandle) -> Res<PathBuf> {
         .path()
         .app_config_dir()
         .map_err(|e| format!("No config folder for your identity key: {e}"))?;
-    Ok(dir.join("identity.key"))
+    Ok(dir.join(mosh_engine::IDENTITY_FILE))
 }
 
 async fn endpoint(app: &AppHandle) -> Res<mosh_engine::Endpoint> {
@@ -259,8 +288,14 @@ async fn enter(
     let out = output(device)?;
     let me = room.me();
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
-    session.set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
-    let room = room_view(&session.room().state().borrow(), me);
+    let saved = app.state::<crate::settings::SettingsStore>().get();
+    session.set_default_gain(saved.gain());
+    // A guest's join may have waited on its knock while Settings changed the alien. The slot was
+    // empty then, so `apply_avatar` found no room to tell.
+    if session.room().avatar() != saved.avatar {
+        session.room().set_avatar(saved.avatar);
+    }
+    let room = with_link(room_view(&session.room().state().borrow(), me), &session);
     let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
     let watcher = crate::playing::start(&session);
@@ -299,7 +334,8 @@ pub async fn host_room(
     if slot.is_some() {
         return Err("You are already in a room.".into());
     }
-    let room = Room::host(endpoint(&app).await?, name).await.map_err(err)?;
+    let me = me(&app, name);
+    let room = Room::host(endpoint(&app).await?, me).await.map_err(err)?;
     enter(&app, &mut slot, room, output).await
 }
 
@@ -390,16 +426,17 @@ async fn join(
         return Err(String::from("You are already in a room.").into());
     }
     let endpoint = endpoint(app).await?;
+    let me = me(app, name);
     let room = match door {
         Door::Ticket(ticket) => {
             let device = fingerprint(&PeerId(*endpoint.id().as_bytes()));
             let on_knock = move || {
                 let _ = app.emit("room://knocking", Knocking { device });
             };
-            join_or_cancel(endpoint, ticket, name, on_knock, cancelled).await?
+            join_or_cancel(endpoint, ticket, me, on_knock, cancelled).await?
         }
         Door::Back(id, contacts) => {
-            let back = Room::rejoin(endpoint, id, &contacts, name);
+            let back = Room::rejoin(endpoint, id, &contacts, me);
             tokio::select! {
                 joined = back => joined.map_err(|e| rejoin_failed(app, id, e))?,
                 // Dropping the rejoin closes its endpoint.
@@ -549,12 +586,12 @@ impl Drop for Unregister<'_> {
 async fn join_or_cancel(
     endpoint: mosh_engine::Endpoint,
     ticket: &mosh_engine::RoomTicket,
-    name: String,
+    me: Profile,
     on_knock: impl FnOnce(),
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<Room, JoinFailed> {
     let (knocking, mut knocked) = oneshot::channel();
-    let join = Room::join_knocking(endpoint, ticket, name, Some(knocking));
+    let join = Room::join_knocking(endpoint, ticket, me, Some(knocking));
     tokio::pin!(join);
     let mut on_knock = Some(on_knock);
     loop {
@@ -652,7 +689,7 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
 /// The room for a page that reloaded, songs aside.
 fn resumed(a: &Active) -> Resumed {
     let s = &a.session;
-    let room = room_view(&s.room().state().borrow(), s.room().me());
+    let room = with_link(room_view(&s.room().state().borrow(), s.room().me()), s);
     Resumed {
         joined: Joined { room },
         listen: s.listening().into(),
@@ -795,6 +832,21 @@ struct HostChanged {
     lost: bool,
 }
 
+/// Names the link of my queued download on stage, for the heart. The queue maps a new entry to
+/// its file when it reads the state that lists it, which can be just after this.
+// shortcut: a download that goes on stage the moment it is listed shows no link until the next
+// state; read the link again on the queue's mapping if a heart ever shows wrong for it.
+fn with_link(mut view: RoomView, session: &Session) -> RoomView {
+    view.stage_link = view
+        .now_playing
+        .as_ref()
+        .filter(|np| np.role == RoleView::Owner && np.kind == StageKindView::Queued)
+        .and_then(|np| np.entry)
+        .and_then(|id| session.entry_origin(id))
+        .map(|url| crate::favorites::link_id(&url));
+    view
+}
+
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
 /// over starts with none and makes its own from the header.
 async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
@@ -875,7 +927,7 @@ fn forward(
                         Visit::of(&s, room.peer(), recent::now_ms()),
                     )
                 };
-                let _ = app.emit("room://state", view);
+                let _ = app.emit("room://state", with_link(view, &session));
                 // Who is in the room changed: keep it as it is now, so a host who entered alone
                 // has the room once someone joins, and a crash leaves it as it last was.
                 if visit.members != kept {
@@ -1435,6 +1487,16 @@ pub enum IntentSpec {
     RemoveQueued {
         id: u32,
     },
+    /// The entry's owner or the host: whether it plays again.
+    SetRepeat {
+        id: u32,
+        repeat: RepeatView,
+    },
+    /// The entry's owner or the host: how it sounds.
+    SetEffects {
+        id: u32,
+        effects: EffectsView,
+    },
 }
 
 #[tauri::command]
@@ -1448,6 +1510,20 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
         IntentSpec::Skip { id } => Intent::Skip(id),
         IntentSpec::RemoveQueued { id } => Intent::RemoveQueued(id),
         IntentSpec::SetHeir { member } => Intent::SetHeir(member.map(MemberIdx)),
+        IntentSpec::SetRepeat { id, repeat } => {
+            let repeat = Repeat::from(repeat);
+            if !repeat.is_valid() {
+                return Err(reject_text(&Reject::BadRepeat));
+            }
+            Intent::SetRepeat { id, repeat }
+        }
+        IntentSpec::SetEffects { id, effects } => {
+            let effects = Effects::from(effects);
+            if !effects.is_valid() {
+                return Err(reject_text(&Reject::BadEffects));
+            }
+            Intent::SetEffects { id, effects }
+        }
     };
     let (session, _) = current(&state).await?;
     session.room().intent(intent);
@@ -1806,6 +1882,31 @@ mod tests {
         assert!(matches!(skip, IntentSpec::Skip { id: 7 }));
         let vote: IntentSpec = serde_json::from_str(r#"{"kind":"vote","key":null}"#).unwrap();
         assert!(matches!(vote, IntentSpec::Vote { key: None }));
+        let repeat: IntentSpec =
+            serde_json::from_str(r#"{"kind":"setRepeat","id":4,"repeat":{"kind":"loop"}}"#)
+                .unwrap();
+        assert!(matches!(
+            repeat,
+            IntentSpec::SetRepeat {
+                id: 4,
+                repeat: RepeatView::Loop
+            }
+        ));
+        let fx: IntentSpec = serde_json::from_str(
+            r#"{"kind":"setEffects","id":4,"effects":{"speed":85,"bassDb":0,"reverb":40}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            fx,
+            IntentSpec::SetEffects {
+                id: 4,
+                effects: EffectsView {
+                    speed: 85,
+                    bass_db: 0,
+                    reverb: 40
+                }
+            }
+        ));
         let solo: ListenSpec =
             serde_json::from_str(r#"{"kind":"solo","member":1,"source":2}"#).unwrap();
         assert!(matches!(
@@ -2034,9 +2135,14 @@ mod tests {
         assert!(busy.unwrap_err().contains("still being added"));
         assert!(host.state().borrow().queue.is_empty());
 
-        let title = enqueue_link(&state, &format!("{base}/My%20Song.wav"), &opts, |_| {}).await;
+        let link = format!("{base}/My%20Song.wav?k=2");
+        let title = enqueue_link(&state, &format!("{link}#t=1"), &opts, |_| {}).await;
         assert_eq!(title.unwrap(), "My Song");
-        assert_eq!(host.state().borrow().queue[0].title, "My Song");
+        let entry = host.state().borrow().queue[0].clone();
+        assert_eq!(entry.title, "My Song");
+        // Only this machine knows the link, without its fragment, for a favorite.
+        let session = current_session(&state).await.unwrap();
+        assert_eq!(session.entry_origin(entry.id), Some(link));
         host.leave().await;
     }
 
@@ -2101,6 +2207,7 @@ mod tests {
                 title: "Spotify song".into(),
                 artist: "Ann".into(),
                 art: None,
+                paused: false,
             }))
         }
         fn load_art(

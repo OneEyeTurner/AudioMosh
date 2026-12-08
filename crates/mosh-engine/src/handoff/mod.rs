@@ -34,7 +34,7 @@ use tokio::task::JoinHandle;
 
 use crate::room::{Press, Presses, Room};
 
-pub use journal::{Journal, repair};
+pub use journal::{JOURNAL_FILE, Journal, repair};
 pub use mosh_core::handoff::{Held, Policy, Support};
 
 /// A resume, unmute or check that takes longer counts as failed: each is safe to run again, even
@@ -49,16 +49,18 @@ const CAN_EVERY: Duration = Duration::from_secs(3);
 /// A press that has not run by then, behind a slow pause, is answered `NoAnswer`. Under the host's
 /// own 8 s, so the answer still reaches the member.
 const PRESS_WAIT: Duration = Duration::from_secs(7);
-/// A press that waited this long behind earlier ones is dropped, answered `NoAnswer`: run later,
-/// it would come after the host told the member it got no answer.
+/// A press that waited this long, behind earlier presses or behind a slow action in its share's
+/// task, is dropped, answered `NoAnswer`: run later, it could come after the host told the member
+/// it got no answer.
 const PRESS_STALE: Duration = Duration::from_secs(2);
 
 /// Tells the room what a share's player can do: `Room::update_remote`, or a recorder in tests.
 /// An error means the room did not hear it, and the share says it again at its next read.
 pub type AnnounceCan = Arc<dyn Fn(SourceId, Can) -> Result<bool, &'static str> + Send + Sync>;
 
-/// A press for a share's task, and where its answer goes.
-type PressJob = (MediaAction, oneshot::Sender<MediaResult>);
+/// A press for a share's task: the key, when the press reached this member, and where the answer
+/// goes.
+type PressJob = (MediaAction, Instant, oneshot::Sender<MediaResult>);
 
 /// What the hand-off does to other apps. A trait so tests use a fake.
 pub trait Control: Send + Sync + 'static {
@@ -225,12 +227,23 @@ impl Handoff {
     /// says how it went. The task refuses it while the share is off stage (see
     /// `mosh_core::handoff`).
     pub async fn press(&self, source: SourceId, action: MediaAction) -> MediaResult {
+        self.press_since(source, action, Instant::now()).await
+    }
+
+    /// [`Handoff::press`] for a press that reached this member at `received`: the task drops it,
+    /// `NoAnswer`, when its turn comes more than [`PRESS_STALE`] later.
+    async fn press_since(
+        &self,
+        source: SourceId,
+        action: MediaAction,
+        received: Instant,
+    ) -> MediaResult {
         let tx = self.lock().running.get(&source).map(|s| s.press.clone());
         let Some(tx) = tx else {
             return MediaResult::NoPlayer;
         };
         let (reply, answer) = oneshot::channel();
-        if tx.try_send((action, reply)).is_err() {
+        if tx.try_send((action, received, reply)).is_err() {
             return MediaResult::TooFast;
         }
         match tokio::time::timeout(PRESS_WAIT, answer).await {
@@ -359,7 +372,7 @@ pub async fn serve(mut presses: Presses, handoff: Arc<Handoff>) {
             None => return,
         };
         let result = match allowed {
-            Ok(()) => handoff.press(p.source, p.action).await,
+            Ok(()) => handoff.press_since(p.source, p.action, p.received).await,
             Err(refused) => refused,
         };
         presses.answer(p.id, result);
@@ -460,9 +473,14 @@ async fn run(mut r: Run) {
             }
         }
         // A press goes first: the machine knows the stage as of now, and runs it only on stage.
-        if let Some((action, reply)) = pressed.take() {
-            // Whoever waited for it gave up: it must not run after its answer.
+        if let Some((action, received, reply)) = pressed.take() {
+            // Whoever waited for it gave up, or it waited too long behind a slow action: it must
+            // not run after its answer.
             if reply.is_closed() {
+                continue;
+            }
+            if received.elapsed() > PRESS_STALE {
+                let _ = reply.send(MediaResult::NoAnswer);
                 continue;
             }
             let result = match h.press(action) {

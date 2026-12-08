@@ -1,25 +1,31 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
+import type { Avatar } from "./avatar";
 import type { ToolsView, UpdateView } from "./youtube";
 import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
 import type { CopiedUi, GateUi, LinkSettings } from "./invites";
 import type { RecentRoom } from "./recent";
+import type { FavoriteView } from "./favorites";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
-export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean }
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
   | { kind: "roundRobin"; turnMs: number }
   | { kind: "queue" };
-export interface QueueView { id: number; owner: number; title: string; durationMs: number | null }
+/** Whether a queue entry plays again: `more` plays after this one (1 to 9), or until turned off. */
+export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind: "loop" };
+/** How a queued track sounds: speed in percent (pitch moves with it), bass boost in dB, reverb mix in percent. */
+export interface Effects { speed: number; bassDb: number; reverb: number }
+export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects }
 /** The controls the stage bar may draw. The engine derives them from the room rules. */
-export interface StageCan { skip: boolean; volume: boolean }
+export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean }
 export interface NowPlayingView {
   key: KeyView;
   kind: "live" | "queued";
@@ -28,7 +34,12 @@ export interface NowPlayingView {
   title: string;
   sourceKind: SourceKind;
   entry: number | null;
+  /** Which play of the entry this is: a repeat starts the elapsed time again. */
+  play: number;
   durationMs: number | null;
+  repeat: Repeat;
+  /** None of them for a live share. */
+  effects: Effects;
   can: StageCan;
 }
 export interface RoomView {
@@ -46,6 +57,8 @@ export interface RoomView {
   members: MemberView[];
   queue: QueueView[];
   nowPlaying: NowPlayingView | null;
+  /** The link id of my own queued download on stage, never the link. */
+  stageLink: string | null;
 }
 
 /** "When someone else takes the stage", for one share. */
@@ -56,8 +69,9 @@ export interface HandoffSupport { pause: boolean; mute: boolean; default: Handof
 export interface HandoffView { source: number; policy: HandoffPolicy; held: Held }
 
 /** What a share in the room plays. Peer text: draw it isolated. `art` is a `data:` URL of a
- * JPEG this app decoded and encoded again, never a URL a peer sent. */
-export interface SongView { member: number; source: number; title: string; artist: string; art: string | null }
+ * JPEG this app decoded and encoded again, never a URL a peer sent. `paused`: the sharer's player
+ * holds the song paused, so the room shows it dimmed and marked Paused. */
+export interface SongView { member: number; source: number; title: string; artist: string; art: string | null; paused: boolean }
 /** "Show what's playing" on one of this member's shares. */
 export interface ShowView { source: number; show: boolean }
 
@@ -96,6 +110,8 @@ export type Intent =
   | { kind: "vote"; key: KeyView | null }
   | { kind: "skip"; id: number }
   | { kind: "removeQueued"; id: number }
+  | { kind: "setRepeat"; id: number; repeat: Repeat }
+  | { kind: "setEffects"; id: number; effects: Effects }
   | { kind: "setHeir"; member: number | null };
 
 export interface StreamStats {
@@ -222,11 +238,19 @@ export const removeTools = () => call<ToolsView>("remove_tools");
 export interface FetchProgress { title: string | null; bytes: number }
 
 export interface SettingsView { settings: Settings; notice: string | null }
+export interface FavoritesView { favorites: FavoriteView[]; notice: string | null }
+/** Favorites stay on this machine, in `favorites.json`. */
+export const favorites = () => call<FavoritesView>("favorites");
+/** Favorites the song the stage card shows. `entry` names a queued track, so Rust can keep the
+ * link of a download this machine queued. Resolves to the whole list, the newest first. */
+export const addFavorite = (song: { title: string; artist: string; entry: number | null }) =>
+  call<FavoriteView[]>("add_favorite", { song });
+export const removeFavorites = (keys: string[]) => call<FavoriteView[]>("remove_favorites", { keys });
 export const getSettings = () => call<SettingsView>("get_settings");
 export const saveSettings = (settings: Settings) => call<Settings>("set_settings", { settings });
 export const resetSettings = () => call<Settings>("reset_settings");
 /** Opens a page in the browser. The app knows the URLs: `releases` is this channel's. */
-export const openPage = (page: "releases" | "repo") => call<void>("open_page", { page });
+export const openPage = (page: "releases" | "latest" | "repo") => call<void>("open_page", { page });
 
 export interface RoomEvents {
   state(view: RoomView): void;

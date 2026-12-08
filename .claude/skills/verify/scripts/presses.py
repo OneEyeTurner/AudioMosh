@@ -1,6 +1,6 @@
 """presses.py <mpv ipc socket> <keys fifo> <join stderr> <chart png>
 
-Journey E's listener: presses Next, Previous and Play/Pause twice through `mosh join
+Journey F's listener: presses Next, Previous and Play/Pause twice through `mosh join
 --keys-from-stdin`, and times each from the moment the key is written until mpv's own state
 changes, as mpv reports it over its IPC socket. Prints one line per press:
 

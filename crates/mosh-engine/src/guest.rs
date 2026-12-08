@@ -9,7 +9,7 @@ use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
-use mosh_core::room::{Reject, RoomState};
+use mosh_core::room::{Profile, Reject, RoomState};
 use mosh_core::wire::{ALPN, DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, parse_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -49,19 +49,11 @@ pub(crate) struct Connected {
 pub(crate) async fn connect(
     endpoint: &Endpoint,
     ticket: &RoomTicket,
-    name: String,
+    me: Profile,
     knocking: Option<oneshot::Sender<()>>,
 ) -> Result<Connected> {
     let addr = ticket.addr.clone();
-    dial(
-        endpoint,
-        addr,
-        ticket.invite,
-        name,
-        CONNECT_TIMEOUT,
-        knocking,
-    )
-    .await
+    dial(endpoint, addr, ticket.invite, me, CONNECT_TIMEOUT, knocking).await
 }
 
 /// Joins the host at `addr`: connect within `connect_timeout`, send `Hello`, and wait for the
@@ -70,7 +62,7 @@ pub(crate) async fn dial(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     invite: InviteToken,
-    name: String,
+    me: Profile,
     connect_timeout: Duration,
     mut knocking: Option<oneshot::Sender<()>>,
 ) -> Result<Connected> {
@@ -91,8 +83,9 @@ pub(crate) async fn dial(
         let (mut send, recv) = conn.open_bi().await?;
         let hello = GuestMsg::Hello {
             invite,
-            name,
+            name: me.name,
             addr: hint,
+            avatar: me.avatar,
         };
         write_msg(&mut send, &hello).await?;
         anyhow::Ok((send, recv))
@@ -518,6 +511,7 @@ mod tests {
             title: "Song".into(),
             artist: String::new(),
             art: None,
+            paused: false,
         };
         let key = |s: u8| StreamKey {
             member: me,

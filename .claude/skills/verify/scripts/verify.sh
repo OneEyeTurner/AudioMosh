@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A, B, C and D against a `mosh` peer, and E between two
+#   run     doctor, build, then journeys A to E against a `mosh` peer, and F between two
 #           `mosh` peers. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
-# Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`, and
-# launch_player plays mpv at volume 0 into a null sink only.
+# Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
+# launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
 # Run it from the worktree you changed: ROOT is the current directory's repo and must be this script's repo.
 # No invite reaches a log: `strip` moves every ticket line into $SECRET.
 # VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
@@ -21,6 +21,8 @@ OUT=$ROOT/target/verify
 SECRET=$OUT/.secret
 MOSH=$ROOT/target/debug/mosh
 APP=$ROOT/target/debug/audiomosh-app
+# Renders test signals through the queue's effects chain, offline. It plays nothing.
+FX=$ROOT/target/debug/examples/effects_proof
 E2E=$HERE/e2e
 DISP=${VERIFY_DISPLAY:-:1}
 # XDG_DATA_HOME keeps the WebKit profile (localStorage) out of the owner's ~/.local/share/dev.audiomosh.desktop.
@@ -81,12 +83,16 @@ doctor() {
   for t in cargo npm python3 pw-dump import identify; do
     command -v "$t" >/dev/null; check "tool $t" $?
   done
-  python3 -c 'import numpy' 2>/dev/null; check "python numpy" $?
+  # -I as tone.py and effects_proof.py run: a numpy only in the user's site-packages does not count.
+  python3 -I -c 'import numpy' 2>/dev/null; check "python numpy" $?
   if [ -n "$CI_MODE" ]; then
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
     # D's and E's player. A local run skips D and E without them.
     command -v mpv >/dev/null && [ -n "$(mpris_plugin)" ]; check "tool mpv with mpv-mpris" $?
-    # E's timeline chart.
+    # E's tone app and its recorder. A local run skips E without them.
+    command -v pw-play >/dev/null && command -v pw-record >/dev/null && command -v pw-cli >/dev/null
+    check "tool pw-play, pw-record and pw-cli" $?
+    # F's timeline chart.
     python3 -I -c 'import PIL' 2>/dev/null; check "python PIL" $?
     # Defense in depth: even a stream that left the WAV path could only reach the null sink.
     timeout 10 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = "mosh-null"'
@@ -102,16 +108,17 @@ doctor() {
 
 build() {
   if [ -n "$CI_MODE" ]; then # the build-app job built both, the proof job downloaded them
-    [ -x "$MOSH" ] && [ -x "$APP" ]; check "prebuilt mosh and app" $?
+    [ -x "$MOSH" ] && [ -x "$APP" ] && [ -x "$FX" ]; check "prebuilt mosh, app and effects_proof" $?
     return
   fi
-  say "build: frontend, mosh, app (log: target/verify/build.log)"
+  say "build: frontend, mosh, effects_proof, app (log: target/verify/build.log)"
   {
     # Reinstall when the lock changed since the last install, so a stale package cannot fail the build.
     [ "$ROOT/app/node_modules/.package-lock.json" -nt "$ROOT/app/package-lock.json" ] || npm --prefix "$ROOT/app" ci
     # The Tauri CLI, as in CI's build-app job: it builds the frontend, embeds app/dist, and fails
     # when an npm package and its Rust crate differ in minor version, which `cargo build` never checks.
     cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-cli &&
+      cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-audio --example effects_proof &&
       npm --prefix "$ROOT/app" run tauri build -- --debug --no-bundle
   } >"$OUT/build.log" 2>&1
   check "build" $? "$(tail -n1 "$OUT/build.log")"
@@ -199,15 +206,45 @@ launch_player() {
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
 }
 
+# The only way to start E's tone app. pw-play plays the WAV into the null sink $1 only, as the app
+# mosh-level-tone, never moves to another sink, and stops after 40 s. WirePlumber saves a stream's
+# volume under its media.role first, and pw-play's default role is Music, which the owner's own
+# players share. So the tone has a role of its own, and its volume steps touch no other app's.
+# launch_tone <null sink> <wav> <log>; sets LAUNCHED to the pid and LAUNCHED_AT to the start time
+launch_tone() {
+  local sink=$1 wav=$2 log=$3
+  null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
+  if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
+  LAUNCHED_AT=$(now)
+  timeout 40 pw-play --target "$sink" \
+    -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
+    "$wav" </dev/null >"$log" 2>&1 &
+  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+}
+# The PipeWire node of E's tone app, once it plays.
+tone_node() {
+  timeout 10 pw-dump 2>/dev/null | python3 -c '
+import json, sys
+print(next((o["id"] for o in json.load(sys.stdin) if o.get("type") == "PipeWire:Interface:Node"
+            and o.get("info", {}).get("props", {}).get("application.name") == "mosh-level-tone"
+            and o["info"]["props"].get("media.class") == "Stream/Output/Audio"), ""))'
+}
+has_tone_node() { TONE_ID=$(tone_node); [ -n "$TONE_ID" ]; } # sets TONE_ID
+now() { local t=$EPOCHREALTIME; echo "${t/[^0-9]/.}"; } # epoch seconds with a point, whatever the locale
+# sleep_until <epoch seconds>
+sleep_until() { sleep "$(awk -v t="$1" -v now="$(now)" 'BEGIN { d = t - now; printf "%.3f", (d > 0 ? d : 0) }')"; }
+
 # Run A: the app hosts and shares tone:523, `mosh join` records it.
 run_app_hosts() {
   say "--- A: app hosts and shares, mosh joins and records"
   local log=$OUT/a-app.log; : >"$log"
   cat "$E2E/lib.js" "$E2E/host.js" >"$OUT/a-script.js"
   rec_start a
-  launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
+  # As AudioMosh Dev's last build, so the lobby shows the move notice (see e2e.rs).
+  MOSH_E2E_MOVED=1 launch_app none "$OUT/a-script.js" "$SECRET/a-app.key" "$OUT/a-app.fifo" "$OUT/a-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot a-lobby
+  wait_for 30 has_line "$log" MOVED_SETTINGS && shot a-moved-settings
   wait_for 60 has_file "$SECRET/a.ticket"; check "A app hosted (ticket issued)" $?
   [ -s "$SECRET/a.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/a-join.wav" "$SECRET/a.ticket" /dev/null "$OUT/a-join.err" \
@@ -220,6 +257,8 @@ run_app_hosts() {
   sleep 0.5
   check "A app exit 0" "$rc" "exit $rc"
   check "A mosh join exit 0" "$prc" "exit $prc"
+  grep -q '^E2E MOVED_SETTINGS releases=true check=false' "$log"; check "A AudioMosh Dev's Updates says where dev builds went, with no check" $? "$(grep '^E2E MOVED_SETTINGS' "$log")"
+  grep -q '^E2E MOVED notice=false seen=1' "$log"; check "A the move notice closes for good" $? "$(grep '^E2E MOVED ' "$log")"
   grep -q '^E2E SHARED state=live' "$log"; check "A share is live in the UI" $?
   grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?
@@ -307,7 +346,13 @@ PY
   launch_mosh "wav:$OUT/c-join.wav" "$SECRET/c.ticket" /dev/null "$OUT/c-join.err" \
     join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat
+  wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue
+  wait_for 60 has_line "$log" STAGE_FX && shot c-effects
+  wait_for 30 has_line "$log" QUEUE_FX && shot c-effects-queue
+  wait_for 90 has_line "$log" FALLBACK && shot c-fallback
+  wait_for 30 has_line "$log" QUEUE_BACK && shot c-queue-back
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
@@ -325,9 +370,22 @@ PY
   grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
   grep -q '^E2E ORDER 0,0,1,0$' "$log"; check "C the guest's track lands behind the host's next one" $? "$(grep '^E2E ORDER' "$log")"
   grep -q '^E2E HOST_REMOVED button=true gone=true$' "$log"; check "C the host removes the guest's entry" $? "$(grep '^E2E HOST_REMOVED' "$log")"
-  grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on one track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
+  grep -q '^E2E LOOP pressed=true head=loop$' "$log"; check "C Loop on the stage bar loops the track on stage" $? "$(grep '^E2E LOOP' "$log")"
+  grep -q '^E2E AGAIN chip=×3 fewer=true$' "$log"; check "C Play again sets a queued entry to play 3 times" $? "$(grep '^E2E AGAIN' "$log")"
+  grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on the looping track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
+  grep -q '^E2E STAGE_FX chip=Nightcore speed=125 pressed=true open=true$' "$log"
+  check "C Nightcore from the stage bar shows on the stage card" $? "$(grep '^E2E STAGE_FX' "$log")"
+  grep -q '^E2E QUEUE_FX chip=Slowed + reverb effects=85,0,40$' "$log"
+  check "C Slowed + reverb on a queued entry shows in its row" $? "$(grep '^E2E QUEUE_FX' "$log")"
   grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
   grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
+  grep -q '^E2E FALLBACK mode=queue stage=0:0 state=playing note=Queue mode: playing your audio until someone queues a song.$' "$log"
+  check "C with the queue empty, a live share holds the stage in Queue mode and the card says so" $? "$(grep '^E2E FALLBACK' "$log")"
+  grep -q '^E2E QUEUE_BACK failed=0 stage=0:255 note=none$' "$log"; check "C a queued song takes the stage back from the share" $? "$(grep '^E2E QUEUE_BACK' "$log")"
+  grep -q '^E2E SHARE_BACK stage=0:0 note=Queue mode: playing your audio until someone queues a song.$' "$log"
+  check "C the share gets the stage back when the queue empties" $? "$(grep '^E2E SHARE_BACK' "$log")"
+  grep -q '^E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"
+  check "C with nothing shared, the empty stage says what starts it" $? "$(grep '^E2E SHARE_STOPPED' "$log")"
   grep -q '^E2E YT_OFFER notice=true commands=true open=false$' "$log"
   check "C the queue panel offers Enable YouTube links, the notice and closed install commands" $? "$(grep '^E2E YT_OFFER ' "$log")"
   grep -q '^E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input$' "$log"
@@ -338,6 +396,28 @@ PY
   grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
+  run_effects_charts
+}
+
+# Part of C: the queue's effects chain, measured offline. effects_proof renders a tone or noise before
+# and after each preset to WAVs, nothing plays, and effects_proof.py measures them with its own numpy
+# code and draws c-fx-*.png with the numbers in fx/charts.tsv, which ci.sh uses as captions. The
+# names start with the journey's letter, as a PR body's show block names gallery files.
+run_effects_charts() {
+  local line rc
+  "$FX" "$OUT/fx" >"$OUT/fx.log" 2>&1; check "C effects_proof rendered the presets" $? "$(tail -n1 "$OUT/fx.log")"
+  [ -s "$OUT/fx/nightcore-after.wav" ] || return
+  python3 -I "$HERE/effects_proof.py" "$OUT/fx" "$OUT" >"$OUT/fx-measure.log" 2>&1; rc=$?
+  while read -r line; do
+    case $line in
+      PASS\ *) line=${line#PASS }; check "C ${line%% *} measured" 0 "${line#* }" ;;
+      FAIL\ *) line=${line#FAIL }; check "C ${line%% *} measured" 1 "${line#* }" ;;
+    esac
+  done <"$OUT/fx-measure.log"
+  [ "$rc" = 0 ] || grep -q '^FAIL ' "$OUT/fx-measure.log" || check "C effects charts" 1 "$(tail -n1 "$OUT/fx-measure.log")"
+  for line in nightcore slowed bass; do
+    [ -s "$OUT/c-fx-$line.png" ]; check "C chart c-fx-$line" $? "target/verify/c-fx-$line.png"
+  done
 }
 
 # media_fixture <dir>: two tagged tracks for mpv, each in its own folder with its cover, where
@@ -372,9 +452,18 @@ media_sink() {
   [ -n "$MPV_DIR" ] || MPV_DIR=$(mktemp -d /tmp/mosh-mpv.XXXXXX) || return 1
 }
 
+# mpv_ipc <socket> <command>: sends mpv one JSON command array over its IPC socket.
+mpv_ipc() {
+  python3 -I -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
+}
+
 # Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
 # "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
-# shows the first song, mpv moves to the second. Then the app turns the switch off.
+# shows the first song, mpv moves to the second, then pauses and plays again. Then the app turns
+# the switch off.
 run_app_shows_playing() {
   media_sink D || return
   local sink=$MEDIA_SINK
@@ -394,17 +483,26 @@ run_app_shows_playing() {
   wait_for 60 has_file "$SECRET/d.ticket"; check "D app hosted (ticket issued)" $?
   [ -s "$SECRET/d.ticket" ] || { kill "$app" "$player" 2>/dev/null; return; }
   launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
-    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 90
+    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120
   local peer=$LAUNCHED
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
-    python3 -I -c '
-import socket, sys
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
-s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
+    mpv_ipc "$ipc" '["playlist-next"]'
     check "D mpv moved to the second track" $?
-    wait_for 40 has_line "$log" SONG2 && shot d-song2
+    if wait_for 40 has_line "$log" SONG2; then
+      shot d-song2
+      mpv_ipc "$ipc" '["set_property", "pause", true]'
+      check "D mpv paused" $?
+      if wait_for 40 has_line "$log" PAUSED; then
+        shot d-paused
+        mpv_ipc "$ipc" '["set_property", "pause", false]'
+        check "D mpv plays again" $?
+      fi
+    fi
+    wait_for 40 has_line "$log" FAVLIST && shot d-favorites
   fi
+  # Before the app exits: the secret folder holds its identity, and its favorites beside it.
+  local favs; favs=$(cat "$SECRET/d-app.key.favorites.json" 2>/dev/null)
   wait "$app"; local rc=$?
   rec_stop
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
@@ -419,75 +517,165 @@ s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
   check "D the stage shows mpv's song, its artist and its art" $? "$one"
   grep -q 'title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test mine=Second Wind · Mosh Test' <<<"$two"
   check "D the stage follows the track change" $? "$two"
+  local held resumed
+  held=$(grep '^E2E PAUSED' "$log"); resumed=$(grep '^E2E RESUMED' "$log")
+  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test, paused dim=true row=Second Wind · Mosh Test rowPaused=true mine=Second Wind · Mosh Test minePaused=true' <<<"$held"
+  check "D a paused song stays on the stage card and the share row, dimmed, and in Your audio, all marked Paused" $? "$held"
+  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test dim=false rowPaused=false' <<<"$resumed"
+  check "D playing again shows the same song live" $? "$resumed"
   grep -q '^E2E CLEARED art=false bar=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
+  grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
+  check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
+  grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
+  grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
+  python3 -I -c '
+import json, sys
+f = json.loads(sys.argv[1])["favorites"]
+sys.exit(not (len(f) == 1 and f[0]["title"] == "Night Drive" and f[0]["artist"] == "Mosh Test" and f[0]["atMs"] > 0))' "$favs" 2>/dev/null
+  check "D favorites.json keeps the title, artist and date" $? "$favs"
   grep -q '^playing on 0:0: "Night Drive" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the song with its art" $?
   grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the track change" $?
+  grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes) (paused)$' "$OUT/d-join.err"
+  check "D mosh join hears the song paused" $?
+  sed -n '/"Second Wind".*(paused)$/,$p' "$OUT/d-join.err" | grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes)$'
+  check "D mosh join hears it play again" $?
   sed -n '/"Second Wind"/,$p' "$OUT/d-join.err" | grep -q '^playing: nothing'
   check "D mosh join hears the song cleared" $?
 }
 
-# Run E: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
+# Run E: a tone app plays into the null sink and `mosh host` shares it. While `mosh join` records what a
+# friend hears, the app's own volume goes 1.0, 0.5, 0.1, muted and 1.0 again, 3 s each and 5 s for
+# the last, as a mixer slider sets it. Each step plays its own frequency, so levels.py finds it in a
+# recording whatever the delay. The null sink's monitor records the app's own output, which is what
+# AudioMosh sent before it undid the app's volume. levels.py measures both and draws e-levels.png.
+run_app_volume() {
+  local sink=mosh-null
+  if [ -z "$CI_MODE" ]; then
+    if ! command -v pw-play >/dev/null || ! command -v pw-record >/dev/null || ! command -v pw-cli >/dev/null ||
+      ! command -v pactl >/dev/null; then
+      say "--- E: skipped, it needs pw-play, pw-record, pw-cli and pactl"
+      return
+    fi
+    sink=mosh-verify-null
+    [ -n "$NULL_MODULE" ] || NULL_MODULE=$(pactl load-module module-null-sink "sink_name=$sink") || NULL_MODULE=
+  fi
+  say "--- E: mosh shares a tone app at app volume 1.0, 0.5, 0.1 and muted, mosh join records it"
+  wait_for 10 null_sink "$sink"; check "E $sink is a null sink" $?
+  python3 -I "$HERE/levels.py" fixture "$OUT/e-tone.wav"; check "E tone fixture" $?
+  null_sink "$sink" && [ -s "$OUT/e-tone.wav" ] || return
+  launch_mosh none /dev/null "$OUT/e-host.fifo" "$OUT/e-host.err" \
+    host --name host --publish app:mosh-level-tone --identity "$SECRET/e-host.key" --relays disabled --duration 60
+  local host=$LAUNCHED
+  wait_for 30 has_file "$SECRET/e.ticket"; check "E mosh host ready (ticket issued)" $?
+  [ -s "$SECRET/e.ticket" ] || { kill "$host" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/e-join.wav" "$SECRET/e.ticket" /dev/null "$OUT/e-join.err" \
+    join - --name guest --identity "$SECRET/e-guest.key" --listen solo:0:0 --relays disabled --duration 45
+  local peer=$LAUNCHED
+  wait_for 30 grep -q '^joined as member' "$OUT/e-join.err"; check "E mosh join joined" $?
+  # A capture of the sink's monitor: it records, and plays nothing.
+  pw-record --target "$sink" -P '{ stream.capture.sink = true node.dont-reconnect = true node.dont-fallback = true }' \
+    --format f32 --rate 48000 --channels 2 "$OUT/e-app.wav" </dev/null >/dev/null 2>"$OUT/e-monitor.err" &
+  local monitor=$!; PIDS+=("$monitor")
+  sleep 2
+  launch_tone "$sink" "$OUT/e-tone.wav" "$OUT/e-tone.log"
+  local player=$LAUNCHED t0=$LAUNCHED_AT id=
+  TONE_ID=
+  wait_for 5 has_tone_node; id=$TONE_ID
+  [ -n "$id" ]; check "E the tone app plays into $sink" $? "node $id"
+  if [ -n "$id" ]; then
+    # WirePlumber restores the tone's last volume, so the steps start from full, and end there. Each
+    # step is set at its time in the tone, counted from the player's start, so a slow pw-cli or
+    # pw-dump delays one step and not the ones after it.
+    local step at err set=0
+    for step in '{ volume: 1.0, mute: false, channelVolumes: [ 1.0, 1.0 ] }@0' \
+      '{ channelVolumes: [ 0.5, 0.5 ] }@3.1' '{ channelVolumes: [ 0.1, 0.1 ] }@6.1' '{ mute: true }@9.1' \
+      '{ mute: false, channelVolumes: [ 1.0, 1.0 ] }@12.1'; do
+      at=${step##*@}
+      [ "$at" = 0 ] || sleep_until "$(awk -v a="$t0" -v b="$at" 'BEGIN { printf "%.3f", a + b }')"
+      # pw-cli exits 0 on an error too, and prints it on stderr.
+      err=$(pw-cli set-param "$id" Props "${step%@*}" 2>&1 >/dev/null) && [ -z "$err" ] && set=$((set + 1))
+    done
+    [ "$set" = 5 ]; check "E pw-cli set all five volume steps, the last one back to full" $? "$set of 5"
+  fi
+  wait "$player"
+  sleep 1
+  kill -INT "$monitor" 2>/dev/null; wait "$monitor" 2>/dev/null
+  # Ctrl-C, which the CLI takes as the end of its stay: the WAV is finished.
+  kill -INT "$peer" "$host" 2>/dev/null; wait "$peer" "$host" 2>/dev/null
+  local r
+  r=$(python3 -I "$HERE/levels.py" "$OUT/e-join.wav" "$OUT/e-app.wav" "$OUT/e-levels.png" 2>&1)
+  grep -q '^held=1' <<<"$r"
+  check "E the friend hears the app at full level at app volume 1.0, 0.5 and 0.1" $? "$(grep '^step=' <<<"$r" | tr '\n' ' ')"
+  grep -q ' silent=1' <<<"$r"; check "E the friend hears the muted app as silence" $?
+  grep -q ' followed=1' <<<"$r"; check "E the app's own output follows its volume, so the volume did change" $? "$(tail -n1 <<<"$r")"
+  if command -v sox >/dev/null && [ -s "$OUT/e-join.wav" ]; then
+    sox "$OUT/e-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
+      -t "E: what the friend heard, app volume 1.0, 0.5, 0.1, muted, 1.0" -o "$OUT/e-heard.png"
+  fi
+}
+
+# Run F: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
 # lets every member press its keys. `mosh join` hears the first song, then presses.py presses
 # Next, Previous and Play/Pause twice through its stdin, times each until mpv's own state changes,
 # and draws the timeline for the gallery.
 run_cli_presses_next() {
-  media_sink E || return
+  media_sink F || return
   local sink=$MEDIA_SINK
   # The timeline needs PIL. CI's doctor requires it, so only a local run skips.
   if ! python3 -I -c 'import PIL' 2>/dev/null; then
-    say "--- E: skipped, it needs Python's PIL for the timeline"
+    say "--- F: skipped, it needs Python's PIL for the timeline"
     return
   fi
-  say "--- E: mosh shares mpv and lets the room press, mosh join presses Next and mpv skips"
+  say "--- F: mosh shares mpv and lets the room press, mosh join presses Next and mpv skips"
   [ -s "$OUT/d-media/2/track.flac" ] || media_fixture "$OUT/d-media"
-  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "E media fixture and $sink" $?
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "F media fixture and $sink" $?
   [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink" || return
-  local ipc=$MPV_DIR/e-ipc
-  launch_player "$sink" "$ipc" "$OUT/e-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  local ipc=$MPV_DIR/f-ipc
+  launch_player "$sink" "$ipc" "$OUT/f-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
   local player=$LAUNCHED
   wait_for 20 test -S "$ipc"
-  launch_mosh none /dev/null "$OUT/e-host.fifo" "$OUT/e-host.err" \
+  launch_mosh none /dev/null "$OUT/f-host.fifo" "$OUT/f-host.err" \
     host --name h --publish app:mpv --show-playing --let-room-press --relays disabled \
-    --identity "$SECRET/e-host.key" --duration 90
+    --identity "$SECRET/f-host.key" --duration 90
   local host=$LAUNCHED
-  wait_for 30 has_file "$SECRET/e.ticket"; check "E mosh host ready (ticket issued)" $?
-  [ -s "$SECRET/e.ticket" ] || { kill "$host" "$player" 2>/dev/null; return; }
+  wait_for 30 has_file "$SECRET/f.ticket"; check "F mosh host ready (ticket issued)" $?
+  [ -s "$SECRET/f.ticket" ] || { kill "$host" "$player" 2>/dev/null; return; }
   # The join's stdin carries the ticket, then the keys. Opened read-write, so neither side waits.
-  mkfifo "$SECRET/e-keys"
+  mkfifo "$SECRET/f-keys"
   local keys
-  exec {keys}<>"$SECRET/e-keys"
-  launch_mosh none "$SECRET/e-keys" /dev/null "$OUT/e-join.err" \
-    join - --name guest --identity "$SECRET/e-guest.key" --listen stage --keys-from-stdin \
+  exec {keys}<>"$SECRET/f-keys"
+  launch_mosh none "$SECRET/f-keys" /dev/null "$OUT/f-join.err" \
+    join - --name guest --identity "$SECRET/f-guest.key" --listen stage --keys-from-stdin \
     --relays disabled --duration 60
   local peer=$LAUNCHED
-  printf '%s\n' "$(<"$SECRET/e.ticket")" >&"$keys"
+  printf '%s\n' "$(<"$SECRET/f.ticket")" >&"$keys"
   local heard=1 line
-  wait_for 60 grep -q '^playing on 0:0: "Night Drive"' "$OUT/e-join.err" && heard=0
-  check "E mosh join hears mpv's first song" "$heard"
-  : >"$OUT/e-presses.txt"
+  wait_for 60 grep -q '^playing on 0:0: "Night Drive"' "$OUT/f-join.err" && heard=0
+  check "F mosh join hears mpv's first song" "$heard"
+  : >"$OUT/f-presses.txt"
   if [ "$heard" = 0 ]; then
-    python3 -I "$HERE/presses.py" "$ipc" "$SECRET/e-keys" "$OUT/e-join.err" "$OUT/e-timeline.png" \
-      >"$OUT/e-presses.txt" 2>&1
+    python3 -I "$HERE/presses.py" "$ipc" "$SECRET/f-keys" "$OUT/f-join.err" "$OUT/f-timeline.png" \
+      >"$OUT/f-presses.txt" 2>&1
   fi
   # Each line: the key, the room's answer, the delay until mpv changed, and what changed.
-  line=$(sed -n 1p "$OUT/e-presses.txt"); grep -qE '^next Done [0-9]+ ms playlist-pos=1$' <<<"$line"
-  check "E Next moves mpv to its second track" $? "$line"
-  line=$(sed -n 2p "$OUT/e-presses.txt"); grep -qE '^previous Done [0-9]+ ms playlist-pos=0$' <<<"$line"
-  check "E Previous moves mpv back to its first track" $? "$line"
-  line=$(sed -n 3p "$OUT/e-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=true$' <<<"$line"
-  check "E Play/Pause pauses mpv" $? "$line"
-  line=$(sed -n 4p "$OUT/e-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=false$' <<<"$line"
-  check "E Play/Pause plays mpv again" $? "$line"
-  grep -q '^playing on 0:0: "Second Wind"' "$OUT/e-join.err"
-  check "E mosh join hears mpv's second song" $?
-  identify "$OUT/e-timeline.png" >/dev/null 2>&1; check "E timeline chart" $? "target/verify/e-timeline.png"
+  line=$(sed -n 1p "$OUT/f-presses.txt"); grep -qE '^next Done [0-9]+ ms playlist-pos=1$' <<<"$line"
+  check "F Next moves mpv to its second track" $? "$line"
+  line=$(sed -n 2p "$OUT/f-presses.txt"); grep -qE '^previous Done [0-9]+ ms playlist-pos=0$' <<<"$line"
+  check "F Previous moves mpv back to its first track" $? "$line"
+  line=$(sed -n 3p "$OUT/f-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=true$' <<<"$line"
+  check "F Play/Pause pauses mpv" $? "$line"
+  line=$(sed -n 4p "$OUT/f-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=false$' <<<"$line"
+  check "F Play/Pause plays mpv again" $? "$line"
+  grep -q '^playing on 0:0: "Second Wind"' "$OUT/f-join.err"
+  check "F mosh join hears mpv's second song" $?
+  identify "$OUT/f-timeline.png" >/dev/null 2>&1; check "F timeline chart" $? "target/verify/f-timeline.png"
   exec {keys}>&-
   kill "$peer" "$host" "$player" 2>/dev/null; wait "$peer" "$host" "$player" 2>/dev/null
   # The host neither pressed nor hears any answer: each goes to the presser alone.
-  grep -q '^pressed ' "$OUT/e-host.err"
-  check "E the answers go to the presser alone" $((1 - $?))
+  grep -q '^pressed ' "$OUT/f-host.err"
+  check "F the answers go to the presser alone" $((1 - $?))
 }
 
 mode=${1:-run}
@@ -495,7 +683,7 @@ case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit
 mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
-  rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$REPORT"
+  rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$OUT/fx" "$REPORT"
   rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv "$OUT"/*.sock
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
 else
@@ -511,18 +699,20 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
 strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
 strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
+strip "$SECRET/f.ticket" "$OUT/f-host.log" <"$OUT/f-host.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
 run_app_queues
 run_app_shows_playing
+run_app_volume
 run_cli_presses_next
 rec_stop
 

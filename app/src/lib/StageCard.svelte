@@ -3,6 +3,8 @@
   import { findMember } from "./util";
   import Icon from "./Icon.svelte";
   import StageBar from "./StageBar.svelte";
+  import FavoriteButton from "./FavoriteButton.svelte";
+  import { queueNote } from "./notice";
 
   const v = $derived(store.view!);
   const np = $derived(v.nowPlaying);
@@ -10,8 +12,13 @@
   const playing = $derived(store.stagePlaying);
   const mineOnStage = $derived(np?.role === "owner");
   const away = $derived(store.listen.kind === "solo");
+  // In Queue mode a live share holds the stage while the queue is empty: say so, and that a queued
+  // song takes it back.
+  const note = $derived(queueNote({ mode: v.mode.kind, onStage: np && owner ? { kind: np.kind, owner: owner.name, mine: mineOnStage } : null, queued: v.queue.length }));
   // A queued track's title is its own; only a live share has a player to show.
   const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
+  // The sharer's player holds the song paused: the card says so instead of Playing.
+  const paused = $derived(store.stagePaused);
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
   // any teardown runs, so note the focus before the page changes and give it to the heading after.
@@ -27,13 +34,13 @@
   });
 </script>
 
-<section class="card stage" data-testid="stage-card" data-state={playing ? "playing" : "idle"} aria-labelledby="stage-title">
+<section class="card stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
   <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
   <div class="row">
     <div class="eq" class:on={playing} aria-hidden="true">
       <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
     </div>
-    {#if song?.art}<img class="art" src={song.art} alt="" width="56" height="56" data-testid="stage-art" />{/if}
+    {#if song?.art}<img class="art" class:art-paused={paused} src={song.art} alt="" width="56" height="56" data-testid="stage-art" />{/if}
     <div class="who">
       {#if np && owner}
         {@const title = song?.title ?? np.title}
@@ -41,14 +48,23 @@
         <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
       {:else}
         <p class="title idle-text">Nothing on stage</p>
-        <p class="owner muted">Share some audio, or take the stage from a member's source.</p>
+        <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
       {/if}
     </div>
-    <span class="state num" class:live={playing}>
-      {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
-    </span>
+    <!-- The heart sits under the state, so the title keeps its width. -->
+    <div class="side">
+      {#if paused}
+        <span class="chip chip-paused" data-testid="stage-state">Paused</span>
+      {:else}
+        <span class="state num" class:live={playing} data-testid="stage-state">
+          {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
+        </span>
+      {/if}
+      <FavoriteButton />
+    </div>
   </div>
   {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
+  {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
   {#if mineOnStage && np?.kind === "queued" && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
   {:else if mineOnStage && np?.kind === "live"}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
   {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
@@ -64,6 +80,7 @@
   .art { width: 56px; height: 56px; flex: none; border-radius: var(--radius-sm); object-fit: cover; background: var(--surface-2); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
+  .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .hint { font-size: 13px; }

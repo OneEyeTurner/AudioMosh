@@ -118,7 +118,7 @@ async fn knock(host: &Room, key: &SecretKey, ticket: &RoomTicket, name: &str) ->
     let ep = endpoint(key).await;
     let (ticket, name) = (ticket.clone(), name.to_string());
     let joined =
-        tokio::spawn(async move { Room::join_knocking(ep, &ticket, name, Some(tx)).await });
+        tokio::spawn(async move { Room::join_knocking(ep, &ticket, name.into(), Some(tx)).await });
     tokio::time::timeout(WAIT, rx)
         .await
         .expect("the guest never heard it is knocking")

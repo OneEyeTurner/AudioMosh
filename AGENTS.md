@@ -30,6 +30,7 @@ npm --prefix app run tauri dev
 
 - Keep `mosh-core` pure. If a rule needs the time, take `now_ms`. If it needs randomness, take the random value as an argument.
 - The audio output and capture callbacks never lock, allocate or block. Move data through SPSC rings.
+- Persisted formats only add fields: the last stable release must read every file a newer build writes. Never rename or move a file, rename, remove or retype a field, add a variant to an enum it reads, raise a limit or widen a range it enforces, or raise a version it checks. The `avatar` object refuses unknown keys, so a new part of the alien needs a field of its own. A changed file fails its fixture test; write it again with `MOSH_WRITE_FIXTURES=1`, then `downgrade/check.sh` must pass. The check cannot see a new variant or a raised limit (ARCHITECTURE.md, Persisted files).
 - Parse everything a peer sends at the boundary, with the limits in `ARCHITECTURE.md`. Trust internal types after that.
 - The host never trusts the `member` byte of a datagram. It stamps the sender's real index from the connection.
 - Never log a room secret or a full ticket.
@@ -48,6 +49,7 @@ Linux is tested on the development machine. The owner tests macOS. Windows is bu
 ## Workflow
 
 - Work on a branch, one change per PR. Title: `type(scope): subject`.
-- PR body headings, in order, empty ones dropped: `## Why`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`. 40 lines at most.
+- PR body headings, in order, empty ones dropped: `## Why`, `## Show and tell`, `## What changed`, `## Scope`, `## Tradeoffs`, `## Blast Radius`, `## Verification`. 40 lines at most, besides the `show` block and the images, diagrams and log lines that show the change. `.github/pull_request_template.md` holds them.
+- `## Show and tell` is the PR's own demo, like one section of a release page. In two or three sentences it says what is new for the user and why. Then it shows the change. Use the exact screen, or, for behavior with no screen, a measured chart with its number in the caption. Put main's shot beside the PR's as a before and after, and caption every image. A fenced `show` block lists the gallery files it shows (`b-bars: <caption>`), a `mermaid:` diagram, or `none: <reason>` for a change nobody sees or hears. The `show-and-tell` check fails a PR that changes code under `app/src`, `app/src-tauri/src` or `crates/*/src` without one. Once the proof gallery publishes, paste its images under the block. The verify skill (Show and tell) says how.
 - Commits use the repo-local git identity. Never commit with a work email.
 - Development follows pstack (`/poteto-mode`). Verification uses the project skill in `.claude/skills/verify/` once it exists.

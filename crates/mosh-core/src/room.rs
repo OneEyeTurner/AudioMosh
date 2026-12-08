@@ -3,7 +3,8 @@
 //! The host owns a [`RoomState`] and changes it only through [`join`], [`leave`], [`apply`],
 //! [`tick`], [`move_host`] and [`promote`]. Each call is atomic (an `Err` leaves the state
 //! untouched), bumps `epoch` by exactly one when the state changed and not at all otherwise, and
-//! ends with [`repair`] so `stage` and every vote point at a published stream or at nothing.
+//! ends with [`repair`] so `stage`, `fallback` and every vote point at a published stream or at
+//! nothing.
 //!
 //! The state names its host. A host change keeps every member's index and raises `term`.
 
@@ -12,11 +13,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::remote::Remote;
 use crate::wire::{
-    MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
-    MIN_TURN_MS, name_key, text_ok, valid_label, valid_name,
+    MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
+    MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, SPEEDS, name_key, text_ok,
+    valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,11 +52,42 @@ pub struct Member {
     /// Set, on the host's clock, while the member's connection is down. A member that reconnects
     /// before then keeps its place. [`tick`] removes it after.
     pub away_until: Option<u64>,
+    /// The alien the room shows for this member, from its `Hello` and its `SetAvatar` intents.
+    pub avatar: Avatar,
 }
 
 impl Member {
     pub fn is_away(&self) -> bool {
         self.away_until.is_some()
+    }
+}
+
+/// What a member brings to the room about itself: the name it asks for and its alien.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub avatar: Avatar,
+}
+
+impl Profile {
+    pub fn new(name: impl Into<String>, avatar: Avatar) -> Profile {
+        Profile {
+            name: name.into(),
+            avatar,
+        }
+    }
+}
+
+/// A name with the default alien, for a member that chose none, such as the `mosh` CLI.
+impl From<String> for Profile {
+    fn from(name: String) -> Profile {
+        Profile::new(name, Avatar::default())
+    }
+}
+
+impl From<&str> for Profile {
+    fn from(name: &str) -> Profile {
+        Profile::new(name, Avatar::default())
     }
 }
 
@@ -78,12 +112,83 @@ pub enum ModeKind {
     Queue,
 }
 
+/// Whether a queue entry plays again after the play that is on, or comes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Repeat {
+    /// Leaves the queue once it has played.
+    #[default]
+    Off,
+    /// Plays this many more times, 1 to [`MAX_REPEAT`].
+    Times(u8),
+    /// Plays again every time, until someone turns it off.
+    Loop,
+}
+
+impl Repeat {
+    /// Within the limits: `Times` holds 1 to [`MAX_REPEAT`].
+    pub fn is_valid(self) -> bool {
+        match self {
+            Repeat::Times(n) => (1..=MAX_REPEAT).contains(&n),
+            Repeat::Off | Repeat::Loop => true,
+        }
+    }
+
+    /// What is left once a play ends, or `None` when the entry leaves the queue.
+    fn after_play(self) -> Option<Repeat> {
+        match self {
+            Repeat::Off => None,
+            Repeat::Times(1) => Some(Repeat::Off),
+            Repeat::Times(n) => Some(Repeat::Times(n - 1)),
+            Repeat::Loop => Some(Repeat::Loop),
+        }
+    }
+}
+
+/// How a queued track sounds. Its owner's queue playback applies them before the audio goes out,
+/// so the whole room hears the same, and every member sees them on the stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Effects {
+    /// Playback speed in percent, within [`SPEEDS`]. The pitch moves with it, as on a record, so
+    /// 125 is nightcore.
+    pub speed: u16,
+    /// Bass boost in dB, 0 to [`MAX_BASS_DB`].
+    pub bass_db: u8,
+    /// Reverb mix in percent, 0 to [`MAX_REVERB`].
+    pub reverb: u8,
+}
+
+impl Effects {
+    /// The track as it is.
+    pub const NONE: Effects = Effects {
+        speed: 100,
+        bass_db: 0,
+        reverb: 0,
+    };
+
+    /// Within the limits above.
+    pub fn is_valid(self) -> bool {
+        SPEEDS.contains(&self.speed) && self.bass_db <= MAX_BASS_DB && self.reverb <= MAX_REVERB
+    }
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub id: u32,
     pub owner: MemberIdx,
     pub title: String,
     pub duration_ms: Option<u32>,
+    pub repeat: Repeat,
+    /// How many plays of this entry ended. Each repeat raises it (wrapping), so the owner tells a
+    /// new play of the same entry from the one that ended, and `TrackEnded` names the play it ends.
+    pub played: u32,
+    /// Kept through its repeats.
+    pub effects: Effects,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -102,6 +207,11 @@ pub struct RoomState {
     pub mode: Mode,
     /// The stream everyone hears by default.
     pub stage: Option<StreamKey>,
+    /// In Queue mode, the live share that gets the stage when the queue runs out: the last live
+    /// share that held the stage, while it stays published. `None` once it unpublishes, until an
+    /// empty queue picks another, and always `None` outside Queue mode. Always a published
+    /// non-queue stream or `None`.
+    pub fallback: Option<StreamKey>,
     pub queue: Vec<QueueEntry>,
     pub next_queue_id: u32,
     /// The join order the next new member gets.
@@ -132,11 +242,27 @@ pub enum Intent {
         duration_ms: Option<u32>,
     },
     RemoveQueued(u32),
-    /// Names the entry its sender saw at the head of the queue.
+    /// Names the entry its sender saw at the head of the queue. Ends the entry, repeats and all.
     Skip(u32),
-    TrackEnded(u32),
+    /// The owner's play `play` (the entry's `played` when it started) of the head `id` ended.
+    TrackEnded {
+        id: u32,
+        play: u32,
+    },
+    /// The owner or the host: whether entry `id` plays again.
+    SetRepeat {
+        id: u32,
+        repeat: Repeat,
+    },
+    /// The owner or the host: how entry `id` sounds, from its next frame on.
+    SetEffects {
+        id: u32,
+        effects: Effects,
+    },
     /// Host only: who takes over when the host leaves. `None` means the member who joined first.
     SetHeir(Option<MemberIdx>),
+    /// The sender's new alien. The host paces these (see [`crate::avatar::Pace`]).
+    SetAvatar(Avatar),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -167,8 +293,12 @@ pub enum Reject {
     UnknownQueueEntry(u32),
     #[error("another member already uses that name")]
     NameTaken,
-    #[error("only its owner or the host may remove a queue entry")]
+    #[error("only its owner or the host may change a queue entry")]
     NotYours,
+    #[error("a queued track can play 2 to 10 times, or loop")]
+    BadRepeat,
+    #[error("speed runs from 50% to 200%, bass boost up to +12 dB and reverb up to 100%")]
+    BadEffects,
     #[error("your share of the queue is full until one of your tracks plays")]
     QueueShareFull,
     #[error("only the host can do that")]
@@ -214,14 +344,15 @@ fn transact<R>(
     }
 }
 
-/// Adds `peer`, or renames it and updates its address when it is a member already. A member that
-/// was away is back.
+/// Adds `peer`, or renames it and updates its address and avatar when it is a member already. A
+/// member that was away is back.
 pub fn join(
     state: &mut RoomState,
     peer: PeerId,
-    name: String,
+    profile: Profile,
     addr: PeerAddr,
 ) -> Result<MemberIdx, Reject> {
+    let Profile { name, avatar } = profile;
     let name = name.trim();
     if !valid_name(name) {
         return Err(Reject::BadName);
@@ -235,11 +366,14 @@ pub fn join(
             return Err(Reject::NameTaken);
         }
         s.former.retain(|p| *p != peer);
-        if let Some((idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
+        if let Some((&idx, m)) = s.members.iter_mut().find(|(_, m)| m.peer == peer) {
             m.name = name.to_owned();
             m.addr = addr;
             m.away_until = None;
-            return Ok(*idx);
+            m.avatar = avatar;
+            // A member back from away can be picked for an empty stage again.
+            repair(s);
+            return Ok(idx);
         }
         if s.members.len() >= MAX_MEMBERS {
             return Err(Reject::RoomFull);
@@ -258,6 +392,7 @@ pub fn join(
                 joined: s.next_join,
                 addr,
                 away_until: None,
+                avatar,
             },
         );
         s.next_join = s.next_join.saturating_add(1);
@@ -454,6 +589,9 @@ pub fn apply(
                     owner: from,
                     title,
                     duration_ms,
+                    repeat: Repeat::Off,
+                    played: 0,
+                    effects: Effects::NONE,
                 };
                 s.queue.insert(fair_slot(&s.queue, from), entry);
             }
@@ -475,14 +613,42 @@ pub fn apply(
                     s.queue.remove(0);
                 }
             }
-            // Stale ends arrive after skips, so anything but the owner's own head is a no-op.
-            Intent::TrackEnded(id) => {
+            // Stale ends arrive after skips, and a resent end after its entry played again, so
+            // anything but the owner's own head at the play it names is a no-op.
+            Intent::TrackEnded { id, play } => {
                 if s.queue
                     .first()
-                    .is_some_and(|e| e.id == id && e.owner == from)
+                    .is_some_and(|e| e.id == id && e.owner == from && e.played == play)
                 {
-                    s.queue.remove(0);
+                    let mut ended = s.queue.remove(0);
+                    if let Some(left) = ended.repeat.after_play() {
+                        ended.repeat = left;
+                        ended.played = ended.played.wrapping_add(1);
+                        play_again(&mut s.queue, ended);
+                    }
                 }
+            }
+            Intent::SetRepeat { id, repeat } => {
+                if !repeat.is_valid() {
+                    return Err(Reject::BadRepeat);
+                }
+                let entry = s.queue.iter_mut().find(|e| e.id == id);
+                let entry = entry.ok_or(Reject::UnknownQueueEntry(id))?;
+                if entry.owner != from && from != s.host {
+                    return Err(Reject::NotYours);
+                }
+                entry.repeat = repeat;
+            }
+            Intent::SetEffects { id, effects } => {
+                if !effects.is_valid() {
+                    return Err(Reject::BadEffects);
+                }
+                let entry = s.queue.iter_mut().find(|e| e.id == id);
+                let entry = entry.ok_or(Reject::UnknownQueueEntry(id))?;
+                if entry.owner != from && from != s.host {
+                    return Err(Reject::NotYours);
+                }
+                entry.effects = effects;
             }
             Intent::SetHeir(heir) => {
                 if from != s.host {
@@ -495,6 +661,7 @@ pub fn apply(
                 }
                 s.heir = heir;
             }
+            Intent::SetAvatar(avatar) => member.avatar = avatar,
         }
         repair(s);
         Ok(())
@@ -533,6 +700,22 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
         }
     }
     queue.len()
+}
+
+/// Puts an entry that ended and repeats back in as its owner's next track, without taking a
+/// friend's turn. It goes where a new entry of its owner would go, then the owner's entries shift
+/// one slot of the owner's along, so it takes the owner's first slot, the new head included when
+/// that is the owner's. Every slot keeps its owner, as after an `Enqueue`, so a loop gives friends
+/// their turns, and alone it plays again at once.
+fn play_again(queue: &mut Vec<QueueEntry>, entry: QueueEntry) {
+    let owner = entry.owner;
+    queue.insert(fair_slot(queue, owner), entry);
+    let slots: Vec<usize> = (0..queue.len())
+        .filter(|&i| queue[i].owner == owner)
+        .collect();
+    for pair in slots.windows(2).rev() {
+        queue.swap(pair[0], pair[1]);
+    }
 }
 
 /// Marks a guest whose connection dropped as away until `until`, on the host's clock. It keeps its
@@ -594,8 +777,9 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// friend who starts sharing in an empty room is heard. Elected takes the plurality winner; a tie
 /// keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
 /// votes keeps a still-published stage. RoundRobin keeps a published non-queue stage, else picks
-/// the next publisher. Queue follows the head's queue source. An heir who left, or who became the
-/// host, is cleared.
+/// the next publisher. Queue follows the head's queue source, and with an empty queue a live share
+/// holds the stage ([`queue_stage`]). Only Queue keeps a `fallback`. An heir who left, or who
+/// became the host, is cleared.
 fn repair(s: &mut RoomState) {
     if s.heir
         .is_some_and(|h| h == s.host || !s.members.contains_key(&h))
@@ -616,21 +800,45 @@ fn repair(s: &mut RoomState) {
 
     let pivot = s.stage.map(|k| k.member);
     let current = s.stage.filter(|k| s.is_published(*k));
-    s.stage = match s.mode {
-        Mode::Open => current.or_else(|| rr_next(s, None)),
-        Mode::Elected => elect(s, current),
-        Mode::RoundRobin { .. } => current
-            .filter(|k| k.source != SourceId::QUEUE)
-            .or_else(|| rr_next(s, pivot)),
-        Mode::Queue => s
-            .queue
-            .first()
-            .map(|e| StreamKey {
-                member: e.owner,
-                source: SourceId::QUEUE,
-            })
-            .filter(|k| s.is_published(*k)),
+    let (stage, fallback) = match s.mode {
+        Mode::Open => (current.or_else(|| rr_next(s, None)), None),
+        Mode::Elected => (elect(s, current), None),
+        Mode::RoundRobin { .. } => (
+            current
+                .filter(|k| k.source != SourceId::QUEUE)
+                .or_else(|| rr_next(s, pivot)),
+            None,
+        ),
+        Mode::Queue => queue_stage(s, current),
     };
+    s.stage = stage;
+    s.fallback = fallback;
+}
+
+/// Queue mode's stage and fallback. The head's queue source holds the stage once its owner
+/// publishes it. Until then a live share on stage keeps it, and nothing else takes it: between
+/// two tracks the stage stays empty, so the fallback's player is not resumed for a moment. With an
+/// empty queue the stage is the live share on stage, else the fallback, else the pick Open makes.
+/// The fallback is the live share that held the stage last, while it stays published.
+fn queue_stage(
+    s: &RoomState,
+    current: Option<StreamKey>,
+) -> (Option<StreamKey>, Option<StreamKey>) {
+    let live = current.filter(|k| k.source != SourceId::QUEUE);
+    let fallback = live.or(s.fallback.filter(|k| s.is_published(*k)));
+    let head = s.queue.first().map(|e| StreamKey {
+        member: e.owner,
+        source: SourceId::QUEUE,
+    });
+    let stage = match head {
+        Some(h) if s.is_published(h) => Some(h),
+        Some(_) => live,
+        None => fallback.or_else(|| rr_next(s, None)),
+    };
+    (
+        stage,
+        fallback.or(stage.filter(|k| k.source != SourceId::QUEUE)),
+    )
 }
 
 fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
@@ -697,7 +905,7 @@ mod tests {
     fn room(n: u8) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..n {
-            join(&mut s, peer(i), format!("m{i}"), PeerAddr::default()).unwrap();
+            join(&mut s, peer(i), format!("m{i}").into(), PeerAddr::default()).unwrap();
         }
         s
     }
@@ -715,6 +923,17 @@ mod tests {
     }
     fn mode(s: &mut RoomState, k: ModeKind) {
         go(s, 0, Intent::SetMode(k)).unwrap();
+    }
+    fn ended(id: u32, play: u32) -> Intent {
+        Intent::TrackEnded { id, play }
+    }
+    fn set_repeat(s: &mut RoomState, who: u8, id: u32, repeat: Repeat) -> Result<(), Reject> {
+        go(s, who, Intent::SetRepeat { id, repeat })
+    }
+    /// The head's owner ends its current play.
+    fn end_head(s: &mut RoomState) {
+        let e = s.queue[0].clone();
+        go(s, e.owner.0, ended(e.id, e.played)).unwrap();
     }
     fn track(title: &str) -> Intent {
         Intent::Enqueue {
@@ -757,6 +976,61 @@ mod tests {
     }
 
     #[test]
+    fn a_member_brings_its_avatar_and_changes_only_its_own() {
+        let green = Avatar::default();
+        let odd = Avatar::random([3; 8]);
+        let mut s = RoomState::default();
+        join(
+            &mut s,
+            peer(0),
+            Profile::new("ann", odd),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        join(&mut s, peer(1), "bo".into(), PeerAddr::default()).unwrap();
+        assert_eq!(s.members[&MemberIdx(0)].avatar, odd);
+        assert_eq!(
+            s.members[&MemberIdx(1)].avatar,
+            green,
+            "a name alone brings the default"
+        );
+
+        let epoch = s.epoch;
+        let wild = Avatar::random([200; 8]);
+        go(&mut s, 1, Intent::SetAvatar(wild)).unwrap();
+        assert_eq!(s.members[&MemberIdx(1)].avatar, wild);
+        assert_eq!(s.members[&MemberIdx(0)].avatar, odd);
+        assert_eq!(s.epoch, epoch + 1);
+        // The same avatar again changes nothing.
+        go(&mut s, 1, Intent::SetAvatar(wild)).unwrap();
+        assert_eq!(s.epoch, epoch + 1);
+        assert_eq!(
+            go(&mut s, 7, Intent::SetAvatar(wild)),
+            Err(Reject::NotInRoom)
+        );
+
+        // A member that comes back brings the avatar it has now, and keeps its index.
+        away(&mut s, MemberIdx(1), 99);
+        let again = join(
+            &mut s,
+            peer(1),
+            Profile::new("bo", green),
+            PeerAddr::default(),
+        );
+        assert_eq!(again, Ok(MemberIdx(1)));
+        assert_eq!(s.members[&MemberIdx(1)].avatar, green);
+        // A refused join changes no avatar.
+        let taken = join(
+            &mut s,
+            peer(1),
+            Profile::new("ann", odd),
+            PeerAddr::default(),
+        );
+        assert_eq!(taken, Err(Reject::NameTaken));
+        assert_eq!(s.members[&MemberIdx(1)].avatar, green);
+    }
+
+    #[test]
     fn join_name_rules() {
         let mut s = RoomState::default();
         assert_eq!(
@@ -772,13 +1046,13 @@ mod tests {
             );
         }
         // 32 chars of 4 bytes each is fine: chars are counted, not bytes.
-        assert!(join(&mut s, peer(1), "😀".repeat(32), PeerAddr::default()).is_ok());
+        assert!(join(&mut s, peer(1), "😀".repeat(32).into(), PeerAddr::default()).is_ok());
         assert_eq!(
-            join(&mut s, peer(2), "😀".repeat(33), PeerAddr::default()),
+            join(&mut s, peer(2), "😀".repeat(33).into(), PeerAddr::default()),
             Err(Reject::BadName)
         );
         assert_eq!(
-            join(&mut s, peer(0), String::new(), PeerAddr::default()),
+            join(&mut s, peer(0), String::new().into(), PeerAddr::default()),
             Err(Reject::BadName)
         );
     }
@@ -1243,12 +1517,13 @@ mod tests {
 
         // stale or foreign TrackEnded: Ok, no change, no epoch bump
         let before = s.clone();
-        go(&mut s, 2, Intent::TrackEnded(a)).unwrap();
-        go(&mut s, 1, Intent::TrackEnded(b)).unwrap();
-        go(&mut s, 1, Intent::TrackEnded(77)).unwrap();
+        go(&mut s, 2, ended(a, 0)).unwrap();
+        go(&mut s, 1, ended(b, 0)).unwrap();
+        go(&mut s, 1, ended(77, 0)).unwrap();
+        go(&mut s, 1, ended(a, 1)).unwrap();
         assert_eq!(s, before);
 
-        go(&mut s, 1, Intent::TrackEnded(a)).unwrap();
+        go(&mut s, 1, ended(a, 0)).unwrap();
         assert_eq!(s.queue.iter().map(|e| e.id).collect::<Vec<_>>(), [b, c]);
         assert_eq!(s.stage, None, "new head's owner has no queue source");
         go(&mut s, 0, Intent::RemoveQueued(b)).unwrap();
@@ -1257,6 +1532,347 @@ mod tests {
         assert!(s.queue.is_empty());
         assert_eq!(s.stage, None);
         assert_eq!(enqueue(&mut s, 0, "d"), 3, "ids are never reused");
+    }
+
+    #[test]
+    fn a_live_share_holds_the_stage_after_the_last_queued_track_ends() {
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.stage, Some(key(1, 0)), "an empty queue keeps the share");
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        assert_eq!(s.stage, Some(key(0, 255)), "the queue takes the stage");
+        assert_eq!(s.fallback, Some(key(1, 0)));
+        end_head(&mut s);
+        assert!(s.queue.is_empty());
+        assert_eq!(s.stage, Some(key(1, 0)), "the live share holds the stage");
+        assert_eq!(s.mode, Mode::Queue);
+    }
+
+    #[test]
+    fn the_queue_hands_the_stage_back_to_the_share_it_took_it_from() {
+        let mut s = room(3);
+        publish(&mut s, 1, 0);
+        publish(&mut s, 2, 1);
+        go(&mut s, 2, Intent::TakeStage(key(2, 1))).unwrap();
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.stage, Some(key(2, 1)), "not the lowest: the one on stage");
+        let a = enqueue(&mut s, 0, "a");
+        assert_eq!(s.stage, Some(key(2, 1)), "the share waits for the head");
+        publish(&mut s, 0, 255);
+        assert_eq!(s.stage, Some(key(0, 255)));
+        go(&mut s, 0, Intent::Skip(a)).unwrap();
+        assert_eq!(
+            s.stage,
+            Some(key(2, 1)),
+            "back to the share, not the lowest"
+        );
+        assert_eq!(s.fallback, Some(key(2, 1)));
+    }
+
+    #[test]
+    fn queuing_a_song_takes_the_stage_back_from_the_share() {
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        end_head(&mut s);
+        assert_eq!(s.stage, Some(key(1, 0)));
+        // The owner's queue source is still published while it plays out its last track.
+        enqueue(&mut s, 1, "b");
+        assert_eq!(s.stage, Some(key(1, 0)), "until b's owner publishes");
+        publish(&mut s, 1, 255);
+        assert_eq!(s.stage, Some(key(1, 255)), "the head takes the stage");
+        let c = enqueue(&mut s, 0, "c");
+        end_head(&mut s);
+        assert_eq!(
+            s.stage,
+            Some(key(0, 255)),
+            "a published next head plays at once"
+        );
+        go(&mut s, 0, Intent::Unpublish(SourceId::QUEUE)).unwrap();
+        assert_eq!(s.stage, None, "a gap between tracks stays empty");
+        assert_eq!(s.fallback, Some(key(1, 0)), "and keeps the fallback");
+        go(&mut s, 0, Intent::RemoveQueued(c)).unwrap();
+        assert_eq!(s.stage, Some(key(1, 0)));
+    }
+
+    #[test]
+    fn the_fallback_repicks_when_its_share_goes() {
+        let mut s = room(4);
+        publish(&mut s, 1, 0);
+        publish(&mut s, 2, 0);
+        publish(&mut s, 3, 0);
+        go(&mut s, 0, Intent::TakeStage(key(3, 0))).unwrap();
+        mode(&mut s, ModeKind::Queue);
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        go(&mut s, 3, Intent::Unpublish(SourceId(0))).unwrap();
+        assert_eq!(s.fallback, None, "an unpublished fallback is dropped");
+        assert_eq!(s.stage, Some(key(0, 255)), "the queue keeps playing");
+        end_head(&mut s);
+        assert_eq!(s.stage, Some(key(1, 0)), "the lowest live share");
+        go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
+        assert_eq!(s.stage, Some(key(2, 0)), "the stage share unpublished");
+        leave(&mut s, MemberIdx(2));
+        assert_eq!(s.stage, None, "nothing is shared");
+        assert_eq!(s.fallback, None);
+        publish(&mut s, 3, 4);
+        assert_eq!(s.stage, Some(key(3, 4)), "a new share starts the stage");
+        assert_eq!(s.mode, Mode::Queue);
+    }
+
+    #[test]
+    fn a_member_back_from_away_can_take_an_empty_stage() {
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        enqueue(&mut s, 0, "a");
+        publish(&mut s, 0, 255);
+        go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
+        publish(&mut s, 1, 0);
+        away(&mut s, MemberIdx(1), T);
+        end_head(&mut s);
+        assert_eq!(s.stage, None, "a new pick skips a member who is away");
+        join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
+        assert_eq!(s.stage, Some(key(1, 0)), "back, and on stage");
+    }
+
+    #[test]
+    fn other_modes_keep_their_stage_and_hold_no_fallback() {
+        // Open and round robin move a stale stage to a live share. Elected with no votes empties it.
+        let repick = [Some(key(1, 0)), None, Some(key(1, 0))];
+        for (k, want) in [ModeKind::Open, ModeKind::Elected, rr()]
+            .into_iter()
+            .zip(repick)
+        {
+            let mut s = room(3);
+            publish(&mut s, 1, 0);
+            publish(&mut s, 2, 0);
+            go(&mut s, 0, Intent::TakeStage(key(2, 0))).unwrap();
+            mode(&mut s, k);
+            enqueue(&mut s, 0, "a");
+            publish(&mut s, 0, 255);
+            end_head(&mut s);
+            assert_eq!(s.stage, Some(key(2, 0)), "{k:?}");
+            assert_eq!(s.fallback, None, "{k:?}");
+            go(&mut s, 2, Intent::Unpublish(SourceId(0))).unwrap();
+            assert_eq!(s.stage, want, "{k:?} re-picks as before");
+        }
+        // Leaving Queue mode forgets the fallback.
+        let mut s = room(2);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.fallback, Some(key(1, 0)));
+        mode(&mut s, ModeKind::Open);
+        assert_eq!((s.stage, s.fallback), (Some(key(1, 0)), None));
+    }
+
+    #[test]
+    fn only_the_owner_or_the_host_sets_a_repeat_within_the_limit() {
+        let mut s = room(3);
+        let a = enqueue(&mut s, 1, "a");
+        let before = s.clone();
+        assert_eq!(
+            set_repeat(&mut s, 2, a, Repeat::Loop),
+            Err(Reject::NotYours)
+        );
+        for bad in [Repeat::Times(0), Repeat::Times(MAX_REPEAT + 1)] {
+            assert_eq!(set_repeat(&mut s, 1, a, bad), Err(Reject::BadRepeat));
+        }
+        assert_eq!(
+            set_repeat(&mut s, 1, 9, Repeat::Loop),
+            Err(Reject::UnknownQueueEntry(9))
+        );
+        assert_eq!(s, before);
+        set_repeat(&mut s, 1, a, Repeat::Times(MAX_REPEAT)).unwrap();
+        assert_eq!(s.queue[0].repeat, Repeat::Times(MAX_REPEAT));
+        set_repeat(&mut s, 0, a, Repeat::Loop).unwrap();
+        assert_eq!(s.queue[0].repeat, Repeat::Loop, "the host may too");
+        let epoch = s.epoch;
+        set_repeat(&mut s, 1, a, Repeat::Loop).unwrap();
+        assert_eq!(s.epoch, epoch, "the same repeat changes nothing");
+        // Outside Queue mode too, like RemoveQueued.
+        assert_eq!(s.mode, Mode::Open);
+    }
+
+    #[test]
+    fn a_looping_track_alone_plays_again_until_it_is_turned_off() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        publish(&mut s, 1, 255);
+        set_repeat(&mut s, 1, a, Repeat::Loop).unwrap();
+        for play in 0..3 {
+            assert_eq!((s.queue[0].id, s.queue[0].played), (a, play));
+            end_head(&mut s);
+            assert_eq!(ids(&s), [a], "play {play}");
+            assert_eq!(s.stage, Some(key(1, 255)), "the stage stays on it");
+        }
+        // A resent end names a play that is over, so it changes nothing.
+        let before = s.clone();
+        go(&mut s, 1, ended(a, 2)).unwrap();
+        assert_eq!(s, before);
+        set_repeat(&mut s, 0, a, Repeat::Off).unwrap();
+        end_head(&mut s);
+        assert!(s.queue.is_empty());
+    }
+
+    #[test]
+    fn a_repeat_count_plays_that_many_more_times() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        set_repeat(&mut s, 1, a, Repeat::Times(2)).unwrap();
+        end_head(&mut s);
+        assert_eq!(s.queue[0].repeat, Repeat::Times(1));
+        end_head(&mut s);
+        assert_eq!(s.queue[0].repeat, Repeat::Off);
+        assert_eq!(s.queue[0].played, 2);
+        end_head(&mut s);
+        assert!(s.queue.is_empty(), "three plays in all");
+    }
+
+    #[test]
+    fn a_loop_lets_friends_play_between_its_plays() {
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 0, "a");
+        set_repeat(&mut s, 0, a, Repeat::Loop).unwrap();
+        let b1 = enqueue(&mut s, 1, "b1");
+        let b2 = enqueue(&mut s, 1, "b2");
+        let c1 = enqueue(&mut s, 2, "c1");
+        assert_eq!(ids(&s), [a, b1, c1, b2]);
+        end_head(&mut s);
+        // The head is not a turn, so b2 is b's first turn after b1 and a's comes after it.
+        assert_eq!(
+            ids(&s),
+            [b1, c1, b2, a],
+            "a waits for its turn in the round"
+        );
+        for _ in 0..3 {
+            end_head(&mut s);
+        }
+        assert_eq!(ids(&s), [a]);
+        end_head(&mut s);
+        assert_eq!(ids(&s), [a], "alone again, it plays on");
+    }
+
+    #[test]
+    fn a_repeat_plays_before_its_owners_other_tracks_in_their_slots() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a1 = enqueue(&mut s, 0, "a1");
+        let a2 = enqueue(&mut s, 0, "a2");
+        let b1 = enqueue(&mut s, 1, "b1");
+        let a3 = enqueue(&mut s, 0, "a3");
+        assert_eq!(ids(&s), [a1, a2, b1, a3]);
+        set_repeat(&mut s, 0, a1, Repeat::Times(1)).unwrap();
+        end_head(&mut s);
+        // a2 would have played next, so the repeat takes that slot and b1 keeps its place.
+        assert_eq!(ids(&s), [a1, b1, a2, a3]);
+        let owners: Vec<u8> = s.queue.iter().map(|e| e.owner.0).collect();
+        assert_eq!(owners, [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn skip_and_remove_end_a_repeating_entry() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 1, "b");
+        set_repeat(&mut s, 1, a, Repeat::Loop).unwrap();
+        set_repeat(&mut s, 1, b, Repeat::Times(3)).unwrap();
+        go(&mut s, 0, Intent::Skip(a)).unwrap();
+        assert_eq!(ids(&s), [b], "Skip ends the loop with its entry");
+        go(&mut s, 1, Intent::RemoveQueued(b)).unwrap();
+        assert!(s.queue.is_empty());
+    }
+
+    fn set_effects(s: &mut RoomState, who: u8, id: u32, effects: Effects) -> Result<(), Reject> {
+        go(s, who, Intent::SetEffects { id, effects })
+    }
+
+    const NIGHTCORE: Effects = Effects {
+        speed: 125,
+        bass_db: 0,
+        reverb: 0,
+    };
+
+    #[test]
+    fn only_the_owner_or_the_host_sets_effects_within_the_limits() {
+        let mut s = room(3);
+        let a = enqueue(&mut s, 1, "a");
+        assert_eq!(
+            s.queue[0].effects,
+            Effects::NONE,
+            "a new entry plays as it is"
+        );
+        let before = s.clone();
+        assert_eq!(set_effects(&mut s, 2, a, NIGHTCORE), Err(Reject::NotYours));
+        let off = |f: fn(&mut Effects)| {
+            let mut e = Effects::NONE;
+            f(&mut e);
+            e
+        };
+        for bad in [
+            off(|e| e.speed = *SPEEDS.start() - 1),
+            off(|e| e.speed = *SPEEDS.end() + 1),
+            off(|e| e.bass_db = MAX_BASS_DB + 1),
+            off(|e| e.reverb = MAX_REVERB + 1),
+        ] {
+            assert_eq!(set_effects(&mut s, 1, a, bad), Err(Reject::BadEffects));
+        }
+        assert_eq!(
+            set_effects(&mut s, 1, 9, NIGHTCORE),
+            Err(Reject::UnknownQueueEntry(9))
+        );
+        assert_eq!(s, before);
+        set_effects(&mut s, 1, a, NIGHTCORE).unwrap();
+        assert_eq!(s.queue[0].effects, NIGHTCORE);
+        let most = Effects {
+            speed: *SPEEDS.end(),
+            bass_db: MAX_BASS_DB,
+            reverb: MAX_REVERB,
+        };
+        set_effects(&mut s, 0, a, most).unwrap();
+        assert_eq!(s.queue[0].effects, most, "the host may too");
+        let epoch = s.epoch;
+        set_effects(&mut s, 1, a, most).unwrap();
+        assert_eq!(s.epoch, epoch, "the same effects change nothing");
+        assert_eq!(s.mode, Mode::Open, "in every mode, like SetRepeat");
+    }
+
+    #[test]
+    fn effects_stay_with_an_entry_through_its_repeats_and_change_while_it_plays() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        publish(&mut s, 1, 255);
+        set_repeat(&mut s, 1, a, Repeat::Times(1)).unwrap();
+        set_effects(&mut s, 1, a, NIGHTCORE).unwrap();
+        end_head(&mut s);
+        assert_eq!((s.queue[0].id, s.queue[0].played), (a, 1));
+        assert_eq!(s.queue[0].effects, NIGHTCORE, "the repeat keeps them");
+        // On the head while it plays: the stage stays, and only the effects change.
+        let stage = s.stage;
+        set_effects(&mut s, 0, a, Effects::NONE).unwrap();
+        assert_eq!((s.stage, s.queue[0].played), (stage, 1));
+        assert_eq!(s.queue[0].effects, Effects::NONE);
+    }
+
+    #[test]
+    fn a_repeating_entry_counts_once_against_its_owners_share() {
+        let mut s = room(2);
+        for _ in 0..99 {
+            enqueue(&mut s, 1, "t");
+        }
+        let last = enqueue(&mut s, 1, "t");
+        set_repeat(&mut s, 1, last, Repeat::Times(MAX_REPEAT)).unwrap();
+        assert_eq!(go(&mut s, 1, track("t")), Err(Reject::QueueShareFull));
+        assert_eq!(may_enqueue(&s, MemberIdx(0)), Ok(()));
     }
 
     #[test]
@@ -1746,6 +2362,28 @@ mod tests {
         (0u8..4, prop_oneof![0u8..3, Just(255u8)]).prop_map(|(m, s)| key(m, s))
     }
 
+    fn arb_repeat() -> impl Strategy<Value = Repeat> {
+        prop_oneof![
+            Just(Repeat::Off),
+            Just(Repeat::Loop),
+            (0u8..=MAX_REPEAT + 1).prop_map(Repeat::Times),
+        ]
+    }
+
+    /// Mostly valid, sometimes just past a limit.
+    fn arb_effects() -> impl Strategy<Value = Effects> {
+        (
+            prop_oneof![Just(100u16), 45u16..=205],
+            0u8..=MAX_BASS_DB + 1,
+            prop_oneof![Just(0u8), 0u8..=MAX_REVERB + 1],
+        )
+            .prop_map(|(speed, bass_db, reverb)| Effects {
+                speed,
+                bass_db,
+                reverb,
+            })
+    }
+
     fn arb_intent() -> impl Strategy<Value = Intent> {
         let src = prop_oneof![0u8..3, Just(255u8)].prop_map(SourceId);
         let title = "[a-z]{0,3}";
@@ -1767,8 +2405,11 @@ mod tests {
             }),
             (0u32..6).prop_map(Intent::RemoveQueued),
             (0u32..6).prop_map(Intent::Skip),
-            (0u32..6).prop_map(Intent::TrackEnded),
+            (0u32..6, 0u32..3).prop_map(|(id, play)| Intent::TrackEnded { id, play }),
+            (0u32..6, arb_repeat()).prop_map(|(id, repeat)| Intent::SetRepeat { id, repeat }),
+            (0u32..6, arb_effects()).prop_map(|(id, effects)| Intent::SetEffects { id, effects }),
             proptest::option::of((0u8..5).prop_map(MemberIdx)).prop_map(Intent::SetHeir),
+            any::<[u8; 8]>().prop_map(|r| Intent::SetAvatar(Avatar::random(r))),
         ]
     }
 
@@ -1797,8 +2438,16 @@ mod tests {
                     Op::Apply(m, Intent::Enqueue { .. }) => Some(MemberIdx(*m)),
                     _ => None,
                 };
+                let ender = match &op {
+                    Op::Apply(_, Intent::TrackEnded { .. }) => before.queue.first().cloned(),
+                    _ => None,
+                };
+                let set_fx = match &op {
+                    Op::Apply(_, Intent::SetEffects { id, effects }) => Some((*id, *effects)),
+                    _ => None,
+                };
                 let ok = match op {
-                    Op::Join(p, n) => join(&mut s, peer(p), n, PeerAddr::default()).is_ok(),
+                    Op::Join(p, n) => join(&mut s, peer(p), n.into(), PeerAddr::default()).is_ok(),
                     Op::Leave(m) => { leave(&mut s, MemberIdx(m)); true }
                     Op::Apply(m, i) => apply(&mut s, MemberIdx(m), i, now).is_ok(),
                     Op::Tick => { tick(&mut s, now); true }
@@ -1822,6 +2471,24 @@ mod tests {
                     prop_assert!(!changed, "a rejection must not change state");
                 }
                 prop_assert!(s.stage.is_none_or(|k| s.is_published(k)));
+                // The fallback is a published live share, held only in Queue mode, and it is the
+                // stage whenever a live share holds the stage there.
+                prop_assert!(s.fallback.is_none_or(|k| s.is_published(k) && k.source != SourceId::QUEUE));
+                if s.mode != Mode::Queue {
+                    prop_assert_eq!(s.fallback, None);
+                } else {
+                    if let Some(k) = s.stage.filter(|k| k.source != SourceId::QUEUE) {
+                        prop_assert_eq!(s.fallback, Some(k));
+                    }
+                    // With an empty queue, a live share holds the stage whenever a connected
+                    // member shares one: the room hears it while nobody queues.
+                    let shared = s.members.values().any(|m| {
+                        !m.is_away() && m.sources.keys().any(|id| *id != SourceId::QUEUE)
+                    });
+                    if s.queue.is_empty() && shared {
+                        prop_assert!(s.stage.is_some_and(|k| k.source != SourceId::QUEUE), "empty queue, empty stage");
+                    }
+                }
                 for m in s.members.values() {
                     prop_assert!(m.vote.is_none_or(|k| s.is_published(k)));
                 }
@@ -1832,6 +2499,18 @@ mod tests {
                     }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
+                // Effects stay in range, start off, and change only through SetEffects, so a
+                // repeat keeps them.
+                for e in &s.queue {
+                    prop_assert!(e.effects.is_valid());
+                    match before.queue.iter().find(|o| o.id == e.id) {
+                        Some(o) if o.effects != e.effects => {
+                            prop_assert_eq!(set_fx, Some((e.id, e.effects)));
+                        }
+                        Some(_) => {}
+                        None => prop_assert_eq!(e.effects, Effects::NONE),
+                    }
+                }
                 // The host is a member and is never away; terms rise only with a new host.
                 prop_assert!(s.members.is_empty() || s.members.get(&s.host).is_some_and(|m| !m.is_away()));
                 prop_assert_eq!(s.term, before.term + u64::from(s.host != before.host));
@@ -1857,6 +2536,26 @@ mod tests {
                     prop_assert_eq!(&rest, &before.queue, "enqueue only inserts");
                     prop_assert!(at > 0 || before.queue.is_empty(), "the head never moves");
                     prop_assert!(s.queue[at + 1..].iter().all(|e| e.owner != who), "own order kept");
+                }
+                for e in &s.queue {
+                    prop_assert!(e.repeat.is_valid());
+                }
+                // A repeat goes back in where an Enqueue of its owner would leave every slot's
+                // owner, plays first of its owner's entries, and leaves everyone's order alone.
+                if let Some(head) = ender.filter(|h| s.queue.iter().any(|e| e.id == h.id && e.played != h.played)) {
+                    let mut expect = before.queue[1..].to_vec();
+                    expect.insert(fair_slot(&expect, head.owner), head.clone());
+                    let owners = |q: &[QueueEntry]| q.iter().map(|e| e.owner).collect::<Vec<_>>();
+                    prop_assert_eq!(owners(&s.queue), owners(&expect), "slots keep their owners");
+                    let mine = |q: &[QueueEntry]| q.iter().filter(|e| e.owner == head.owner).map(|e| e.id).collect::<Vec<_>>();
+                    let mut order = vec![head.id];
+                    order.extend(mine(&before.queue[1..]));
+                    prop_assert_eq!(mine(&s.queue), order, "the repeat plays first of its owner's");
+                    let others = |q: &[QueueEntry]| q.iter().filter(|e| e.owner != head.owner).map(|e| e.id).collect::<Vec<_>>();
+                    prop_assert_eq!(others(&s.queue), others(&before.queue[1..]));
+                    let again = s.queue.iter().find(|e| e.id == head.id).unwrap();
+                    prop_assert_eq!(again.played, head.played.wrapping_add(1));
+                    prop_assert_eq!(Some(again.repeat), head.repeat.after_play());
                 }
             }
         }
