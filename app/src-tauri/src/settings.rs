@@ -609,6 +609,22 @@ mod tests {
     }
 
     #[test]
+    fn the_discord_share_reminder_shows_until_closed() {
+        assert!(Settings::default().discord_share_reminder);
+        assert!(parse("{}").unwrap().discord_share_reminder);
+        assert!(
+            parse(r#"{"discordShareReminder":"no"}"#)
+                .unwrap()
+                .discord_share_reminder
+        );
+        assert!(
+            !parse(r#"{"discordShareReminder":false}"#)
+                .unwrap()
+                .discord_share_reminder
+        );
+    }
+
+    #[test]
     fn a_saved_file_reads_back_the_same() {
         let text = serde_json::to_string(&full()).unwrap();
         assert_eq!(parse(&text), Some(full()));
