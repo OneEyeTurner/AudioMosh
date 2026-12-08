@@ -57,6 +57,39 @@
     await report("REMOVABLE " + removed);
     await wait("queue-empty", 10000);
     await report("REMOVED focus=" + document.activeElement?.id);
+    // Queue mode with an empty queue: a live share holds the stage until someone queues a song.
+    // The app shares a tone, the stage card says so, a queued song takes the stage back, and its
+    // removal gives the stage to the share again. Bounded waits, so a build without the rule still
+    // runs on and shows its empty stage.
+    const stageOf = async () => {
+      const r = (await invoke("current_room")).room;
+      return r.stage ? r.stage.member + ":" + r.stage.source : "none";
+    };
+    const noteOf = () => q("stage-queue-note")?.textContent.trim() ?? "none";
+    await click("share-button");
+    await click("share-tab-tone");
+    await type("tone-hz", "523");
+    await click("share-submit");
+    await wait("my-share-0", 10000);
+    for (let i = 0; i < 50 && !q("stage-queue-note"); i++) await sleep(100);
+    for (let i = 0; i < 30 && q("stage-card").dataset.state !== "playing"; i++) await sleep(100);
+    q("stage-card").closest(".body")?.scrollTo(0, 0);
+    // verify.sh screenshots the window after FALLBACK and after QUEUE_BACK.
+    await report("FALLBACK mode=" + (await invoke("current_room")).room.mode.kind + " stage=" + (await stageOf()) + " state=" + q("stage-card").dataset.state + " note=" + noteOf());
+    await sleep(2500);
+    const again = await invoke("enqueue_files", { paths: ["__TRACK__"] });
+    for (let i = 0; i < 100 && (await stageOf()) !== "0:255"; i++) await sleep(100);
+    q("stage-card").closest(".body")?.scrollTo(0, 0);
+    await report("QUEUE_BACK failed=" + again.length + " stage=" + (await stageOf()) + " note=" + noteOf());
+    await sleep(2500);
+    const playing = (await queueNow())[0];
+    if (playing) q("queue-remove-" + playing.id)?.click();
+    for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
+    await report("SHARE_BACK stage=" + (await stageOf()) + " note=" + noteOf());
+    await click("stop-share-0");
+    for (let i = 0; i < 50 && q("my-share-0"); i++) await sleep(100);
+    for (let i = 0; i < 50 && (await stageOf()) !== "none"; i++) await sleep(100);
+    await report("SHARE_STOPPED gone=" + !q("my-share-0") + " stage=" + (await stageOf()) + " note=" + noteOf());
     // verify.sh screenshots the window after each YT_ line, so each one waits for that.
     const shown = async (line) => { await report(line); await sleep(2500); };
     const optin = await wait("youtube-enable");
