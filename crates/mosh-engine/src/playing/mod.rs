@@ -351,9 +351,11 @@ impl ArtCache {
             && c.key == key
         {
             if c.loads < loads(&key.0) {
+                // Counted once it ends: a load dropped with the switch is tried again.
+                let again = load(key.0, reader).await;
                 c.loads += 1;
-                if let Some(again) = load(key.0, reader).await {
-                    c.art = Some(again);
+                if again.is_some() {
+                    c.art = again;
                 }
             }
             return c.art.clone();
