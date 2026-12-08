@@ -12,7 +12,7 @@ A member shares Spotify, Apple Music or Cider, and the room hears it. Nobody can
 
 ## What the user sees
 
-- The stage card shows the song of the share on stage: small art, the title in place of the share's label, and the artist beside the owner. The stage control bar shows the share's label beside the song, since the title took the label's place, and its volume slider names the song. With no song, both look as they do today. A queued track keeps its own title.
+- The stage card shows the song of the share on stage: small art, the title in place of the share's label, and the artist beside the owner. The stage control bar shows the share's label beside the song, since the title took the label's place, and its volume slider names the song. For the sharer's own share the bar leaves both out: "Your audio" shows the share On stage with its song. With no song, both look as they do today. A queued track keeps its own title.
 - The share sheet has a switch, **Show what's playing**, for an app share and for "Everything". It is on by default for an app share whose apps are all known music players (Spotify, Music, iTunes, Cider), and off by default for everything else, a whole-output share included: a browser or a video player shows whatever its tab or file is called. Input devices and the test tone have no player and show no switch.
 - Each live share in "Your audio" keeps the switch, so it can change while sharing, and shows the song the room sees for it. Turning it off clears the song for the room at once (within the 2 s limit below).
 - Each share in "In the room" shows its song under its label, in every mode, with small art. In Open mode that is what a member reads before putting a share on stage.
