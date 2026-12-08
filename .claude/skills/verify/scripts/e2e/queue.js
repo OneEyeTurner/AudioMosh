@@ -73,6 +73,28 @@
     skip.click();
     await sleep(1500);
     await report("SKIPPED left=" + (await queueNow()).length);
+    // Effects, once the guest has left with its recording, so its 660 Hz check hears none: the
+    // Nightcore preset on the track on stage from the stage bar, then Slowed + reverb on the next
+    // entry from its row. verify.sh screenshots each.
+    // The stage chip holds its words for a screen reader too; the queue chip is all visible text.
+    const chip = (id) => (id === "stage-effects" ? q(id)?.querySelector("span[aria-hidden]") : q(id))?.textContent.trim();
+    await click("stage-effects-open");
+    await click("stage-fx-preset-nightcore");
+    for (let i = 0; i < 50 && chip("stage-effects") !== "Nightcore"; i++) await sleep(100);
+    const head = (await queueNow())[0];
+    await report("STAGE_FX chip=" + chip("stage-effects") + " speed=" + head.effects.speed + " pressed=" + q("stage-fx-preset-nightcore")?.getAttribute("aria-pressed") + " open=" + q("stage-effects-open").getAttribute("aria-expanded"));
+    await sleep(2500);
+    await click("stage-effects-open");
+    const later = (await queueNow())[1];
+    await click("queue-fx-" + later.id);
+    await click("queue-fx-panel-" + later.id + "-preset-slowed-reverb");
+    for (let i = 0; i < 50 && chip("queue-effects-" + later.id) !== "Slowed + reverb"; i++) await sleep(100);
+    q("queue-fx-panel-" + later.id).scrollIntoView({ block: "center" });
+    const fx = (await queueNow())[1].effects;
+    await report("QUEUE_FX chip=" + chip("queue-effects-" + later.id) + " effects=" + [fx.speed, fx.bassDb, fx.reverb].join(","));
+    await sleep(2500);
+    await click("queue-fx-" + later.id);
+    q("stage-card").closest(".body")?.scrollTo(0, 0);
     let removed = 0;
     for (let e; removed < 5 && (e = document.querySelector('[data-testid^="queue-remove-"]')); removed++) { e.click(); await sleep(500); }
     await report("REMOVABLE " + removed);
