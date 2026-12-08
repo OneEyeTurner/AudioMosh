@@ -233,7 +233,7 @@ export const getSettings = () => call<SettingsView>("get_settings");
 export const saveSettings = (settings: Settings) => call<Settings>("set_settings", { settings });
 export const resetSettings = () => call<Settings>("reset_settings");
 /** Opens a page in the browser. The app knows the URLs: `releases` is this channel's. */
-export const openPage = (page: "releases" | "repo") => call<void>("open_page", { page });
+export const openPage = (page: "releases" | "latest" | "repo") => call<void>("open_page", { page });
 
 export interface RoomEvents {
   state(view: RoomView): void;
