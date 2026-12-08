@@ -11,23 +11,27 @@ const MAX_PAGES = 30;
 const CONCURRENCY = 8;
 const MAX_PRS = 300;
 const RECENT_MS = 3 * 864e5;
+const MAX_MERGED = 10; // merged PRs whose commit lists are read: the most recent ones within RECENT_MS
 const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const ISSUE_TITLE = "In-flight work";
 const WIRE = "crates/mosh-core/src/wire.rs";
 const ALPN_ADD = /\bALPN\b.*\bb?"audiomosh\/(\d{1,6})"/;
-const SHA = /^[0-9a-f]{40}$/i;
 
 // Counts the `gh` calls, so the CI job's REST cost can be read off.
 const stats = { gh: 0 };
 
-const oneLine = (s, max) => String(s).replace(/[^\x20-\x7e]/g, " ").replace(/ {2,}/g, " ").trim().slice(0, max);
+const oneLine = (s, max) =>
+  String(s).replace(/[^\x20-\x7e]/g, " ").replace(/ {2,}/g, " ").trim().slice(0, max);
 
 function run(cmd, args, { timeout = 60000, cwd } = {}) {
   if (cmd === "gh") stats.gh++;
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { maxBuffer: 256 << 20, timeout, encoding: "utf8", cwd }, (err, stdout, stderr) => {
-      if (err) reject(new Error(`${cmd} ${args[0] === "api" ? "api" : args[0]} failed: ${oneLine(String(stderr || err.message).split("\n")[0], 200)}`));
+      if (err) {
+        const why = oneLine(String(stderr || err.message).split("\n")[0], 200);
+        reject(new Error(`${cmd} ${args[0] === "api" ? "api" : args[0]} failed: ${why}`));
+      }
       else resolve(stdout);
     });
   });
@@ -64,7 +68,9 @@ async function pool(items, n, fn) {
 }
 
 function repoFromRemote(url) {
-  const m = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(url).trim());
+  const m =
+    /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/
+      .exec(String(url).trim());
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
@@ -93,13 +99,32 @@ function alpnFromPatch(text) {
 
 // Only the diff lines that can carry an ALPN: a slim patch keeps the saved Raw small.
 const slimPatch = (patch) =>
-  typeof patch === "string" ? patch.split("\n").filter((l) => l[0] === "+" && l.includes("audiomosh/")).join("\n") : undefined;
+  typeof patch === "string"
+    ? patch.split("\n").filter((l) => l[0] === "+" && l.includes("audiomosh/")).join("\n")
+    : undefined;
 
-const pickPull = (p) => ({
-  number: p.number, title: p.title, draft: p.draft, updated_at: p.updated_at, body: p.body, auto_merge: p.auto_merge ? true : null, base: { ref: p.base && p.base.ref },
-  head: { ref: p.head && p.head.ref, sha: p.head && p.head.sha, repo: { full_name: p.head && p.head.repo ? p.head.repo.full_name : null } },
+const pickHead = (p) => ({
+  ref: p.head && p.head.ref,
+  sha: p.head && p.head.sha,
+  repo: { full_name: p.head && p.head.repo ? p.head.repo.full_name : null },
 });
-const pickComment = (c) => ({ id: c.id, created_at: c.created_at, author_association: c.author_association, user: { type: c.user && c.user.type, login: c.user && c.user.login }, body: c.body });
+const pickPull = (p) => ({
+  number: p.number,
+  title: p.title,
+  draft: p.draft,
+  updated_at: p.updated_at,
+  body: p.body,
+  auto_merge: p.auto_merge ? true : null,
+  base: { ref: p.base && p.base.ref },
+  head: pickHead(p),
+});
+const pickComment = (c) => ({
+  id: c.id,
+  created_at: c.created_at,
+  author_association: c.author_association,
+  user: { type: c.user && c.user.type, login: c.user && c.user.login },
+  body: c.body,
+});
 
 async function fetchMain(repo, warnings) {
   const main = { sha: "", wire: "" };
@@ -109,7 +134,8 @@ async function fetchMain(repo, warnings) {
     warnings.push("could not read main's sha");
   }
   try {
-    main.wire = await run("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${WIRE}?ref=main`]);
+    const raw = ["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${WIRE}?ref=main`];
+    main.wire = await run("gh", raw);
   } catch (e) {
     warnings.push("could not read main's wire.rs");
   }
@@ -119,7 +145,10 @@ async function fetchMain(repo, warnings) {
 async function fetchPulls(repo, perPr) {
   const list = await ghPages(`repos/${repo}/pulls?state=open`);
   return pool(list.slice(0, MAX_PRS), CONCURRENCY, async (p) => {
-    const files = (await ghPages(`repos/${repo}/pulls/${p.number}/files`)).map((f) => ({ filename: f.filename, patch: /\.rs$/.test(String(f.filename)) ? slimPatch(f.patch) : undefined }));
+    const files = (await ghPages(`repos/${repo}/pulls/${p.number}/files`)).map((f) => ({
+      filename: f.filename,
+      patch: /\.rs$/.test(String(f.filename)) ? slimPatch(f.patch) : undefined,
+    }));
     const pr = { ...pickPull(p), files };
     if (perPr) await perPr(pr);
     return pr;
@@ -127,46 +156,57 @@ async function fetchPulls(repo, perPr) {
 }
 
 // PRs closed in the last 3 days: one page, newest first. Merged ones feed orphans (with every commit
-// they held, since a child may carry an older one), closed ones recovery.
+// they held, since a child may carry an older one; only the MAX_MERGED most recent merges, to bound
+// the REST calls), closed ones recovery.
 async function fetchClosed(repo, nowMs) {
   const page = await ghJson(`repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`);
   const recent = (Array.isArray(page) ? page : []).filter((p) => p && Date.parse(p.closed_at) > nowMs - RECENT_MS);
-  const head = (p) => ({ ref: p.head && p.head.ref, sha: p.head && p.head.sha, repo: { full_name: p.head && p.head.repo ? p.head.repo.full_name : null } });
-  const merged = await pool(recent.filter((p) => p.merged_at).slice(0, 20), CONCURRENCY, async (p) => {
+  const newestMerges = recent
+    .filter((p) => p.merged_at)
+    .sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))
+    .slice(0, MAX_MERGED);
+  const merged = await pool(newestMerges, CONCURRENCY, async (p) => {
     let commits = [];
     try {
       commits = (await ghPages(`repos/${repo}/pulls/${p.number}/commits`)).map((c) => c.sha);
     } catch (e) {
       commits = [];
     }
-    return { number: p.number, head: head(p), merged_at: p.merged_at, commits };
+    return { number: p.number, head: pickHead(p), merged_at: p.merged_at, commits };
   });
-  return {
-    merged,
-    closed: recent.filter((p) => !p.merged_at).map((p) => ({ number: p.number, base: { ref: p.base && p.base.ref }, head: head(p), closed_at: p.closed_at })),
-  };
+  const closed = recent
+    .filter((p) => !p.merged_at)
+    .map((p) => ({ number: p.number, base: { ref: p.base && p.base.ref }, head: pickHead(p), closed_at: p.closed_at }));
+  return { merged, closed };
 }
 
-// The open non-fork PR (not mine) whose head is an ancestor of HEAD: the PR this branch is stacked
-// on, once its owner rebased onto it. A sha this clone lacks counts as no. Several: the newest one.
+// The stack point of this checkout: the newest commit of HEAD (above origin/main) that an open PR of
+// ours also holds, found in the PR's commit list, so a parent that pushed again since still counts.
+// That PR is the parent. Several: the one whose matched commit is newest in HEAD. A PR built on this
+// branch (its base is my branch, or it holds my HEAD and goes beyond it) is a child, never a parent.
+// A commit this clone lacks never matches. Returns { pr, sha } or null.
 async function findParent(pulls, me, o) {
-  const cands = pulls.filter((p) => p.number !== o.prNumber && p.head.ref !== me.branch && p.head.repo.full_name === o.repo && SHA.test(String(p.head.sha)));
-  const hits = (
-    await pool(cands, CONCURRENCY, async (p) => {
-      try {
-        await git(["merge-base", "--is-ancestor", p.head.sha, "HEAD"], o.cwd);
-        return { p, depth: Number(await git(["rev-list", "--count", p.head.sha], o.cwd)) || 0 };
-      } catch (e) {
-        return null;
-      }
-    })
-  ).filter(Boolean);
-  hits.sort((a, b) => b.depth - a.depth || b.p.number - a.p.number);
-  return hits[0] ? hits[0].p : null;
+  const listed = (await git(["rev-list", "origin/main..HEAD"], o.cwd)).split("\n").filter(Boolean);
+  const at = new Map(listed.map((sha, i) => [sha.toLowerCase(), i]));
+  const tip = listed[0] ? listed[0].toLowerCase() : null;
+  let best = null;
+  for (const p of pulls) {
+    const mine = p.number === o.prNumber || p.head.ref === me.branch;
+    if (mine || p.head.repo.full_name !== o.repo || (p.base && p.base.ref === me.branch)) continue;
+    const shas = (p.commits || []).map((c) => String(c.sha).toLowerCase());
+    if (tip && shas.includes(tip) && String(p.head.sha).toLowerCase() !== tip) continue;
+    for (const sha of shas) {
+      const i = at.get(sha);
+      if (i === undefined) continue;
+      if (!best || i < best.i || (i === best.i && p.number > best.pr.number)) best = { pr: p, sha, i };
+    }
+  }
+  return best;
 }
 
-// This checkout, as the report sees it: branch, files and ALPN against the base (the parent PR's head
-// when the branch is stacked, else the merge-base with origin/main).
+// This checkout, as the report sees it: branch, files and ALPN against the base (the stack point under
+// a parent PR when the branch is stacked, else the merge-base with origin/main). Needs the pulls with
+// their commit lists, so it runs after they are fetched.
 async function localMe(pulls, warnings, o = {}) {
   const me = { branch: null, files: [], alpn: null, pr: null, parent: null };
   try {
@@ -183,13 +223,14 @@ async function localMe(pulls, warnings, o = {}) {
   }
   try {
     const parent = await findParent(pulls, me, o);
-    const base = parent ? parent.head.sha.toLowerCase() : await git(["merge-base", "origin/main", "HEAD"], o.cwd);
-    const changed = (await run("git", ["diff", "--name-only", "--no-renames", base], { cwd: o.cwd })).split("\n");
-    const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard"], { cwd: o.cwd })).split("\n");
+    const base = parent ? parent.sha : await git(["merge-base", "origin/main", "HEAD"], o.cwd);
+    const cwd = { cwd: o.cwd };
+    const changed = (await run("git", ["diff", "--name-only", "--no-renames", base], cwd)).split("\n");
+    const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard"], cwd)).split("\n");
     me.base = base;
-    if (parent) me.parent = parent.number;
+    if (parent) me.parent = parent.pr.number;
     me.files = [...new Set([...changed, ...untracked].filter(Boolean))];
-    me.alpn = alpnFromPatch(await run("git", ["diff", "-U0", "--no-color", base, "--", "*.rs"], { cwd: o.cwd }));
+    me.alpn = alpnFromPatch(await run("git", ["diff", "-U0", "--no-color", base, "--", "*.rs"], cwd));
   } catch (e) {
     warnings.push("could not diff against origin/main");
   }
@@ -274,28 +315,80 @@ function splitPatch(text) {
   return new Map([...out].map(([f, lines]) => [f, slimPatch(lines.join("\n"))]));
 }
 
-// The listed PRs with their files, from git: fetch every head, then diff against its merge-base.
-async function pullsFromGit(list, warnings, cwd) {
-  const refOf = (n) => `refs/inflight/pr/${n}`;
-  for (let i = 0; i < list.length; i += 50) {
+const PLAIN_BRANCH = /^[A-Za-z0-9._\/-]{1,100}$/;
+const PR_REFS = "refs/inflight/pr/";
+
+// What `git diff` should start from for a PR: the merge-base with the branch the PR targets (so a
+// child stacked on a parent shows only its own files), else with origin/main. The base name comes from
+// the PR list: it counts only when it is a plain branch name and the checkout has that remote branch.
+async function mergeBaseFor(p, ref, cwd) {
+  const name = p.base && typeof p.base.ref === "string" ? p.base.ref : "";
+  if (PLAIN_BRANCH.test(name) && !name.startsWith("-") && !name.includes("..") && name !== "main") {
     try {
-      await git(["fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", ...list.slice(i, i + 50).map((p) => `+refs/pull/${p.number}/head:${refOf(p.number)}`)], cwd);
+      const remote = `refs/remotes/origin/${name}`;
+      await git(["rev-parse", "--verify", "--quiet", remote], cwd);
+      return await git(["merge-base", remote, ref], cwd);
     } catch (e) {
-      warnings.push("git fetch of the PR heads failed");
+      // not in this checkout: fall through to main
     }
   }
-  return pool(list, 4, async (p) => {
-    const pr = { ...pickPull(p), files: [] };
-    try {
-      const base = await git(["merge-base", "origin/main", refOf(p.number)], cwd);
-      const names = (await run("git", ["diff", "--name-only", "-z", "--no-renames", base, refOf(p.number)], { cwd })).split("\0").filter(Boolean);
-      const patches = splitPatch(await run("git", ["diff", "-U0", "--no-color", "--no-renames", base, refOf(p.number), "--", "*.rs"], { cwd }));
-      pr.files = names.map((filename) => ({ filename, patch: patches.get(filename) }));
-    } catch (e) {
-      warnings.push(`could not diff #${p.number}`);
+  return git(["merge-base", "origin/main", ref], cwd);
+}
+
+// Drops every ref this module made under refs/inflight/pr/, so a run leaves the clone as it found it.
+async function dropPrRefs(cwd) {
+  try {
+    const names = (await git(["for-each-ref", "--format=%(refname)", PR_REFS], cwd)).split("\n").filter(Boolean);
+    for (const n of names) await git(["update-ref", "-d", n], cwd);
+  } catch (e) {
+    // nothing to drop, or not a repo
+  }
+}
+
+// The listed PRs with their files, from git: fetch every head, then diff against its merge-base with
+// the PR's own base. A fork's .rs diff is skipped (its ALPN never counts). `failed` gets the number of
+// each PR whose head or diff could not be read. The refs it made are deleted before it returns.
+async function pullsFromGit(list, warnings, cwd, { repo, failed = new Set() } = {}) {
+  const refOf = (n) => `${PR_REFS}${n}`;
+  const spec = (p) => `+refs/pull/${p.number}/head:${refOf(p.number)}`;
+  const fetchHeads = (ps) => git(["fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", ...ps.map(spec)], cwd);
+  try {
+    for (let i = 0; i < list.length; i += 50) {
+      const batch = list.slice(i, i + 50);
+      try {
+        await fetchHeads(batch);
+      } catch (e) {
+        // One missing ref fails the whole fetch: retry one by one to learn which heads are gone.
+        for (const p of batch) {
+          try {
+            await fetchHeads([p]);
+          } catch (e2) {
+            failed.add(p.number);
+            warnings.push(`could not fetch the head of #${p.number}`);
+          }
+        }
+      }
     }
-    return pr;
-  });
+    return await pool(list, 4, async (p) => {
+      const pr = { ...pickPull(p), files: [] };
+      if (failed.has(p.number)) return pr;
+      const ref = refOf(p.number);
+      try {
+        const base = await mergeBaseFor(p, ref, cwd);
+        const names = (await run("git", ["diff", "--name-only", "-z", "--no-renames", base, ref], { cwd })).split("\0").filter(Boolean);
+        const fork = repo !== undefined && pr.head.repo.full_name !== repo;
+        const diff = fork ? "" : await run("git", ["diff", "-U0", "--no-color", "--no-renames", base, ref, "--", "*.rs"], { cwd });
+        const patches = splitPatch(diff);
+        pr.files = names.map((filename) => ({ filename, patch: patches.get(filename) }));
+      } catch (e) {
+        failed.add(p.number);
+        warnings.push(`could not diff #${p.number}`);
+      }
+      return pr;
+    });
+  } finally {
+    await dropPrRefs(cwd);
+  }
 }
 
 async function mainFromGit(warnings, cwd) {
@@ -309,12 +402,16 @@ async function mainFromGit(warnings, cwd) {
   return main;
 }
 
-// About 1 REST call (the open PRs); the rest is git.
-async function fetchForComment(repo, { cwd } = {}) {
+// About 1 REST call (the open PRs); the rest is git. `failed` lists the PRs whose head or diff could
+// not be read, and `open` is false when the list does not hold `prNumber`.
+async function fetchForComment(repo, { cwd, prNumber } = {}) {
   const warnings = [];
+  const failed = new Set();
   const list = (await ghPages(`repos/${repo}/pulls?state=open`)).slice(0, MAX_PRS);
-  const pulls = await pullsFromGit(list, warnings, cwd);
-  return { repo, now: new Date().toISOString(), main: await mainFromGit(warnings, cwd), pulls, issue: null, warnings };
+  const pulls = await pullsFromGit(list, warnings, cwd, { repo, failed });
+  const main = await mainFromGit(warnings, cwd);
+  const open = prNumber === undefined || pulls.some((p) => p.number === prNumber);
+  return { repo, now: new Date().toISOString(), main, pulls, issue: null, warnings, failed: [...failed], open };
 }
 
 // Edits the bot's marked comment on the PR, or creates it. With `dry`, only says which.
@@ -334,4 +431,7 @@ async function postComment(repo, prNumber, body, marker, { dry = false } = {}) {
   return prior ? "PATCH" : "POST";
 }
 
-module.exports = { fetchRaw, fetchForComment, pullsFromGit, mainFromGit, postComment, resolveRepo, repoFromRemote, alpnFromPatch, localMe, stats, TRUSTED, REPO_RE, ISSUE_TITLE };
+module.exports = {
+  fetchRaw, fetchForComment, pullsFromGit, mainFromGit, postComment, resolveRepo, repoFromRemote, alpnFromPatch, localMe,
+  stats, TRUSTED, REPO_RE, ISSUE_TITLE,
+};

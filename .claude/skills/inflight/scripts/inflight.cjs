@@ -13,6 +13,8 @@ const fetchLayer = require("./fetch.cjs");
 const { TRUSTED, REPO_RE, alpnFromPatch } = fetchLayer;
 
 const MARKER = "<!-- audiomosh-overlap -->";
+// A child closed by a client-side branch delete closes at once; one closed later was closed on purpose.
+const CLOSED_WITHIN_MS = 10 * 60 * 1000;
 const LIM = { body: 65536, comment: 65536, line: 300, title: 120, resource: 100, files: 3000, prs: 300, comments: 3000 };
 const SAFE_PATH = /^[A-Za-z0-9._\/@+-]{1,200}$/;
 const ANSI = /\u001b(?:\[[0-?]*[ -\/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/g;
@@ -102,7 +104,10 @@ const ciOf = (checks) => {
   }
   const runs = [...byName.values()];
   if (!runs.length) return { ci: "none", failing: [] };
-  const failing = runs.filter((c) => ["failure", "timed_out", "cancelled", "action_required", "startup_failure"].includes(c.conclusion)).map((c) => clean(c.name, 40)).filter((n, i, a) => a.indexOf(n) === i);
+  const failing = runs
+    .filter((c) => ["failure", "timed_out", "cancelled", "action_required", "startup_failure"].includes(c.conclusion))
+    .map((c) => clean(c.name, 40))
+    .filter((n, i, a) => a.indexOf(n) === i);
   if (failing.length) return { ci: "fail", failing: failing.slice(0, 5) };
   return { ci: runs.some((c) => c.status !== "completed") ? "pending" : "pass", failing: [] };
 };
@@ -190,12 +195,19 @@ const sameRepo = (repo, h) => isObj(h.repo) && h.repo.full_name === repo;
 // Recently merged and closed PRs. A PR from a fork is dropped: its branch and sha are not ours to print.
 function parseClosed(raw, repo) {
   const merged = arr(raw.merged, 50).map((m) => {
-    if (!isObj(m) || !isObj(m.head) || !sameRepo(repo, m.head) || !posInt(m.number) || !sha40(m.head.sha) || !clean(m.head.ref, LIM.resource) || !Date.parse(m.merged_at)) return null;
+    const ok = isObj(m) && isObj(m.head) && sameRepo(repo, m.head) && posInt(m.number) && sha40(m.head.sha);
+    if (!ok || !clean(m.head.ref, LIM.resource) || !Date.parse(m.merged_at)) return null;
     const sha = sha40(m.head.sha);
     const commits = [...new Set([sha, ...arr(m.commits, 500).map(sha40).filter(Boolean)])];
     return { number: m.number, branch: clean(m.head.ref, LIM.resource), sha, commits, at: Date.parse(m.merged_at) };
   }).filter(Boolean);
-  const closed = arr(raw.closed, 50).map((c) => (isObj(c) && isObj(c.base) && isObj(c.head) && sameRepo(repo, c.head) && posInt(c.number) && clean(c.base.ref, LIM.resource) && Date.parse(c.closed_at) ? { number: c.number, base: clean(c.base.ref, LIM.resource), branch: clean(c.head.ref, LIM.resource), at: Date.parse(c.closed_at) } : null)).filter(Boolean);
+  const closed = arr(raw.closed, 50)
+    .map((c) => {
+      const ok = isObj(c) && isObj(c.base) && isObj(c.head) && sameRepo(repo, c.head) && posInt(c.number);
+      if (!ok || !clean(c.base.ref, LIM.resource) || !Date.parse(c.closed_at)) return null;
+      return { number: c.number, base: clean(c.base.ref, LIM.resource), branch: clean(c.head.ref, LIM.resource), at: Date.parse(c.closed_at) };
+    })
+    .filter(Boolean);
   return { merged, closed };
 }
 
@@ -285,7 +297,10 @@ function alpnReport(board, claimsLive) {
 
 // A branch name is printed in a command only when it is plain; else the reader copies it by hand.
 // main, master and HEAD never print: a command that pushes one is not a stack command.
-const q = (name) => (/^[A-Za-z0-9._\/-]{1,100}$/.test(name) && !name.startsWith("-") && !/^(main|master|head)$/i.test(name) ? name : "<branch with unusual characters>");
+const q = (name) =>
+  /^[A-Za-z0-9._\/-]{1,100}$/.test(name) && !name.startsWith("-") && !/^(main|master|head)$/i.test(name)
+    ? name
+    : "<branch with unusual characters>";
 
 function chainsOf(prs) {
   prs = prs.filter((p) => !p.fork);
@@ -307,7 +322,11 @@ function chainsOf(prs) {
 }
 
 // The merged parent's branch is deleted on merge, but GitHub keeps refs/pull/<P>/head.
-const rebaseOnto = (parent, sha, branch) => [`git fetch origin pull/${parent}/head`, `git rebase --onto origin/main ${sha} ${q(branch)}`, `git push --force-with-lease origin ${q(branch)}`];
+const rebaseOnto = (parent, sha, branch) => [
+  `git fetch origin pull/${parent}/head`,
+  `git rebase --onto origin/main ${sha} ${q(branch)}`,
+  `git push --force-with-lease origin ${q(branch)}`,
+];
 const AFTER_REBASE = "then check the PR's base is main and enable auto-merge";
 
 function analyze(board) {
@@ -340,7 +359,7 @@ function analyze(board) {
     return m ? [{ pr: p.number, parent: m.number, sha: m.sha, branch: p.branch }] : [];
   });
   const closedKids = board.closed.flatMap((c) => {
-    const m = board.merged.find((x) => x.branch === c.base && c.at >= x.at);
+    const m = board.merged.find((x) => x.branch === c.base && c.at >= x.at && c.at - x.at <= CLOSED_WITHIN_MS);
     return m ? [{ pr: c.number, parent: m.number, parentBranch: m.branch, sha: m.sha, branch: c.branch }] : [];
   });
   const autoWarn = prs.filter((p) => p.autoMerge && p.base !== "main").map((p) => ({ pr: p.number, base: p.base }));
@@ -348,18 +367,28 @@ function analyze(board) {
     ...orphans.slice(0, 5).map((o) => ({ title: `#${o.pr} sits on merged #${o.parent}`, commands: rebaseOnto(o.parent, o.sha, o.branch), note: AFTER_REBASE })),
     ...closedKids.slice(0, 5).map((c) => ({
       title: `#${c.pr} was closed when #${c.parent}'s branch was deleted`,
-      commands: [`git fetch origin pull/${c.parent}/head`, `git push origin ${c.sha}:refs/heads/${q(c.parentBranch)}`, `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f state=open`, `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f base=main`, ...rebaseOnto(c.parent, c.sha, c.branch).slice(1)],
+      commands: [
+        `git fetch origin pull/${c.parent}/head`,
+        `git push origin ${c.sha}:refs/heads/${q(c.parentBranch)}`,
+        `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f state=open`,
+        `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f base=main`,
+        ...rebaseOnto(c.parent, c.sha, c.branch).slice(1),
+      ],
       note: AFTER_REBASE,
     })),
   ];
   // Stacked: this branch holds the head of an open PR (found by git), or its PR's base is that PR's branch.
-  const parentOpen = me.parent ? prOf(prs, me.parent) : me.pr && me.pr.base !== "main" ? prs.find((p) => p.branch === me.pr.base && p.number !== mine && !p.fork) : null;
+  const parentOfBase = () => prs.find((p) => p.branch === me.pr.base && p.number !== mine && !p.fork);
+  const parentOpen = me.parent ? prOf(prs, me.parent) : me.pr && me.pr.base !== "main" ? parentOfBase() : null;
   // A branch with no PR and no parent either waits for a PR on its code that is about to land, or stacks on one.
   const noPr = !me.pr && !parentOpen && me.branch;
   const codeShared = (p) => shared(me.files.filter(isCode), p.files.filter(isCode));
   const codeWait = noPr ? others.filter((p) => landing.has(p.number) && codeShared(p).length).map((p) => p.number).sort((a, b) => a - b) : [];
   const stackOn = noPr && !codeWait.length
-    ? others.filter((p) => !p.fork && p.mergeable !== "dirty" && p.ci !== "fail").map((p) => ({ pr: p.number, updated: p.updated, files: codeShared(p) })).filter((o) => o.files.length)
+    ? others
+        .filter((p) => !p.fork && p.mergeable !== "dirty" && p.ci !== "fail")
+        .map((p) => ({ pr: p.number, updated: p.updated, files: codeShared(p) }))
+        .filter((o) => o.files.length)
         .sort((a, b) => b.files.length - a.files.length || b.updated - a.updated || a.pr - b.pr)[0]
     : null;
   if (stackOn) {
@@ -370,29 +399,56 @@ function analyze(board) {
         `git fetch origin ${q(target.branch)}`,
         `git rebase --onto origin/${q(target.branch)} ${me.base || "<merge-base sha>"} ${q(me.branch)}`,
         `git push --force-with-lease -u origin ${q(me.branch)}`,
-        `gh api -X POST repos/${board.repo}/pulls -f base=${q(target.branch)} -f head=${q(me.branch)} -f title='type(scope): subject' -F draft=true -F body=@plan.md`,
+        `gh api -X POST repos/${board.repo}/pulls -f base=${q(target.branch)} -f head=${q(me.branch)}` +
+          " -f title='type(scope): subject' -F draft=true -F body=@plan.md",
       ],
       note: "plan.md holds the PR body, starting with its ## Plan",
     });
   }
   const myOrphan = orphans.find((o) => o.pr === mine);
+  // The parent pushed again since this branch was stacked: its head is no longer the stack point.
+  const moved = parentOpen && me.parent && me.base && parentOpen.sha7 && !me.base.startsWith(parentOpen.sha7);
+  if (moved) {
+    actions.push({
+      title: `#${parentOpen.number} moved since you stacked`,
+      commands: [
+        `git fetch origin ${q(parentOpen.branch)}`,
+        `git rebase --onto origin/${q(parentOpen.branch)} ${me.base} ${q(me.branch)}`,
+        `git push --force-with-lease -u origin ${q(me.branch)}`,
+      ],
+    });
+  }
+  const keepOff = "when it merges, run inflight for the rebase command; keep auto-merge off until your base is main";
   let advice;
   if (myOrphan) advice = `rebase onto main now: #${myOrphan.parent} merged and your PR still carries its commits; run the commands under ACTIONS`;
-  else if (parentOpen) advice = me.pr ? `stacked on #${parentOpen.number}: when it merges, run inflight for the rebase command; keep auto-merge off until your base is main` : `stacked on #${parentOpen.number}: open your PR with base ${q(parentOpen.branch)}; when it merges, run inflight for the rebase command; keep auto-merge off until your base is main`;
+  else if (moved) advice = `#${parentOpen.number} moved since you stacked: rebase onto its new head; commands under ACTIONS`;
+  else if (parentOpen) {
+    const openWith = me.pr ? "" : `open your PR with base ${q(parentOpen.branch)}; `;
+    advice = `stacked on #${parentOpen.number}: ${openWith}${keepOff}`;
+  }
   else if (codeWait.length) {
     const one = codeWait.length === 1;
-    advice = `wait: ${codeWait.map((n) => `#${n}`).join(", ")} ${one ? "shares" : "share"} your code and ${one ? "is" : "are"} about to land; branch from main after ${one ? "it" : "them"}`;
+    const names = codeWait.map((n) => `#${n}`).join(", ");
+    advice = `wait: ${names} ${one ? "shares" : "share"} your code and ${one ? "is" : "are"} about to land; branch from main after ${one ? "it" : "them"}`;
   } else if (stackOn) advice = `stack on #${stackOn.pr}: you share ${plural(stackOn.files.length, "code file")} with it; commands under ACTIONS`;
   else if (blockers.length) {
-    const ranked = [...order.map((o) => o.pr).filter((n) => blockers.includes(n)), ...blockers.filter((n) => !order.some((o) => o.pr === n)).sort((a, b) => a - b)];
+    const ranked = [
+      ...order.map((o) => o.pr).filter((n) => blockers.includes(n)),
+      ...blockers.filter((n) => !order.some((o) => o.pr === n)).sort((a, b) => a - b),
+    ];
     const one = blockers.length === 1;
-    advice = `wait: ${blockers.sort((a, b) => a - b).map((n) => `#${n}`).join(", ")} ${one ? "shares" : "share"} your files and ${one ? "is" : "are"} about to land; rebase once after #${ranked[ranked.length - 1]}`;
+    const names = blockers.sort((a, b) => a - b).map((n) => `#${n}`).join(", ");
+    advice = `wait: ${names} ${one ? "shares" : "share"} your files and ${one ? "is" : "are"} about to land; rebase once after #${ranked[ranked.length - 1]}`;
   } else if (me.pr && me.pr.mergeable === "dirty") advice = "rebase now: you conflict with main and nothing that shares your files is about to land";
   else advice = "no rebase needed now";
 
   return {
     repo: board.repo, main: board.main, branch: me.branch, pr: mine, files: me.files.length, issue: board.issue, warnings: board.warnings,
-    prs: prs.map((p) => ({ number: p.number, title: p.title, branch: p.branch, ageMs: Math.max(0, board.now - p.updated), base: p.base, ci: p.ci, failing: p.failing, mergeable: p.mergeable, verdict: p.verdict, draft: p.draft, fork: p.fork, alpn: p.alpn, plan: p.plan[0] || "", paths: topPaths(p.files), me: p.number === mine })),
+    prs: prs.map((p) => ({
+      number: p.number, title: p.title, branch: p.branch, ageMs: Math.max(0, board.now - p.updated), base: p.base,
+      ci: p.ci, failing: p.failing, mergeable: p.mergeable, verdict: p.verdict, draft: p.draft, fork: p.fork,
+      alpn: p.alpn, plan: p.plan[0] || "", paths: topPaths(p.files), me: p.number === mine,
+    })),
     overlaps, notes, claims, alpn: alpnReport(board, claims.open), order, advice, chains, autoWarn, actions,
   };
 }
@@ -418,6 +474,22 @@ const MAX_LIST = 15;
 const ascii = (s) => String(s).replace(/[^\x20-\x7e]/g, "?");
 const fit = (s) => (s.length > WIDTH ? s.slice(0, WIDTH - 3) + "..." : s);
 
+// A line wrapped at word boundaries to WIDTH, the continuation lines indented. Nothing is cut: a word
+// longer than the room stands alone on its line.
+function wrap(prefix, text) {
+  const out = [];
+  let line = prefix;
+  for (const w of text.split(" ").filter(Boolean)) {
+    if (line.length + w.length + 1 > WIDTH && line.trim() !== prefix.trim() && line.trim()) {
+      out.push(line);
+      line = "  ";
+    }
+    line += (/\S$/.test(line) ? " " : "") + w;
+  }
+  out.push(line);
+  return out;
+}
+
 function age(ms) {
   const m = Math.floor(ms / 60000);
   if (m < 60) return `${m}m`;
@@ -435,7 +507,8 @@ function render(r) {
   o.push(`OPEN PRS (${r.prs.length})`);
   if (!r.prs.length) o.push("  none");
   for (const p of r.prs.slice(0, MAX_SHOWN)) {
-    const flags = [age(p.ageMs), ...(p.draft ? ["draft"] : []), `ci=${p.ci}${p.failing.length ? "(" + p.failing.join(",") + ")" : ""}`, `merge=${p.mergeable}`, `verdict=${p.verdict || "-"}`];
+    const failing = p.failing.length ? "(" + p.failing.join(",") + ")" : "";
+    const flags = [age(p.ageMs), ...(p.draft ? ["draft"] : []), `ci=${p.ci}${failing}`, `merge=${p.mergeable}`, `verdict=${p.verdict || "-"}`];
     if (p.alpn) flags.push(`alpn=${p.alpn}`);
     if (p.base !== "main") flags.push(`base=${p.base}`);
     const head = `#${p.number}${p.me ? " (you)" : ""}${p.fork ? " (fork)" : ""} `;
@@ -461,11 +534,13 @@ function render(r) {
     ...(r.claims.stale.length ? [`  stale (PR closed): ${r.claims.stale.map((c) => `${c.resource} #${c.pr}`).join("; ")}`] : []),
   ]);
   const a = r.alpn;
-  o.push(`ALPN: main ${a.main || "?"}; diffs: ${a.taken.map((t) => `${label(t.who)}=${t.n}`).join(" ") || "none"}; claimed: ${a.claimed.map((c) => `#${c.pr}=${c.n}`).join(" ") || "none"}; next free: audiomosh/${a.next}`);
+  const diffs = a.taken.map((t) => `${label(t.who)}=${t.n}`).join(" ") || "none";
+  const claimed = a.claimed.map((c) => `#${c.pr}=${c.n}`).join(" ") || "none";
+  o.push(`ALPN: main ${a.main || "?"}; diffs: ${diffs}; claimed: ${claimed}; next free: audiomosh/${a.next}`);
   for (const c of a.clashes) o.push(`  CLASH: ${c}`);
   section("MERGE ORDER", "no PR is ready", r.order.slice(0, MAX_LIST).map((x, i) => `  ${i + 1}. #${x.pr} (shares files with ${x.shares} open)`));
-  o.push(`ADVICE: ${r.advice}`);
   const text = o.map((l) => fit(ascii(l)));
+  text.push(...wrap("ADVICE: ", ascii(r.advice)));
   if (r.actions.length) {
     text.push("", "ACTIONS");
     for (const a of r.actions) text.push(`  ${ascii(a.title)}`, ...a.commands.map((c) => `    ${ascii(c)}`), ...(a.note ? [`    (${ascii(a.note)})`] : []));
@@ -479,7 +554,13 @@ function renderComment(board, prNumber) {
   const pr = board.prs.find((p) => p.number === prNumber);
   const o = [MARKER];
   const safe = (f) => SAFE_PATH.test(f);
-  const hits = pr ? board.prs.filter((p) => p.number !== prNumber).sort((a, b) => a.number - b.number).map((p) => ({ n: p.number, files: shared(pr.files, p.files).filter(safe) })).filter((h) => h.files.length) : [];
+  const hits = pr
+    ? board.prs
+        .filter((p) => p.number !== prNumber)
+        .sort((a, b) => a.number - b.number)
+        .map((p) => ({ n: p.number, files: shared(pr.files, p.files).filter(safe) }))
+        .filter((h) => h.files.length)
+    : [];
   const notes = [];
   if (pr && pr.alpn) {
     const m = board.main.alpn || 0;
@@ -487,14 +568,19 @@ function renderComment(board, prNumber) {
     const clash = taken.filter((p) => p.alpn === pr.alpn).sort((a, b) => a.number - b.number).map((p) => `#${p.number}`);
     const again = 'Run inflight for the next free number, and claim it on the "In-flight work" issue.';
     if (pr.alpn <= m) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, but main already has \`audiomosh/${m}\`. ${again}`);
-    else if (clash.length) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, which ${clash.join(", ")} also ${clash.length > 1 ? "take" : "takes"}. ${again}`);
+    else if (clash.length) {
+      notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, which ${clash.join(", ")} also ${clash.length > 1 ? "take" : "takes"}. ${again}`);
+    }
     else notes.push(`This PR takes \`audiomosh/${pr.alpn}\`. No other open PR takes it. Claims on the "In-flight work" issue are not checked here.`);
   }
   const at = pr && pr.sha7 ? ` at \`${pr.sha7}\`` : "";
   if (!hits.length) o.push(`No overlaps${at}.`);
   else {
     o.push(`Overlaps${at}: other open PRs change the same files.`, "");
-    for (const h of hits.slice(0, 30)) o.push(`- #${h.n}: ${h.files.slice(0, 10).map((f) => `\`${f}\``).join(", ")}${h.files.length > 10 ? ` and ${h.files.length - 10} more` : ""}`);
+    for (const h of hits.slice(0, 30)) {
+      const more = h.files.length > 10 ? ` and ${h.files.length - 10} more` : "";
+      o.push(`- #${h.n}: ${h.files.slice(0, 10).map((f) => `\`${f}\``).join(", ")}${more}`);
+    }
     if (hits.length > 30) o.push(`- and ${hits.length - 30} more PRs`);
     o.push("", "Land them in order, and rebase once after the last that shares your files.");
     o.push(`Tell each of them what you change in a comment that starts with \`from #${prNumber}:\`, or stack on one of them.`);
@@ -530,14 +616,24 @@ function parseArgs(argv) {
   return o;
 }
 
-async function commentVerb(opts) {
+// The CI comment. A warning goes to stderr. When the PR's own head or diff could not be read, nothing
+// is posted and the exit is 1: the last good comment stays, and the job shows red.
+async function commentVerb(opts, deps = fetchLayer, io = { out: process.stdout, err: process.stderr }) {
   const repo = process.env.INFLIGHT_REPO || "";
   const pr = opts.pr || Number(process.env.INFLIGHT_PR || 0);
   if (!REPO_RE.test(repo) || !pr) throw new Error("set INFLIGHT_REPO=owner/name and INFLIGHT_PR=<number>");
-  const board = parseBoard({ ...(await fetchLayer.fetchForComment(repo)), me: { pr } });
+  const raw = await deps.fetchForComment(repo, { prNumber: pr });
+  for (const w of Array.isArray(raw.warnings) ? raw.warnings : []) io.err.write(`warning: ${ascii(clean(w, 200))}\n`);
+  const failed = Array.isArray(raw.failed) && raw.failed.includes(pr);
+  if (failed || raw.open === false) {
+    const why = failed ? "could not read its head or diff" : "it is not in the list of open PRs";
+    io.err.write(`inflight: #${pr}: ${why}; not posting\n`);
+    return 1;
+  }
+  const board = parseBoard({ ...raw, me: { pr } });
   const body = renderComment(board, pr);
-  const did = await fetchLayer.postComment(repo, pr, body, MARKER, { dry: opts.dryRun });
-  if (opts.dryRun) process.stdout.write(`would ${did} on #${pr}, ${fetchLayer.stats.gh} gh api calls so far (+1 to write)\n${body}`);
+  const did = await deps.postComment(repo, pr, body, MARKER, { dry: opts.dryRun });
+  if (opts.dryRun) io.out.write(`would ${did} on #${pr}, ${fetchLayer.stats.gh} gh api calls so far (+1 to write)\n${body}`);
   return 0;
 }
 
@@ -561,6 +657,9 @@ async function main(argv) {
   }
 }
 
-module.exports = { fetchRaw: fetchLayer.fetchRaw, parseBoard, analyze, render, renderComment, main, parseArgs, repoFromRemote: fetchLayer.repoFromRemote, alpnFromPatch, clean, MARKER, LIM };
+module.exports = {
+  commentVerb, fetchRaw: fetchLayer.fetchRaw, parseBoard, analyze, render, renderComment, main, parseArgs,
+  repoFromRemote: fetchLayer.repoFromRemote, alpnFromPatch, clean, MARKER, LIM,
+};
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => (process.exitCode = code));

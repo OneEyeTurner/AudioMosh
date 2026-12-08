@@ -285,6 +285,12 @@ test("closed child: recovery steps in order, only for a close at or after the me
   ]);
   assert.ok(!report.actions.some((a) => a.title.startsWith("#17")));
   assert.ok(c[0].commands.every((x) => !/\bgh pr\b|gh issue/.test(x)));
+  // A child closed more than 10 minutes after the merge was closed on purpose; 10 minutes still counts.
+  const late = stack();
+  late.closed[0].closed_at = "2026-12-08T09:10:01Z";
+  assert.ok(!run(late).report.actions.some((a) => a.title.startsWith("#18")));
+  late.closed[0].closed_at = "2026-12-08T09:10:00Z";
+  assert.ok(run(late).report.actions.some((a) => a.title.startsWith("#18")));
 });
 
 test("advice: stacked on an open parent, stack on #N for a branch with no PR, then the old rules", () => {
@@ -362,7 +368,7 @@ test("stack commands: fetch, rebase --onto, push, then the draft PR with its bod
 test("stacked child: the parent PR found by git is not an overlap, no 'stack on', with or without a PR", () => {
   const parent = mk(5, { files: ["p.rs", "ARCHITECTURE.md"], body: "" });
   const other = mk(6, { files: ["c.rs"], body: "" });
-  const me = { branch: "child", files: ["c.rs"], base: "5".repeat(40), parent: 5 };
+  const me = { branch: "child", files: ["c.rs"], base: "a".repeat(40), parent: 5 };
   const bare = run(raw([parent, other], { me })).report;
   assert.match(bare.advice, /^stacked on #5: open your PR with base b5;/);
   assert.deepEqual(bare.overlaps.map((o) => o.pr), [6]);
@@ -415,10 +421,10 @@ test("git: a branch holding an open PR's head is stacked on it; its diff starts 
     const p2 = s.put("p2.rs", "x\n", "parent 2");
     s.g(s.work, "checkout", "-q", "-b", "child");
     s.put("c.rs", "c\n", "child");
-    const pr = (number, sha, ref, repo = "o/r") => ({ number, head: { ref, sha, repo: { full_name: repo } } });
+    const pr = (number, sha, ref, repo = "o/r", commits = [sha]) => ({ number, head: { ref, sha, repo: { full_name: repo } }, commits: commits.map((c) => ({ sha: c })) });
     const warnings = [];
-    // 5 holds p1, 8 holds p2 (newer, both ancestors); 6 is a sha this clone lacks; 7 is a fork at p2; 9 is me.
-    const pulls = [pr(5, p1, "parent-old"), pr(8, p2, "parent"), pr(6, "f".repeat(40), "ghost"), pr(7, p2, "fork-branch", "x/r"), pr(9, "a".repeat(40), "child")];
+    // 5 holds p1, 8 holds p1 and p2 (the newer stack point); 6 is a sha this clone lacks; 7 is a fork at p2; 9 is me.
+    const pulls = [pr(5, p1, "parent-old"), pr(8, p2, "parent", "o/r", [p1, p2]), pr(6, "f".repeat(40), "ghost"), pr(7, p2, "fork-branch", "x/r"), pr(9, "a".repeat(40), "child")];
     const me = await fetchMod.localMe(pulls, warnings, { repo: "o/r", cwd: s.work });
     assert.equal(me.parent, 8);
     assert.equal(me.base, p2);
@@ -433,12 +439,70 @@ test("git: a branch holding an open PR's head is stacked on it; its diff starts 
     assert.deepEqual(none.files.sort(), ["c.rs", "p.rs", "p2.rs"]);
     assert.equal(none.alpn, 10);
     // Fed to the report: advice says stacked, and the parent's ALPN is not a clash with me.
-    const rep = run(raw([{ ...mk(8, { alpn: 10, body: "" }), }], { me: { ...me, branch: "child" } })).report;
+    const p8 = mk(8, { alpn: 10, body: "" });
+    p8.head.sha = p2;
+    const rep = run(raw([p8], { me: { ...me, branch: "child" } })).report;
     assert.match(rep.advice, /^stacked on #8/);
     assert.deepEqual(rep.alpn.clashes, []);
   } finally {
     s.done();
   }
+});
+
+test("git: the parent pushed again since the child stacked: the stack point is the older commit, and the advice says rebase", async () => {
+  const s = scratch();
+  try {
+    const fetchMod = require("../scripts/fetch.cjs");
+    s.put("crates/a.rs", "base\n", "main");
+    s.g(s.work, "push", "-q", "origin", "main");
+    s.g(s.work, "checkout", "-q", "-b", "parent");
+    const p1 = s.put("crates/a.rs", "parent v1\n", "p1");
+    const p2 = s.put("crates/b.rs", "b\n", "p2");
+    s.g(s.work, "push", "-q", "origin", "parent");
+    s.g(s.work, "checkout", "-q", "-b", "child");
+    s.put("crates/c.rs", "c\n", "child");
+    // The parent's session pushes a review fix from its own clone.
+    const other = path.join(s.dir, "other");
+    s.g(s.dir, "clone", "-q", "-b", "parent", "file://" + s.origin, other);
+    fs.writeFileSync(path.join(other, "crates/a.rs"), "parent v2\n");
+    s.g(other, "commit", "-qam", "p3");
+    const p3 = s.g(other, "rev-parse", "HEAD");
+    s.g(other, "push", "-q", "origin", "parent");
+    const pull = { number: 5, title: "p", body: "", head: { ref: "parent", sha: p3, repo: { full_name: "o/r" } }, base: { ref: "main" }, commits: [p1, p2, p3].map((sha) => ({ sha })), detail: { mergeable_state: "clean" }, checks: [], updated_at: "2026-12-08T10:00:00Z", files: [{ filename: "crates/a.rs" }, { filename: "crates/b.rs" }] };
+    const me = await fetchMod.localMe([pull], [], { repo: "o/r", cwd: s.work });
+    assert.deepEqual([me.parent, me.base, me.files], [5, p2, ["crates/c.rs"]]);
+    const rep = run(raw([pull], { me })).report;
+    assert.equal(rep.advice, "#5 moved since you stacked: rebase onto its new head; commands under ACTIONS");
+    const act = rep.actions.find((a) => a.title.includes("moved"));
+    assert.deepEqual(act.commands.slice(0, 2), ["git fetch origin parent", `git rebase --onto origin/parent ${p2} child`]);
+    // The printed commands apply cleanly: the parent's new commit lands under the child's.
+    s.g(s.work, "fetch", "-q", "origin", "parent");
+    s.g(s.work, "rebase", "-q", "--onto", "origin/parent", p2, "child");
+    assert.equal(s.g(s.work, "log", "--format=%s", "origin/main..HEAD"), "child\np3\np2\np1");
+    // At the parent's current head the advice stays `stacked on`.
+    const fresh = run(raw([{ ...pull, head: { ...pull.head, sha: p2 } }], { me })).report;
+    assert.match(fresh.advice, /^stacked on #5: open your PR with base parent;/);
+    // A PR built on top of this branch is a child, not a parent.
+    const kid = { ...pull, number: 6, head: { ref: "kid", sha: "9".repeat(40), repo: { full_name: "o/r" } }, base: { ref: "child" }, commits: [...pull.commits, { sha: s.g(s.work, "rev-parse", "HEAD") }] };
+    const me2 = await fetchMod.localMe([kid], [], { repo: "o/r", cwd: s.work });
+    assert.equal(me2.parent, null);
+  } finally {
+    s.done();
+  }
+});
+
+test("render: the ADVICE line is never cut, it wraps onto indented lines", () => {
+  const nopr = load("no-pr");
+  const longAdvice = "stacked on #97: open your PR with base claude/festive-johnson-9x7pf9; when it merges, run inflight for the rebase command; keep auto-merge off until your base is main";
+  const report = run(nopr).report;
+  const text = inflight.render({ ...report, advice: longAdvice });
+  const lines = text.split("\n");
+  const at = lines.findIndex((l) => l.startsWith("ADVICE: "));
+  const got = [lines[at].slice("ADVICE: ".length), ...lines.slice(at + 1).filter((l) => /^ {2}\S/.test(l) && !l.startsWith("  ACTIONS")).map((l) => l.trim())];
+  assert.ok(lines[at].length <= 120);
+  assert.ok(lines[at + 1].startsWith("  ") && lines[at + 1].length <= 120);
+  assert.equal(got.slice(0, 2).join(" "), longAdvice);
+  assert.ok(!text.includes("..."));
 });
 
 test("merged parent: a child holding an older commit of it is an orphan, and the rebase uses the final head", () => {
@@ -560,6 +624,88 @@ test("git path: the CI comment's files and ALPN come from refs/pull/N/head, in t
   } finally {
     s.done();
   }
+});
+
+test("git path: a stacked child is diffed against its parent's branch, not main; refs are cleaned up", async () => {
+  const s = scratch();
+  try {
+    const fetchMod = require("../scripts/fetch.cjs");
+    s.put("crates/mosh-core/src/wire.rs", 'pub const ALPN: &[u8] = b"audiomosh/9";\n', "main");
+    s.g(s.work, "push", "-q", "origin", "main");
+    s.g(s.work, "checkout", "-q", "-b", "parent");
+    const p = s.put("crates/mosh-core/src/wire.rs", 'pub const ALPN: &[u8] = b"audiomosh/10";\n', "parent");
+    s.g(s.work, "push", "-q", "origin", `parent`, `${p}:refs/pull/1/head`);
+    s.g(s.work, "checkout", "-q", "-b", "child");
+    const c = s.put("app/src/child.svelte", "c\n", "child");
+    s.g(s.work, "push", "-q", "origin", "child", `${c}:refs/pull/2/head`, `${c}:refs/pull/4/head`, `${c}:refs/pull/5/head`);
+    const forkSha = (() => {
+      s.g(s.work, "checkout", "-q", "main");
+      return s.put("crates/f.rs", 'pub const ALPN: &[u8] = b"audiomosh/77";\n', "fork");
+    })();
+    s.g(s.work, "push", "-q", "origin", `${forkSha}:refs/pull/3/head`);
+    const ci = path.join(s.dir, "ci");
+    execFileSync("git", ["clone", "-q", "--filter=blob:none", "file://" + s.origin, ci]);
+    const head = (ref, sha, repo = "o/r") => ({ ref, sha, repo: { full_name: repo } });
+    const list = [
+      { number: 1, title: "p", head: head("parent", p), base: { ref: "main" } },
+      { number: 2, title: "c", head: head("child", c), base: { ref: "parent" } },
+      { number: 3, title: "f", head: head("fk", forkSha, "x/r"), base: { ref: "main" } },
+      { number: 4, title: "odd", head: head("odd", c), base: { ref: "nope/missing" } },
+      { number: 5, title: "flag", head: head("flag", c), base: { ref: "--upload-pack=x" } },
+    ];
+    const warnings = [];
+    const pulls = await fetchMod.pullsFromGit(list, warnings, ci, { repo: "o/r" });
+    assert.deepEqual(warnings, []);
+    const names = (n) => pulls[n - 1].files.map((f) => f.filename).sort();
+    assert.deepEqual(names(1), ["crates/mosh-core/src/wire.rs"]);
+    assert.deepEqual(names(2), ["app/src/child.svelte"]);
+    // A base this checkout lacks, or not a plain branch name, falls back to main.
+    assert.deepEqual(names(4), ["app/src/child.svelte", "crates/mosh-core/src/wire.rs"]);
+    assert.deepEqual(names(5), names(4));
+    // A fork's ALPN is not read: its diff of .rs files is skipped.
+    assert.deepEqual(names(3), ["crates/f.rs"]);
+    assert.equal(pulls[2].files[0].patch, undefined);
+    assert.equal(pulls[0].files[0].patch.includes("audiomosh/10"), true);
+    // The comment on the child sees no ALPN clash and no overlap with its parent.
+    const m = await fetchMod.mainFromGit(warnings, ci);
+    const board = inflight.parseBoard({ repo: "o/r", now: "2026-12-08T12:00:00Z", main: m, pulls: pulls.slice(0, 2), issue: null, me: { pr: 2 } });
+    assert.equal(prOf(board, 2).alpn, null);
+    const md = inflight.renderComment(board, 2);
+    assert.match(md, /^<!-- audiomosh-overlap -->\nNo overlaps at /);
+    assert.doesNotMatch(md, /audiomosh\/10/);
+    // No ref is left behind, also when the fetch fails.
+    assert.equal(s.g(ci, "for-each-ref", "refs/inflight/"), "");
+    const bad = [{ number: 99, title: "gone", head: head("gone", c), base: { ref: "main" } }];
+    const w2 = [];
+    const failed = new Set();
+    const out = await fetchMod.pullsFromGit([...list.slice(0, 1), ...bad], w2, ci, { repo: "o/r", failed });
+    assert.deepEqual([...failed], [99]);
+    assert.deepEqual(out[0].files.map((f) => f.filename), ["crates/mosh-core/src/wire.rs"]);
+    assert.equal(s.g(ci, "for-each-ref", "refs/inflight/"), "");
+  } finally {
+    s.done();
+  }
+});
+
+test("comment verb: warnings go to stderr; a failed head or diff of the PR posts nothing and exits 1", async () => {
+  process.env.INFLIGHT_REPO = "o/r";
+  const run1 = async (rawComment) => {
+    const io = { out: { write: (t) => (io.o += t) }, err: { write: (t) => (io.e += t) }, o: "", e: "" };
+    let posted = 0;
+    const deps = { fetchForComment: async () => rawComment, postComment: async () => (posted++, "POST") };
+    const code = await inflight.commentVerb({ pr: 7 }, deps, io);
+    return { code, posted, e: io.e, o: io.o };
+  };
+  const base = { repo: "o/r", now: "2026-12-08T12:00:00Z", main: { sha: "c".repeat(40), wire: wire(9) }, pulls: [mk(7, { files: ["a.rs"] })], issue: null };
+  const ok = await run1({ ...base, warnings: ["could not diff #3"], failed: [3], open: true });
+  assert.deepEqual([ok.code, ok.posted], [0, 1]);
+  assert.match(ok.e, /^warning: could not diff #3$/m);
+  const bad = await run1({ ...base, warnings: ["could not fetch the head of #7", "could not diff #7"], failed: [7], open: true });
+  assert.deepEqual([bad.code, bad.posted], [1, 0]);
+  assert.match(bad.e, /warning: could not fetch the head of #7/);
+  assert.match(bad.e, /inflight: #7: could not read its head or diff; not posting/);
+  const gone = await run1({ ...base, warnings: [], failed: [], open: false });
+  assert.deepEqual([gone.code, gone.posted], [1, 0]);
 });
 
 test("nits: drafts are marked, one file reads 'file', fork PRs are marked", () => {

@@ -18,7 +18,7 @@ node .claude/skills/inflight/scripts/inflight.cjs --from f.json # offline, from 
 node .claude/skills/inflight/scripts/inflight.cjs --issue N     # use another coordination issue
 ```
 
-The `comment` verb is for CI. The `overlap` workflow runs it and keeps one comment on each PR. It lists the open PRs with one REST call and reads their files with git (`refs/pull/N/head`), so a push costs about 3 REST calls, not one per PR. It cannot read the coordination issue, so the comment names who takes an ALPN number and sends you to this report for the next free one. `comment --dry-run` prints the comment instead of posting it.
+The `comment` verb is for CI. The `overlap` workflow runs it and keeps one comment on each PR. It lists the open PRs with one REST call and reads their files with git (`refs/pull/N/head`, diffed against the merge-base with each PR's own base branch, so a stacked child shows only its own files), so a push costs about 3 REST calls, not one per PR. It prints each warning to stderr. When the head or diff of the commented PR cannot be read, it posts nothing and exits 1: the last good comment stays and the job shows red. It cannot read the coordination issue, so the comment names who takes an ALPN number and sends you to this report for the next free one. `comment --dry-run` prints the comment instead of posting it.
 
 Run it before you plan, after each push, before you ask for review, and before you merge.
 
@@ -27,13 +27,14 @@ Run it before you plan, after each push, before you ask for review, and before y
 - Header: repo, main's sha and ALPN, your branch, your PR (or "no PR yet"), how many files you changed. Warnings follow.
 - Open PRs, two lines each. Line 1: number (`(fork)` for a PR from a fork), title, age, `draft` when it is one, `ci` (the latest run of each check), `merge` state, the `## Verification` verdict, the ALPN its diff takes, and the base when it is not main. Line 2: branch, top paths with counts, and the first plan line (`## Scope` when `## Plan` is empty; a fork PR shows none).
 - Empty sections print on one line, such as `STACKS: none`.
+- Merged PRs: the commit lists of at most the 10 most recent merges within 3 days are read (to bound the REST calls), so an orphan is found against those only.
 - Stacks: chains such as `#20 <- #21`, and a warning for auto-merge on a PR whose base is not main.
 - Overlaps with you: open PRs that change the same files, with the shared files.
 - Notes for you: comments on your PR and asks for you that arrived after your last push.
 - Claims: open claims, then stale ones (their PR is closed).
 - ALPN: main's number, the numbers diffs take, the numbers claimed, the next free number, and clashes.
 - Merge order: the ready PRs, fewest overlaps first. A PR is ready when it is not from a fork, not a draft, CI passes, the verdict is MERGE or it is approved by an owner, member or collaborator, it does not conflict, and its base is main. A PR is about to land when it is ready, or has auto-merge on with base main, not a draft, not from a fork, CI not failing and no conflict.
-- Advice: one line. Act on it.
+- Advice: one line, wrapped onto indented lines when it is long, never cut. Act on it.
 - Actions: the exact commands for an orphan, a closed child or a stack, when there are any.
 
 ## The coordination issue
@@ -55,7 +56,8 @@ All sessions share one GitHub login. Start a comment on another PR with `from #<
 - `wait: #A, #B ...`: they share your files and are about to land. Do not rebase yet. Rebase once, after the last one named. With no PR yet, the line says `share your code ... branch from main after them`: start your branch from main after they land.
 - `rebase now`: you conflict with main and nothing that shares your files is about to land. Rebase, push, and wait for CI.
 - `no rebase needed now`: leave your branch alone.
-- `stacked on #P`: your base is an open PR, or your branch already holds #P's head (a rebase onto it found by git; then your files and ALPN are counted against that head, not main). Keep auto-merge off. When #P merges, run inflight again for the rebase command.
+- `stacked on #P`: your base is an open PR, or your branch holds a commit of #P (found by git from `origin/main..HEAD` and #P's commit list; then your files and ALPN are counted from that commit, not main). Keep auto-merge off. When #P merges, run inflight again for the rebase command.
+- `#P moved since you stacked`: #P pushed again, so the commit you stacked on is no longer its head. Run the commands under ACTIONS: they fetch #P's branch and rebase your commits onto its new head (`git rebase --onto origin/<P branch> <stack point> <your branch>`).
 - `stack on #N`: you have no PR and share at least one code file (not `*.md`, `docs/**`, `Cargo.lock`, `package-lock.json`) with #N, and #N is not a fork, conflicting or failing CI. With several, the most shared code files win, then the most recently updated. Run the commands under ACTIONS: they fetch #N's branch, rebase onto it, push, and open a draft PR with base #N's branch and `plan.md` as its body. A branch that has a PR never gets `stack on`.
 - `rebase onto main now`: your PR still carries commits of a merged PR (any commit it had, not only its last). Run the commands under ACTIONS.
 
@@ -68,7 +70,7 @@ For a new ALPN, take the `next free` number. If it clashes, take the next free n
 - Enable auto-merge only on a PR whose base is main. Never merge a stacked PR into its parent's branch.
 - Never pass `--delete-branch` to `gh pr merge`, and never `git push --delete` a merged branch. GitHub's own branch deletion retargets the children to main. A client-side delete closes them, and a closed PR cannot be retargeted (this happened to #4 on 2026-12-05).
 - After the parent merges, run the commands inflight prints: `git fetch origin pull/<P>/head` (GitHub deletes the parent's branch on merge but keeps that ref), `git rebase --onto origin/main <parent's final head sha> <branch>`, then `git push --force-with-lease`. Check the PR's base is main. Then enable auto-merge.
-- If GitHub closed a child, inflight prints the recovery: push the parent's head sha back to its branch, reopen the PR, retarget it to main, then rebase.
+- If GitHub closed a child within 10 minutes after its parent's merge, inflight prints the recovery (a child closed later was closed on purpose): push the parent's head sha back to its branch, reopen the PR, retarget it to main, then rebase.
 
 Commands use `gh api` REST forms, because cloud sessions refuse `gh pr` and `gh issue`.
 
