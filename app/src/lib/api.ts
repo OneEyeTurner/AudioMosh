@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
 import type { CopiedUi, GateUi, LinkSettings } from "./invites";
 import type { RecentRoom } from "./recent";
+import type { FavoriteView } from "./favorites";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -52,6 +53,8 @@ export interface RoomView {
   members: MemberView[];
   queue: QueueView[];
   nowPlaying: NowPlayingView | null;
+  /** The link id of my own queued download on stage, never the link. */
+  stageLink: string | null;
 }
 
 /** "When someone else takes the stage", for one share. */
@@ -230,6 +233,14 @@ export const removeTools = () => call<ToolsView>("remove_tools");
 export interface FetchProgress { title: string | null; bytes: number }
 
 export interface SettingsView { settings: Settings; notice: string | null }
+export interface FavoritesView { favorites: FavoriteView[]; notice: string | null }
+/** Favorites stay on this machine, in `favorites.json`. */
+export const favorites = () => call<FavoritesView>("favorites");
+/** Favorites the song the stage card shows. `entry` names a queued track, so Rust can keep the
+ * link of a download this machine queued. Resolves to the whole list, the newest first. */
+export const addFavorite = (song: { title: string; artist: string; entry: number | null }) =>
+  call<FavoriteView[]>("add_favorite", { song });
+export const removeFavorites = (keys: string[]) => call<FavoriteView[]>("remove_favorites", { keys });
 export const getSettings = () => call<SettingsView>("get_settings");
 export const saveSettings = (settings: Settings) => call<Settings>("set_settings", { settings });
 export const resetSettings = () => call<Settings>("reset_settings");

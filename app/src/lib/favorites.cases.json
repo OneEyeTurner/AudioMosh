@@ -1,0 +1,20 @@
+{
+  "about": "How a favorite's title and artist fold before they are compared. mosh_core::wire::text_key (Rust) and textKey in favorites.ts (the UI) must agree on every pair: [text, folded].",
+  "texts": [
+    ["Night Drive", "night drive"],
+    ["  Night   Drive  ", "night drive"],
+    ["NIGHT\u00a0DRIVE", "night drive"],
+    ["Night\tDrive\n", "night drive"],
+    ["a\u0085b\u3000c\u2003d\u202fe\u205ff\u1680g", "a b c d e f g"],
+    ["Ni\u200bght Dri\u200dve", "night drive"],
+    ["\ufeffHey\u00ad", "hey"],
+    ["Fl\u00fcgel", "fl\u00fcgel"],
+    ["\u00c9MILE", "\u00e9mile"],
+    ["\u039f\u0394\u039f\u03a3", "\u03bf\u03b4\u03bf\u03c3"],
+    ["\u0130stanbul", "i\u0307stanbul"],
+    ["e\u0301", "e\u0301"],
+    ["\ud83c\udfb5 Song \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", "\ud83c\udfb5 song \ud83d\udc68\ud83d\udc69\ud83d\udc67"],
+    ["\u200b\u200c", ""],
+    ["   ", ""]
+  ]
+}
