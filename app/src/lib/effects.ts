@@ -49,7 +49,7 @@ export function effectsWords(e: Effects): string {
   return preset ? `${preset}: ${parts.join(", ")}` : parts.join(", ");
 }
 
-/** How long `ms` of the track takes at this speed, as `Effects::play_ms` counts it. */
+/** How long `ms` of the track takes to play at this speed. */
 export const playMs = (ms: number, e: Effects) => Math.floor((ms * 100) / e.speed);
 
 /**

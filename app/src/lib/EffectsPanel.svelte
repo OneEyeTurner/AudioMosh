@@ -16,23 +16,39 @@
 
   let sendTimer: ReturnType<typeof setTimeout> | undefined;
   let dropTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A value waiting out its debounce, for the entry it was set on. */
+  let queued: { id: number; effects: Effects } | null = null;
+  function flush() {
+    if (!queued) return;
+    void store.intent({ kind: "setEffects", ...queued });
+    queued = null;
+  }
   function send(fx: Effects, wait = 0) {
     draft = fx;
+    // The entry is fixed now: a send that waits out its debounce still goes to this one.
+    queued = { id, effects: fx };
     clearTimeout(sendTimer);
     sendTimer = setTimeout(() => {
-      void store.intent({ kind: "setEffects", id, effects: fx });
+      flush();
       // The room's value wins once it arrives, or after a while if it never does (refused).
       clearTimeout(dropTimer);
       dropTimer = setTimeout(() => (draft = null), 1500);
     }, wait);
   }
+  function slide(fx: Effects) {
+    // A drag keeps its own value until it is let go, even past an earlier send's wait.
+    clearTimeout(dropTimer);
+    draft = fx;
+  }
   // The room took a value: show the room's from now on.
   $effect(() => {
     if (draft && same(draft, effects)) draft = null;
   });
+  // Closing the panel sends what it still held.
   $effect(() => () => {
     clearTimeout(sendTimer);
     clearTimeout(dropTimer);
+    flush();
   });
 
   const sliders = [
@@ -64,7 +80,7 @@
         data-testid={`${testid}-${slug(s.name)}`}
         aria-valuetext={s.text(shown[s.key])}
         use:vars={{ "--fill": fill(shown[s.key], s.range) }}
-        oninput={(e) => (draft = { ...shown, [s.key]: e.currentTarget.valueAsNumber })}
+        oninput={(e) => slide({ ...shown, [s.key]: e.currentTarget.valueAsNumber })}
         onchange={(e) => send({ ...shown, [s.key]: e.currentTarget.valueAsNumber }, 150)}
       />
       <span class="val num muted" aria-hidden="true">{s.text(shown[s.key])}</span>

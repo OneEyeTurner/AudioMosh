@@ -2,7 +2,7 @@
 //! playback thread runs, for the verify skill's effects charts. Writes 16-bit 48 kHz stereo WAVs:
 //!
 //! - `nightcore-{before,after}.wav`: 4 s of 440 Hz, then at 125 % speed.
-//! - `slowed-{before,after}.wav`: 2 s of 440 Hz and 2 s of silence, then at 85 % with 40 % reverb.
+//! - `slowed-{before,after}.wav`: 2 s of 440 Hz, then at 85 % with 40 % reverb and its tail.
 //! - `bass-tones-{before,after}.wav`: 60 Hz and 1 kHz together, then with the +9 dB bass boost.
 //! - `bass-noise-{before,after}.wav`: white noise, then with the bass boost, for its response.
 //!
@@ -44,8 +44,8 @@ fn main() -> std::io::Result<()> {
     let nightcore = tone(440.0, 4.0, 0.5);
     pair(&dir, "nightcore", &nightcore, fx(125, 0, 0))?;
 
-    let mut slowed = tone(440.0, 2.0, 0.5);
-    slowed.resize(slowed.len() * 2, 0.0);
+    // No silence after the tone: the chain rings the reverb's tail out on its own.
+    let slowed = tone(440.0, 2.0, 0.5);
     pair(&dir, "slowed", &slowed, fx(85, 0, 40))?;
 
     let tones = mix(tone(60.0, 3.0, 0.2), tone(1000.0, 3.0, 0.2));

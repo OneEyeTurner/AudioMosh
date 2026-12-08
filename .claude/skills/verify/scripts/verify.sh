@@ -81,7 +81,8 @@ doctor() {
   for t in cargo npm python3 pw-dump import identify; do
     command -v "$t" >/dev/null; check "tool $t" $?
   done
-  python3 -c 'import numpy' 2>/dev/null; check "python numpy" $?
+  # -I as tone.py and effects_proof.py run: a numpy only in the user's site-packages does not count.
+  python3 -I -c 'import numpy' 2>/dev/null; check "python numpy" $?
   if [ -n "$CI_MODE" ]; then
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
     # D's player. A local run skips D without them.

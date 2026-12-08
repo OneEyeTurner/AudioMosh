@@ -164,12 +164,6 @@ impl Effects {
     pub fn is_valid(self) -> bool {
         SPEEDS.contains(&self.speed) && self.bass_db <= MAX_BASS_DB && self.reverb <= MAX_REVERB
     }
-
-    /// How long `ms` of the track takes to play at this speed.
-    pub fn play_ms(self, ms: u32) -> u32 {
-        let speed = u64::from(self.speed.max(1));
-        u32::try_from(u64::from(ms) * 100 / speed).unwrap_or(u32::MAX)
-    }
 }
 
 impl Default for Effects {
@@ -1693,19 +1687,6 @@ mod tests {
         set_effects(&mut s, 0, a, Effects::NONE).unwrap();
         assert_eq!((s.stage, s.queue[0].played), (stage, 1));
         assert_eq!(s.queue[0].effects, Effects::NONE);
-    }
-
-    #[test]
-    fn a_track_plays_for_its_length_over_its_speed() {
-        let at = |speed| Effects {
-            speed,
-            ..Effects::NONE
-        };
-        assert_eq!(Effects::NONE.play_ms(40_000), 40_000);
-        assert_eq!(at(125).play_ms(40_000), 32_000);
-        assert_eq!(at(50).play_ms(40_000), 80_000);
-        assert_eq!(at(200).play_ms(u32::MAX), u32::MAX / 2);
-        assert_eq!(at(50).play_ms(u32::MAX), u32::MAX, "saturates");
     }
 
     #[test]

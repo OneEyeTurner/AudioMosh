@@ -505,19 +505,20 @@ fn play(
     // The entry's effects as the room holds them. Its owner or the host can change them while
     // it plays, and the next frame takes them.
     let mut state = room.state();
-    let effects_of = |s: &RoomState| {
-        let entry = s.queue.iter().find(|e| e.id == id);
-        entry.map_or(Effects::NONE, |e| e.effects)
-    };
-    let mut chain = Chain::new(effects_of(&state.borrow_and_update()));
+    // An entry that left the queue (a skip, a removal) keeps the effects it had: the task stops
+    // this thread at once, and the frames until then must not jump to normal speed.
+    let effects_of = |s: &RoomState| s.queue.iter().find(|e| e.id == id).map(|e| e.effects);
+    let mut chain = Chain::new(effects_of(&state.borrow_and_update()).unwrap_or(Effects::NONE));
     let mut read = |buf: &mut Vec<f32>| file.read(buf);
     let (mut due, mut frame) = (Instant::now(), vec![0.0; FRAME_LEN]);
     loop {
         if stopped_before(due, stop) {
             return;
         }
-        if state.has_changed().unwrap_or(false) {
-            chain.set(effects_of(&state.borrow_and_update()));
+        if state.has_changed().unwrap_or(false)
+            && let Some(fx) = effects_of(&state.borrow_and_update())
+        {
+            chain.set(fx);
         }
         // shortcut: an open or read that never returns (a FIFO, a dead network share) holds a
         // skip and `close` until it returns, read on a thread they can abandon if users hit that.

@@ -98,7 +98,10 @@
     {/if}
   </span>
   {#if fxOpen && np.can.effects && np.entry !== null}
-    <EffectsPanel id={np.entry} effects={np.effects} title={np.title} panelId="stage-effects-panel" testid="stage-fx" />
+    <!-- A new track on stage gets a fresh panel, so nothing meant for the last one reaches it. -->
+    {#key np.entry}
+      <EffectsPanel id={np.entry} effects={np.effects} title={np.title} panelId="stage-effects-panel" testid="stage-fx" />
+    {/key}
   {/if}
 </div>
 

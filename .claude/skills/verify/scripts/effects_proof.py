@@ -71,7 +71,7 @@ def speed_effect(d, out, name, title, want_hz, want_ratio):
         # 100 to 500 ms after the tone ends, against the tone: the reverb's tail.
         s1, _ = sounding(x1)
         tail = rms_db(x1[e1 + RATE // 10 : e1 + RATE // 2]) - rms_db(x1[s1 + RATE // 2 : s1 + 3 * RATE // 2])
-    ok = abs(hz1 - want_hz) < 1 and abs(t1 - t0 * want_ratio) < 0.03 and (tail is None or tail > -30)
+    ok = abs(hz1 - want_hz) < 1 and abs(t1 - t0 * want_ratio) < 0.03 and (tail is None or -20 < tail < -6)
     said = f"{hz0:.1f} Hz for {t0:.2f} s became {hz1:.1f} Hz for {t1:.2f} s"
     if tail is not None:
         said += f", reverb tail {tail:.0f} dB at 0.1 to 0.5 s"
@@ -135,7 +135,7 @@ def bass_effect(d, out):
         mvg.append(f"text 18,{fy(db) + 4:.1f} '{db:+d} dB'")
     for f, t in ((20, "20"), (100, "100"), (1000, "1k"), (10000, "10k"), (20000, "20k Hz")):
         mvg.append(f"text {fx(f) - 8:.1f},{H - B + 18} '{t}'")
-    mvg.append(f"text {W - R - 220},{H - 12} 'grey: no effect   purple: bass boost'")
+    mvg.append(f"text {W - R - 220},{H - 12} 'grey: 0 dB   purple: bass boost'")
     chart = f"{out}/fx-bass.png"
     subprocess.run(
         ["convert", "-size", f"{W}x{H}", "xc:white", "-draw", "\n".join(mvg), "-strip", chart], check=True
@@ -145,6 +145,7 @@ def bass_effect(d, out):
 
 def main():
     d, out = sys.argv[1], sys.argv[2]
+    os.makedirs(out, exist_ok=True)
     results = [
         ("nightcore", "Nightcore (125%)", *speed_effect(d, out, "nightcore", "Nightcore 125%", 550.0, 0.8)),
         ("slowed", "Slowed + reverb (85%, reverb 40%)", *speed_effect(d, out, "slowed", "Slowed + reverb", 374.0, 1 / 0.85)),
