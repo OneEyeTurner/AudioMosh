@@ -156,6 +156,64 @@ impl MediaUrl {
         u.set_fragment(None);
         u.to_string()
     }
+
+    /// The whole link, query included, for a store on this machine that finds it again. Never
+    /// for a log or a message: use [`MediaUrl::redacted`].
+    pub fn stored(&self) -> String {
+        self.url.to_string()
+    }
+
+    /// What finds this link's download in a library again. A YouTube video is its id, whatever
+    /// form the link takes, so a share link and a watch link match. Any other link is itself
+    /// without its fragment. The key can hold the query, so it never goes in a log.
+    pub fn library_key(&self) -> String {
+        match youtube_id(&self.url) {
+            Some(id) => format!("youtube:{id}"),
+            None => {
+                let mut u = self.url.clone();
+                u.set_fragment(None);
+                u.into()
+            }
+        }
+    }
+
+    /// Where the link's audio comes from, for a person to read: "YouTube" or the host.
+    pub fn source_name(&self) -> String {
+        if youtube_id(&self.url).is_some() {
+            "YouTube".into()
+        } else {
+            self.host().trim_start_matches("www.").to_owned()
+        }
+    }
+}
+
+/// The id of a YouTube video link: `watch?v=`, `/shorts/`, `/live/` and `/embed/` on youtube.com
+/// and its `www.`, `m.` and `music.` hosts, and `youtu.be/<id>`. Ids are 11 characters of
+/// letters, digits, `-` and `_`.
+fn youtube_id(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let valid = |id: &str| {
+        id.len() == 11
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let mut segments = url.path_segments()?.filter(|s| !s.is_empty());
+    let id = match host.as_str() {
+        "youtu.be" | "www.youtu.be" => segments.next()?.to_owned(),
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => {
+            match segments.next()? {
+                "watch" => url
+                    .query_pairs()
+                    .find(|(k, _)| k == "v")
+                    .map(|(_, v)| v.into_owned())?,
+                "shorts" | "live" | "embed" => segments.next()?.to_owned(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    valid(&id).then_some(id)
 }
 
 fn extension(url: &Url) -> Option<String> {
@@ -238,6 +296,8 @@ pub struct Fetched {
     pub(crate) ext: Option<String>,
     /// The title from `yt-dlp`, already cleaned for the wire.
     pub(crate) title: Option<String>,
+    /// The artist from `yt-dlp`, cleaned like the title.
+    pub(crate) artist: Option<String>,
     /// For a file with no title tag.
     pub(crate) fallback_title: String,
     pub(crate) duration_ms: Option<u32>,
@@ -274,6 +334,166 @@ impl Fetched {
     pub fn duration_ms(&self) -> Option<u32> {
         self.duration_ms
     }
+
+    pub fn artist(&self) -> Option<&str> {
+        self.artist.as_deref()
+    }
+
+    /// The title from the link's file name, else its host.
+    pub fn fallback_title(&self) -> &str {
+        &self.fallback_title
+    }
+
+    /// Moves the download into `dir` under a random name with its media's own extension, so it
+    /// outlives the queue. A rename moves it, or a copy, flushed to disk, when `dir` is on
+    /// another drive. Gives the download back when it has no extension `symphonia` decodes, or
+    /// the move fails: the caller then queues it as a temporary file. Blocks on the file system.
+    pub fn keep_in(self, dir: &Path) -> Result<PathBuf, Box<(Fetched, std::io::Error)>> {
+        let Some(ext) = media_ext(self.ext.as_deref(), &head(&self.file)) else {
+            let e = std::io::Error::new(std::io::ErrorKind::InvalidData, "no media extension");
+            return Err(Box::new((self, e)));
+        };
+        if let Err(e) = make_private_dir(dir) {
+            return Err(Box::new((self, e)));
+        }
+        let Fetched {
+            mut file,
+            ext: hint,
+            title,
+            artist,
+            fallback_title,
+            duration_ms,
+            origin,
+        } = self;
+        let mut tries = 0;
+        let failed = loop {
+            let dest = dir.join(format!("{:016x}.{ext}", rand::random::<u64>()));
+            // A rename that never replaces a file. On Windows it also clears the temporary
+            // attribute the cache file was made with.
+            let e = match file.persist_noclobber(&dest) {
+                Ok(()) => {
+                    flush(&dest, dir);
+                    return Ok(dest);
+                }
+                Err(back) => {
+                    file = back.path;
+                    back.error
+                }
+            };
+            let e = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                e
+            } else {
+                // Another drive, or a file system that cannot rename into the folder.
+                match copy_new(&file, &dest) {
+                    Ok(()) => {
+                        // Dropping the temporary path deletes the original in the cache.
+                        drop(file);
+                        flush(&dest, dir);
+                        return Ok(dest);
+                    }
+                    Err(e) => e,
+                }
+            };
+            if e.kind() != std::io::ErrorKind::AlreadyExists || tries >= 8 {
+                break e;
+            }
+            tries += 1;
+        };
+        let back = Fetched {
+            file,
+            ext: hint,
+            title,
+            artist,
+            fallback_title,
+            duration_ms,
+            origin,
+        };
+        Err(Box::new((back, failed)))
+    }
+}
+
+/// Flushes a kept file and the folder that names it to disk, so the index, flushed after it,
+/// never names a file a power cut emptied. Best effort: the file is in place either way.
+fn flush(file: &Path, dir: &Path) {
+    // Windows flushes only a handle open for writing. Opening for write never truncates.
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(file) {
+        let _ = f.sync_all();
+    }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// The first bytes of a file, enough to tell its format. Empty when it cannot be read.
+fn head(path: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(16);
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.take(16).read_to_end(&mut buf);
+    }
+    buf
+}
+
+/// The extension a kept download takes: `ext` when it is one `symphonia` decodes, else what the
+/// first bytes show. None for anything else.
+pub fn media_ext(ext: Option<&str>, head: &[u8]) -> Option<&'static str> {
+    if let Some(e) = ext {
+        let e = e.to_ascii_lowercase();
+        if let Some(known) = DIRECT.iter().find(|d| **d == e) {
+            return Some(known);
+        }
+    }
+    let mpeg_frame = head.len() >= 2 && head[0] == 0xff && head[1] & 0xe0 == 0xe0;
+    if head.starts_with(b"ID3") || mpeg_frame {
+        Some("mp3")
+    } else if head.starts_with(b"fLaC") {
+        Some("flac")
+    } else if head.starts_with(b"OggS") {
+        Some("ogg")
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WAVE") {
+        Some("wav")
+    } else if head.get(4..8) == Some(b"ftyp") {
+        Some("m4a")
+    } else {
+        None
+    }
+}
+
+/// Whether `ext` names a format a kept download may have.
+pub fn is_media_ext(ext: &str) -> bool {
+    DIRECT.contains(&ext)
+}
+
+/// Makes `dir` and its parents, private to the user on Unix.
+pub fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut mkdir = std::fs::DirBuilder::new();
+    mkdir.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut mkdir, 0o700);
+    mkdir.create(dir)
+}
+
+/// Copies `from` into `to`, a new file, flushed to disk. Refuses a `to` that exists, and a failed
+/// copy leaves nothing at `to`.
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let copied = (|| {
+        let mut src = std::fs::File::open(from)?;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)?;
+        std::io::copy(&mut src, &mut dst)?;
+        dst.sync_all()
+    })();
+    if let Err(e) = &copied
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// Which `yt-dlp` resolves links to web pages.
@@ -369,13 +589,9 @@ pub fn downloads_dir() -> PathBuf {
 /// A download's file, named so a leftover is recognizable and [`sweep_stale_downloads`] finds it.
 fn temp_file() -> std::io::Result<tempfile::NamedTempFile> {
     let dir = downloads_dir();
-    let mut mkdir = std::fs::DirBuilder::new();
-    mkdir.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut mkdir, 0o700);
     let mut file = tempfile::Builder::new();
     file.prefix(PREFIX).suffix(SUFFIX);
-    match mkdir.create(&dir) {
+    match make_private_dir(&dir) {
         Ok(()) => file.tempfile_in(&dir),
         // A read-only home still has a temp folder.
         Err(_) => file.tempfile(),
@@ -507,6 +723,140 @@ mod tests {
             origin("https://cdn.example.com/a.mp3"),
             "https://cdn.example.com/a.mp3"
         );
+    }
+
+    #[test]
+    fn a_youtube_video_has_one_library_key_whatever_the_link() {
+        let key = |s: &str| MediaUrl::parse(s).unwrap().library_key();
+        for link in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&list=PL1&t=30",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=abc",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/live/dQw4w9WgXcQ?si=x",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?si=token#t=1",
+            "HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ",
+        ] {
+            assert_eq!(key(link), "youtube:dQw4w9WgXcQ", "{link}");
+        }
+        // Not a video id: the link is its own key.
+        for other in [
+            "https://www.youtube.com/watch?v=short",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ%22",
+            "https://www.youtube.com/playlist?list=PL1",
+            "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com.evil.test/watch?v=dQw4w9WgXcQ",
+        ] {
+            assert!(!key(other).starts_with("youtube:"), "{other}");
+        }
+        // Any other link keeps its query, which can name the file, and drops its fragment.
+        assert_eq!(
+            key("https://cdn.example.com/a.mp3?id=7#t=3"),
+            "https://cdn.example.com/a.mp3?id=7"
+        );
+        assert_ne!(
+            key("https://cdn.example.com/a.mp3?id=7"),
+            key("https://cdn.example.com/a.mp3?id=8")
+        );
+        assert_eq!(
+            key("https://CDN.example.com:443/a.mp3"),
+            key("https://cdn.example.com/a.mp3")
+        );
+    }
+
+    #[test]
+    fn a_source_is_named_without_the_link() {
+        let name = |s: &str| MediaUrl::parse(s).unwrap().source_name();
+        assert_eq!(name("https://youtu.be/dQw4w9WgXcQ?si=s3cret"), "YouTube");
+        assert_eq!(
+            name("https://www.example.com/a.mp3?token=s3cret"),
+            "example.com"
+        );
+        assert_eq!(name("http://127.0.0.1:8000/a.wav"), "127.0.0.1");
+    }
+
+    #[test]
+    fn a_kept_download_takes_its_own_extension_else_its_first_bytes() {
+        assert_eq!(media_ext(Some("M4A"), b""), Some("m4a"));
+        assert_eq!(media_ext(Some("mp3"), b"fLaC"), Some("mp3"));
+        // An extension no decoder takes, or one that could climb out of a folder, is ignored.
+        assert_eq!(media_ext(Some("webm"), b"\x1aE\xdf\xa3"), None);
+        assert_eq!(media_ext(Some("../x"), b"OggS\0"), Some("ogg"));
+        assert_eq!(media_ext(None, b"ID3\x04\0"), Some("mp3"));
+        assert_eq!(media_ext(None, &[0xff, 0xfb, 0x90]), Some("mp3"));
+        assert_eq!(media_ext(None, b"fLaC\0\0"), Some("flac"));
+        assert_eq!(media_ext(None, b"RIFF\x24\0\0\0WAVEfmt "), Some("wav"));
+        assert_eq!(media_ext(None, b"RIFF\x24\0\0\0AVI "), None);
+        assert_eq!(media_ext(None, b"\0\0\0\x20ftypM4A "), Some("m4a"));
+        assert_eq!(media_ext(None, b"<!doctype html>"), None);
+        assert_eq!(media_ext(None, b""), None);
+        assert!(is_media_ext("flac") && !is_media_ext("exe"));
+    }
+
+    fn fetched(dir: &Path, bytes: &[u8], ext: Option<&str>) -> Fetched {
+        let mut f = tempfile::Builder::new()
+            .prefix(PREFIX)
+            .suffix(SUFFIX)
+            .tempfile_in(dir)
+            .unwrap();
+        std::io::Write::write_all(&mut f, bytes).unwrap();
+        Fetched {
+            file: f.into_temp_path(),
+            ext: ext.map(str::to_owned),
+            title: None,
+            artist: None,
+            fallback_title: "x".into(),
+            duration_ms: None,
+            origin: "https://example.com/x".into(),
+        }
+    }
+
+    #[test]
+    fn a_kept_download_moves_out_of_the_cache_under_a_new_name() {
+        let cache = tempfile::tempdir().unwrap();
+        let lib = tempfile::tempdir().unwrap();
+        let dir = lib.path().join("library");
+        let f = fetched(cache.path(), b"fLaC and the rest", None);
+        let old = f.path().to_owned();
+        let kept = f.keep_in(&dir).unwrap();
+        assert!(!old.exists(), "the cache copy is gone");
+        assert_eq!(kept.parent(), Some(dir.as_path()));
+        assert_eq!(kept.extension().unwrap(), "flac");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"fLaC and the rest");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        // A download of no format AudioMosh knows comes back, still in the cache.
+        let f = fetched(cache.path(), b"<html>", Some("html"));
+        let old = f.path().to_owned();
+        let (back, _) = *f.keep_in(&dir).unwrap_err();
+        assert_eq!(back.path(), old);
+        assert!(old.exists());
+        drop(back);
+        assert!(!old.exists(), "still temporary");
+    }
+
+    #[test]
+    fn a_copy_never_replaces_a_file_and_leaves_nothing_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, "new").unwrap();
+        copy_new(&a, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "new");
+        assert!(a.exists(), "a copy leaves the source to its owner");
+        std::fs::write(&b, "old").unwrap();
+        let e = copy_new(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "old");
+        // A source that cannot be read leaves nothing behind.
+        let c = dir.path().join("c");
+        assert!(copy_new(&dir.path().join("missing"), &c).is_err());
+        assert!(!c.exists());
     }
 
     #[test]
