@@ -14,7 +14,7 @@ Open the app, type a name, paste the invite, press Join. The member list shows t
 
 ## Driving it with the e2e hook
 
-`scripts/e2e/join.js` after `lib.js`, with `__TICKET__` replaced in a private copy, and `MOSH_E2E_OUTPUT=wav:<file>` so nothing plays on a device. Handles: `name-input`, `ticket-input`, `join-button`, `member-0`, `stat-in`, `stat-underruns`, `stage-card` (`data-state`), `leave-button`. A `mosh host --publish tone:440 --output none` peer hosts. Proof: `STATS` has rx above 0, underruns 0, one stream, the stage is `playing`, and `b-app.wav` holds 440 Hz within 1 Hz.
+`scripts/e2e/join.js` after `lib.js`, with `__TICKET__` replaced in a private copy, and `MOSH_E2E_OUTPUT=wav:<file>` so nothing plays on a device. Handles: `name-input`, `ticket-input`, `join-button`, `member-0`, `stat-in`, `stat-underruns`, `stage-card` (`data-state`), `leave-button`. A `mosh host --publish tone:440 --output none` peer hosts. Proof: `STATS` has rx above 0, underruns 0, one stream, the stage is `playing`, and `b-app.wav` holds 440 Hz within 0.6%.
 
 ## Gotchas
 

@@ -65,8 +65,20 @@ if [ "$got" != "$want" ]; then
 fi
 echo "PASS the OCR reads all $want canaries"
 
-if grep -raEil "$TICKET" "$dir"; then echo "FAIL ticket text in the files above"; fail=1; fi
-if grep -raEl "$PATHS" "$dir"; then echo "FAIL a local path in the files above"; fail=1; fi
+# text_scan <what> <grep flags> <regex>: fails on a match and on a read error. GNU grep exits 2 when
+# it cannot read a file, even when it also matched another, so only exit 1 (no match, no error) passes.
+text_scan() {
+  local rc
+  grep "$2" -- "$3" "$dir"
+  rc=$?
+  case $rc in
+    1) ;;
+    0) echo "FAIL $1 in the files above"; fail=1 ;;
+    *) echo "FAIL the scan for $1 could not read every file (grep exit $rc)"; fail=1 ;;
+  esac
+}
+text_scan "ticket text" -raEil "$TICKET"
+text_scan "a local path" -raEl "$PATHS"
 
 # The images to read, counted from the files themselves so a short list cannot pass.
 : >"$tmp/list"

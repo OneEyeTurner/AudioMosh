@@ -143,7 +143,7 @@ rec_stop() {
 
 tone() { # tone <name> <wav> <hz>
   local r
-  r=$(python3 "$HERE/tone.py" "$2" "$3" 2>&1); check "$1: tone $3 Hz within 1 Hz" $? "$r"
+  r=$(python3 "$HERE/tone.py" "$2" "$3" 2>&1); check "$1: tone $3 Hz within 0.6%" $? "$r"
 }
 
 # The only ways to start the app and `mosh`. Both default to a real audio device when the output is

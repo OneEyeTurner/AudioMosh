@@ -157,6 +157,9 @@ jobs:
             libayatana-appindicator3-dev libpipewire-0.3-dev libspa-0.2-dev libopus-dev libasound2-dev \
             pipewire pipewire-pulse wireplumber dbus xvfb ffmpeg sox imagemagick tesseract-ocr python3-numpy \
             mpv mpv-mpris
+      # The tone check must pass drift correction (up to 0.5%) and fail a wrong sample rate (8.8%).
+      - name: Test the tone check
+        run: python3 -I .claude/skills/verify/scripts/test_tone.py
       - name: Run the journeys
         id: run
         run: |
