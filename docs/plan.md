@@ -299,7 +299,8 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Depends on: P20.
 - [x] Files: `crates/mosh-core/src/invite.rs` (`always_ask`), `crates/mosh-engine/src/{ticket.rs,lib.rs}`, `crates/mosh-engine/tests/live.rs`, `app/src-tauri/{Cargo.toml,tauri.conf.json,tauri.dev.conf.json}`, `app/src-tauri/src/{presence/*,invite_link.rs,invites.rs,settings.rs,main.rs}`, `app/src/lib/{settings.ts,settings.test.ts,PresenceSetting.svelte}`, `ARCHITECTURE.md` (Discord Rich Presence, App shell, Settings), `docs/discord.md`.
 - [x] Change: a host setting, off by default, puts the address-less join code of an ask-first `Discord` invite on the profile, so friends get Ask to Join; known devices knock through it too. It rotates every 10 minutes and is revoked when the setting, presence or the host role goes, or the room ends. Discord's Join opens the friend's app through `discord-<app id>://`, and the code fills the join form like a link. No wire change.
-- [ ] Result: a friend clicks Ask to Join on the host's profile, then Join, and the host sees the knock card.
+- [x] Result: a friend clicks Ask to Join on the host's profile, then Join, and the host sees the knock card.
 - [x] Unit: the join code and its parse limits, the activity's secret, the IPC events, subscribe and answers, the offer's mint, rotate and withdraw rules, the task's ask, decline and listen flows, the follower over a real host, the reserved label, the scheme, the setting.
-- [ ] Live: the owner's steps in `docs/discord.md`, and `cargo test -p mosh-engine --test live -- --ignored` for the dial by id alone.
+- [x] Live: the owner's steps in `docs/discord.md`, passed on 2026-12-08 with AudioMosh 0.3.0.
+- [ ] Live: `cargo test -p mosh-engine --test live -- --ignored` for the dial by id alone.
 - [x] Perf: n/a.
