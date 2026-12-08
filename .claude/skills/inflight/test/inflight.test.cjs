@@ -1086,7 +1086,7 @@ const ownMe = (extra = {}) => ({ branch: "mine", files: ["c.rs"], base: "a".repe
 test("own parent: the advice says wait and restart from main, with no stacking commands", () => {
   const parent = mk(5, { files: ["p.rs"], body: "" });
   const rep = run(raw([parent], { me: ownMe({ parent: 5 }) })).report;
-  assert.equal(rep.advice, "#5 is your own open PR: you can push only your own branch, so do not stack on it; wait until #5 merges, then restart your branch from main and open the next PR");
+  assert.equal(rep.advice, "#5 is your own open PR, and you can push only your own branch: wait until #5 merges, then restart your branch from main and open the next PR");
   assert.deepEqual(rep.actions, []);
   // A parent from another session still stacks.
   assert.match(run(raw([parent], { me: ownMe({ parent: 5, pushed: [] }) })).report.advice, /^stacked on #5: open your PR with base b5;/);
@@ -1108,14 +1108,26 @@ test("a PR already stacked on a parent this clone also pushed keeps its stack ad
   assert.equal(moved.actions.length, 1);
 });
 
-test("own PR is no stack target while another PR stays eligible", () => {
+test("a branch with no PR waits while this clone's own PR is open: no stack on any PR, no overlap with its own", () => {
   const mine = cand(60);
   const other = cand(61);
   const rep = noPr(CODE, [mine, other], { pushed: ["b60"] });
-  assert.match(rep.advice, /^stack on #61:/);
-  assert.ok(!rep.actions.some((a) => a.title === "stack on #60"));
-  const only = noPr(CODE, [mine], { pushed: ["b60"] });
-  assert.doesNotMatch(only.advice, /stack on/);
+  assert.match(rep.advice, /^#60 is your own open PR, and you can push only your own branch: wait until #60 merges/);
+  assert.ok(!rep.actions.some((a) => /^stack on/.test(a.title)));
+  assert.ok(!rep.overlaps.some((o) => o.pr === 60));
+  // With no own PR open, another session's PR is a stack target again.
+  assert.match(noPr(CODE, [mine, other], { pushed: [] }).advice, /^stack on #6[01]:/);
+});
+
+test("claims: a closed PR's later claim never hides an open PR's hold", () => {
+  const r = raw([mk(81)], { issue: { number: 1, comments: [
+    comment(1, "2026-12-08T01:00:00Z", "claim: audiomosh/14 until #81"),
+    comment(2, "2026-12-08T02:00:00Z", "claim: audiomosh/14 until #105"),
+  ] } });
+  const { report, text } = run(r);
+  assert.deepEqual(report.claims.open.map((c) => [c.resource, c.pr]), [["audiomosh/14", 81]]);
+  assert.deepEqual(report.claims.stale, []);
+  assert.match(text, /next free: audiomosh\/15/);
 });
 
 test("git: localMe lists a branch this clone pushed, not one it only fetched", async () => {

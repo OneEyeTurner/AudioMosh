@@ -33,7 +33,7 @@ Run it before you plan, after each push, before you ask for review, and before y
 - Stacks: chains such as `#20 <- #21`, and a warning for auto-merge on a PR whose base is not main.
 - Overlaps with you: open PRs that change the same files, with the shared files.
 - Notes for you: comments on your PR and asks for you that arrived after your last push.
-- Claims: open claims, then stale ones (their PR is closed).
+- Claims: open claims, then stale ones (their PR is closed), then a `CLASH` line for each resource that two open PRs claim.
 - ALPN: main's number, the numbers diffs take, the numbers claimed, the next free number, and clashes.
 - Merge order: the ready PRs, fewest overlaps first. A PR is ready when it is not from a fork, not a draft, CI passes, the verdict is MERGE or it is approved by an owner, member or collaborator, it does not conflict, and its base is main. A PR is about to land when it is ready, or has auto-merge on with base main, not a draft, not from a fork, CI not failing and no conflict.
 - Advice: one line, wrapped onto indented lines when it is long, never cut. Act on it.
@@ -58,8 +58,8 @@ All sessions share one GitHub login. Start a comment on another PR with `from #<
 - `wait: #A, #B ...`: they share your files and are about to land. Do not rebase yet. Rebase once, after the last one named. With no PR yet, the line says `share your code ... branch from main after them`: start your branch from main after they land.
 - `rebase now`: you conflict with main and nothing that shares your files is about to land. Rebase, push, and wait for CI.
 - `no rebase needed now`: leave your branch alone.
-- `stacked on #P`: your base is an open PR, or your branch holds a commit of #P (found by git from `origin/main..HEAD` and #P's commit list; then your files and ALPN are counted from that commit, not main). A PR from a branch this clone pushed (git reflog `update by push`) is your own and never a stack target. This assumes one session per clone: worktrees of one clone share these records. Keep auto-merge off. When #P merges, run inflight again for the rebase command.
-- `#P is your own open PR`: #P comes from a branch this clone pushed. You can push only your own branch, so do not stack on it. Wait until #P merges, then restart your branch from main and open the next PR.
+- `stacked on #P`: your base is an open PR, or your branch holds a commit of #P (found by git from `origin/main..HEAD` and #P's commit list; then your files and ALPN are counted from that commit, not main). A PR from a branch this clone pushed (git reflog `update by push`) is your own: a branch with no PR never stacks on it (see the next line), and a PR already stacked on it keeps `stacked on`. This assumes one session per clone: worktrees of one clone share these records. Keep auto-merge off. When #P merges, run inflight again for the rebase command.
+- `#P is your own open PR`: you are on a branch with no PR, and #P comes from a branch this clone pushed. You can push only your own branch, so you can neither stack on #P nor open a second PR. Wait until #P merges, then restart your branch from main and open the next PR.
 - `#P moved since you stacked`: #P pushed again, so the commit you stacked on is no longer its head. Run the commands under ACTIONS: they fetch #P's branch and rebase your commits onto its new head (`git rebase --onto origin/<P branch> <stack point> <your branch>`).
 - `#P rewrote its branch since you stacked`: #P rebased and force-pushed, so none of its new commits are in your branch. Run the commands under ACTIONS: they fetch #P's branch and run `git rebase --fork-point origin/<P branch> <your branch>`, which replays only your own commits. If git stops on a commit of #P, run `git rebase --skip`.
 - `stack on #N`: you have no PR and share at least one code file (not `*.md`, `docs/**`, `Cargo.lock`, `package-lock.json`) with #N, and #N is not a fork, conflicting or failing CI. With several, the most shared code files win, then the most recently updated. Run the commands under ACTIONS: they fetch #N's branch, rebase onto it, push, and open a draft PR with base #N's branch and `plan.md` as its body. A branch that has a PR never gets `stack on`.
@@ -69,7 +69,7 @@ For a new ALPN, take the `next free` number. If it clashes, take the next free n
 
 ## Stacked PRs
 
-- Stack a PR on an open PR when it builds on it or touches the same files.
+- Stack a PR on another session's open PR when it builds on it or touches the same files. Never on your own.
 - Each PR in a stack is one kind of work. Never mix a fix and a feature.
 - Enable auto-merge only on a PR whose base is main. Never merge a stacked PR into its parent's branch.
 - Never pass `--delete-branch` to `gh pr merge`, and never `git push --delete` a merged branch. GitHub's own branch deletion retargets the children to main. A client-side delete closes them, and a closed PR cannot be retargeted (this happened to #4 on 2026-12-05).

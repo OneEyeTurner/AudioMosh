@@ -349,27 +349,36 @@ function analyze(board) {
   const isAlpn = (r) => /^audiomosh\/\d{1,6}$/.test(r);
   const superseded = (e, i) =>
     isAlpn(e.resource) && byTime.some((x, j) => j > i && x.kind === "claim" && x.pr === e.pr && x.resource !== e.resource && isAlpn(x.resource));
+  // Per resource, the open PRs' claims since its last release, in order: a release names no PR, so it ends them all.
+  // The latest of them holds the resource; two or more PRs among them clash. A closed PR's claim never hides an open one.
+  const byResource = new Map();
   const latest = new Map();
   byTime.forEach((e, i) => {
-    if (!superseded(e, i)) latest.set(e.resource, e);
-  });
-  const held = [...latest.values()].filter((e) => e.kind === "claim");
-  const claims = { open: held.filter((e) => openNums.has(e.pr)), stale: held.filter((e) => !openNums.has(e.pr)), clashes: [] };
-  // Two open PRs claiming one resource since its last release: the holder line shows only the latest.
-  const byResource = new Map();
-  byTime.forEach((e, i) => {
+    if (superseded(e, i)) return;
+    latest.set(e.resource, e);
     if (e.kind === "release") byResource.set(e.resource, []);
-    else if (openNums.has(e.pr) && !superseded(e, i)) byResource.set(e.resource, [...(byResource.get(e.resource) || []), e.pr]);
+    else if (openNums.has(e.pr)) byResource.set(e.resource, [...(byResource.get(e.resource) || []), e]);
+    else if (!byResource.has(e.resource)) byResource.set(e.resource, []);
   });
+  const claims = {
+    open: [...byResource.values()].filter((l) => l.length).map((l) => l[l.length - 1]),
+    stale: [...latest.values()].filter((e) => e.kind === "claim" && !openNums.has(e.pr) && !byResource.get(e.resource).length),
+    clashes: [],
+  };
   for (const [resource, list] of byResource) {
-    const prNums = [...new Set(list)].sort((a, b) => a - b);
+    const prNums = [...new Set(list.map((e) => e.pr))].sort((a, b) => a - b);
     if (prNums.length > 1) claims.clashes.push({ resource, prs: prNums });
   }
+
+  // A PR from a branch this clone pushed is mine: a cloud session can push only its own branch, so while it is open,
+  // a branch with no PR can neither stack on it nor open a second PR.
+  const own = (p) => !!p && !p.fork && p.branch !== me.branch && me.pushed.includes(p.branch);
+  const ownOpen = !me.pr && me.branch ? (own(prOf(prs, me.parent)) ? prOf(prs, me.parent) : others.find(own)) || null : null;
 
   // My own stack is no overlap: a PR on my branch, the PR my base names, and the parent git found.
   const inMyStack = (p) =>
     !p.fork && ((me.pr ? p.branch === me.pr.base && me.pr.base !== "main" : p.number === me.parent) || (me.branch && me.branch !== "main" && p.base === me.branch));
-  const overlaps = others.filter((p) => !inMyStack(p)).map((p) => ({ pr: p.number, files: shared(me.files, p.files) })).filter((o) => o.files.length);
+  const overlaps = others.filter((p) => !inMyStack(p) && !(ownOpen && own(p))).map((p) => ({ pr: p.number, files: shared(me.files, p.files) })).filter((o) => o.files.length);
   const since = me.pr && me.pr.pushedAt ? me.pr.pushedAt : 0;
   const notes = [
     ...(me.pr ? me.pr.notes.filter((n) => n.at > since && n.from !== mine).map((n) => ({ from: n.from, text: n.text, at: n.at })) : []),
@@ -407,12 +416,9 @@ function analyze(board) {
   ];
   // Stacked: this branch holds the head of an open PR (found by git), or its PR's base is that PR's branch.
   const parentOfBase = () => prs.find((p) => p.branch === me.pr.base && p.number !== mine && !p.fork);
-  // A PR from a branch this clone pushed is mine: a cloud session can push only its own branch, so it cannot stack on it.
-  const own = (p) => !!p && !p.fork && p.branch !== me.branch && me.pushed.includes(p.branch);
-  const ownParent = !me.pr && me.parent && own(prOf(prs, me.parent)) ? prOf(prs, me.parent) : null;
-  const parentOpen = me.parent ? (ownParent ? null : prOf(prs, me.parent)) : me.pr && me.pr.base !== "main" ? parentOfBase() : null;
+  const parentOpen = ownOpen ? null : me.parent ? prOf(prs, me.parent) : me.pr && me.pr.base !== "main" ? parentOfBase() : null;
   // A branch with no PR and no parent either waits for a PR on its code that is about to land, or stacks on one.
-  const noPr = !me.pr && !parentOpen && !ownParent && me.branch;
+  const noPr = !me.pr && !parentOpen && !ownOpen && me.branch;
   const codeShared = (p) => shared(me.files.filter(isCode), p.files.filter(isCode));
   const codeWait = noPr ? others.filter((p) => landing.has(p.number) && codeShared(p).length).map((p) => p.number).sort((a, b) => a - b) : [];
   const stackOn = noPr && !codeWait.length
@@ -473,7 +479,7 @@ function analyze(board) {
     const openWith = me.pr ? "" : `open your PR with base ${q(parentOpen.branch)}; `;
     advice = `stacked on #${parentOpen.number}: ${openWith}${keepOff}`;
   }
-  else if (ownParent) advice = `#${ownParent.number} is your own open PR: you can push only your own branch, so do not stack on it; wait until #${ownParent.number} merges, then restart your branch from main and open the next PR`;
+  else if (ownOpen) advice = `#${ownOpen.number} is your own open PR, and you can push only your own branch: wait until #${ownOpen.number} merges, then restart your branch from main and open the next PR`;
   else if (codeWait.length) {
     const one = codeWait.length === 1;
     const names = codeWait.map((n) => `#${n}`).join(", ");
@@ -497,7 +503,7 @@ function analyze(board) {
       ci: p.ci, failing: p.failing, mergeable: p.mergeable, verdict: p.verdict, draft: p.draft, fork: p.fork,
       alpn: p.alpn, plan: p.plan[0] || "", paths: topPaths(p.files), me: p.number === mine,
     })),
-    overlaps, notes, claims, alpn: alpnReport(board, claims.open), order, advice, chains, autoWarn, actions, ownParent: ownParent ? ownParent.number : null,
+    overlaps, notes, claims, alpn: alpnReport(board, claims.open), order, advice, chains, autoWarn, actions, ownPr: ownOpen ? ownOpen.number : null,
   };
 }
 
@@ -549,7 +555,7 @@ function render(r) {
   const o = [];
   const section = (name, empty, lines) => (lines.length ? o.push(name, ...lines) : o.push(`${name}: ${empty}`));
   o.push(`inflight ${r.repo}  main ${r.main.sha7}  ALPN ${r.main.alpn ? "audiomosh/" + r.main.alpn : "?"}${r.issue ? "  issue #" + r.issue : ""}`);
-  const noPrYet = r.ownParent ? "no PR yet" : "no PR yet: open a draft with a ## Plan";
+  const noPrYet = r.ownPr ? "no PR yet" : "no PR yet: open a draft with a ## Plan";
   o.push(`you: ${r.branch || "no branch"}, ${r.pr ? "PR #" + r.pr : noPrYet}, ${plural(r.files, "file")} changed`);
   for (const w of r.warnings) o.push(`warning: ${w}`);
   if (!r.issue && !r.warnings.some((w) => /issue/i.test(w))) o.push("no coordination issue: claims and asks are off");
