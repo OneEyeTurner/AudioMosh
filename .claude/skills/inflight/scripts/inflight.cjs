@@ -234,6 +234,7 @@ function parseBoard(raw) {
     files: pr && !local ? pr.files : [...new Set(arr(rawMe.files, LIM.files).filter((f) => typeof f === "string").map((f) => clean(f, 300)).filter(Boolean))],
     alpn: pr && !local ? pr.alpn : Number.isInteger(rawMe.alpn) && rawMe.alpn > 0 ? rawMe.alpn : null,
     base: typeof rawMe.base === "string" && /^[0-9a-f]{7,40}$/i.test(rawMe.base) ? rawMe.base.toLowerCase() : null,
+    pushed: forced ? [] : [...new Set(arr(rawMe.pushed, 50).filter((b) => typeof b === "string").map((b) => clean(b, LIM.resource)).filter(Boolean))],
   };
   return {
     repo, now: Date.parse(raw.now) || 0,
@@ -346,7 +347,17 @@ function analyze(board) {
   const latest = new Map();
   for (const e of [...board.claims].sort((a, b) => a.at - b.at || a.id - b.id)) latest.set(e.resource, e);
   const held = [...latest.values()].filter((e) => e.kind === "claim");
-  const claims = { open: held.filter((e) => openNums.has(e.pr)), stale: held.filter((e) => !openNums.has(e.pr)) };
+  const claims = { open: held.filter((e) => openNums.has(e.pr)), stale: held.filter((e) => !openNums.has(e.pr)), clashes: [] };
+  // Two open PRs claiming one resource since its last release: the holder line shows only the latest.
+  const byResource = new Map();
+  for (const e of [...board.claims].sort((a, b) => a.at - b.at || a.id - b.id)) {
+    if (e.kind === "release") byResource.set(e.resource, []);
+    else if (openNums.has(e.pr)) byResource.set(e.resource, [...(byResource.get(e.resource) || []), e.pr]);
+  }
+  for (const [resource, list] of byResource) {
+    const prNums = [...new Set(list)].sort((a, b) => a - b);
+    if (prNums.length > 1) claims.clashes.push({ resource, prs: prNums });
+  }
 
   // My own stack is no overlap: a PR on my branch, the PR my base names, and the parent git found.
   const inMyStack = (p) =>
@@ -389,14 +400,17 @@ function analyze(board) {
   ];
   // Stacked: this branch holds the head of an open PR (found by git), or its PR's base is that PR's branch.
   const parentOfBase = () => prs.find((p) => p.branch === me.pr.base && p.number !== mine && !p.fork);
-  const parentOpen = me.parent ? prOf(prs, me.parent) : me.pr && me.pr.base !== "main" ? parentOfBase() : null;
+  // A PR from a branch this clone pushed is mine: a cloud session can push only its own branch, so it cannot stack on it.
+  const own = (p) => !!p && !p.fork && p.branch !== me.branch && me.pushed.includes(p.branch);
+  const ownParent = !me.pr && me.parent && own(prOf(prs, me.parent)) ? prOf(prs, me.parent) : null;
+  const parentOpen = me.parent ? (own(prOf(prs, me.parent)) ? null : prOf(prs, me.parent)) : me.pr && me.pr.base !== "main" ? parentOfBase() : null;
   // A branch with no PR and no parent either waits for a PR on its code that is about to land, or stacks on one.
-  const noPr = !me.pr && !parentOpen && me.branch;
+  const noPr = !me.pr && !parentOpen && !ownParent && me.branch;
   const codeShared = (p) => shared(me.files.filter(isCode), p.files.filter(isCode));
   const codeWait = noPr ? others.filter((p) => landing.has(p.number) && codeShared(p).length).map((p) => p.number).sort((a, b) => a - b) : [];
   const stackOn = noPr && !codeWait.length
     ? others
-        .filter((p) => !p.fork && p.mergeable !== "dirty" && p.ci !== "fail")
+        .filter((p) => !p.fork && !own(p) && p.mergeable !== "dirty" && p.ci !== "fail")
         .map((p) => ({ pr: p.number, updated: p.updated, files: codeShared(p) }))
         .filter((o) => o.files.length)
         .sort((a, b) => b.files.length - a.files.length || b.updated - a.updated || a.pr - b.pr)[0]
@@ -452,6 +466,7 @@ function analyze(board) {
     const openWith = me.pr ? "" : `open your PR with base ${q(parentOpen.branch)}; `;
     advice = `stacked on #${parentOpen.number}: ${openWith}${keepOff}`;
   }
+  else if (ownParent) advice = `#${ownParent.number} is your own open PR: you can push only your own branch, so do not stack on it; wait until #${ownParent.number} merges, then restart your branch from main and open the next PR`;
   else if (codeWait.length) {
     const one = codeWait.length === 1;
     const names = codeWait.map((n) => `#${n}`).join(", ");
@@ -558,6 +573,7 @@ function render(r) {
   section("CLAIMS", "none open", [
     ...r.claims.open.slice(0, MAX_LIST).map((c) => `  ${c.resource} until #${c.pr}`),
     ...(r.claims.stale.length ? [`  stale (PR closed): ${r.claims.stale.map((c) => `${c.resource} #${c.pr}`).join("; ")}`] : []),
+    ...r.claims.clashes.slice(0, MAX_LIST).map((c) => `  CLASH: ${c.resource} is claimed by ${c.prs.map((n) => "#" + n).join(", ")}`),
   ]);
   const a = r.alpn;
   const diffs = a.taken.map((t) => `${label(t.who)}=${t.n}`).join(" ") || "none";

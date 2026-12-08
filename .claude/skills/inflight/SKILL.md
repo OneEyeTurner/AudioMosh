@@ -47,7 +47,7 @@ The lowest-numbered open issue titled `In-flight work`, opened by an owner, memb
 - `release: <resource>` gives it up.
 - `ask #<PR>: <question>` asks the session that owns that PR.
 
-The latest line per resource wins. A claim whose PR is closed is stale.
+The latest line per resource wins. A claim whose PR is closed is stale. When two open PRs claim one resource since its last release, the report prints a `CLASH` line naming both. Those PRs settle it on the issue: one releases, or one moves to another resource.
 
 ## Notes
 
@@ -58,7 +58,8 @@ All sessions share one GitHub login. Start a comment on another PR with `from #<
 - `wait: #A, #B ...`: they share your files and are about to land. Do not rebase yet. Rebase once, after the last one named. With no PR yet, the line says `share your code ... branch from main after them`: start your branch from main after they land.
 - `rebase now`: you conflict with main and nothing that shares your files is about to land. Rebase, push, and wait for CI.
 - `no rebase needed now`: leave your branch alone.
-- `stacked on #P`: your base is an open PR, or your branch holds a commit of #P (found by git from `origin/main..HEAD` and #P's commit list; then your files and ALPN are counted from that commit, not main). Keep auto-merge off. When #P merges, run inflight again for the rebase command.
+- `stacked on #P`: your base is an open PR, or your branch holds a commit of #P (found by git from `origin/main..HEAD` and #P's commit list; then your files and ALPN are counted from that commit, not main). A PR from a branch this clone pushed (git reflog `update by push`) is your own and never a stack target. Keep auto-merge off. When #P merges, run inflight again for the rebase command.
+- `#P is your own open PR`: #P comes from a branch this clone pushed. You can push only your own branch, so do not stack on it. Wait until #P merges, then restart your branch from main and open the next PR.
 - `#P moved since you stacked`: #P pushed again, so the commit you stacked on is no longer its head. Run the commands under ACTIONS: they fetch #P's branch and rebase your commits onto its new head (`git rebase --onto origin/<P branch> <stack point> <your branch>`).
 - `#P rewrote its branch since you stacked`: #P rebased and force-pushed, so none of its new commits are in your branch. Run the commands under ACTIONS: they fetch #P's branch and run `git rebase --fork-point origin/<P branch> <your branch>`, which replays only your own commits. If git stops on a commit of #P, run `git rebase --skip`.
 - `stack on #N`: you have no PR and share at least one code file (not `*.md`, `docs/**`, `Cargo.lock`, `package-lock.json`) with #N, and #N is not a fork, conflicting or failing CI. With several, the most shared code files win, then the most recently updated. Run the commands under ACTIONS: they fetch #N's branch, rebase onto it, push, and open a draft PR with base #N's branch and `plan.md` as its body. A branch that has a PR never gets `stack on`.

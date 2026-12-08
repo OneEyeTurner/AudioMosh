@@ -470,6 +470,7 @@ test("git: the parent pushed again since the child stacked: the stack point is t
     s.g(other, "push", "-q", "origin", "parent");
     const pull = { number: 5, title: "p", body: "", head: { ref: "parent", sha: p3, repo: { full_name: "o/r" } }, base: { ref: "main" }, commits: [p1, p2, p3].map((sha) => ({ sha })), detail: { mergeable_state: "clean" }, checks: [], updated_at: "2026-12-08T10:00:00Z", files: [{ filename: "crates/a.rs" }, { filename: "crates/b.rs" }] };
     const me = await fetchMod.localMe([pull], [], { repo: "o/r", cwd: s.work });
+    me.pushed = []; // this test pushes the parent from the same clone; in life it is another session's
     assert.deepEqual([me.parent, me.base, me.files], [5, p2, ["crates/c.rs"]]);
     const rep = run(raw([pull], { me })).report;
     assert.equal(rep.advice, "#5 moved since you stacked: rebase onto its new head; commands under ACTIONS");
@@ -813,6 +814,7 @@ test("git: a stacked child's parent is the PR its base names, not a sibling that
       gp(12, "sibling", b1, "main", [p1, b1], ["crates/a.rs", "app/src/b.svelte"]),
     ];
     const me = await fetchMod.localMe(pulls, [], { repo: "O/R", cwd: s.work });
+    me.pushed = []; // the fixture pushes the parent from the same clone; in life it is another session's
     assert.equal(me.parent, 10);
     // Opened without a PR yet, the newest commit's holder is still the one with that head.
     const lone = await fetchMod.localMe([pulls[0], pulls[2]], [], { repo: "o/r", cwd: s.work });
@@ -1047,4 +1049,68 @@ test("git: the parent rewrote its branch with a conflict: the printed commands l
 test("a session on main sees the open PRs that change its files", () => {
   const rep = run(raw([mk(7, { files: ["crates/mosh-core/src/room.rs"] })], { me: { branch: "main", files: ["crates/mosh-core/src/room.rs"] } })).report;
   assert.deepEqual(rep.overlaps.map((o) => o.pr), [7]);
+});
+
+// --- claim clashes and own PRs ----------------------------------------------------------------
+
+test("claims: two open PRs on one resource print a CLASH; a repeat, a closed PR and a release do not", () => {
+  const claimsText = (lines, pulls = [mk(81), mk(105)]) => {
+    const r = raw(pulls, { issue: { number: 1, comments: lines.map((l, i) => comment(i + 1, `2026-12-08T0${i + 1}:00:00Z`, l)) } });
+    return run(r).text;
+  };
+  assert.match(claimsText(["claim: audiomosh/15 until #81", "claim: audiomosh/15 until #105"]), /\n {2}CLASH: audiomosh\/15 is claimed by #81, #105\n/);
+  assert.doesNotMatch(claimsText(["claim: audiomosh/15 until #81", "claim: audiomosh/15 until #81"]), /CLASH/);
+  assert.doesNotMatch(claimsText(["claim: audiomosh/15 until #81", "claim: audiomosh/15 until #105"], [mk(105)]), /CLASH/);
+  assert.doesNotMatch(claimsText(["claim: audiomosh/15 until #81", "release: audiomosh/15", "claim: audiomosh/15 until #105"]), /CLASH/);
+  // The holder line stays: the latest claim wins.
+  assert.match(claimsText(["claim: audiomosh/15 until #81", "claim: audiomosh/15 until #105"]), /audiomosh\/15 until #105/);
+});
+
+const ownMe = (extra = {}) => ({ branch: "mine", files: ["c.rs"], base: "a".repeat(40), pushed: ["b5"], ...extra });
+
+test("own parent: the advice says wait and restart from main, with no stacking commands", () => {
+  const parent = mk(5, { files: ["p.rs"], body: "" });
+  const rep = run(raw([parent], { me: ownMe({ parent: 5 }) })).report;
+  assert.equal(rep.advice, "#5 is your own open PR: you can push only your own branch, so do not stack on it; wait until #5 merges, then restart your branch from main and open the next PR");
+  assert.deepEqual(rep.actions, []);
+  // A parent from another session still stacks.
+  assert.match(run(raw([parent], { me: ownMe({ parent: 5, pushed: [] }) })).report.advice, /^stacked on #5: open your PR with base b5;/);
+  // An own parent that moved is no "moved since you stacked".
+  parent.head.sha = "d".repeat(40);
+  assert.deepEqual(run(raw([parent], { me: ownMe({ parent: 5 }) })).report.actions, []);
+});
+
+test("own PR is no stack target while another PR stays eligible", () => {
+  const mine = cand(60);
+  const other = cand(61);
+  const rep = noPr(CODE, [mine, other], { pushed: ["b60"] });
+  assert.match(rep.advice, /^stack on #61:/);
+  assert.ok(!rep.actions.some((a) => a.title === "stack on #60"));
+  const only = noPr(CODE, [mine], { pushed: ["b60"] });
+  assert.doesNotMatch(only.advice, /stack on/);
+});
+
+test("git: localMe lists a branch this clone pushed, not one it only fetched", async () => {
+  const s = scratch();
+  try {
+    const fetchMod = require("../scripts/fetch.cjs");
+    s.put("a.rs", "a\n", "main");
+    s.g(s.work, "push", "-q", "origin", "main");
+    s.g(s.work, "checkout", "-q", "-b", "pushed-one");
+    s.put("b.rs", "b\n", "mine");
+    s.g(s.work, "push", "-q", "-u", "origin", "pushed-one");
+    const other = path.join(s.dir, "other");
+    s.g(s.dir, "clone", "-q", "file://" + s.origin, other);
+    s.g(other, "checkout", "-q", "-b", "fetched-one");
+    fs.writeFileSync(path.join(other, "z.rs"), "z\n");
+    s.g(other, "add", "-A");
+    s.g(other, "commit", "-q", "-m", "theirs");
+    s.g(other, "push", "-q", "origin", "fetched-one");
+    s.g(s.work, "fetch", "-q", "origin");
+    const me = await fetchMod.localMe([], [], { repo: "o/r", cwd: s.work });
+    assert.ok(me.pushed.includes("pushed-one"));
+    assert.ok(!me.pushed.includes("fetched-one"));
+  } finally {
+    s.done();
+  }
 });
