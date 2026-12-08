@@ -17,7 +17,7 @@ use crate::playing::{self, Playing};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/12";
+pub const ALPN: &[u8] = b"audiomosh/13";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -36,6 +36,8 @@ pub const MAX_QUEUE: usize = 200;
 pub const MAX_REPEAT: u8 = 9;
 /// Speeds a queued track may play at, in percent.
 pub const SPEEDS: std::ops::RangeInclusive<u16> = 50..=200;
+/// How far a queued track's pitch may move from the track's own, in semitones either way.
+pub const MAX_PITCH: u8 = 12;
 /// The most bass boost a queued track may get, in dB.
 pub const MAX_BASS_DB: u8 = 12;
 /// The most reverb mix a queued track may get, in percent.
@@ -599,6 +601,7 @@ mod tests {
             played: 1,
             effects: Effects {
                 speed: 125,
+                pitch: Some(-3),
                 bass_db: 6,
                 reverb: 0,
             },
@@ -653,6 +656,7 @@ mod tests {
                 id: 3,
                 effects: Effects {
                     speed: *SPEEDS.end(),
+                    pitch: Some(MAX_PITCH as i8),
                     bass_db: MAX_BASS_DB,
                     reverb: MAX_REVERB,
                 },
@@ -831,6 +835,7 @@ mod tests {
         }
         let fx = |speed, bass_db, reverb| Effects {
             speed,
+            pitch: None,
             bass_db,
             reverb,
         };
@@ -841,6 +846,14 @@ mod tests {
             fx(u16::MAX, 0, 0),
             fx(100, MAX_BASS_DB + 1, 0),
             fx(100, 0, MAX_REVERB + 1),
+            Effects {
+                pitch: Some(MAX_PITCH as i8 + 1),
+                ..Effects::NONE
+            },
+            Effects {
+                pitch: Some(-(MAX_PITCH as i8) - 1),
+                ..Effects::NONE
+            },
         ] {
             rejected(&GuestMsg::Intent(Intent::SetEffects { id: 1, effects }));
         }
@@ -1029,6 +1042,7 @@ mod tests {
         mutate(|s| s.queue[0].repeat = Repeat::Times(0));
         mutate(|s| s.queue[0].repeat = Repeat::Times(MAX_REPEAT + 1));
         mutate(|s| s.queue[0].effects.speed = *SPEEDS.end() + 1);
+        mutate(|s| s.queue[0].effects.pitch = Some(MAX_PITCH as i8 + 1));
         mutate(|s| s.queue[0].effects.bass_db = MAX_BASS_DB + 1);
         mutate(|s| s.queue[0].effects.reverb = MAX_REVERB + 1);
         mutate(|s| {
@@ -1168,6 +1182,7 @@ mod tests {
                 played: u32::MAX,
                 effects: Effects {
                     speed: *SPEEDS.end(),
+                    pitch: Some(-(MAX_PITCH as i8)),
                     bass_db: MAX_BASS_DB,
                     reverb: MAX_REVERB,
                 },
