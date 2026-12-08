@@ -108,7 +108,7 @@
 <style>
   .panel { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  /* Four buttons outgrow a narrow card (under about 1100 px of window), so they wrap, right-aligned. */
+  /* Four buttons outgrow a narrow card, so they wrap, right-aligned. */
   .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
   .count { margin-left: 8px; padding: 0 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); letter-spacing: 0; }
   .queue { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 460px); overflow: auto; }
