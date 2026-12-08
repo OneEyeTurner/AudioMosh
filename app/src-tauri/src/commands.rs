@@ -285,7 +285,13 @@ async fn enter(
     let out = output(device)?;
     let me = room.me();
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
-    session.set_default_gain(app.state::<crate::settings::SettingsStore>().get().gain());
+    let saved = app.state::<crate::settings::SettingsStore>().get();
+    session.set_default_gain(saved.gain());
+    // A guest's join may have waited on its knock while Settings changed the alien. The slot was
+    // empty then, so `apply_avatar` found no room to tell.
+    if session.room().avatar() != saved.avatar {
+        session.room().set_avatar(saved.avatar);
+    }
     let room = room_view(&session.room().state().borrow(), me);
     let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);

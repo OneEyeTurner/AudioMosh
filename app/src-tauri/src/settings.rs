@@ -204,10 +204,10 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
     let remember_share = field(&obj, "rememberShare", |_: &bool| true).unwrap_or(d.remember_share);
     let discord_presence =
         field(&obj, "discordPresence", |_: &bool| true).unwrap_or(d.discord_presence);
-    // The apps list keeps its valid entries, up to the cap, rather than all or nothing.
     // Any option the app does not know, a missing field or a field too many makes the whole
     // avatar invalid, since half an alien chosen by the user is no one's alien.
     let avatar = field(&obj, "avatar", |_: &Avatar| true);
+    // The apps list keeps its valid entries, up to the cap, rather than all or nothing.
     let last_apps = match obj.get("lastApps") {
         Some(Value::Array(a)) if remember_share => a
             .iter()

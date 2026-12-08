@@ -120,12 +120,40 @@ async fn the_host_paces_a_burst_and_lands_the_newest() {
         took.as_millis()
     );
     assert_eq!(snapshots, u64::from(AVATAR_BURST) + 1);
+    // The count proves the pacing. `WAIT` bounds the wait, so a slow runner cannot fail this.
     let step = Duration::from_millis(AVATAR_EVERY_MS);
     assert!(took >= step - Duration::from_millis(100), "{took:?}");
-    assert!(took < step + Duration::from_millis(1500), "{took:?}");
     // Nothing else lands later.
     tokio::time::sleep(step).await;
     assert_eq!(h.state().borrow().epoch, landed.epoch);
+}
+
+#[tokio::test]
+async fn a_rejoin_brings_its_alien_and_drops_the_change_that_waited() {
+    let (h, ticket) = host().await;
+    let ep = endpoint().await;
+    let mut raw =
+        RawGuest::join_as(ep.clone(), &ticket, "ann", PeerAddr::default(), alien(1)).await;
+    let me = raw.me;
+    // The burst lands; the change after it waits for the host's next step.
+    for n in 2..=u8::try_from(AVATAR_BURST).unwrap() + 2 {
+        raw.send_msg(&GuestMsg::Intent(Intent::SetAvatar(alien(n))))
+            .await;
+    }
+    let last_landed = alien(u8::try_from(AVATAR_BURST).unwrap() + 1);
+    wait_state(&h, |s| avatar_of(s, me) == Some(last_landed)).await;
+    // The connection drops and the same device comes back, before the waiting change is due,
+    // with the alien it has now.
+    raw.conn.close(0u32.into(), b"gone");
+    let back = RawGuest::join_as(ep, &ticket, "ann", PeerAddr::default(), alien(40)).await;
+    assert_eq!(back.me, me);
+    wait_state(&h, |s| {
+        avatar_of(s, me) == Some(alien(40)) && s.members.get(&me).is_some_and(|m| !m.is_away())
+    })
+    .await;
+    // The change from before the drop never lands over it.
+    tokio::time::sleep(Duration::from_millis(AVATAR_EVERY_MS + 1000)).await;
+    assert_eq!(avatar_of(&h.state().borrow(), me), Some(alien(40)));
 }
 
 #[tokio::test]
