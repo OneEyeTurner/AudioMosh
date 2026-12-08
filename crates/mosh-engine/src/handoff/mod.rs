@@ -4,7 +4,7 @@
 //! [`Handoff`] runs one task per tracked share. Each task feeds the room state and the user's
 //! setting into a `mosh_core::handoff::Handoff` and does what it decides through a [`Control`],
 //! on a blocking thread. A resume, unmute or check that hangs times out and is tried again. A
-//! pause or mute runs to its end, so its outcome is always known.
+//! pause, mute or play runs to its end, so its outcome is always known.
 //! It lives beside the `Session`, not in it: the caller tracks a share after `publish` and lets go
 //! of it on stop, leave and exit. A share the room stops listing, such as one whose capture
 //! stopped, ends on its own. A mute it cannot undo goes to the [`Journal`] for [`repair`].
@@ -16,7 +16,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mosh_audio::control::{self, ControlError, Muted, PauseResult, Paused, ResumeResult, Target};
+use mosh_audio::control::{
+    self, ControlError, Muted, PauseResult, Paused, PlayResult, ResumeResult, Target,
+};
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::room::RoomState;
@@ -27,7 +29,7 @@ pub use journal::{Journal, repair};
 pub use mosh_core::handoff::{Held, Policy, Support};
 
 /// A resume, unmute or check that takes longer counts as failed: each is safe to run again, even
-/// while the late one finishes. A pause or mute is never cut short, see [`to_the_end`].
+/// while the late one finishes. A pause, mute or play is never cut short, see [`to_the_end`].
 const OP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long `untrack` and `close` wait for the restore.
 const RESTORE_WAIT: Duration = Duration::from_secs(2);
@@ -38,6 +40,8 @@ const END_DEADLINE: Duration = Duration::from_secs(10);
 pub trait Control: Send + Sync + 'static {
     fn support(&self, target: &Target) -> Support;
     fn pause(&self, target: &Target) -> Result<PauseResult, ControlError>;
+    /// Plays the share's paused players: it was picked for the stage.
+    fn play(&self, target: &Target) -> Result<PlayResult, ControlError>;
     fn resume(&self, paused: &Paused) -> Result<ResumeResult, ControlError>;
     fn check_paused(&self, paused: &mut Paused) -> Result<bool, ControlError>;
     /// Calls `record` with what it will mute before it changes anything, and mutes nothing when
@@ -60,6 +64,9 @@ impl Control for System {
     }
     fn pause(&self, target: &Target) -> Result<PauseResult, ControlError> {
         control::pause(target)
+    }
+    fn play(&self, target: &Target) -> Result<PlayResult, ControlError> {
+        control::play(target)
     }
     fn resume(&self, paused: &Paused) -> Result<ResumeResult, ControlError> {
         control::resume(paused)
@@ -90,11 +97,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     }
 }
 
-/// Runs a pause or mute on a blocking thread and waits for it however long it takes. Given up on,
-/// one that finished late would leave a player paused with no record, or streams muted outside
-/// the journal. Each D-Bus call and PipeWire roundtrip has its own timeout, and connecting to the
-/// session bus gives up after 2 s. Only connecting to PipeWire has no limit, and it runs before
-/// anything changes. `None` when it panicked.
+/// Runs a pause, mute or play on a blocking thread and waits for it however long it takes. Given
+/// up on, one that finished late would leave a player paused with no record, streams muted outside
+/// the journal, or a player started after the stage moved on. Each D-Bus call and PipeWire
+/// roundtrip has its own timeout, and connecting to the session bus gives up after 2 s. Only
+/// connecting to PipeWire has no limit, and it runs before anything changes. `None` when it
+/// panicked.
 async fn to_the_end<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
 }
@@ -407,6 +415,14 @@ async fn act(action: Action, r: &Run, holding: &mut Holding) -> Outcome {
                     Outcome::Done
                 }
                 Some(Ok(PauseResult::NotPlaying)) => Outcome::Nothing,
+                _ => Outcome::Failed,
+            }
+        }
+        Action::Play => {
+            let target = r.target.clone();
+            match to_the_end(move || c.play(&target)).await {
+                Some(Ok(PlayResult::Played)) => Outcome::Done,
+                Some(Ok(PlayResult::Nothing)) => Outcome::Nothing,
                 _ => Outcome::Failed,
             }
         }

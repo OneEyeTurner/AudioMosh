@@ -4,9 +4,11 @@
 //! One [`Handoff`] runs per live share. The engine tells it where the stage is
 //! ([`Handoff::stage`]), what the user picked ([`Handoff::set_policy`]), when the share ends
 //! ([`Handoff::end`]) and how each action went ([`Handoff::outcome`]). [`Handoff::next`] says what
-//! to do now, or when to ask again. It never acts on a player it did not pause or an app it did not
-//! mute: it only undoes what it holds, and the platform checks before it resumes that the player is
-//! still paused. No I/O: time enters as `now_ms`. See `docs/design/stage-handoff.md`.
+//! to do now, or when to ask again. It only undoes what it holds, and the platform checks before
+//! it resumes that the player is still paused. One rule acts on a player it did not pause: when
+//! the share is picked for the stage under *Pause*, it plays the share's paused player once, so
+//! the room hears music at once. No I/O: time enters as `now_ms`. See
+//! `docs/design/stage-handoff.md`.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +27,10 @@ pub const RESTORE_EMPTY_MS: u64 = 3_000;
 pub const CHECK_EVERY_MS: u64 = 2_000;
 /// A failed resume or unmute is tried again after this long.
 pub const RETRY_MS: u64 = 2_000;
+/// A move onto the stage is a pick, which plays the share's paused player, only when the share was
+/// off the stage this long before it and holds the stage this long after it. A stage that flips or
+/// blips never starts a player the user paused. As long as the debounce to silence.
+pub const PICK_MS: u64 = 1_000;
 /// A resume is tried this many times. A player left paused is safe, and a resume long after the
 /// share came back would surprise. An unmute is tried until it works: a muted app is the unsafe
 /// state.
@@ -105,14 +111,18 @@ pub enum Action {
     Unmute,
     /// Check that what is held is still in place, and keep a mute on streams the app opened since.
     Check,
+    /// The share was picked for the stage: play its players that are paused, whoever paused them,
+    /// unless one of them plays already. Holds nothing, and runs once per move onto the stage.
+    Play,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// Pause: a playing player was paused. Mute: the app is muted. Resume, unmute: done. Check:
-    /// what is held is still in place.
+    /// what is held is still in place. Play: a paused player plays now.
     Done,
-    /// Nothing to change or undo. Pause: a player matched but none was playing. Resume and unmute:
+    /// Nothing to change or undo. Pause: a player matched but none was playing. Play: one plays
+    /// already, or none is paused. Resume and unmute:
     /// nothing was left to undo, such as an app with no stream left to unmute: the engine keeps
     /// the mute in its journal for repair. Check: the user undid the change, or the player or app
     /// is gone.
@@ -152,6 +162,14 @@ pub struct Handoff {
     period_over: bool,
     /// The user undid part of a mute: unmute the rest.
     released: bool,
+    /// The first stage report came in. The stage a share starts on is not a move onto it.
+    known: bool,
+    /// Since when the share is off the stage, as the reports show it. `None` while it holds the
+    /// stage or before the first report.
+    off_since_ms: Option<u64>,
+    /// The share was picked under *Pause*, and its paused player is still to be played. Leaving
+    /// the stage, a new setting or the end drops it.
+    play_due: bool,
     /// The action running, and the setting it started under.
     pending: Option<(Action, Policy)>,
     check_at_ms: u64,
@@ -173,6 +191,9 @@ impl Handoff {
             pause_failed: false,
             period_over: false,
             released: false,
+            known: false,
+            off_since_ms: None,
+            play_due: false,
             pending: None,
             check_at_ms: 0,
             retry_at_ms: 0,
@@ -192,6 +213,10 @@ impl Handoff {
     /// The share's view of the stage, after every room snapshot. A snapshot that leaves it where
     /// it was changes nothing, so the debounce runs from the first snapshot of each new value.
     pub fn stage(&mut self, stage: Stage, now_ms: u64) {
+        if !self.known && stage != Stage::Mine {
+            self.off_since_ms = Some(now_ms);
+        }
+        self.known = true;
         if stage == self.stage {
             return;
         }
@@ -206,6 +231,25 @@ impl Handoff {
             self.pause_failed = false;
             self.period_over = false;
         }
+        // Picked: the share moved onto the stage after it was off it for a second. Not the stage
+        // it started on, nor a blip. The play runs once, on the move, so a pause the user presses
+        // while on stage stays. A pick that loses the stage before it plays, while still within
+        // its time, keeps when the share left, so a flip that ends back on the share still plays.
+        if stage == Stage::Mine {
+            let picked = self
+                .off_since_ms
+                .is_some_and(|t| now_ms >= t.saturating_add(PICK_MS));
+            self.play_due = picked && self.policy == Policy::Pause && self.support.pause;
+            if !self.play_due {
+                self.off_since_ms = None;
+            }
+        } else {
+            let live_pick = self.play_due && now_ms <= self.play_by();
+            if self.stage == Stage::Mine && !live_pick {
+                self.off_since_ms = Some(now_ms);
+            }
+            self.play_due = false;
+        }
         self.stage = stage;
         self.since_ms = now_ms;
         self.resume_failures = 0;
@@ -214,12 +258,14 @@ impl Handoff {
     /// The user changed the setting. `Off` undoes what is held at once. Any other choice applies
     /// at once if the stage is elsewhere and nothing is held, even after the user undid the last
     /// one by hand: they just asked for it. A pause already held stays when the user switches to
-    /// mute: it silences the app too, and keeps the song's place.
+    /// mute: it silences the app too, and keeps the song's place. A play not yet run is dropped:
+    /// only a move onto the stage plays.
     pub fn set_policy(&mut self, policy: Policy) {
         if policy == self.policy {
             return;
         }
         self.policy = policy;
+        self.play_due = false;
         if self.held == Held::Nothing {
             self.tried = false;
             self.pause_failed = false;
@@ -229,6 +275,7 @@ impl Handoff {
     /// The share stopped, the member left the room or the app is closing: undo what is held now.
     pub fn end(&mut self) {
         self.ended = true;
+        self.play_due = false;
     }
 
     pub fn next(&mut self, now_ms: u64) -> Step {
@@ -254,6 +301,19 @@ impl Handoff {
         }
         if self.ended {
             return Step::Finished;
+        }
+        if self.play_due {
+            // Only on stage: leaving it drops the play.
+            let at = self.since_ms.saturating_add(PICK_MS);
+            if now_ms < at {
+                return Step::Wait(at);
+            }
+            self.play_due = false;
+            // A restore or a slow action that held it up for longer than a retry drops it: a
+            // player started late would surprise, and could undo a pause pressed on stage.
+            if now_ms <= self.play_by() {
+                return self.act(Action::Play);
+            }
         }
         if self.stage != Stage::Other || self.tried {
             return Step::Idle;
@@ -289,10 +349,16 @@ impl Handoff {
                 self.resume_failures += 1;
                 self.retry_at_ms = now_ms.saturating_add(RETRY_MS);
             }
-            // Out of tries, the player stays paused: safe, and the user can press play.
-            (Action::Resume, _) | (Action::Unmute, Outcome::Done | Outcome::Nothing) => {
-                self.held = Held::Nothing;
-                self.released = false;
+            // A resume that played what this share paused takes the place of the play. Out of
+            // tries, the player stays paused: safe, and the user can press play. A resume that
+            // found nothing left, because the user took the player over, lets the play run.
+            (Action::Resume, Outcome::Done | Outcome::Failed) => {
+                self.play_due = false;
+                self.let_go();
+            }
+            (Action::Resume, Outcome::Nothing)
+            | (Action::Unmute, Outcome::Done | Outcome::Nothing) => {
+                self.let_go();
             }
             (Action::Unmute, Outcome::Failed) => self.retry_at_ms = now_ms.saturating_add(RETRY_MS),
             (Action::Check, Outcome::Nothing) => match self.held {
@@ -300,12 +366,25 @@ impl Handoff {
                 _ => self.held = Held::Nothing,
             },
             (Action::Check, _) => self.check_at_ms = now_ms.saturating_add(CHECK_EVERY_MS),
+            // Holds nothing and is not tried again: a player started late would surprise.
+            (Action::Play, _) => {}
         }
     }
 
     fn act(&mut self, action: Action) -> Step {
         self.pending = Some((action, self.policy));
         Step::Act(action)
+    }
+
+    /// The last moment a pick may still play: a retry after it was due.
+    fn play_by(&self) -> u64 {
+        self.since_ms.saturating_add(PICK_MS + RETRY_MS)
+    }
+
+    /// Nothing is held any more.
+    fn let_go(&mut self) {
+        self.held = Held::Nothing;
+        self.released = false;
     }
 
     fn hold(&mut self, held: Held, now_ms: u64) {
@@ -469,7 +548,12 @@ mod tests {
         assert_eq!(h.held(), Held::Nothing);
         assert_eq!(h.next(60_000), Step::Idle, "no mute, no second try");
         h.stage(Stage::Mine, 60_000);
-        assert_eq!(h.next(70_000), Step::Idle, "nothing to resume");
+        assert_eq!(h.next(60_000), Step::Wait(61_000));
+        assert_eq!(
+            run(&mut h, 61_000, Outcome::Done),
+            Some(Action::Play),
+            "nothing to resume: picked, it plays"
+        );
     }
 
     #[test]
@@ -555,7 +639,11 @@ mod tests {
         assert_eq!(h.held(), Held::Nothing);
         assert_eq!(h.next(60_000), Step::Idle);
         h.stage(Stage::Mine, 60_000);
-        assert_eq!(h.next(61_000), Step::Idle, "nothing to resume");
+        assert_eq!(
+            run(&mut h, 61_000, Outcome::Nothing),
+            Some(Action::Play),
+            "nothing to resume: a play, which finds it playing"
+        );
         h.stage(Stage::Other, 70_000);
         assert_eq!(h.next(71_000), Step::Act(Action::Pause), "a new period");
     }
@@ -728,6 +816,226 @@ mod tests {
         assert_eq!(h.next(2_300), Step::Idle);
     }
 
+    /// The bug the owner reported: the user paused the player, then their share was picked.
+    #[test]
+    fn a_player_the_user_paused_plays_when_the_share_is_picked() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.stage(Stage::Other, 10_000);
+        // Not playing: nothing to pause, nothing held.
+        assert_eq!(run(&mut h, 11_000, Outcome::Nothing), Some(Action::Pause));
+        h.stage(Stage::Mine, 20_000);
+        assert_eq!(h.next(20_000), Step::Wait(20_000 + PICK_MS));
+        assert_eq!(run(&mut h, 21_000, Outcome::Done), Some(Action::Play));
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(h.next(60_000), Step::Idle);
+
+        // Picked from an empty stage, with no pause tried before.
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 5_000);
+        assert_eq!(run(&mut h, 6_000, Outcome::Done), Some(Action::Play));
+    }
+
+    #[test]
+    fn a_player_the_handoff_paused_resumes_when_picked_and_is_not_played_again() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.stage(Stage::Other, 10_000);
+        assert_eq!(run(&mut h, 11_000, Outcome::Done), Some(Action::Pause));
+        h.stage(Stage::Mine, 20_000);
+        assert_eq!(run(&mut h, 20_250, Outcome::Done), Some(Action::Resume));
+        assert_eq!(
+            h.next(21_000),
+            Step::Idle,
+            "the resume took the place of the play"
+        );
+    }
+
+    #[test]
+    fn a_resume_that_finds_the_player_taken_over_lets_the_play_run() {
+        // The player quit and came back paused while off stage: not the one this share paused.
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.stage(Stage::Other, 10_000);
+        run(&mut h, 11_000, Outcome::Done);
+        h.stage(Stage::Mine, 20_000);
+        assert_eq!(run(&mut h, 20_250, Outcome::Nothing), Some(Action::Resume));
+        assert_eq!(run(&mut h, 21_000, Outcome::Done), Some(Action::Play));
+    }
+
+    #[test]
+    fn a_resume_that_gives_up_leaves_the_player_paused() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        h.stage(Stage::Other, 10_000);
+        run(&mut h, 11_000, Outcome::Done);
+        h.stage(Stage::Mine, 20_000);
+        for at in [20_250, 22_250, 24_250] {
+            assert_eq!(run(&mut h, at, Outcome::Failed), Some(Action::Resume));
+        }
+        assert_eq!(h.held(), Held::Nothing);
+        assert_eq!(h.next(60_000), Step::Idle, "no fourth try as a play");
+    }
+
+    #[test]
+    fn a_pause_pressed_while_on_stage_stays() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Nothing);
+        h.stage(Stage::Mine, 10_000);
+        assert_eq!(run(&mut h, 11_000, Outcome::Done), Some(Action::Play));
+        // The user pauses. Snapshots that keep the share on stage change nothing.
+        for t in [12_000, 30_000, 300_000] {
+            h.stage(Stage::Mine, t);
+            assert_eq!(h.next(t), Step::Idle);
+        }
+        // Picked again after someone else held the stage: a new pick, so it plays.
+        h.stage(Stage::Other, 400_000);
+        assert_eq!(run(&mut h, 401_000, Outcome::Nothing), Some(Action::Pause));
+        h.stage(Stage::Mine, 500_000);
+        assert_eq!(run(&mut h, 501_000, Outcome::Done), Some(Action::Play));
+    }
+
+    #[test]
+    fn the_stage_a_share_starts_on_plays_nothing() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Mine, 0);
+        assert_eq!(h.next(60_000), Step::Idle);
+    }
+
+    #[test]
+    fn a_pick_that_does_not_hold_for_a_second_plays_nothing() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Nothing);
+        h.stage(Stage::Mine, 10_000);
+        assert_eq!(h.next(10_999), Step::Wait(11_000));
+        h.stage(Stage::Empty, 10_999);
+        assert_eq!(h.next(60_000), Step::Idle, "an empty stage plays nothing");
+    }
+
+    #[test]
+    fn a_flip_that_ends_back_on_the_share_still_plays() {
+        // Two friends grab the stage: the share is picked, loses it, and gets it back.
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Nothing);
+        h.stage(Stage::Mine, 10_000);
+        h.stage(Stage::Other, 10_400);
+        h.stage(Stage::Mine, 10_800);
+        assert_eq!(h.next(11_000), Step::Wait(11_800));
+        assert_eq!(run(&mut h, 11_800, Outcome::Done), Some(Action::Play));
+        assert_eq!(h.next(120_000), Step::Idle);
+    }
+
+    #[test]
+    fn a_play_held_up_by_a_restore_for_longer_than_a_retry_is_dropped() {
+        // The pause failed and fell back to a mute, which must come off before the play.
+        let picked = |unmute_failures: usize| {
+            let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+            h.stage(Stage::Other, 0);
+            assert_eq!(run(&mut h, 1_000, Outcome::Failed), Some(Action::Pause));
+            assert_eq!(run(&mut h, 1_000, Outcome::Done), Some(Action::Mute));
+            h.stage(Stage::Mine, 20_000);
+            let mut now = 20_250;
+            for _ in 0..unmute_failures {
+                assert_eq!(run(&mut h, now, Outcome::Failed), Some(Action::Unmute));
+                now += RETRY_MS;
+            }
+            assert_eq!(run(&mut h, now, Outcome::Done), Some(Action::Unmute));
+            (h, now)
+        };
+        // One retry: the play runs at once, still within a retry of its time.
+        let (mut h, now) = picked(1);
+        assert_eq!(run(&mut h, now, Outcome::Done), Some(Action::Play));
+        // Two: too late, and the user may have pressed pause on stage meanwhile.
+        let (mut h, now) = picked(2);
+        assert_eq!(h.next(now), Step::Idle);
+        assert_eq!(h.next(120_000), Step::Idle);
+    }
+
+    #[test]
+    fn a_blip_does_not_bring_back_a_play_past_its_time() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        assert_eq!(run(&mut h, 1_000, Outcome::Failed), Some(Action::Pause));
+        assert_eq!(run(&mut h, 1_000, Outcome::Done), Some(Action::Mute));
+        h.stage(Stage::Mine, 20_000);
+        // The unmute fails for a minute, then the stage blips away and back.
+        let mut now = 20_250;
+        while now < 80_000 {
+            assert_eq!(run(&mut h, now, Outcome::Failed), Some(Action::Unmute));
+            now += RETRY_MS;
+        }
+        h.stage(Stage::Other, 80_000);
+        h.stage(Stage::Mine, 80_500);
+        assert_eq!(run(&mut h, 80_750, Outcome::Done), Some(Action::Unmute));
+        assert_eq!(h.next(81_500), Step::Idle);
+        assert_eq!(h.next(120_000), Step::Idle);
+    }
+
+    #[test]
+    fn a_share_back_on_stage_after_a_blip_plays_nothing() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Other, 0);
+        run(&mut h, 1_000, Outcome::Nothing);
+        h.stage(Stage::Mine, 10_000);
+        assert_eq!(run(&mut h, 11_000, Outcome::Done), Some(Action::Play));
+        // The user pauses on stage. The stage leaves for less than a second, through another
+        // member or an empty stage, and comes back.
+        h.stage(Stage::Other, 20_000);
+        h.stage(Stage::Empty, 20_400);
+        h.stage(Stage::Mine, 20_999);
+        assert_eq!(h.next(60_000), Step::Idle);
+    }
+
+    #[test]
+    fn only_the_pause_setting_plays_and_a_new_setting_drops_the_play() {
+        let mute_only = Support {
+            pause: false,
+            mute: true,
+        };
+        for (policy, support) in [
+            (Policy::Mute, BOTH),
+            (Policy::Off, BOTH),
+            (Policy::Pause, mute_only),
+        ] {
+            let mut h = Handoff::new(policy, support, 0);
+            h.stage(Stage::Empty, 0);
+            h.stage(Stage::Mine, 10_000);
+            assert_eq!(h.next(60_000), Step::Idle, "{policy:?} {support:?}");
+        }
+        for policy in [Policy::Mute, Policy::Off] {
+            let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+            h.stage(Stage::Empty, 0);
+            h.stage(Stage::Mine, 10_000);
+            h.set_policy(policy);
+            h.set_policy(Policy::Pause);
+            assert_eq!(h.next(60_000), Step::Idle, "{policy:?}");
+        }
+    }
+
+    #[test]
+    fn a_share_that_ends_before_the_play_plays_nothing() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 10_000);
+        h.end();
+        assert_eq!(h.next(11_000), Step::Finished);
+    }
+
+    #[test]
+    fn a_play_runs_one_action_at_a_time_and_is_not_retried() {
+        let mut h = Handoff::new(Policy::Pause, BOTH, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 10_000);
+        assert_eq!(h.next(11_000), Step::Act(Action::Play));
+        assert_eq!(h.next(11_000), Step::Idle);
+        h.outcome(Outcome::Failed, 11_500);
+        assert_eq!(h.next(60_000), Step::Idle);
+    }
+
     #[derive(Debug, Clone)]
     enum Input {
         Stage(u8),
@@ -762,15 +1070,63 @@ mod tests {
         since: u64,
         support: Support,
         pending: Option<Action>,
+        /// A stage was reported.
+        known: bool,
+        /// Since when the share is off the stage, after the first report.
+        off_since: Option<u64>,
+        /// The share moved onto the stage under Pause after a second off it, and nothing played
+        /// since: one play is allowed.
+        armed: bool,
     }
 
     impl Seen {
+        fn new(support: Support) -> Seen {
+            Seen {
+                stage: Stage::Empty,
+                since: 0,
+                support,
+                pending: None,
+                known: false,
+                off_since: None,
+                armed: false,
+            }
+        }
+
         fn stage(&mut self, h: &mut Handoff, stage: Stage, now: u64) {
+            if !self.known && stage != Stage::Mine {
+                self.off_since = Some(now);
+            }
+            self.known = true;
             if stage != self.stage {
+                if stage == Stage::Mine {
+                    let off_long = self.off_since.is_some_and(|t| now >= t + PICK_MS);
+                    self.armed = off_long && h.policy == Policy::Pause && self.support.pause;
+                    if !self.armed {
+                        self.off_since = None;
+                    }
+                } else {
+                    let live = self.armed && now <= self.since + PICK_MS + RETRY_MS;
+                    if self.stage == Stage::Mine && !live {
+                        self.off_since = Some(now);
+                    }
+                    self.armed = false;
+                }
                 self.stage = stage;
                 self.since = now;
             }
             h.stage(stage, now);
+        }
+
+        fn policy(&mut self, h: &mut Handoff, policy: Policy) {
+            if policy != h.policy {
+                self.armed = false;
+            }
+            h.set_policy(policy);
+        }
+
+        fn end(&mut self, h: &mut Handoff) {
+            self.armed = false;
+            h.end();
         }
 
         /// Asks `h` for its next step and checks it against the rules.
@@ -828,6 +1184,21 @@ mod tests {
                             );
                         }
                         Action::Check => prop_assert!(held != Held::Nothing),
+                        Action::Play => {
+                            prop_assert!(self.armed, "a play with no pick");
+                            prop_assert_eq!(held, Held::Nothing);
+                            prop_assert_eq!(self.stage, Stage::Mine);
+                            prop_assert!(
+                                now >= self.since + PICK_MS
+                                    && now <= self.since + PICK_MS + RETRY_MS,
+                                "a play {} ms after the move",
+                                now - self.since
+                            );
+                            prop_assert!(!h.ended);
+                            prop_assert_eq!(h.policy, Policy::Pause);
+                            prop_assert!(self.support.pause);
+                            self.armed = false;
+                        }
                     }
                     self.pending = Some(a);
                 }
@@ -842,9 +1213,11 @@ mod tests {
         /// Whatever the stage, the setting and the platform do, it pauses or mutes only after the
         /// stage has been elsewhere for a second, with nothing held, and only as the platform
         /// allows. It undoes only what it holds, and not before the restore delay unless the share
-        /// ended, the setting is Off or the user undid part of a mute. It runs one action at a
-        /// time. Then, once the share is heard again, turned off or ended, and the platform fails
-        /// at most twice, it holds nothing.
+        /// ended, the setting is Off or the user undid part of a mute. It plays at most once per
+        /// pick, under Pause, with nothing held, one to three seconds after a move onto the stage
+        /// that came a second or more after the share left it. It runs
+        /// one action at a time. Then, once the share is heard again, turned off or ended, and the
+        /// platform fails at most twice, it holds nothing.
         #[test]
         fn every_action_is_allowed_and_everything_comes_back(
             inputs in prop::collection::vec(input(), 0..200),
@@ -856,19 +1229,19 @@ mod tests {
         ) {
             let support = Support { pause, mute };
             let mut h = Handoff::new(POLICIES[first], support, 0);
-            let mut seen = Seen { stage: Stage::Empty, since: 0, support, pending: None };
+            let mut seen = Seen::new(support);
             let (mut now, mut ended) = (0u64, false);
             for i in inputs {
                 match i {
                     Input::Stage(n) => seen.stage(&mut h, STAGES[usize::from(n)], now),
-                    Input::Policy(n) => h.set_policy(POLICIES[usize::from(n)]),
+                    Input::Policy(n) => seen.policy(&mut h, POLICIES[usize::from(n)]),
                     Input::Advance(ms) => now += u64::from(ms),
                     Input::Outcome(n) => {
                         h.outcome(outcome_of(n), now);
                         seen.pending = None;
                     }
                     Input::End => {
-                        h.end();
+                        seen.end(&mut h);
                         ended = true;
                     }
                 }
@@ -877,9 +1250,9 @@ mod tests {
 
             match last {
                 0 => seen.stage(&mut h, Stage::Mine, now),
-                1 => h.set_policy(Policy::Off),
+                1 => seen.policy(&mut h, Policy::Off),
                 _ => {
-                    h.end();
+                    seen.end(&mut h);
                     ended = true;
                 }
             }
