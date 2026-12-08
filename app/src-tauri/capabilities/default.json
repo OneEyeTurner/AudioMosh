@@ -53,6 +53,7 @@
     "allow-check-update",
     "allow-set-handoff",
     "allow-set-show-playing",
+    "allow-set-stage-levels",
     "allow-enqueue-url",
     "allow-cancel-url",
     "allow-library-list",

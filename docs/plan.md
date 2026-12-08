@@ -40,6 +40,7 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P29 | `feat(queue): pitch and speed apart` | P13 | `main` after P13 | |
 | P30 | `feat(room): let the room press Next, Previous and Play/Pause` | P15, P23 | `main` | |
 | P31 | `feat(app): media keys on the stage bar` | P30 | `main` after P30 | |
+| P32 | `feat(stage): bars that follow the music` | P24 | `main` | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waited. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26), then for effects on queued tracks (P13).
 
@@ -375,7 +376,17 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [ ] Change: Next, Previous and Play/Pause on the stage bar, each only when `StageControls` allows it, with a pressed state and a short message for a refusal. Settings gains "Let the room control my player", off by default, applied to the current shares. Journey D presses Next from `mosh join` and screenshots the keys.
 - [ ] Windows and macOS: `control::can` and `control::press` are `Unsupported` until their backends land (issues #37 and #39).
 
-## P32: one app, with Get dev builds
+## P32: bars that follow the music
+
+- [x] Depends on: P24 (the stage card's song and art).
+- [x] Files: `crates/mosh-audio/{Cargo.toml,src/levels.rs,src/receive.rs,src/playback.rs,src/lib.rs}`, `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/session.rs`, `app/src-tauri/src/{levels.rs,commands.rs,main.rs}`, `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src/lib/{StageCard.svelte,levels.ts,levels.test.ts,api.ts}`, `.claude/skills/verify/**` (journeys B and G), `.github/workflows/ci.yml` (matplotlib for G's chart), `ARCHITECTURE.md` (Stack, Audio pipeline, Stage visualizer, App shell).
+- [x] Change: each member measures the stage it hears after decode, or its own live share on stage from what it sends, in seven log-spaced bands with attack and decay, off the audio callback. The app sends the levels as `stage://levels` about 30 times a second while the stage card shows and the stage sounds, and the bars follow them in place of the canned animation. Reduced motion holds a calm level. The bars take the hue of the song's art. No wire change.
+- [ ] Result: the owner sees the bars follow a song on Linux and macOS, and a friend on Windows.
+- [x] Unit: a 60 Hz tone lifts the lowest band and leaves the top band low, 5 kHz does the reverse, silence falls to 0 within 500 ms, equal sines read equally in every band and at every device rate, nothing is measured unasked, the mixer measures only the analyzed stream, a loopback guest and host follow the stage, the frames sent, the bar heights, when the page asks, the art's hue.
+- [x] Live: journey B reads the bar heights while `mosh host` plays 440 Hz, and the gallery shows the stage card. Journey G has `mosh host` play a beat from its queue: the app samples its bars for 10 s, and `beat.py` correlates each bar with its band of the recording, with a chart and a close-up GIF in the gallery. The cloud session ran the proof job itself on a private PipeWire with only a null sink.
+- [x] Perf: 5 to 6 µs per 10 ms block at 48 kHz, about 0.06% of one core, adding 3 to 6 µs to a one-stream mix block of 32 to 35 µs, and nothing while no one shows the bars.
+
+## P33: one app, with Get dev builds
 
 - [x] Depends on: P14 (updates), the move notice in AudioMosh Dev's last builds, the downgrade check, and the owner's ask on 2026-12-08: "lets make it so that the prod and dev versions can be 'the same client' and I just have a checkbox that lets me pick the dev branch for updates and if I uncheck that toggle I can go back to the last stable prod release."
 - [x] Files: `app/src-tauri/{Cargo.toml,tauri.conf.json,capabilities/default.json,src/{update,settings,links,invites,invite_link,e2e,main}.rs}` (`tauri.dev.conf.json` and `MoveNotice.svelte` go), `app/src/lib/{update.ts,updater.svelte.ts,settings.ts,api.ts,UpdateSettings,UpdateBanner,AboutSettings,Lobby,App}.svelte`, `.github/scripts/{channel-version,check-signing,updater-manifest,publish-dev,test-channels}.sh`, `.github/workflows/{bundle,dev,ci}.yml`, `.claude/skills/verify/**`, `ARCHITECTURE.md` (Updates, Distribution, Settings), `docs/releasing.md`, `README.md`.

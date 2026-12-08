@@ -50,25 +50,28 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
-# gif <mkv> <out>: two-pass palette GIF in real time at the window's full size, at fewer frames per
-# second until it fits GIF_MAX. It never shrinks the picture, so proof-scan.sh reads text at the size
-# its canary proves. On failure it leaves no GIF behind.
+# gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
+# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX. It never shrinks the picture, so
+# proof-scan.sh reads text at the size its canary proves. On failure it leaves no GIF behind.
 gif() {
-  local fps pal=$OUT/palette.png
-  for fps in 8 6 4 3 2; do
-    if ! { ffmpeg -nostdin -loglevel error -i "$1" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
-      ffmpeg -nostdin -loglevel error -i "$1" -i "$pal" \
-        -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$2"; }; then
+  local src=$1 dst=$2 fps pal=$OUT/palette.png
+  shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
+  for fps in "$@"; do
+    if ! { ffmpeg -nostdin -loglevel error -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
+      ffmpeg -nostdin -loglevel error -i "$src" -i "$pal" \
+        -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
       break
     fi
-    [ "$(stat -c %s "$2")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
+    [ "$(stat -c %s "$dst")" -le "$GIF_MAX" ] && { rm -f "$pal"; return 0; }
   done
-  rm -f "$2" "$pal"; return 1
+  rm -f "$dst" "$pal"; return 1
 }
 
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
-# run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no recording.
+# run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
+# recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
+# GIF in CLIPS.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -76,6 +79,7 @@ JOURNEYS=(
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, which loves them, and the app favorites one"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
+  "G 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
 )
 
@@ -95,6 +99,7 @@ SHOTS=(
   "A a-elected-other Elected, the guest on stage"
   "A a-elected-me Elected, the app's own share on stage"
   "A a-queue-other Queue, the guest's queued track on stage"
+  "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-effects stage card with Nightcore on and the effects panel open"
@@ -116,12 +121,19 @@ SHOTS=(
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
+  "G g-room the room while mosh host plays the beat from its queue"
+  "G g-chart each bar's height against its band of the input the app recorded, with Pearson r"
   "I i-settings Settings: how often your alien talks on its own, and Show speech bubbles"
   "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
   "I i-words words typed in the say box, over the app's alien"
   "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
   "I i-beam the tractor beam lifting the app's alien"
   "I i-timeline every song change and every bubble and reaction the room showed, over time, with the measured count"
+)
+
+# Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
+CLIPS=(
+  "G g-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
@@ -131,7 +143,7 @@ num() { sed -nE "s/.*(^| )$1=([0-9.]+).*/\2/p" <<<"$tone"; }
 
 gallery() {
   rm -r -f -- "$P"; mkdir -p "$P"
-  local line id hz wav room what j f pass files tone sid shot cap
+  local line id hz wav room what j f pass files tone sid shot cap fps
   touch "$OUT/report.txt"
   : >"$P/journeys.ndjson"
   for line in "${JOURNEYS[@]}"; do
@@ -154,6 +166,13 @@ gallery() {
         [ -s "$OUT/$shot" ] && convert "$OUT/$shot" -strip "$P/$shot" && add "$shot" "$cap"
       done <"$OUT/fx/charts.tsv"
     fi
+    for f in "${CLIPS[@]}"; do
+      read -r sid shot fps cap <<<"$f"
+      [ "$sid" = "$id" ] || continue
+      # shellcheck disable=SC2086 # the frame rates split on commas
+      [ -s "$OUT/$shot.mkv" ] && gif "$OUT/$shot.mkv" "$P/$shot.gif" ${fps//,/ }
+      add "$shot.gif" "$cap"
+    done
     [ -s "$OUT/$j.mkv" ] && gif "$OUT/$j.mkv" "$P/$j.gif"
     add "$j.gif" "recording of the whole journey"
     tone=
