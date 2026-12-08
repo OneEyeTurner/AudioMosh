@@ -248,8 +248,16 @@ impl Players for Smtc {
             .map(|&i| (i, send(&sessions[i].0, call)))
             .collect();
         if call == Call::Pause && results.iter().any(|(_, r)| r.is_err()) {
-            // The app plays on, so the pause fails and nothing records the sessions that did
-            // pause: play them again rather than leave them paused for good.
+            // A pause that timed out may still have landed. If every session reads paused now,
+            // the pause worked and the shared rules record it.
+            if picked
+                .iter()
+                .all(|&i| status(&sessions[i].0) == Some(Status::Paused))
+            {
+                return Ok(());
+            }
+            // Else the app plays on, the pause fails, and nothing would record the sessions that
+            // did pause: play them again rather than leave them paused for good.
             for (i, _) in results.iter().filter(|(_, r)| r.is_ok()) {
                 let _ = send(&sessions[*i].0, Call::Play);
             }
@@ -555,6 +563,17 @@ mod tests {
             }
         }
 
+        /// The stream ids of a process's audio sessions.
+        fn ids_of(pid: u32) -> Vec<u32> {
+            let _com = apartment().unwrap();
+            audio_sessions()
+                .unwrap()
+                .iter()
+                .filter(|e| e.pid == pid)
+                .map(|e| e.id)
+                .collect()
+        }
+
         fn mutes_of(pid: u32) -> Vec<bool> {
             let _com = apartment().unwrap();
             audio_sessions()
@@ -615,7 +634,11 @@ mod tests {
             .unwrap();
             let guard = Unmute(muted.clone());
             assert_eq!(recorded.as_ref(), Some(&muted), "recorded before it muted");
-            assert!(muted.ours.contains(&pid), "{muted:?} lacks {pid}");
+            let ids = ids_of(pid);
+            assert!(
+                !ids.is_empty() && ids.iter().all(|id| muted.ours.contains(id)),
+                "{muted:?} lacks the sessions {ids:?} of {pid}"
+            );
             assert!(mutes_of(pid).iter().all(|&m| m), "every session is muted");
             // #37 asks whether a session mute silences process loopback too. This says.
             println!(
