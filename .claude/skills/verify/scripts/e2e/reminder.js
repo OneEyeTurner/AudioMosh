@@ -22,10 +22,11 @@
     await type("name-input", "ada");
     if (RESTART) {
       await host();
-      const shown = !!q("discord-banner");
-      // Only macOS shows the reminder's box, so finding it proves the page took the OS again.
+      // Only macOS shows the reminder's box, and only once the settings load, so the banner is
+      // read after it shows: a page that has not learned its OS yet cannot pass.
       await click("settings-button");
       const box = await wait("settings-discord-reminder");
+      const shown = !!q("discord-banner");
       await report("RESTART banner=" + shown + " saved=" + (await saved()) + " checked=" + box.checked);
       await report("EXIT 0");
       return;
