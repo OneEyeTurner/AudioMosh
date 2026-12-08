@@ -79,6 +79,8 @@ JOURNEYS=(
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
   "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
+  "A a-maker the alien maker in Settings, opened from the lobby's alien"
+  "A a-aliens eight aliens from Randomize, side by side"
   "A a-solo the room listening solo to the guest's tone"
   "A a-solo-2col the same at the 2-column width (860 px)"
   "A a-solo-2col-audio the 2-column width, scrolled to Your audio"

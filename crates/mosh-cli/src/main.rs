@@ -23,9 +23,22 @@ use mosh_engine::{
     Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
 };
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match cli().await {
+/// AppKit sees players start only on the main run loop, so on macOS the CLI runs beside it.
+#[cfg(target_os = "macos")]
+fn main() -> ExitCode {
+    mosh_audio::main_loop::run_beside(start)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() -> ExitCode {
+    start()
+}
+
+fn start() -> ExitCode {
+    let result = tokio::runtime::Runtime::new()
+        .context("starting the runtime")
+        .and_then(|runtime| runtime.block_on(cli()));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {}", report(&e));
@@ -180,6 +193,39 @@ fn describe(s: &RoomState) -> String {
     )
 }
 
+/// An avatar option by the name serde writes for it: the variant in camelCase, as `pointyEars`.
+fn option(o: impl std::fmt::Debug) -> String {
+    let v = format!("{o:?}");
+    let mut c = v.chars();
+    c.next()
+        .map(|f| f.to_ascii_lowercase().to_string() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// Each member's alien, by option name: `aliens: "ada"=bean/three/googly/…`. A peer's alien is
+/// eight checked choices, so only the name needs escaping.
+fn describe_aliens(s: &RoomState) -> String {
+    let aliens: Vec<String> = s
+        .members
+        .values()
+        .map(|m| {
+            let a = &m.avatar;
+            let names = [
+                option(a.head),
+                option(a.eyes),
+                option(a.look),
+                option(a.mouth),
+                option(a.top),
+                option(a.extra),
+                option(a.skin),
+                option(a.backdrop),
+            ];
+            format!("\"{}\"={}", m.name.escape_debug(), names.join("/"))
+        })
+        .collect();
+    format!("aliens: {}", aliens.join(" "))
+}
+
 fn host_name(s: &RoomState) -> String {
     s.members
         .get(&s.host)
@@ -265,8 +311,12 @@ async fn run(room: Room, c: Common) -> Result<()> {
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let line = describe(&state.borrow_and_update());
+    let (line, mut aliens) = {
+        let s = state.borrow_and_update();
+        (describe(&s), describe_aliens(&s))
+    };
     eprintln!("joined as member {}: {line}", session.room().me().0);
+    eprintln!("{aliens}");
     let mut sleep = std::pin::pin!(async {
         match c.duration {
             Some(d) => tokio::time::sleep(d).await,
@@ -307,8 +357,16 @@ async fn run(room: Room, c: Common) -> Result<()> {
             },
             r = state.changed() => {
                 if r.is_err() { break }
-                let line = describe(&state.borrow_and_update());
+                let (line, now) = {
+                    let s = state.borrow_and_update();
+                    (describe(&s), describe_aliens(&s))
+                };
                 eprintln!("{line}");
+                // Only when an alien changed, joined or left, so the log stays readable.
+                if now != aliens {
+                    eprintln!("{now}");
+                    aliens = now;
+                }
             }
             r = songs.changed() => {
                 if r.is_err() { break }
@@ -395,6 +453,21 @@ mod tests {
         let line = describe(&s);
         assert!(!line.contains(['\x1b', '\x07']), "{line:?}");
         assert!(line.contains("pwned"), "{line:?}");
+        let aliens = describe_aliens(&s);
+        assert!(!aliens.contains(['\x1b', '\x07']), "{aliens:?}");
+        assert!(
+            aliens.ends_with("=round/two/googly/smile/antennae/plain/lime/night"),
+            "{aliens:?}"
+        );
+    }
+
+    #[test]
+    fn aliens_print_as_the_settings_file_names_them() {
+        use mosh_core::avatar::{Skin, Top};
+        // serde's camelCase, which the app's settings and `E2E ALIEN` line use.
+        assert_eq!(option(Top::PointyEars), "pointyEars");
+        assert_eq!(option(Top::RoundEars), "roundEars");
+        assert_eq!(option(Skin::Periwinkle), "periwinkle");
     }
 
     #[test]
