@@ -63,7 +63,7 @@
     await sleep(1500);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ tx: st.packetsSent, underruns: st.underruns }));
-    await report("UI stage=" + q("stage-card").dataset.state + " queue-share=" + (q("my-share-255") ? "shown" : "hidden") + " hint=" + q("stage-card").querySelector(".hint")?.textContent.trim());
+    await report("UI stage=" + q("stage-card").dataset.state + " queue-share=" + (q("my-share-255") ? "shown" : "hidden"));
     await report("READY");
     for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
     // Two presses before the next state arrives both name the same head, as when two members press

@@ -8,13 +8,14 @@
   import StageBar from "./StageBar.svelte";
   import FavoriteButton from "./FavoriteButton.svelte";
   import { queueNote } from "./notice";
+  import ListenControl from "./ListenControl.svelte";
+  import ListenNote from "./ListenNote.svelte";
 
   const v = $derived(store.view!);
   const np = $derived(v.nowPlaying);
   const owner = $derived(np ? findMember(v, np.key.member) : undefined);
   const playing = $derived(store.stagePlaying);
   const mineOnStage = $derived(np?.role === "owner");
-  const away = $derived(store.listen.kind === "solo");
   // In Queue mode a live share holds the stage while the queue is empty: say so, and that a queued
   // song takes it back.
   const note = $derived(queueNote({ mode: v.mode.kind, onStage: np && owner ? { kind: np.kind, owner: owner.name, mine: mineOnStage } : null, queued: v.queue.length }));
@@ -101,7 +102,11 @@
 </script>
 
 <section class="card stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
-  <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
+  <div class="top">
+    <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
+    <!-- What you hear sits with what is on stage. Mix's volumes are on the sources in "In the room". -->
+    <span class="listen"><span class="muted lab" aria-hidden="true">Listen</span><ListenControl /></span>
+  </div>
   <div class="row">
     <div class="eq" class:on={heights !== null} class:tinted={hue !== null} style:--eq-hue={hue} aria-hidden="true" data-testid="stage-eq">
       {#each { length: BARS }, i}<i style:transform={heights ? `scaleY(${heights[i].toFixed(3)})` : null}></i>{/each}
@@ -131,14 +136,15 @@
   </div>
   {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
   {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
-  {#if mineOnStage && np?.kind === "queued" && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
-  {:else if mineOnStage && np?.kind === "live"}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
-  {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
+  <ListenNote />
 </section>
 
 <style>
   .stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); }
   .stage[data-state="playing"] { border-color: var(--accent); background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
+  .listen { display: inline-flex; align-items: center; gap: 8px; }
+  .lab { font-size: 12px; }
   .row { display: flex; align-items: center; gap: 18px; }
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
