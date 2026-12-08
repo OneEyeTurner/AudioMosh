@@ -263,8 +263,12 @@ impl<L: Sessions> Apps<'_, L> {
 }
 
 impl<L: Sessions> media::Players for Apps<'_, L> {
-    fn owner(&self, name: &str) -> Option<String> {
-        (!self.sessions(name).is_empty()).then(|| name.to_owned())
+    fn owner(&self, name: &str) -> media::Owner {
+        match self.list.of(name) {
+            Err(_) => media::Owner::NoAnswer,
+            Ok(sessions) if sessions.is_empty() => media::Owner::Gone,
+            Ok(_) => media::Owner::Is(name.to_owned()),
+        }
     }
 
     fn status(&self, name: &str) -> Option<Status> {
@@ -435,15 +439,15 @@ mod tests {
         use super::super::*;
         use crate::control::media;
         use crate::control::{ControlError, PauseResult, PlayResult, ResumeResult};
-        use std::cell::RefCell;
+        use std::cell::{Cell, RefCell};
         use std::rc::Rc;
 
         /// Each tab's AUMID, how it plays, and whether it answers.
         type Rows = Rc<RefCell<Vec<(String, Option<Status>, bool)>>>;
 
         /// Media sessions. Each allows every call. A call to one that answers lands, and a call to
-        /// one that does not fails and does not land.
-        struct Tabs(Rows);
+        /// one that does not fails and does not land. The listing fails while the flag is set.
+        struct Tabs(Rows, Cell<bool>);
 
         /// One of the tabs, by index.
         #[derive(Clone)]
@@ -461,7 +465,11 @@ mod tests {
             /// Edge, with a tab in each of `states`.
             fn edge(states: &[Status]) -> Tabs {
                 let rows = states.iter().map(|s| (EDGE.into(), Some(*s), true));
-                Tabs(Rc::new(RefCell::new(rows.collect())))
+                Tabs(Rc::new(RefCell::new(rows.collect())), Cell::new(false))
+            }
+            /// SMTC's listing fails, as a `GetSessions` that timed out does.
+            fn listing_fails(&self, fails: bool) {
+                self.1.set(fails);
             }
             fn state(&self, i: usize) -> Option<Status> {
                 self.0.borrow()[i].1
@@ -490,6 +498,9 @@ mod tests {
         impl Sessions for Tabs {
             type Session = Tab;
             fn of(&self, aumid: &str) -> Result<Vec<Tab>, ControlError> {
+                if self.1.get() {
+                    return Err(ControlError::Timeout);
+                }
                 let rows = self.0.borrow();
                 Ok((0..rows.len())
                     .filter(|&i| rows[i].0 == aumid)
@@ -698,6 +709,33 @@ mod tests {
                 Some(Playing),
                 "out of tries, the new one plays"
             );
+        }
+
+        /// The hand-off paused the tab. Then SMTC's listing fails: the check keeps the pause and
+        /// the resume tries again, and once SMTC answers, the retry plays the tab.
+        #[test]
+        fn a_listing_that_failed_keeps_the_pause() {
+            let tabs = Tabs::edge(&[Status::Playing]);
+            let ours = Ours::new();
+            let s = Apps {
+                list: &tabs,
+                ours: &ours,
+            };
+            let PauseResult::Paused(mut paused) = media::pause(&s, &edge()) else {
+                panic!("not paused");
+            };
+            tabs.listing_fails(true);
+            assert!(
+                media::check(&s, &mut paused),
+                "the check let go of the pause"
+            );
+            let ResumeResult::Failed(again) = media::resume(&s, &paused) else {
+                panic!("the resume let go instead of trying again");
+            };
+            assert_eq!(tabs.state(0), Some(Status::Paused));
+            tabs.listing_fails(false);
+            assert_eq!(media::resume(&s, &again), ResumeResult::Resumed);
+            assert_eq!(tabs.state(0), Some(Status::Playing));
         }
 
         /// The room hears tab 1; the user paused tab 0. The room pauses with Play/Pause, then
