@@ -1514,6 +1514,25 @@ fn song_update(sent: &mut Sent, k: StreamKey, now: Option<Arc<Playing>>) -> Opti
     Some(HostMsg::Playing(k, Some((*p).clone())))
 }
 
+/// Share `k`'s turn in a writer: the song the board holds for it now, if the guest was not sent
+/// it, and before it the newest state, if one is waiting. The song is read first: the actor
+/// publishes a state before the songs it allows, so a state read after the song lists the song's
+/// share, even one that left while the writer waited and came back under the same key. A share
+/// that left reads as `None`.
+fn song_turn(
+    k: StreamKey,
+    state_rx: &mut watch::Receiver<RoomState>,
+    playing_rx: &watch::Receiver<Shown>,
+    sent: &mut Sent,
+) -> (Option<HostMsg>, Option<HostMsg>) {
+    let now = playing_rx.borrow().get(&k).cloned();
+    let state = state_rx
+        .has_changed()
+        .unwrap_or(false)
+        .then(|| HostMsg::State(state_rx.borrow_and_update().clone()));
+    (state, song_update(sent, k, now))
+}
+
 /// What a writer sends next: one message, or the songs that changed.
 enum Next {
     Msg(HostMsg),
@@ -1565,24 +1584,15 @@ async fn control_writer(
         let msg = match next {
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
-                // The actor publishes a state before the songs it allows, so a state read after
-                // the songs lists every share they name. It goes first when it is new.
-                if state_rx.has_changed().unwrap_or(false) {
-                    let state = HostMsg::State(state_rx.borrow_and_update().clone());
-                    if write_msg(send, &state).await.is_err() {
-                        return;
-                    }
-                }
                 // Each song is read and copied only when its turn to be written comes, so a guest
                 // that withholds stream credit makes this writer hold one song, not a board of
-                // copies. A song newer than the list belongs to a share the guest's state already
-                // lists, and a share that left reads as `None`.
+                // copies.
                 for k in keys {
-                    let now = playing_rx.borrow().get(&k).cloned();
-                    if let Some(msg) = song_update(&mut sent, k, now)
-                        && write_msg(send, &msg).await.is_err()
-                    {
-                        return;
+                    let (state, song) = song_turn(k, &mut state_rx, &playing_rx, &mut sent);
+                    for msg in state.iter().chain(&song) {
+                        if write_msg(send, msg).await.is_err() {
+                            return;
+                        }
                     }
                 }
                 continue;
@@ -1770,6 +1780,44 @@ mod tests {
             Some(HostMsg::Playing(k, None))
         );
         assert_eq!(song_update(&mut sent, k, None), None);
+    }
+
+    #[test]
+    fn a_share_that_comes_back_under_its_key_reaches_the_guest_after_its_state() {
+        let k = StreamKey {
+            member: MemberIdx(1),
+            source: SourceId(0),
+        };
+        let song = |t: &str| {
+            Arc::new(Playing {
+                title: t.into(),
+                artist: String::new(),
+                art: None,
+            })
+        };
+        let (state_tx, mut state_rx) = watch::channel(RoomState::default());
+        let (playing_tx, playing_rx) = watch::channel(Shown::new());
+        let mut sent = Sent::new();
+        assert!(song_update(&mut sent, k, Some(song("a"))).is_some());
+        // The share stopped: its key is on the list to send, and the writer then blocks.
+        let keys = songs_to_send(&sent, &playing_rx.borrow());
+        assert_eq!(keys, [k]);
+        // Meanwhile a new share takes the same key: the actor publishes its state, then its song.
+        let listed = RoomState {
+            term: 7,
+            ..RoomState::default()
+        };
+        state_tx.send(listed.clone()).unwrap();
+        let b = song("b");
+        playing_tx.send(Shown::from([(k, b.clone())])).unwrap();
+        let (state, msg) = song_turn(k, &mut state_rx, &playing_rx, &mut sent);
+        assert_eq!(state, Some(HostMsg::State(listed)), "the state goes first");
+        assert_eq!(msg, Some(HostMsg::Playing(k, Some((*b).clone()))));
+        // Nothing new: no state, and the song was sent.
+        assert_eq!(
+            song_turn(k, &mut state_rx, &playing_rx, &mut sent),
+            (None, None)
+        );
     }
 
     /// The actor may answer a queued join late. The handshake must still be waiting for the

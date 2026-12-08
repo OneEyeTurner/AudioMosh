@@ -611,6 +611,11 @@ mod tests {
         recent.after_rejoin(&hex(6), &RejoinError::Refused(Reject::NameTaken), NOW);
         recent.after_rejoin(&hex(7), &RejoinError::Refused(Reject::NotInRoom), NOW);
         assert_eq!(rooms(&recent.list(NOW)), [hex(6), hex(5), hex(4), hex(3)]);
+
+        // No one let this device back in, but nothing said the room ended: it may still run.
+        recent.remember(visit(8, NOW), NOW);
+        recent.after_rejoin(&hex(8), &RejoinError::NotLetIn, NOW);
+        assert_eq!(rooms(&recent.list(NOW))[0], hex(8));
     }
 
     #[test]

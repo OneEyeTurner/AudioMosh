@@ -797,9 +797,10 @@ struct HostChanged {
 
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
 /// over starts with none and makes its own from the header.
-fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
-    remember(app, session);
+async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
     let room = session.room();
+    let visit = Visit::of(&room.state().borrow(), room.peer(), recent::now_ms());
+    remember_while_in(app, session, visit).await;
     let (to, to_me) = {
         let s = room.state();
         let s = s.borrow();
@@ -901,7 +902,7 @@ fn forward(
                         );
                     }
                     Some(RoomEvent::HostChanged { from, lost }) => {
-                        host_changed(&app, &session, from, lost);
+                        host_changed(&app, &session, from, lost).await;
                     }
                     Some(RoomEvent::Reconnecting) => {
                         let _ = app.emit("room://reconnecting", true);
