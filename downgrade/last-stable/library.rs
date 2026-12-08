@@ -1,3 +1,4 @@
+// Runs inside the last stable release's library.rs (downgrade/check.sh).
 use super::*;
 include!(concat!(env!("MOSH_DOWNGRADE_DIR"), "/last-stable/kept.rs"));
 

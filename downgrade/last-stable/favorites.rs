@@ -1,3 +1,4 @@
+// Runs inside the last stable release's favorites.rs (downgrade/check.sh).
 use super::*;
 include!(concat!(env!("MOSH_DOWNGRADE_DIR"), "/last-stable/kept.rs"));
 
@@ -10,4 +11,15 @@ fn last_stable_reads_favorites_json() {
     assert!(path.exists(), "it moved the file aside");
     let list = store.list();
     assert_kept("favorites.json", &serde_json::to_value(File { favorites: &list }).unwrap());
+    // assert_kept cannot see a dropped link: a favorite without one writes no `url` field.
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture("favorites.json")).unwrap()).unwrap();
+    let links: Vec<Option<&str>> = file["favorites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["url"].as_str())
+        .collect();
+    let kept: Vec<Option<&str>> = list.iter().map(|f| f.url.as_deref()).collect();
+    assert_eq!(kept, links, "it lost a favorite's link");
 }
