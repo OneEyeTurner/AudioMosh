@@ -488,6 +488,53 @@ mod tests {
     }
 
     #[test]
+    fn a_live_share_holding_a_queue_stage_shows_no_effects() {
+        // Queue mode with the queue empty: the guest's share holds the stage. A track queued with
+        // effects waits for its owner to publish, and its effects stay off the share's card.
+        let mut s = RoomState::default();
+        let host = join(
+            &mut s,
+            PeerId([0xab; 32]),
+            "host".into(),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let guest = join(&mut s, PeerId([1; 32]), "guest".into(), PeerAddr::default()).unwrap();
+        let info = SourceInfo {
+            label: "my apps".into(),
+            kind: SourceKind::Apps,
+        };
+        apply(&mut s, guest, Intent::Publish(SourceId(0), info), 0).unwrap();
+        apply(&mut s, host, Intent::SetMode(ModeKind::Queue), 0).unwrap();
+        let share = Some(StreamKey {
+            member: guest,
+            source: SourceId(0),
+        });
+        assert_eq!((s.stage, s.fallback), (share, share));
+        let queued = Intent::Enqueue {
+            title: "song".into(),
+            duration_ms: Some(1_000),
+        };
+        apply(&mut s, host, queued, 0).unwrap();
+        let effects = Effects {
+            speed: 125,
+            pitch: Some(2),
+            ..Effects::NONE
+        };
+        let id = s.queue[0].id;
+        apply(&mut s, host, Intent::SetEffects { id, effects }, 0).unwrap();
+        assert_eq!(s.stage, share, "the share keeps the stage");
+        for me in [host, guest] {
+            let np = room_view(&s, me).now_playing.unwrap();
+            assert_eq!((np.kind, np.entry), (StageKindView::Live, None));
+            assert_eq!(np.effects, Effects::NONE.into());
+            assert!(!np.can.effects);
+        }
+        let v = serde_json::to_value(room_view(&s, host)).unwrap();
+        assert_eq!(v["queue"][0]["effects"]["pitch"], 2);
+    }
+
+    #[test]
     fn a_repeat_shows_on_the_stage_and_in_the_queue_for_everyone() {
         let mut s = RoomState::default();
         let host = join(
