@@ -43,7 +43,7 @@
       <ul>
         <li>When a friend or your queued track is on stage, AudioMosh pauses your player or mutes the app.</li>
         <li>It comes back when your share is on stage again, when the stage is empty, or when you stop sharing or leave.</li>
-        <li>With <strong>Pause</strong>, your player also starts when someone puts your app share on stage.</li>
+        <li>With <strong>Pause</strong>, your player also starts when your app share takes the stage.</li>
       </ul>
       <p>Change this for each share below.</p>
       <button class="btn btn-sm" data-testid="handoff-explain-ok" onclick={() => store.dismissHandoffExplain()}>Got it</button>
