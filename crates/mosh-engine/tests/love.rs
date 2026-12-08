@@ -1,6 +1,7 @@
 //! A love for the song on stage, on real loopback endpoints: the host forwards it to the play's
 //! owner only, once per member and play, and only for the play on stage. The sender and the rest
-//! of the room hear nothing.
+//! of the room hear nothing. Each member's `loves_current` flag reaches everyone, clears when the
+//! play changes, and a new host sets it again from each member's word.
 
 mod common;
 
@@ -237,4 +238,106 @@ async fn a_love_flood_is_dropped_without_ending_the_session() {
     assert!(cut >= 100, "only {cut} of 451 loves were rate-limited");
     let me = raw.me;
     assert!(host.state().borrow().members.contains_key(&me));
+}
+
+#[tokio::test]
+async fn a_members_flag_reaches_everyone_and_clears_when_the_play_changes() {
+    let (host, ticket) = host().await;
+    let ann = guest(&ticket, "ann").await;
+    let bo = guest(&ticket, "bo").await;
+    ann.intent(info());
+    let k = key(ann.me(), 1);
+    wait_state(&host, |s| s.is_published(k)).await;
+    ann.intent(Intent::TakeStage(k));
+    ann.set_playing(SourceId(1), Some(song("One"))).unwrap();
+    let live = |p: Play| matches!(p, Play::Live { key, .. } if key == k);
+    let play = wait_play(&bo, live).await;
+    wait_play(&host, live).await;
+    let b = bo.me();
+    let flag =
+        move |s: &mosh_core::room::RoomState| s.members.get(&b).is_some_and(|m| m.loves_current);
+
+    assert!(bo.love_current(Some(play)));
+    for room in [&host, &ann, &bo] {
+        wait_state(room, flag).await;
+    }
+    // The next song clears every flag, for everyone.
+    ann.set_playing(SourceId(1), Some(song("Two"))).unwrap();
+    for room in [&host, &ann, &bo] {
+        wait_state(room, |s| s.members.values().all(|m| !m.loves_current)).await;
+    }
+    // Set for the new play, then cleared at the member's word.
+    let next = wait_play(&bo, |p| live(p) && p != play).await;
+    assert!(bo.love_current(Some(next)));
+    wait_state(&ann, flag).await;
+    assert!(bo.love_current(None));
+    wait_state(&ann, move |s| !flag(s)).await;
+}
+
+/// True when the room lists `who` with its flag on.
+fn fan(s: &mosh_core::room::RoomState, who: mosh_core::ids::MemberIdx) -> bool {
+    s.members.get(&who).is_some_and(|m| m.loves_current)
+}
+
+#[tokio::test]
+async fn a_new_host_drops_a_flag_for_a_stage_that_left_with_the_old_one() {
+    let (host, ticket) = host().await;
+    let ann = guest(&ticket, "ann").await;
+    let bo = guest(&ticket, "bo").await;
+    host.intent(info());
+    let k = key(host.me(), 1);
+    wait_state(&host, |s| s.is_published(k)).await;
+    host.intent(Intent::TakeStage(k));
+    host.set_playing(SourceId(1), Some(song("One"))).unwrap();
+    let play = wait_play(&bo, |p| matches!(p, Play::Live { key, .. } if key == k)).await;
+    let b = bo.me();
+    assert!(bo.love_current(Some(play)));
+    wait_state(&ann, move |s| fan(s, b)).await;
+    // The host leaves with its share, so ann takes over with nothing on stage.
+    host.leave().await;
+    let a = ann.me();
+    for room in [&ann, &bo] {
+        wait_state(room, move |s| {
+            s.host == a
+                && s.members.len() == 2
+                && s.members.values().all(|m| !m.is_away() && !m.loves_current)
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_new_host_sets_each_flag_again_from_the_members_word() {
+    let (host, ticket) = host().await;
+    let ann = guest(&ticket, "ann").await;
+    let bo = guest(&ticket, "bo").await;
+    bo.intent(info());
+    let k = key(bo.me(), 1);
+    wait_state(&host, |s| s.is_published(k)).await;
+    bo.intent(Intent::TakeStage(k));
+    bo.set_playing(SourceId(1), Some(song("One"))).unwrap();
+    let live = move |p: Play| matches!(p, Play::Live { key, .. } if key == k);
+    let play = wait_play(&ann, live).await;
+    wait_play(&bo, live).await;
+    let (a, b) = (ann.me(), bo.me());
+    // The owner may love its own song too.
+    assert!(ann.love_current(Some(play)));
+    assert!(bo.love_current(Some(play)));
+    wait_state(&host, move |s| fan(s, a) && fan(s, b)).await;
+    // Ann takes over. Her own word reaches her before bo reconnects and brings the song back, so
+    // it waits for the song.
+    host.leave().await;
+    for room in [&ann, &bo] {
+        wait_state(room, move |s| {
+            s.host == a
+                && s.members.len() == 2
+                && s.members.values().all(|m| !m.is_away())
+                && fan(s, a)
+                && fan(s, b)
+        })
+        .await;
+    }
+    // A word taken back after the hand-off clears the flag.
+    assert!(bo.love_current(None));
+    wait_state(&ann, move |s| !fan(s, b) && fan(s, a)).await;
 }

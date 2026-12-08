@@ -461,9 +461,35 @@ fn love_on_stage(room: &Room, song: &SongIn) {
     }
 }
 
-/// The play on stage, when `song` is it and it is not `me`'s: the same queue entry, or a live
-/// song with the same folded title and artist.
+/// Tells the room whether the song on stage is one of this member's favorites, so every member
+/// sees this member cheer for it: `song` is the stage song whose heart the UI shows full, or None.
+/// The host keeps the flag for the play on stage only.
+#[tauri::command]
+pub async fn set_loves_current(state: State<'_, AppState>, song: Option<SongIn>) -> Res<()> {
+    let Ok(session) = crate::commands::current_session(&state).await else {
+        return Ok(());
+    };
+    let room = session.room();
+    let play = song.and_then(|song| {
+        let state = room.state().borrow().clone();
+        stage_play_of(&state, &room.playing().borrow(), &song)
+    });
+    if room.love_current(play) {
+        Ok(())
+    } else {
+        Err("the room is busy".into())
+    }
+}
+
+/// The play on stage, when `song` is it and it is not `me`'s. See [`stage_play_of`].
 fn names_play(state: &RoomState, shown: &Shown, me: MemberIdx, song: &SongIn) -> Option<Play> {
+    let play = stage_play_of(state, shown, song)?;
+    (love::owner(state, play) != Some(me)).then_some(play)
+}
+
+/// The play on stage, when `song` is it: the same queue entry, or a live song with the same
+/// folded title and artist.
+fn stage_play_of(state: &RoomState, shown: &Shown, song: &SongIn) -> Option<Play> {
     let on_stage = love::stage_song(state, shown);
     let play = love::current_play(state, on_stage)?;
     let same = match play {
@@ -476,7 +502,7 @@ fn names_play(state: &RoomState, shown: &Shown, me: MemberIdx, song: &SongIn) ->
                 })
         }
     };
-    (same && love::owner(state, play) != Some(me)).then_some(play)
+    same.then_some(play)
 }
 
 /// Removes favorites by the keys `favorites` gave them.
@@ -892,6 +918,11 @@ mod tests {
             names_play(&s, &shown, MemberIdx(1), &same),
             None,
             "my own song"
+        );
+        assert_eq!(
+            stage_play_of(&s, &shown, &same),
+            play,
+            "which I may still cheer for"
         );
         assert_eq!(
             names_play(&s, &Shown::new(), me, &same),
