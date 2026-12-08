@@ -3,7 +3,7 @@
 // parses the file and has the last word on every field: `app/src-tauri/src/settings.rs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, hostIntent, migrate, plausibleName, turnSec } from "./settings.ts";
+import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, migrate, plausibleName, turnSec } from "./settings.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
 
 const ch = (...cps) => String.fromCodePoint(...cps);
@@ -38,6 +38,16 @@ test("migrate moves the old name and output into fields still at their default",
   assert.equal(migrate(DEFAULT_SETTINGS, { name: "   ", output: null }), null);
 });
 
+test("Album art and the four colors are one choice, saved in two fields", () => {
+  assert.equal(accentChoice(DEFAULT_SETTINGS), "album");
+  assert.equal(accentChoice({ ...DEFAULT_SETTINGS, accent: "rose" }), "album");
+  assert.equal(accentChoice({ ...DEFAULT_SETTINGS, albumAccent: false, accent: "teal" }), "teal");
+  assert.deepEqual(accentPatch("album"), { albumAccent: true });
+  assert.deepEqual(accentPatch("rose"), { albumAccent: false, accent: "rose" });
+  // Picking violet turns Album art off, though violet is also what Album art shows with no cover.
+  assert.equal(accentChoice({ ...DEFAULT_SETTINGS, ...accentPatch("violet") }), "violet");
+});
+
 test("the host intent puts a new room in the default mode", () => {
   assert.equal(hostIntent(DEFAULT_SETTINGS), null, "a new room is already open");
   assert.deepEqual(hostIntent({ ...DEFAULT_SETTINGS, hostMode: "queue" }), { kind: "setMode", mode: "queue" });
@@ -63,8 +73,10 @@ test("the defaults match the Rust defaults", () => {
     lastApps: [],
     theme: "system",
     accent: "violet",
+    albumAccent: true,
     motion: "system",
     textSize: "normal",
+    stageBars: "bars",
     discordPresence: false,
     discordJoin: false,
     // `Settings::default()`. A first run and a reset draw a random alien instead.

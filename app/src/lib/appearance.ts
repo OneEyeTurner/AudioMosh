@@ -17,20 +17,22 @@ export function resolveMotion(m: Motion, systemReduce: boolean): "reduce" | "ful
  * by 452 at large, where the room's one-column layout still fits. */
 export const ZOOM: Record<TextSize, number> = { normal: 1, large: 1.15 };
 
+export type RGB = [number, number, number];
+
 /** An sRGB color: `#rrggbb`, or `rgba(r, g, b, a)` drawn over `under`. */
-export function rgb(color: string, under?: [number, number, number]): [number, number, number] {
+export function rgb(color: string, under?: RGB): RGB {
   const hex = color.match(/^#([0-9a-f]{6})$/i);
-  if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)) as [number, number, number];
+  if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)) as RGB;
   const m = color.match(/^rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\s*\)$/);
   if (!m) throw new Error(`not a color: ${color}`);
   const c = [Number(m[1]), Number(m[2]), Number(m[3])];
   const a = m[4] === undefined ? 1 : Number(m[4]);
   if (a < 1 && !under) throw new Error(`a translucent color needs a background: ${color}`);
-  return c.map((v, i) => Math.round(v * a + (under ? under[i] : 0) * (1 - a))) as [number, number, number];
+  return c.map((v, i) => Math.round(v * a + (under ? under[i] : 0) * (1 - a))) as RGB;
 }
 
 /** WCAG 2 relative luminance. */
-export function luminance([r, g, b]: [number, number, number]): number {
+export function luminance([r, g, b]: RGB): number {
   const lin = (v: number) => {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
@@ -39,7 +41,36 @@ export function luminance([r, g, b]: [number, number, number]): number {
 }
 
 /** WCAG 2 contrast ratio, 1 to 21. */
-export function contrast(a: [number, number, number], b: [number, number, number]): number {
+export function contrast(a: RGB, b: RGB): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
+}
+
+/** The tokens of one theme and accent, as `app.css` and `theme.ts` write them: `--name` to a CSS
+ * color, or for `--live-soft` a gradient of two `rgba()` stops. */
+export type Tokens = Record<string, string>;
+
+/** The WCAG AA rules every theme and accent must meet, the same for the colors in `app.css` and
+ * the ones `theme.ts` draws from album art. `at` names the combination for the messages. Returns
+ * one line for each failed rule, so an empty list passes. `t` holds every token of the theme. */
+export function contrastFails(at: string, t: Tokens): string[] {
+  const fails: string[] = [];
+  const need = (what: string, fg: RGB, bg: RGB, min: number) => {
+    const r = contrast(fg, bg);
+    if (r < min) fails.push(`${at} ${what}: ${r.toFixed(2)} < ${min}`);
+  };
+  const c = (k: string) => rgb(t[k]);
+  // Each stop of the soft gradient that marks the stage, a live share and you, over a card.
+  const soft = [...t["--live-soft"].matchAll(/rgba\([^)]+\)/g)].map((m) => rgb(m[0], c("--surface")));
+  if (soft.length !== 2) return [`${at} --live-soft has ${soft.length} stops, not 2`];
+  const grounds = { bg: c("--bg"), surface: c("--surface"), "surface-2": c("--surface-2"), "live-soft": soft[0], "live-soft end": soft[1] };
+  for (const [name, bg] of Object.entries(grounds)) {
+    for (const k of ["--text", "--muted", "--accent-text", "--red-text", "--green-text"]) need(`${k} on ${name}`, c(k), bg, 4.5);
+    need(`--focus on ${name}`, c("--focus"), bg, 3);
+  }
+  // Buttons and selected choices draw white text on these.
+  for (const k of ["--accent-strong", "--accent-deep", "--red-strong"]) need(`white on ${k}`, [255, 255, 255], c(k), 4.5);
+  for (const k of ["--surface", "--bg"]) need(`--amber-text on --amber-bg over ${k}`, c("--amber-text"), rgb(t["--amber-bg"], c(k)), 4.5);
+  need("--accent border on --surface", c("--accent"), c("--surface"), 3);
+  return fails;
 }

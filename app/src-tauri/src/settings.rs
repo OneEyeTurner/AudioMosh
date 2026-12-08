@@ -64,6 +64,17 @@ pub enum TextSize {
     Large,
 }
 
+/// How the stage card draws its seven bars. This device's choice only, so it never goes on the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarStyle {
+    #[default]
+    Bars,
+    Mirror,
+    Peaks,
+    Wave,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -83,8 +94,13 @@ pub struct Settings {
     pub last_apps: Vec<String>,
     pub theme: Theme,
     pub accent: Accent,
+    /// Album art: the accent follows the cover of the song on stage, and shows violet while the
+    /// stage has none. A field of its own, not an `Accent`, so older builds still read `accent`.
+    pub album_accent: bool,
     pub motion: Motion,
     pub text_size: TextSize,
+    /// How the stage card draws its bars.
+    pub stage_bars: BarStyle,
     /// Whether Discord shows AudioMosh on the user's profile while they are in a room.
     pub discord_presence: bool,
     /// Whether a host lets Discord friends ask to join, through an ask-first invite. Only while
@@ -120,8 +136,10 @@ impl Default for Settings {
             last_apps: Vec::new(),
             theme: Theme::default(),
             accent: Accent::default(),
+            album_accent: true,
             motion: Motion::default(),
             text_size: TextSize::default(),
+            stage_bars: BarStyle::default(),
             discord_presence: false,
             discord_join: false,
             avatar: Avatar::default(),
@@ -246,6 +264,7 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
             .collect(),
         _ => d.last_apps,
     };
+    let accent = field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent);
     let settings = Settings {
         name: field(&obj, "name", |n: &String| name_ok(n.trim()))
             .map(|n| n.trim().to_owned())
@@ -257,9 +276,14 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         remember_share,
         last_apps,
         theme: field(&obj, "theme", |_: &Theme| true).unwrap_or(d.theme),
-        accent: field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent),
+        accent,
+        // Older builds never write this field. A file left on their default, violet, follows the
+        // album; one with a color its owner chose keeps it.
+        album_accent: field(&obj, "albumAccent", |_: &bool| true)
+            .unwrap_or(accent == Accent::Violet),
         motion: field(&obj, "motion", |_: &Motion| true).unwrap_or(d.motion),
         text_size: field(&obj, "textSize", |_: &TextSize| true).unwrap_or(d.text_size),
+        stage_bars: field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars),
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
@@ -521,8 +545,10 @@ mod tests {
             last_apps: vec!["Spotify".into(), "Firefox".into()],
             theme: Theme::Light,
             accent: Accent::Teal,
+            album_accent: false,
             motion: Motion::Reduce,
             text_size: TextSize::Large,
+            stage_bars: BarStyle::Wave,
             discord_presence: true,
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
@@ -681,8 +707,10 @@ mod tests {
             "rememberShare": "yes",
             "theme": "sepia",
             "accent": 7,
+            "albumAccent": "yes",
             "motion": null,
             "textSize": "huge",
+            "stageBars": "confetti",
             "discordPresence": "on",
             "discordJoin": 1,
             "updateChannel": "nightly",
@@ -700,6 +728,54 @@ mod tests {
         assert_eq!((s.volume, s.turn_sec), (100, 10));
         s = parse(r#"{"volume": 0, "turnSec": 3600}"#).unwrap();
         assert_eq!((s.volume, s.turn_sec), (0, 3600));
+    }
+
+    #[test]
+    fn album_art_is_on_for_new_files_and_files_left_on_violet() {
+        let fresh = Settings::fresh(DRAWN);
+        assert_eq!((fresh.album_accent, fresh.accent), (true, Accent::Violet));
+        // Every file an older build wrote lacks the field: violet, its default, follows the album,
+        // and a color its owner chose stays.
+        let s = parse(r#"{"accent":"violet"}"#).unwrap();
+        assert_eq!((s.album_accent, s.accent), (true, Accent::Violet));
+        let s = parse(r#"{"accent":"rose"}"#).unwrap();
+        assert_eq!((s.album_accent, s.accent), (false, Accent::Rose));
+        // A saved choice wins, and keeps the color an older build shows.
+        let s = parse(r#"{"albumAccent":true,"accent":"rose"}"#).unwrap();
+        assert_eq!((s.album_accent, s.accent), (true, Accent::Rose));
+        let s = parse(r#"{"albumAccent":false,"accent":"violet"}"#).unwrap();
+        assert_eq!((s.album_accent, s.accent), (false, Accent::Violet));
+        // A wrong type falls back alone, the way a missing field does.
+        let s = parse(r#"{"albumAccent":"yes","accent":"rose","volume":50}"#).unwrap();
+        assert_eq!(
+            (s.album_accent, s.accent, s.volume),
+            (false, Accent::Rose, 50)
+        );
+        assert!(parse(r#"{"albumAccent":1}"#).unwrap().album_accent);
+    }
+
+    #[test]
+    fn each_bar_style_loads_by_name_and_a_bad_one_takes_the_default_alone() {
+        assert_eq!(Settings::fresh(DRAWN).stage_bars, BarStyle::Bars);
+        for (name, style) in [
+            ("bars", BarStyle::Bars),
+            ("mirror", BarStyle::Mirror),
+            ("peaks", BarStyle::Peaks),
+            ("wave", BarStyle::Wave),
+        ] {
+            let text = format!(r#"{{"stageBars":"{name}","accent":"rose"}}"#);
+            let s = parse(&text).unwrap();
+            assert_eq!((s.stage_bars, s.accent), (style, Accent::Rose), "{name}");
+        }
+        let s = parse(r#"{"stageBars":"Wave ","accent":"rose","volume":50}"#).unwrap();
+        assert_eq!(
+            (s.stage_bars, s.accent, s.volume),
+            (BarStyle::Bars, Accent::Rose, 50)
+        );
+        assert_eq!(
+            parse(r#"{"stageBars":4}"#).unwrap().stage_bars,
+            BarStyle::Bars
+        );
     }
 
     #[test]

@@ -11,8 +11,10 @@
   ],
   "theme": "light",
   "accent": "teal",
+  "albumAccent": false,
   "motion": "reduce",
   "textSize": "large",
+  "stageBars": "wave",
   "discordPresence": true,
   "discordJoin": true,
   "avatar": {
