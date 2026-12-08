@@ -39,11 +39,13 @@
   </div>
   {#if store.handoffExplain}
     <div class="explain" role="note" data-testid="handoff-explain">
-      <p>
-        While someone else is on stage, AudioMosh pauses the player of the app you share, or mutes the app, so its sound does not clash with
-        the stage. It comes back when your share is on stage again, and when you stop sharing or leave. With Pause, a paused player also starts
-        when someone picks your app share for the stage. Change this for each share below.
-      </p>
+      <p><strong>No clashing with the stage</strong></p>
+      <ul>
+        <li>When a friend or your queued track is on stage, AudioMosh pauses your player or mutes the app.</li>
+        <li>It comes back when your share is on stage again, when the stage is empty, or when you stop sharing or leave.</li>
+        <li>With <strong>Pause</strong>, your player also starts when someone puts your app share on stage.</li>
+      </ul>
+      <p>Change this for each share below.</p>
       <button class="btn btn-sm" data-testid="handoff-explain-ok" onclick={() => store.dismissHandoffExplain()}>Got it</button>
     </div>
   {/if}
@@ -141,4 +143,5 @@
     display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px;
     border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--live-soft); font-size: 13px;
   }
+  .explain ul { display: flex; flex-direction: column; gap: 4px; padding-left: 18px; list-style: disc; }
 </style>
