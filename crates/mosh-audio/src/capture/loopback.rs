@@ -74,7 +74,8 @@ pub fn roots(selected: &[u32], parents: &HashMap<u32, u32>, own_pid: u32) -> Vec
 }
 
 /// The index in `roots` of the captured tree that process `pid` belongs to: its own, or that of
-/// its nearest ancestor among them.
+/// its nearest ancestor among them. As in [`roots`], the walk stops at a parent that has exited,
+/// and a reused pid can tie a process to a tree it never belonged to.
 pub fn root_of(pid: u32, roots: &[u32], parents: &HashMap<u32, u32>) -> Option<usize> {
     std::iter::successors(Some(pid), |p| parents.get(p).copied())
         .take(parents.len() + 1)
@@ -106,10 +107,11 @@ impl Default for SessionVolume {
 /// The left and right gains that undo the session volume of one captured process tree, from the
 /// volumes of its sessions. Windows scales each stream by its session's master and channel levels
 /// before process loopback hears it. Only the sessions that play count, or all of them while none
-/// plays. A muted session adds nothing, so only the others count, and with every one muted the
-/// capture is silent. Sessions of one tree at different levels share one capture, so each side
-/// undoes the loudest of them: none is boosted past its own level. With no session known the
-/// gains are 1.
+/// plays. Then no gain goes past 1: an app with only idle sessions here may play on another device
+/// at its own level, and a blind boost would clip it. A muted session adds nothing, so only the
+/// others count, and with every one muted the capture is silent. Sessions of one tree at different
+/// levels share one capture, so each side undoes the loudest of them: none is boosted past its own
+/// level. With no session known the gains are 1.
 pub fn undo_sessions(sessions: &[SessionVolume]) -> [f32; 2] {
     let playing = sessions.iter().any(|s| s.active);
     let (mut any, mut loudest) = (false, None::<[f32; 2]>);
@@ -126,7 +128,8 @@ pub fn undo_sessions(sessions: &[SessionVolume]) -> [f32; 2] {
         });
     }
     match loudest {
-        Some([l, r]) => [gain::undo(l), gain::undo(r)],
+        Some([l, r]) if playing => [gain::undo(l), gain::undo(r)],
+        Some([l, r]) => [gain::undo(l).min(1.0), gain::undo(r).min(1.0)],
         None if any => [0.0, 0.0],
         None => [1.0, 1.0],
     }
@@ -462,6 +465,17 @@ mod tests {
         let playing = level(0.25, 1.0, 1.0, false);
         assert_eq!(undo_sessions(&[idle, playing]), [4.0, 4.0]);
         assert_eq!(undo_sessions(&[idle]), [1.0, 1.0]);
+        // Idle here at 0.25, perhaps playing on another device: no blind boost.
+        let quiet_idle = SessionVolume {
+            active: false,
+            ..playing
+        };
+        assert_eq!(undo_sessions(&[quiet_idle]), [1.0, 1.0]);
+        let low_idle = SessionVolume {
+            active: false,
+            ..level(0.0005, 1.0, 1.0, false)
+        };
+        assert_eq!(undo_sessions(&[low_idle]), [0.0, 0.0], "under the floor");
         let muted_idle = SessionVolume { mute: true, ..idle };
         assert_eq!(undo_sessions(&[muted_idle]), [0.0, 0.0]);
     }

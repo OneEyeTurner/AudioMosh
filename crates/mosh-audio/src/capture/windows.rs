@@ -399,7 +399,10 @@ fn rescan(
         if fresh.is_empty() {
             return Ok(());
         }
-        let parents = parents().unwrap_or_default();
+        // Without the process tree every session would look foreign: try them again next time.
+        let Ok(parents) = parents() else {
+            return Ok(());
+        };
         for (id, control, control2) in fresh {
             let root = match control2.GetProcessId() {
                 Ok(pid) if control2.IsSystemSoundsSession() != S_OK => {
@@ -427,9 +430,48 @@ fn rescan(
     Ok(())
 }
 
+/// Keeps `output` at the default output device's id and session manager, or None while there is
+/// none. Returns whether it changed.
+fn follow_default(
+    enumerator: &IMMDeviceEnumerator,
+    output: &mut Option<(String, IAudioSessionManager2)>,
+) -> windows::core::Result<bool> {
+    // SAFETY: COM is initialized on this thread, each method is called on an interface it
+    // returned, and GetId's string is ours to free.
+    unsafe {
+        let device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+            Ok(device) => device,
+            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => {
+                return Ok(output.take().is_some());
+            }
+            Err(e) => return Err(e),
+        };
+        let id = take_string(device.GetId()?);
+        if output.as_ref().is_some_and(|(was, _)| *was == id) {
+            return Ok(false);
+        }
+        *output = Some((id, device.Activate(CLSCTX_ALL, None)?));
+        Ok(true)
+    }
+}
+
+/// Puts every gain back to 1 when the watch ends, however it ends, so no stale boost or silence
+/// outlives it.
+struct Unity<'a>(&'a [Arc<Gains<2>>]);
+
+impl Drop for Unity<'_> {
+    fn drop(&mut self) {
+        for g in self.0 {
+            g.store(&[1.0, 1.0]);
+        }
+    }
+}
+
 /// Keeps `gains[i]` at the gains that undo the session volume of the tree of `roots[i]` until
-/// `stop`, rescanning on a timer and recomputing whenever a session wakes it. Sends on `ready`
-/// once the gains are first set. On an error the gains stay as they are.
+/// `stop`. It rescans the default output's sessions every [`RESCAN`], following the default
+/// device when it changes, and recomputes whenever a session wakes it. Sends on `ready` once the
+/// gains are first set. While the sessions cannot be read, such as while the device changes, the
+/// gains are 1 and the next rescan tries again.
 fn watch_sessions(
     roots: &[u32],
     gains: &[Arc<Gains<2>>],
@@ -437,17 +479,33 @@ fn watch_sessions(
     stop: &AtomicBool,
     ready: mpsc::Sender<()>,
 ) -> Result<(), CaptureError> {
-    let com = Com::init()?;
-    let Some(manager) = session_manager(&com)? else {
-        return Ok(());
-    };
+    let _unity = Unity(gains);
+    let _com = Com::init()?;
+    // SAFETY: `_com` has COM initialized on this thread.
+    let enumerator: IMMDeviceEnumerator =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None::<&IUnknown>, CLSCTX_ALL) }
+            .map_err(step("create the device enumerator"))?;
     let (tx, rx) = wake;
     let (mut watched, mut ignored, mut volumes) = (Vec::new(), HashSet::new(), Vec::new());
-    let (mut ready, mut due) = (Some(ready), true);
+    let (mut ready, mut output, mut last_scan) = (Some(ready), None, None::<Instant>);
     while !stop.load(Ordering::Relaxed) {
-        if due {
-            rescan(&manager, roots, &tx, &mut watched, &mut ignored)
-                .map_err(step("watch the sessions"))?;
+        if last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
+            last_scan = Some(Instant::now());
+            let scanned = follow_default(&enumerator, &mut output).and_then(|changed| {
+                if changed {
+                    watched.clear();
+                    ignored.clear();
+                }
+                match &output {
+                    Some((_, manager)) => rescan(manager, roots, &tx, &mut watched, &mut ignored),
+                    None => Ok(()),
+                }
+            });
+            if scanned.is_err() {
+                output = None;
+                watched.clear();
+                ignored.clear();
+            }
         }
         for (i, g) in gains.iter().enumerate() {
             volumes.clear();
@@ -462,13 +520,11 @@ fn watch_sessions(
         if let Some(ready) = ready.take() {
             let _ = ready.send(());
         }
-        due = match rx.recv_timeout(RESCAN) {
-            Ok(()) => {
-                while rx.try_recv().is_ok() {}
-                false
-            }
-            Err(_) => true,
-        };
+        // A session's wake recomputes the gains, and never holds off the next rescan.
+        let wait = last_scan.map_or(Duration::ZERO, |t| RESCAN.saturating_sub(t.elapsed()));
+        if rx.recv_timeout(wait).is_ok() {
+            while rx.try_recv().is_ok() {}
+        }
     }
     Ok(())
 }
@@ -797,6 +853,9 @@ fn run(
     }
     let (watch_stop, (wake, woken)) = (AtomicBool::new(false), mpsc::channel());
     std::thread::scope(|s| {
+        // Stops the watch when this closure ends, a panic in `capture` included, so the scope
+        // never waits on it forever.
+        let _stop_watch = StopWatch(&watch_stop, wake.clone());
         if !roots.is_empty() {
             let (set, first) = mpsc::channel();
             let (roots, gains, watch_stop, wake) = (&roots, &gains, &watch_stop, wake.clone());
@@ -806,10 +865,18 @@ fn run(
         }
         let _ = ready.send(Ok(()));
         capture(&mut clients, &mut ring, dropped, stop);
-        watch_stop.store(true, Ordering::Relaxed);
-        let _ = wake.send(());
     });
     Ok(())
+}
+
+/// Sets the watch's stop flag and wakes it, on drop.
+struct StopWatch<'a>(&'a AtomicBool, mpsc::Sender<()>);
+
+impl Drop for StopWatch<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        let _ = self.1.send(());
+    }
 }
 
 pub struct Handle {
@@ -940,6 +1007,13 @@ mod tests {
                 let was = (
                     simple.GetMasterVolume().unwrap(),
                     simple.GetMute().unwrap().as_bool(),
+                );
+                // A Ctrl-C skips the drop, and Windows keeps the level for the program's next
+                // sessions, so say what to put back in the Volume Mixer.
+                println!(
+                    "pid {pid} played at session volume {:.2}{} before the test",
+                    was.0,
+                    if was.1 { ", muted" } else { "" }
                 );
                 SessionLevel { simple, was }
             }
