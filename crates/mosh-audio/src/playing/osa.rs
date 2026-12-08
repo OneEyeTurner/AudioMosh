@@ -105,7 +105,7 @@ pub fn parse_now(out: &str, p: &'static Player) -> Option<Found> {
     };
     let mut song = found(meta, paused)?;
     song.art = if p.art_url {
-        art_ref(art).filter(|a| matches!(a, ArtRef::Https(_)))
+        art_ref(art.to_owned()).filter(|a| matches!(a, ArtRef::Https(_)))
     } else {
         (art.trim().parse::<u32>().unwrap_or(0) > 0).then_some(ArtRef::AppleScript(p.bundle))
     };

@@ -46,11 +46,14 @@
     await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " current=" + current + " note=" + q("queue-open-note")?.textContent.trim());
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots f-turn
-    const toast = await wait("spotlight-toast", 30000);
+    const SPOT = '[data-testid="toast"][data-kind="spotlight"]';
+    let toast = null;
+    for (let i = 0; i < 300 && !(toast = document.querySelector(SPOT)); i++) await sleep(100);
+    if (!toast) throw new Error("timeout waiting for the spotlight toast");
     // The shot waits for the toast's fade-in to end.
     await Promise.all(toast.getAnimations().map((a) => a.finished));
     const button = toast.querySelector('[data-testid="toast-action"]');
-    const count = () => document.querySelectorAll('[data-testid="spotlight-toast"]').length;
+    const count = () => document.querySelectorAll(SPOT).length;
     await report("SPOTLIGHT stage=" + (await stageOf()) + " role=" + toast.getAttribute("role") +
       " text=" + toast.querySelector(".text").textContent.trim() + " button=" + button.getAttribute("aria-label") +
       " focus=" + toast.contains(document.activeElement) + " count=" + count());

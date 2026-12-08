@@ -82,6 +82,9 @@ pub struct Common {
     /// and art. Off by default.
     #[arg(long)]
     pub show_playing: bool,
+    /// Favorite each song that goes on stage, once, so the host tells its owner. Saves nothing.
+    #[arg(long)]
+    pub love: bool,
     /// An audio file, or an http(s) link that this machine downloads first, to add to the room's
     /// queue once joined. Repeatable, played in order. The queue plays when the host runs
     /// `--mode queue`, or in Open mode while your own queue holds the stage (`--play-queue`).
@@ -465,6 +468,12 @@ mod tests {
         };
         assert_eq!(ticket, "mosh2abc");
         assert_eq!(common.output, OutputSpec::Device(None));
+        assert!(!common.love);
+        let c = Cli::try_parse_from(["mosh", "join", "mosh2abc", "--love"]).unwrap();
+        let Cmd::Join { common, .. } = c.cmd else {
+            panic!()
+        };
+        assert!(common.love);
         assert!(Cli::try_parse_from(["mosh", "join"]).is_err());
         assert!(Cli::try_parse_from(["mosh", "host", "--relays", "x"]).is_err());
         assert!(Cli::try_parse_from(["mosh", "host", "--publish", "tone:x"]).is_err());

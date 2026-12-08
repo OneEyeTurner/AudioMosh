@@ -6,7 +6,7 @@ import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./ut
 import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
-import { hostChangedText, iso } from "./notice";
+import { hostChangedText, iso, lovedText } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { respeed, type PlayMark } from "./effects";
 import type { RecentRoom } from "./recent";
@@ -16,7 +16,7 @@ import { matchingKeys, stageSong, type FavoriteView, type StageSong } from "./fa
  * when the toast renders, so the name follows the room. */
 export interface ToastAction { label: string; aria: () => string; run: () => void }
 /** "spotlight": the stage is free in Open mode, with a button to take it. */
-export interface Toast { id: number; text: string; kind: "error" | "info" | "spotlight"; action?: ToastAction }
+export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight"; action?: ToastAction }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
 export type ShareState = "live" | "stopped" | "ended";
 export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
@@ -124,6 +124,8 @@ class RoomStore {
 
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
+  /** Where Settings opened: at the alien maker from the lobby, or at the top from a gear. */
+  settingsAt = $state<"alien" | null>(null);
 
   /** Files are being dragged over the window. */
   dragging = $state(false);
@@ -211,6 +213,9 @@ class RoomStore {
       },
       knocking: (device) => {
         if (this.phase === "connecting") this.knocking = device;
+      },
+      loved: (e) => {
+        if (this.phase === "room") this.toast(lovedText(e), "love");
       },
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
       handoff: (e) => {

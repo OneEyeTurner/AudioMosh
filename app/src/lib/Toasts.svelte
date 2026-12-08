@@ -5,8 +5,8 @@
 
 <div class="toasts" aria-live="polite" aria-atomic="false">
   {#each store.toasts as t (t.id)}
-    <div class="toast card" class:error={t.kind === "error"} class:spotlight={t.kind === "spotlight"} data-testid={t.kind === "spotlight" ? "spotlight-toast" : "toast"} role={t.kind === "error" ? "alert" : "status"}>
-      <Icon name={t.kind === "error" ? "warning" : t.kind === "spotlight" ? "stage" : "check"} />
+    <div class="toast card" class:error={t.kind === "error"} class:love={t.kind === "love"} class:spotlight={t.kind === "spotlight"} data-testid="toast" data-kind={t.kind} role={t.kind === "error" ? "alert" : "status"}>
+      <Icon name={t.kind === "error" ? "warning" : t.kind === "love" ? "heart" : t.kind === "spotlight" ? "stage" : "check"} />
       <span class="text"><bdi>{t.text}</bdi></span>
       {#if t.action}
         {@const action = t.action}
@@ -31,6 +31,7 @@
   .toast.spotlight > :global(svg) { color: var(--accent); margin-top: 0; }
   .toast.spotlight .text { font-weight: 600; padding-top: 0; }
   .toast.error > :global(svg) { color: var(--red-text); }
+  .toast.love > :global(svg) { color: var(--red-text); fill: currentColor; }
   .text { flex: 1; overflow-wrap: anywhere; padding-top: 1px; }
   @keyframes in { from { transform: translateY(8px); opacity: 0; } }
   .toast > :global(svg) { margin-top: 2px; flex: none; }

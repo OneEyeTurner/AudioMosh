@@ -1,4 +1,5 @@
-// The app hosts a room and shares a 523 Hz tone. A `mosh join` peer records it.
+// The app hosts a room and shares a 523 Hz tone. A `mosh join` peer records it. Then the app shows the
+// room in Solo, Mix, Elected and Queue for verify.sh's screenshots.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
@@ -21,6 +22,58 @@
       await click("move-close");
       await report("MOVED notice=" + !!q("move-notice") + " seen=" + localStorage.getItem("mosh.devMovedSeen"));
     }
+    const shown = async (line) => { await report(line); await sleep(2500); };
+    // An alien's SVG without its ids, so two drawings of one alien compare equal.
+    const norm = (svg) => svg.innerHTML.replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
+    // The aliens' steps report what failed and go on, so a broken maker costs its own checks only,
+    // not the room and the sound after them.
+    let myAlien = null;
+    try {
+      // The alien maker, opened from the lobby's alien. Each step and swatch saves at once. A run
+      // starts on a first run, so the alien is random: the head must move on from where it was.
+      await click("lobby-alien");
+      await wait("avatar-maker", 10000);
+      const before = q("avatar-head-value").dataset.value;
+      await click("avatar-head-next");
+      await click("avatar-look-next");
+      await click("avatar-skin-orchid");
+      const after = q("avatar-head-value").dataset.value;
+      let saved = null;
+      for (let i = 0; i < 50 && !(saved?.head === after && saved?.skin === "orchid"); i++) {
+        await sleep(100);
+        saved = (await invoke("get_settings")).settings.avatar;
+      }
+      await shown("MAKER stepped=" + (!!after && after !== before) + " saved=" + (saved?.head === after && saved?.skin === "orchid") + " focus=" + document.activeElement?.dataset.testid);
+      // Eight aliens side by side: the preview after each Randomize, copied with its ids renamed.
+      const copies = [];
+      for (let i = 0; i < 8; i++) {
+        await click("avatar-randomize");
+        await sleep(250);
+        const c = q("avatar-preview").querySelector("svg").cloneNode(true);
+        for (const el of c.querySelectorAll("[id]")) {
+          const id = el.id + "-copy" + i;
+          for (const r of c.querySelectorAll(`[clip-path="url(#${el.id})"]`)) r.setAttribute("clip-path", `url(#${id})`);
+          el.id = id;
+        }
+        c.setAttribute("class", c.getAttribute("class").replace(/mood-\w+/, "mood-idle"));
+        c.setAttribute("width", "132"); c.setAttribute("height", "132");
+        copies.push(c);
+      }
+      await sleep(1500);
+      myAlien = norm(q("avatar-preview").querySelector("svg"));
+      saved = (await invoke("get_settings")).settings.avatar;
+      await report("ALIEN " + ["head", "eyes", "look", "mouth", "top", "extra", "skin", "backdrop"].map((f) => saved[f]).join("/"));
+      await click("settings-close");
+      const strip = document.createElement("div");
+      strip.style.cssText = "position:fixed;inset:0;z-index:99999;display:grid;grid-template-columns:repeat(4,132px);place-content:center;gap:28px;background:#0b0d12";
+      strip.append(...copies);
+      document.body.append(strip);
+      await shown("ALIENS " + copies.length + " focus=" + document.activeElement?.dataset.testid);
+      strip.remove();
+    } catch (e) {
+      await report("MAKER_FAIL " + String(e?.message ?? e));
+      if (q("settings-close")) await click("settings-close");
+    }
     await type("name-input", "ada");
     await click("host-button");
     await wait("copy-invite", 30000);
@@ -41,12 +94,73 @@
     knock.click();
     await wait("member-1", 30000);
     await report("GUEST_JOINED");
+    // The member list draws the app's alien as the maker did, and the CLI guest's default alien.
+    const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
+    const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
+    try {
+      await report("ROOM_ALIENS mine=" + (norm(drawn(0)) === myAlien) + " guest=" + colours(drawn(1)));
+    } catch (e) { await report("ROOM_ALIENS_FAIL " + String(e?.message ?? e)); }
     await sleep(5000);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, tx: st.packetsSent, underruns: st.underruns }));
     await report("READY");
+    // verify.sh screenshots the window after READY and after each line below; `shown` waits for that.
+    await sleep(2500);
+    // The room in each listen and room mode, for the proof gallery. The guest shares a tone (1:0) and
+    // queued one track. Its recording listens solo to the app's tone, so none of this changes it.
+    const owner = () => q("stage-owner")?.textContent.trim() ?? "";
+    async function onStage(name) {
+      for (let i = 0; i < 100 && !owner().includes(name); i++) await sleep(100);
+      if (!owner().includes(name)) throw new Error(`timeout waiting for ${name} on stage, it reads "${owner()}"`);
+    }
+    // A zoom narrows the page into the 2-column and 1-column layouts, whatever the window's width.
+    const zoom = async (value) => { await invoke("plugin:webview|set_webview_zoom", { label: "main", value }); await sleep(500); };
+    const full = innerWidth;
+    // The narrow layouts move "Your audio" and "In the room" below the fold. Scroll the page to the
+    // panel that holds the element given, and report whether that element is drawn there whole.
+    const panel = async (id) => {
+      const aside = q(id).closest("aside");
+      aside.scrollIntoView({ block: "start" });
+      // scrollIntoView also scrolls every box around the page's own scroll box, which the app never
+      // does, and that pushes the header off screen. Put those back.
+      let box = aside.parentElement;
+      while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+      for (let el = box?.parentElement; el; el = el.parentElement) el.scrollTop = 0;
+      await sleep(300);
+      // Drawn, not just inside the window: the header and the status bar cover the page's edges.
+      const r = q(id).getBoundingClientRect(), x = (r.left + r.right) / 2;
+      const hit = (y) => q(id).contains(document.elementFromPoint(x, y));
+      return hit(r.top + 2) && hit(r.bottom - 2);
+    };
+    await click("solo-1-0");
+    await shown("SOLO width=" + innerWidth);
+    await zoom(full / 860);
+    await shown("SOLO_2COL width=" + innerWidth);
+    await shown("SOLO_2COL_AUDIO seen=" + (await panel("my-share-0")));
+    for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
+    await zoom(full / 640);
+    await shown("SOLO_1COL width=" + innerWidth);
+    await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0")));
+    await shown("SOLO_1COL_ROOM seen=" + (await panel("member-0")));
+    for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
+    await zoom(1);
+    await click("listen-mix");
+    await shown("MIX volumes=" + document.querySelectorAll('[data-testid^="volume-"]').length);
+    await click("listen-stage");
+    // The host's vote moves the stage to the guest's tone, then back to its own.
+    await click("mode-elected");
+    await click("vote-1-0");
+    await onStage("guest");
+    await shown("ELECTED_OTHER owner=" + owner());
+    await click("vote-0-0");
+    await onStage("ada");
+    await shown("ELECTED_ME owner=" + owner());
+    // The guest's track is the only one queued, so it takes the stage.
+    await click("mode-queue");
+    await onStage("guest");
+    await shown("QUEUE_OTHER owner=" + owner());
     // stay until the peer's recording ends, so the app is still sending while it records
-    for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
+    for (let i = 0; i < 600 && q("member-1"); i++) await sleep(100);
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

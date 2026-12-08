@@ -1,8 +1,8 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import type { MemberView, SourceView } from "./api";
-  import { QUEUE_SOURCE, hueOf, initials } from "./util";
-  import { vars } from "./actions";
+  import { QUEUE_SOURCE } from "./util";
+  import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import SourceRow from "./SourceRow.svelte";
 
@@ -26,7 +26,7 @@
       {@const queueRow = m.idx === v.me ? myQueueRow(m) : null}
       <li class="member" data-testid={`member-${m.idx}`}>
         <div class="head">
-          <span class="avatar" title={m.peerShort} use:vars={{ "--hue": String(hueOf(m.peerShort)) }}><bdi>{initials(m.name)}</bdi></span>
+          <span class="avatar" title={m.peerShort}><Avatar avatar={m.avatar} size={32} seed={m.idx} /></span>
           <span class="name trunc"><bdi>{m.name}</bdi></span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
@@ -65,11 +65,7 @@
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .head { display: flex; align-items: center; gap: 8px; }
   .name { font-weight: 600; flex: 1; }
-  .avatar {
-    flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%;
-    font-size: 12px; font-weight: 700; color: #fff; letter-spacing: 0.02em;
-    background: linear-gradient(135deg, hsl(var(--hue) 62% 40%), hsl(calc(var(--hue) + 45) 62% 28%));
-  }
+  .avatar { flex: none; display: grid; width: 32px; height: 32px; }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
   .confirm span { flex: 1; min-width: 100px; }
   .sources { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
