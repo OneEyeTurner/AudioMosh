@@ -1086,7 +1086,9 @@ const ownMe = (extra = {}) => ({ branch: "mine", files: ["c.rs"], base: "a".repe
 test("own parent: the advice says wait and restart from main, with no stacking commands", () => {
   const parent = mk(5, { files: ["p.rs"], body: "" });
   const rep = run(raw([parent], { me: ownMe({ parent: 5 }) })).report;
-  assert.equal(rep.advice, "#5 is your own open PR, and you can push only your own branch: wait until #5 merges, then restart your branch from main and open the next PR");
+  assert.equal(rep.advice, "#5 is your own open PR, and you can push only b5: wait until #5 merges, then restart b5 from main, move this branch's new commits onto it, and open the next PR");
+  // A detached HEAD on top of an own PR waits too.
+  assert.match(run(raw([parent], { me: ownMe({ parent: 5, branch: null }) })).report.advice, /^#5 is your own open PR/);
   assert.deepEqual(rep.actions, []);
   // A parent from another session still stacks.
   assert.match(run(raw([parent], { me: ownMe({ parent: 5, pushed: [] }) })).report.advice, /^stacked on #5: open your PR with base b5;/);
@@ -1112,7 +1114,7 @@ test("a branch with no PR waits while this clone's own PR is open: no stack on a
   const mine = cand(60);
   const other = cand(61);
   const rep = noPr(CODE, [mine, other], { pushed: ["b60"] });
-  assert.match(rep.advice, /^#60 is your own open PR, and you can push only your own branch: wait until #60 merges/);
+  assert.match(rep.advice, /^#60 is your own open PR, and you can push only b60: wait until #60 merges, then restart b60 from main/);
   assert.ok(!rep.actions.some((a) => /^stack on/.test(a.title)));
   assert.ok(!rep.overlaps.some((o) => o.pr === 60));
   // With no own PR open, another session's PR is a stack target again.

@@ -373,7 +373,7 @@ function analyze(board) {
   // A PR from a branch this clone pushed is mine: a cloud session can push only its own branch, so while it is open,
   // a branch with no PR can neither stack on it nor open a second PR.
   const own = (p) => !!p && !p.fork && p.branch !== me.branch && me.pushed.includes(p.branch);
-  const ownOpen = !me.pr && me.branch ? (own(prOf(prs, me.parent)) ? prOf(prs, me.parent) : others.find(own)) || null : null;
+  const ownOpen = me.pr ? null : own(prOf(prs, me.parent)) ? prOf(prs, me.parent) : me.branch ? others.find(own) || null : null;
 
   // My own stack is no overlap: a PR on my branch, the PR my base names, and the parent git found.
   const inMyStack = (p) =>
@@ -479,7 +479,10 @@ function analyze(board) {
     const openWith = me.pr ? "" : `open your PR with base ${q(parentOpen.branch)}; `;
     advice = `stacked on #${parentOpen.number}: ${openWith}${keepOff}`;
   }
-  else if (ownOpen) advice = `#${ownOpen.number} is your own open PR, and you can push only your own branch: wait until #${ownOpen.number} merges, then restart your branch from main and open the next PR`;
+  else if (ownOpen) {
+    const b = q(ownOpen.branch);
+    advice = `#${ownOpen.number} is your own open PR, and you can push only ${b}: wait until #${ownOpen.number} merges, then restart ${b} from main, move this branch's new commits onto it, and open the next PR`;
+  }
   else if (codeWait.length) {
     const one = codeWait.length === 1;
     const names = codeWait.map((n) => `#${n}`).join(", ");
