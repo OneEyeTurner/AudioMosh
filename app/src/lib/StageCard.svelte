@@ -45,13 +45,15 @@
       void api.setStageLevels(false).catch(() => {});
     };
   });
-  const want = $derived(wantLevels(playing, reduce, visible, store.settingsOpen));
+  // A paused share may still send silence: its bars rest, as on an empty stage.
+  const sounding = $derived(playing && !paused);
+  const want = $derived(wantLevels(sounding, reduce, visible, store.settingsOpen));
   $effect(() => {
     // A page that asks again starts the bars at rest, as the backend does.
     if (!want) levels = null;
     void api.setStageLevels(want).catch(() => {});
   });
-  const heights = $derived(barHeights(playing, reduce, levels));
+  const heights = $derived(barHeights(sounding, reduce, levels));
 
   // The bars take the hue of the song's art, when it has one with some color. A string, so a new
   // song list with the same art does not run the effect again.

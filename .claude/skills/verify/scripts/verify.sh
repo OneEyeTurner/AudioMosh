@@ -457,8 +457,8 @@ run_app_shows_playing() {
   check "D the stage follows the track change" $? "$two"
   local held resumed
   held=$(grep '^E2E PAUSED' "$log"); resumed=$(grep '^E2E RESUMED' "$log")
-  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test, paused dim=true row=Second Wind · Mosh Test rowPaused=true mine=Second Wind · Mosh Test minePaused=true' <<<"$held"
-  check "D a paused song stays on the stage card and the share row, dimmed, and in Your audio, all marked Paused" $? "$held"
+  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test, paused dim=true row=Second Wind · Mosh Test rowPaused=true mine=Second Wind · Mosh Test minePaused=true bars=idle' <<<"$held"
+  check "D a paused song stays on the stage card and the share row, dimmed, and in Your audio, all marked Paused, with the stage bars at rest" $? "$held"
   grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test dim=false rowPaused=false' <<<"$resumed"
   check "D playing again shows the same song live" $? "$resumed"
   grep -q '^E2E CLEARED art=false bar=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
