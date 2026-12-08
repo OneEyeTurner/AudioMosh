@@ -1,0 +1,185 @@
+// proof-keep.cjs: prunes a checkout of the orphan branch `proof` before proof.sh publish commits it,
+// and keeps every file a PR body links, so images pasted into a PR body outlive later pushes and the merge.
+//
+//   node proof-keep.cjs <tree> <dest> <repo> <open.json> <closed.json> <failed>
+//     tree         the checkout, with the new gallery already copied to <dest>
+//     dest         the gallery being published: pr-<N>/<sha> or main/<sha>
+//     repo         owner/name, whose raw and blob URLs count as links
+//     open.json    {"<N>": "<body>"} for every open PR
+//     closed.json  {"<N>": "<body>"} for each closed PR whose folder has no KEPT yet
+//     failed       numbers, one per line, of closed PRs whose body could not be read
+//
+// Kept whole: <dest>, main's galleries that main/HISTORY and main/LATEST name, each main gallery an
+// open PR shows as its before, and every folder of an open PR other than the one publishing, which its
+// own next publish prunes. Every other folder keeps only the files PR bodies link (links() of
+// show-and-tell.cjs), up to the caps below per body, and loses the rest. A closed PR's links are read
+// once, from its body, into pr-<N>/KEPT, which later publishes read instead of asking GitHub again. A
+// closed PR that links nothing and holds nothing linked is deleted. While any closed PR's body could not
+// be read, its folder and all of main/ stay as they are. Bodies are untrusted: only links() reads them,
+// and only paths that match its strict pattern and exist in the tree are kept.
+//
+// shortcut: kept files stay on the branch for good, so it grows by up to MAX_BYTES with each merged PR
+// that links images, and every publish fetches the whole branch. Move kept files to release assets or
+// another store when the branch passes 500 MB, or a publish's fetch takes over a minute.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { links, PROOF_PATH } = require("./show-and-tell.cjs");
+
+const MAX_FILES = 24; // linked files kept per PR body
+const MAX_BYTES = 16 << 20; // bytes of linked files kept per PR body: three GIFs of up to 5 MB, plus stills
+const MAX_JSON = 32 << 20; // bytes read from open.json or closed.json
+const PR_DIR = /^pr-([1-9][0-9]{0,5})$/;
+const SHA = /^[0-9a-f]{7}$/;
+
+const isDir = (p) => {
+  try { return fs.lstatSync(p).isDirectory(); } catch { return false; }
+};
+const isFile = (p) => {
+  try { return fs.lstatSync(p).isFile(); } catch { return false; }
+};
+const list = (p) => (isDir(p) ? fs.readdirSync(p) : []);
+const readJson = (file) => {
+  const st = fs.statSync(file);
+  if (st.size > MAX_JSON) throw new Error(`${path.basename(file)} is over ${MAX_JSON} bytes`);
+  const v = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${path.basename(file)} is not an object`);
+  return v;
+};
+
+// The first of `paths` that exist, within the caps. Returns [kept, dropped].
+function capped(tree, paths, maxFiles, maxBytes) {
+  const kept = [];
+  let bytes = 0;
+  let dropped = 0;
+  for (const p of paths) {
+    const f = path.join(tree, p);
+    if (!isFile(f)) continue;
+    const size = fs.statSync(f).size;
+    if (kept.length >= maxFiles || bytes + size > maxBytes) { dropped++; continue; }
+    kept.push(p);
+    bytes += size;
+  }
+  return [kept, dropped];
+}
+
+// Deletes every file under dir/<sha>/ whose branch path is not in keep, then the folders left empty.
+function pruneFolder(tree, rel, keep) {
+  const dir = path.join(tree, rel);
+  let removed = 0;
+  for (const name of list(dir)) {
+    const p = `${rel}/${name}`;
+    const f = path.join(tree, p);
+    if (isDir(f)) {
+      for (const inner of list(f)) {
+        const q = `${p}/${inner}`;
+        if (!keep.has(q)) { fs.rmSync(path.join(tree, q), { recursive: true, force: true }); removed++; }
+      }
+      if (!list(f).length) fs.rmdirSync(f);
+    } else if (!keep.has(p)) {
+      fs.rmSync(f, { force: true });
+      removed++;
+    }
+  }
+  return removed;
+}
+
+// prune({tree, dest, repo, open, closed, failed}): see the top of the file. Returns a report of lines
+// that hold only numbers and counts.
+function prune({ tree, dest, repo, open = {}, closed = {}, failed = [], maxFiles = MAX_FILES, maxBytes = MAX_BYTES }) {
+  const report = [];
+  const destMatch = /^(?:pr-([1-9][0-9]{0,5})|main)\/([0-9a-f]{7})$/.exec(dest);
+  if (!destMatch) throw new Error("bad dest");
+  const current = destMatch[1] || null;
+  const failedSet = new Set(failed.map(String));
+
+  // Each PR folder's links: an open PR's from its body, a closed PR's from its body once, then from KEPT.
+  const prs = list(tree).map((d) => PR_DIR.exec(d)).filter(Boolean).map((m) => m[1]);
+  const keep = new Set();
+  const kept = {}; // closed PR -> its links, to write to KEPT
+  const skip = new Set(); // closed PRs whose body could not be read
+  for (const n of prs) {
+    let paths;
+    const keptFile = path.join(tree, `pr-${n}`, "KEPT");
+    if (Object.hasOwn(open, n)) paths = links(open[n], repo);
+    else if (Object.hasOwn(closed, n)) paths = links(closed[n], repo);
+    else if (isFile(keptFile)) paths = fs.readFileSync(keptFile, "utf8").split("\n").filter((p) => PROOF_PATH.test(p));
+    else { skip.add(n); continue; }
+    const [mine, dropped] = capped(tree, paths, maxFiles, maxBytes);
+    mine.forEach((p) => keep.add(p));
+    if (!Object.hasOwn(open, n)) kept[n] = mine;
+    if (mine.length || dropped) report.push(`pr-${n}: keeps ${mine.length} linked files${dropped ? `, drops ${dropped} past the cap` : ""}`);
+  }
+  for (const n of failedSet) skip.add(n);
+
+  // PR folders.
+  for (const n of prs) {
+    const rel = `pr-${n}`;
+    if (skip.has(n)) { report.push(`${rel}: body unread, left as is`); continue; }
+    if (Object.hasOwn(open, n) && n !== current) continue;
+    if (n === current) {
+      // The publishing PR: its new gallery whole, its older ones down to their linked files.
+      const own = new Set(keep);
+      for (const name of list(path.join(tree, rel))) if (`${rel}/${name}` === dest) list(path.join(tree, dest)).forEach((f) => own.add(`${dest}/${f}`));
+      pruneFolder(tree, rel, own);
+      continue;
+    }
+    // A closed PR: its linked files and KEPT, which records its body's links for good.
+    const mine = kept[n] || [];
+    pruneFolder(tree, rel, new Set([...keep, `${rel}/KEPT`]));
+    if (!list(path.join(tree, rel)).filter((f) => f !== "KEPT").length && !mine.length) {
+      fs.rmSync(path.join(tree, rel), { recursive: true, force: true });
+      report.push(`${rel}: closed, links nothing, removed`);
+    } else {
+      fs.writeFileSync(path.join(tree, rel, "KEPT"), mine.map((p) => p + "\n").join(""));
+    }
+  }
+
+  // main/: whole galleries that main or an open PR shows, linked files of the rest.
+  if (skip.size) {
+    report.push("main: left as is while a closed PR's body is unread");
+    return report;
+  }
+  const whole = new Set();
+  for (const f of ["HISTORY", "LATEST"]) {
+    const p = path.join(tree, "main", f);
+    if (isFile(p)) fs.readFileSync(p, "utf8").split("\n").filter((s) => SHA.test(s)).forEach((s) => whole.add(s));
+  }
+  if (!current) whole.add(destMatch[2]);
+  for (const n of prs) {
+    if (!Object.hasOwn(open, n)) continue;
+    for (const sha of list(path.join(tree, `pr-${n}`))) {
+      const j = path.join(tree, `pr-${n}`, sha, "proof.json");
+      if (!isFile(j)) continue;
+      try {
+        const before = JSON.parse(fs.readFileSync(j, "utf8")).before;
+        const m = typeof before === "string" && /\/main\/([0-9a-f]{7})\/$/.exec(before);
+        if (m) whole.add(m[1]);
+      } catch { /* a broken manifest names no before */ }
+    }
+  }
+  const mainKeep = new Set(keep);
+  for (const name of list(path.join(tree, "main"))) {
+    if (!isDir(path.join(tree, "main", name))) { mainKeep.add(`main/${name}`); continue; }
+    if (whole.has(name)) list(path.join(tree, "main", name)).forEach((f) => mainKeep.add(`main/${name}/${f}`));
+  }
+  pruneFolder(tree, "main", mainKeep);
+  return report;
+}
+
+function main(argv) {
+  const [tree, dest, repo, openFile, closedFile, failedFile] = argv;
+  if (!failedFile) {
+    console.error("usage: proof-keep.cjs <tree> <dest> <repo> <open.json> <closed.json> <failed>");
+    return 2;
+  }
+  const failed = fs.readFileSync(failedFile, "utf8").split("\n").filter((l) => /^[1-9][0-9]{0,5}$/.test(l));
+  const report = prune({ tree, dest, repo, open: readJson(openFile), closed: readJson(closedFile), failed });
+  for (const line of report) console.log(line);
+  return 0;
+}
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2));
+
+module.exports = { prune, MAX_FILES, MAX_BYTES };

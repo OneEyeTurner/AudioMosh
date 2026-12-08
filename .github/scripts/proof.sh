@@ -6,7 +6,8 @@
 #            main/<short sha>/, then creates or edits the PR's sticky comment. Needs GH_TOKEN.
 # The branch is always one parentless commit, force-pushed, so old galleries leave no history behind.
 # It keeps the newest gallery of each open PR, main's last 3 and those open PRs compare against, and
-# drops closed PRs' folders.
+# of every other gallery only the files a PR body links, so images pasted into a PR body outlive later
+# pushes and the merge. proof-keep.cjs does that pruning.
 # Env: PROOF_REPO (owner/name), PROOF_SHA (the PR's head commit, or main's), PROOF_PR (empty on main),
 #      PROOF_RUN (the run's URL).
 set -euo pipefail
@@ -15,6 +16,7 @@ shopt -s inherit_errexit
 
 cd "$(git rev-parse --show-toplevel)"
 P=$PWD/target/verify/proof
+KEEP=$PWD/.github/scripts/proof-keep.cjs
 BRANCH=proof
 MARK='<!-- audiomosh-proof -->'
 KEEP_MAIN=3
@@ -105,15 +107,44 @@ prepare() {
   echo "comment.md: $(wc -c <"$P/comment.md") bytes"
 }
 
-# All open PR numbers, one per line.
+# open_prs <file>: writes every open PR's body to <file>, as {"<number>": "<body>"}. Pages go through
+# files, never arguments: a page of bodies can pass the kernel's limit on one argument.
 open_prs() {
-  local page=1 got
+  local page=1 dir
+  dir=$(dirname "$1")/open
+  mkdir -p "$dir"
   while :; do
-    # A failed call must stop the publish: a short list would delete open PRs' galleries.
-    got=$(gh api "repos/$PROOF_REPO/pulls?state=open&per_page=100&page=$page" --jq '.[].number') || return 1
-    [ -n "$got" ] || break
-    echo "$got"; page=$((page + 1))
+    # A failed call must stop the publish: a short list would prune open PRs' galleries and links.
+    gh api "repos/$PROOF_REPO/pulls?state=open&per_page=100&page=$page" \
+      --jq '[.[] | {key: (.number | tostring), value: (.body // "")}] | from_entries' >"$dir/$page.json" || return 1
+    [ "$(jq length "$dir/$page.json")" -gt 0 ] || break
+    page=$((page + 1))
   done
+  jq -s 'add' "$dir"/*.json >"$1"
+}
+
+# closed_bodies <tree> <open.json> <closed.json> <failed>: the body of each closed PR that still has a
+# folder without KEPT, read once so proof-keep.cjs can record its links. A body that cannot be read
+# goes to <failed>, and its folder waits for the next publish.
+closed_bodies() {
+  local d n
+  echo '{}' >"$3"; : >"$4"
+  for d in "$1"/pr-*/; do
+    [ -d "$d" ] || continue
+    n=${d%/}; n=${n##*/pr-}
+    [[ $n =~ ^[1-9][0-9]{0,5}$ ]] || continue
+    jq -e --arg n "$n" 'has($n)' "$2" >/dev/null && continue
+    [ -e "$d/KEPT" ] && continue
+    if gh api "repos/$PROOF_REPO/pulls/$n" --jq '{(.number | tostring): (.body // "")}' >"$3.one" 2>"$3.err"; then
+      jq -s 'add' "$3" "$3.one" >"$3.new" && mv "$3.new" "$3"
+    elif grep -q 'HTTP 404' "$3.err"; then
+      # A PR that is gone links nothing.
+      jq --arg n "$n" '. + {($n): ""}' "$3" >"$3.new" && mv "$3.new" "$3"
+    else
+      echo "$n" >>"$4"
+    fi
+  done
+  rm -f -- "$3.one" "$3.err"
 }
 
 publish() {
@@ -123,10 +154,10 @@ publish() {
     head=$(gh api "repos/$PROOF_REPO/pulls/$PR" --jq .head.sha)
     [ "$head" = "$PROOF_SHA" ] || { echo "PR #$PR moved on to ${head:0:7}; not publishing $SHORT"; return 0; }
   fi
-  local open main_head work old attempt
-  open=$(open_prs) || { echo "could not list open PRs; not publishing" >&2; exit 1; }
-  main_head=$(gh api "repos/$PROOF_REPO/commits/main" --jq .sha)
+  local main_head work old attempt
   work=$(mktemp -d)
+  open_prs "$work/open.json" || { echo "could not list open PRs; not publishing" >&2; exit 1; }
+  main_head=$(gh api "repos/$PROOF_REPO/commits/main" --jq .sha)
   # Git reads the token through gh, so it never sits in a URL or the git config.
   local g=(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c user.name='github-actions[bot]'
     -c user.email='41898282+github-actions[bot]@users.noreply.github.com' -C "$work/w")
@@ -139,14 +170,7 @@ publish() {
     fi
     (
       cd "$work/w"
-      for d in pr-*/; do
-        [ -d "$d" ] || continue
-        n=${d#pr-}; n=${n%/}
-        grep -qx "$n" <<<"$open" || rm -r -f -- "$d"
-      done
-      if [ -n "$PR" ]; then
-        rm -r -f -- "pr-$PR"
-      else
+      if [ -z "$PR" ]; then
         { echo "$SHORT"; grep -vx "$SHORT" main/HISTORY 2>/dev/null || true; } | head -n "$KEEP_MAIN" >"$work/history"
         mkdir -p main; mv "$work/history" main/HISTORY
         # A main run that finishes after a newer push never takes LATEST back.
@@ -154,26 +178,19 @@ publish() {
       fi
       mkdir -p "$DEST"
       cp "$P"/* "$DEST"/
-      # Keep main's last KEEP_MAIN galleries, the one LATEST names, and each one an open PR shows as its before.
-      keep=$({
-        cat main/HISTORY main/LATEST 2>/dev/null || true
-        for j in pr-*/*/proof.json; do
-          if [ -e "$j" ]; then jq -r '.before // empty' "$j" | sed -nE 's#.*/main/([0-9a-f]{7})/$#\1#p'; fi
-        done
-      })
-      for d in main/*/; do
-        [ -d "$d" ] || continue
-        s=${d#main/}; s=${s%/}
-        grep -qx "$s" <<<"$keep" || rm -r -f -- "$d"
-      done
       cat >README.md <<EOF
 # AudioMosh proof galleries
 
 Written by the \`proof\` job of \`.github/workflows/ci.yml\`; see \`docs/releasing.md\`. Do not commit here.
 Each push replaces this branch with one commit. \`pr-<N>/<sha>/\` holds the newest gallery of each open PR,
-\`main/<sha>/\` the last $KEEP_MAIN of main and those open PRs compare against, and \`main/LATEST\` names main's newest. Each folder has \`proof.json\`.
+\`main/<sha>/\` the last $KEEP_MAIN of main and those open PRs compare against, and \`main/LATEST\` names main's newest. Each such folder has \`proof.json\`.
+Every other folder keeps only the images a PR body links, so they outlive later pushes and the merge.
+\`pr-<N>/KEPT\` lists what a closed PR's body links.
 EOF
     )
+    # The newest galleries stay whole, and of the rest only the files a PR body links.
+    closed_bodies "$work/w" "$work/open.json" "$work/closed.json" "$work/failed"
+    node "$KEEP" "$work/w" "$DEST" "$PROOF_REPO" "$work/open.json" "$work/closed.json" "$work/failed"
     "${g[@]}" add -A
     "${g[@]}" commit -q -m "proof: $DEST"
     if "${g[@]}" push -q --force-with-lease="refs/heads/$BRANCH:$old" "$GIT_URL" "HEAD:refs/heads/$BRANCH"; then
