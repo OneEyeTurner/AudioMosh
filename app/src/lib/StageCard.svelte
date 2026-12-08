@@ -3,6 +3,7 @@
   import { findMember } from "./util";
   import Icon from "./Icon.svelte";
   import StageBar from "./StageBar.svelte";
+  import { queueNote } from "./notice";
 
   const v = $derived(store.view!);
   const np = $derived(v.nowPlaying);
@@ -10,6 +11,9 @@
   const playing = $derived(store.stagePlaying);
   const mineOnStage = $derived(np?.role === "owner");
   const away = $derived(store.listen.kind === "solo");
+  // In Queue mode a live share holds the stage while the queue is empty: say so, and that a queued
+  // song takes it back.
+  const note = $derived(queueNote({ mode: v.mode.kind, onStage: np && owner ? { kind: np.kind, owner: owner.name, mine: mineOnStage } : null, queued: v.queue.length }));
   // A queued track's title is its own; only a live share has a player to show.
   const song = $derived(np?.kind === "live" ? store.songFor(np.key) : undefined);
 
@@ -41,7 +45,7 @@
         <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
       {:else}
         <p class="title idle-text">Nothing on stage</p>
-        <p class="owner muted">Share some audio, or take the stage from a member's source.</p>
+        <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
       {/if}
     </div>
     <span class="state num" class:live={playing}>
@@ -49,6 +53,7 @@
     </span>
   </div>
   {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
+  {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
   {#if mineOnStage && np?.kind === "queued" && !away}<p class="hint muted">Your queued track is on stage. You hear it with the same short delay as the rest of the room.</p>
   {:else if mineOnStage && np?.kind === "live"}<p class="hint muted">You are on stage. Your audio is not played back to you.</p>
   {:else if away && owner}<p class="hint muted">You are listening to something else. Switch to Stage to hear this.</p>{/if}
