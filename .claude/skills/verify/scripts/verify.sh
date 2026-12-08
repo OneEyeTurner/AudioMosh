@@ -289,11 +289,16 @@ PY
   local w; w=$(sed -n 's/^E2E SOLO width=\([0-9]*\).*/\1/p' "$log")
   [ "${w:-0}" -ge 1000 ] && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
   check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO(_[12]COL)? ' "$log" | tr '\n' ' ')"
-  grep -q '^E2E SOLO_2COL_AUDIO seen=true$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true$' "$log"
-  check "A the narrow shots scroll to Your audio and In the room" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
-  grep -q '^E2E ELECTED_OTHER owner=guest$' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you)$' "$log"
-  check "A in Elected the host's vote moves the stage" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
-  grep -q '^E2E QUEUE_OTHER owner=guest$' "$log"; check "A in Queue the guest's track takes the stage" $? "$(grep '^E2E QUEUE_OTHER' "$log")"
+  grep -q '^E2E SOLO_2COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true room=open$' "$log"
+  check "A the narrow shots reach Your audio, which marks the share On stage, and In the room, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
+  grep -q '^E2E SOLO width=[0-9]* note=You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\.$' "$log"
+  check "A the stage card says Solo plays only the guest's tone" $? "$(grep '^E2E SOLO ' "$log")"
+  grep -q '^E2E MIX row=true$' "$log"; check "A Mix puts the guest's volume on its source in In the room" $? "$(grep '^E2E MIX' "$log")"
+  grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none$' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
+  check "A in Elected the host's vote moves the stage, and In the room names the mode" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
+  grep -q '^E2E ELECTED_ME .* bar=true barSong=none mine=On stage note=Not played back to you$' "$log"
+  check "A Your audio marks the app's share On stage, and the stage bar leaves its label and song to Your audio" $? "$(grep '^E2E ELECTED_ME' "$log")"
+  grep -q '^E2E QUEUE_OTHER owner=guest room=queue$' "$log"; check "A in Queue the guest's track takes the stage" $? "$(grep '^E2E QUEUE_OTHER' "$log")"
   tone "A mosh join heard the app" "$OUT/a-join.wav" 523
 }
 
@@ -540,17 +545,17 @@ run_app_shows_playing() {
   grep -q '^E2E SHARED state=live' "$log"; check "D share is live in the UI" $?
   local one two
   one=$(grep '^E2E SONG1' "$log"); two=$(grep '^E2E SONG2' "$log")
-  grep -q 'title=Night Drive artist=Mosh Test art=128x128 data=true bar=mpv · Night Drive by Mosh Test' <<<"$one"
-  check "D the stage shows mpv's song, its artist and its art" $? "$one"
-  grep -q 'title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test mine=Second Wind · Mosh Test' <<<"$two"
+  grep -q 'title=Night Drive artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Night Drive · Mosh Test On stage$' <<<"$one"
+  check "D the stage shows mpv's song, its artist and its art, and Your audio marks the share On stage" $? "$one"
+  grep -q 'title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage$' <<<"$two"
   check "D the stage follows the track change" $? "$two"
   local held resumed
   held=$(grep '^E2E PAUSED' "$log"); resumed=$(grep '^E2E RESUMED' "$log")
-  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test, paused dim=true row=Second Wind · Mosh Test rowPaused=true mine=Second Wind · Mosh Test minePaused=true' <<<"$held"
-  check "D a paused song stays on the stage card and the share row, dimmed, and in Your audio, all marked Paused" $? "$held"
-  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test dim=false rowPaused=false' <<<"$resumed"
+  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=true row=Second Wind · Mosh Test rowPaused=true minePaused=true' <<<"$held"
+  check "D a paused song stays on the stage card, dimmed, and on the share row and in Your audio, all marked Paused" $? "$held"
+  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false' <<<"$resumed"
   check "D playing again shows the same song live" $? "$resumed"
-  grep -q '^E2E CLEARED art=false bar=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
+  grep -q '^E2E CLEARED art=false mine=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
   grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"

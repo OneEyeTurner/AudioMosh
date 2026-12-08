@@ -17,6 +17,8 @@
   const named = $derived(song?.title ?? np.title);
 
   const live = $derived(np.kind === "live");
+  // "Your audio" already names your own live share and what it plays.
+  const own = $derived(live && np.role === "owner");
   // The local volume changes what you hear only while you hear the stage.
   const hearing = $derived(
     np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
@@ -64,7 +66,7 @@
   {#if fxLabel}
     <span class="chip effects" data-testid="stage-effects"><Icon name="sliders" size={11} /><span aria-hidden="true">{fxLabel}</span><span class="sr-only">Effects: {effectsWords(np.effects)}</span></span>
   {/if}
-  {#if song}
+  {#if song && !own}
     <!-- The card's title is the song now, so the bar keeps the share's label beside it. -->
     <span class="song trunc muted" data-testid="stage-song"><bdi>{np.title}</bdi>{" · "}<bdi>{song.title}</bdi>{#if song.artist}<span class="sr-only">{" by "}<bdi>{song.artist}</bdi></span>{/if}{#if song.paused}<span class="sr-only">{", paused"}</span>{/if}</span>
   {/if}

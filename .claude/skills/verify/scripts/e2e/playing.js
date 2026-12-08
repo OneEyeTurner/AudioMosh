@@ -27,12 +27,12 @@
     throw new Error(`timeout waiting for a ${kind} toast`);
   }
   const song = async () =>
-    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${text("stage-song")}`;
+    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} barSong=${text("stage-song") || "none"} mine=${text("my-song-0")} ${text("my-stage-0")}`;
   // The stage card, the share's row in the room and "Your audio" while mpv holds its song paused.
   const held = async () =>
     `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
     ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
-    ` mine=${text("my-song-0")} minePaused=${!!q("my-paused-0")}`;
+    ` minePaused=${!!q("my-paused-0")}`;
   try {
     await wait("name-input");
     if (await refuseDuringDiscordShare()) return;
@@ -83,7 +83,7 @@
     await sleep(1500);
     await report("SONG1 " + (await song()));
     await waitText("stage-label", "Second Wind", 30000);
-    await report("SONG2 " + (await song()) + " mine=" + text("my-song-0"));
+    await report("SONG2 " + (await song()));
     // Second Wind is not a favorite, so its heart is empty.
     await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
     // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
@@ -102,7 +102,7 @@
     await click("settings-close");
     q("show-playing-0").click();
     await waitText("stage-label", "mpv", 10000);
-    await report("CLEARED art=" + !!q("stage-art") + " bar=" + !!q("stage-song") + " switch=" + q("show-playing-0").checked);
+    await report("CLEARED art=" + !!q("stage-art") + " mine=" + !!q("my-song-0") + " switch=" + q("show-playing-0").checked);
     // The guest prints the cleared song before verify.sh stops it.
     await sleep(3000);
     await report("EXIT 0");
