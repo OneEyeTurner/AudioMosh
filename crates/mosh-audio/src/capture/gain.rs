@@ -19,12 +19,17 @@ pub(crate) fn undo(applied: f32) -> f32 {
 
 /// One stereo frame from one frame of slot channels, laid out slot after slot as left, right.
 /// Each channel is scaled by its gain, and a boosted channel (gain over 1) is clamped to full
-/// scale before the sum: the OS changes an app's volume up to a period before AudioMosh hears of
+/// scale before the sum: the OS changes an app's volume a period or so before AudioMosh hears of
 /// it, so for that period a boost can meet audio the app already plays louder. The clamp keeps
 /// that from going past full scale. A channel with gain 0 is skipped.
 pub(crate) fn mix_frame(frame: &[f32], gains: &[f32]) -> [f32; 2] {
     let mut out = [0.0f32; 2];
-    for (pair, g) in frame.chunks_exact(2).zip(gains.chunks_exact(2)) {
+    for (pair, g) in frame
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(gains.as_chunks::<2>().0)
+    {
         for side in 0..2 {
             let g = g[side];
             if g == 0.0 {

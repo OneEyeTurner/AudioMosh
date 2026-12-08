@@ -374,9 +374,8 @@ impl Graph {
 /// Which stereo slot of the capture stream each captured app stream feeds. An app keeps its slot
 /// while it is captured, so a change of its volume moves only a gain, never a link. A freed slot
 /// goes to the back of the line: a new app takes it only after the other free slots, so it does
-/// not meet the last audio of the app that left. Apps past the free slots share [`SHARED`].
-// shortcut: an app in the shared slot stays there when a slot frees up; move it if more than 15
-// captured streams turn out to be common.
+/// not meet the last audio of the app that left. Apps past the free slots share [`SHARED`], and
+/// move to a slot of their own once one is free.
 #[derive(Debug)]
 struct Slots {
     of: BTreeMap<u32, usize>,
@@ -394,8 +393,8 @@ impl Default for Slots {
 
 impl Slots {
     /// Gives each of `nodes` a slot, keeps the slots of nodes that stay, and frees the rest. New
-    /// nodes take only slots that were free before this call, since a slot freed now may still
-    /// have its old links on the server.
+    /// and shared nodes take only slots that were free before this call, since a slot freed now
+    /// may still have its old links on the server.
     fn assign(&mut self, nodes: &[u32]) {
         let gone: Vec<u32> = self
             .of
@@ -409,7 +408,7 @@ impl Slots {
             .filter(|&slot| slot != SHARED)
             .collect();
         for &n in nodes {
-            if !self.of.contains_key(&n) {
+            if self.of.get(&n).is_none_or(|&slot| slot == SHARED) {
                 let slot = self.free.pop_front().unwrap_or(SHARED);
                 self.of.insert(n, slot);
             }
@@ -1130,12 +1129,14 @@ mod tests {
     fn a_slot_freed_in_this_sync_is_not_handed_out_in_it() {
         let mut s = slots(&(1..=15).collect::<Vec<_>>());
         assert!(s.free.is_empty());
-        // Node 1 leaves as node 99 arrives: 99 shares, and 1's slot is free for the next one.
+        // Node 1 leaves as node 99 arrives: 99 shares, and 1's slot is free from the next sync.
         s.assign(&(2..=15).chain([99]).collect::<Vec<_>>());
         assert_eq!(s.of[&99], SHARED);
         assert_eq!(s.free, [0]);
+        // Then 99 moves into it, and a newer node shares.
         s.assign(&(2..=15).chain([99, 100]).collect::<Vec<_>>());
-        assert_eq!(s.of[&100], 0);
+        assert_eq!((s.of[&99], s.of[&100]), (0, SHARED));
+        assert!(s.free.is_empty());
     }
 
     #[test]
