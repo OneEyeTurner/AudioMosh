@@ -92,6 +92,8 @@ doctor() {
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
     # D's and E's player. A local run skips D and E without them.
     command -v mpv >/dev/null && [ -n "$(mpris_plugin)" ]; check "tool mpv with mpv-mpris" $?
+    # J reads the keys mpv takes over MPRIS. A local run skips J without it.
+    command -v busctl >/dev/null; check "tool busctl" $?
     # E's tone app and its recorder. A local run skips E without them.
     command -v pw-play >/dev/null && command -v pw-record >/dev/null && command -v pw-cli >/dev/null
     check "tool pw-play, pw-record and pw-cli" $?
@@ -862,6 +864,7 @@ press_until() {
 # which moves mpv on, and the bar offers Previous too. Then the app turns on "Let the room control
 # my player" in Settings, and the guest's Previous moves mpv back.
 run_app_offers_keys() {
+  [ -n "$CI_MODE" ] || command -v busctl >/dev/null || { say "--- J: skipped, it needs busctl"; return; }
   media_sink J || return
   local sink=$MEDIA_SINK
   say "--- J: app shares mpv and presses Next on its stage bar, mosh join presses Previous only after the app lets the room"
@@ -892,8 +895,9 @@ run_app_offers_keys() {
   printf '%s\n' "$(<"$SECRET/j.ticket")" >&"$keys"
   local refused after offers1="" offers2=""
   if wait_for 60 has_line "$log" KEYS; then
-    shot j-keys
+    # Before the shot: the app presses Next 8 s after KEYS.
     offers1=$(mpris_keys "$player")
+    shot j-keys
     refused=$(press_until "$keys" "$OUT/j-join.err" next Next NotAllowed "$ipc")
     # The answer, then mpv's playlist-pos before the refused press and after its answer.
     [ "$refused" = "NotAllowed 0 0" ]
@@ -905,8 +909,8 @@ run_app_offers_keys() {
     check "J the app's Next on its stage bar moves mpv to its second track" $? "playlist-pos $(mpv_get "$ipc" playlist-pos)"
   fi
   if wait_for 30 has_line "$log" KEYS2; then
-    shot j-song2
     offers2=$(mpris_keys "$player")
+    shot j-song2
   fi
   if wait_for 30 has_line "$log" "CONSENT on="; then
     sleep 1; shot j-settings
