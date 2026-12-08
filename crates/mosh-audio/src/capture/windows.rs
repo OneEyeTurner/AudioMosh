@@ -3,15 +3,18 @@
 //! `list_apps` reads the audio sessions of the default render endpoint. `open` activates one
 //! loopback `IAudioClient` per chosen process (its whole process tree), or a single one that
 //! excludes AudioMosh's own tree, and one thread drains them all into a `loopback::Mixer` that
-//! feeds the ring. Input devices are not here: `device` takes them through `cpal`.
+//! feeds the ring. For chosen apps a second thread watches the session volume of each tree and
+//! hands the mixer the gains that undo it. Input devices are not here: `device` takes them
+//! through `cpal`.
 //!
 //! All the unsafe code of Windows capture is in this file.
 
 use super::convert::write_ring;
-use super::loopback::{self, Mixer, Session};
+use super::gain::Gains;
+use super::loopback::{self, Mixer, Session, SessionVolume};
 use super::{AppInfo, CaptureError, CaptureTarget, selected};
 use rtrb::Producer;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,11 +31,14 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, AudioSessionStateExpired,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, AudioSessionDisconnectReason,
+    AudioSessionState, AudioSessionStateActive, AudioSessionStateExpired,
     IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
     IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
-    IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2, IMMDeviceEnumerator,
-    MMDeviceEnumerator, PROCESS_LOOPBACK_MODE, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+    IAudioSessionControl, IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionEvents,
+    IAudioSessionEvents_Impl, IAudioSessionManager2, IChannelAudioVolume, IMMDeviceEnumerator,
+    ISimpleAudioVolume, MMDeviceEnumerator, PROCESS_LOOPBACK_MODE,
+    PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX, eMultimedia, eRender,
 };
@@ -54,7 +60,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{HRESULT, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement, w};
+use windows::core::{
+    BOOL, GUID, HRESULT, IUnknown, Interface, Owned, PCWSTR, PWSTR, Ref, implement, w,
+};
 
 /// Process loopback needs this build, which is Windows Server 2022 and Windows 11 and later.
 const MIN_BUILD: u32 = 20_348;
@@ -63,6 +71,8 @@ const MAX_CLIENTS: usize = 64;
 /// Also bounds how late a stop is noticed.
 const POLL_MS: u32 = 20;
 const ACTIVATE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often the session watch looks for sessions that started since.
+const RESCAN: Duration = Duration::from_millis(500);
 
 fn step(what: &'static str) -> impl FnOnce(windows::core::Error) -> CaptureError {
     move |e| CaptureError::Backend(format!("{what}: {e}"))
@@ -182,9 +192,11 @@ fn session(list: &IAudioSessionEnumerator, i: i32) -> Option<Session> {
     })
 }
 
-// shortcut: lists only the default render device's sessions, though process loopback captures
-// any device; enumerate every render endpoint if apps on other devices go missing.
-fn sessions(_com: &Com) -> Result<Vec<Session>, CaptureError> {
+// shortcut: reads only the default render device's sessions, though process loopback captures
+// any device; enumerate every render endpoint if apps on other devices go missing, or their
+// volume is not undone.
+/// The default render endpoint's session manager, or `None` when there is no output device.
+fn session_manager(_com: &Com) -> Result<Option<IAudioSessionManager2>, CaptureError> {
     // SAFETY: `_com` has COM initialized on this thread, and each method is called on an
     // interface it returned.
     unsafe {
@@ -194,12 +206,23 @@ fn sessions(_com: &Com) -> Result<Vec<Session>, CaptureError> {
         let device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
             Ok(device) => device,
             // No output device, or the audio service is not running: nothing is playing.
-            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => return Ok(Vec::new()),
+            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => return Ok(None),
             Err(e) => return Err(step("find the default output device")(e)),
         };
-        let manager: IAudioSessionManager2 = device
+        device
             .Activate(CLSCTX_ALL, None)
-            .map_err(step("open the session manager"))?;
+            .map(Some)
+            .map_err(step("open the session manager"))
+    }
+}
+
+fn sessions(com: &Com) -> Result<Vec<Session>, CaptureError> {
+    let Some(manager) = session_manager(com)? else {
+        return Ok(Vec::new());
+    };
+    // SAFETY: COM is initialized on this thread, and each method is called on an interface it
+    // returned.
+    unsafe {
         let list = manager
             .GetSessionEnumerator()
             .map_err(step("list the sessions"))?;
@@ -242,6 +265,212 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
         let _ = self.0.send(());
         Ok(())
     }
+}
+
+/// Wakes the session watch when a watched session's volume, mute or state changes. Windows calls
+/// it on a thread of its own.
+#[implement(IAudioSessionEvents)]
+struct Changed(mpsc::Sender<()>);
+
+impl Changed {
+    fn wake(&self) -> windows::core::Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+impl IAudioSessionEvents_Impl for Changed_Impl {
+    fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnIconPathChanged(&self, _: &PCWSTR, _: *const GUID) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnSimpleVolumeChanged(&self, _: f32, _: BOOL, _: *const GUID) -> windows::core::Result<()> {
+        self.wake()
+    }
+
+    fn OnChannelVolumeChanged(
+        &self,
+        _: u32,
+        _: *const f32,
+        _: u32,
+        _: *const GUID,
+    ) -> windows::core::Result<()> {
+        self.wake()
+    }
+
+    fn OnGroupingParamChanged(&self, _: *const GUID, _: *const GUID) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn OnStateChanged(&self, _: AudioSessionState) -> windows::core::Result<()> {
+        self.wake()
+    }
+
+    fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> windows::core::Result<()> {
+        self.wake()
+    }
+}
+
+/// A session of a captured tree: its volume controls, and the events it sends the watch.
+struct Watched {
+    id: String,
+    /// Its tree's index in the watch's roots.
+    root: usize,
+    control: IAudioSessionControl,
+    simple: ISimpleAudioVolume,
+    channels: Option<IChannelAudioVolume>,
+    events: IAudioSessionEvents,
+}
+
+impl Watched {
+    /// `None` once the session has expired, or when Windows will not say.
+    fn volume(&self) -> Option<SessionVolume> {
+        // SAFETY: COM is initialized on this thread, which got these interfaces.
+        unsafe {
+            let state = self.control.GetState().ok()?;
+            if state == AudioSessionStateExpired {
+                return None;
+            }
+            // A mono session's one channel feeds both sides.
+            let channel = |i: u32| {
+                let c = self.channels.as_ref()?;
+                let n = c.GetChannelCount().ok()?;
+                c.GetChannelVolume(i.min(n.checked_sub(1)?)).ok()
+            };
+            Some(SessionVolume {
+                master: self.simple.GetMasterVolume().ok()?,
+                channels: [channel(0).unwrap_or(1.0), channel(1).unwrap_or(1.0)],
+                mute: self.simple.GetMute().ok()?.as_bool(),
+                active: state == AudioSessionStateActive,
+            })
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        // SAFETY: this thread registered `events` on `control`.
+        let _ = unsafe {
+            self.control
+                .UnregisterAudioSessionNotification(&self.events)
+        };
+    }
+}
+
+/// Brings `watched` up to the sessions the endpoint has now: drops the gone ones, and watches
+/// each new one in the tree of one of `roots`. `ignored` holds the sessions of other apps, so
+/// they are looked at once.
+fn rescan(
+    manager: &IAudioSessionManager2,
+    roots: &[u32],
+    wake: &mpsc::Sender<()>,
+    watched: &mut Vec<Watched>,
+    ignored: &mut HashSet<String>,
+) -> windows::core::Result<()> {
+    // SAFETY: COM is initialized on this thread, each method is called on an interface it
+    // returned, and GetSessionInstanceIdentifier's string is ours to free.
+    unsafe {
+        let list = manager.GetSessionEnumerator()?;
+        let (mut seen, mut fresh) = (HashSet::new(), Vec::new());
+        for i in 0..list.GetCount()? {
+            let Ok(control) = list.GetSession(i) else {
+                continue;
+            };
+            let Ok(control2) = control.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let Ok(id) = control2
+                .GetSessionInstanceIdentifier()
+                .map(|p| take_string(p))
+            else {
+                continue;
+            };
+            if !ignored.contains(&id) && !watched.iter().any(|w| w.id == id) {
+                fresh.push((id.clone(), control, control2));
+            }
+            seen.insert(id);
+        }
+        watched.retain(|w| seen.contains(&w.id));
+        ignored.retain(|id| seen.contains(id));
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        let parents = parents().unwrap_or_default();
+        for (id, control, control2) in fresh {
+            let root = match control2.GetProcessId() {
+                Ok(pid) if control2.IsSystemSoundsSession() != S_OK => {
+                    loopback::root_of(pid, roots, &parents)
+                }
+                _ => None,
+            };
+            let (Some(root), Ok(simple)) = (root, control.cast::<ISimpleAudioVolume>()) else {
+                ignored.insert(id);
+                continue;
+            };
+            let events: IAudioSessionEvents = Changed(wake.clone()).into();
+            if control.RegisterAudioSessionNotification(&events).is_ok() {
+                watched.push(Watched {
+                    id,
+                    root,
+                    channels: control.cast().ok(),
+                    control,
+                    simple,
+                    events,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keeps `gains[i]` at the gains that undo the session volume of the tree of `roots[i]` until
+/// `stop`, rescanning on a timer and recomputing whenever a session wakes it. Sends on `ready`
+/// once the gains are first set. On an error the gains stay as they are.
+fn watch_sessions(
+    roots: &[u32],
+    gains: &[Arc<Gains<2>>],
+    wake: (mpsc::Sender<()>, mpsc::Receiver<()>),
+    stop: &AtomicBool,
+    ready: mpsc::Sender<()>,
+) -> Result<(), CaptureError> {
+    let com = Com::init()?;
+    let Some(manager) = session_manager(&com)? else {
+        return Ok(());
+    };
+    let (tx, rx) = wake;
+    let (mut watched, mut ignored, mut volumes) = (Vec::new(), HashSet::new(), Vec::new());
+    let (mut ready, mut due) = (Some(ready), true);
+    while !stop.load(Ordering::Relaxed) {
+        if due {
+            rescan(&manager, roots, &tx, &mut watched, &mut ignored)
+                .map_err(step("watch the sessions"))?;
+        }
+        for (i, g) in gains.iter().enumerate() {
+            volumes.clear();
+            volumes.extend(
+                watched
+                    .iter()
+                    .filter(|w| w.root == i)
+                    .filter_map(Watched::volume),
+            );
+            g.store(&loopback::undo_sessions(&volumes));
+        }
+        if let Some(ready) = ready.take() {
+            let _ = ready.send(());
+        }
+        due = match rx.recv_timeout(RESCAN) {
+            Ok(()) => {
+                while rx.try_recv().is_ok() {}
+                false
+            }
+            Err(_) => true,
+        };
+    }
+    Ok(())
 }
 
 /// A process-loopback client has no mix format, so the caller must initialize it with an
@@ -363,6 +592,8 @@ struct Client {
     event: Owned<HANDLE>,
     process: Option<Owned<HANDLE>>,
     ended: bool,
+    /// The gains that undo its tree's session volume, when the session watch keeps them.
+    gains: Option<Arc<Gains<2>>>,
 }
 
 impl Client {
@@ -386,6 +617,7 @@ impl Client {
                 event,
                 process,
                 ended: false,
+                gains: None,
             })),
             Err(_) if process.as_ref().is_some_and(exited) => Ok(None),
             Err(e) => Err(e),
@@ -510,6 +742,9 @@ fn capture(
         }
         let now = start.elapsed().as_millis() as u64;
         for (i, client) in clients.iter_mut().enumerate().filter(|(_, c)| !c.ended) {
+            if let Some(gains) = &client.gains {
+                mixer.set_gains(i, gains.load());
+            }
             packet.clear();
             let drained = client.drain(&mut packet);
             mixer.push(i, &packet, now);
@@ -536,9 +771,22 @@ fn run(
 ) -> Result<(), CaptureError> {
     let com = Com::init()?;
     let _boost = Boost::new();
+    let jobs = jobs(&com, target)?;
+    // Everything-except's one client hears every app but AudioMosh, so no one session volume
+    // applies to it: it stays at gain 1.
+    let roots: Vec<u32> = jobs
+        .iter()
+        .filter(|(_, mode)| *mode == PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)
+        .map(|(pid, _)| *pid)
+        .collect();
+    let gains: Vec<_> = roots.iter().map(|_| Arc::new(Gains::new(1.0))).collect();
     let mut clients = Vec::new();
-    for (pid, mode) in jobs(&com, target)? {
-        if let Some(client) = Client::start(pid, mode)? {
+    for (pid, mode) in jobs {
+        if let Some(mut client) = Client::start(pid, mode)? {
+            client.gains = roots
+                .iter()
+                .position(|&r| r == pid)
+                .map(|i| gains[i].clone());
             clients.push(client);
         }
     }
@@ -547,8 +795,20 @@ fn run(
             "every matching app quit before its capture started".into(),
         ));
     }
-    let _ = ready.send(Ok(()));
-    capture(&mut clients, &mut ring, dropped, stop);
+    let (watch_stop, (wake, woken)) = (AtomicBool::new(false), mpsc::channel());
+    std::thread::scope(|s| {
+        if !roots.is_empty() {
+            let (set, first) = mpsc::channel();
+            let (roots, gains, watch_stop, wake) = (&roots, &gains, &watch_stop, wake.clone());
+            s.spawn(move || watch_sessions(roots, gains, (wake, woken), watch_stop, set));
+            // Until the first gains, or the watch fails, the apps pass at gain 1.
+            let _ = first.recv_timeout(Duration::from_secs(1));
+        }
+        let _ = ready.send(Ok(()));
+        capture(&mut clients, &mut ring, dropped, stop);
+        watch_stop.store(true, Ordering::Relaxed);
+        let _ = wake.send(());
+    });
     Ok(())
 }
 
@@ -656,9 +916,60 @@ mod tests {
         assert!(dropping.elapsed() < Duration::from_secs(2));
     }
 
+    /// The session volume of process `pid` on the default output, set for a test. Windows keeps
+    /// a program's volume for its next sessions, so the drop puts back the level and mute it had.
+    struct SessionLevel {
+        simple: ISimpleAudioVolume,
+        was: (f32, bool),
+    }
+
+    impl SessionLevel {
+        fn of(com: &Com, pid: u32) -> SessionLevel {
+            let manager = session_manager(com).unwrap().expect("an output device");
+            // SAFETY: COM is initialized on this thread, and each method is called on an
+            // interface it returned.
+            unsafe {
+                let list = manager.GetSessionEnumerator().unwrap();
+                let simple: ISimpleAudioVolume = (0..list.GetCount().unwrap())
+                    .find_map(|i| {
+                        let control = list.GetSession(i).ok()?;
+                        let control2: IAudioSessionControl2 = control.cast().ok()?;
+                        (control2.GetProcessId().ok()? == pid).then_some(control.cast().ok()?)
+                    })
+                    .expect("a session of the player");
+                let was = (
+                    simple.GetMasterVolume().unwrap(),
+                    simple.GetMute().unwrap().as_bool(),
+                );
+                SessionLevel { simple, was }
+            }
+        }
+
+        fn set(&self, level: f32, mute: bool) {
+            // SAFETY: as in `of`, on the same thread.
+            unsafe {
+                self.simple
+                    .SetMasterVolume(level, std::ptr::null())
+                    .unwrap();
+                self.simple.SetMute(mute, std::ptr::null()).unwrap();
+            }
+        }
+    }
+
+    impl Drop for SessionLevel {
+        fn drop(&mut self) {
+            // SAFETY: as in `of`, on the same thread.
+            unsafe {
+                let _ = self.simple.SetMasterVolume(self.was.0, std::ptr::null());
+                let _ = self.simple.SetMute(self.was.1, std::ptr::null());
+            }
+        }
+    }
+
     mod live {
-        use super::super::super::{AppMatch, CaptureTarget, open};
-        use super::super::list_apps;
+        use super::super::super::{AppMatch, Capture, CaptureTarget, open};
+        use super::super::{Com, list_apps};
+        use super::SessionLevel;
         use crate::codec::testutil::{left, peak, sine_stereo, wav};
         use std::process::{Child, Command};
         use std::time::{Duration, Instant};
@@ -673,10 +984,10 @@ mod tests {
             c
         }
 
-        /// A PowerShell script that plays `hz` for 10 s.
+        /// A PowerShell script that plays `hz` for 20 s.
         fn player(hz: f64) -> String {
-            let path = std::env::temp_dir().join(format!("audiomosh-p10-{hz}.wav"));
-            let tone = sine_stereo(hz, 48_000.0, 0.5, 0, 48_000 * 10);
+            let path = std::env::temp_dir().join(format!("audiomosh-p20-{hz}.wav"));
+            let tone = sine_stereo(hz, 48_000.0, 0.5, 0, 48_000 * 20);
             std::fs::write(&path, wav(48_000, &tone)).unwrap();
             format!(
                 "(New-Object System.Media.SoundPlayer {}).PlaySync()",
@@ -814,6 +1125,54 @@ mod tests {
             let (_, child) = heard[0];
             assert!(child < 0.01, "captured AudioMosh's own child at {child}");
             assert_heard(&[660.0], &heard[1..]);
+        }
+
+        /// The level of the `hz` tone over the next second, from 300 ms on, after a change.
+        fn level(cap: &mut Capture, hz: f64) -> f64 {
+            std::thread::sleep(Duration::from_millis(300));
+            cap.read(&mut Vec::new());
+            let (mut got, end) = (Vec::new(), Instant::now() + Duration::from_secs(3));
+            while got.len() < 48_000 * 2 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+                cap.read(&mut got);
+            }
+            assert!(got.len() >= 48_000 * 2, "only {} samples", got.len());
+            peak(&left(&got), 48_000.0, hz - 4.0, hz + 4.0).1
+        }
+
+        /// Whether process loopback hears an app before or after its Volume Mixer slider has no
+        /// Microsoft documentation. Undone right, the level holds at a quarter of the volume. If
+        /// it comes back at a quarter, nothing undoes it; if it comes back louder, Windows
+        /// captures before the slider and the undo must go.
+        #[test]
+        #[ignore = "plays a tone aloud and turns powershell down in the Volume Mixer for a few seconds: stop any screen share with audio, then run with MOSH_TEST_TONE=1 and -- --ignored --test-threads=1"]
+        fn undoes_the_session_volume_and_a_mute_stays_silent() {
+            if std::env::var_os("MOSH_TEST_TONE").is_none() {
+                println!("skipped: set MOSH_TEST_TONE=1 to play the test tone");
+                return;
+            }
+            let com = Com::init().unwrap();
+            let players = Players::start(&[440.0], &[]);
+            let session = SessionLevel::of(&com, players.ours[0].id());
+            session.set(1.0, false);
+            let target = CaptureTarget::Apps(vec![AppMatch::Binary("powershell".into())]);
+            let mut cap = open(target).unwrap();
+            let full = level(&mut cap, 440.0);
+            session.set(0.25, false);
+            let quarter = level(&mut cap, 440.0);
+            session.set(1.0, true);
+            let muted = level(&mut cap, 440.0);
+            println!(
+                "440 Hz at session volume 1: {full:.4}, at 0.25: {quarter:.4} ({:.2} dB), muted: {muted:.5}",
+                20.0 * (quarter / full).log10()
+            );
+            assert!(full > 0.05, "the tone is missing at full volume: {full}");
+            assert!(
+                (quarter / full - 1.0).abs() < 0.12,
+                "at session volume 0.25 the level is {:.2} of full: 0.25 means it is not undone, more than 1 that Windows captures before the session volume",
+                quarter / full
+            );
+            assert!(muted < 0.001, "a muted session leaked at {muted}");
         }
 
         #[test]

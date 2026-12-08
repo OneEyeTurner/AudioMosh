@@ -6,6 +6,8 @@
 //! stays silent, and so does an app turned down past [`FLOOR`], so the boost never passes
 //! `1 / FLOOR`.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 /// The quietest app volume AudioMosh restores, −60 dB. Desktop mixers map their sliders to the
 /// cube of the linear factor, so this is 10% on a PulseAudio, GNOME or KDE app slider; +40 dB
 /// would already silence an app at 21%. Below it the app counts as silent.
@@ -17,11 +19,23 @@ pub(crate) fn undo(applied: f32) -> f32 {
     if applied >= FLOOR { 1.0 / applied } else { 0.0 }
 }
 
-/// One stereo frame from one frame of slot channels, laid out slot after slot as left, right.
-/// Each channel is scaled by its gain, and a boosted channel (gain over 1) is clamped to full
-/// scale before the sum: the OS changes an app's volume a period or so before AudioMosh hears of
-/// it, so for that period a boost can meet audio the app already plays louder. The clamp keeps
-/// that from going past full scale. A channel with gain 0 is skipped.
+/// One sample scaled by its gain. A boosted sample (gain over 1) is clamped to full scale: the OS
+/// changes an app's volume a period or so before AudioMosh hears of it, so for that period a
+/// boost can meet audio the app already plays louder. The clamp keeps that from going past full
+/// scale. Gain 0 is silence.
+pub(crate) fn apply(x: f32, g: f32) -> f32 {
+    if g == 0.0 {
+        0.0
+    } else if g > 1.0 {
+        (x * g).clamp(-1.0, 1.0)
+    } else {
+        x * g
+    }
+}
+
+/// One stereo frame from one frame of slot channels, laid out slot after slot as left, right:
+/// each channel through [`apply`] with its gain, summed. A channel with gain 0 is skipped.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn mix_frame(frame: &[f32], gains: &[f32]) -> [f32; 2] {
     let mut out = [0.0f32; 2];
     for (pair, g) in frame
@@ -31,15 +45,32 @@ pub(crate) fn mix_frame(frame: &[f32], gains: &[f32]) -> [f32; 2] {
         .zip(gains.as_chunks::<2>().0)
     {
         for side in 0..2 {
-            let g = g[side];
-            if g == 0.0 {
-                continue;
+            if g[side] != 0.0 {
+                out[side] += apply(pair[side], g[side]);
             }
-            let y = pair[side] * g;
-            out[side] += if g > 1.0 { y.clamp(-1.0, 1.0) } else { y };
         }
     }
     out
+}
+
+/// `N` gains as `f32` bits. A watch thread stores them and the capture reads them, so neither
+/// ever waits.
+pub(crate) struct Gains<const N: usize>([AtomicU32; N]);
+
+impl<const N: usize> Gains<N> {
+    pub(crate) fn new(gain: f32) -> Self {
+        Gains(std::array::from_fn(|_| AtomicU32::new(gain.to_bits())))
+    }
+
+    pub(crate) fn store(&self, gains: &[f32; N]) {
+        for (a, g) in self.0.iter().zip(gains) {
+            a.store(g.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn load(&self) -> [f32; N] {
+        std::array::from_fn(|i| f32::from_bits(self.0[i].load(Ordering::Relaxed)))
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +153,14 @@ mod tests {
             mix_frame(&[1.5, 0.0, 1.5, 0.0], &[1.0, 1.0, 1.0, 1.0]),
             [3.0, 0.0]
         );
+    }
+
+    #[test]
+    fn gains_round_trip_through_the_atomics() {
+        let g = Gains::<3>::new(1.0);
+        assert_eq!(g.load(), [1.0; 3]);
+        g.store(&[0.0, 4.0, 1000.0]);
+        assert_eq!(g.load(), [0.0, 4.0, 1000.0]);
     }
 
     #[test]

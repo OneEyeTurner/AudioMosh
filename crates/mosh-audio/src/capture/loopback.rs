@@ -3,6 +3,7 @@
 //! do tests on every OS, so Linux runs these tests too.
 
 use super::AppInfo;
+use super::gain;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub struct Session {
@@ -72,16 +73,87 @@ pub fn roots(selected: &[u32], parents: &HashMap<u32, u32>, own_pid: u32) -> Vec
         .collect()
 }
 
+/// The index in `roots` of the captured tree that process `pid` belongs to: its own, or that of
+/// its nearest ancestor among them.
+pub fn root_of(pid: u32, roots: &[u32], parents: &HashMap<u32, u32>) -> Option<usize> {
+    std::iter::successors(Some(pid), |p| parents.get(p).copied())
+        .take(parents.len() + 1)
+        .find_map(|p| roots.iter().position(|&r| r == p))
+}
+
+/// One audio session's volume as Windows reports it: the master level (`ISimpleAudioVolume`, the
+/// app's Volume Mixer slider), the first two channel levels (`IChannelAudioVolume`), the mute, and
+/// whether the session is playing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SessionVolume {
+    pub master: f32,
+    pub channels: [f32; 2],
+    pub mute: bool,
+    pub active: bool,
+}
+
+impl Default for SessionVolume {
+    fn default() -> Self {
+        SessionVolume {
+            master: 1.0,
+            channels: [1.0, 1.0],
+            mute: false,
+            active: true,
+        }
+    }
+}
+
+/// The left and right gains that undo the session volume of one captured process tree, from the
+/// volumes of its sessions. Windows scales each stream by its session's master and channel levels
+/// before process loopback hears it. Only the sessions that play count, or all of them while none
+/// plays. A muted session adds nothing, so only the others count, and with every one muted the
+/// capture is silent. Sessions of one tree at different levels share one capture, so each side
+/// undoes the loudest of them: none is boosted past its own level. With no session known the
+/// gains are 1.
+pub fn undo_sessions(sessions: &[SessionVolume]) -> [f32; 2] {
+    let playing = sessions.iter().any(|s| s.active);
+    let (mut any, mut loudest) = (false, None::<[f32; 2]>);
+    for s in sessions.iter().filter(|s| s.active || !playing) {
+        any = true;
+        if s.mute {
+            continue;
+        }
+        let level = |c: f32| s.master.clamp(0.0, 1.0) * c.clamp(0.0, 1.0);
+        let side = [level(s.channels[0]), level(s.channels[1])];
+        loudest = Some(match loudest {
+            None => side,
+            Some(l) => [l[0].max(side[0]), l[1].max(side[1])],
+        });
+    }
+    match loudest {
+        Some([l, r]) => [gain::undo(l), gain::undo(r)],
+        None if any => [0.0, 0.0],
+        None => [1.0, 1.0],
+    }
+}
+
 /// How long the mix waits for a stream that delivers nothing. A loopback delivers a packet every
 /// engine period, 10 ms on most hardware.
 pub const SILENCE_WAIT_MS: u64 = 50;
 const MAX_QUEUED: usize = 48_000 * 2;
 
-#[derive(Default)]
 struct Stream {
     queued: VecDeque<f32>,
     last_data_ms: Option<u64>,
     ended: bool,
+    /// Left and right, through [`gain::apply`]. 1 until set.
+    gains: [f32; 2],
+}
+
+impl Default for Stream {
+    fn default() -> Self {
+        Stream {
+            queued: VecDeque::new(),
+            last_data_ms: None,
+            ended: false,
+            gains: [1.0, 1.0],
+        }
+    }
 }
 
 /// All the streams run on the same audio engine clock, so they need no resampling and only line
@@ -117,6 +189,11 @@ impl Mixer {
         self.streams[i].ended = true;
     }
 
+    /// The gains stream `i` gets from the next mix on, as [`undo_sessions`] gives them.
+    pub fn set_gains(&mut self, i: usize, gains: [f32; 2]) {
+        self.streams[i].gains = gains;
+    }
+
     pub fn mix(&mut self, now_ms: u64, out: &mut Vec<f32>) -> usize {
         let live = |s: &Stream| {
             !s.ended
@@ -135,8 +212,13 @@ impl Mixer {
         // shortcut: the sum is not clipped; limit it if loud apps overload the encoder.
         for s in &mut self.streams {
             let take = s.queued.len().min(n);
-            for (o, x) in out[start..].iter_mut().zip(s.queued.drain(..take)) {
-                *o += x;
+            let gains = s.gains;
+            for (k, (o, x)) in out[start..]
+                .iter_mut()
+                .zip(s.queued.drain(..take))
+                .enumerate()
+            {
+                *o += gain::apply(x, gains[k % 2]);
             }
         }
         n
@@ -334,6 +416,91 @@ mod tests {
         let queued = m.streams[0].queued.len();
         assert!(queued <= MAX_QUEUED && queued.is_multiple_of(2), "{queued}");
         assert_eq!(*m.streams[0].queued.back().unwrap(), 100.0);
+    }
+
+    fn level(master: f32, l: f32, r: f32, mute: bool) -> SessionVolume {
+        SessionVolume {
+            master,
+            channels: [l, r],
+            mute,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn the_session_volume_is_undone_per_side() {
+        assert_eq!(undo_sessions(&[level(0.25, 1.0, 1.0, false)]), [4.0, 4.0]);
+        let [l, r] = undo_sessions(&[level(0.5, 1.0, 0.2, false)]);
+        assert!((l - 2.0).abs() < 1e-6 && (r - 10.0).abs() < 1e-5, "{l} {r}");
+        assert_eq!(undo_sessions(&[]), [1.0, 1.0], "no session known");
+    }
+
+    #[test]
+    fn a_muted_session_stays_silent_and_one_under_the_floor_too() {
+        assert_eq!(undo_sessions(&[level(1.0, 1.0, 1.0, true)]), [0.0, 0.0]);
+        assert_eq!(undo_sessions(&[level(0.0005, 1.0, 1.0, false)]), [0.0, 0.0]);
+        assert_eq!(undo_sessions(&[level(0.0, 1.0, 1.0, false)]), [0.0, 0.0]);
+        // A muted session among others adds nothing, so only the others count.
+        assert_eq!(
+            undo_sessions(&[level(1.0, 1.0, 1.0, true), level(0.5, 1.0, 1.0, false)]),
+            [2.0, 2.0]
+        );
+    }
+
+    #[test]
+    fn sessions_of_one_tree_at_different_levels_undo_the_loudest() {
+        let [l, r] = undo_sessions(&[level(0.25, 1.0, 1.0, false), level(0.5, 1.0, 0.1, false)]);
+        assert!((l - 2.0).abs() < 1e-6 && (r - 4.0).abs() < 1e-6, "{l} {r}");
+    }
+
+    #[test]
+    fn only_playing_sessions_count_while_any_plays() {
+        let idle = SessionVolume {
+            active: false,
+            ..level(1.0, 1.0, 1.0, false)
+        };
+        let playing = level(0.25, 1.0, 1.0, false);
+        assert_eq!(undo_sessions(&[idle, playing]), [4.0, 4.0]);
+        assert_eq!(undo_sessions(&[idle]), [1.0, 1.0]);
+        let muted_idle = SessionVolume { mute: true, ..idle };
+        assert_eq!(undo_sessions(&[muted_idle]), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn several_apps_at_different_session_volumes_each_come_back_at_full_level() {
+        // App 0 plays 0.5 at session volume 0.25, app 1 plays -0.4 at 0.1.
+        let mut m = Mixer::new(2);
+        m.push(0, &[0.125, 0.125], 0);
+        m.push(1, &[-0.04, -0.04], 0);
+        m.set_gains(0, undo_sessions(&[level(0.25, 1.0, 1.0, false)]));
+        m.set_gains(1, undo_sessions(&[level(0.1, 1.0, 1.0, false)]));
+        let out = mixed(&mut m, 1);
+        assert!(out.iter().all(|x| (x - 0.1).abs() < 1e-6), "{out:?}");
+    }
+
+    #[test]
+    fn a_session_belongs_to_the_tree_of_its_nearest_captured_ancestor() {
+        // 1 → 10 → 11 → 12, and 2 on its own.
+        let parents = HashMap::from([(10, 1), (11, 10), (12, 11), (2, 0), (0, 0)]);
+        let roots = [10, 2];
+        assert_eq!(root_of(12, &roots, &parents), Some(0));
+        assert_eq!(root_of(10, &roots, &parents), Some(0));
+        assert_eq!(root_of(2, &roots, &parents), Some(1));
+        assert_eq!(
+            root_of(1, &roots, &parents),
+            None,
+            "a parent is outside the tree"
+        );
+        assert_eq!(root_of(0, &roots, &parents), None, "a loop ends");
+        assert_eq!(root_of(99, &roots, &parents), None, "an unknown process");
+    }
+
+    #[test]
+    fn mixer_gains_apply_per_side_and_a_boost_is_clamped() {
+        let mut m = Mixer::new(1);
+        m.set_gains(0, [2.0, 0.5]);
+        m.push(0, &[0.25, 0.25, 0.9, 0.9], 0);
+        assert_eq!(mixed(&mut m, 0), [0.5, 0.125, 1.0, 0.45]);
     }
 
     #[test]
