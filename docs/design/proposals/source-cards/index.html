@@ -1,0 +1,1252 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AudioMosh: source cards and a slim queue (prototype)</title>
+<!--
+  A throwaway design prototype. One file, no external requests. The covers are drawn here from
+  numbers, the aliens are drawn from the app's own avatar rules, and every song and artist name is
+  made up. The tokens and base styles are copied from app/src/app.css on main (0.4.0).
+  URL parameters set the state, for screenshots: ?mode=elected&n=8&me=0&q=B&fill=1&motion=full
+  &theme=dark&w=1100&notes=0&rig=0&people=1&qopen=1&all=1&listen=mix&free=1&more=1&tile=3&rrleft=24
+-->
+<style>
+@property --mood-1 { syntax: "<color>"; inherits: true; initial-value: #8b5cf6; }
+@property --mood-2 { syntax: "<color>"; inherits: true; initial-value: #22d3ee; }
+:root {
+  color-scheme: dark;
+  --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #242a36;
+  --text: #e8eaf0; --muted: #8b93a7;
+  --accent: #8b5cf6; --accent-strong: #7c3aed; --accent-deep: #5b3bd6; --accent-text: #a78bfa;
+  --cyan: #22d3ee; --green: #22c55e; --green-text: #4ade80;
+  --amber: #f59e0b; --amber-bg: rgba(245, 158, 11, 0.12); --amber-text: #fbbf24;
+  --red: #ef4444; --red-text: #f87171; --red-strong: #dc2626;
+  --live: linear-gradient(135deg, #8b5cf6, #22d3ee);
+  --live-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(34, 211, 238, 0.12));
+  --glow: rgba(139, 92, 246, 0.16); --focus: #a78bfa;
+  --shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  --radius: 14px; --radius-sm: 10px;
+  --mood-1: var(--accent); --mood-2: var(--cyan);
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f9; --surface: #ffffff; --surface-2: #eef0f6; --border: #d8dce6;
+  --text: #12151c; --muted: #586178;
+  --accent: #7c3aed; --accent-strong: #6d28d9; --accent-deep: #5b3bd6; --accent-text: #6d28d9;
+  --cyan: #0891b2; --green: #16a34a; --green-text: #15753a;
+  --amber: #d97706; --amber-bg: rgba(217, 119, 6, 0.1); --amber-text: #92400e;
+  --red: #dc2626; --red-text: #b91c1c;
+  --live: linear-gradient(135deg, #7c3aed, #0891b2);
+  --live-soft: linear-gradient(135deg, rgba(124, 58, 237, 0.1), rgba(8, 145, 178, 0.08));
+  --focus: #6d28d9; --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #05060a; color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: 0.5; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+.trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.card-title { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); font-weight: 500; white-space: nowrap; transition: background .15s, border-color .15s; }
+.btn:hover:not(:disabled) { border-color: var(--muted); }
+.btn-primary { background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep)); border-color: transparent; color: #fff; }
+.btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }
+.btn-danger.solid { background: var(--red-strong); border-color: transparent; color: #fff; }
+.icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--muted); flex: none; }
+.icon-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-2); color: var(--text); }
+.icon-btn[aria-pressed="true"], .icon-btn[aria-expanded="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
+.input { min-height: 36px; padding: 0 12px; width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.input::placeholder { color: var(--muted); }
+.seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.seg button { min-height: 26px; padding: 0 10px; background: transparent; border: 0; border-radius: 7px; color: var(--muted); font-weight: 500; white-space: nowrap; font-size: 13px; }
+.seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; }
+.seg button[aria-pressed="true"]:disabled { opacity: 1; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); white-space: nowrap; flex: none; }
+.chip-host { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
+.chip-you { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+.chip-paused { color: var(--text); border-color: var(--muted); }
+.art-paused { opacity: .45; filter: grayscale(.7); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; display: inline-block; }
+.dot.live { background: var(--green); animation: pulse 1.8s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,.55); } 70% { box-shadow: 0 0 0 6px rgba(34,197,94,0); } 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); } }
+.range { flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
+.range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) 70%, var(--border) 70%); }
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--text); border: 2px solid var(--accent); }
+
+/* ---------- The prototype's own controls ---------- */
+.rig { position: sticky; top: 0; z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px; background: #05060aee; backdrop-filter: blur(6px); border-bottom: 1px solid #23283a; color: #cfd3de; font-size: 12px; }
+.rig b { color: #fff; font-size: 13px; }
+.rig .grp { display: inline-flex; align-items: center; gap: 6px; }
+.rig .grp > span { color: #8b93a7; }
+.rig .seg { background: #0b0d12; border-color: #2a3042; }
+.rig .seg button { color: #9aa2b6; font-size: 12px; min-height: 24px; padding: 0 8px; }
+.rig .seg button[aria-pressed="true"] { background: #7c3aed; color: #fff; }
+.rig .try button { background: #1a1f2c; border: 1px solid #2f364a; color: #e8eaf0; border-radius: 7px; padding: 3px 9px; font-size: 12px; }
+.rig .try button:hover { border-color: #8b93a7; }
+.rig .pick { color: #4ade80; font-weight: 700; }
+.stagewrap { display: flex; gap: 20px; padding: 20px; align-items: flex-start; justify-content: safe center; }
+.frame { width: var(--w, 1100px); flex: none; container: room / inline-size; border: 1px solid #23283a; border-radius: 12px; overflow: hidden; background: var(--bg); color: var(--text); }
+body.shot .stagewrap { padding: 0; }
+body.shot .frame { border: 0; border-radius: 0; }
+.notes { width: 380px; flex: none; position: sticky; top: 64px; max-height: calc(100vh - 84px); overflow: auto; color: #cfd3de; font-size: 13px; line-height: 1.5; padding-right: 6px; }
+.notes h3 { color: #fff; font-size: 14px; margin: 14px 0 6px; }
+.notes h3:first-child { margin-top: 0; }
+.notes p, .notes li { margin: 0 0 6px; }
+.notes ul { list-style: disc; padding-left: 18px; }
+.notes code { font-size: 12px; color: #c4b5fd; }
+.notes .gap { color: #fbbf24; }
+
+/* ---------- The room ---------- */
+.header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
+.word { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; font-size: 16px; letter-spacing: -0.01em; }
+.word b { font-weight: 800; }
+.word svg { color: var(--accent-text); }
+.header .grow { flex: 1; }
+.header .turn { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.header .turn .input { width: 64px; min-height: 28px; padding: 0 8px; }
+.page { display: grid; gap: 16px; padding: 16px; align-items: start; grid-template-columns: minmax(230px, 280px) minmax(0, 1fr) minmax(250px, 310px); grid-template-areas: "members main audio"; background: var(--bg); }
+.col-members { grid-area: members; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.col-main { grid-area: main; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.col-audio { grid-area: audio; }
+@container room (max-width: 999px) { .page { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); grid-template-areas: "members main" "members audio"; } }
+@container room (max-width: 719px) { .page { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "members" "audio"; padding: 12px; } }
+
+/* ---------- Ready to play: the source cards ---------- */
+.sources { padding: 14px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+.sources .titlebar { display: flex; align-items: baseline; gap: 8px; padding: 0 2px; }
+.sources .rule { font-size: 12.5px; color: var(--muted); padding: 0 2px; margin-top: -4px; }
+.sources .rule b { color: var(--text); font-weight: 600; }
+.cards { display: flex; flex-direction: column; gap: 8px; }
+.src { position: relative; padding: 8px 9px 9px; border-radius: 12px; background: var(--surface-2); border: 1px solid transparent; display: flex; flex-direction: column; gap: 6px; }
+.src .who { display: flex; align-items: center; gap: 6px; font-size: 12px; min-height: 20px; }
+.src .who .name { font-weight: 600; color: var(--text); flex: none; max-width: 40%; }
+.src .who .via { color: var(--muted); display: inline-flex; align-items: center; gap: 4px; flex: 1; }
+.src .who .via svg { flex: none; }
+.src .who .crown { color: var(--amber-text); vertical-align: -1px; margin-left: 3px; }
+.src .body { display: flex; align-items: center; gap: 10px; }
+.src .art { flex: none; width: 46px; height: 46px; border-radius: 8px; overflow: hidden; display: grid; place-items: center; position: relative; }
+.src .art .cover { display: block; width: 46px; height: 46px; }
+.src .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.src .title { font-weight: 600; font-size: 13.5px; }
+.src .sub { font-size: 12px; color: var(--muted); }
+.src .acts { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.src.mine { background: color-mix(in srgb, var(--surface-2) 88%, var(--accent)); }
+/* On stage: the live gradient as its border, and the mood's glow. */
+.src.on-stage { background: linear-gradient(var(--surface-2), var(--surface-2)) padding-box, var(--live) border-box; box-shadow: 0 0 20px -8px var(--mood-1); }
+.src.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
+.chip-stage { color: #fff; border-color: transparent; background: var(--live); }
+.chip-next { color: var(--accent-text); border-color: var(--accent); background: transparent; }
+.chip-live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); background: transparent; }
+.eq { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
+.eq i { width: 2px; background: currentColor; border-radius: 1px; height: 4px; animation: eq .9s ease-in-out infinite alternate; }
+.eq i:nth-child(2) { animation-delay: -.3s; } .eq i:nth-child(3) { animation-delay: -.6s; }
+@keyframes eq { from { height: 2px; } to { height: 9px; } }
+/* The round play button: put this source on stage. */
+.take { width: 34px; height: 34px; border-radius: 50%; display: inline-grid; place-items: center; padding: 0; border: 1px solid var(--border); background: var(--surface); color: var(--text); flex: none; transition: transform .15s, background .15s, border-color .15s; }
+.take svg { margin-left: 2px; }
+.take:hover:not(:disabled) { background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep)); color: #fff; border-color: transparent; transform: scale(1.06); }
+.take:disabled { opacity: 1; cursor: default; background: var(--live); color: #fff; border-color: transparent; }
+/* The spotlight is free: every Take button breathes. */
+.free .take:not(:disabled) { border-color: var(--accent); color: var(--accent-text); animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent); } }
+/* Elected: one pill holds the count and the vote. */
+.vote { display: inline-flex; align-items: center; gap: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); overflow: visible; position: relative; }
+.vote .vcount { min-width: 26px; padding: 0 4px 0 9px; font-weight: 700; font-size: 13px; text-align: center; position: relative; }
+.vote .vcount.zero { color: var(--muted); font-weight: 500; }
+.vote button { width: 30px; height: 28px; border: 0; border-left: 1px solid var(--border); background: transparent; border-radius: 0 999px 999px 0; display: inline-grid; place-items: center; color: var(--muted); padding: 0; }
+.vote button:hover { color: var(--text); }
+.vote button[aria-pressed="true"] { background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep)); color: #fff; border-left-color: transparent; }
+.plus1 { position: absolute; left: 50%; top: -4px; transform: translateX(-50%); font-weight: 800; font-size: 13px; color: var(--accent-text); pointer-events: none; animation: plus1 .9s ease-out forwards; }
+@keyframes plus1 { from { opacity: 0; transform: translate(-50%, 4px) scale(.8); } 25% { opacity: 1; transform: translate(-50%, -6px) scale(1.15); } to { opacity: 0; transform: translate(-50%, -22px) scale(1); } }
+.meter { display: flex; align-items: center; gap: 8px; }
+.meter .barbox { flex: 1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.meter .barbox i { display: block; height: 100%; background: var(--live); border-radius: 2px; transition: width .5s cubic-bezier(.3,.7,.2,1); }
+.voters { display: inline-flex; flex: none; }
+.voters .alien { margin-left: -4px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface-2); }
+.voters .alien:first-child { margin-left: 0; }
+.voters .alien.newvoter { animation: popin .5s cubic-bezier(.3,1.6,.5,1); }
+@keyframes popin { from { transform: scale(0) translateY(6px); } to { transform: scale(1); } }
+.hint { font-size: 11.5px; color: var(--accent-text); }
+/* Round robin. */
+.turnno { width: 17px; height: 17px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 10.5px; font-weight: 700; background: var(--bg); border: 1px solid var(--border); color: var(--muted); flex: none; }
+.on-stage .turnno { background: var(--live); color: #fff; border-color: transparent; }
+.next .turnno { border-color: var(--accent); color: var(--accent-text); }
+.drain { height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.drain i { display: block; height: 100%; background: var(--live); transition: width .25s linear; }
+.ring { width: 16px; height: 16px; flex: none; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 3; }
+.ring .bg { stroke: var(--border); }
+.ring .fg { stroke: var(--accent-text); stroke-linecap: round; transition: stroke-dashoffset .25s linear; }
+/* A queue: its next songs, with their place in the room's order. */
+.songs { display: flex; flex-direction: column; gap: 1px; padding-left: 56px; font-size: 12px; }
+.songs li { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.songs .pos { min-width: 2.6ch; font-weight: 600; font-size: 11px; color: var(--muted); }
+.songs .t { flex: 1; color: var(--text); }
+.songs li.is-next .pos, .songs li.is-next .t { color: var(--accent-text); }
+.songs .more { padding-left: 0; }
+.qstack { position: relative; width: 46px; height: 46px; flex: none; }
+.qstack .qtile { position: absolute; }
+.qstack .qtile:nth-child(1) { left: 8px; top: 0; opacity: .45; }
+.qstack .qtile:nth-child(2) { left: 4px; top: 4px; opacity: .7; }
+.qstack .qtile:nth-child(3) { left: 0; top: 8px; }
+.qtile { display: inline-grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, var(--skin) 28%, var(--surface)); color: color-mix(in srgb, var(--skin) 85%, var(--text)); border: 1px solid color-mix(in srgb, var(--skin) 45%, transparent); flex: none; }
+.ktile { display: inline-grid; place-items: center; width: 46px; height: 46px; border-radius: 8px; background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
+.volline { display: flex; align-items: center; gap: 8px; padding-left: 56px; color: var(--muted); }
+/* What the mode cannot play now folds to one line. */
+.folded { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.folded h3 { font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 2px 2px 0; }
+.fold { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; font-size: 12px; color: var(--muted); border: 1px dashed var(--border); }
+.fold .name { color: var(--text); font-weight: 600; }
+.fold svg.k { flex: none; }
+.empty-sources { padding: 14px 10px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--border); border-radius: 12px; }
+/* The moment a card wins the stage. */
+.src.won { animation: won 1.1s ease-out; }
+@keyframes won { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent), 0 0 20px -8px var(--mood-1); transform: scale(1); } 20% { transform: scale(1.025); } 100% { box-shadow: 0 0 0 14px transparent, 0 0 20px -8px var(--mood-1); transform: scale(1); } }
+[data-motion="reduce"] .src.won { animation: none; outline: 2px solid var(--accent); outline-offset: 2px; }
+.ghost { position: fixed; z-index: 80; pointer-events: none; transform-origin: 0 0; border-radius: 8px; overflow: hidden; box-shadow: 0 0 24px 4px color-mix(in srgb, var(--mood-1) 70%, transparent); }
+.ghost > * { width: 100% !important; height: 100% !important; display: block; }
+
+/* ---------- Everyone here ---------- */
+.people { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.people-btn { display: flex; align-items: center; gap: 10px; width: 100%; padding: 4px 2px; background: transparent; border: 0; text-align: left; border-radius: 8px; }
+.people-btn .label { flex: 1; display: flex; flex-direction: column; }
+.people-btn .chev { color: var(--muted); transition: transform .2s; }
+.people-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.stack { display: inline-flex; flex: none; }
+.stack .a { position: relative; margin-left: -9px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); display: inline-flex; }
+.stack .a:first-child { margin-left: 0; }
+.stack .a .crownb { position: absolute; top: -6px; left: 50%; transform: translateX(-50%); color: var(--amber-text); }
+.quiet { font-size: 12px; color: var(--muted); padding: 0 2px; }
+.plist { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.plist li { display: flex; align-items: center; gap: 8px; padding: 4px; border-radius: 8px; flex-wrap: wrap; }
+.plist li:hover { background: var(--surface-2); }
+.plist .pname { font-weight: 600; flex: 1; min-width: 60px; }
+.plist .what { width: 100%; padding-left: 32px; font-size: 12px; color: var(--muted); margin-top: -4px; }
+.confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: 100%; padding-left: 32px; font-size: 13px; }
+.confirm span { flex: 1; }
+
+/* ---------- The stage card (owned by other sessions; drawn plainly) ---------- */
+.stagecard { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.stagecard.playing { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
+.stagecard.landed { animation: landed .7s ease-out; }
+@keyframes landed { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent), 0 0 22px -8px var(--mood-1); } 100% { box-shadow: 0 0 0 18px transparent, 0 0 22px -8px var(--mood-1); } }
+.stagecard .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.stagecard .listen { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.stagecard .row { display: flex; align-items: center; gap: 18px; }
+.stagecard .sart { width: 112px; height: 112px; flex: none; border-radius: var(--radius); overflow: hidden; position: relative; }
+.stagecard .sart::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: linear-gradient(135deg, var(--mood-1), var(--mood-2)); filter: blur(22px); opacity: .5; }
+.stagecard .sart .cover, .stagecard .sart .ktile, .stagecard .sart .qtile { position: relative; width: 112px !important; height: 112px !important; border-radius: var(--radius); }
+.stagecard .swho { flex: 1; min-width: 0; }
+.stagecard .stitle { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+.stagecard .sowner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.stagecard .sbars { display: flex; align-items: flex-end; gap: 4px; height: 34px; margin-top: 10px; }
+.stagecard .sbars i { width: 10px; border-radius: 2px 2px 0 0; background: linear-gradient(var(--mood-2), var(--mood-1)); opacity: .85; animation: sb 1.2s ease-in-out infinite alternate; }
+.stagecard .sbars i:nth-child(odd) { animation-duration: .9s; }
+@keyframes sb { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
+.stagecard .sbars i { transform-origin: bottom; }
+.stagecard .state { font-size: 12px; font-weight: 600; color: var(--green-text); display: inline-flex; align-items: center; gap: 6px; flex: none; align-self: flex-start; }
+.stagecard .others { border-top: 1px solid var(--border); padding-top: 10px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+.stagecard .others .ph { border: 1px dashed var(--border); border-radius: 6px; padding: 2px 8px; }
+.stagecard .note { font-size: 13px; color: var(--muted); }
+.stagecard .idle { color: var(--muted); }
+
+/* ---------- The slim queue ---------- */
+.qwrap { position: relative; display: flex; flex-direction: column; gap: 6px; }
+.qbar { display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); }
+.qbar:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.qfield { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+.qfield .lead { position: absolute; left: 10px; color: var(--muted); display: inline-grid; pointer-events: none; }
+.qfield input { width: 100%; min-height: 34px; padding: 0 40px 0 32px; background: var(--bg); border: 1px solid transparent; border-radius: 10px; }
+.qfield input::placeholder { color: var(--muted); }
+.qfield .go { position: absolute; right: 3px; width: 28px; height: 28px; border-radius: 8px; border: 0; display: inline-grid; place-items: center; background: transparent; color: var(--muted); }
+.qfield .go:not(:disabled) { background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep)); color: #fff; }
+.qbtn { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 0 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--text); font-size: 13px; font-weight: 500; white-space: nowrap; flex: none; }
+.qbtn:hover { background: var(--surface-2); }
+.qbtn svg { color: var(--muted); }
+.qbtn.toggle { border-color: var(--border); background: var(--surface-2); }
+.qbtn.toggle[aria-expanded="true"] { border-color: var(--accent); background: var(--live-soft); }
+.qbtn .count { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent-strong); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
+.qbtn .chev { transition: transform .2s; }
+.qbtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+@container room (max-width: 999px) { .qbtn .lbl-wide { display: none; } }
+.qrows { display: flex; flex-direction: column; gap: 2px; }
+.qrow { display: flex; align-items: center; gap: 9px; padding: 5px 8px; border-radius: 9px; position: relative; min-height: 40px; }
+.qrow:hover { background: var(--surface-2); }
+.qrow.current { background: var(--live-soft); }
+.qrow.current::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--live); }
+.qrow .n { width: 2ch; text-align: right; color: var(--muted); font-size: 12px; flex: none; }
+.qrow .text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.qrow .title { font-weight: 500; font-size: 13px; }
+.qrow .owner { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.qrow .dur { font-size: 12px; color: var(--muted); flex: none; }
+.qrow .tools { display: inline-flex; gap: 0; flex: none; opacity: 0; transition: opacity .12s; }
+.qrow:hover .tools, .qrow:focus-within .tools, .qrow.current .tools { opacity: 1; }
+.qrow .tools .icon-btn { width: 26px; height: 26px; }
+.rep { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+/* Reorder: a grip on each song the member may move. */
+.grip { width: 20px; height: 28px; display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--muted); border-radius: 6px; cursor: grab; flex: none; padding: 0; touch-action: none; }
+.grip:hover { color: var(--text); background: var(--surface-2); }
+.grip[aria-pressed="true"] { color: #fff; background: var(--accent-strong); }
+.gripgap { width: 20px; flex: none; }
+.qrow.dragging { z-index: 5; background: var(--surface); box-shadow: var(--shadow); cursor: grabbing; transition: none; }
+.qrow.grabbed { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--surface); }
+.qrow.drop-before::after, .qrow.drop-after::after { content: ""; position: absolute; left: 6px; right: 6px; height: 3px; background: var(--accent-text); border-radius: 2px; box-shadow: 0 0 8px var(--accent); }
+.qrow.drop-before::after { top: -2px; }
+.qrow.drop-after::after { bottom: -2px; }
+.qrow.drop-on { outline: 2px dashed var(--accent-text); outline-offset: -2px; }
+.qrow.dimmed { opacity: .4; }
+.qrow.moved { animation: moved 2.6s ease-out; }
+@keyframes moved { 0%, 30% { background: color-mix(in srgb, var(--accent) 32%, transparent); } 100% { background: transparent; } }
+[data-motion="reduce"] .qrow.moved { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cap .note { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.cap .movednote { color: var(--accent-text); }
+.showall { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--accent-text); font-size: 12.5px; font-weight: 600; padding: 4px 8px; border-radius: 8px; }
+.showall:hover { background: var(--surface-2); }
+.showall .chev { transition: transform .2s; }
+.showall[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.qlist-b { padding: 4px; border-radius: 14px; background: color-mix(in srgb, var(--surface) 70%, transparent); border: 1px solid var(--border); }
+.qlist-b .cap { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 2px; font-size: 11.5px; color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.panel { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(440px, 100%); max-height: 380px; overflow: auto; padding: 6px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); animation: drop .18s ease-out; }
+@keyframes drop { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.panel .sect { padding: 8px 8px 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.panel .extra { border-top: 1px solid var(--border); margin-top: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.menu { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: 300px; padding: 10px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--muted); animation: drop .18s ease-out; }
+.menu .btn { align-self: flex-start; }
+.strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; scroll-snap-type: x proximity; }
+.strip li { flex: none; scroll-snap-align: start; position: relative; }
+.tile { width: 112px; display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); text-align: left; }
+.tile:hover { border-color: var(--muted); }
+.tile.current { background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border-color: transparent; }
+.tile[aria-expanded="true"] { border-color: var(--accent); }
+.tile .qtile { width: 98px !important; height: 52px !important; }
+.tile .t { font-size: 12px; font-weight: 600; }
+.tile .o { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.tile .badge { position: absolute; top: 10px; left: 10px; font-size: 10.5px; font-weight: 700; padding: 0 6px; border-radius: 999px; background: #000a; color: #fff; }
+.tilepop { padding: 6px 8px; border-radius: 12px; background: var(--surface); border: 1px solid var(--accent); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 12.5px; }
+.tilepop .t { flex: 1; min-width: 120px; font-weight: 600; }
+
+/* ---------- Your audio (unchanged) ---------- */
+.audio { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.audio .head { display: flex; align-items: center; justify-content: space-between; }
+.share { padding: 10px; border-radius: 10px; background: var(--surface-2); display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.share .l { display: flex; align-items: center; gap: 6px; }
+.share .l b { flex: 1; }
+
+[data-motion="reduce"] *, [data-motion="reduce"] *::before, [data-motion="reduce"] *::after { animation: none !important; transition: none !important; }
+</style>
+</head>
+<body>
+<div class="rig" id="rig" role="region" aria-label="Prototype controls"></div>
+<div class="stagewrap">
+  <div class="frame" id="frame">
+    <div class="room">
+      <header class="header" id="header"></header>
+      <div class="page">
+        <aside class="col-members" id="members" aria-label="Ready to play"></aside>
+        <main class="col-main"><div id="stage"></div><div id="queue"></div></main>
+        <aside class="col-audio" id="audio" aria-label="Your audio"></aside>
+      </div>
+    </div>
+  </div>
+  <aside class="notes" id="notes" aria-label="Design notes"></aside>
+</div>
+<p class="sr-only" aria-live="polite" id="announce"></p>
+<script>
+"use strict";
+// ---------- Icons (app/src/lib/Icon.svelte) ----------
+const P = {
+  apps: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+  system: "M3 5h18v11H3z M8 20h8 M12 16v4",
+  file: "M9 18V5l12-2v13 M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 13a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  solo: "M3 18v-6a9 9 0 0 1 18 0v6 M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z",
+  stage: "M6 4l14 8-14 8z",
+  check: "M5 12l5 5L20 7",
+  kick: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M8.5 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M17 8l5 5 M22 8l-5 5",
+  copy: "M9 9h11v11H9z M5 15H4V4h11v1",
+  leave: "M9 21H5V3h4 M16 17l5-5-5-5 M21 12H9",
+  upload: "M12 16V4 M7 9l5-5 5 5 M4 20h16",
+  download: "M12 4v12 M7 11l5 5 5-5 M4 20h16",
+  stop: "M6 6h12v12H6z",
+  trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13",
+  plus: "M12 5v14 M5 12h14",
+  minus: "M5 12h14",
+  sliders: "M4 6h9 M17 6h3 M4 12h3 M11 12h9 M4 18h11 M19 18h1 M15 4v4 M9 10v4 M17 16v4",
+  repeat: "M17 2l4 4-4 4 M3 11V9a3 3 0 0 1 3-3h15 M7 22l-4-4 4-4 M21 13v2a3 3 0 0 1-3 3H3",
+  chevron: "M6 9l6 6 6-6",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7 M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
+  crown: "M3 8l4 4 5-7 5 7 4-4-2 11H5z",
+  library: "M5 4v16 M9.5 4v16 M14 4v16 M17.5 5.5l3.5 14",
+  more: "M5 12h.01 M12 12h.01 M19 12h.01",
+  enter: "M9 10l-5 5 5 5 M20 4v7a4 4 0 0 1-4 4H4",
+  bars: "M4 10v4 M8 7v10 M12 4v16 M16 8v8 M20 11v2",
+  grip: "M9 6h.01 M15 6h.01 M9 12h.01 M15 12h.01 M9 18h.01 M15 18h.01",
+};
+const icon = (n, s = 16, cls = "") => `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${n === "more" || n === "grip" ? 3 : 2}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${P[n]}"/></svg>`;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// ---------- Aliens (app/src/lib/Avatar.svelte and avatar.ts) ----------
+const SKIN = { lime: "#a3e635", mint: "#6ee7b7", aqua: "#5eead4", sky: "#7dd3fc", periwinkle: "#a5b4fc", lilac: "#c4b5fd", orchid: "#e879f9", bubblegum: "#f9a8d4", coral: "#ff8a65", tangerine: "#fb923c", lemon: "#fde047", silver: "#cbd5e1" };
+const BACK = { night: "#1e1b4b", nebula: "#4c1d95", deep: "#0c4a6e", forest: "#14532d", plum: "#701a75", cream: "#fef3c7", dawn: "#fed7aa", rose: "#fecdd3", ice: "#e0f2fe", sand: "#f1e4c3" };
+const INK = "#1e1433";
+const HEADS = {
+  round: "M50 24 A32 32 0 1 1 49.99 24 Z",
+  egg: "M50 22 C70 22 80 48 80 62 C80 80 66 90 50 90 C34 90 20 80 20 62 C20 48 30 22 50 22 Z",
+  bean: "M50 34 C74 30 88 44 86 62 C84 80 68 88 50 86 C32 88 16 80 14 62 C12 44 26 30 50 34 Z",
+  bulb: "M50 18 C76 18 88 34 86 50 C84 62 72 66 68 74 C64 84 58 90 50 90 C42 90 36 84 32 74 C28 66 16 62 14 50 C12 34 24 18 50 18 Z",
+  blob: "M50 24 C62 20 76 28 80 40 C86 50 84 60 82 68 C80 80 70 90 56 88 C48 92 36 90 28 84 C18 76 14 64 18 54 C16 42 24 30 34 28 C40 24 44 26 50 24 Z",
+  square: "M30 26 H70 Q82 26 82 38 V76 Q82 88 70 88 H30 Q18 88 18 76 V38 Q18 26 30 26 Z",
+};
+function eyeSpots(e) {
+  return { one: [{ x: 50, y: 50, r: 13 }], two: [{ x: 38, y: 50, r: 9.5 }, { x: 62, y: 50, r: 9.5 }], three: [{ x: 32, y: 53, r: 7.5 }, { x: 50, y: 45, r: 8 }, { x: 68, y: 53, r: 7.5 }], four: [{ x: 28, y: 54, r: 6 }, { x: 42, y: 47, r: 6.5 }, { x: 58, y: 47, r: 6.5 }, { x: 72, y: 54, r: 6 }] }[e];
+}
+function star(cx, cy, r) { const p = []; for (let i = 0; i < 10; i++) { const rr = i % 2 ? r * 0.45 : r; const t = (Math.PI / 5) * i - Math.PI / 2; p.push(`${(cx + rr * Math.cos(t)).toFixed(2)},${(cy + rr * Math.sin(t)).toFixed(2)}`); } return p.join(" "); }
+function spiral(cx, cy, r) { const p = []; for (let i = 0; i <= 40; i++) { const t = (i / 40) * Math.PI * 6, rr = (i / 40) * r; p.push(`${(cx + rr * Math.cos(t)).toFixed(2)} ${(cy + rr * Math.sin(t)).toFixed(2)}`); } return `M${p.join(" L")}`; }
+let uid = 0;
+function alien(a, size, cls = "") {
+  const u = "a" + uid++, skin = SKIN[a.skin], bg = BACK[a.backdrop], head = HEADS[a.head];
+  const TOP = {
+    bare: "",
+    antennae: `<path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke-width="6"/><path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="30" cy="11" r="5.5"/><circle cx="70" cy="11" r="5.5"/>`,
+    antenna: `<path d="M50 42 L50 9" fill="none" stroke-width="6"/><path d="M50 42 L50 9" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="50" cy="9" r="6"/>`,
+    pointyEars: `<path d="M32 58 L3 24 L42 38 Z M68 58 L97 24 L58 38 Z"/>`,
+    roundEars: `<circle cx="14" cy="46" r="12"/><circle cx="86" cy="46" r="12"/>`,
+    fins: `<path d="M34 44 Q35 14 50 2 Q65 14 66 44 Z"/>`,
+  };
+  const EXTRA = {
+    plain: "", horn: "",
+    spots: `<g fill="${INK}" fill-opacity="0.16"><circle cx="27" cy="62" r="5"/><circle cx="74" cy="66" r="4"/><circle cx="62" cy="32" r="3.5"/></g>`,
+    freckles: `<g fill="${INK}" fill-opacity="0.55"><circle cx="27" cy="61" r="1.4"/><circle cx="31" cy="64" r="1.4"/><circle cx="24" cy="65" r="1.4"/><circle cx="73" cy="61" r="1.4"/><circle cx="69" cy="64" r="1.4"/><circle cx="76" cy="65" r="1.4"/></g>`,
+    blush: `<g fill="#f43f5e" fill-opacity="0.45"><ellipse cx="26" cy="64" rx="6.5" ry="3.5"/><ellipse cx="74" cy="64" rx="6.5" ry="3.5"/></g>`,
+  };
+  const eyes = eyeSpots(a.eyes).map((e) => {
+    if (a.look === "dot") return `<circle cx="${e.x}" cy="${e.y}" r="${e.r * 0.6}" fill="${INK}"/><circle cx="${e.x + e.r * 0.2}" cy="${e.y - e.r * 0.2}" r="${e.r * 0.18}" fill="#fff"/>`;
+    let inner = "";
+    if (a.look === "googly") inner = `<circle cx="${e.x + e.r * 0.25}" cy="${e.y + e.r * 0.2}" r="${e.r * 0.5}" fill="${INK}"/><circle cx="${e.x + e.r * 0.38}" cy="${e.y + e.r * 0.05}" r="${e.r * 0.14}" fill="#fff"/>`;
+    else if (a.look === "sleepy") inner = `<circle cx="${e.x}" cy="${e.y + e.r * 0.3}" r="${e.r * 0.45}" fill="${INK}"/><path d="M${e.x - e.r} ${e.y} A${e.r} ${e.r} 0 0 1 ${e.x + e.r} ${e.y} Z" fill="${skin}" stroke="${INK}" stroke-width="2"/>`;
+    else if (a.look === "starry") inner = `<polygon points="${star(e.x, e.y, e.r * 0.78)}" fill="#facc15" stroke="${INK}" stroke-width="1.2"/>`;
+    else if (a.look === "spiral") inner = `<path d="${spiral(e.x, e.y, e.r * 0.8)}" fill="none" stroke="${INK}" stroke-width="1.6"/>`;
+    return `<circle cx="${e.x}" cy="${e.y}" r="${e.r}" fill="#fff" stroke="${INK}" stroke-width="2"/>${inner}`;
+  }).join("");
+  const MOUTH = {
+    smile: `<path d="M38 69 Q50 81 62 69" fill="none"/>`,
+    grin: `<path d="M34 67 Q50 87 66 67 Z" fill="#fff" stroke-width="2.5"/>`,
+    ooh: `<ellipse cx="50" cy="73" rx="5" ry="6.5" fill="${INK}" stroke="none"/>`,
+    fangs: `<path d="M42 73.4 L44.5 80.5 L47 74.8 Z M58 73.4 L55.5 80.5 L53 74.8 Z" fill="#fff" stroke-width="1.5"/><path d="M36 70 Q50 80 64 70" fill="none"/>`,
+    tongue: `<path d="M37 67 Q50 85 63 67 Z" fill="${INK}" stroke-width="2.5"/><path d="M44 74.5 Q50 87 56 74.5 Q50 77 44 74.5 Z" fill="#fb7185" stroke="none"/>`,
+    zigzag: `<path d="M35 71 L41 66 L47 72 L53 66 L59 72 L65 66" fill="none" stroke-width="2.5"/>`,
+  };
+  const horn = a.extra === "horn" ? `<path d="M43 41 Q47 24 50 10 Q53 24 57 41 Z" fill="#fff7ed" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round"/>` : "";
+  return `<svg class="alien ${cls}" viewBox="0 0 100 100" width="${size}" height="${size}" aria-hidden="true" focusable="false"><defs><clipPath id="${u}d"><circle cx="50" cy="50" r="50"/></clipPath><clipPath id="${u}h"><path d="${head}"/></clipPath></defs><g clip-path="url(#${u}d)"><circle cx="50" cy="50" r="50" fill="${bg}"/><g fill="${skin}" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">${TOP[a.top]}</g><path d="${head}" fill="${skin}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/><g clip-path="url(#${u}h)">${EXTRA[a.extra]}</g>${horn}<g>${eyes}</g><g stroke="${INK}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${MOUTH[a.mouth]}</g></g></svg>`;
+}
+
+// ---------- Covers, drawn from a number: free to use, nothing copied ----------
+function cover(seed, size, cls = "") {
+  const u = "c" + uid++;
+  const h1 = (seed * 67) % 360, h2 = (h1 + 60 + ((seed * 37) % 90)) % 360;
+  const a = `hsl(${h1} 70% 42%)`, b = `hsl(${h2} 75% 26%)`, c = `hsl(${(h1 + 170) % 360} 90% 72%)`;
+  let art = "";
+  switch (seed % 4) {
+    case 0: art = `<circle cx="62" cy="44" r="24" fill="${c}" opacity=".92"/>` + [0, 1, 2, 3, 4].map((i) => `<rect x="0" y="${60 + i * 8}" width="100" height="${3 + i * 0.7}" fill="${b}" opacity=".9"/>`).join(""); break;
+    case 1: art = [0, 1, 2, 3].map((i) => `<path d="M-5 ${38 + i * 14} Q25 ${24 + i * 14} 50 ${38 + i * 14} T105 ${38 + i * 14}" fill="none" stroke="${c}" stroke-width="${4 - i * 0.7}" opacity="${0.95 - i * 0.18}"/>`).join(""); break;
+    case 2: art = [10, 22, 34, 46].map((r, i) => `<circle cx="50" cy="50" r="${r}" fill="none" stroke="${c}" stroke-width="${4 - i * 0.7}" opacity="${0.9 - i * 0.18}"/>`).join("") + `<circle cx="50" cy="50" r="4" fill="${c}"/>`; break;
+    case 3: art = `<path d="M0 70 L50 52 L100 70 L100 100 L0 100Z" fill="${b}"/>` + [0, 1, 2, 3, 4, 5, 6].map((i) => `<line x1="${i * 16.6}" y1="100" x2="50" y2="52" stroke="${c}" stroke-width="1" opacity=".7"/>`).join("") + [0, 1, 2].map((i) => `<line x1="0" y1="${74 + i * 9}" x2="100" y2="${74 + i * 9}" stroke="${c}" stroke-width="1" opacity=".6"/>`).join("") + `<circle cx="50" cy="34" r="14" fill="${c}"/>`; break;
+  }
+  return `<svg class="cover ${cls}" viewBox="0 0 100 100" width="${size}" height="${size}" aria-hidden="true" focusable="false"><defs><linearGradient id="${u}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="100" height="100" fill="url(#${u})"/>${art}</svg>`;
+}
+// A queued file has no art in the room today, so its tile wears its owner's skin.
+const qtile = (owner, size) => `<span class="qtile" style="--skin:${SKIN[M[owner].av.skin]};width:${size}px;height:${size}px" aria-hidden="true">${icon("file", Math.max(12, Math.round(size * 0.4)))}</span>`;
+
+// ---------- Realistic data: eight friends, made-up songs ----------
+const M = [
+  { idx: 0, name: "Ada", av: { head: "bulb", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" } },
+  { idx: 1, name: "Bo", av: { head: "round", eyes: "one", look: "dot", mouth: "grin", top: "antenna", extra: "freckles", skin: "sky", backdrop: "deep" } },
+  { idx: 2, name: "Cy", av: { head: "egg", eyes: "three", look: "starry", mouth: "ooh", top: "fins", extra: "spots", skin: "orchid", backdrop: "plum" } },
+  { idx: 3, name: "Dee", av: { head: "bean", eyes: "two", look: "sleepy", mouth: "smile", top: "roundEars", extra: "blush", skin: "bubblegum", backdrop: "rose" } },
+  { idx: 4, name: "Eli", av: { head: "square", eyes: "four", look: "dot", mouth: "zigzag", top: "pointyEars", extra: "plain", skin: "tangerine", backdrop: "forest" } },
+  { idx: 5, name: "Fen", av: { head: "blob", eyes: "two", look: "spiral", mouth: "tongue", top: "bare", extra: "horn", skin: "mint", backdrop: "nebula" } },
+  { idx: 6, name: "Gus", av: { head: "round", eyes: "two", look: "googly", mouth: "fangs", top: "antennae", extra: "spots", skin: "lemon", backdrop: "night" } },
+  { idx: 7, name: "Hana", av: { head: "egg", eyes: "one", look: "googly", mouth: "smile", top: "antenna", extra: "freckles", skin: "periwinkle", backdrop: "dawn" } },
+];
+// Each member's live share, if any: its label, kind, and what its player shows.
+const LIVE = {
+  0: { label: "Cider", kind: "apps", song: { title: "Glass Harbor", artist: "Lumen Drift", seed: 11 } },
+  1: { label: "Spotify", kind: "apps", song: { title: "Paper Satellites", artist: "The Quiet Static", seed: 6 } },
+  4: { label: "Everything", kind: "system", song: null },
+  5: { label: "Firefox", kind: "apps", song: { title: "Orbit Café (live set)", artist: "Kepler Lounge", seed: 9 } },
+  7: { label: "mpv", kind: "apps", song: { title: "Low Tide", artist: "Marrow & Moth", seed: 4, paused: true } },
+};
+const AWAY = new Set([6]);
+const QUEUE0 = [
+  { id: 1, owner: 2, title: "Velvet Comet", dur: 221000 },
+  { id: 2, owner: 0, title: "Tidepool Radio", dur: 192000 },
+  { id: 3, owner: 5, title: "Sunday Gravity", dur: 167000, repeat: 2 },
+  { id: 4, owner: 2, title: "Satellite Picnic", dur: 178000 },
+  { id: 5, owner: 0, title: "Saltwater Static", dur: 245000, fx: "Slowed" },
+  { id: 6, owner: 2, title: "Moss & Neon", dur: 200000 },
+  { id: 7, owner: 2, title: "Kite Season", dur: 252000 },
+];
+const VOTES0 = { 2: { m: 1, s: "live" }, 3: { m: 5, s: "live" }, 6: { m: 1, s: "live" }, 7: { m: 0, s: "live" } };
+const VOTE_SCRIPT = [[4, { m: 5, s: "live" }], [5, { m: 5, s: "live" }], [1, { m: 1, s: "live" }], [7, { m: 1, s: "live" }], [0, { m: 0, s: "live" }]];
+const MODE_LABEL = { open: "Open", elected: "Elected", roundRobin: "Round robin", queue: "Queue" };
+
+// ---------- State ----------
+const q = new URLSearchParams(location.search);
+const S = {
+  mode: q.get("mode") || "open",
+  n: +(q.get("n") || 6),
+  me: +(q.get("me") || 0),
+  qopt: q.get("q") || "B",
+  fill: q.get("fill") !== "0",
+  motion: q.get("motion") || "full",
+  theme: q.get("theme") || "dark",
+  w: +(q.get("w") || 1100),
+  notes: q.get("notes") !== "0",
+  rig: q.get("rig") !== "0",
+  stage: null, claimable: q.get("free") === "1", fallback: null,
+  votes: structuredClone(VOTES0), voteStep: 0,
+  rr: { turnMs: 30000, endsAt: Date.now() + (+(q.get("rrleft") || 24)) * 1000 },
+  queue: q.get("fill") === "0" ? [] : structuredClone(QUEUE0),
+  nextId: 20,
+  listen: q.get("listen") === "mix" ? { kind: "mix" } : { kind: "stage" },
+  people: q.get("people") === "1", qopen: q.get("qopen") === "1", all: q.get("all") === "1", more: q.get("more") === "1",
+  tile: q.get("tile") ? +q.get("tile") : null,
+  confirming: null, heir: null, link: "", announce: "",
+  // Owner's asks of 2026-12-08: may a queue win a vote or take a turn, and who may move a song.
+  qcand: q.get("qcand") === "1",
+  move: q.get("move") || "host",
+  grab: null, moved: null,
+};
+const has = (m) => m >= 0 && m < S.n;
+const keq = (a, b) => !!a && !!b && a.m === b.m && a.s === b.s;
+const kid = (k) => `${k.m}:${k.s}`;
+const lives = () => Object.keys(LIVE).map(Number).filter(has).map((m) => ({ m, s: "live" }));
+const validLive = (k) => !!k && k.s === "live" && has(k.m) && !!LIVE[k.m];
+const queueOf = (m) => S.queue.filter((e) => e.owner === m);
+const validKey = (k) => !!k && (k.s === "live" ? validLive(k) : has(k.m) && queueOf(k.m).length > 0);
+const fmt = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const nameOf = (m) => M[m].name;
+const host = () => 0;
+const isHost = () => S.me === host();
+const voteCount = (k) => Object.entries(S.votes).filter(([v, t]) => has(+v) && keq(t, k)).length;
+
+/** What Elected may vote for: live shares, and with the rule change, a queue with songs. */
+function candidates() {
+  const out = lives();
+  if (S.qcand) for (let m = 0; m < S.n; m++) if (queueOf(m).length) out.push({ m, s: "queue" });
+  return out;
+}
+const votable = (k) => k.s === "live" ? validLive(k) : S.qcand && validKey(k);
+function plurality() {
+  const counts = candidates().map((k) => ({ k, c: voteCount(k) }));
+  const max = Math.max(0, ...counts.map((x) => x.c));
+  if (max === 0) return validLive(S.stage) ? S.stage : null;
+  const leaders = counts.filter((x) => x.c === max).map((x) => x.k);
+  if (leaders.some((k) => keq(k, S.stage))) return S.stage;
+  return leaders[0];
+}
+/** Round robin's turns: one per member, in member order: the first share, and with the rule
+ * change, the queue of a member who shares nothing. */
+function rotation() {
+  const out = [];
+  for (let m = 0; m < S.n; m++) {
+    if (AWAY.has(m)) continue;
+    if (LIVE[m]) out.push({ m, s: "live" });
+    else if (S.qcand && queueOf(m).length) out.push({ m, s: "queue" });
+  }
+  return out;
+}
+function rrNext(after) {
+  const r = rotation();
+  return r.find((k) => !after || k.m > after.m) ?? r[0] ?? null;
+}
+/** The room's rules, as `repair` in mosh-core runs them, for this view. */
+function settle() {
+  S.queue = S.queue.filter((e) => has(e.owner));
+  for (const v of Object.keys(S.votes)) if (!has(+v) || !votable(S.votes[v])) delete S.votes[v];
+  switch (S.mode) {
+    case "open":
+      if (!validKey(S.stage)) S.stage = S.claimable ? null : lives()[0] ?? null;
+      if (S.stage) S.claimable = false;
+      break;
+    case "elected": S.claimable = false; S.stage = plurality(); break;
+    case "roundRobin": S.claimable = false; if (!rotation().some((k) => keq(k, S.stage))) S.stage = rrNext(null); break;
+    case "queue":
+      S.claimable = false;
+      if (S.queue.length) { if (validLive(S.stage)) S.fallback = S.stage; S.stage = { m: S.queue[0].owner, s: "queue" }; }
+      else S.stage = validLive(S.fallback) ? S.fallback : validLive(S.stage) ? S.stage : lives()[0] ?? null;
+      break;
+  }
+}
+function initialStage() {
+  if (S.mode === "open" && S.claimable) { S.stage = null; return; }
+  S.stage = has(1) ? { m: 1, s: "live" } : lives()[0] ?? null;
+  settle();
+}
+
+/** What the mode does with each source now: "active" on the cards, or "fold" to one line. */
+function role(k) {
+  if (keq(k, S.stage)) return "active";
+  if (S.mode === "open") return "active";
+  if (S.mode === "elected") return k.s === "live" || S.qcand ? "active" : "fold";
+  if (S.mode === "roundRobin") return rotation().some((x) => keq(x, k)) ? "active" : "fold";
+  return k.s === "queue" ? "active" : "fold";
+}
+function nextKey() {
+  if (S.mode === "roundRobin") { const n = rrNext(S.stage); return keq(n, S.stage) ? null : n; }
+  if (S.mode === "queue") { const e = S.queue[1]; return e ? { m: e.owner, s: "queue" } : null; }
+  if (S.mode === "elected") {
+    const sv = S.stage ? voteCount(S.stage) : 0;
+    const rest = candidates().filter((k) => !keq(k, S.stage)).map((k) => ({ k, c: voteCount(k) })).filter((x) => x.c > 0).sort((a, b) => b.c - a.c);
+    return rest[0] && rest[0].c >= sv ? rest[0].k : null;
+  }
+  return null;
+}
+function allSources() {
+  const out = [];
+  for (let m = 0; m < S.n; m++) {
+    if (LIVE[m]) out.push({ m, s: "live" });
+    if (queueOf(m).length) out.push({ m, s: "queue" });
+  }
+  return out;
+}
+
+// ---------- Rendering ----------
+function render() {
+  const focusK = document.activeElement?.dataset?.k;
+  document.documentElement.dataset.theme = S.theme;
+  document.documentElement.dataset.motion = S.motion;
+  document.body.classList.toggle("shot", !S.rig);
+  document.getElementById("frame").style.setProperty("--w", S.w + "px");
+  document.getElementById("rig").hidden = !S.rig;
+  document.getElementById("notes").hidden = !S.notes;
+  renderRig(); renderHeader(); renderMembers(); renderStage(); renderQueue(); renderAudio(); renderNotes();
+  document.getElementById("announce").textContent = S.announce;
+  if (focusK) document.querySelector(`[data-k="${CSS.escape(focusK)}"]`)?.focus();
+  tickRR();
+}
+
+function seg(group, opts, cur, label) {
+  return `<span class="grp"><span>${label}</span><span class="seg" role="group" aria-label="${label}">${opts.map(([v, t]) => `<button data-k="rig:${group}:${v}" data-act="rig:${group}:${v}" aria-pressed="${String(cur) === String(v)}">${t}</button>`).join("")}</span></span>`;
+}
+function renderRig() {
+  const tries = {
+    open: `<button data-act="sim:take" data-k="sim:take">A friend takes the stage</button><button data-act="sim:free" data-k="sim:free">The spotlight frees up</button>`,
+    elected: `<button data-act="sim:vote" data-k="sim:vote">A friend votes</button>`,
+    roundRobin: `<button data-act="sim:rr" data-k="sim:rr">Skip to 3 s before the switch</button>`,
+    queue: `<button data-act="sim:end" data-k="sim:end">The song ends</button><button data-act="sim:move" data-k="sim:move">A friend moves a song</button>`,
+  }[S.mode];
+  document.getElementById("rig").innerHTML = `<b>Prototype</b>` +
+    seg("mode", Object.entries(MODE_LABEL), S.mode, "Mode") +
+    seg("n", [1, 2, 3, 4, 5, 6, 7, 8].map((i) => [i, i]), S.n, "Members") +
+    seg("me", [[0, "Host (Ada)"], [1, "Guest (Bo)"]], S.me, "You are") +
+    seg("q", [["A", "A Dropdown"], ["B", "B Grows when filled ★"], ["C", "C Filmstrip"]], S.qopt, "Queue bar") +
+    seg("fill", [[1, "Songs queued"], [0, "Empty"]], S.fill ? 1 : 0, "Queue") +
+    seg("qcand", [[0, "Fold (today's rule)"], [1, "Can play (rule change)"]], S.qcand ? 1 : 0, "Queues in Elected and Round robin") +
+    seg("move", [["own", "Own songs"], ["host", "Own, host any ★"], ["any", "Anyone, anything"]], S.move, "Who may move a song") +
+    seg("motion", [["full", "Full"], ["reduce", "Reduced"]], S.motion, "Motion") +
+    seg("theme", [["dark", "Dark"], ["light", "Light"]], S.theme, "Theme") +
+    seg("w", [[1100, "1100"], [860, "860"], [640, "640"]], S.w, "Width") +
+    seg("notes", [[1, "On"], [0, "Off"]], S.notes ? 1 : 0, "Notes") +
+    `<span class="grp try"><span>Try</span>${tries}</span>`;
+}
+
+function renderHeader() {
+  const modes = Object.entries(MODE_LABEL).map(([k, t]) => `<button data-k="mode:${k}" data-act="setmode:${k}" aria-pressed="${S.mode === k}" ${isHost() ? "" : "disabled"}>${t}</button>`).join("");
+  document.getElementById("header").innerHTML =
+    `<span class="word">${icon("bars", 18)}Audio<b>Mosh</b></span>
+     <span class="seg" role="group" aria-label="Room mode">${modes}</span>
+     ${isHost() ? "" : `<span class="muted" style="font-size:13px">The host sets the mode</span>`}
+     ${S.mode === "roundRobin" && isHost() ? `<label class="turn"><span class="muted">Turn</span><input class="input num" value="30 s" aria-label="Turn length" readonly></label>` : ""}
+     <span class="grow"></span>
+     <button class="btn btn-sm" tabindex="-1">${icon("copy", 14)}Copy invite link</button>
+     <button class="btn btn-sm" tabindex="-1" style="color:var(--red-text)">${icon("leave", 14)}Leave</button>`;
+}
+
+function ownerBits(m) {
+  return `${alien(M[m].av, 18)}<span class="name trunc"><bdi>${esc(nameOf(m))}</bdi>${m === S.me ? " (you)" : ""}${m === host() ? `<span class="crown" title="Host">${icon("crown", 11)}</span><span class="sr-only">, host</span>` : ""}</span>`;
+}
+function rrLeft() { return Math.max(0, S.rr.endsAt - Date.now()); }
+
+function renderCard(k, idx, next) {
+  const mine = k.m === S.me, onStage = keq(k, S.stage), isQ = k.s === "queue";
+  const L = isQ ? null : LIVE[k.m];
+  const song = L?.song;
+  const entries = isQ ? queueOf(k.m) : [];
+  const isNext = keq(k, next);
+  const turnOrder = S.mode === "roundRobin" ? rotation().findIndex((x) => keq(x, k)) + 1 : 0;
+  // The state chip on the owner line.
+  let chip = "";
+  if (onStage) chip = `<span class="chip chip-stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>`;
+  else if (isNext && S.mode === "roundRobin") chip = `<span class="chip chip-next" title="Takes the stage when this turn ends">Next · <span class="num" data-rr-left>${fmt(rrLeft())}</span></span>`;
+  else if (isNext) chip = `<span class="chip chip-next">Next</span>`;
+  else if (song?.paused) chip = `<span class="chip chip-paused">Paused</span>`;
+  else if (!isQ) chip = `<span class="chip chip-live"><i class="dot live"></i>Live</span>`;
+  const via = isQ
+    ? `<span class="via trunc">· ${icon("file", 12)}${mine ? "Your queue" : "Queue"}</span>`
+    : `<span class="via trunc">· ${icon(L.kind, 12)}<bdi>${esc(L.label)}</bdi></span>`;
+  // The art and the two lines of text.
+  let art, title, sub;
+  if (isQ) {
+    const now = S.mode === "queue" ? S.queue.findIndex((e) => e.owner === k.m) : 0;
+    art = `<span class="qstack" data-cover="${kid(k)}">${entries.slice(0, 3).reverse().map(() => qtile(k.m, 38)).join("")}</span>`;
+    const total = entries.reduce((t, e) => t + e.dur, 0);
+    title = entries[0].title;
+    sub = `${entries.length === 1 ? "1 song" : `${entries.length} songs`} · ${fmt(total)}`;
+    if (S.mode === "queue" && !onStage) sub = `Plays at #${now + 1}`;
+  } else if (song) {
+    art = `<span class="art" data-cover="${kid(k)}">${cover(song.seed, 46, song.paused ? "art-paused" : "")}</span>`;
+    title = song.title; sub = song.artist;
+  } else {
+    art = `<span class="art" data-cover="${kid(k)}"><span class="ktile">${icon(L.kind, 20)}</span></span>`;
+    title = L.kind === "system" ? "Everything on their computer" : L.label; sub = "No song shown";
+  }
+  // The mode's controls.
+  let acts = "";
+  const label = isQ ? "your queue" : L.label;
+  if (S.mode === "open" && (!isQ || mine)) {
+    const name = isQ ? "Take the stage with your queue" : `Put ${L.label} on stage`;
+    acts += `<button class="take" data-k="take:${kid(k)}" data-act="take:${kid(k)}" aria-label="${esc(onStage ? (isQ ? "Your queue is on stage" : `${L.label} is on stage`) : name)}" title="${onStage ? "On stage" : "Put on stage"}" ${onStage ? "disabled" : ""}>${icon("stage", 15)}</button>`;
+  }
+  const canVote = S.mode === "elected" && (!isQ || S.qcand);
+  let pill = "";
+  if (canVote) {
+    const c = voteCount(k), voted = keq(S.votes[S.me], k);
+    const what = isQ ? (mine ? "your queue" : `${nameOf(k.m)}'s queue`) : L.label;
+    pill = `<span class="vote"><span class="vcount num ${c ? "" : "zero"}" data-tally="${kid(k)}">${c}<span class="sr-only">${c === 1 ? " vote" : " votes"}</span></span><button data-k="vote:${kid(k)}" data-act="vote:${kid(k)}" aria-label="Vote for ${esc(what)}" title="${voted ? "Remove vote" : "Vote"}" aria-pressed="${voted}">${icon("check", 14)}</button></span>`;
+  }
+  if (!mine && (!isQ || onStage)) {
+    const solo = S.listen.kind === "solo" && keq(S.listen, k);
+    acts += `<button class="icon-btn" data-k="solo:${kid(k)}" data-act="solo:${kid(k)}" aria-label="Listen solo to ${esc(label)}" title="Listen solo" aria-pressed="${solo}">${icon("solo", 15)}</button>`;
+  }
+  // The mode's footer.
+  let foot = "";
+  if (canVote) {
+    const c = voteCount(k), total = Math.max(1, Object.keys(S.votes).filter((v) => has(+v)).length);
+    const voters = Object.entries(S.votes).filter(([v, t]) => has(+v) && keq(t, k)).map(([v]) => +v);
+    const sv = S.stage ? voteCount(S.stage) : 0;
+    const need = sv - c + 1;
+    foot += `<div class="meter"><span class="voters" aria-label="${voters.length ? `Voted by ${voters.map(nameOf).join(", ")}` : "No votes yet"}" role="img">${voters.map((v) => alien(M[v].av, 16, v === S.lastVoter && keq(S.lastVoteKey, k) ? "newvoter" : "")).join("")}</span><span class="barbox"><i style="width:${(c / total) * 100}%"></i></span>${pill}</div>`;
+    if (!onStage && c > 0 && need === 1) foot += `<p class="hint">One more vote takes the stage</p>`;
+  }
+  if (S.mode === "roundRobin" && onStage) {
+    foot += `<div class="drain" aria-hidden="true"><i data-rr-drain style="width:${(rrLeft() / S.rr.turnMs) * 100}%"></i></div>`;
+  }
+  if (isQ) {
+    const rows = [];
+    const list = S.mode === "queue" ? entries.map((e) => ({ e, pos: S.queue.indexOf(e) + 1 })) : entries.map((e, i) => ({ e, pos: i + 1 }));
+    for (const { e, pos } of list.slice(1, 3)) {
+      const nx = S.mode === "queue" && S.queue[1] === e;
+      rows.push(`<li class="${nx ? "is-next" : ""}"><span class="pos num">${S.mode === "queue" ? "#" : ""}${pos}</span><span class="t trunc"><bdi>${esc(e.title)}</bdi></span><span class="num">${fmt(e.dur)}</span></li>`);
+    }
+    if (list.length > 3) rows.push(`<li class="more"><span class="muted">+${list.length - 3} more</span></li>`);
+    if (onStage && S.mode === "queue") foot += `<p class="sr-only">Playing #1 of the queue.</p>`;
+    if (rows.length) foot += `<ol class="songs" aria-label="${esc(nameOf(k.m))}'s next songs">${rows.join("")}</ol>`;
+  }
+  if (S.listen.kind === "mix" && !mine && !isQ) {
+    foot += `<div class="volline">${icon("solo", 12)}<input type="range" class="range" aria-label="${esc(nameOf(k.m))} ${esc(L.label)} volume" value="70" data-k="vol:${kid(k)}"></div>`;
+  }
+  const turn = turnOrder ? `<span class="turnno num" aria-label="Turn ${turnOrder}">${turnOrder}</span>` : "";
+  return `<li class="src ${onStage ? "on-stage" : ""} ${isNext ? "next" : ""} ${mine ? "mine" : ""}" data-card="${kid(k)}">
+    <div class="who">${turn}${ownerBits(k.m)}${via}${chip}</div>
+    <div class="body">${art}<span class="text"><span class="title trunc"><bdi>${esc(title)}</bdi></span><span class="sub trunc">${sub === song?.artist ? `<bdi>${esc(sub)}</bdi>` : sub}</span></span><span class="acts">${acts}</span></div>
+    ${foot}
+  </li>`;
+}
+
+function renderFold(k) {
+  const isQ = k.s === "queue", L = LIVE[k.m];
+  const what = isQ ? `${queueOf(k.m).length === 1 ? "1 song" : `${queueOf(k.m).length} songs`}` : `<bdi>${esc(L.label)}</bdi>`;
+  return `<li class="fold" data-card="${kid(k)}">${alien(M[k.m].av, 16)}<span class="name"><bdi>${esc(nameOf(k.m))}</bdi>${k.m === S.me ? " (you)" : ""}</span>${icon(isQ ? "file" : L.kind, 12, "k")}<span class="trunc">${what}</span></li>`;
+}
+
+function rule() {
+  switch (S.mode) {
+    case "open": return S.claimable ? `<b>The spotlight's free.</b> Press ${icon("stage", 11)}<span class="sr-only">Put on stage</span> on any card to take it.` : `Anyone can put a share on stage. A queue goes on stage only with its owner.`;
+    case "elected": return S.qcand ? `One vote each, for a share or a queue. The most voted holds the stage.` : `One vote each. The most voted share holds the stage.`;
+    case "roundRobin": return S.qcand ? `Every <b class="num">30 s</b> the stage moves to the next member: their share, else their queue.` : `Every <b class="num">30 s</b> the stage moves to the next share, in the order shown.`;
+    case "queue": return `The stage plays the queue, each friend's songs in turn. <b>#</b> is a song's place.`;
+  }
+}
+
+function renderMembers() {
+  const srcs = allSources();
+  const next = nextKey();
+  const act = srcs.filter((k) => role(k) === "active");
+  const fold = srcs.filter((k) => role(k) === "fold");
+  const foldTitle = { elected: "Queues play in Open or Queue mode", roundRobin: S.qcand ? "Their owner's share takes the turn" : "Queues play in Open or Queue mode", queue: S.queue.length ? "Shares wait while the queue plays" : "Shares wait in Queue mode" }[S.mode];
+  const notSharing = M.slice(0, S.n).filter((m) => !LIVE[m.idx] && !queueOf(m.idx).length);
+  const nextHost = S.heir ?? M.slice(0, S.n).find((m) => m.idx !== host() && !AWAY.has(m.idx))?.idx ?? null;
+  const people = M.slice(0, S.n).map((m) => {
+    const what = [LIVE[m.idx] ? `Sharing ${LIVE[m.idx].label}` : "", queueOf(m.idx).length ? `${queueOf(m.idx).length} queued` : ""].filter(Boolean).join(" · ") || "Not sharing";
+    const hostBtns = isHost() && m.idx !== S.me ? `${m.idx !== nextHost ? `<button class="icon-btn" data-k="heir:${m.idx}" data-act="heir:${m.idx}" aria-label="Make ${esc(m.name)} the next host" title="Make next host">${icon("crown", 15)}</button>` : ""}<button class="icon-btn" data-k="kick:${m.idx}" data-act="kick:${m.idx}" aria-label="Kick ${esc(m.name)}" title="Kick">${icon("kick", 15)}</button>` : "";
+    const confirm = S.confirming === m.idx ? `<div class="confirm" role="group" aria-label="Confirm kicking ${esc(m.name)}"><span>Remove <bdi>${esc(m.name)}</bdi>?</span><button class="btn btn-sm btn-danger solid" data-k="kickyes:${m.idx}" data-act="kickyes:${m.idx}">Kick</button><button class="btn btn-sm" data-k="kickno" data-act="kickno">Cancel</button></div>` : "";
+    return `<li>${alien(m.av, 24)}<span class="pname trunc"><bdi>${esc(m.name)}</bdi></span>${m.idx === host() ? `<span class="chip chip-host">${icon("crown", 11)}Host</span>` : ""}${m.idx === S.me ? `<span class="chip chip-you">You</span>` : ""}${AWAY.has(m.idx) ? `<span class="chip" title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>` : ""}${m.idx === nextHost && isHost() ? `<span class="chip">Next host</span>` : ""}${hostBtns}<span class="what">${esc(what)}</span>${confirm}</li>`;
+  }).join("");
+  const stack = M.slice(0, S.n).map((m) => `<span class="a">${alien(m.av, 22)}${m.idx === host() ? `<span class="crownb">${icon("crown", 10)}</span>` : ""}</span>`).join("");
+  const quiet = notSharing.length ? `<p class="quiet">${listNames(notSharing.map((m) => m.name))} ${notSharing.length === 1 ? "isn't" : "aren't"} sharing. ${notSharing.length === 1 ? "Their alien flies" : "Their aliens fly"} with the rest.</p>` : "";
+  document.getElementById("members").innerHTML =
+    `<section class="card sources ${S.mode === "open" && S.claimable ? "free" : ""}" aria-labelledby="ready-title">
+      <div class="titlebar"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${act.length + fold.length}</span></div>
+      <p class="rule"><span class="sr-only">${MODE_LABEL[S.mode]} mode. </span>${rule()}</p>
+      ${act.length ? `<ul class="cards">${act.map((k, i) => renderCard(k, i, next)).join("")}</ul>` : `<p class="empty-sources">Nobody shares or queues yet. Share some audio, or add songs under the stage.</p>`}
+      ${fold.length ? `<div class="folded"><h3>${foldTitle}</h3><ul class="folded">${fold.map(renderFold).join("")}</ul></div>` : ""}
+    </section>
+    <section class="card people" aria-labelledby="people-title">
+      <button class="people-btn" data-k="people" data-act="people" aria-expanded="${S.people}" aria-controls="people-list">
+        <span class="label"><span class="card-title" id="people-title">Everyone here</span></span><span class="chip num">${S.n}</span>
+        ${icon("chevron", 16, "chev")}
+      </button>
+      ${S.people ? "" : `<span class="stack" aria-hidden="true">${stack}</span>`}
+      ${quiet}
+      <ul class="plist" id="people-list" aria-label="Members" ${S.people ? "" : "hidden"}>${people}</ul>
+    </section>`;
+}
+function listNames(a) { return a.length < 2 ? (a[0] ?? "") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`; }
+
+function renderStage() {
+  const k = S.stage;
+  let body;
+  const playing = !!k;
+  let note = "";
+  if (S.listen.kind === "solo") note = `<p class="note">You hear only ${esc(nameOf(S.listen.m))} / ${esc(LIVE[S.listen.m]?.label ?? "queue")}. Pick Stage to hear the room again.</p>`;
+  if (!k) {
+    body = `<div class="row"><div class="swho"><p class="stitle idle" id="stage-title-text">${S.mode === "open" && S.claimable ? "The spotlight's free" : "Nothing on stage"}</p><p class="muted">${S.mode === "open" ? "Take the stage from any card on the left." : "Share some audio, or queue a song."}</p></div></div>`;
+  } else if (k.s === "live") {
+    const L = LIVE[k.m], song = L.song;
+    const art = song ? cover(song.seed, 112, song.paused ? "art-paused" : "") : `<span class="ktile">${icon(L.kind, 40)}</span>`;
+    body = `<div class="row"><div class="sart" id="stage-art">${art}</div><div class="swho"><p class="stitle trunc" id="stage-title-text"><bdi>${esc(song?.title ?? L.label)}</bdi></p><p class="sowner muted">${icon(L.kind, 14)}<span class="trunc">${song ? `<bdi>${esc(song.artist)}</bdi> · ` : ""}${alien(M[k.m].av, 16)} <bdi>${esc(nameOf(k.m))}</bdi>${k.m === S.me ? " (you)" : ""}</span></p><div class="sbars" aria-hidden="true">${"<i></i>".repeat(14)}</div></div><span class="state">${song?.paused ? `<span class="chip chip-paused">Paused</span>` : `<i class="dot live"></i>Playing`}</span></div>`;
+  } else {
+    const e = S.mode === "queue" ? S.queue[0] : queueOf(k.m)[0];
+    body = `<div class="row"><div class="swho"><p class="stitle trunc" id="stage-title-text"><bdi>${esc(e.title)}</bdi></p><p class="sowner muted">${icon("file", 14)}${alien(M[k.m].av, 16)} <bdi>${esc(nameOf(k.m))}</bdi>${k.m === S.me ? " (you)" : ""}</p><div class="sbars" aria-hidden="true">${"<i></i>".repeat(14)}</div></div><span class="state"><i class="dot live"></i>Playing</span></div>`;
+  }
+  const listen = [["stage", "Stage"], ["solo", "Solo"], ["mix", "Mix"]].map(([v, t]) => `<button data-k="listen:${v}" data-act="listen:${v}" aria-pressed="${S.listen.kind === v}">${t}</button>`).join("");
+  document.getElementById("stage").innerHTML =
+    `<section class="card stagecard ${playing ? "playing" : ""}" aria-labelledby="stage-h">
+      <div class="top"><h2 class="card-title" id="stage-h" tabindex="-1">Stage</h2><span class="listen"><span class="muted">Listen</span><span class="seg" role="group" aria-label="Listen">${listen}</span></span></div>
+      ${body}
+      <div class="others"><span class="ph">Progress bar and stage controls: other sessions</span><span class="ph">Bars: stage visuals session</span></div>
+      ${note}
+    </section>`;
+}
+
+/** Who may move a song, under the option the rig shows. The playing song never moves. */
+function mayMove(e) {
+  if (S.move === "any") return true;
+  if (S.move === "host" && isHost()) return true;
+  return e.owner === S.me;
+}
+/** A move keeps every slot's owner (the rounds rule holds) unless the rule lets this member move freely. */
+const freeMove = () => S.mode === "queue" && (S.move === "any" || (S.move === "host" && isHost()));
+const lockedAt = (gi) => (S.mode === "queue" && gi === 0) || (S.mode === "open" && gi === S.queue.findIndex((e) => e.owner === S.stage?.m) && S.stage?.s === "queue");
+/** Where song `id` may go, as indices of the room's queue. */
+function targets(id) {
+  const from = S.queue.findIndex((e) => e.id === id), owner = S.queue[from].owner;
+  return S.queue.map((e, i) => i).filter((i) => !lockedAt(i) && (freeMove() || S.queue[i].owner === owner));
+}
+function applyMove(list, id, to, free) {
+  const from = list.findIndex((e) => e.id === id);
+  const out = list.slice();
+  if (free) { const [x] = out.splice(from, 1); out.splice(to, 0, x); return out; }
+  const owner = list[from].owner;
+  const slots = list.map((e, i) => i).filter((i) => list[i].owner === owner && !lockedAt(i));
+  const songs = slots.map((i) => list[i]);
+  const [x] = songs.splice(songs.findIndex((e) => e.id === id), 1);
+  songs.splice(slots.indexOf(to), 0, x);
+  slots.forEach((si, j) => (out[si] = songs[j]));
+  return out;
+}
+
+function qRow(e, i, room) {
+  const gi = S.queue.indexOf(e);
+  const current = lockedAt(gi);
+  const can = e.owner === S.me || isHost();
+  const movable = !current && (room ? mayMove(e) : true) && S.queue.filter((x) => room || x.owner === S.me).length > 1;
+  const grabbed = S.grab?.id === e.id;
+  const chips = (e.repeat ? `<span class="chip rep" aria-hidden="true">${icon("repeat", 10)}+${e.repeat}</span>` : "") + (e.fx ? `<span class="chip rep" aria-hidden="true">${icon("sliders", 10)}${e.fx}</span>` : "");
+  const tools = can ? `<span class="tools" role="group" aria-label="Change ${esc(e.title)}">
+      <button class="icon-btn" data-k="few:${e.id}" aria-label="Play ${esc(e.title)} one time fewer" title="One play fewer" aria-disabled="${!e.repeat}">${icon("minus", 13)}</button>
+      <button class="icon-btn" data-k="again:${e.id}" data-act="again:${e.id}" aria-label="Play ${esc(e.title)} again" title="Play again">${icon("plus", 13)}</button>
+      <button class="icon-btn" data-k="fx:${e.id}" aria-label="Effects for ${esc(e.title)}" title="Effects" aria-expanded="false">${icon("sliders", 13)}</button>
+      <button class="icon-btn" data-k="loop:${e.id}" aria-label="Loop ${esc(e.title)}" title="Loop until turned off" aria-pressed="false">${icon("repeat", 13)}</button>
+      <button class="icon-btn" data-k="rm:${e.id}" data-act="rm:${e.id}" aria-label="Remove ${esc(e.title)} from the queue" title="Remove">${icon("trash", 13)}</button>
+    </span>` : "";
+  const grip = movable ? `<button type="button" class="grip" data-k="grip:${e.id}" data-grip="${e.id}" aria-label="Move ${esc(e.title)}" aria-describedby="grip-help" aria-pressed="${grabbed}" title="Drag to move, or press Space">${icon("grip", 14)}</button>` : `<span class="gripgap" aria-hidden="true"></span>`;
+  const moved = S.moved?.id === e.id ? "moved" : "";
+  return `<li class="qrow ${current ? "current" : ""} ${grabbed ? "grabbed" : ""} ${moved}" data-id="${e.id}" data-gi="${gi}" data-flip="q${e.id}" ${current ? 'aria-current="true"' : ""}>${grip}<span class="n num" aria-hidden="true">${room ? "" : ""}${i + 1}</span>${qtile(e.owner, 28)}<span class="text"><span class="title trunc"><bdi>${esc(e.title)}</bdi>${e.repeat ? `<span class="sr-only">, plays ${e.repeat} more times</span>` : ""}</span><span class="owner">${alien(M[e.owner].av, 12)}<bdi>${esc(nameOf(e.owner))}</bdi>${e.owner === S.me ? " (you)" : ""}</span></span>${current ? `<span class="chip chip-you">On stage</span>` : ""}${chips}<span class="dur num">${fmt(e.dur)}</span>${tools}</li>`;
+}
+
+function moreBits() {
+  return `<p>Drop audio files anywhere on this window. WAV, FLAC, MP3, Ogg Vorbis and AAC .m4a work.</p>
+    <p>YouTube and other sites need yt-dlp and Deno.</p>
+    <button class="btn btn-sm btn-primary" data-k="yt" tabindex="0">${icon("download", 14)}Enable YouTube links</button>`;
+}
+
+/** Outside Queue mode the list under the stage is your own queue: it plays when you hold the
+ * stage. Friends' queues are on their cards. Queue mode shows the room's one queue. */
+function queueList() {
+  const room = S.mode === "queue";
+  const list = room ? S.queue : queueOf(S.me);
+  const title = room ? "Queue" : "Your queue";
+  const note = room ? "Everyone's songs, in turn" : {
+    open: keq(S.stage, { m: S.me, s: "queue" }) ? "On stage now" : "Plays when you take the stage",
+    elected: S.qcand ? "Plays when it wins the vote" : "Plays in Open or Queue mode",
+    roundRobin: S.qcand ? (LIVE[S.me] ? "Your share takes your turn" : "Plays on your turn") : "Plays in Open or Queue mode",
+  }[S.mode];
+  return { room, list, title, note };
+}
+
+function renderQueue() {
+  const { room, list, title, note } = queueList();
+  const n = list.length;
+  const field = `<span class="qfield"><label class="sr-only" for="qlink">Link to a song or video</label><span class="lead">${icon("link", 14)}</span>
+    <input id="qlink" data-k="qlink" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste a link to a song or video" value="${esc(S.link)}">
+    <button type="button" class="go" data-k="addlink" data-act="addlink" aria-label="Add link" title="Add link" ${S.link.trim() ? "" : "disabled"}>${icon("enter", 14)}</button></span>`;
+  const files = `<button type="button" class="qbtn" data-k="addfiles" data-act="addfiles" aria-label="Add files">${icon("plus", 15)}<span>Files</span></button>`;
+  const lib = `<button type="button" class="icon-btn" data-k="library" aria-haspopup="dialog" aria-label="Library" title="Library">${icon("library", 16)}</button>`;
+  const movedNote = S.moved ? `<span class="note movednote" aria-hidden="true">${esc(S.moved.text)}</span>` : `<span class="note">${note}</span>`;
+  const help = `<p class="sr-only" id="grip-help">Press Space to pick the song up, the arrow keys to move it, Space to put it down, or Escape to put it back.</p>`;
+  let after = "", panel = "";
+  if (S.qopt === "A") {
+    after = `<button type="button" class="qbtn toggle" data-k="qopen" data-act="qopen" aria-expanded="${S.qopen}" aria-controls="qpanel">${title}${n ? `<span class="count num">${n}</span><span class="sr-only">, ${n === 1 ? "1 track" : `${n} tracks`}</span>` : ""}${icon("chevron", 14, "chev")}</button>`;
+    if (S.qopen) panel = `<div class="panel" id="qpanel" role="region" aria-label="${title}"><div class="cap sect" style="display:flex;justify-content:space-between;gap:8px"><span>${title}</span>${movedNote}</div>${n ? `<ol class="qrows" id="qrows" aria-label="Queued tracks">${list.map((e, i) => qRow(e, i, room)).join("")}</ol>` : `<p class="sect" style="text-transform:none">Nothing queued yet</p>`}<div class="extra">${moreBits()}</div>${help}</div>`;
+  } else {
+    after = `<button type="button" class="icon-btn" data-k="more" data-act="more" aria-label="More queue options" aria-expanded="${S.more}" aria-controls="qmore" title="More">${icon("more", 16)}</button>`;
+    if (S.more) panel = `<div class="menu" id="qmore" role="region" aria-label="More queue options">${moreBits()}</div>`;
+  }
+  let body = "";
+  if (S.qopt === "B" && n) {
+    const shown = S.all || S.grab ? list : list.slice(0, 3);
+    body = `<div class="qlist-b"><div class="cap"><span id="queue-title">${title} <span class="num">${n}</span><span class="sr-only">${n === 1 ? " track" : " tracks"}</span></span>${movedNote}</div>
+      <ol class="qrows" id="qrows" aria-labelledby="queue-title">${shown.map((e, i) => qRow(e, i, room)).join("")}</ol>
+      ${n > 3 ? `<button type="button" class="showall" data-k="all" data-act="all" aria-expanded="${S.all}" aria-controls="qrows">${S.all ? "Show fewer" : `Show all ${n}`}${icon("chevron", 14, "chev")}</button>` : ""}${help}</div>`;
+  }
+  if (S.qopt === "C" && n) {
+    const open = list.find((e) => e.id === S.tile);
+    body = `<ol class="strip" aria-label="${title}">${list.map((e, i) => {
+      const current = lockedAt(S.queue.indexOf(e));
+      return `<li><button type="button" class="tile ${current ? "current" : ""}" data-k="tile:${e.id}" data-act="tile:${e.id}" aria-expanded="${S.tile === e.id}" aria-label="${esc(e.title)}, ${esc(nameOf(e.owner))}, ${fmt(e.dur)}${current ? ", on stage" : ""}">${qtile(e.owner, 52)}<span class="badge num">${current ? "Now" : i + 1}</span><span class="t trunc">${esc(e.title)}</span><span class="o">${alien(M[e.owner].av, 12)}${esc(nameOf(e.owner))} · ${fmt(e.dur)}</span></button></li>`;
+    }).join("")}</ol>${open ? `<div class="tilepop" role="group" aria-label="Change ${esc(open.title)}"><span class="t trunc">${esc(open.title)}</span>${qRow(open, list.indexOf(open), room).match(/<span class="tools"[\s\S]*?<\/span>(?=<\/li>)/)?.[0]?.replace('class="tools"', 'class="tools" style="opacity:1"') ?? ""}</div>` : ""}`;
+  }
+  document.getElementById("queue").innerHTML =
+    `<section class="qwrap" aria-label="${title}">
+      <form class="qbar" onsubmit="return false">${field}${files}${lib}${after}</form>
+      ${panel}${body}
+    </section>`;
+}
+
+function renderAudio() {
+  const L = LIVE[S.me];
+  const on = keq(S.stage, { m: S.me, s: "live" });
+  document.getElementById("audio").innerHTML =
+    `<section class="card audio" aria-labelledby="audio-title"><div class="head"><h2 class="card-title" id="audio-title">Your audio</h2><button class="btn btn-sm btn-primary" tabindex="-1">${icon("upload", 14)}Share</button></div>
+    ${L ? `<div class="share"><div class="l">${icon(L.kind, 14)}<b>${esc(L.label)}</b><span class="chip chip-live"><i class="dot live"></i>Live</span>${on ? `<span class="chip chip-you">On stage</span>` : ""}</div><span class="muted">${L.song ? `${esc(L.song.title)} · ${esc(L.song.artist)}` : ""}</span><span class="muted" style="font-size:12px">${on ? "Not played back to you" : ""}</span></div>` : `<p class="muted">You are not sharing anything.</p>`}
+    <p class="muted" style="font-size:12px">This column does not change.</p></section>`;
+}
+
+function renderNotes() {
+  const modeNotes = {
+    open: `<p>Every live share has a round ${icon("stage", 11)} button, and so does your own queue. A friend's queue shows its songs but has no button: only its owner puts a queue on stage, where it plays as their table.</p><p>Try <b>The spotlight frees up</b>: the stage empties and every ${icon("stage", 11)} button breathes until someone claims it.</p>`,
+    elected: `<p>The pill holds the count and the vote. The voters' aliens sit under the card, with a bar for its share of the votes. When a vote lands, the count pops <b>+1</b> and the voter's alien drops in.</p><p>The runner-up says what it needs: "One more vote takes the stage". A tie keeps the stage, as the rule says. Press <b>A friend votes</b> twice to watch Fen's share win and fly to the stage.</p>${S.qcand ? `<p class="gap">Rule change shown: a queue with songs can win the vote and plays its owner's songs, as in Open.</p>` : `<p>Queues fold to one line: today's Elected plays no queue. The rig's <b>Can play</b> shows the rule change.</p>`}`,
+    roundRobin: `<p>Numbers give the turn order, which is the member order. The card on stage drains over its turn, and the next card counts down to the switch. At zero, the next card flies to the stage.</p><p class="gap">Data gap: the page knows the turn length but not when the turn started. Smallest change: <code>view.rs</code> adds <code>turnLeftMs</code>, measured from the snapshot that started the turn (null until this member has seen one start, so a fresh joiner sees "Next" without a time). No wire or mosh-core change.</p>${S.qcand ? `<p class="gap">Rule change shown: a member who shares nothing takes their turn with their queue. A member who shares takes it with the share, so Ada's and Fen's queues fold.</p>` : `<p>Queues fold: today's round robin plays no queue.</p>`}`,
+    queue: `<p>Each queue card lists its songs with their <b>#</b> place in the room's one queue, so the rounds show: Cy has #1, #4, #6 and #7. The card whose song is #2 says Next. Press <b>The song ends</b> to watch the next card fly to the stage.</p><p>Live shares fold while songs play. With the queue empty, the share that holds the stage stays a card and says so.</p>`,
+  }[S.mode];
+  const qNotes = {
+    A: `<p><b>A, Dropdown.</b> One row. The Queue button with a count opens a panel over the page with the list and the extras. The slimmest, and nothing below moves, but the order hides behind a click.</p>`,
+    B: `<p><b>B, Grows when filled (my pick).</b> One row while the queue is empty. Once it has songs, the first three show under the bar with their tools, and Show all opens the rest. The order stays in sight, and the keyboard path is the same straight line as today. Extras sit behind ${icon("more", 11)}.</p>`,
+    C: `<p><b>C, Filmstrip.</b> Songs as tiles in a row; a tile opens its tools. The most visual, but titles cut short at 98 px, every tool hides behind a click, a long queue scrolls sideways, and a sideways drag is the only move.</p>`,
+  }[S.qopt];
+  const moveNotes = {
+    own: `<p><b>Own songs.</b> Everyone, the host too, reorders only their own songs, inside their own turns: every slot keeps its owner, so the rounds rule and the share limit hold by construction. Friends' rows have no grip. The smallest rule, and the same one as reordering your personal queue.</p>`,
+    host: `<p><b>Own songs, and the host moves any (my pick).</b> Members reorder their own songs inside their own turns, as in Own songs. The host may move any song anywhere after the one playing, the way only the owner or the host may remove, repeat or change a song today. A host's move can break a round on purpose; the next Enqueue and every repeat place by the rounds rule again. Share limits do not change: a move adds no song.</p>`,
+    any: `<p><b>Anyone, anything.</b> A shared playlist. Any member moves any song after the one playing. Rounds then hold only for new songs and repeats, and a member can move their own songs to the front. Among friends it may be fine; the host can still remove songs and kick.</p>`,
+  }[S.move];
+  document.getElementById("notes").innerHTML = `
+    <h3>What changes</h3>
+    <ul>
+      <li>"In the room" becomes <b>Ready to play</b>: one card per source that could play. A live share shows what it plays now; a queue shows its count and next songs. A small alien says whose.</li>
+      <li>Cards keep their order (member order, share before queue), so a button never moves under the pointer. The mode's order shows as marks instead: On stage, Next, turn numbers, queue places.</li>
+      <li>What the mode cannot play now folds to one line at the bottom.</li>
+      <li>When a card wins the stage, its cover flies to the stage and the card glows. Reduced motion: no flight, a plain outline, and the live region says who took the stage.</li>
+      <li><b>Members:</b> everyone, sharing or not, is in <b>Everyone here</b> under the cards: the aliens, and a list that opens with the Host, You, Next host and Reconnecting marks and the host's Make next host and Kick. It is a real list, so screen readers get it without the saucers.</li>
+      <li>On cards, the owner line says "(you)" and the host's name carries a small crown.</li>
+      <li>Solo stays on every friend's card, and Mix's volumes too.</li>
+      <li>The chat field leaves the cards. The saucer session places it.</li>
+    </ul>
+    <h3>${MODE_LABEL[S.mode]} mode</h3>${modeNotes}
+    <h3>The queue under the stage</h3>${qNotes}
+    <p>Outside Queue mode the list is <b>your</b> queue, your table for when you hold the stage; friends' queues are on their cards. Queue mode shows the room's one queue. Skip leaves the bar (the stage bar has it). Take the stage with your queue moves to your queue's card. The big empty state goes; the placeholder and ${S.qopt === "A" ? "the panel" : icon("more", 11)} say what works. Every control keeps its accessible name.</p>
+    <h3>Moving songs</h3>
+    ${moveNotes}
+    <p>Drag the grip ${icon("grip", 11)}, or focus it and press Space, move with ↑ ↓, and Space again to put it down (Escape puts it back). The playing song never moves. Everyone else sees the row slide to its place and "Cy moved Kite Season up to #4" for a moment; screen readers hear it once. In your own queue outside Queue mode, you always reorder freely: those are your songs.</p>
+    <p class="gap">Rule and wire: <code>Intent::MoveQueued { id, to }</code>, <code>to</code> the entry id whose place it takes. The reducer checks the rule above, never moves the playing entry, and rejects a move whose <code>id</code> or <code>to</code> is gone or is now playing (a Skip or TrackEnded crossed it), so a stale move changes nothing and the sender's list snaps back to the next snapshot. A new Intent variant changes the wire, so the ALPN goes to <code>audiomosh/21</code>: a 0.4.0 member cannot join a newer room and sees "The room runs another version of AudioMosh", as after every wire change.</p>
+    <h3>Not changed</h3>
+    <p>No persisted file changes. Besides the move, no rule changes unless the owner picks <b>Can play</b> for queues in Elected and Round robin, which is its own rule change and ALPN step. The stage card, its bar and the bars belong to other sessions and are drawn here plainly.</p>`;
+}
+
+// ---------- Flair ----------
+/** The polite live region: what a screen reader hears when the stage or the queue changes. */
+function announce(t) {
+  S.announce = t;
+  const el = document.getElementById("announce");
+  el.textContent = "";
+  requestAnimationFrame(() => (el.textContent = t));
+}
+function land(k, why) {
+  announce(why);
+  const card = k && document.querySelector(`[data-card="${kid(k)}"]`);
+  const stage = document.querySelector(".stagecard");
+  if (card) { card.classList.remove("won"); void card.offsetWidth; card.classList.add("won"); setTimeout(() => card.classList.remove("won"), 1200); }
+  if (!k || S.motion === "reduce") return;
+  stage.classList.remove("landed"); void stage.offsetWidth;
+  const from = document.querySelector(`[data-cover="${kid(k)}"]`);
+  const target = document.getElementById("stage-art") ?? document.getElementById("stage-title-text");
+  if (!from || !target) { stage.classList.add("landed"); return; }
+  const a = from.getBoundingClientRect(), b = target.getBoundingClientRect();
+  const toW = target.id === "stage-art" ? b.width : 44, toH = target.id === "stage-art" ? b.height : 44;
+  const ghost = document.createElement("div");
+  ghost.className = "ghost";
+  ghost.innerHTML = from.outerHTML;
+  Object.assign(ghost.style, { left: a.left + "px", top: a.top + "px", width: a.width + "px", height: a.height + "px" });
+  document.body.appendChild(ghost);
+  target.style.visibility = "hidden";
+  const dx = b.left - a.left, dy = b.top - a.top + (target.id === "stage-art" ? 0 : (b.height - toH) / 2), sx = toW / a.width, sy = toH / a.height;
+  const anim = ghost.animate([
+    { transform: "translate(0, 0) scale(1) rotate(0deg)", opacity: 1 },
+    { offset: 0.5, transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 50}px) scale(${(1 + sx) / 2}, ${(1 + sy) / 2}) rotate(-5deg)`, opacity: 1 },
+    { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy}) rotate(0deg)`, opacity: target.id === "stage-art" ? 1 : 0 },
+  ], { duration: 720, easing: "cubic-bezier(.35,.75,.25,1)" });
+  anim.onfinish = () => { ghost.remove(); target.style.visibility = ""; stage.classList.add("landed"); };
+}
+function plusOne(k) {
+  if (S.motion === "reduce") return;
+  const el = document.querySelector(`[data-tally="${kid(k)}"]`);
+  if (!el) return;
+  const p = document.createElement("span"); p.className = "plus1"; p.textContent = "+1"; p.setAttribute("aria-hidden", "true");
+  el.appendChild(p); setTimeout(() => p.remove(), 950);
+}
+
+// ---------- Actions ----------
+function stageChange(fn, why) {
+  const before = S.stage;
+  fn(); settle(); render();
+  if (!keq(before, S.stage) && S.stage) land(S.stage, why(S.stage));
+  else document.getElementById("announce").textContent = S.announce;
+}
+const parseKey = (s) => { const [m, src] = s.split(":"); return { m: +m, s: src }; };
+const describe = (k) => k.s === "queue" ? `${nameOf(k.m)}'s queue` : `${nameOf(k.m)}'s ${LIVE[k.m].label}`;
+
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-act]");
+  if (!t) return;
+  const [a, ...rest] = t.dataset.act.split(":");
+  const arg = rest.join(":");
+  switch (a) {
+    case "rig": {
+      const [key, v] = arg.split(":");
+      if (key === "mode") { S.mode = v; S.claimable = false; S.rr.endsAt = Date.now() + S.rr.turnMs; settle(); }
+      else if (key === "n") { S.n = +v; S.confirming = null; settle(); }
+      else if (key === "me") { S.me = +v; if (!has(S.me)) S.n = Math.max(S.n, S.me + 1); }
+      else if (key === "q") { S.qopt = v; S.qopen = S.more = false; S.tile = null; }
+      else if (key === "fill") { S.fill = v === "1"; S.queue = S.fill ? structuredClone(QUEUE0) : []; settle(); }
+      else if (key === "qcand") { S.qcand = v === "1"; settle(); }
+      else if (key === "move") { S.move = v; S.grab = null; }
+      else if (key === "motion") S.motion = v;
+      else if (key === "theme") S.theme = v;
+      else if (key === "w") S.w = +v;
+      else if (key === "notes") S.notes = v === "1";
+      render(); return;
+    }
+    case "setmode": S.mode = arg; S.claimable = false; S.rr.endsAt = Date.now() + S.rr.turnMs; settle(); render(); return;
+    case "take": { const k = parseKey(arg); stageChange(() => { S.stage = k; S.claimable = false; }, (s) => `${describe(s)} is on stage.`); return; }
+    case "vote": {
+      const k = parseKey(arg);
+      const was = keq(S.votes[S.me], k);
+      stageChange(() => { if (was) delete S.votes[S.me]; else { S.votes[S.me] = k; S.lastVoter = S.me; S.lastVoteKey = k; } }, (s) => `${describe(s)} won the vote and is on stage.`);
+      if (!was) plusOne(k);
+      return;
+    }
+    case "solo": { const k = parseKey(arg); S.listen = S.listen.kind === "solo" && keq(S.listen, k) ? { kind: "stage" } : { kind: "solo", m: k.m, s: k.s }; render(); return; }
+    case "listen": S.listen = arg === "solo" ? (S.stage ? { kind: "solo", ...S.stage } : S.listen) : { kind: arg }; render(); return;
+    case "people": S.people = !S.people; render(); return;
+    case "heir": S.heir = +arg; render(); return;
+    case "kick": S.confirming = +arg; S.people = true; render(); return;
+    case "kickno": S.confirming = null; render(); document.querySelector('[data-k="people"]').focus(); return;
+    case "kickyes": S.confirming = null; render(); return;
+    case "qopen": S.qopen = !S.qopen; render(); return;
+    case "more": S.more = !S.more; render(); return;
+    case "all": S.all = !S.all; render(); return;
+    case "tile": S.tile = S.tile === +arg ? null : +arg; render(); return;
+    case "again": { const e = S.queue.find((x) => x.id === +arg); if (e) e.repeat = Math.min(9, (e.repeat ?? 0) + 1); render(); return; }
+    case "rm": stageChange(() => { S.queue = S.queue.filter((x) => x.id !== +arg); }, (s) => `${describe(s)} is on stage.`); return;
+    case "addfiles": stageChange(() => { S.queue.push({ id: S.nextId++, owner: S.me, title: ["Harbor Lights", "Neon Orchard", "Quiet Comet"][S.nextId % 3], dur: 200000 + (S.nextId % 5) * 13000 }); }, (s) => `${describe(s)} is on stage.`); return;
+    case "addlink": if (!S.link.trim()) return; stageChange(() => { S.queue.push({ id: S.nextId++, owner: S.me, title: "Downloaded song", dur: 214000 }); S.link = ""; }, (s) => `${describe(s)} is on stage.`); return;
+    case "sim": simulate(arg); return;
+  }
+});
+document.addEventListener("input", (ev) => {
+  if (ev.target.id === "qlink") { S.link = ev.target.value; const go = document.querySelector('[data-k="addlink"]'); if (go) go.disabled = !S.link.trim(); }
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  if (S.qopen) { S.qopen = false; render(); document.querySelector('[data-k="qopen"]')?.focus(); }
+  else if (S.more) { S.more = false; render(); document.querySelector('[data-k="more"]')?.focus(); }
+  else if (S.tile !== null) { const id = S.tile; S.tile = null; render(); document.querySelector(`[data-k="tile:${id}"]`)?.focus(); }
+});
+
+// ---------- Moving a song: drag, or Space and the arrow keys ----------
+/** Animates every [data-flip] element from where it was to where the change puts it. */
+function flip(fn) {
+  const before = new Map();
+  document.querySelectorAll("[data-flip]").forEach((el) => before.set(el.dataset.flip, el.getBoundingClientRect()));
+  fn(); render();
+  if (S.motion === "reduce") return;
+  document.querySelectorAll("[data-flip]").forEach((el) => {
+    const b = before.get(el.dataset.flip); if (!b) return;
+    const dy = b.top - el.getBoundingClientRect().top;
+    if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 340, easing: "cubic-bezier(.3,.7,.2,1)" });
+  });
+}
+const posOf = (id) => S.queue.findIndex((e) => e.id === id);
+const shownPos = (id) => { const { room, list } = queueList(); return room ? posOf(id) + 1 : list.findIndex((e) => e.id === id) + 1; };
+const shownLen = () => queueList().list.length;
+function markMoved(id, text) {
+  S.moved = { id, text }; S.announce = text;
+  clearTimeout(markMoved.t); markMoved.t = setTimeout(() => { S.moved = null; render(); }, 2600);
+}
+
+let drag = null;
+document.addEventListener("pointerdown", (ev) => {
+  const g = ev.target.closest("[data-grip]");
+  if (!g || ev.button !== 0) return;
+  ev.preventDefault();
+  const id = +g.dataset.grip, row = g.closest(".qrow");
+  drag = { id, row, y0: ev.clientY, over: posOf(id), free: freeMove() && S.mode === "queue", ok: targets(id) };
+  g.setPointerCapture(ev.pointerId);
+  row.classList.add("dragging");
+  document.querySelectorAll(".qrow[data-gi]").forEach((r) => { if (!drag.ok.includes(+r.dataset.gi) && +r.dataset.id !== id) r.classList.add("dimmed"); });
+});
+document.addEventListener("pointermove", (ev) => {
+  if (!drag) return;
+  drag.row.style.transform = `translateY(${ev.clientY - drag.y0}px)`;
+  let best = null, bestD = Infinity;
+  document.querySelectorAll(".qrow[data-gi]").forEach((r) => {
+    const gi = +r.dataset.gi; r.classList.remove("drop-before", "drop-after", "drop-on");
+    if (!drag.ok.includes(gi) || +r.dataset.id === drag.id) return;
+    const b = r.getBoundingClientRect(), d = Math.abs(ev.clientY - (b.top + b.height / 2));
+    if (d < bestD) { bestD = d; best = r; }
+  });
+  const from = posOf(drag.id);
+  const fromRow = drag.row.getBoundingClientRect();
+  if (best && bestD < 40) {
+    const gi = +best.dataset.gi; drag.over = gi;
+    best.classList.add(drag.free ? (gi < from ? "drop-before" : "drop-after") : "drop-on");
+  } else drag.over = from;
+  void fromRow;
+});
+document.addEventListener("pointerup", () => {
+  if (!drag) return;
+  const { id, over, free } = drag;
+  drag.row.style.transform = "";
+  drag = null;
+  document.querySelectorAll(".qrow").forEach((r) => r.classList.remove("dragging", "dimmed", "drop-before", "drop-after", "drop-on"));
+  if (over === posOf(id)) return;
+  const title = S.queue[posOf(id)].title;
+  flip(() => { S.queue = applyMove(S.queue, id, over, free); settle(); markMoved(id, `You moved ${title} to #${shownPos(id)}`); });
+  document.getElementById("announce").textContent = S.announce;
+});
+document.addEventListener("keydown", (ev) => {
+  const g = ev.target.closest?.("[data-grip]");
+  if (!g) return;
+  const id = +g.dataset.grip, title = S.queue[posOf(id)].title;
+  const free = freeMove() && S.mode === "queue";
+  if (ev.key === " " || ev.key === "Enter") {
+    ev.preventDefault();
+    if (!S.grab) { S.grab = { id, origin: S.queue.slice() }; S.announce = `Picked up ${title}, at ${shownPos(id)} of ${shownLen()}. Use the arrow keys to move it, Space to put it down, Escape to put it back.`; render(); }
+    else { S.grab = null; markMoved(id, `You moved ${title} to #${shownPos(id)}`); render(); }
+    return;
+  }
+  if (!S.grab) return;
+  if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); const origin = S.grab.origin; flip(() => { S.queue = origin; S.grab = null; S.announce = `Put back. ${title} is at ${shownPos(id)} of ${shownLen()}.`; }); return; }
+  if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+    ev.preventDefault();
+    const ok = targets(id), from = posOf(id);
+    const to = ev.key === "ArrowUp" ? [...ok].reverse().find((i) => i < from) : ok.find((i) => i > from);
+    if (to === undefined) { S.announce = `${title} cannot move ${ev.key === "ArrowUp" ? "up" : "down"} any further.`; document.getElementById("announce").textContent = S.announce; return; }
+    flip(() => { S.queue = applyMove(S.queue, id, to, free); settle(); S.announce = `${title}, ${shownPos(id)} of ${shownLen()}.`; });
+  }
+}, true);
+
+let takeStep = 0, moveStep = 0;
+function simulate(what) {
+  if (what === "take") {
+    const others = lives().filter((k) => k.m !== S.me && !keq(k, S.stage));
+    if (!others.length) return;
+    const k = others[takeStep++ % others.length];
+    stageChange(() => { S.stage = k; S.claimable = false; }, (s) => `${nameOf(s.m)} put ${describe(s)} on stage.`);
+  } else if (what === "free") {
+    S.stage = null; S.claimable = true; render(); announce("The spotlight's free.");
+  } else if (what === "vote") {
+    for (let i = 0; i < VOTE_SCRIPT.length; i++) {
+      const [voter, k] = VOTE_SCRIPT[S.voteStep++ % VOTE_SCRIPT.length];
+      if (voter === S.me || !has(voter) || !validLive(k) || keq(S.votes[voter], k)) continue;
+      const said = `${nameOf(voter)} voted for ${describe(k)}.`;
+      stageChange(() => { S.votes[voter] = k; S.lastVoter = voter; S.lastVoteKey = k; }, (s) => `${said} ${describe(s)} won the vote and is on stage.`);
+      if (!keq(S.stage, k) || S.announce !== `${said} ${describe(k)} won the vote and is on stage.`) announce(S.announce.startsWith(said) ? S.announce : said);
+      plusOne(k);
+      return;
+    }
+    S.votes = structuredClone(VOTES0); S.voteStep = 0; settle(); render();
+  } else if (what === "rr") {
+    S.rr.endsAt = Date.now() + 3000; tickRR();
+  } else if (what === "move") {
+    // What everyone else sees: a friend's move slides the song, and the list says who moved it.
+    if (S.mode !== "queue") return;
+    const plan = [
+      () => { const e = S.queue.filter((x) => x.owner === 2 && posOf(x.id) > 0).at(-1); return e && { who: 2, id: e.id, to: posOf(S.queue.filter((x) => x.owner === 2 && posOf(x.id) > 0)[0].id), free: false }; },
+      () => { const e = S.queue.find((x) => x.owner === 5); return e && posOf(e.id) > 1 && { who: S.move === "any" ? 5 : 0, id: e.id, to: 1, free: S.move !== "own" }; },
+    ];
+    for (let i = 0; i < plan.length; i++) {
+      const p = plan[moveStep++ % plan.length]();
+      if (!p || !has(p.who) || p.who === S.me) continue;
+      if (p.free && !(S.move === "any" || (S.move === "host" && p.who === host()))) continue;
+      const before = posOf(p.id) + 1, title = S.queue[posOf(p.id)].title;
+      flip(() => { S.queue = applyMove(S.queue, p.id, p.to, p.free); settle(); const now = posOf(p.id) + 1; markMoved(p.id, `${nameOf(p.who)} moved ${title} ${now < before ? "up" : "down"} to #${now}`); });
+      document.getElementById("announce").textContent = S.announce;
+      return;
+    }
+    S.queue = structuredClone(QUEUE0); settle(); render();
+  } else if (what === "end") {
+    if (!S.queue.length) { S.queue = structuredClone(QUEUE0); settle(); render(); return; }
+    stageChange(() => { S.queue.shift(); }, (s) => `${describe(s)} is on stage.`);
+  }
+}
+
+function tickRR() {
+  if (S.mode !== "roundRobin") return;
+  const left = rrLeft();
+  if (left <= 0 && S.stage) {
+    S.rr.endsAt = Date.now() + S.rr.turnMs;
+    const next = rrNext(S.stage);
+    stageChange(() => { S.stage = next; }, (s) => `Round robin: ${describe(s)} is on stage.`);
+    return;
+  }
+  document.querySelectorAll("[data-rr-left]").forEach((el) => (el.textContent = fmt(left)));
+  document.querySelectorAll("[data-rr-drain]").forEach((el) => (el.style.width = `${(left / S.rr.turnMs) * 100}%`));
+}
+setInterval(tickRR, 250);
+
+initialStage();
+render();
+</script>
+</body>
+</html>
