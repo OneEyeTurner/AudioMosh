@@ -17,6 +17,8 @@
   const named = $derived(song?.title ?? np.title);
 
   const live = $derived(np.kind === "live");
+  // "Your audio" already says your own live share is live, on stage, and what it plays.
+  const own = $derived(live && np.role === "owner");
   // The local volume changes what you hear only while you hear the stage.
   const hearing = $derived(
     np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
@@ -54,17 +56,19 @@
 </script>
 
 <div class="bar" role="group" aria-label="Stage controls" data-testid="stage-bar">
-  <span class="chip kind" class:live data-testid="stage-kind">
-    {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
-    {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
-  </span>
+  {#if !own}
+    <span class="chip kind" class:live data-testid="stage-kind">
+      {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
+      {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
+    </span>
+  {/if}
   {#if repeatChip}
     <span class="chip repeat" data-testid="stage-repeat"><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
   {/if}
   {#if fxLabel}
     <span class="chip effects" data-testid="stage-effects"><Icon name="sliders" size={11} /><span aria-hidden="true">{fxLabel}</span><span class="sr-only">Effects: {effectsWords(np.effects)}</span></span>
   {/if}
-  {#if song}
+  {#if song && !own}
     <!-- The card's title is the song now, so the bar keeps the share's label beside it. -->
     <span class="song trunc muted" data-testid="stage-song"><bdi>{np.title}</bdi>{" · "}<bdi>{song.title}</bdi>{#if song.artist}<span class="sr-only">{" by "}<bdi>{song.artist}</bdi></span>{/if}{#if song.paused}<span class="sr-only">{", paused"}</span>{/if}</span>
   {/if}

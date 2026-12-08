@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { HandoffPolicy } from "./api";
   import { store, type MyShare } from "./store.svelte";
-  import { QUEUE_SOURCE, findMember } from "./util";
+  import { QUEUE_SOURCE, findMember, sameKey } from "./util";
   import Icon from "./Icon.svelte";
   import ShareSheet from "./ShareSheet.svelte";
 
@@ -53,19 +53,21 @@
       {#each ordered as s (s.id)}
         {@const h = store.handoff[s.id]}
         {@const song = s.state === "live" && store.view ? store.songFor({ member: store.view.me, source: s.id }) : undefined}
-        <li class="share" data-testid={`my-share-${s.id}`} data-state={s.state}>
+        {@const onStage = s.state === "live" && !!store.view && sameKey(store.view.stage, store.view.me, s.id)}
+        <li class="share" class:stage={onStage} data-testid={`my-share-${s.id}`} data-state={s.state}>
           <div class="row">
             <span class="kind"><Icon name={s.kind} /></span>
             <div class="info">
               <span class="label trunc"><bdi>{s.label}</bdi></span>
               {#if s.state === "live"}
-                <span class="state live"><i class="dot live"></i>Live</span>
+                <span class="state live"><i class="dot live"></i>Live{#if onStage}<span class="chip chip-you" data-testid={`my-stage-${s.id}`}>On stage</span>{/if}</span>
                 {#if song}
                   <span class="songline">
                     <span class="song muted trunc" data-testid={`my-song-${s.id}`}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>
                     {#if song.paused}<span class="chip chip-paused" data-testid={`my-paused-${s.id}`}>Paused</span>{/if}
                   </span>
                 {/if}
+                {#if onStage}<span class="self muted" data-testid={`my-stage-note-${s.id}`}>Not played back to you</span>{/if}
               {:else}
                 <span class="state muted"><i class="dot"></i>Stopped: {s.reason || "ended"}</span>
               {/if}
@@ -114,8 +116,9 @@
   .audio { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .top { display: flex; align-items: center; justify-content: space-between; }
   .shares { display: flex; flex-direction: column; gap: 6px; }
-  .share { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .share { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .share[data-state="live"] { background: var(--live-soft); }
+  .share.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
   .row { display: flex; align-items: center; gap: 10px; }
   .kind { color: var(--muted); flex: none; display: inline-grid; }
   .info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -125,6 +128,8 @@
   .songline { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .song { font-size: 12px; min-width: 0; }
   .songline .chip { flex: none; }
+  .state .chip { margin-left: 2px; }
+  .self { font-size: 12px; }
   .showline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
   .showline input { accent-color: var(--accent-strong); width: 14px; height: 14px; margin: 0; flex: none; }
   .handoff { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }

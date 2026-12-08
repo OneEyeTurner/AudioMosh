@@ -3,8 +3,6 @@
   import Header from "./Header.svelte";
   import Members from "./Members.svelte";
   import StageCard from "./StageCard.svelte";
-  import ListenControl from "./ListenControl.svelte";
-  import ModePanel from "./ModePanel.svelte";
   import QueuePanel from "./QueuePanel.svelte";
   import DropTarget from "./DropTarget.svelte";
   import YourAudio from "./YourAudio.svelte";
@@ -33,8 +31,6 @@
       <aside class="members" aria-label="Members"><Members /></aside>
       <main class="main">
         <StageCard />
-        <ListenControl />
-        {#if store.view?.mode.kind !== "queue"}<ModePanel />{/if}
         <QueuePanel />
       </main>
       <aside class="audio" aria-label="Your audio"><YourAudio /></aside>
