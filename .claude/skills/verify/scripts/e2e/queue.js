@@ -217,8 +217,8 @@
     // list collapses (a WebKitGTK flex quirk once did) fails while the rows are still in the DOM.
     const box = q("library-table").parentElement.getBoundingClientRect();
     const rows = [...document.querySelectorAll('[data-testid^="library-entry-"]')];
-    const shown = rows.filter((r) => { const b = r.getBoundingClientRect(); return b.height > 0 && b.top >= box.top - 1 && b.bottom <= box.bottom + 1; }).length;
-    await report("LIB_PANEL rows=" + rows.length + " shown=" + shown + " summary=" + q("library-summary").textContent.trim() + " sizes=" + sizes.join(","));
+    const visible = rows.filter((r) => { const b = r.getBoundingClientRect(); return b.height > 0 && b.top >= box.top - 1 && b.bottom <= box.bottom + 1; }).length;
+    await report("LIB_PANEL rows=" + rows.length + " shown=" + visible + " summary=" + q("library-summary").textContent.trim() + " sizes=" + sizes.join(","));
     await sleep(2500); // verify.sh screenshots the panel after LIB_PANEL
     // Queue the saved download from the panel, then paste its link again: neither downloads.
     const inQueue = (await queueNow()).length;
