@@ -556,8 +556,13 @@ async fn close_leaves_no_ghost_member_behind_a_stuck_track() {
 
 const NIGHTCORE: Effects = Effects {
     speed: 125,
-    bass_db: 0,
-    reverb: 0,
+    ..Effects::NONE
+};
+
+/// An octave up at the same speed: the pitch apart from the speed.
+const OCTAVE_UP: Effects = Effects {
+    pitch: Some(12),
+    ..Effects::NONE
 };
 
 /// The frequency of each 100 ms of the recording that sounds all through, in order. A slow
@@ -618,6 +623,46 @@ async fn a_track_with_effects_reaches_the_room_with_them() {
     let hz = window_hz(&wavcheck::read(&wav));
     let right = hz.iter().filter(|&&f| near(f, 550.0)).count();
     assert!(right >= 8 && right * 5 >= hz.len() * 4, "{hz:.1?}");
+    assert!(
+        !hz.iter().any(|&f| near(f, 440.0)),
+        "the tone as it is: {hz:.1?}"
+    );
+}
+
+/// A guest's 2 s 440 Hz track an octave up, apart from its speed, reaches the host as 880 Hz for
+/// the same 2 s.
+#[tokio::test]
+async fn a_pitch_apart_from_the_speed_reaches_the_room_at_the_same_length() {
+    let dir = Dir::new("octave");
+    let (room, ticket) = host().await;
+    let wav = dir.0.join("host.wav");
+    let h = Session::start(room, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("song.wav", 440.0, 2.0)).await.unwrap();
+    let id = g.room().state().borrow().queue[0].id;
+    g.room().intent(Intent::SetEffects {
+        id,
+        effects: OCTAVE_UP,
+    });
+    wait_state(h.room(), |st| {
+        st.queue.first().is_some_and(|e| e.effects == OCTAVE_UP)
+    })
+    .await;
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    wait_state(h.room(), |st| st.queue.is_empty()).await;
+    // 2 s at the same speed: 100 packets.
+    let n = sent(&g).await;
+    assert!((99..=101).contains(&n), "{n} packets");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    g.close().await;
+    h.close().await;
+    let hz = window_hz(&wavcheck::read(&wav));
+    let right = hz.iter().filter(|&&f| near(f, 880.0)).count();
+    assert!(right >= 10 && right * 5 >= hz.len() * 4, "{hz:.1?}");
     assert!(
         !hz.iter().any(|&f| near(f, 440.0)),
         "the tone as it is: {hz:.1?}"

@@ -1,0 +1,31 @@
+name: pr-title
+
+# Every PR is squash-merged with its title as the commit subject on main, so the title must read as
+# `type(scope): subject`, at most 60 characters. This job fails a PR whose title does not, and says
+# how to fix it. It runs again when the title is edited, so fixing the title turns it green without
+# a push. See .github/scripts/pr-title.cjs for the rule and AGENTS.md (Workflow) for the bar.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: pr-title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      # The title is read from the event payload by the script, never through an expression or a
+      # shell variable, so it cannot reach a shell.
+      - name: Check the PR title
+        run: node .github/scripts/pr-title.cjs check "$GITHUB_EVENT_PATH"

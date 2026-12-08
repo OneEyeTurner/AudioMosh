@@ -3,8 +3,9 @@
 
 effects_proof.py <dir> <out>: reads the WAVs the `effects_proof` example wrote to <dir>, measures
 each effect with its own numpy code (not the Rust code under test), and writes to <out>:
-c-fx-nightcore.png and c-fx-slowed.png (spectrograms before and after, on one time scale, by sox)
-and c-fx-bass.png (the bass boost's response from white noise, with the measured tone gains, by
+c-fx-nightcore.png, c-fx-slowed.png, c-fx-pitch.png and c-fx-tempo.png (spectrograms before and
+after, on one time scale, by sox) and c-fx-bass.png (the bass boost's response from white noise,
+with the measured tone gains, by
 ImageMagick), plus <dir>/charts.tsv, one "file<TAB>caption" line per chart.
 
 Prints one line per effect, "PASS <name> <what it measured>" or "FAIL ...", and exits 1 on a FAIL.
@@ -71,7 +72,9 @@ def speed_effect(d, out, name, title, want_hz, want_ratio):
         # 100 to 500 ms after the tone ends, against the tone: the reverb's tail.
         s1, _ = sounding(x1)
         tail = rms_db(x1[e1 + RATE // 10 : e1 + RATE // 2]) - rms_db(x1[s1 + RATE // 2 : s1 + 3 * RATE // 2])
-    ok = abs(hz1 - want_hz) < 1 and abs(t1 - t0 * want_ratio) < 0.03 and (tail is None or -20 < tail < -6)
+    # Within 1 Hz, or 3 cents for a high tone: a stretcher's pitch lands a little off a resampler's.
+    near = max(1.0, want_hz * (2 ** (3 / 1200) - 1))
+    ok = abs(hz1 - want_hz) < near and abs(t1 - t0 * want_ratio) < 0.03 and (tail is None or -20 < tail < -6)
     said = f"{hz0:.1f} Hz for {t0:.2f} s became {hz1:.1f} Hz for {t1:.2f} s"
     if tail is not None:
         said += f", reverb tail {tail:.0f} dB at 0.1 to 0.5 s"
@@ -149,6 +152,8 @@ def main():
     results = [
         ("nightcore", "Nightcore (125%)", *speed_effect(d, out, "nightcore", "Nightcore 125%", 550.0, 0.8)),
         ("slowed", "Slowed + reverb (85%, reverb 40%)", *speed_effect(d, out, "slowed", "Slowed + reverb", 374.0, 1 / 0.85)),
+        ("pitch", "Pitch +12 semitones at 100% speed", *speed_effect(d, out, "pitch", "Pitch +12 st, speed 100%", 880.0, 1.0)),
+        ("tempo", "Speed 125% at the same pitch", *speed_effect(d, out, "tempo", "Speed 125%, same pitch", 440.0, 0.8)),
         ("bass", "Bass boost (+9 dB)", *bass_effect(d, out)),
     ]
     failed = False
