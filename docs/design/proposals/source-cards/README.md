@@ -1,6 +1,23 @@
-# Source cards: the rule changes behind the owner's calls
+# Source cards: the layout and the rule changes behind the owner's calls
 
-`index.html` is the prototype. This file writes up the two room rules it needs, so the owner can decide and the build can follow. Both are changes to `mosh-core`, and both ride one protocol step, `audiomosh/21`. If no release ships between them, the second PR to land adds its reason to the same ALPN line in `ARCHITECTURE.md` and does not bump again. Whichever PR lands first claims `audiomosh/21` on #91.
+`index.html` is the prototype. This file writes up the layout the owner asked for on 2026-12-08 and the two room rules it needs, so the build can follow. Both rules change `mosh-core`, and both ride one protocol step, `audiomosh/21`, which #144 claimed and shares with #151.
+
+## The layout
+
+The owner's edits of 2026-12-08, as the prototype draws them:
+
+- **Your audio moves to the top bar.** "The audio selection for the app should likely live in the top bar as a more dynamic bar instead of on the stage space." One bar shows the share, its song, and what the hand-off holds ("Cider paused while Bo is on stage"), with Stop beside it. Its chevron unfolds the rest of today's Your audio card: Show what's playing, "When someone else takes the stage", and Share for another source. Not sharing, the bar is the Share button. It unfolds by itself when it has news, such as the hand-off note on the first share.
+- **Queue bar A.** "i like the queue bar with the dropdown." One row under the stage. Its Queue button opens the list over the cards.
+- **Ready to play runs under the stage.** "ready to play might actually be better served under the stage so we can spread the information out across the row and it opens up opportunity for hidden fold mechanics." The cards wrap across a row, in member order. A queue card shows its first song and count, and its chevron unfolds the next songs. The row's chevron folds it to a strip of pucks: a cover, an alien, a name, the mode's mark and its one button. A click on a puck unfolds the row and marks its card. Below 720 px the row starts folded. The rig's "Scrolls sideways" keeps one row at any count instead.
+- **Everyone here goes into the top bar.** "'everyone here' is nice but should maybe be hidden in the top bar with a little emoticon that unfolds to show the same info." An alien button with the count opens the same list, with the Host, You, Next host and Reconnecting marks and the host's actions. An amber dot means someone is reconnecting. #153 asked about a live region for what members say: the chat bar owns it, because the popover is closed most of the time.
+- **The mode switch collapses.** "consolidate the mode selection to collapse and be slick." The host gets one chip, such as "Round robin · 30 s", that opens the modes with their rules and the turn length. Everyone else gets the chip as a label, with the rule in its tooltip. Multi from #151 is the fifth mode in the same list. If the owner picks #151's B instead, Multi becomes a "Stage" switch under the modes. Both are in the rig, and the split is on #151: #147 builds the chip from `MODE_LABEL`, and #151 adds `multi` to it.
+- **Solo and Mix leave the cards,** because listening is now the host's call (#151). The chat box goes to the status bar (#153).
+
+Every control keeps its accessible name, and each popover keeps a plain keyboard path: Enter or Space opens it, Tab walks it, and Escape closes it and returns the focus to its button. The fold lasts for the session, so no persisted file changes.
+
+### What the build touches
+
+`Header.svelte` (the chip, the bar, the alien), `YourAudio.svelte` (it becomes the bar and its panel; #149 shortens its hand-off note first), `Members.svelte` (the popover), `SourceRow.svelte` (the card and the puck), a new row component, `QueuePanel.svelte` (bar A), `Room.svelte` (one column), and the verify skill's shots. Below 720 px the bar renders after the header's buttons rather than by CSS `order`, so Tab follows the eye.
 
 ## Round robin plays queues
 
@@ -28,7 +45,7 @@ The owner, 2026-12-08: "Round robin should be able to play queues if its that pe
 
 ### Wire and versions
 
-The wire gets no new message or field: `Mode::RoundRobin { turn_ms, next_at_ms }` stays as it is. The rule still changes what a host computes, and a guest that is promoted runs the reducer itself. Peers on different rules must not share a room, so this needs the `audiomosh/21` step. A 0.4.0 member cannot join, and sees "The room runs another version of AudioMosh."
+The wire gets no new message or field: `Mode::RoundRobin { turn_ms, next_at_ms }` stays as it is. The rule still changes what a host computes, so it lands under the `audiomosh/21` step. With #144's two-ALPN handshake a 0.4.0 member stays in the room. It sees a queue on stage in Round robin, a state its page already draws for Open; the build checks that with the `v0.4.0` CLI. If a 0.4.0 member becomes host, its own reducer runs, and turns play shares only until a newer host takes over.
 
 ### The page
 
@@ -50,7 +67,7 @@ The owner, 2026-12-08: "The queue mode should also allow for people to drag and 
 
 ### Who may move what
 
-The prototype's "Who may move a song" switch shows three rules.
+The owner left this to the pick, so rule 2 is the build's rule. The three were:
 
 1. **Own songs.** Everyone reorders only their own songs, inside their own slots. Every slot keeps its owner, so the rounds rule and the share limit hold by construction.
 2. **Own songs, and the host moves any (the pick).** Members work as in 1. The host may move any song anywhere after the one that plays. This is the power the host already has to remove, repeat or change any song. A host's move can break a round on purpose. The next `Enqueue` and every repeat place by the rounds rule over the order as it now stands.
@@ -69,7 +86,7 @@ A move adds no song, so no rule changes a share limit. Reordering your own perso
 
 ### Wire and versions
 
-The wire gains a new `Intent` variant and a new `Reject` variant. Both are parsed at the boundary like the rest of `Intent`. This takes the `audiomosh/21` step: a 0.4.0 member cannot join, and sees "The room runs another version of AudioMosh."
+The wire gains a new `Intent` variant and a new `Reject` variant. Both are parsed at the boundary like the rest of `Intent`. Under #144's handshake, `Message::since` names `MoveQueued` and `EntryPlaying` as `/21`: a `/20` link never carries them, and the page hides the grips while its link speaks `/20`. So a 0.4.0 member stays in the room and cannot move songs. If a dev build ships between two `/21` merges, the PR that lands second adds `audiomosh/22`, as #144 proposed.
 
 ### Tests
 
