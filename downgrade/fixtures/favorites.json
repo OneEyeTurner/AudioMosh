@@ -1,0 +1,15 @@
+{
+  "favorites": [
+    {
+      "title": "audio",
+      "artist": "",
+      "url": "https://a.test/audio.mp3",
+      "atMs": 1800000000000
+    },
+    {
+      "title": "Night Drive",
+      "artist": "Mosh Test",
+      "atMs": 1799999940000
+    }
+  ]
+}
