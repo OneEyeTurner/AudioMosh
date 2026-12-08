@@ -1,0 +1,28 @@
+{
+  "name": "Ada",
+  "output": "USB headset",
+  "volume": 80,
+  "hostMode": "roundRobin",
+  "turnSec": 90,
+  "rememberShare": true,
+  "lastApps": [
+    "Spotify",
+    "Firefox"
+  ],
+  "theme": "light",
+  "accent": "teal",
+  "motion": "reduce",
+  "textSize": "large",
+  "discordPresence": true,
+  "discordJoin": true,
+  "avatar": {
+    "head": "bulb",
+    "eyes": "two",
+    "look": "spiral",
+    "mouth": "fangs",
+    "top": "pointyEars",
+    "extra": "blush",
+    "skin": "tangerine",
+    "backdrop": "sand"
+  }
+}

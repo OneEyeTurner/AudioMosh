@@ -6,6 +6,7 @@
   import AboutSettings from "./AboutSettings.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
+  import FavoritesSettings from "./FavoritesSettings.svelte";
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
@@ -79,6 +80,11 @@
   {:else}
     <p class="muted" role="status">Loading settings…</p>
   {/if}
+
+  <section aria-labelledby="settings-favorites">
+    <h3 id="settings-favorites" class="card-title">Favorites</h3>
+    <FavoritesSettings />
+  </section>
 
   <section aria-labelledby="settings-youtube">
     <h3 id="settings-youtube" class="card-title">YouTube links</h3>

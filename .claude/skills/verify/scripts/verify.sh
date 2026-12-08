@@ -20,6 +20,8 @@ OUT=$ROOT/target/verify
 SECRET=$OUT/.secret
 MOSH=$ROOT/target/debug/mosh
 APP=$ROOT/target/debug/audiomosh-app
+# Renders test signals through the queue's effects chain, offline. It plays nothing.
+FX=$ROOT/target/debug/examples/effects_proof
 E2E=$HERE/e2e
 DISP=${VERIFY_DISPLAY:-:1}
 # XDG_DATA_HOME keeps the WebKit profile (localStorage) out of the owner's ~/.local/share/dev.audiomosh.desktop.
@@ -79,7 +81,8 @@ doctor() {
   for t in cargo npm python3 pw-dump import identify; do
     command -v "$t" >/dev/null; check "tool $t" $?
   done
-  python3 -c 'import numpy' 2>/dev/null; check "python numpy" $?
+  # -I as tone.py and effects_proof.py run: a numpy only in the user's site-packages does not count.
+  python3 -I -c 'import numpy' 2>/dev/null; check "python numpy" $?
   if [ -n "$CI_MODE" ]; then
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
     # D's player. A local run skips D without them.
@@ -101,16 +104,17 @@ doctor() {
 
 build() {
   if [ -n "$CI_MODE" ]; then # the build-app job built both, the proof job downloaded them
-    [ -x "$MOSH" ] && [ -x "$APP" ]; check "prebuilt mosh and app" $?
+    [ -x "$MOSH" ] && [ -x "$APP" ] && [ -x "$FX" ]; check "prebuilt mosh, app and effects_proof" $?
     return
   fi
-  say "build: frontend, mosh, app (log: target/verify/build.log)"
+  say "build: frontend, mosh, effects_proof, app (log: target/verify/build.log)"
   {
     # Reinstall when the lock changed since the last install, so a stale package cannot fail the build.
     [ "$ROOT/app/node_modules/.package-lock.json" -nt "$ROOT/app/package-lock.json" ] || npm --prefix "$ROOT/app" ci
     # The Tauri CLI, as in CI's build-app job: it builds the frontend, embeds app/dist, and fails
     # when an npm package and its Rust crate differ in minor version, which `cargo build` never checks.
     cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-cli &&
+      cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-audio --example effects_proof &&
       npm --prefix "$ROOT/app" run tauri build -- --debug --no-bundle
   } >"$OUT/build.log" 2>&1
   check "build" $? "$(tail -n1 "$OUT/build.log")"
@@ -341,6 +345,8 @@ PY
   wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat
   wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue
+  wait_for 60 has_line "$log" STAGE_FX && shot c-effects
+  wait_for 30 has_line "$log" QUEUE_FX && shot c-effects-queue
   wait_for 90 has_line "$log" FALLBACK && shot c-fallback
   wait_for 30 has_line "$log" QUEUE_BACK && shot c-queue-back
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
@@ -363,6 +369,10 @@ PY
   grep -q '^E2E LOOP pressed=true head=loop$' "$log"; check "C Loop on the stage bar loops the track on stage" $? "$(grep '^E2E LOOP' "$log")"
   grep -q '^E2E AGAIN chip=×3 fewer=true$' "$log"; check "C Play again sets a queued entry to play 3 times" $? "$(grep '^E2E AGAIN' "$log")"
   grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on the looping track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
+  grep -q '^E2E STAGE_FX chip=Nightcore speed=125 pressed=true open=true$' "$log"
+  check "C Nightcore from the stage bar shows on the stage card" $? "$(grep '^E2E STAGE_FX' "$log")"
+  grep -q '^E2E QUEUE_FX chip=Slowed + reverb effects=85,0,40$' "$log"
+  check "C Slowed + reverb on a queued entry shows in its row" $? "$(grep '^E2E QUEUE_FX' "$log")"
   grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
   grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
   grep -q '^E2E FALLBACK mode=queue stage=0:0 state=playing note=Queue mode: playing your audio until someone queues a song.$' "$log"
@@ -382,6 +392,28 @@ PY
   grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   tone "C mosh join heard the queued file" "$OUT/c-join.wav" 660
+  run_effects_charts
+}
+
+# Part of C: the queue's effects chain, measured offline. effects_proof renders a tone or noise before
+# and after each preset to WAVs, nothing plays, and effects_proof.py measures them with its own numpy
+# code and draws c-fx-*.png with the numbers in fx/charts.tsv, which ci.sh uses as captions. The
+# names start with the journey's letter, as a PR body's show block names gallery files.
+run_effects_charts() {
+  local line rc
+  "$FX" "$OUT/fx" >"$OUT/fx.log" 2>&1; check "C effects_proof rendered the presets" $? "$(tail -n1 "$OUT/fx.log")"
+  [ -s "$OUT/fx/nightcore-after.wav" ] || return
+  python3 -I "$HERE/effects_proof.py" "$OUT/fx" "$OUT" >"$OUT/fx-measure.log" 2>&1; rc=$?
+  while read -r line; do
+    case $line in
+      PASS\ *) line=${line#PASS }; check "C ${line%% *} measured" 0 "${line#* }" ;;
+      FAIL\ *) line=${line#FAIL }; check "C ${line%% *} measured" 1 "${line#* }" ;;
+    esac
+  done <"$OUT/fx-measure.log"
+  [ "$rc" = 0 ] || grep -q '^FAIL ' "$OUT/fx-measure.log" || check "C effects charts" 1 "$(tail -n1 "$OUT/fx-measure.log")"
+  for line in nightcore slowed bass; do
+    [ -s "$OUT/c-fx-$line.png" ]; check "C chart c-fx-$line" $? "target/verify/c-fx-$line.png"
+  done
 }
 
 # media_fixture <dir>: two tagged tracks for mpv, each in its own folder with its cover, where
@@ -453,7 +485,10 @@ run_app_shows_playing() {
         check "D mpv plays again" $?
       fi
     fi
+    wait_for 40 has_line "$log" FAVLIST && shot d-favorites
   fi
+  # Before the app exits: the secret folder holds its identity, and its favorites beside it.
+  local favs; favs=$(cat "$SECRET/d-app.key.favorites.json" 2>/dev/null)
   wait "$app"; local rc=$?
   rec_stop
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
@@ -475,6 +510,15 @@ run_app_shows_playing() {
   grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test dim=false rowPaused=false' <<<"$resumed"
   check "D playing again shows the same song live" $? "$resumed"
   grep -q '^E2E CLEARED art=false bar=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
+  grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
+  check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
+  grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
+  grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
+  python3 -I -c '
+import json, sys
+f = json.loads(sys.argv[1])["favorites"]
+sys.exit(not (len(f) == 1 and f[0]["title"] == "Night Drive" and f[0]["artist"] == "Mosh Test" and f[0]["atMs"] > 0))' "$favs" 2>/dev/null
+  check "D favorites.json keeps the title, artist and date" $? "$favs"
   grep -q '^playing on 0:0: "Night Drive" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the song with its art" $?
   grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
@@ -563,7 +607,7 @@ case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit
 mkdir -p "$OUT"; chmod 700 "$OUT"
 if [ "$mode" = run ]; then
   # Clear the last run's own files, nothing else. Doctor never does.
-  rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$REPORT"
+  rm -r -f -- "$SECRET" "$OUT/xdg" "$OUT/tools" "$OUT/d-media" "$OUT/fx" "$REPORT"
   rm -f -- "$OUT"/*.png "$OUT"/*.wav "$OUT"/*.log "$OUT"/*.err "$OUT"/*.js "$OUT"/*.fifo "$OUT"/*.mkv "$OUT"/*.sock
   umask 077; mkdir -p -m 700 "$SECRET" "$OUT/xdg"
 else

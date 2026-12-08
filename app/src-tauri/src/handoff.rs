@@ -175,7 +175,10 @@ pub struct Journaled(Journal);
 
 /// Beside the identity key, so two instances that each set `MOSH_IDENTITY` keep their own.
 fn journal_path(app: &AppHandle) -> Option<PathBuf> {
-    crate::files::beside_identity(app.path().app_config_dir(), "handoff.json")
+    crate::files::beside_identity(
+        app.path().app_config_dir(),
+        mosh_engine::handoff::JOURNAL_FILE,
+    )
 }
 
 /// Opens the journal and starts the repair of any mute a crash left behind.

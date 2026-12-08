@@ -164,6 +164,7 @@ pub(super) async fn download(
         ext,
         title: None,
         fallback_title: url.fallback_title(),
+        origin: url.origin(),
         duration_ms: None,
     })
 }

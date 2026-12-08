@@ -243,14 +243,16 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
     })
 }
 
-/// Writes so that a crash or a power loss leaves the old file or the new one.
-fn write(path: &Path, settings: &Settings) -> std::io::Result<()> {
-    crate::files::write_atomic(path, &serde_json::to_vec_pretty(settings)?)
+/// Writes so that a crash or a power loss leaves the old file or the new one. `favorites.rs`
+/// saves its file the same way.
+pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    crate::files::write_atomic(path, &serde_json::to_vec_pretty(value)?)
 }
 
 /// A free name beside `path` for the file it cannot read: `settings.bad-<secs>.json`, with a
-/// count after the time if that name is taken, so one backup never replaces another.
-fn backup_path(path: &Path, now_secs: u64) -> PathBuf {
+/// count after the time if that name is taken, so one backup never replaces another. The stem is
+/// the file's own, so `favorites.json` keeps its backups as `favorites.bad-<secs>.json`.
+pub(crate) fn backup_path(path: &Path, now_secs: u64) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -268,7 +270,7 @@ fn backup_path(path: &Path, now_secs: u64) -> PathBuf {
         .expect("some count is free")
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -395,9 +397,12 @@ impl SettingsStore {
     }
 }
 
+/// The settings file's name. Older builds read it only under this name.
+pub const FILE: &str = "settings.json";
+
 /// Beside the identity key, so two instances that each set `MOSH_IDENTITY` keep their own.
 pub fn path(app: &AppHandle) -> Option<PathBuf> {
-    crate::files::beside_identity(app.path().app_config_dir(), "settings.json")
+    crate::files::beside_identity(app.path().app_config_dir(), FILE)
 }
 
 #[derive(Serialize)]
@@ -488,6 +493,14 @@ mod tests {
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
         }
+    }
+
+    #[test]
+    fn the_last_stable_release_reads_the_settings_this_build_writes() {
+        let d = dir("downgrade");
+        let path = d.0.join(FILE);
+        write(&path, &full()).unwrap();
+        crate::files::downgrade_fixture(FILE, &std::fs::read(&path).unwrap());
     }
 
     #[test]
