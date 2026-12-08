@@ -350,8 +350,10 @@ function analyze(board) {
   const superseded = (e, i) =>
     isAlpn(e.resource) && byTime.some((x, j) => j > i && x.kind === "claim" && x.pr === e.pr && x.resource !== e.resource && isAlpn(x.resource));
   const latest = new Map();
-  byTime.forEach((e, i) => latest.set(e.resource, { e, i }));
-  const held = [...latest.values()].filter(({ e, i }) => e.kind === "claim" && !superseded(e, i)).map(({ e }) => e);
+  byTime.forEach((e, i) => {
+    if (!superseded(e, i)) latest.set(e.resource, e);
+  });
+  const held = [...latest.values()].filter((e) => e.kind === "claim");
   const claims = { open: held.filter((e) => openNums.has(e.pr)), stale: held.filter((e) => !openNums.has(e.pr)), clashes: [] };
   // Two open PRs claiming one resource since its last release: the holder line shows only the latest.
   const byResource = new Map();
@@ -408,7 +410,7 @@ function analyze(board) {
   // A PR from a branch this clone pushed is mine: a cloud session can push only its own branch, so it cannot stack on it.
   const own = (p) => !!p && !p.fork && p.branch !== me.branch && me.pushed.includes(p.branch);
   const ownParent = !me.pr && me.parent && own(prOf(prs, me.parent)) ? prOf(prs, me.parent) : null;
-  const parentOpen = me.parent ? (own(prOf(prs, me.parent)) ? null : prOf(prs, me.parent)) : me.pr && me.pr.base !== "main" ? parentOfBase() : null;
+  const parentOpen = me.parent ? (ownParent ? null : prOf(prs, me.parent)) : me.pr && me.pr.base !== "main" ? parentOfBase() : null;
   // A branch with no PR and no parent either waits for a PR on its code that is about to land, or stacks on one.
   const noPr = !me.pr && !parentOpen && !ownParent && me.branch;
   const codeShared = (p) => shared(me.files.filter(isCode), p.files.filter(isCode));
@@ -495,7 +497,7 @@ function analyze(board) {
       ci: p.ci, failing: p.failing, mergeable: p.mergeable, verdict: p.verdict, draft: p.draft, fork: p.fork,
       alpn: p.alpn, plan: p.plan[0] || "", paths: topPaths(p.files), me: p.number === mine,
     })),
-    overlaps, notes, claims, alpn: alpnReport(board, claims.open), order, advice, chains, autoWarn, actions,
+    overlaps, notes, claims, alpn: alpnReport(board, claims.open), order, advice, chains, autoWarn, actions, ownParent: ownParent ? ownParent.number : null,
   };
 }
 
@@ -547,7 +549,8 @@ function render(r) {
   const o = [];
   const section = (name, empty, lines) => (lines.length ? o.push(name, ...lines) : o.push(`${name}: ${empty}`));
   o.push(`inflight ${r.repo}  main ${r.main.sha7}  ALPN ${r.main.alpn ? "audiomosh/" + r.main.alpn : "?"}${r.issue ? "  issue #" + r.issue : ""}`);
-  o.push(`you: ${r.branch || "no branch"}, ${r.pr ? "PR #" + r.pr : "no PR yet: open a draft with a ## Plan"}, ${plural(r.files, "file")} changed`);
+  const noPrYet = r.ownParent ? "no PR yet" : "no PR yet: open a draft with a ## Plan";
+  o.push(`you: ${r.branch || "no branch"}, ${r.pr ? "PR #" + r.pr : noPrYet}, ${plural(r.files, "file")} changed`);
   for (const w of r.warnings) o.push(`warning: ${w}`);
   if (!r.issue && !r.warnings.some((w) => /issue/i.test(w))) o.push("no coordination issue: claims and asks are off");
   o.push(`OPEN PRS (${r.prs.length})`);

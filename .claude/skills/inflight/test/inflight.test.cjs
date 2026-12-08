@@ -1068,6 +1068,15 @@ test("claims: two open PRs on one resource print a CLASH; a repeat, a closed PR 
   const moved = claimsText(["claim: audiomosh/15 until #105", "claim: audiomosh/15 until #81", "claim: audiomosh/16 until #105"]);
   assert.doesNotMatch(moved, /CLASH/);
   assert.match(moved, /\n {2}audiomosh\/15 until #81\n {2}audiomosh\/16 until #105\n/);
+  // The PR that moves posted the last line on the old number: the keeper still holds it, and next free skips it.
+  const kept = claimsText(["claim: audiomosh/15 until #81", "claim: audiomosh/15 until #105", "claim: audiomosh/16 until #105"]);
+  assert.doesNotMatch(kept, /CLASH/);
+  assert.match(kept, /\n {2}audiomosh\/15 until #81\n {2}audiomosh\/16 until #105\n/);
+  assert.match(claimsText(["claim: audiomosh/16 until #81", "claim: audiomosh/16 until #105", "claim: audiomosh/15 until #105"]), /next free: audiomosh\/17/);
+  // A file claim is settled by a release and the keeper's claim again.
+  const settled = claimsText(["claim: room.rs until #81", "claim: room.rs until #105", "release: room.rs", "claim: room.rs until #81"]);
+  assert.doesNotMatch(settled, /CLASH/);
+  assert.match(settled, /\n {2}room\.rs until #81\n/);
   // Any other resource is not replaced by a claim on a second one.
   assert.match(claimsText(["claim: room.rs until #105", "claim: room.rs until #81", "claim: wire.rs until #105"]), /CLASH: room\.rs is claimed by #81, #105/);
 });
@@ -1081,9 +1090,22 @@ test("own parent: the advice says wait and restart from main, with no stacking c
   assert.deepEqual(rep.actions, []);
   // A parent from another session still stacks.
   assert.match(run(raw([parent], { me: ownMe({ parent: 5, pushed: [] }) })).report.advice, /^stacked on #5: open your PR with base b5;/);
+  // The header does not tell it to open a draft either.
+  assert.match(run(raw([parent], { me: ownMe({ parent: 5 }) })).text, /\nyou: mine, no PR yet, 1 file changed\n/);
   // An own parent that moved is no "moved since you stacked".
   parent.head.sha = "d".repeat(40);
   assert.deepEqual(run(raw([parent], { me: ownMe({ parent: 5 }) })).report.actions, []);
+});
+
+test("a PR already stacked on a parent this clone also pushed keeps its stack advice", () => {
+  const parent = mk(40, { files: ["p.rs"], body: "" });
+  const child = mk(41, { files: ["c.rs"], base: "b40", body: "" });
+  const me = { branch: "b41", files: ["c.rs"], base: "a".repeat(40), parent: 40, pushed: ["b40", "b41"] };
+  assert.match(run(raw([parent, child], { me })).report.advice, /^stacked on #40: when it merges/);
+  parent.head.sha = "d".repeat(40);
+  const moved = run(raw([parent, child], { me })).report;
+  assert.match(moved.advice, /^#40 moved since you stacked/);
+  assert.equal(moved.actions.length, 1);
 });
 
 test("own PR is no stack target while another PR stays eligible", () => {
