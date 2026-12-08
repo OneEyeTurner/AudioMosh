@@ -37,7 +37,7 @@ Run it before you plan, after each push, before you ask for review, and before y
 - ALPN: main's number, the numbers diffs take, the numbers claimed, the next free number, and clashes.
 - Merge order: the ready PRs, fewest overlaps first. A PR is ready when it is not from a fork, not a draft, CI passes, the verdict is MERGE or it is approved by an owner, member or collaborator, it does not conflict, and its base is main. A PR is about to land when it is ready, or has auto-merge on with base main, not a draft, not from a fork, CI not failing and no conflict.
 - Advice: one line, wrapped onto indented lines when it is long, never cut. Act on it.
-- Actions: the exact commands for an orphan, a closed child or a stack, when there are any.
+- Actions: the exact commands for an orphan, a closed child, a stack, a parent that moved or a parent that rewrote its branch, when there are any.
 
 ## The coordination issue
 
@@ -60,6 +60,7 @@ All sessions share one GitHub login. Start a comment on another PR with `from #<
 - `no rebase needed now`: leave your branch alone.
 - `stacked on #P`: your base is an open PR, or your branch holds a commit of #P (found by git from `origin/main..HEAD` and #P's commit list; then your files and ALPN are counted from that commit, not main). Keep auto-merge off. When #P merges, run inflight again for the rebase command.
 - `#P moved since you stacked`: #P pushed again, so the commit you stacked on is no longer its head. Run the commands under ACTIONS: they fetch #P's branch and rebase your commits onto its new head (`git rebase --onto origin/<P branch> <stack point> <your branch>`).
+- `#P rewrote its branch since you stacked`: #P rebased and force-pushed, so none of its new commits are in your branch. Run the commands under ACTIONS: they fetch #P's branch and run `git rebase --fork-point origin/<P branch> <your branch>`, which replays only your own commits. If git stops on a commit of #P, run `git rebase --skip`.
 - `stack on #N`: you have no PR and share at least one code file (not `*.md`, `docs/**`, `Cargo.lock`, `package-lock.json`) with #N, and #N is not a fork, conflicting or failing CI. With several, the most shared code files win, then the most recently updated. Run the commands under ACTIONS: they fetch #N's branch, rebase onto it, push, and open a draft PR with base #N's branch and `plan.md` as its body. A branch that has a PR never gets `stack on`.
 - `rebase onto main now`: your PR still carries commits of a merged PR (any commit it had, not only its last). Run the commands under ACTIONS.
 

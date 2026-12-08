@@ -279,8 +279,13 @@ function mergeOrder(prs) {
   return order;
 }
 
+// Same stack: a same-repo PR whose branch is pr's base (not main), or whose base is pr's branch.
+const inStack = (pr, p) => !pr.fork && !p.fork && ((pr.base !== "main" && p.branch === pr.base) || p.base === pr.branch);
+
 function alpnReport(board, claimsLive) {
-  const taken = board.prs.filter((p) => p.alpn && !p.fork).map((p) => ({ who: p.number, n: p.alpn }));
+  // A child's diff shows its parent's ALPN: it carries the parent's line and does not take the number again.
+  const carried = (p) => board.prs.some((q) => q !== p && q.alpn === p.alpn && p.base !== "main" && !p.fork && !q.fork && q.branch === p.base);
+  const taken = board.prs.filter((p) => p.alpn && !p.fork && !carried(p)).map((p) => ({ who: p.number, n: p.alpn }));
   if (board.me.alpn && !board.me.pr) taken.push({ who: "you", n: board.me.alpn });
   const claimed = claimsLive.map((c) => ({ pr: c.pr, n: Number(/^audiomosh\/(\d{1,6})$/.exec(c.resource)?.[1]) })).filter((c) => c.n);
   const m = board.main.alpn || 0;
@@ -345,7 +350,7 @@ function analyze(board) {
 
   // My own stack is no overlap: a PR on my branch, the PR my base names, and the parent git found.
   const inMyStack = (p) =>
-    !p.fork && ((me.pr ? p.branch === me.pr.base && me.pr.base !== "main" : p.number === me.parent) || (me.branch && p.base === me.branch));
+    !p.fork && ((me.pr ? p.branch === me.pr.base && me.pr.base !== "main" : p.number === me.parent) || (me.branch && me.branch !== "main" && p.base === me.branch));
   const overlaps = others.filter((p) => !inMyStack(p)).map((p) => ({ pr: p.number, files: shared(me.files, p.files) })).filter((o) => o.files.length);
   const since = me.pr && me.pr.pushedAt ? me.pr.pushedAt : 0;
   const notes = [
@@ -419,10 +424,10 @@ function analyze(board) {
       title: `#${rewrote.number} rewrote its branch since you stacked`,
       commands: [
         `git fetch origin ${q(rewrote.branch)}`,
-        `git rebase origin/${q(rewrote.branch)} ${q(me.branch)}`,
+        `git rebase --fork-point origin/${q(rewrote.branch)} ${q(me.branch)}`,
         `git push --force-with-lease -u origin ${q(me.branch)}`,
       ],
-      note: "git skips the parent's old commits that its new head already holds",
+      note: `if git stops on a commit of #${rewrote.number}, run git rebase --skip`,
     });
   }
   const myOrphan = orphans.find((o) => o.pr === mine);
@@ -577,7 +582,7 @@ function renderComment(board, prNumber) {
   const safe = (f) => SAFE_PATH.test(f);
   const hits = pr
     ? board.prs
-        .filter((p) => p.number !== prNumber && !(pr && !pr.fork && !p.fork && ((pr.base !== "main" && p.branch === pr.base) || p.base === pr.branch)))
+        .filter((p) => p.number !== prNumber && !inStack(pr, p))
         .sort((a, b) => a.number - b.number)
         .map((p) => ({ n: p.number, files: shared(pr.files, p.files).filter(safe) }))
         .filter((h) => h.files.length)
@@ -585,7 +590,8 @@ function renderComment(board, prNumber) {
   const notes = [];
   if (pr && pr.alpn && !pr.baseRewritten) {
     const m = board.main.alpn || 0;
-    const taken = board.prs.filter((p) => p.number !== prNumber && p.alpn && !p.fork);
+    // A rewritten base makes a PR's diff read against old main, so it shows ALPNs it does not take; so does my own stack.
+    const taken = board.prs.filter((p) => p.number !== prNumber && p.alpn && !p.fork && !p.baseRewritten && !inStack(pr, p));
     const clash = taken.filter((p) => p.alpn === pr.alpn).sort((a, b) => a.number - b.number).map((p) => `#${p.number}`);
     const again = 'Run inflight for the next free number, and claim it on the "In-flight work" issue.';
     if (pr.alpn <= m) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, but main already has \`audiomosh/${m}\`. ${again}`);

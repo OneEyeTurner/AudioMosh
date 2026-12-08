@@ -860,8 +860,8 @@ test("git: the parent rewrote its branch: the child is told to rebase onto it, a
     const rep = run(raw(pulls, { me })).report;
     assert.equal(rep.advice, "#1 rewrote its branch since you stacked: rebase onto its new head; commands under ACTIONS");
     const act = rep.actions.find((a) => a.title === "#1 rewrote its branch since you stacked");
-    assert.deepEqual(act.commands, ["git fetch origin parent", "git rebase origin/parent child", "git push --force-with-lease -u origin child"]);
-    assert.match(act.note, /skips the parent's old commits/);
+    assert.deepEqual(act.commands, ["git fetch origin parent", "git rebase --fork-point origin/parent child", "git push --force-with-lease -u origin child"]);
+    assert.equal(act.note, "if git stops on a commit of #1, run git rebase --skip");
     // Run the printed commands: the child's own commit sits on the parent's new head, and the old parent commit is gone.
     for (const c of act.commands) s.g(s.work, ...c.split(" ").slice(1));
     assert.equal(s.g(s.work, "log", "--format=%s", "origin/parent..HEAD"), "c1");
@@ -962,4 +962,89 @@ test("own stack: a stacked PR's parent and child are not overlaps, in the report
   } finally {
     s.done();
   }
+});
+
+// ---- round 4: a parent's own ALPN, a conflicting rewrite, a session on main ----
+
+test("git path: a parent that rebased is not told its ALPN clashes with its own child", async () => {
+  const s = scratch();
+  try {
+    const fetchMod = require("../scripts/fetch.cjs");
+    const { p1b, c1 } = rewritten(s, { alpn: true });
+    const ci = path.join(s.dir, "ci");
+    execFileSync("git", ["clone", "-q", "--filter=blob:none", "file://" + s.origin, ci]);
+    const head = (ref, sha) => ({ ref, sha, repo: { full_name: "o/r" } });
+    const list = [{ number: 1, title: "p", head: head("parent", p1b), base: { ref: "main" } }, { number: 2, title: "c", head: head("child", c1), base: { ref: "parent" } }];
+    const pulls = await fetchMod.pullsFromGit(list, [], ci, { repo: "o/r" });
+    const board = inflight.parseBoard({ repo: "o/r", now: "2026-12-08T12:00:00Z", main: await fetchMod.mainFromGit([], ci), pulls, issue: null, me: { pr: 1 } });
+    const md = inflight.renderComment(board, 1);
+    assert.match(md, /This PR takes `audiomosh\/12`\. No other open PR takes it\./);
+    assert.doesNotMatch(md, /also take|#2/);
+    // An unrelated PR on the same number is still a clash.
+    const other = { ...pulls[1], number: 3, base: "main", baseRewritten: undefined };
+    const md3 = inflight.renderComment(inflight.parseBoard({ repo: "o/r", now: "2026-12-08T12:00:00Z", main: await fetchMod.mainFromGit([], ci), pulls: [pulls[0], pulls[1], other], issue: null, me: { pr: 1 } }), 1);
+    assert.match(md3, /which #3 also takes/);
+  } finally {
+    s.done();
+  }
+});
+
+test("alpn report: a child carrying its parent's number is no clash; an unrelated PR on it still is", () => {
+  const parent = mk(1, { alpn: 12 });
+  const kid = mk(2, { alpn: 12, base: "b1" });
+  const lone = run(raw([parent, kid])).report.alpn;
+  assert.deepEqual(lone.clashes, []);
+  assert.deepEqual(lone.taken.map((t) => t.who), [1]);
+  assert.equal(lone.next, 13);
+  const text = run(raw([parent, kid])).text;
+  assert.doesNotMatch(text, /CLASH/);
+  assert.match(text, /diffs: #1=12;/);
+  const rep = run(raw([parent, kid, mk(3, { alpn: 12 })])).report.alpn;
+  assert.deepEqual(rep.clashes, ["audiomosh/12 is taken by #1, #3"]);
+  assert.equal(rep.next, 13);
+});
+
+test("git: the parent rewrote its branch with a conflict: the printed commands land only the child's commit", async () => {
+  const s = scratch();
+  try {
+    const fetchMod = require("../scripts/fetch.cjs");
+    const W = "crates/mosh-core/src/wire.rs";
+    s.put(W, wire(11), "main");
+    s.g(s.work, "push", "-q", "origin", "main");
+    const par = second(s, "par", "main");
+    s.g(par.dir, "checkout", "-q", "-b", "parent");
+    const p1 = par.put(W, "// parent\n" + wire(12));
+    s.g(par.dir, "push", "-q", "origin", "parent");
+    // The child's clone saw the old parent head before the rewrite.
+    s.g(s.work, "fetch", "-q", "origin", "parent");
+    s.g(s.work, "checkout", "-q", "-b", "child", "origin/parent");
+    const c1 = s.put("app/src/c.svelte", "c\n", "c1");
+    s.g(s.work, "push", "-q", "origin", "child");
+    // Main takes 12; the parent rebases, conflicts, and renumbers to 13.
+    s.g(par.dir, "checkout", "-q", "main");
+    par.put(W, "// main\n" + wire(12));
+    s.g(par.dir, "push", "-q", "origin", "main");
+    s.g(par.dir, "checkout", "-q", "parent");
+    spawnSync("git", ["rebase", "-q", "main"], { cwd: par.dir });
+    fs.writeFileSync(path.join(par.dir, W), "// main\n// parent\n" + wire(13));
+    s.g(par.dir, "add", "-A");
+    s.g(par.dir, "-c", "core.editor=true", "rebase", "--continue");
+    const p1b = s.g(par.dir, "rev-parse", "HEAD");
+    s.g(par.dir, "push", "-q", "-f", "origin", "parent");
+    const pulls = [gp(1, "parent", p1b, "main", [p1b], [W]), gp(2, "child", c1, "parent", [p1, c1], [W, "app/src/c.svelte"])];
+    const me = await fetchMod.localMe(pulls, [], { repo: "o/r", cwd: s.work });
+    const act = run(raw(pulls, { me })).report.actions.find((a) => /rewrote/.test(a.title));
+    assert.ok(act);
+    for (const c of act.commands) s.g(s.work, ...c.split(" ").slice(1));
+    assert.equal(s.g(s.work, "log", "--format=%s", "origin/parent..HEAD"), "c1");
+    assert.equal(s.g(s.work, "rev-parse", "HEAD~1"), p1b);
+    assert.equal(fs.readFileSync(path.join(s.work, W), "utf8"), "// main\n// parent\n" + wire(13));
+  } finally {
+    s.done();
+  }
+});
+
+test("a session on main sees the open PRs that change its files", () => {
+  const rep = run(raw([mk(7, { files: ["crates/mosh-core/src/room.rs"] })], { me: { branch: "main", files: ["crates/mosh-core/src/room.rs"] } })).report;
+  assert.deepEqual(rep.overlaps.map((o) => o.pr), [7]);
 });
