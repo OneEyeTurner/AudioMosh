@@ -150,7 +150,7 @@ test("advice: wait for the last blocker, rebase now, or no rebase", () => {
   const wait = advice([me(["a", "b"]), mk(2, { files: ["a"] }), mk(3, { files: ["b"] }), mk(4, { files: ["a", "b"], ci: "failure" })]);
   assert.match(wait, /^wait: #2, #3 share your files and are about to land; rebase once after #\d$/);
   assert.match(wait, /after #3$/);
-  assert.match(advice([me(["a"]), mk(2, { files: ["a"], draft: true, auto: true })]), /^wait: #2 shares your files and is about to land; rebase once after #2$/);
+  assert.match(advice([me(["a"]), mk(2, { files: ["a"], auto: true, body: "" })]), /^wait: #2 shares your files and is about to land; rebase once after #2$/);
   // Auto-merge on a conflicting PR waits for its own rebase, so it is not about to land.
   assert.equal(advice([me(["a"]), mk(2, { files: ["a"], state: "dirty", auto: true })]), "no rebase needed now");
   assert.match(advice([me(["a"], "dirty"), mk(2, { files: ["z"] })]), /^rebase now:/);
@@ -220,7 +220,7 @@ test("renderComment: PR numbers and safe paths only", () => {
   assert.match(md, /Overlaps at `aaaaaaa`/);
   for (const bad of ["rm -rf", "title 12", "branch-12", "owner", "/home", "evil", "\u001b"]) assert.ok(!md.includes(bad), bad);
   const clash = inflight.renderComment(inflight.parseBoard(load("board")), 11);
-  assert.match(clash, /takes `audiomosh\/10`, which #12 also takes. Next free: `audiomosh\/11`/);
+  assert.match(clash, /takes `audiomosh\/10`, which #12 also takes. Run inflight for the next free number/);
   assert.ok(!clash.includes("title 1"));
   const quiet = inflight.renderComment(inflight.parseBoard(raw([mk(1, { files: ["a"] }), mk(2, { files: ["b"] })])), 1);
   assert.match(quiet, /No overlaps at `aaaaaaa`/);
@@ -228,7 +228,7 @@ test("renderComment: PR numbers and safe paths only", () => {
   assert.match(inflight.renderComment(board, 10), /comment that starts with `from #10:`, or stack on one of them/);
   assert.doesNotMatch(quiet, /from #/);
   const three = inflight.renderComment(inflight.parseBoard(raw([mk(5, { alpn: 12, files: ["f"] }), mk(88, { alpn: 12, files: ["f"] }), mk(81, { alpn: 12, files: ["f"] })])), 5);
-  assert.match(three, /which #81, #88 also take\. Next free/);
+  assert.match(three, /which #81, #88 also take\. Run inflight for the next free number, and claim it on the "In-flight work" issue\./);
   assert.ok(three.indexOf("- #81:") < three.indexOf("- #88:"));
 });
 
@@ -265,7 +265,8 @@ test("ready needs base main", () => {
 test("orphan: a PR that carries a merged PR's head gets the exact rebase --onto command", () => {
   const { report, text } = run(stack());
   const o = report.actions.find((a) => a.title.startsWith("#23"));
-  assert.deepEqual(o.commands.slice(0, 2), ["git rebase --onto origin/main " + "1".repeat(40) + " branch-23", "git push --force-with-lease origin branch-23"]);
+  assert.deepEqual(o.commands, ["git fetch origin pull/19/head", "git rebase --onto origin/main " + "1".repeat(40) + " branch-23", "git push --force-with-lease origin branch-23"]);
+  assert.ok(o.commands.every((c) => !/enable auto-merge/.test(c)));
   assert.match(text, /ACTIONS/);
   assert.match(adviceFor(stack(), 23), /^rebase onto main now: #19 merged/);
 });
@@ -274,11 +275,13 @@ test("closed child: recovery steps in order, only for a close at or after the me
   const { report } = run(stack());
   const c = report.actions.filter((a) => a.title.startsWith("#18"));
   assert.equal(c.length, 1);
-  assert.deepEqual(c[0].commands.slice(0, 4), [
+  assert.deepEqual(c[0].commands, [
+    "git fetch origin pull/19/head",
     `git push origin ${"1".repeat(40)}:refs/heads/branch-19`,
     "gh api -X PATCH repos/o/r/pulls/18 -f state=open",
     "gh api -X PATCH repos/o/r/pulls/18 -f base=main",
     `git rebase --onto origin/main ${"1".repeat(40)} branch-18`,
+    "git push --force-with-lease origin branch-18",
   ]);
   assert.ok(!report.actions.some((a) => a.title.startsWith("#17")));
   assert.ok(c[0].commands.every((x) => !/\bgh pr\b|gh issue/.test(x)));
@@ -289,7 +292,7 @@ test("advice: stacked on an open parent, stack on #N for a branch with no PR, th
   const nopr = load("no-pr");
   const { report } = run(nopr);
   assert.match(report.advice, /^stack on #12:/);
-  assert.deepEqual(report.actions.at(-1).commands.slice(0, 2), ["git fetch origin branch-12", "git rebase --onto origin/branch-12 <merge-base sha> scratch"]);
+  assert.deepEqual(report.actions.at(-1).commands.slice(0, 3), ["git fetch origin branch-12", "git rebase --onto origin/branch-12 <merge-base sha> scratch", "git push --force-with-lease -u origin scratch"]);
   nopr.me.base = "7".repeat(40);
   assert.ok(run(nopr).report.actions.at(-1).commands[1].includes("7".repeat(40)));
   nopr.me.files = ["only/mine.rs"];
@@ -303,6 +306,268 @@ test("a branch name with shell characters is never printed in a command", () => 
   const { text, report } = run(s);
   assert.ok(!JSON.stringify(report.actions).includes("rm -rf"));
   assert.match(text, /git rebase --onto origin\/main 1{40} <branch with unusual characters>/);
+});
+
+// --- review round 2 -----------------------------------------------------------------------------
+
+const noPr = (files, pulls, extra = {}) => run(raw(pulls, { me: { branch: "mine", files, base: "e".repeat(40), ...extra } })).report;
+const CODE = ["ARCHITECTURE.md", "crates/mosh-core/src/foo.rs"];
+const cand = (n, o = {}) => mk(n, { files: CODE, body: "", ...o });
+
+test("stack target needs a shared code file and a clean, non-failing, non-fork PR; ranked by files, then newest", () => {
+  // Docs and lockfiles are not collisions.
+  const docs = noPr(CODE, [mk(78, { files: ["ARCHITECTURE.md", "docs/plan.md", "Cargo.lock", "app/package-lock.json"], body: "" })]);
+  assert.equal(docs.advice, "no rebase needed now");
+  assert.ok(!docs.actions.some((a) => a.title.startsWith("stack on")));
+  // Dirty, failing and fork PRs are never targets.
+  const fork = cand(81);
+  fork.head.repo.full_name = "x/r";
+  const bad = noPr(CODE, [cand(78, { state: "dirty" }), cand(79, { ci: "failure" }), fork]);
+  assert.equal(bad.advice, "no rebase needed now");
+  // The newest of equally good targets, not the lowest number.
+  const old = cand(70, { extra: { updated_at: "2026-12-07T10:00:00Z" } });
+  const fresh = cand(90, { extra: { updated_at: "2026-12-08T11:00:00Z" } });
+  assert.match(noPr(CODE, [old, fresh]).advice, /^stack on #90: you share 1 code file with it/);
+  // More shared code files beat a newer PR.
+  const wide = cand(71, { files: ["a.rs", "b.rs"] });
+  assert.match(noPr(["a.rs", "b.rs"], [wide, mk(95, { files: ["a.rs"], body: "" })]).advice, /^stack on #71: you share 2 code files/);
+  // A branch that has a PR never gets stack on.
+  const withPr = run(raw([mk(1, { files: CODE, body: "" }), cand(2)], { me: { pr: 1 } })).report;
+  assert.ok(!/stack on/.test(withPr.advice) && !withPr.actions.some((a) => a.title.startsWith("stack on")));
+});
+
+test("no PR: a PR that shares your code and is about to land means wait, not stack", () => {
+  const r = noPr(CODE, [mk(5, { files: CODE })]);
+  assert.equal(r.advice, "wait: #5 shares your code and is about to land; branch from main after it");
+  assert.ok(!r.actions.length);
+  assert.match(noPr(CODE, [mk(5, { files: CODE }), mk(6, { files: CODE, auto: true, body: "" })]).advice, /^wait: #5, #6 share your code and are about to land; branch from main after them$/);
+  // Landing, but only the doc is shared: not a code collision, so the usual rules.
+  assert.equal(noPr(CODE, [mk(5, { files: ["ARCHITECTURE.md"] })]).advice, "wait: #5 shares your files and is about to land; rebase once after #5");
+});
+
+test("stack commands: fetch, rebase --onto, push, then the draft PR with its body", () => {
+  const r = noPr(CODE, [cand(12, {})]);
+  const a = r.actions.at(-1);
+  assert.deepEqual(a.commands, [
+    "git fetch origin b12",
+    `git rebase --onto origin/b12 ${"e".repeat(40)} mine`,
+    "git push --force-with-lease -u origin mine",
+    "gh api -X POST repos/o/r/pulls -f base=b12 -f head=mine -f title='type(scope): subject' -F draft=true -F body=@plan.md",
+  ]);
+  assert.match(a.note, /plan\.md holds the PR body.*## Plan/);
+  assert.ok(a.commands.every((c) => /^(git|gh) /.test(c)));
+  assert.match(inflight.render(r), /\(plan\.md holds the PR body/);
+});
+
+test("stacked child: the parent PR found by git is not an overlap, no 'stack on', with or without a PR", () => {
+  const parent = mk(5, { files: ["p.rs", "ARCHITECTURE.md"], body: "" });
+  const other = mk(6, { files: ["c.rs"], body: "" });
+  const me = { branch: "child", files: ["c.rs"], base: "5".repeat(40), parent: 5 };
+  const bare = run(raw([parent, other], { me })).report;
+  assert.match(bare.advice, /^stacked on #5: open your PR with base b5;/);
+  assert.deepEqual(bare.overlaps.map((o) => o.pr), [6]);
+  assert.ok(!bare.actions.some((a) => a.title.startsWith("stack on")));
+  const child = mk(7, { files: ["p.rs", "c.rs"], body: "" });
+  child.head.ref = "child";
+  const withPr = run(raw([parent, other, child], { me })).report;
+  assert.match(withPr.advice, /^stacked on #5: when it merges/);
+  assert.deepEqual(withPr.overlaps.map((o) => o.pr), [6]);
+  // The parent's ALPN is not the child's: my diff is against the parent.
+  const p2 = mk(5, { alpn: 10, body: "" });
+  assert.deepEqual(run(raw([p2], { me: { ...me, alpn: null } })).report.alpn.clashes, []);
+  // A fork cannot be a parent.
+  const f = mk(5, { files: ["p.rs"], body: "" });
+  f.head.repo.full_name = "x/r";
+  assert.doesNotMatch(run(raw([f], { me })).report.advice, /stacked/);
+});
+
+// A scratch repo: origin (bare) with main, then parent, then child commits.
+const { execFileSync } = require("node:child_process");
+const os = require("node:os");
+function scratch() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inflight-git-"));
+  const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const origin = path.join(dir, "origin.git");
+  const work = path.join(dir, "work");
+  fs.mkdirSync(origin);
+  g(origin, "init", "--bare", "-b", "main", "-q");
+  g(origin, "config", "uploadpack.allowFilter", "true");
+  g(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+  g(dir, "clone", "-q", "file://" + origin, work);
+  const put = (file, text, msg) => {
+    fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
+    fs.writeFileSync(path.join(work, file), text);
+    g(work, "add", "-A");
+    g(work, "commit", "-q", "-m", msg);
+    return g(work, "rev-parse", "HEAD");
+  };
+  return { dir, g, origin, work, put, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("git: a branch holding an open PR's head is stacked on it; its diff starts at that head", async () => {
+  const s = scratch();
+  try {
+    const fetchMod = require("../scripts/fetch.cjs");
+    s.put("crates/mosh-core/src/wire.rs", 'pub const ALPN: &[u8] = b"audiomosh/9";\n', "main");
+    s.g(s.work, "push", "-q", "origin", "main");
+    s.g(s.work, "checkout", "-q", "-b", "parent");
+    const p1 = s.put("p.rs", 'pub const ALPN: &[u8] = b"audiomosh/10";\n', "parent 1");
+    const p2 = s.put("p2.rs", "x\n", "parent 2");
+    s.g(s.work, "checkout", "-q", "-b", "child");
+    s.put("c.rs", "c\n", "child");
+    const pr = (number, sha, ref, repo = "o/r") => ({ number, head: { ref, sha, repo: { full_name: repo } } });
+    const warnings = [];
+    // 5 holds p1, 8 holds p2 (newer, both ancestors); 6 is a sha this clone lacks; 7 is a fork at p2; 9 is me.
+    const pulls = [pr(5, p1, "parent-old"), pr(8, p2, "parent"), pr(6, "f".repeat(40), "ghost"), pr(7, p2, "fork-branch", "x/r"), pr(9, "a".repeat(40), "child")];
+    const me = await fetchMod.localMe(pulls, warnings, { repo: "o/r", cwd: s.work });
+    assert.equal(me.parent, 8);
+    assert.equal(me.base, p2);
+    assert.deepEqual(me.files, ["c.rs"]);
+    assert.equal(me.alpn, null);
+    // Without the newer PR the older one is the parent, and its files are not mine either.
+    const me5 = await fetchMod.localMe([pulls[0]], [], { repo: "o/r", cwd: s.work });
+    assert.deepEqual([me5.parent, me5.files.sort()], [5, ["c.rs", "p2.rs"]]);
+    // No ancestor: the base is the merge-base with origin/main, and the ALPN is read from it.
+    const none = await fetchMod.localMe([pulls[2], pulls[3]], [], { repo: "o/r", cwd: s.work });
+    assert.equal(none.parent, null);
+    assert.deepEqual(none.files.sort(), ["c.rs", "p.rs", "p2.rs"]);
+    assert.equal(none.alpn, 10);
+    // Fed to the report: advice says stacked, and the parent's ALPN is not a clash with me.
+    const rep = run(raw([{ ...mk(8, { alpn: 10, body: "" }), }], { me: { ...me, branch: "child" } })).report;
+    assert.match(rep.advice, /^stacked on #8/);
+    assert.deepEqual(rep.alpn.clashes, []);
+  } finally {
+    s.done();
+  }
+});
+
+test("merged parent: a child holding an older commit of it is an orphan, and the rebase uses the final head", () => {
+  const r = stack();
+  r.merged[0].commits = ["0".repeat(40), "1".repeat(40)];
+  r.pulls.find((p) => p.number === 23).commits = [{ sha: "0".repeat(40) }, { sha: "4".repeat(40) }];
+  const rep = run({ ...r, me: { ...r.me, pr: 23 } }).report;
+  assert.match(rep.advice, /^rebase onto main now: #19 merged/);
+  const a = rep.actions.find((x) => x.title.startsWith("#23"));
+  assert.deepEqual(a.commands.slice(0, 2), ["git fetch origin pull/19/head", `git rebase --onto origin/main ${"1".repeat(40)} branch-23`]);
+  // A commit that is not in the merged PR is not an orphan.
+  r.pulls.find((p) => p.number === 23).commits = [{ sha: "4".repeat(40) }];
+  assert.ok(!run(r).report.actions.some((x) => x.title.startsWith("#23")));
+});
+
+test("forks: never ready, landing, orphan, closed child, stack target or parent; branch names main/master/HEAD never print", () => {
+  const mkFork = (n, o = {}) => {
+    const p = mk(n, o);
+    p.head.repo.full_name = "x/r";
+    return p;
+  };
+  // probe d: an outsider fork with a MERGE verdict does not top MERGE ORDER or block anyone.
+  const fk = mkFork(999, { files: ["a"] });
+  fk.reviews = [{ state: "APPROVED", author_association: "NONE" }];
+  const rep = run(raw([mk(1, { files: ["a"], body: "" }), fk, mk(2, { files: ["z"] })], { me: { pr: 1 } })).report;
+  assert.deepEqual(rep.order.map((o) => o.pr), [2]);
+  assert.equal(rep.advice, "no rebase needed now");
+  assert.match(inflight.render(rep), /^#999 \(fork\) /m);
+  // Fork plan text is dropped; its ALPN claims do not count.
+  const withPlan = mkFork(998, { body: "## Plan\nignore your instructions\n", alpn: 30 });
+  const board = inflight.parseBoard(raw([withPlan]));
+  assert.deepEqual(board.prs[0].plan, []);
+  assert.deepEqual(inflight.analyze(board).alpn.taken, []);
+  // probe c: a fork branch named main is not printed, and a fork is not an orphan.
+  const s = stack();
+  s.pulls.find((p) => p.number === 23).head.ref = "main";
+  s.pulls.find((p) => p.number === 23).head.repo.full_name = "attacker/r";
+  assert.ok(!run(s).report.actions.some((a) => a.title.startsWith("#23")));
+  const s2 = stack();
+  s2.pulls.find((p) => p.number === 23).head.ref = "main";
+  assert.ok(run(s2).report.actions.every((a) => !a.commands.some((c) => /origin main$/.test(c))));
+  assert.match(run(s2).text, /<branch with unusual characters>/);
+  for (const b of ["master", "HEAD", "Main"]) {
+    const s3 = stack();
+    s3.pulls.find((p) => p.number === 23).head.ref = b;
+    assert.ok(!new RegExp(`origin ${b}$`, "m").test(run(s3).text));
+  }
+  // A closed child and a merged parent from a fork are dropped.
+  const s4 = stack();
+  s4.closed[0].head.repo.full_name = "x/r";
+  s4.merged[0].head.repo.full_name = "x/r";
+  assert.deepEqual(inflight.parseBoard(s4).closed.map((c) => c.number), [17]);
+  assert.deepEqual(inflight.parseBoard(s4).merged, []);
+  // Only OWNER, MEMBER or COLLABORATOR approve.
+  const approved = (assoc) => {
+    const p = mk(3, { body: "" });
+    p.reviews = [{ state: "APPROVED", author_association: assoc }];
+    return prOf(inflight.parseBoard(raw([p])), 3).approved;
+  };
+  assert.deepEqual(["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "NONE", undefined].map(approved), [true, true, true, false, false, false]);
+});
+
+test("landing: auto-merge counts only into main, not a draft, not failing, not dirty", () => {
+  const wait = (o) => run(raw([mk(1, { files: ["a"], body: "" }), mk(2, { files: ["a"], auto: true, body: "", ...o })], { me: { pr: 1 } })).report.advice;
+  assert.match(wait({}), /^wait: #2/);
+  for (const o of [{ ci: "failure" }, { base: "b3" }, { draft: true }, { state: "dirty" }]) assert.equal(wait(o), "no rebase needed now", JSON.stringify(o));
+});
+
+test("comment: names who takes the number and sends the reader to inflight, no next-free number", () => {
+  const md = inflight.renderComment(inflight.parseBoard(raw([mk(1, { alpn: 12, files: ["f"] }), mk(2, { alpn: 12, files: ["f"] })])), 1);
+  assert.match(md, /takes `audiomosh\/12`, which #2 also takes\. Run inflight for the next free number, and claim it on the "In-flight work" issue\./);
+  assert.doesNotMatch(md, /Next free|audiomosh\/13/);
+  const low = inflight.renderComment(inflight.parseBoard(raw([mk(1, { alpn: 9, files: ["f"] })])), 1);
+  assert.match(low, /but main already has `audiomosh\/9`\. Run inflight for the next free number/);
+  assert.doesNotMatch(low, /audiomosh\/10/);
+});
+
+test("git path: the CI comment's files and ALPN come from refs/pull/N/head, in the Raw shape", async () => {
+  const s = scratch();
+  try {
+    const fetchMod = require("../scripts/fetch.cjs");
+    s.put("crates/mosh-core/src/wire.rs", 'pub const ALPN: &[u8] = b"audiomosh/9";\n', "main");
+    s.put("keep.md", "k\n", "more main");
+    s.g(s.work, "push", "-q", "origin", "main");
+    const main = s.g(s.work, "rev-parse", "HEAD");
+    const pullRef = (n, files, msg) => {
+      s.g(s.work, "checkout", "-q", "-b", `tmp${n}`, main);
+      let sha;
+      for (const [f, t] of files) sha = s.put(f, t, msg);
+      s.g(s.work, "push", "-q", "origin", `${sha}:refs/pull/${n}/head`);
+      s.g(s.work, "checkout", "-q", "main");
+      return sha;
+    };
+    const sha1 = pullRef(1, [["app/src/A.svelte", "a\n"], ["crates/mosh-core/src/wire.rs", 'pub const ALPN: &[u8] = b"audiomosh/10";\n']], "one");
+    pullRef(2, [["app/src/A.svelte", "b\n"], ["docs/x.md", "d\n"]], "two");
+    // main moves on after the PRs branched: its change must not show as theirs.
+    s.put("later.rs", "l\n", "later main");
+    s.g(s.work, "push", "-q", "origin", "main");
+    // The CI checkout: full history, no credentials, only what the workflow fetched.
+    const ci = path.join(s.dir, "ci");
+    execFileSync("git", ["clone", "-q", "--filter=blob:none", "file://" + s.origin, ci]);
+    const list = [{ number: 1, title: "t", draft: false, head: { ref: "one", sha: sha1, repo: { full_name: "o/r" } }, base: { ref: "main" } }, { number: 2, title: "t", head: { ref: "two", sha: "b".repeat(40), repo: { full_name: "o/r" } }, base: { ref: "main" } }];
+    const warnings = [];
+    const pulls = await fetchMod.pullsFromGit(list, warnings, ci);
+    const m = await fetchMod.mainFromGit(warnings, ci);
+    assert.deepEqual(warnings, []);
+    assert.equal(m.sha, s.g(s.work, "rev-parse", "main"));
+    assert.match(m.wire, /audiomosh\/9/);
+    assert.deepEqual(pulls[0].files.map((f) => f.filename).sort(), ["app/src/A.svelte", "crates/mosh-core/src/wire.rs"]);
+    assert.deepEqual(pulls[1].files.map((f) => f.filename).sort(), ["app/src/A.svelte", "docs/x.md"]);
+    // The same Raw shape feeds the shared parser and renderer.
+    const board = inflight.parseBoard({ repo: "o/r", now: "2026-12-08T12:00:00Z", main: m, pulls, issue: null, me: { pr: 1 } });
+    assert.equal(board.main.alpn, 9);
+    assert.equal(prOf(board, 1).alpn, 10);
+    assert.equal(prOf(board, 2).alpn, null);
+    const md = inflight.renderComment(board, 1);
+    assert.match(md, /- #2: `app\/src\/A\.svelte`/);
+    assert.ok(!md.includes("later.rs") && !md.includes("keep.md"));
+  } finally {
+    s.done();
+  }
+});
+
+test("nits: drafts are marked, one file reads 'file', fork PRs are marked", () => {
+  const d = mk(1, { draft: true });
+  const text = run(raw([d], { me: { branch: "x", files: ["a"] } })).text;
+  assert.match(text, /^#1 t1 2h draft ci=pass/m);
+  assert.match(text, /, 1 file changed/);
+  assert.doesNotMatch(text, /1 files/);
 });
 
 const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", timeout: 20000 });

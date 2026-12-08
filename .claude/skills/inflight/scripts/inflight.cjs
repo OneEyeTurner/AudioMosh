@@ -1,236 +1,26 @@
 // inflight.cjs: shows the work in flight on this repo, using GitHub as the shared board.
 //
 //   node inflight.cjs [report] [--pr N] [--json] [--save FILE] [--from FILE] [--issue N]
-//   node inflight.cjs comment      (CI: env INFLIGHT_REPO, INFLIGHT_PR, GH_TOKEN)
+//   node inflight.cjs comment [--dry-run]   (CI: env INFLIGHT_REPO, INFLIGHT_PR, GH_TOKEN)
 //
-// Four sections, data flows one way: fetchRaw (I/O) -> parseBoard (the boundary) -> analyze (pure)
+// Data flows one way: fetch.cjs (I/O: gh and git) -> parseBoard (the boundary) -> analyze (pure)
 // -> render and renderComment (pure). PR bodies and comments are untrusted text: parseBoard caps
 // and cleans every string it keeps, this file never runs one, and the output holds ASCII only.
 "use strict";
 
 const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { execFile } = require("node:child_process");
+const fetchLayer = require("./fetch.cjs");
+const { TRUSTED, REPO_RE, alpnFromPatch } = fetchLayer;
 
 const MARKER = "<!-- audiomosh-overlap -->";
 const LIM = { body: 65536, comment: 65536, line: 300, title: 120, resource: 100, files: 3000, prs: 300, comments: 3000 };
-const MAX_PAGES = 30;
-const CONCURRENCY = 8;
-const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
-const ISSUE_TITLE = "In-flight work";
 const SAFE_PATH = /^[A-Za-z0-9._\/@+-]{1,200}$/;
-const ALPN_ADD = /\bALPN\b.*\bb?"audiomosh\/(\d{1,6})"/;
 const ANSI = /\u001b(?:\[[0-?]*[ -\/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/g;
 // C0, DEL, C1, soft hyphen, zero-width and bidi characters, line and paragraph separators.
 const BAD = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
 
 // ---------------------------------------------------------------------------------------------
-// 1. fetchRaw: I/O only. `gh api` and `git` through execFile with an args array, never a shell.
-// ---------------------------------------------------------------------------------------------
-
-function run(cmd, args, { timeout = 60000 } = {}) {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { maxBuffer: 256 << 20, timeout, encoding: "utf8" }, (err, stdout, stderr) => {
-      if (err) {
-        const why = String(stderr || err.message).split("\n")[0];
-        reject(new Error(`${cmd} ${args[0] === "api" ? "api " + String(args[1]).replace(/^-\S+$/, "") : args[0]} failed: ${clean(why, 200)}`));
-      } else resolve(stdout);
-    });
-  });
-}
-
-const ghJson = async (apiPath, extra = []) => JSON.parse(await run("gh", ["api", ...extra, apiPath]));
-
-// Every page of a list endpoint, until an empty or short page, or the page cap.
-async function ghPages(apiPath, key) {
-  const out = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const url = `${apiPath}${apiPath.includes("?") ? "&" : "?"}per_page=100&page=${page}`;
-    let data = await ghJson(url);
-    if (key) data = data && data[key];
-    if (!Array.isArray(data) || !data.length) break;
-    out.push(...data);
-    if (data.length < 100) break;
-  }
-  return out;
-}
-
-async function pool(items, n, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const k = next++;
-      out[k] = await fn(items[k], k);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
-  return out;
-}
-
-function repoFromRemote(url) {
-  const m = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(url).trim());
-  return m ? `${m[1]}/${m[2]}` : null;
-}
-
-async function resolveRepo() {
-  const env = process.env.INFLIGHT_REPO;
-  if (env) {
-    if (!REPO_RE.test(env)) throw new Error("INFLIGHT_REPO must be owner/name");
-    return env;
-  }
-  const repo = repoFromRemote(await run("git", ["remote", "get-url", "origin"]));
-  if (!repo) throw new Error("cannot read owner/name from the origin remote; set INFLIGHT_REPO");
-  return repo;
-}
-
-// Only the diff lines that can carry an ALPN: a slim patch keeps the saved Raw small.
-const slimPatch = (patch) =>
-  typeof patch === "string"
-    ? patch.split("\n").filter((l) => l[0] === "+" && l.includes("audiomosh/")).join("\n")
-    : undefined;
-
-async function fetchMain(repo, warnings) {
-  const main = { sha: "", wire: "" };
-  try {
-    main.sha = (await ghJson(`repos/${repo}/branches/main`)).commit.sha;
-  } catch (e) {
-    warnings.push("could not read main's sha");
-  }
-  try {
-    main.wire = await run("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/crates/mosh-core/src/wire.rs?ref=main`]);
-  } catch (e) {
-    warnings.push("could not read main's wire.rs");
-  }
-  return main;
-}
-
-async function fetchPulls(repo, perPr) {
-  const list = await ghPages(`repos/${repo}/pulls?state=open`);
-  return pool(list.slice(0, LIM.prs), CONCURRENCY, async (p) => {
-    const n = p.number;
-    const files = (await ghPages(`repos/${repo}/pulls/${n}/files`)).map((f) => ({ filename: f.filename, patch: /\.rs$/.test(String(f.filename)) ? slimPatch(f.patch) : undefined }));
-    const pr = {
-      number: n, title: p.title, draft: p.draft, updated_at: p.updated_at, body: p.body, auto_merge: p.auto_merge ? true : null, base: { ref: p.base && p.base.ref },
-      head: { ref: p.head && p.head.ref, sha: p.head && p.head.sha, repo: { full_name: p.head && p.head.repo ? p.head.repo.full_name : null } },
-      files,
-    };
-    if (perPr) await perPr(pr);
-    return pr;
-  });
-}
-
-// PRs closed in the last 7 days: one page, newest first. Merged ones feed orphans, closed ones recovery.
-async function fetchClosed(repo, nowMs) {
-  const page = await ghJson(`repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`);
-  const recent = (Array.isArray(page) ? page : []).filter((p) => p && Date.parse(p.closed_at) > nowMs - 7 * 864e5);
-  const head = (p) => ({ ref: p.head && p.head.ref, sha: p.head && p.head.sha });
-  return {
-    merged: recent.filter((p) => p.merged_at).map((p) => ({ number: p.number, head: head(p), merged_at: p.merged_at })),
-    closed: recent.filter((p) => !p.merged_at).map((p) => ({ number: p.number, base: { ref: p.base && p.base.ref }, head: { ref: p.head && p.head.ref }, closed_at: p.closed_at })),
-  };
-}
-
-async function git(args) {
-  return (await run("git", args)).trim();
-}
-
-async function localMe(warnings) {
-  const me = { branch: null, files: [], alpn: null, pr: null };
-  try {
-    const b = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
-    me.branch = b && b !== "HEAD" ? b : null;
-  } catch (e) {
-    warnings.push("not in a git checkout");
-    return me;
-  }
-  try {
-    await git(["fetch", "--quiet", "origin", "main"]);
-  } catch (e) {
-    warnings.push("git fetch origin main failed: your file list may be stale");
-  }
-  try {
-    const base = await git(["merge-base", "origin/main", "HEAD"]);
-    const changed = (await run("git", ["diff", "--name-only", "--no-renames", base])).split("\n");
-    const untracked = (await run("git", ["ls-files", "--others", "--exclude-standard"])).split("\n");
-    me.base = base;
-    me.files = [...new Set([...changed, ...untracked].filter(Boolean))];
-    me.alpn = alpnFromPatch(await run("git", ["diff", "-U0", "--no-color", base, "--", "*.rs"]));
-  } catch (e) {
-    warnings.push("could not diff against origin/main");
-  }
-  return me;
-}
-
-async function findIssue(repo, forced) {
-  if (forced) return forced;
-  const all = await ghPages(`repos/${repo}/issues?state=open`);
-  const hit = all
-    .filter((i) => i && !i.pull_request && i.title === ISSUE_TITLE && TRUSTED.has(i.author_association))
-    .sort((a, b) => a.number - b.number)[0];
-  return hit ? hit.number : null;
-}
-
-async function fetchRaw(opts = {}) {
-  const repo = await resolveRepo();
-  const warnings = [];
-  const [main, me] = await Promise.all([fetchMain(repo, warnings), localMe(warnings)]);
-  if (opts.pr) me.pr = opts.pr;
-  let failed = 0;
-  const soft = (p) => p.catch(() => (failed++, undefined));
-  let mineNumber = null;
-  const pulls = await fetchPulls(repo, async (pr) => {
-    const [detail, runs, reviews, commits] = await Promise.all([
-      soft(ghJson(`repos/${repo}/pulls/${pr.number}`)),
-      soft(ghPages(`repos/${repo}/commits/${pr.head.sha}/check-runs`, "check_runs")),
-      soft(ghPages(`repos/${repo}/pulls/${pr.number}/reviews`)),
-      soft(ghPages(`repos/${repo}/pulls/${pr.number}/commits`)),
-    ]);
-    if (commits) pr.commits = commits.slice(-250).map((c) => ({ sha: c.sha }));
-    if (detail) pr.detail = { mergeable: detail.mergeable, mergeable_state: detail.mergeable_state };
-    if (runs) pr.checks = runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion }));
-    if (reviews) pr.reviews = reviews.map((r) => ({ state: r.state }));
-  });
-  const mine = pulls.find((p) => (opts.pr ? p.number === opts.pr : me.branch && p.head.ref === me.branch && p.head.repo.full_name === repo));
-  if (mine) {
-    mineNumber = mine.number;
-    const pick = (c) => ({ id: c.id, created_at: c.created_at, author_association: c.author_association, user: { type: c.user && c.user.type, login: c.user && c.user.login }, body: c.body });
-    const [ic, rc, suites, commit] = await Promise.all([
-      soft(ghPages(`repos/${repo}/issues/${mineNumber}/comments`)),
-      soft(ghPages(`repos/${repo}/pulls/${mineNumber}/comments`)),
-      soft(ghPages(`repos/${repo}/commits/${mine.head.sha}/check-suites`, "check_suites")),
-      soft(ghJson(`repos/${repo}/commits/${mine.head.sha}`)),
-    ]);
-    mine.comments = [...(ic || []), ...(rc || [])].map(pick);
-    const times = (suites || []).map((s) => Date.parse(s.created_at)).filter(Number.isFinite);
-    if (times.length) mine.pushed_at = new Date(Math.min(...times)).toISOString();
-    else if (commit && commit.commit && commit.commit.committer) mine.pushed_at = commit.commit.committer.date;
-  }
-  let closed = { merged: [], closed: [] };
-  try {
-    closed = await fetchClosed(repo, Date.now());
-  } catch (e) {
-    warnings.push("could not read recently closed PRs");
-  }
-  let issue = null;
-  try {
-    const n = await findIssue(repo, opts.issue);
-    if (n) {
-      const comments = (await ghPages(`repos/${repo}/issues/${n}/comments`)).map((c) => ({ id: c.id, created_at: c.created_at, author_association: c.author_association, user: { type: c.user && c.user.type, login: c.user && c.user.login }, body: c.body }));
-      issue = { number: n, comments };
-    } else warnings.push(`no open issue titled "${ISSUE_TITLE}": claims and asks are off`);
-  } catch (e) {
-    warnings.push("could not read the coordination issue");
-  }
-  if (failed) warnings.push(`${failed} API calls failed: ci, merge state or reviews may show ?`);
-  if (mineNumber && !opts.pr) me.pr = null;
-  return { repo, now: new Date().toISOString(), main, pulls, merged: closed.merged, closed: closed.closed, issue, me, warnings };
-}
-
-// ---------------------------------------------------------------------------------------------
-// 2. parseBoard: THE boundary. Validates, caps, cleans, drops untrusted authors. Pure.
+// 1. parseBoard: THE boundary. Validates, caps, cleans, drops untrusted authors. Pure.
 // ---------------------------------------------------------------------------------------------
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -319,18 +109,6 @@ const ciOf = (checks) => {
 
 const MERGEABLE = new Set(["clean", "dirty", "behind", "blocked", "unstable", "draft", "unknown"]);
 
-// The highest ALPN number a patch adds, from added lines like `pub const ALPN: &[u8] = b"audiomosh/10";`.
-function alpnFromPatch(text) {
-  let best = null;
-  if (typeof text !== "string") return best;
-  for (const l of text.slice(0, 4 << 20).split("\n")) {
-    if (l[0] !== "+" || l.startsWith("+++")) continue;
-    const m = ALPN_ADD.exec(l);
-    if (m) best = Math.max(best || 0, Number(m[1]));
-  }
-  return best;
-}
-
 function parseComments(list, cap) {
   const out = [];
   for (const c of arr(list, LIM.comments)) {
@@ -371,7 +149,9 @@ function parsePr(p, repo) {
   }
   const { ci, failing } = ciOf(p.checks);
   const state = isObj(p.detail) ? String(p.detail.mergeable_state) : "?";
-  const reviews = arr(p.reviews, 500).filter((r) => isObj(r) && ["APPROVED", "CHANGES_REQUESTED"].includes(r.state));
+  // Only an owner, member or collaborator can approve: anyone can review a public repo.
+  const reviews = arr(p.reviews, 500).filter((r) => isObj(r) && TRUSTED.has(r.author_association) && ["APPROVED", "CHANGES_REQUESTED"].includes(r.state));
+  const fork = !(isObj(p.head.repo) && p.head.repo.full_name === repo);
   const { plan, verdict } = parseBody(p.body);
   const pr = {
     number: p.number,
@@ -382,7 +162,7 @@ function parsePr(p, repo) {
     commits: arr(p.commits, 250).filter((c) => isObj(c) && /^[0-9a-f]{40}$/i.test(c.sha)).map((c) => c.sha.toLowerCase()),
     draft: p.draft === true,
     updated: Date.parse(p.updated_at) || 0,
-    fork: !(isObj(p.head.repo) && p.head.repo.full_name === repo),
+    fork,
     ci, failing,
     mergeable: MERGEABLE.has(state) ? state : "?",
     verdict,
@@ -390,7 +170,7 @@ function parsePr(p, repo) {
     autoMerge: !!p.auto_merge,
     files: [...new Set(files)],
     alpn: alpnFromPatch(alpnPatch),
-    plan: plan.map((l) => clean(l, LIM.line)),
+    plan: fork ? [] : plan.map((l) => clean(l, LIM.line)),
     pushedAt: Date.parse(p.pushed_at) || null,
     notes: [],
   };
@@ -405,9 +185,17 @@ function parsePr(p, repo) {
 
 const sha40 = (v) => (typeof v === "string" && /^[0-9a-f]{40}$/i.test(v) ? v.toLowerCase() : null);
 
-function parseClosed(raw) {
-  const merged = arr(raw.merged, 50).map((m) => (isObj(m) && isObj(m.head) && posInt(m.number) && sha40(m.head.sha) && clean(m.head.ref, LIM.resource) && Date.parse(m.merged_at) ? { number: m.number, branch: clean(m.head.ref, LIM.resource), sha: sha40(m.head.sha), at: Date.parse(m.merged_at) } : null)).filter(Boolean);
-  const closed = arr(raw.closed, 50).map((c) => (isObj(c) && isObj(c.base) && isObj(c.head) && posInt(c.number) && clean(c.base.ref, LIM.resource) && Date.parse(c.closed_at) ? { number: c.number, base: clean(c.base.ref, LIM.resource), branch: clean(c.head.ref, LIM.resource), at: Date.parse(c.closed_at) } : null)).filter(Boolean);
+const sameRepo = (repo, h) => isObj(h.repo) && h.repo.full_name === repo;
+
+// Recently merged and closed PRs. A PR from a fork is dropped: its branch and sha are not ours to print.
+function parseClosed(raw, repo) {
+  const merged = arr(raw.merged, 50).map((m) => {
+    if (!isObj(m) || !isObj(m.head) || !sameRepo(repo, m.head) || !posInt(m.number) || !sha40(m.head.sha) || !clean(m.head.ref, LIM.resource) || !Date.parse(m.merged_at)) return null;
+    const sha = sha40(m.head.sha);
+    const commits = [...new Set([sha, ...arr(m.commits, 500).map(sha40).filter(Boolean)])];
+    return { number: m.number, branch: clean(m.head.ref, LIM.resource), sha, commits, at: Date.parse(m.merged_at) };
+  }).filter(Boolean);
+  const closed = arr(raw.closed, 50).map((c) => (isObj(c) && isObj(c.base) && isObj(c.head) && sameRepo(repo, c.head) && posInt(c.number) && clean(c.base.ref, LIM.resource) && Date.parse(c.closed_at) ? { number: c.number, base: clean(c.base.ref, LIM.resource), branch: clean(c.head.ref, LIM.resource), at: Date.parse(c.closed_at) } : null)).filter(Boolean);
   return { merged, closed };
 }
 
@@ -424,9 +212,11 @@ function parseBoard(raw) {
   const forced = posInt(rawMe.pr);
   const pr = prs.find((p) => (forced ? p.number === forced : branch && p.branch === branch && !p.fork)) || null;
   const local = !forced && arr(rawMe.files, LIM.files).length > 0;
+  const parentPr = forced ? null : prs.find((p) => p.number === posInt(rawMe.parent) && !p.fork);
   const me = {
     branch: pr && forced ? pr.branch : branch,
     pr,
+    parent: parentPr ? parentPr.number : null,
     files: pr && !local ? pr.files : [...new Set(arr(rawMe.files, LIM.files).filter((f) => typeof f === "string").map((f) => clean(f, 300)).filter(Boolean))],
     alpn: pr && !local ? pr.alpn : Number.isInteger(rawMe.alpn) && rawMe.alpn > 0 ? rawMe.alpn : null,
     base: typeof rawMe.base === "string" && /^[0-9a-f]{7,40}$/i.test(rawMe.base) ? rawMe.base.toLowerCase() : null,
@@ -434,7 +224,7 @@ function parseBoard(raw) {
   return {
     repo, now: Date.parse(raw.now) || 0,
     main: { sha7: sha, alpn: alpnM ? Number(alpnM[1]) : null },
-    prs, ...parseClosed(raw), claims: issue.claims, asks: issue.asks, issue: issue.number, me,
+    prs, ...parseClosed(raw, repo), claims: issue.claims, asks: issue.asks, issue: issue.number, me,
     warnings: arr(raw.warnings, 5).map((w) => clean(w, 120)).filter(Boolean),
   };
 }
@@ -447,7 +237,13 @@ const shared = (a, b) => {
   const s = new Set(b);
   return a.filter((f) => s.has(f)).sort();
 };
-const isReady = (p) => !p.draft && p.ci === "pass" && (p.verdict === "MERGE" || p.approved) && p.mergeable !== "dirty" && p.base === "main";
+// A fork PR is never ready or landing: its text and its checks are not ours.
+const isReady = (p) => !p.fork && !p.draft && p.ci === "pass" && (p.verdict === "MERGE" || p.approved) && p.mergeable !== "dirty" && p.base === "main";
+// Landing soon: ready, or auto-merge on into main with nothing failing or conflicting.
+const isLanding = (p) => isReady(p) || (p.autoMerge && !p.fork && !p.draft && p.base === "main" && p.ci !== "fail" && p.mergeable !== "dirty");
+// A file that decides whether two branches really collide: not docs and not lockfiles.
+const isCode = (f) => !/\.md$/i.test(f) && !/^docs\//.test(f) && !/(^|\/)(Cargo\.lock|package-lock\.json)$/.test(f);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const label = (who) => (who === "you" ? "you" : `#${who}`);
 
 function mergeOrder(prs) {
@@ -470,7 +266,7 @@ function mergeOrder(prs) {
 }
 
 function alpnReport(board, claimsLive) {
-  const taken = board.prs.filter((p) => p.alpn).map((p) => ({ who: p.number, n: p.alpn }));
+  const taken = board.prs.filter((p) => p.alpn && !p.fork).map((p) => ({ who: p.number, n: p.alpn }));
   if (board.me.alpn && !board.me.pr) taken.push({ who: "you", n: board.me.alpn });
   const claimed = claimsLive.map((c) => ({ pr: c.pr, n: Number(/^audiomosh\/(\d{1,6})$/.exec(c.resource)?.[1]) })).filter((c) => c.n);
   const m = board.main.alpn || 0;
@@ -488,10 +284,12 @@ function alpnReport(board, claimsLive) {
 }
 
 // A branch name is printed in a command only when it is plain; else the reader copies it by hand.
-const q = (name) => (/^[A-Za-z0-9._\/-]{1,100}$/.test(name) && !name.startsWith("-") ? name : "<branch with unusual characters>");
+// main, master and HEAD never print: a command that pushes one is not a stack command.
+const q = (name) => (/^[A-Za-z0-9._\/-]{1,100}$/.test(name) && !name.startsWith("-") && !/^(main|master|head)$/i.test(name) ? name : "<branch with unusual characters>");
 
 function chainsOf(prs) {
-  const byBranch = new Map(prs.filter((p) => !p.fork).map((p) => [p.branch, p]));
+  prs = prs.filter((p) => !p.fork);
+  const byBranch = new Map(prs.map((p) => [p.branch, p]));
   const parent = (p) => {
     const q2 = byBranch.get(p.base);
     return q2 && q2 !== p ? q2 : null;
@@ -508,7 +306,9 @@ function chainsOf(prs) {
   return out;
 }
 
-const rebaseOnto = (sha, branch) => [`git rebase --onto origin/main ${sha} ${q(branch)}`, `git push --force-with-lease origin ${q(branch)}`, "check the PR's base is main, then enable auto-merge"];
+// The merged parent's branch is deleted on merge, but GitHub keeps refs/pull/<P>/head.
+const rebaseOnto = (parent, sha, branch) => [`git fetch origin pull/${parent}/head`, `git rebase --onto origin/main ${sha} ${q(branch)}`, `git push --force-with-lease origin ${q(branch)}`];
+const AFTER_REBASE = "then check the PR's base is main and enable auto-merge";
 
 function analyze(board) {
   const prs = board.prs;
@@ -531,12 +331,12 @@ function analyze(board) {
 
   const order = mergeOrder(prs);
   // Ready PRs, and PRs with auto-merge on that do not conflict: a conflicting one lands only after its own rebase.
-  const landing = new Set([...prs.filter((p) => isReady(p) || (p.autoMerge && p.mergeable !== "dirty")).map((p) => p.number)]);
+  const landing = new Set(prs.filter(isLanding).map((p) => p.number));
   landing.delete(mine);
   const blockers = overlaps.filter((o) => landing.has(o.pr)).map((o) => o.pr);
   const chains = chainsOf(prs);
-  const orphans = prs.flatMap((p) => {
-    const m = [...board.merged].sort((a, b) => b.at - a.at).find((x) => x.number !== p.number && p.commits.includes(x.sha));
+  const orphans = prs.filter((p) => !p.fork).flatMap((p) => {
+    const m = [...board.merged].sort((a, b) => b.at - a.at).find((x) => x.number !== p.number && x.commits.some((c) => p.commits.includes(c)));
     return m ? [{ pr: p.number, parent: m.number, sha: m.sha, branch: p.branch }] : [];
   });
   const closedKids = board.closed.flatMap((c) => {
@@ -545,23 +345,44 @@ function analyze(board) {
   });
   const autoWarn = prs.filter((p) => p.autoMerge && p.base !== "main").map((p) => ({ pr: p.number, base: p.base }));
   const actions = [
-    ...orphans.slice(0, 5).map((o) => ({ title: `#${o.pr} sits on merged #${o.parent}`, commands: rebaseOnto(o.sha.slice(0, 40), o.branch) })),
+    ...orphans.slice(0, 5).map((o) => ({ title: `#${o.pr} sits on merged #${o.parent}`, commands: rebaseOnto(o.parent, o.sha, o.branch), note: AFTER_REBASE })),
     ...closedKids.slice(0, 5).map((c) => ({
       title: `#${c.pr} was closed when #${c.parent}'s branch was deleted`,
-      commands: [`git push origin ${c.sha}:refs/heads/${q(c.parentBranch)}`, `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f state=open`, `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f base=main`, ...rebaseOnto(c.sha, c.branch)],
+      commands: [`git fetch origin pull/${c.parent}/head`, `git push origin ${c.sha}:refs/heads/${q(c.parentBranch)}`, `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f state=open`, `gh api -X PATCH repos/${board.repo}/pulls/${c.pr} -f base=main`, ...rebaseOnto(c.parent, c.sha, c.branch).slice(1)],
+      note: AFTER_REBASE,
     })),
   ];
-  const stackOn = !me.pr && overlaps.length ? [...overlaps].filter((o) => !prOf(prs, o.pr).fork).sort((a, b) => b.files.length - a.files.length || a.pr - b.pr)[0] : null;
-  if (stackOn && me.branch) {
+  // Stacked: this branch holds the head of an open PR (found by git), or its PR's base is that PR's branch.
+  const parentOpen = me.parent ? prOf(prs, me.parent) : me.pr && me.pr.base !== "main" ? prs.find((p) => p.branch === me.pr.base && p.number !== mine && !p.fork) : null;
+  // A branch with no PR and no parent either waits for a PR on its code that is about to land, or stacks on one.
+  const noPr = !me.pr && !parentOpen && me.branch;
+  const codeShared = (p) => shared(me.files.filter(isCode), p.files.filter(isCode));
+  const codeWait = noPr ? others.filter((p) => landing.has(p.number) && codeShared(p).length).map((p) => p.number).sort((a, b) => a - b) : [];
+  const stackOn = noPr && !codeWait.length
+    ? others.filter((p) => !p.fork && p.mergeable !== "dirty" && p.ci !== "fail").map((p) => ({ pr: p.number, updated: p.updated, files: codeShared(p) })).filter((o) => o.files.length)
+        .sort((a, b) => b.files.length - a.files.length || b.updated - a.updated || a.pr - b.pr)[0]
+    : null;
+  if (stackOn) {
     const target = prOf(prs, stackOn.pr);
-    actions.push({ title: `stack on #${target.number}`, commands: [`git fetch origin ${q(target.branch)}`, `git rebase --onto origin/${q(target.branch)} ${me.base || "<merge-base sha>"} ${q(me.branch)}`, `open the PR with base ${q(target.branch)}: gh api -X POST repos/${board.repo}/pulls -f base=${q(target.branch)} -f head=${q(me.branch)} -f title='type(scope): subject'`] });
+    actions.push({
+      title: `stack on #${target.number}`,
+      commands: [
+        `git fetch origin ${q(target.branch)}`,
+        `git rebase --onto origin/${q(target.branch)} ${me.base || "<merge-base sha>"} ${q(me.branch)}`,
+        `git push --force-with-lease -u origin ${q(me.branch)}`,
+        `gh api -X POST repos/${board.repo}/pulls -f base=${q(target.branch)} -f head=${q(me.branch)} -f title='type(scope): subject' -F draft=true -F body=@plan.md`,
+      ],
+      note: "plan.md holds the PR body, starting with its ## Plan",
+    });
   }
   const myOrphan = orphans.find((o) => o.pr === mine);
-  const parentOpen = me.pr && me.pr.base !== "main" ? prs.find((p) => p.branch === me.pr.base && p.number !== mine && !p.fork) : null;
   let advice;
   if (myOrphan) advice = `rebase onto main now: #${myOrphan.parent} merged and your PR still carries its commits; run the commands under ACTIONS`;
-  else if (parentOpen) advice = `stacked on #${parentOpen.number}: when it merges, run inflight for the rebase command; keep auto-merge off until your base is main`;
-  else if (stackOn) advice = `stack on #${stackOn.pr}: you share ${stackOn.files.length} files with it; commands under ACTIONS`;
+  else if (parentOpen) advice = me.pr ? `stacked on #${parentOpen.number}: when it merges, run inflight for the rebase command; keep auto-merge off until your base is main` : `stacked on #${parentOpen.number}: open your PR with base ${q(parentOpen.branch)}; when it merges, run inflight for the rebase command; keep auto-merge off until your base is main`;
+  else if (codeWait.length) {
+    const one = codeWait.length === 1;
+    advice = `wait: ${codeWait.map((n) => `#${n}`).join(", ")} ${one ? "shares" : "share"} your code and ${one ? "is" : "are"} about to land; branch from main after ${one ? "it" : "them"}`;
+  } else if (stackOn) advice = `stack on #${stackOn.pr}: you share ${plural(stackOn.files.length, "code file")} with it; commands under ACTIONS`;
   else if (blockers.length) {
     const ranked = [...order.map((o) => o.pr).filter((n) => blockers.includes(n)), ...blockers.filter((n) => !order.some((o) => o.pr === n)).sort((a, b) => a - b)];
     const one = blockers.length === 1;
@@ -571,7 +392,7 @@ function analyze(board) {
 
   return {
     repo: board.repo, main: board.main, branch: me.branch, pr: mine, files: me.files.length, issue: board.issue, warnings: board.warnings,
-    prs: prs.map((p) => ({ number: p.number, title: p.title, branch: p.branch, ageMs: Math.max(0, board.now - p.updated), base: p.base, ci: p.ci, failing: p.failing, mergeable: p.mergeable, verdict: p.verdict, draft: p.draft, alpn: p.alpn, plan: p.plan[0] || "", paths: topPaths(p.files), me: p.number === mine })),
+    prs: prs.map((p) => ({ number: p.number, title: p.title, branch: p.branch, ageMs: Math.max(0, board.now - p.updated), base: p.base, ci: p.ci, failing: p.failing, mergeable: p.mergeable, verdict: p.verdict, draft: p.draft, fork: p.fork, alpn: p.alpn, plan: p.plan[0] || "", paths: topPaths(p.files), me: p.number === mine })),
     overlaps, notes, claims, alpn: alpnReport(board, claims.open), order, advice, chains, autoWarn, actions,
   };
 }
@@ -608,16 +429,16 @@ function render(r) {
   const o = [];
   const section = (name, empty, lines) => (lines.length ? o.push(name, ...lines) : o.push(`${name}: ${empty}`));
   o.push(`inflight ${r.repo}  main ${r.main.sha7}  ALPN ${r.main.alpn ? "audiomosh/" + r.main.alpn : "?"}${r.issue ? "  issue #" + r.issue : ""}`);
-  o.push(`you: ${r.branch || "no branch"}, ${r.pr ? "PR #" + r.pr : "no PR yet: open a draft with a ## Plan"}, ${r.files} files changed`);
+  o.push(`you: ${r.branch || "no branch"}, ${r.pr ? "PR #" + r.pr : "no PR yet: open a draft with a ## Plan"}, ${plural(r.files, "file")} changed`);
   for (const w of r.warnings) o.push(`warning: ${w}`);
   if (!r.issue && !r.warnings.some((w) => /issue/i.test(w))) o.push("no coordination issue: claims and asks are off");
   o.push(`OPEN PRS (${r.prs.length})`);
   if (!r.prs.length) o.push("  none");
   for (const p of r.prs.slice(0, MAX_SHOWN)) {
-    const flags = [age(p.ageMs), `ci=${p.ci}${p.failing.length ? "(" + p.failing.join(",") + ")" : ""}`, `merge=${p.mergeable}`, `verdict=${p.verdict || "-"}`];
+    const flags = [age(p.ageMs), ...(p.draft ? ["draft"] : []), `ci=${p.ci}${p.failing.length ? "(" + p.failing.join(",") + ")" : ""}`, `merge=${p.mergeable}`, `verdict=${p.verdict || "-"}`];
     if (p.alpn) flags.push(`alpn=${p.alpn}`);
     if (p.base !== "main") flags.push(`base=${p.base}`);
-    const head = `#${p.number}${p.me ? " (you)" : ""} `;
+    const head = `#${p.number}${p.me ? " (you)" : ""}${p.fork ? " (fork)" : ""} `;
     const tail = " " + flags.join(" ");
     const room = Math.max(10, WIDTH - head.length - tail.length);
     const title = ascii(p.title);
@@ -647,7 +468,7 @@ function render(r) {
   const text = o.map((l) => fit(ascii(l)));
   if (r.actions.length) {
     text.push("", "ACTIONS");
-    for (const a of r.actions) text.push(`  ${ascii(a.title)}`, ...a.commands.map((c) => `    ${ascii(c)}`));
+    for (const a of r.actions) text.push(`  ${ascii(a.title)}`, ...a.commands.map((c) => `    ${ascii(c)}`), ...(a.note ? [`    (${ascii(a.note)})`] : []));
   }
   return text.join("\n") + "\n";
 }
@@ -662,12 +483,12 @@ function renderComment(board, prNumber) {
   const notes = [];
   if (pr && pr.alpn) {
     const m = board.main.alpn || 0;
-    const taken = board.prs.filter((p) => p.number !== prNumber && p.alpn);
-    const next = Math.max(m, ...taken.map((p) => p.alpn)) + 1;
+    const taken = board.prs.filter((p) => p.number !== prNumber && p.alpn && !p.fork);
     const clash = taken.filter((p) => p.alpn === pr.alpn).sort((a, b) => a.number - b.number).map((p) => `#${p.number}`);
-    if (pr.alpn <= m) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, but main has \`audiomosh/${m}\`. Next free: \`audiomosh/${next}\`.`);
-    else if (clash.length) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, which ${clash.join(", ")} also ${clash.length > 1 ? "take" : "takes"}. Next free: \`audiomosh/${next}\`.`);
-    else notes.push(`This PR takes \`audiomosh/${pr.alpn}\`. No other open PR takes it.`);
+    const again = 'Run inflight for the next free number, and claim it on the "In-flight work" issue.';
+    if (pr.alpn <= m) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, but main already has \`audiomosh/${m}\`. ${again}`);
+    else if (clash.length) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, which ${clash.join(", ")} also ${clash.length > 1 ? "take" : "takes"}. ${again}`);
+    else notes.push(`This PR takes \`audiomosh/${pr.alpn}\`. No other open PR takes it. Claims on the "In-flight work" issue are not checked here.`);
   }
   const at = pr && pr.sha7 ? ` at \`${pr.sha7}\`` : "";
   if (!hits.length) o.push(`No overlaps${at}.`);
@@ -696,6 +517,7 @@ function parseArgs(argv) {
       return argv[++i];
     };
     if (a === "report" || a === "comment") o.verb = a;
+    else if (a === "--dry-run") o.dryRun = true;
     else if (a === "--json") o.json = true;
     else if (a === "--pr" || a === "--issue") {
       const v = val();
@@ -708,41 +530,27 @@ function parseArgs(argv) {
   return o;
 }
 
-async function postComment(repo, prNumber, body) {
-  const comments = await ghPages(`repos/${repo}/issues/${prNumber}/comments`);
-  const prior = comments.filter((c) => c && c.user && c.user.login === "github-actions[bot]" && typeof c.body === "string" && c.body.includes(MARKER)).pop();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inflight-"));
-  const file = path.join(dir, "body.md");
-  try {
-    fs.writeFileSync(file, body);
-    if (prior) await run("gh", ["api", "-X", "PATCH", `repos/${repo}/issues/comments/${Number(prior.id)}`, "-F", `body=@${file}`]);
-    else await run("gh", ["api", "-X", "POST", `repos/${repo}/issues/${prNumber}/comments`, "-F", `body=@${file}`]);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function commentVerb() {
+async function commentVerb(opts) {
   const repo = process.env.INFLIGHT_REPO || "";
-  const pr = process.env.INFLIGHT_PR || "";
-  if (!REPO_RE.test(repo) || !/^[1-9]\d{0,8}$/.test(pr)) throw new Error("set INFLIGHT_REPO=owner/name and INFLIGHT_PR=<number>");
-  const warnings = [];
-  const [main, pulls] = await Promise.all([fetchMain(repo, warnings), fetchPulls(repo)]);
-  const board = parseBoard({ repo, now: new Date().toISOString(), main, pulls, issue: null, me: { pr: Number(pr) } });
-  await postComment(repo, Number(pr), renderComment(board, Number(pr)));
+  const pr = opts.pr || Number(process.env.INFLIGHT_PR || 0);
+  if (!REPO_RE.test(repo) || !pr) throw new Error("set INFLIGHT_REPO=owner/name and INFLIGHT_PR=<number>");
+  const board = parseBoard({ ...(await fetchLayer.fetchForComment(repo)), me: { pr } });
+  const body = renderComment(board, pr);
+  const did = await fetchLayer.postComment(repo, pr, body, MARKER, { dry: opts.dryRun });
+  if (opts.dryRun) process.stdout.write(`would ${did} on #${pr}, ${fetchLayer.stats.gh} gh api calls so far (+1 to write)\n${body}`);
   return 0;
 }
 
 async function main(argv) {
   try {
     const opts = parseArgs(argv);
-    if (opts.verb === "comment") return await commentVerb();
+    if (opts.verb === "comment") return await commentVerb(opts);
     let raw;
     if (opts.from) {
       if (fs.statSync(opts.from).size > 64 << 20) throw new Error("fixture is over 64 MiB");
       raw = JSON.parse(fs.readFileSync(opts.from, "utf8"));
       if (opts.pr && isObj(raw)) raw.me = { ...(isObj(raw.me) ? raw.me : {}), pr: opts.pr };
-    } else raw = await fetchRaw(opts);
+    } else raw = await fetchLayer.fetchRaw(opts);
     if (opts.save) fs.writeFileSync(opts.save, JSON.stringify(raw, null, 1));
     const report = analyze(parseBoard(raw));
     process.stdout.write(opts.json ? JSON.stringify(report, null, 1) + "\n" : render(report));
@@ -753,6 +561,6 @@ async function main(argv) {
   }
 }
 
-module.exports = { fetchRaw, parseBoard, analyze, render, renderComment, main, parseArgs, repoFromRemote, alpnFromPatch, clean, MARKER, LIM };
+module.exports = { fetchRaw: fetchLayer.fetchRaw, parseBoard, analyze, render, renderComment, main, parseArgs, repoFromRemote: fetchLayer.repoFromRemote, alpnFromPatch, clean, MARKER, LIM };
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => (process.exitCode = code));

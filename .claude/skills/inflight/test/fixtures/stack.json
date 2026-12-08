@@ -258,7 +258,10 @@
    "number": 19,
    "head": {
     "ref": "branch-19",
-    "sha": "1111111111111111111111111111111111111111"
+    "sha": "1111111111111111111111111111111111111111",
+    "repo": {
+     "full_name": "o/r"
+    }
    },
    "merged_at": "2026-12-08T09:00:00Z"
   }
@@ -270,7 +273,10 @@
     "ref": "branch-19"
    },
    "head": {
-    "ref": "branch-18"
+    "ref": "branch-18",
+    "repo": {
+     "full_name": "o/r"
+    }
    },
    "closed_at": "2026-12-08T09:00:05Z"
   },
@@ -280,7 +286,10 @@
     "ref": "branch-19"
    },
    "head": {
-    "ref": "branch-17"
+    "ref": "branch-17",
+    "repo": {
+     "full_name": "o/r"
+    }
    },
    "closed_at": "2026-12-08T08:00:00Z"
   }

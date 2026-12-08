@@ -210,7 +210,8 @@
    ],
    "reviews": [
     {
-     "state": "APPROVED"
+     "state": "APPROVED",
+    "author_association": "MEMBER"
     }
    ]
   },
