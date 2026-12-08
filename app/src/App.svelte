@@ -3,6 +3,8 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { store } from "./lib/store.svelte";
   import { ZOOM, resolveMotion, resolveTheme } from "./lib/appearance";
+  import { album } from "./lib/album.svelte";
+  import { albumTokens } from "./lib/theme";
   import { updater } from "./lib/updater.svelte";
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
@@ -29,11 +31,24 @@
       reduceQuery.removeEventListener("change", onReduce);
     };
   });
+  // The root's custom properties the album sets, so the next run can take back the ones it no
+  // longer sets. This effect is the only writer of them.
+  let albumSet: string[] = [];
   $effect(() => {
     const root = document.documentElement;
-    root.dataset.theme = resolveTheme(store.settings.theme, systemLight);
-    root.dataset.accent = store.settings.accent;
+    const theme = resolveTheme(store.settings.theme, systemLight);
+    root.dataset.theme = theme;
+    // Album art shows violet until a cover with color is on stage.
+    root.dataset.accent = store.settings.albumAccent ? "violet" : store.settings.accent;
     root.dataset.motion = resolveMotion(store.settings.motion, systemReduce);
+    // With Album art and a cover that has color, the cover's tokens replace violet's. Otherwise
+    // `app.css` shows the accent's own.
+    const tokens = store.settings.albumAccent && album.palette ? albumTokens(album.palette, theme) : {};
+    for (const k of albumSet) if (!(k in tokens)) root.style.removeProperty(k);
+    for (const [k, v] of Object.entries(tokens)) root.style.setProperty(k, v);
+    albumSet = Object.keys(tokens);
+    if (albumSet.length) root.dataset.mood = "album";
+    else delete root.dataset.mood;
   });
   const zoom = $derived(ZOOM[store.settings.textSize]);
   $effect(() => {

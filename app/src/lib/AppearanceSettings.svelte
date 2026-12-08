@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import type { Accent, Motion, Settings, TextSize, Theme } from "./settings";
+  import { accentChoice, accentPatch } from "./settings";
+  import type { AccentChoice, Motion, Settings, TextSize, Theme } from "./settings";
 
   type Choice<T> = { value: T; label: string };
   const THEMES: Choice<Theme>[] = [
@@ -8,7 +9,8 @@
     { value: "light", label: "Light" },
     { value: "dark", label: "Dark" },
   ];
-  const ACCENTS: Choice<Accent>[] = [
+  const ACCENTS: Choice<AccentChoice>[] = [
+    { value: "album", label: "Album art" },
     { value: "violet", label: "Violet" },
     { value: "blue", label: "Blue" },
     { value: "teal", label: "Teal" },
@@ -27,12 +29,15 @@
   type Key = "theme" | "accent" | "motion" | "textSize";
   const GROUPS: { key: Key; legend: string; help?: string; choices: Choice<string>[] }[] = [
     { key: "theme", legend: "Theme", help: "System follows your computer's light or dark setting.", choices: THEMES },
-    { key: "accent", legend: "Accent color", choices: ACCENTS },
+    { key: "accent", legend: "Accent color", help: "Album art takes the color from the cover of the song on stage. With no cover, or a gray one, it shows violet.", choices: ACCENTS },
     { key: "motion", legend: "Motion", help: "Reduced stops animations. System follows your computer's setting.", choices: MOTIONS },
     { key: "textSize", legend: "Text size", help: "Large scales the whole window up.", choices: SIZES },
   ];
 
-  const pick = (key: Key, value: string) => void store.saveSettings({ [key]: value } as Partial<Settings>);
+  // Album art is a field of its own beside the color, so older builds still read the color.
+  const current = (key: Key): string => (key === "accent" ? accentChoice(store.settings) : store.settings[key]);
+  const pick = (key: Key, value: string) =>
+    void store.saveSettings(key === "accent" ? accentPatch(value as AccentChoice) : ({ [key]: value } as Partial<Settings>));
 </script>
 
 {#each GROUPS as g (g.key)}
@@ -46,7 +51,7 @@
             name={`settings-${g.key}`}
             value={c.value}
             data-testid={`settings-${g.key}-${c.value}`}
-            checked={store.settings[g.key] === c.value}
+            checked={current(g.key) === c.value}
             onchange={() => pick(g.key, c.value)}
           />
           <span>
@@ -79,6 +84,7 @@
   .choices input:checked + span { background: var(--accent-strong); color: #fff; }
   .choices input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
   .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px var(--border); }
+  .swatch[data-accent="album"] { background: conic-gradient(#f43f5e, #f59e0b, #22c55e, #22d3ee, #8b5cf6, #f43f5e); }
   .swatch[data-accent="violet"] { background: #8b5cf6; }
   .swatch[data-accent="blue"] { background: #3b82f6; }
   .swatch[data-accent="teal"] { background: #14b8a6; }

@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { store } from "./store.svelte";
   import { findMember } from "./util";
-  import * as api from "./api";
-  import { BARS, artHue, barHeights, wantLevels } from "./levels";
+  import { album } from "./album.svelte";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import StageBar from "./StageBar.svelte";
+  import StageBars from "./StageBars.svelte";
   import FavoriteButton from "./FavoriteButton.svelte";
   import { queueNote } from "./notice";
   import ListenControl from "./ListenControl.svelte";
@@ -24,68 +25,10 @@
   // The sharer's player holds the song paused: the card says so instead of Playing.
   const paused = $derived(store.stagePaused);
 
-  // The bars follow the stage's band levels, which the backend measures from what this member
-  // hears. It sends them only while the page asks: the stage plays, the window shows, motion is
-  // allowed and Settings does not cover the room.
-  const root = document.documentElement;
-  let levels = $state<number[] | null>(null);
-  let visible = $state(document.visibilityState === "visible");
-  let reduce = $state(root.dataset.motion === "reduce");
-  $effect(() => {
-    const onVisible = () => (visible = document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", onVisible);
-    // `App` sets the motion on the root from Settings and the system.
-    const motion = new MutationObserver(() => (reduce = root.dataset.motion === "reduce"));
-    motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
-    let off: (() => void) | undefined;
-    let gone = false;
-    // A frame already on its way when the page stopped asking must not stay up.
-    const show = (l: number[]) => {
-      if (want) levels = l;
-    };
-    void api.onStageLevels(show).then((f) => (gone ? f() : (off = f)));
-    return () => {
-      gone = true;
-      off?.();
-      document.removeEventListener("visibilitychange", onVisible);
-      motion.disconnect();
-      void api.setStageLevels(false).catch(() => {});
-    };
-  });
-  // A paused share may still send silence: its bars rest, as on an empty stage.
-  const sounding = $derived(playing && !paused);
-  const want = $derived(wantLevels(sounding, reduce, visible, store.settingsOpen));
-  $effect(() => {
-    // A page that asks again starts the bars at rest, as the backend does.
-    if (!want) levels = null;
-    void api.setStageLevels(want).catch(() => {});
-  });
-  const heights = $derived(barHeights(sounding, reduce, levels));
-
-  // The bars take the hue of the song's art, when it has one with some color. A string, so a new
-  // song list with the same art does not run the effect again.
-  const art = $derived(song?.art);
-  let hue = $state<number | null>(null);
-  $effect(() => {
-    const src = art;
-    hue = null;
-    if (!src) return;
-    let live = true;
-    const img = new Image();
-    img.onload = () => {
-      // A 16 x 16 sample is plenty for a hue. The art is a `data:` URL, so the canvas stays readable.
-      const c = document.createElement("canvas");
-      c.width = c.height = 16;
-      const ctx = c.getContext("2d", { willReadFrequently: true });
-      if (!live || !ctx) return;
-      ctx.drawImage(img, 0, 0, 16, 16);
-      hue = artHue(ctx.getImageData(0, 0, 16, 16).data);
-    };
-    img.src = src;
-    return () => {
-      live = false;
-    };
-  });
+  // The room takes its color from the song's cover. `App` turns the palette into the root's tokens.
+  const art = $derived(song?.art ?? null);
+  $effect(() => album.follow(art));
+  onDestroy(() => album.follow(null));
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
   // any teardown runs, so note the focus before the page changes and give it to the heading after.
@@ -108,10 +51,7 @@
     <span class="listen"><span class="muted lab" aria-hidden="true">Listen</span><ListenControl /></span>
   </div>
   <div class="row">
-    <div class="eq" class:on={heights !== null} class:tinted={hue !== null} style:--eq-hue={hue} aria-hidden="true" data-testid="stage-eq">
-      {#each { length: BARS }, i}<i style:transform={heights ? `scaleY(${heights[i].toFixed(3)})` : null}></i>{/each}
-    </div>
-    {#if song?.art}<img class="art" class:art-paused={paused} src={song.art} alt="" width="56" height="56" data-testid="stage-art" />{/if}
+    {#if song?.art}<div class="art-glow"><img class="art" class:art-paused={paused} src={song.art} alt="" width="112" height="112" data-testid="stage-art" /></div>{/if}
     <div class="who">
       {#if np && owner}
         {@const title = song?.title ?? np.title}
@@ -121,6 +61,7 @@
         <p class="title idle-text">Nothing on stage</p>
         <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
       {/if}
+      <StageBars sounding={playing && !paused} />
     </div>
     <!-- The heart sits under the state, so the title keeps its width. -->
     <div class="side">
@@ -141,7 +82,7 @@
 
 <style>
   .stage { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; background: var(--surface); }
-  .stage[data-state="playing"] { border-color: var(--accent); background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; }
+  .stage[data-state="playing"] { border-color: var(--accent); background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--live) border-box; border: 1px solid transparent; box-shadow: 0 0 22px -8px var(--mood-1); }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
   .listen { display: inline-flex; align-items: center; gap: 8px; }
   .lab { font-size: 12px; }
@@ -149,7 +90,11 @@
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .idle-text { color: var(--muted); }
-  .art { width: 56px; height: 56px; flex: none; border-radius: var(--radius-sm); object-fit: cover; background: var(--surface-2); }
+  .art-glow { position: relative; flex: none; width: 112px; height: 112px; }
+  /* The cover's mood color, blurred behind it. */
+  .art-glow::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: linear-gradient(135deg, var(--mood-1), var(--mood-2)); filter: blur(22px); opacity: 0.55; }
+  :global(:root[data-theme="light"]) .art-glow::before { opacity: 0.4; }
+  .art { position: relative; display: block; width: 112px; height: 112px; border-radius: var(--radius); object-fit: cover; background: var(--surface-2); }
   .owner { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
   .owner :global(svg) { flex: none; }
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
@@ -157,11 +102,4 @@
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .hint { font-size: 13px; }
-
-  /* Idle: short gray bars. Playing: full-height bars scaled to the stage's levels about 30 times a
-     second; the short transition smooths the steps between frames, and reduced motion drops it. */
-  .eq { display: flex; align-items: flex-end; gap: 4px; height: 56px; width: 76px; flex: none; }
-  .eq i { flex: 1; height: 12%; border-radius: 3px; background: var(--border); transform-origin: bottom; }
-  .eq.on i { background: var(--live); height: 100%; transition: transform 70ms linear; }
-  .eq.on.tinted i { background: linear-gradient(0deg, hsl(var(--eq-hue) 70% 45%), hsl(calc(var(--eq-hue) + 30) 85% 62%)); }
 </style>
