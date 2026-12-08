@@ -135,9 +135,10 @@ pub struct RoomState {
     pub mode: Mode,
     /// The stream everyone hears by default.
     pub stage: Option<StreamKey>,
-    /// In Queue mode, the live share that holds the stage while the queue is empty: the one the
-    /// queue took the stage from, else the lowest published non-queue stream. Always a published
-    /// non-queue stream or `None`, and `None` outside Queue mode.
+    /// In Queue mode, the live share that gets the stage when the queue runs out: the last live
+    /// share that held the stage, while it stays published. `None` once it unpublishes, until an
+    /// empty queue picks another, and always `None` outside Queue mode. Always a published
+    /// non-queue stream or `None`.
     pub fallback: Option<StreamKey>,
     pub queue: Vec<QueueEntry>,
     pub next_queue_id: u32,
