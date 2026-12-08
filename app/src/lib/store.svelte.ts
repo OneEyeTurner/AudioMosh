@@ -8,6 +8,10 @@ import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSo
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
 import { respeed, type PlayMark } from "./effects";
+import {
+  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
+  typedWait, wordsOk, type Board, type Limits, type ReactionName,
+} from "./bubbles";
 import type { RecentRoom } from "./recent";
 import { matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 
@@ -23,7 +27,7 @@ export interface ShareHandoff { policy: HandoffPolicy; held: Held }
 const NAME_KEY = "audiomosh.name";
 const OUTPUT_KEY = "audiomosh.output";
 const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
-const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0 };
+const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0, bubblesHushed: 0 };
 
 const songsByKey = (songs: SongView[]) => Object.fromEntries(songs.map((s) => [keyOf(s.member, s.source), s]));
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -115,6 +119,13 @@ class RoomStore {
   /** A favorite is being saved or removed, so the heart waits. */
   favoriteBusy = $state(false);
 
+  /** What the room's aliens say and react with, as this screen shows it. */
+  board = $state<Board>(EMPTY_BOARD);
+  /** The last bubble a screen reader heard, for the polite live region. */
+  bubbleSaid = $state("");
+  /** Why the say box or the reaction picker cannot send yet, or "". */
+  sayError = $state("");
+
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
   /** Where Settings opened: at the alien maker from the lobby, or at the top from a gear. */
@@ -137,7 +148,11 @@ class RoomStore {
   linkError = $state("");
   linkAdded = $state("");
 
-  dropsTotal = $derived(Object.values(this.drops).reduce((a, b) => a + b, 0));
+  // A bubble the floor hushed is the room keeping quiet, not a fault, so it stays out of the total.
+  dropsTotal = $derived.by(() => {
+    const { bubblesHushed: _, ...faults } = this.drops;
+    return Object.values(faults).reduce((a, b) => a + b, 0);
+  });
   stagePlaying = $derived.by(() => {
     const v = this.view;
     if (!v?.stage) return false;
@@ -163,6 +178,10 @@ class RoomStore {
   }
 
   #timers: ReturnType<typeof setInterval>[] = [];
+  #boardTimer: ReturnType<typeof setTimeout> | undefined;
+  #heardAt: number | null = null;
+  /** This member's own limits, as the host's floor keeps them. */
+  #limits: Limits = FRESH_LIMITS;
   /** The settings as the Rust side last saved them. `settings` adds the saves still on their
    * way. */
   #saved: Settings = { ...DEFAULT_SETTINGS };
@@ -197,6 +216,9 @@ class RoomStore {
         this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
+        // So do bubbles: the new host's floor counts ids from 0 and keeps fresh limits.
+        this.board = EMPTY_BOARD;
+        this.#limits = FRESH_LIMITS;
       },
       reconnecting: (on) => {
         if (this.phase === "room") this.reconnecting = on;
@@ -210,6 +232,18 @@ class RoomStore {
       },
       loved: (e) => {
         if (this.phase === "room") this.toast(lovedText(e), "love");
+      },
+      bubble: (b) => {
+        const v = this.view;
+        if (this.phase !== "room" || !v) return;
+        const now = performance.now();
+        this.board = receive(expire(this.board, now), b, now);
+        this.#armBoard();
+        const from = findMember(v, b.from);
+        if (from && announces(b, this.#heardAt, now)) {
+          this.bubbleSaid = relive(this.bubbleSaid, spoken(b, from.name, b.from === v.me));
+          this.#heardAt = now;
+        }
       },
       shareStopped: (e) => this.#settle(this.#record(e.source), e.reason),
       handoff: (e) => {
@@ -666,6 +700,69 @@ class RoomStore {
     this.inPps = this.outPps = this.underruns = 0;
     this.drops = ZERO_DROPS;
     this.streamPps = {};
+    clearTimeout(this.#boardTimer);
+    this.board = EMPTY_BOARD;
+    this.bubbleSaid = this.sayError = "";
+    this.#heardAt = null;
+    this.#limits = FRESH_LIMITS;
+  }
+
+  /** Takes each bubble and reaction off the board when its time is up. */
+  #armBoard() {
+    clearTimeout(this.#boardTimer);
+    const next = nextExpiry(this.board);
+    if (next === null) return;
+    this.#boardTimer = setTimeout(() => {
+      this.board = expire(this.board, performance.now());
+      this.#armBoard();
+    }, Math.max(0, next - performance.now()) + 20);
+  }
+
+  /** Has your alien say `text`. False, with the reason in `sayError`, when it cannot yet. */
+  async say(text: string): Promise<boolean> {
+    const now = performance.now();
+    if (!wordsOk(text)) {
+      this.sayError = `Say 1 to ${MAX_WORDS} characters.`;
+      return false;
+    }
+    const wait = typedWait(this.#limits, now);
+    if (wait > 0) {
+      this.sayError = `Wait ${Math.ceil(wait / 1000)} s to say more.`;
+      return false;
+    }
+    const before = this.#limits;
+    this.#limits = typed(before, now);
+    this.sayError = "";
+    try {
+      await api.say(text);
+      return true;
+    } catch (e) {
+      // Nothing reached the host, so nothing was used up.
+      this.#limits = before;
+      this.#fail(e);
+      return false;
+    }
+  }
+
+  /** Pops `reaction` over your alien. False, with the reason in `sayError`, when it cannot yet. */
+  async react(reaction: ReactionName): Promise<boolean> {
+    const now = performance.now();
+    const next = reacted(this.#limits, now);
+    if (!next) {
+      this.sayError = `Wait ${Math.ceil(reactWait(this.#limits, now) / 1000)} s to react again.`;
+      return false;
+    }
+    const before = this.#limits;
+    this.#limits = next;
+    this.sayError = "";
+    try {
+      await api.react(reaction);
+      return true;
+    } catch (e) {
+      this.#limits = before;
+      this.#fail(e);
+      return false;
+    }
   }
 
   #onState(v: RoomView) {

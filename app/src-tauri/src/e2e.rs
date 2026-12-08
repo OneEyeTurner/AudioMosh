@@ -8,6 +8,8 @@
 //! - `MOSH_E2E_TOOLS=<dir>`: "Enable YouTube links" installs from this folder, laid out as
 //!   `mosh_engine::tools::Source::Dir` describes, instead of GitHub, and fetches ignore any
 //!   yt-dlp the user installed. The proof journey installs fakes this way without the network.
+//! - `MOSH_E2E_ROLL=<n>`: every choice this member's alien makes draws `n` instead of a random
+//!   value. 0 always quips and always answers, so the proof journey's bubbles come every run.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -91,4 +93,9 @@ pub fn tools_override() -> Option<PathBuf> {
         return None;
     }
     Some(dir)
+}
+
+/// `MOSH_E2E_ROLL`, when set to a number.
+pub fn roll_override() -> Option<u32> {
+    std::env::var("MOSH_E2E_ROLL").ok()?.trim().parse().ok()
 }

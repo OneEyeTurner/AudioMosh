@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::avatar::Avatar;
+use crate::chatter::{Said, Say};
 use crate::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use crate::invite::InviteToken;
 use crate::love::Play;
@@ -18,7 +19,7 @@ use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/15";
+pub const ALPN: &[u8] = b"audiomosh/17";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -107,6 +108,9 @@ pub enum GuestMsg {
     Press(StreamKey, MediaAction),
     /// The sharer's answer to the host's `Press` with this id.
     Answer(u32, MediaResult),
+    /// What the sender's alien says. The host checks it against its floor and shows it to the
+    /// room as `Said`, stamped with the sender's index from the connection.
+    Say(Say),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +153,9 @@ pub enum HostMsg {
         action: MediaAction,
         result: MediaResult,
     },
+    /// A bubble the room shows: what one member's alien says. Sent to every member, the sender
+    /// included, once the host's floor lets it through.
+    Said(Said),
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -174,6 +181,8 @@ impl Message for GuestMsg {
             | GuestMsg::Press(..)
             | GuestMsg::Answer(..) => Ok(()),
             GuestMsg::Playing(_, p) => check_playing(p),
+            // Decoding cleaned and checked typed words, quips, replies and reactions.
+            GuestMsg::Say(_) => Ok(()),
         }
     }
 }
@@ -194,6 +203,8 @@ impl Message for HostMsg {
             | HostMsg::Press { .. }
             | HostMsg::Answer { .. } => Ok(()),
             HostMsg::Playing(_, p) => check_playing(p),
+            HostMsg::Said(s) if s.id > MAX_COUNT => Err(WireError::Limit("counter too large")),
+            HostMsg::Said(_) => Ok(()),
         }
     }
 }
@@ -218,7 +229,7 @@ pub fn clean_text(s: &str, max: usize) -> String {
     kept.trim().chars().take(max).collect()
 }
 
-fn breaks_text(c: char) -> bool {
+pub(crate) fn breaks_text(c: char) -> bool {
     matches!(
         c,
         '\u{2028}'
@@ -230,7 +241,7 @@ fn breaks_text(c: char) -> bool {
 }
 
 /// Unicode's Default_Ignorable_Code_Point: characters that render as nothing by themselves.
-fn is_ignorable(c: char) -> bool {
+pub(crate) fn is_ignorable(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

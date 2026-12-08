@@ -1,6 +1,7 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chatter;
 mod commands;
 #[cfg(debug_assertions)]
 mod e2e;
@@ -92,6 +93,8 @@ macro_rules! handler {
             favorites::add_favorite,
             favorites::remove_favorites,
             links::open_page,
+            chatter::say,
+            chatter::react,
             $($extra),*
         ]
     };

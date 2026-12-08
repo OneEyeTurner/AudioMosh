@@ -11,6 +11,8 @@ export type Motion = "system" | "reduce" | "full";
 export type TextSize = "normal" | "large";
 /** Which builds the updater follows: published releases, or the dev builds of `main`. */
 export type UpdateChannel = "stable" | "dev";
+/** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
+export type Chatter = "off" | "rare" | "lively";
 
 /** As `get_settings` returns it. The Rust `Settings` struct, in camelCase. */
 export interface Settings {
@@ -43,6 +45,10 @@ export interface Settings {
   /** The size kept downloads may take before the library warns, in GB: 1, 2, 5 or 10. Null
    * never warns. */
   libraryCapGb: number | null;
+  /** Rare by default. */
+  chatter: Chatter;
+  /** Show typed words, quips and answers in bubbles. Reactions show either way. On by default. */
+  bubbles: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -65,6 +71,8 @@ export const DEFAULT_SETTINGS: Settings = {
   updateChannel: "stable",
   keepDownloads: false,
   libraryCapGb: null,
+  chatter: "rare",
+  bubbles: true,
 };
 
 export const MAX_VOLUME = 200;

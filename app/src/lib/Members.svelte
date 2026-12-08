@@ -1,8 +1,9 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import Avatar from "./Avatar.svelte";
   import { MODE_LABEL, fmtTurn } from "./util";
   import Icon from "./Icon.svelte";
+  import SayBox from "./SayBox.svelte";
+  import TalkingAlien from "./TalkingAlien.svelte";
   import SourceRow from "./SourceRow.svelte";
 
   const v = $derived(store.view!);
@@ -24,7 +25,7 @@
     {#each v.members as m (m.idx)}
       <li class="member" data-testid={`member-${m.idx}`}>
         <div class="head">
-          <span class="avatar" title={m.peerShort}><Avatar avatar={m.avatar} size={32} seed={m.idx} /></span>
+          <TalkingAlien member={m} />
           <span class="name trunc"><bdi>{m.name}</bdi></span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
@@ -37,6 +38,7 @@
             <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => (confirming = m.idx)}><Icon name="kick" /></button>
           {/if}
         </div>
+        {#if m.idx === v.me}<SayBox />{/if}
         {#if confirming === m.idx}
           <div class="confirm" role="group" aria-label={`Confirm kicking ${m.name}`}>
             <span>Remove <bdi>{m.name}</bdi>?</span>
@@ -54,6 +56,8 @@
       </li>
     {/each}
   </ul>
+  <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). -->
+  <p class="sr-only" aria-live="polite" data-testid="bubble-said">{store.bubbleSaid}</p>
 </section>
 
 <style>
@@ -65,7 +69,6 @@
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .head { display: flex; align-items: center; gap: 8px; }
   .name { font-weight: 600; flex: 1; }
-  .avatar { flex: none; display: grid; width: 32px; height: 32px; }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
   .confirm span { flex: 1; min-width: 100px; }
   .sources { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }

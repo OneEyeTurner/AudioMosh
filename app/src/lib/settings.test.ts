@@ -72,5 +72,7 @@ test("the defaults match the Rust defaults", () => {
     updateChannel: "stable",
     keepDownloads: false,
     libraryCapGb: null,
+    chatter: "rare",
+    bubbles: true,
   });
 });

@@ -201,10 +201,12 @@ jobs:
             python3-pil mpv mpv-mpris
       # The tone check must pass drift correction (up to 0.5%) and fail a wrong sample rate (8.8%).
       # The level check must fail a friend who hears the app's volume, a leaked mute and a volume that never changed.
-      - name: Test the tone and level checks
+      # The timeline check must fail a missing quip, an early or second answer, crowded bubbles and a guest that saw others.
+      - name: Test the tone, level and timeline checks
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
+          python3 -I .claude/skills/verify/scripts/test_timeline.py
       - name: Run the journeys
         id: run
         run: |

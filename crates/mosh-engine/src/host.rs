@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::avatar::{Avatar, Pace};
+use mosh_core::chatter::{Floor, Said, Say};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
@@ -25,7 +26,7 @@ use mosh_core::wire::{
     ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
     WireError, parse_datagram,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
@@ -203,6 +204,12 @@ pub(crate) enum HostCmd {
         id: u32,
         result: MediaResult,
     },
+    /// What a member's alien says, for the floor to let through or not.
+    Say {
+        who: MemberIdx,
+        session: u64,
+        say: Say,
+    },
     Leave {
         who: MemberIdx,
         session: u64,
@@ -312,6 +319,8 @@ pub(crate) struct Actor {
     pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
     /// Each member's avatar pace, by index and the peer that holds it, like `intent_buckets`.
     pub avatar_paces: HashMap<MemberIdx, (PeerId, Pace)>,
+    /// What the room's aliens may say. Each host starts its own: bubbles do not outlive it.
+    pub floor: Floor,
     pub gate: Gate,
     pub clock: Clock,
     pub waiting: HashMap<KnockId, Waiting>,
@@ -870,6 +879,22 @@ impl Actor {
                 self.gate_dirty = true;
                 self.publish_gate();
                 let _ = done.send(());
+            }
+            HostCmd::Say { who, session, say } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                // The sender is the connection's member, never a field of the message.
+                let Some(peer) = self.state.members.get(&who).map(|m| m.peer) else {
+                    return;
+                };
+                match self.floor.offer(who, peer, say, now_ms) {
+                    // Nobody may be listening yet, which is fine: a bubble is of the moment.
+                    Ok(said) => {
+                        let _ = self.router.bubbles.send(said);
+                    }
+                    Err(_) => self.router.count_hushed(),
+                }
             }
             HostCmd::Intent {
                 who,
@@ -1466,6 +1491,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
     let watches = Watches {
         state: ctx.router.state.subscribe(),
         playing: ctx.router.playing.subscribe(),
+        bubbles: ctx.router.bubbles.subscribe(),
     };
     control_writer(conn, &mut send, idx, watches, ctrl_rx).await;
 }
@@ -1610,6 +1636,7 @@ async fn control_reader(
                 }
             }
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
+            Ok(Some(GuestMsg::Say(say))) => HostCmd::Say { who, session, say },
             Ok(Some(GuestMsg::Playing(source, playing))) => {
                 match songs.offer(source, playing, Instant::now()) {
                     Some((source, playing)) => HostCmd::Playing {
@@ -1728,6 +1755,7 @@ async fn datagram_reader(conn: Connection, who: MemberIdx, session: u64, router:
 struct Watches {
     state: watch::Receiver<RoomState>,
     playing: watch::Receiver<Shown>,
+    bubbles: broadcast::Receiver<Said>,
 }
 
 /// The songs a guest was sent, by allocation. A `Weak` keeps the allocation's address, so no new
@@ -1806,6 +1834,7 @@ async fn control_writer(
     let Watches {
         state: mut state_rx,
         playing: mut playing_rx,
+        bubbles: mut bubbles_rx,
     } = w;
     let welcome = HostMsg::Welcome {
         you,
@@ -1833,6 +1862,13 @@ async fn control_writer(
                 if changed.is_err() { break }
                 Next::Songs(songs_to_send(&sent, &playing_rx.borrow_and_update()))
             }
+            // A guest that reads slowly misses bubbles rather than queueing them: they are of
+            // the moment. The sender outlives every writer, since the room handle holds it.
+            said = bubbles_rx.recv() => match said {
+                Ok(said) => Next::Msg(HostMsg::Said(said)),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
             _ = conn.closed() => return,
         };
         let msg = match next {
@@ -1883,6 +1919,7 @@ mod tests {
         Arc::new(Router::new(
             watch::channel(state).0,
             watch::channel(Shown::new()).0,
+            broadcast::channel(4).0,
         ))
     }
 
@@ -2322,6 +2359,7 @@ mod tests {
             router: Arc::new(Router::new(
                 watch::channel(state.clone()).0,
                 watch::channel(Shown::new()).0,
+                broadcast::channel(4).0,
             )),
             host,
             me,
@@ -2337,6 +2375,7 @@ mod tests {
             next_session: 1,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            floor: Floor::new(),
             gate: Gate::default(),
             clock: Arc::new(|| 0),
             waiting: Default::default(),

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod addr;
+pub mod chatter;
 mod ctl;
 #[cfg(test)]
 mod downgrade;

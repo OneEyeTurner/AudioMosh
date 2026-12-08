@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod avatar;
+pub mod chatter;
 pub mod controls;
 pub mod handoff;
 pub mod ids;
