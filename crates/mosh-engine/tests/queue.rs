@@ -168,13 +168,13 @@ async fn removing_the_playing_entry_plays_my_next_one() {
 }
 
 #[tokio::test]
-async fn a_queue_outside_queue_mode_waits_and_plays_when_the_mode_changes() {
+async fn a_queue_off_stage_waits_and_plays_when_the_mode_changes() {
     let dir = Dir::new("mode");
     let (room, _t) = host().await;
     let s = Session::start(room, Output::None).await.unwrap();
     s.enqueue(dir.tone("wait.wav", 440.0, 30.0)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(sent(&s).await, 0, "played in Open mode");
+    assert_eq!(sent(&s).await, 0, "played in Open mode off stage");
     assert!(
         !s.room().state().borrow().members[&s.room().me()]
             .sources
@@ -183,8 +183,14 @@ async fn a_queue_outside_queue_mode_waits_and_plays_when_the_mode_changes() {
     s.room().intent(Intent::SetMode(ModeKind::Queue));
     wait_state(s.room(), |st| st.stage.is_some()).await;
     sent_over(&s, 3, "never played in Queue mode").await;
+    // Back in Open mode my queue holds the stage while it has a track, so the track plays on.
     s.room().intent(Intent::SetMode(ModeKind::Open));
-    wait_state(s.room(), |st| st.stage.is_none()).await;
+    wait_state(s.room(), |st| st.mode == mosh_core::room::Mode::Open).await;
+    let n = sent(&s).await;
+    sent_over(&s, n + 3, "stopped when the room went back to Open").await;
+    let st = s.room().state().borrow().clone();
+    s.room().intent(Intent::RemoveQueued(st.queue[0].id));
+    wait_state(s.room(), |st| st.stage.is_none() && st.claimable).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let n = sent(&s).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -778,6 +784,89 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     assert!(
         after.longest_zero_run_ms(0) < 100.0,
         "the share plays on without a gap"
+    );
+}
+
+/// In Open mode a member's own queue plays while it holds the stage: their tracks in order, then
+/// the stage is left free for anyone, and a live share that was already playing does not take it.
+#[tokio::test]
+async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
+    let dir = Dir::new("personal");
+    let (room, ticket) = host().await;
+    let wav = dir.0.join("personal.wav");
+    let h = Session::start(room, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    let host = h.room().me();
+    let live = SourceInfo {
+        label: "my apps".into(),
+        kind: SourceKind::Apps,
+        remote: Default::default(),
+    };
+    h.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
+        .await
+        .unwrap();
+    wait_state(h.room(), |st| st.stage == Some(key(host, 0))).await;
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let me = g.room().me();
+    g.enqueue(dir.tone("one.wav", 440.0, 0.8)).await.unwrap();
+    g.enqueue(dir.tone("two.wav", 550.0, 0.8)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(sent(&g).await, 0, "a queue off stage does not play");
+
+    let started = Instant::now();
+    g.room().intent(Intent::TakeStage(key(me, 255)));
+    wait_state(h.room(), |st| st.stage == Some(key(me, 255))).await;
+    let st = wait_state(h.room(), |st| st.claimable).await;
+    let freed = started.elapsed();
+    assert_eq!(
+        st.stage, None,
+        "the queue ran out: its owner left the stage"
+    );
+    assert!(st.queue.is_empty());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let st = h.room().state().borrow().clone();
+    assert_eq!(
+        (st.stage, st.claimable),
+        (None, true),
+        "a share already live does not take the free stage"
+    );
+    h.room().intent(Intent::TakeStage(key(host, 0)));
+    let st = wait_state(h.room(), |st| st.stage == Some(key(host, 0))).await;
+    assert!(!st.claimable, "taking the stage claims it");
+    g.close().await;
+    h.close().await;
+
+    // The host records the stage. It never hears its own share, so it hears the two tracks in
+    // order, one after the other, and nothing once the stage is free.
+    let w = wavcheck::read(&wav);
+    let window = (0.2 * wavcheck::RATE) as usize;
+    let loudest = |hz: f64| {
+        let frames = w.samples.len() / 2;
+        (0..frames / window)
+            .map(|i| {
+                let part = wavcheck::Wav {
+                    samples: w.samples[i * window * 2..(i + 1) * window * 2].to_vec(),
+                };
+                (part.amplitude_at(hz), i)
+            })
+            .fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+    };
+    let (one, at_one) = loudest(440.0);
+    let (two, at_two) = loudest(550.0);
+    assert!(
+        one > 0.05 && two > 0.05,
+        "tracks: 440 Hz {one:.4}, 550 Hz {two:.4}"
+    );
+    assert!(
+        at_one < at_two,
+        "the first track played first: windows {at_one} and {at_two}"
+    );
+    assert!(
+        freed < Duration::from_secs(4),
+        "two 0.8 s tracks freed the stage after {freed:?}"
     );
 }
 

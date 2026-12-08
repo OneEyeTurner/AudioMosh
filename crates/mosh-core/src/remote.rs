@@ -409,13 +409,21 @@ mod tests {
                 guests: true,
             },
         );
+        // Only its owner puts a queue on stage, and only while it has a track.
+        let title = "song".into();
+        let enqueue = Intent::Enqueue {
+            title,
+            duration_ms: None,
+        };
+        apply(&mut s, MemberIdx(1), enqueue, 0).unwrap();
         apply(
             &mut s,
-            MemberIdx(0),
+            MemberIdx(1),
             Intent::TakeStage(key(1, SourceId::QUEUE.0)),
             0,
         )
         .unwrap();
+        assert_eq!(s.stage, Some(key(1, SourceId::QUEUE.0)));
         assert_eq!(
             may_press(
                 &s,

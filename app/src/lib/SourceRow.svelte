@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { MemberView, SourceView } from "./api";
   import { store } from "./store.svelte";
-  import { sameKey } from "./util";
+  import { QUEUE_SOURCE, sameKey } from "./util";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
@@ -27,8 +27,9 @@
     <span class="label trunc"><bdi>{source.label}</bdi></span>
     {#if onStage}<span class="sr-only">On stage</span>{/if}
     <span class="actions">
-      {#if mode === "open"}
-        <button class="icon-btn" data-testid={`stage-${member.idx}-${source.id}`} aria-label={`Put ${source.label} on stage`} title="Put on stage" disabled={onStage} onclick={() => void store.takeStage(member.idx, source.id)}><Icon name="stage" /></button>
+      <!-- Only its owner puts a queue on stage. -->
+      {#if mode === "open" && (source.id !== QUEUE_SOURCE || mine)}
+        <button class="icon-btn" data-testid={`stage-${member.idx}-${source.id}`} aria-label={source.id === QUEUE_SOURCE ? "Put your queue on stage" : `Put ${source.label} on stage`} title="Put on stage" disabled={onStage} onclick={() => void store.takeStage(member.idx, source.id)}><Icon name="stage" /></button>
       {:else if mode === "elected"}
         <span class="votes num" class:none={!votes} data-testid={`tally-${member.idx}-${source.id}`}>{votes}<span class="sr-only">{votes === 1 ? " vote" : " votes"}</span></span>
         <button class="icon-btn" data-testid={`vote-${member.idx}-${source.id}`} aria-label={`Vote for ${source.label}`} title={voted ? "Remove vote" : "Vote"} aria-pressed={voted} onclick={() => void store.vote(member.idx, source.id)}><Icon name="check" /></button>

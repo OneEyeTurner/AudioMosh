@@ -3,7 +3,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use mosh_core::ids::{MemberIdx, SourceId};
+use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, ModeKind, Reject};
 use mosh_core::wire::GuestMsg;
@@ -195,12 +195,16 @@ async fn graceful_leave_removes_member() {
 async fn refused_intent_comes_back_as_event() {
     let (_host, ticket) = host().await;
     let g = guest(&ticket, "ann").await;
-    g.intent(Intent::Skip(0));
+    // Only a queue's owner may put it on stage.
+    g.intent(Intent::TakeStage(StreamKey {
+        member: MemberIdx(0),
+        source: SourceId::QUEUE,
+    }));
     let ev = tokio::time::timeout(WAIT, g.next_event())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ev, RoomEvent::Rejected(Reject::WrongMode));
+    assert_eq!(ev, RoomEvent::Rejected(Reject::NotYours));
 }
 
 #[tokio::test]

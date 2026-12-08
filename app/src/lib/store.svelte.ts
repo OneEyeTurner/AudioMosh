@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Setting
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
+import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { respeed, type PlayMark } from "./effects";
 import {
   EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
@@ -17,7 +18,11 @@ import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } f
 import { Cheers } from "./fans";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
 
-export interface Toast { id: number; text: string; kind: "error" | "info" | "love" }
+/** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
+ * when the toast renders, so the name follows the room. */
+export interface ToastAction { label: string; aria: () => string; run: () => void }
+/** "spotlight": the stage is free in Open mode, with a button to take it. */
+export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight"; action?: ToastAction }
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
 export type ShareState = "live" | "stopped" | "ended";
 export interface MyShare { id: number; label: string; kind: SourceKind; state: ShareState; reason: string }
@@ -119,6 +124,8 @@ class RoomStore {
   press = $state.raw<Press | null>(null);
 
   toasts = $state<Toast[]>([]);
+  /** The Share sheet is open. The spotlight toast opens it too. */
+  shareSheet = $state(false);
   /** This machine's favorite songs, the newest first, as Rust saved them. */
   favorites = $state<FavoriteView[]>([]);
   /** A favorite is being saved or removed, so the heart waits. */
@@ -196,6 +203,8 @@ class RoomStore {
   /** The computer's name, which the lobby offers when settings have none. */
   #defaultName = "";
   #prev: { t: number; s: api.Stats } | null = null;
+  /** What I last did that can empty the stage, so its spotlight toast skips me. */
+  #ends: MyEnds = NO_ENDS;
   #toastId = 0;
   #pressTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts rooms entered, so a reply from an earlier room is told apart. Guests have no ticket. */
@@ -484,10 +493,16 @@ class RoomStore {
     return true;
   }
 
-  toast(text: string, kind: Toast["kind"] = "error") {
+  /** A toast with an action stays until it is dismissed or its offer ends, so its button has no
+   * time limit. */
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
     const id = ++this.#toastId;
-    this.toasts = [...this.toasts.slice(-3), { id, text, kind }];
-    setTimeout(() => this.dismissToast(id), 7000);
+    // At most four others at once, and the spotlight offer never makes way for them.
+    const others = this.toasts.filter((t) => t.kind !== "spotlight");
+    const room = kind === "spotlight" ? 4 : 3;
+    const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
+    this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
+    if (!action) setTimeout(() => this.dismissToast(id), 7000);
   }
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
@@ -716,6 +731,9 @@ class RoomStore {
     this.#timers = [];
     this.#prev = null;
     this.view = null;
+    this.#ends = NO_ENDS;
+    this.#endSpotlight();
+    this.shareSheet = false;
     this.turnSec = this.settings.turnSec;
     this.stageTrack = null;
     this.#fetchSeq++;
@@ -806,7 +824,14 @@ class RoomStore {
   #onState(v: RoomView) {
     if (this.phase === "lobby" || (this.view && older(v, this.view))) return;
     const seen = this.view !== null;
+    const prev = this.view;
     this.view = v;
+    // Once per empty spell in Open mode; a stage someone took, or another mode, ends the offer.
+    if (spotlightFreed(prev, v, this.#ends)) this.#spotlight();
+    else if (v.stage || v.mode.kind !== "open") this.#endSpotlight();
+    // A kicked member's index goes to the next who joins, so forget it once the kick has landed.
+    const kicked = this.#ends.kicked;
+    if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
     const entry = v.nowPlaying?.entry ?? null;
     const play = v.nowPlaying?.play ?? 0;
     const speed = v.nowPlaying?.effects.speed ?? 100;
@@ -949,6 +974,7 @@ class RoomStore {
   }
 
   async intent(i: Intent) {
+    if (i.kind === "skip" || i.kind === "removeQueued") this.#ends = { ...this.#ends, entry: i.id };
     try {
       await api.roomIntent(i);
     } catch (e) {
@@ -998,6 +1024,25 @@ class RoomStore {
       if (s.message) this.toast(s.message);
     }, Math.max(0, due));
   }
+
+  #spotlight() {
+    // The name follows what a press would do now, as claimStage decides at the press.
+    const aria = () => (this.view ? claimLabel(claimFor(this.view)) : "Take the stage");
+    this.toast("The spotlight's free 🎤", "spotlight", { label: "Take the stage", aria, run: () => this.claimStage() });
+  }
+  #endSpotlight() {
+    if (this.toasts.some((t) => t.kind === "spotlight")) this.toasts = this.toasts.filter((t) => t.kind !== "spotlight");
+  }
+
+  /** Takes the stage with my first live share, else my queue, else opens the Share sheet. */
+  claimStage() {
+    const v = this.view;
+    if (!v) return;
+    const c = claimFor(v);
+    if (c.kind === "share") void this.takeStage(v.me, c.source);
+    else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
+    else this.shareSheet = true;
+  }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */
   setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });
   vote(m: number, s: number) {
@@ -1005,9 +1050,12 @@ class RoomStore {
     return this.intent({ kind: "vote", key: sameKey(mine, m, s) ? null : { member: m, source: s } });
   }
   async kick(member: number) {
+    this.#ends = { ...this.#ends, kicked: member };
     try {
       await api.kick(member);
     } catch (e) {
+      // The member stays, so a stage they empty later is not this window's doing.
+      if (this.#ends.kicked === member) this.#ends = { ...this.#ends, kicked: null };
       this.#fail(e);
     }
   }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to D, G and J against a `mosh` peer, E and F between
+#   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
 #           two `mosh` peers, and I between the app and two `mosh` peers. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
@@ -476,7 +476,7 @@ PY
   grep -q '^E2E BAD_FILES 2$' "$log"; check "C a folder and a missing file are refused" $?
   grep -q '^E2E QUEUED failed=0$' "$log"; check "C the WAV queued" $?
   grep -q '^E2E ON_STAGE' "$log"; check "C the queue panel marks the track on stage" $?
-  grep -q '^E2E SKIP outside=true queue=false$' "$log"; check "C Skip works only in Queue mode" $? "$(grep '^E2E SKIP' "$log")"
+  grep -q '^E2E SKIP outside=true queue=false$' "$log"; check "C Skip is enabled only while a track plays" $? "$(grep '^E2E SKIP' "$log")"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "C app sent packets" $? "$(grep '^E2E STATS' "$log")"
   grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
   grep -q '^E2E ORDER 0,0,1,0$' "$log"; check "C the guest's track lands behind the host's next one" $? "$(grep '^E2E ORDER' "$log")"
@@ -762,6 +762,48 @@ run_app_volume() {
   if command -v sox >/dev/null && [ -s "$OUT/e-join.wav" ]; then
     sox "$OUT/e-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
       -t "E: what the friend heard, app volume 1.0, 0.5, 0.1, muted, 1.0" -o "$OUT/e-heard.png"
+  fi
+}
+
+run_personal_queue() {
+  say "--- H: in Open mode mosh join plays its own queue on stage, then the app claims the free stage"
+  local log=$OUT/h-app.log; : >"$log"
+  python3 -I "$HERE/stages.py" fixture "$OUT"; check "H two test tracks, 440 and 660 Hz" $?
+  local js; js=$(cat "$E2E/lib.js" "$E2E/spotlight.js")
+  printf '%s' "$js" >"$OUT/h-script.js"
+  rec_start h
+  launch_app "wav:$OUT/h-app.wav" "$OUT/h-script.js" "$SECRET/h-app.key" "$OUT/h-app.fifo" "$OUT/h-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_file "$SECRET/h.ticket"; check "H app hosted (ticket issued)" $?
+  [ -s "$SECRET/h.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/h-join.wav" "$SECRET/h.ticket" /dev/null "$OUT/h-join.err" \
+    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 20 \
+    --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --play-queue
+  local peer=$LAUNCHED
+  wait_for 60 has_line "$log" TURN && shot h-turn
+  wait_for 30 has_line "$log" SPOTLIGHT && shot h-spotlight
+  wait_for 30 has_line "$log" CLAIMED && shot h-claimed
+  wait "$app"; local rc=$?
+  rec_stop
+  wait "$peer"; local prc=$?
+  sleep 0.5
+  check "H app exit 0" "$rc" "exit $rc"
+  check "H mosh join exit 0" "$prc" "exit $prc"
+  grep -q "^E2E TURN stage=1:255 state=playing current=guest note=Each friend's tracks play when they take the stage.$" "$log"
+  check "H the guest's own queue holds the stage and plays in the app, its first track marked On stage" $? "$(grep '^E2E TURN' "$log")"
+  grep -q "^E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with .* focus=false count=1$" "$log"
+  check "H the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
+  grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
+  check "H the app's live share does not take the free stage, and the toast shows once" $? "$(grep '^E2E STILL_FREE' "$log")"
+  grep -q '^E2E CLAIMED stage=0:0 toast=0 focus=stage-title$' "$log"; check "H Take the stage puts the app's share on stage, and the focus on the stage heading" $? "$(grep '^E2E CLAIMED' "$log")"
+  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/h-timeline.json"
+  local r
+  r=$(python3 -I "$HERE/stages.py" "$OUT/h-timeline.json" "$OUT/h-join.wav" "$OUT/h-stages.png" 2>&1)
+  grep -q '^ok=1$' <<<"$r"
+  check "H the stage went ada, the guest's queue, free, ada, and the guest heard both tracks in full" $? "$(head -n1 <<<"$r")"
+  if command -v sox >/dev/null && [ -s "$OUT/h-join.wav" ]; then
+    sox "$OUT/h-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
+      -t "H: what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz" -o "$OUT/h-heard.png"
   fi
 }
 
@@ -1087,7 +1129,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host i-app j-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1097,6 +1139,7 @@ strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
 strip "$SECRET/f.ticket" "$OUT/f-host.log" <"$OUT/f-host.fifo" & PIDS+=($!)
 strip "$SECRET/g.ticket" "$OUT/g-app.log" <"$OUT/g-app.fifo" & PIDS+=($!)
 strip "$SECRET/g.ticket" "$OUT/g-host.log" <"$OUT/g-host.fifo" & PIDS+=($!)
+strip "$SECRET/h.ticket" "$OUT/h-app.log" <"$OUT/h-app.fifo" & PIDS+=($!)
 strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
 strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 
@@ -1107,6 +1150,7 @@ run_app_shows_playing
 run_app_volume
 run_cli_presses_next
 run_app_follows_beat
+run_personal_queue
 run_app_chatters
 run_app_offers_keys
 rec_stop

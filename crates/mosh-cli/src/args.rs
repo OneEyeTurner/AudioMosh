@@ -99,9 +99,14 @@ pub struct Common {
     pub love: bool,
     /// An audio file, or an http(s) link that this machine downloads first, to add to the room's
     /// queue once joined. Repeatable, played in order. The queue plays when the host runs
-    /// `--mode queue`. Links to web pages need yt-dlp on PATH.
+    /// `--mode queue`, or in Open mode while your own queue holds the stage (`--play-queue`).
+    /// Links to web pages need yt-dlp on PATH.
     #[arg(long, value_name = "FILE|URL", value_parser = parse_queue)]
     pub queue: Vec<QueueItem>,
+    /// In Open mode, put your own queue on stage once the host lists your `--queue` tracks, so
+    /// they play now, in order. The stage is left free for anyone when they run out.
+    #[arg(long, requires = "queue")]
+    pub play_queue: bool,
     /// stage, solo:<member>:<source> or mix.
     #[arg(long, value_parser = parse_listen, default_value = "stage")]
     pub listen: Listen,
@@ -567,6 +572,23 @@ mod tests {
                 QueueItem::File(PathBuf::from("a.wav")),
                 QueueItem::File(PathBuf::from("b.mp3"))
             ]
+        );
+        assert!(!common.play_queue);
+        let c = Cli::try_parse_from([
+            "mosh",
+            "join",
+            "mosh2abc",
+            "--queue",
+            "a.wav",
+            "--play-queue",
+        ]);
+        let Cmd::Join { common, .. } = c.unwrap().cmd else {
+            panic!()
+        };
+        assert!(common.play_queue);
+        assert!(
+            Cli::try_parse_from(["mosh", "join", "mosh2abc", "--play-queue"]).is_err(),
+            "--play-queue needs a --queue track"
         );
         let c = Cli::try_parse_from(["mosh", "join", "mosh2abc", "--listen", "mix"]).unwrap();
         let Cmd::Join { ticket, common } = c.cmd else {
