@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to E and G against a `mosh` peer, and F between two
+#   run     doctor, build, then journeys A to E and H against a `mosh` peer, and F between two
 #           `mosh` peers. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
@@ -766,73 +766,73 @@ press_until() {
   echo "${got:-none} ${before:-none} ${after:-none}"
 }
 
-# Run G: mpv plays the two tracks of D, silent and into the null sink. The app hosts, shares mpv
+# Run H: mpv plays the two tracks of D, silent and into the null sink. The app hosts, shares mpv
 # and puts it on stage, and its stage bar offers mpv's keys. A `mosh join` guest presses Next, which
 # the host refuses while the app does not let the room control its player. The app presses Next on
 # its own stage bar, which moves mpv on. Then the app turns on "Let the room control my player" in
 # Settings, and the guest's Previous moves mpv back.
 run_app_offers_keys() {
-  media_sink G || return
+  media_sink H || return
   local sink=$MEDIA_SINK
-  say "--- G: app shares mpv and presses Next on its stage bar, mosh join presses Previous only after the app lets the room"
-  local log=$OUT/g-app.log; : >"$log"
+  say "--- H: app shares mpv and presses Next on its stage bar, mosh join presses Previous only after the app lets the room"
+  local log=$OUT/h-app.log; : >"$log"
   [ -s "$OUT/d-media/2/track.flac" ] || media_fixture "$OUT/d-media"
-  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "G media fixture and $sink" $?
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "H media fixture and $sink" $?
   [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink" || return
-  local ipc=$MPV_DIR/g-ipc
-  launch_player "$sink" "$ipc" "$OUT/g-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  local ipc=$MPV_DIR/h-ipc
+  launch_player "$sink" "$ipc" "$OUT/h-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
   local player=$LAUNCHED
   wait_for 20 test -S "$ipc"
-  cat "$E2E/lib.js" "$E2E/keys.js" >"$OUT/g-script.js"
+  cat "$E2E/lib.js" "$E2E/keys.js" >"$OUT/h-script.js"
   rec_start g
-  launch_app none "$OUT/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
+  launch_app none "$OUT/h-script.js" "$SECRET/h-app.key" "$OUT/h-app.fifo" "$OUT/h-app.err"
   local app=$LAUNCHED
-  wait_for 60 has_line "$log" LOBBY && shot g-lobby
-  wait_for 60 has_file "$SECRET/g.ticket"; check "G app hosted (ticket issued)" $?
-  [ -s "$SECRET/g.ticket" ] || { kill "$app" "$player" 2>/dev/null; rec_stop; return; }
+  wait_for 60 has_line "$log" LOBBY && shot h-lobby
+  wait_for 60 has_file "$SECRET/h.ticket"; check "H app hosted (ticket issued)" $?
+  [ -s "$SECRET/h.ticket" ] || { kill "$app" "$player" 2>/dev/null; rec_stop; return; }
   # The join's stdin carries the ticket, then the keys. Opened read-write, so neither side waits.
-  mkfifo "$SECRET/g-keys"
+  mkfifo "$SECRET/h-keys"
   local keys
-  exec {keys}<>"$SECRET/g-keys"
-  launch_mosh none "$SECRET/g-keys" /dev/null "$OUT/g-join.err" \
-    join - --name guest --identity "$SECRET/g-guest.key" --listen stage --keys-from-stdin \
+  exec {keys}<>"$SECRET/h-keys"
+  launch_mosh none "$SECRET/h-keys" /dev/null "$OUT/h-join.err" \
+    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --keys-from-stdin \
     --relays disabled --duration 100
   local peer=$LAUNCHED
-  printf '%s\n' "$(<"$SECRET/g.ticket")" >&"$keys"
+  printf '%s\n' "$(<"$SECRET/h.ticket")" >&"$keys"
   local refused after
   if wait_for 60 has_line "$log" KEYS; then
-    shot g-keys
-    refused=$(press_until "$keys" "$OUT/g-join.err" next Next NotAllowed "$ipc")
+    shot h-keys
+    refused=$(press_until "$keys" "$OUT/h-join.err" next Next NotAllowed "$ipc")
     # The answer, then mpv's playlist-pos before the refused press and after its answer.
     [ "$refused" = "NotAllowed 0 0" ]
-    check "G the host refuses a guest's Next while the app does not let the room" $? "answer and playlist-pos before and after: $refused"
+    check "H the host refuses a guest's Next while the app does not let the room" $? "answer and playlist-pos before and after: $refused"
   fi
   if wait_for 30 has_line "$log" PRESSED; then
-    shot g-pressed
+    shot h-pressed
     wait_for 5 mpv_is "$ipc" playlist-pos 1
-    check "G the app's Next on its stage bar moves mpv to its second track" $? "playlist-pos $(mpv_get "$ipc" playlist-pos)"
+    check "H the app's Next on its stage bar moves mpv to its second track" $? "playlist-pos $(mpv_get "$ipc" playlist-pos)"
   fi
   if wait_for 30 has_line "$log" "CONSENT on="; then
-    sleep 1; shot g-settings
-    after=$(press_until "$keys" "$OUT/g-join.err" previous Previous Done "$ipc")
+    sleep 1; shot h-settings
+    after=$(press_until "$keys" "$OUT/h-join.err" previous Previous Done "$ipc")
     wait_for 5 mpv_is "$ipc" playlist-pos 0 && [ "${after%% *}" = Done ]
-    check "G after the switch, the guest's Previous moves mpv back to its first track" $? \
+    check "H after the switch, the guest's Previous moves mpv back to its first track" $? \
       "answer and playlist-pos before and after: $after; now $(mpv_get "$ipc" playlist-pos)"
   fi
-  wait_for 20 has_line "$log" BACK && shot g-back
+  wait_for 20 has_line "$log" BACK && shot h-back
   wait "$app"; local rc=$?
   rec_stop
   exec {keys}>&-
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
-  check "G app exit 0" "$rc" "exit $rc"
+  check "H app exit 0" "$rc" "exit $rc"
   grep -q '^E2E KEYS previous,playPause,next roomControl=false$' "$log"
-  check "G the stage bar offers mpv's keys to the sharer, with the room's control off" $? "$(grep '^E2E KEYS' "$log")"
+  check "H the stage bar offers mpv's keys to the sharer, with the room's control off" $? "$(grep '^E2E KEYS' "$log")"
   grep -q '^E2E PRESSED tick=true status=Next: done\.$' "$log"
-  check "G the app's key shows its tick and says it is done" $? "$(grep '^E2E PRESSED' "$log")"
+  check "H the app's key shows its tick and says it is done" $? "$(grep '^E2E PRESSED' "$log")"
   grep -q '^E2E CONSENT before=false$' "$log" && grep -q '^E2E CONSENT on=true checked=true$' "$log"
-  check "G Settings turns on Let the room control my player" $? "$(grep '^E2E CONSENT' "$log" | tr '\n' ' ')"
-  grep -q '^playing on 0:0: "Second Wind"' "$OUT/g-join.err"
-  check "G mosh join hears the second song" $?
+  check "H Settings turns on Let the room control my player" $? "$(grep '^E2E CONSENT' "$log" | tr '\n' ' ')"
+  grep -q '^playing on 0:0: "Second Wind"' "$OUT/h-join.err"
+  check "H mosh join hears the second song" $?
 }
 
 mode=${1:-run}
@@ -856,7 +856,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host h-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -864,7 +864,7 @@ strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
 strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
 strip "$SECRET/f.ticket" "$OUT/f-host.log" <"$OUT/f-host.fifo" & PIDS+=($!)
-strip "$SECRET/g.ticket" "$OUT/g-app.log" <"$OUT/g-app.fifo" & PIDS+=($!)
+strip "$SECRET/h.ticket" "$OUT/h-app.log" <"$OUT/h-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
