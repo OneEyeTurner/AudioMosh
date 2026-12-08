@@ -37,6 +37,12 @@ export interface Settings {
   avatar: Avatar;
   /** "Get dev builds (from main)" in Settings, Updates. Stable by default. */
   updateChannel: UpdateChannel;
+  /** "Save every download to my library": songs downloaded from links stay in the library after
+   * they play. Off by default. */
+  keepDownloads: boolean;
+  /** The size kept downloads may take before the library warns, in GB: 1, 2, 5 or 10. Null
+   * never warns. */
+  libraryCapGb: number | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -57,6 +63,8 @@ export const DEFAULT_SETTINGS: Settings = {
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
   updateChannel: "stable",
+  keepDownloads: false,
+  libraryCapGb: null,
 };
 
 export const MAX_VOLUME = 200;

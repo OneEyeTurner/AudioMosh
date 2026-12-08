@@ -9,6 +9,7 @@ mod files;
 mod handoff;
 mod invite_link;
 mod invites;
+mod library;
 mod links;
 mod playing;
 mod presence;
@@ -74,6 +75,10 @@ macro_rules! handler {
             playing::set_show_playing,
             commands::enqueue_url,
             commands::cancel_url,
+            library::library_list,
+            library::library_add_files,
+            library::library_remove,
+            library::library_queue,
             tools::url_support,
             tools::tools_status,
             tools::install_tools,
@@ -146,6 +151,7 @@ fn main() {
                 });
             }
             app.manage(tools::ManagedTools::open(app.handle()));
+            library::setup(app.handle());
             handoff::setup(app.handle());
             recent::setup(app.handle());
             // A link that launched the app. An argument that is not valid Unicode is no link.

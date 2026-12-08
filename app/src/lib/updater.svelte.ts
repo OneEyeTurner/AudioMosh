@@ -184,7 +184,12 @@ class Updater {
       if (current()) this.state = u.failed(this.state, errText(e));
       throw e;
     }
-    if (!current()) return;
+    if (!current()) {
+      // A switch dropped this update mid-download. The download registered its bytes on the
+      // update again, so close it once more, or they stay in memory.
+      void update.close().catch(() => {});
+      return;
+    }
     this.#fetched = update;
     this.state = u.downloaded(this.state);
   }
