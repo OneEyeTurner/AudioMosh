@@ -15,10 +15,11 @@ on:
 permissions:
   contents: read
 
-# A newer run on the same PR cancels the older one. Main and manual runs are never cancelled, so a
-# break can be traced to its commit.
+# A newer push to a PR cancels the PR's older run. Main and manual runs are never cancelled, so a
+# break can be traced to its commit. Each of them gets a group of its own: in a shared group, GitHub
+# cancels a pending run when a newer one queues, even without cancel-in-progress.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
