@@ -143,7 +143,7 @@ mod tests {
             join(
                 &mut s,
                 PeerId([i; 32]),
-                format!("m{i}"),
+                format!("m{i}").into(),
                 PeerAddr::default(),
             )
             .unwrap();
@@ -365,7 +365,7 @@ mod tests {
             for (dt, op) in ops {
                 now += dt;
                 match op {
-                    Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}"), PeerAddr::default()); }
+                    Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}").into(), PeerAddr::default()); }
                     Op::Leave(m) => leave(&mut s, MemberIdx(m)),
                     Op::Away(m) => away(&mut s, MemberIdx(m), now + 20_000),
                     Op::Apply(m, i) => { let _ = apply(&mut s, MemberIdx(m), i, now); }

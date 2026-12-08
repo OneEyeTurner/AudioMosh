@@ -1,6 +1,7 @@
 //! Pure AudioMosh logic. No sockets, threads, clocks or devices: time enters as `now_ms`.
 #![forbid(unsafe_code)]
 
+pub mod avatar;
 pub mod controls;
 pub mod handoff;
 pub mod ids;

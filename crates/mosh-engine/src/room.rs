@@ -15,12 +15,13 @@ use anyhow::{Result, bail};
 use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
+use mosh_core::avatar::Avatar;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
-    Intent, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
+    Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -316,6 +317,9 @@ struct Replay {
     sources: BTreeMap<SourceId, SourceInfo>,
     /// What each of those sources plays, restated after them.
     playing: BTreeMap<SourceId, Playing>,
+    /// This member's alien as it last chose it. Every `Hello` carries it, and a new host whose
+    /// state shows another hears it again.
+    avatar: Avatar,
 }
 
 impl Replay {
@@ -328,6 +332,7 @@ impl Replay {
                 self.sources.remove(id);
                 self.playing.remove(id);
             }
+            Intent::SetAvatar(avatar) => self.avatar = *avatar,
             _ => {}
         }
     }
@@ -340,8 +345,11 @@ impl Replay {
             .map(|(id, p)| (*id, p.clone()))
     }
 
-    /// The intents that make `state` list `me`'s sources as the member published them.
+    /// The intents that make `state` list `me`'s sources as the member published them, and show
+    /// its avatar.
     fn restate(&self, me: MemberIdx, state: &RoomState) -> Vec<Intent> {
+        let shown = state.members.get(&me).map(|m| m.avatar);
+        let avatar = (shown.is_some_and(|a| a != self.avatar)).then_some(self.avatar);
         let listed = state.members.get(&me).map(|m| &m.sources);
         let mine = &self.sources;
         let mut out: Vec<Intent> = mine
@@ -357,6 +365,7 @@ impl Replay {
                     .map(|id| Intent::Unpublish(*id)),
             );
         }
+        out.extend(avatar.map(Intent::SetAvatar));
         out
     }
 }
@@ -372,13 +381,21 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub(crate) fn new(me: MemberIdx) -> Self {
+    pub(crate) fn new(me: MemberIdx, avatar: Avatar) -> Self {
         Self {
             me: AtomicU8::new(me.0),
             end_on_leave: AtomicBool::new(false),
             link: RwLock::new(Link::Down),
-            replay: Mutex::default(),
+            replay: Mutex::new(Replay {
+                avatar,
+                ..Replay::default()
+            }),
         }
+    }
+
+    /// This member's alien as it last chose it.
+    pub(crate) fn avatar(&self) -> Avatar {
+        self.replay().avatar
     }
 
     fn replay(&self) -> std::sync::MutexGuard<'_, Replay> {
@@ -417,16 +434,17 @@ pub struct Room {
 }
 
 impl Room {
-    /// Opens a room on `endpoint`, with no invite. Make one with [`Room::invite`].
-    pub async fn host(endpoint: Endpoint, name: String) -> Result<Room> {
-        Room::start_host(endpoint, name, [], wall_clock()).await
+    /// Opens a room on `endpoint`, with no invite. Make one with [`Room::invite`]. `me` is the
+    /// host's name and alien; a bare name brings the default alien.
+    pub async fn host(endpoint: Endpoint, me: Profile) -> Result<Room> {
+        Room::start_host(endpoint, me, [], wall_clock()).await
     }
 
     /// [`Room::host`] on the gate's `clock`, with the `vouched` devices let in on their keys
     /// alone, as a host that took over a room lets in its members.
     pub(crate) async fn start_host(
         endpoint: Endpoint,
-        name: String,
+        me_as: Profile,
         vouched: impl IntoIterator<Item = PeerId>,
         clock: Clock,
     ) -> Result<Room> {
@@ -440,7 +458,7 @@ impl Room {
         if !addr::relay_less(&endpoint) {
             let _ = tokio::time::timeout(HOME_RELAY_WAIT, endpoint.online()).await;
         }
-        let me = join(&mut state, host, name.clone(), addr::own_hint(&endpoint))?;
+        let me = join(&mut state, host, me_as.clone(), addr::own_hint(&endpoint))?;
         let first = Next::Host {
             state: state.clone(),
             started: Instant::now(),
@@ -448,11 +466,11 @@ impl Room {
             changed: None,
             first: Vec::new(),
         };
-        Ok(Room::start(endpoint, name, me, state, first, clock))
+        Ok(Room::start(endpoint, me_as, me, state, first, clock))
     }
 
-    pub async fn join(endpoint: Endpoint, ticket: &RoomTicket, name: String) -> Result<Room> {
-        Room::join_knocking(endpoint, ticket, name, None).await
+    pub async fn join(endpoint: Endpoint, ticket: &RoomTicket, me: Profile) -> Result<Room> {
+        Room::join_knocking(endpoint, ticket, me, None).await
     }
 
     /// [`Room::join`], telling `knocking` when the host puts us in its waiting list. The join
@@ -461,15 +479,15 @@ impl Room {
     pub async fn join_knocking(
         endpoint: Endpoint,
         ticket: &RoomTicket,
-        name: String,
+        me_as: Profile,
         knocking: Option<oneshot::Sender<()>>,
     ) -> Result<Room> {
         let mut closer = CloseOnDrop(Some(endpoint.clone()));
-        let c = guest::connect(&endpoint, ticket, name.clone(), knocking).await?;
+        let c = guest::connect(&endpoint, ticket, me_as.clone(), knocking).await?;
         closer.0 = None;
         let (me, state) = (c.me, c.state.clone());
         let first = Next::Guest(c);
-        Ok(Room::start(endpoint, name, me, state, first, wall_clock()))
+        Ok(Room::start(endpoint, me_as, me, state, first, wall_clock()))
     }
 
     /// Comes back to the room `id` on this device's key, with no invite: dials each contact in
@@ -480,7 +498,7 @@ impl Room {
         endpoint: Endpoint,
         id: RoomId,
         contacts: &[Contact],
-        name: String,
+        me_as: Profile,
     ) -> Result<Room, RejoinError> {
         let closer = CloseOnDrop(Some(endpoint.clone()));
         let own = PeerId(*endpoint.id().as_bytes());
@@ -495,7 +513,7 @@ impl Room {
             let Some(at) = addr::dial_addr(&endpoint, contact.peer, &contact.addr) else {
                 continue;
             };
-            let dial = guest::dial(&endpoint, at, ON_KEY, name.clone(), REJOIN_CONNECT, None);
+            let dial = guest::dial(&endpoint, at, ON_KEY, me_as.clone(), REJOIN_CONNECT, None);
             let c = match tokio::time::timeout(REJOIN_ANSWER, dial).await {
                 Ok(Ok(c)) => c,
                 Ok(Err(e)) => {
@@ -520,7 +538,7 @@ impl Room {
             let (me, state) = (c.me, c.state.clone());
             return Ok(Room::start(
                 endpoint,
-                name,
+                me_as,
                 me,
                 state,
                 Next::Guest(c),
@@ -532,7 +550,7 @@ impl Room {
 
     fn start(
         endpoint: Endpoint,
-        name: String,
+        me_as: Profile,
         me: MemberIdx,
         state: RoomState,
         first: Next,
@@ -545,11 +563,11 @@ impl Room {
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
         let (presses_tx, presses) = mpsc::channel(PRESS_QUEUE);
         let (stop, stop_rx) = oneshot::channel();
-        let shared = Arc::new(Shared::new(me));
+        let shared = Arc::new(Shared::new(me, me_as.avatar));
         let peer = PeerId(*endpoint.id().as_bytes());
         let driver = Driver {
             endpoint: endpoint.clone(),
-            name,
+            name: me_as.name,
             peer,
             shared: shared.clone(),
             state_tx,
@@ -647,8 +665,8 @@ impl Room {
 
     /// Fire and forget. A guest drops the intent when its command queue is full, and the host drops
     /// a guest's intents over their rate limit, both silently. A refusal arrives as
-    /// [`RoomEvent::Rejected`]. Between hosts the intent is dropped, but this member's sources are
-    /// restated to the next host.
+    /// [`RoomEvent::Rejected`]. Between hosts the intent is dropped, but this member's sources and
+    /// avatar are restated to the next host.
     pub fn intent(&self, intent: Intent) {
         let mut replay = self.shared.replay();
         replay.note(&intent);
@@ -774,6 +792,18 @@ impl Room {
             }
             Link::Down => {}
         }
+    }
+
+    /// Shows `avatar` for this member from now on. The host paces changes (see
+    /// `mosh_core::avatar::Pace`), so a burst of them lands as the newest within about 2 s, and
+    /// every later host and `Hello` carries it.
+    pub fn set_avatar(&self, avatar: Avatar) {
+        self.intent(Intent::SetAvatar(avatar));
+    }
+
+    /// This member's alien as it last chose it, which the room shows once the host applies it.
+    pub fn avatar(&self) -> Avatar {
+        self.shared.avatar()
     }
 
     /// Replaces the set of streams the host forwards to us. Extra keys beyond the protocol limit are cut.
@@ -1148,6 +1178,7 @@ impl Driver {
             started,
             next_session: LOCAL_SESSION,
             intent_buckets: Default::default(),
+            avatar_paces: Default::default(),
             gate,
             clock: self.clock.clone(),
             waiting: Default::default(),
@@ -1251,9 +1282,10 @@ impl Driver {
         stop: &mut oneshot::Receiver<()>,
     ) -> Next {
         let me = self.shared.me();
+        let me_as = Profile::new(self.name.clone(), self.shared.avatar());
         let searcher = Searcher {
             endpoint: &self.endpoint,
-            name: &self.name,
+            me_as: &me_as,
             me,
             trusted: &trusted,
             handed_off,
@@ -1320,6 +1352,8 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
+    use mosh_core::room::{Profile, join};
+
     use super::*;
     use crate::host::{CLOSE_ROOM_ENDED, CLOSE_UNKNOWN_INVITE};
 
@@ -1357,5 +1391,36 @@ mod tests {
         let mut h = Heard::default();
         h.note(true, &closed(CLOSE_UNKNOWN_INVITE));
         assert_eq!(h.error(), RejoinError::NotAdmitted);
+    }
+
+    fn me_in(avatar: Avatar) -> (MemberIdx, RoomState) {
+        let mut state = RoomState::default();
+        let me = join(
+            &mut state,
+            PeerId([1; 32]),
+            Profile::new("ann", avatar),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        (me, state)
+    }
+
+    #[test]
+    fn a_new_host_hears_the_avatar_only_when_its_state_shows_another() {
+        let mine = Avatar::random([4; 8]);
+        let mut replay = Replay {
+            avatar: Avatar::default(),
+            ..Replay::default()
+        };
+        replay.note(&Intent::SetAvatar(mine));
+        assert_eq!(replay.avatar, mine);
+
+        let (me, current) = me_in(mine);
+        assert!(replay.restate(me, &current).is_empty());
+        // A change the old host never applied, or one dropped between hosts.
+        let (me, stale) = me_in(Avatar::default());
+        assert_eq!(replay.restate(me, &stale), [Intent::SetAvatar(mine)]);
+        // A state that does not list this member yet gets nothing.
+        assert!(replay.restate(MemberIdx(9), &stale).is_empty());
     }
 }

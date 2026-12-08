@@ -108,12 +108,24 @@ impl RawGuest {
         name: &str,
         addr: PeerAddr,
     ) -> RawGuest {
+        RawGuest::join_as(ep, ticket, name, addr, Default::default()).await
+    }
+
+    /// Joins with `addr` as the address hint and `avatar` as the alien in its `Hello`.
+    pub async fn join_as(
+        ep: Endpoint,
+        ticket: &RoomTicket,
+        name: &str,
+        addr: PeerAddr,
+        avatar: mosh_core::avatar::Avatar,
+    ) -> RawGuest {
         let conn = ep.connect(ticket.addr.clone(), ALPN).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         let hello = GuestMsg::Hello {
             invite: ticket.invite,
             name: name.into(),
             addr,
+            avatar,
         };
         send.write_all(&encode_frame(&hello)).await.unwrap();
         let mut dec = FrameDecoder::<HostMsg>::new();

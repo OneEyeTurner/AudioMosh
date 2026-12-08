@@ -13,10 +13,11 @@ use anyhow::{Context, Result};
 use args::{Cli, Cmd, Common, QueueItem, parse_key};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
+use mosh_core::avatar::Avatar;
 use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::remote::Remote;
-use mosh_core::room::{Intent, RoomState, SourceInfo, may_enqueue};
+use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
@@ -70,7 +71,7 @@ async fn cli() -> Result<()> {
             common,
         } => {
             let endpoint = open_endpoint(&common, "identity.key").await?;
-            let room = Room::host(endpoint, name(&common)).await?;
+            let room = Room::host(endpoint, me(&common)).await?;
             let policy = InvitePolicy {
                 ttl_ms: invite_expires.map(|m| m * 60_000),
                 max_uses: invite_uses,
@@ -101,12 +102,16 @@ async fn cli() -> Result<()> {
                     eprintln!("waiting for the host to let you in");
                 }
             });
-            let room =
-                Room::join_knocking(endpoint, &ticket, name(&common), Some(knocking)).await?;
+            let room = Room::join_knocking(endpoint, &ticket, me(&common), Some(knocking)).await?;
             run(room, common).await?;
         }
     }
     Ok(())
+}
+
+/// The CLI's name, and the default alien: it has no maker.
+fn me(c: &Common) -> Profile {
+    Profile::new(name(c), Avatar::default())
 }
 
 fn name(c: &Common) -> String {
@@ -441,6 +446,7 @@ mod tests {
                     joined: 0,
                     addr: Default::default(),
                     away_until: None,
+                    avatar: Default::default(),
                 },
             )]
             .into(),
