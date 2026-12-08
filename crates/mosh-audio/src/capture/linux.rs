@@ -16,8 +16,7 @@ use pw::node::NodeChangeMask;
 use pw::properties::properties;
 use pw::spa::param::ParamType;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
-use pw::spa::pod::deserialize::PodDeserializer;
-use pw::spa::pod::{Object, Pod, Value, ValueArray, serialize::PodSerializer};
+use pw::spa::pod::{Object, Pod, Value, serialize::PodSerializer};
 use pw::spa::utils::dict::DictRef;
 use pw::stream::StreamState;
 use pw::types::ObjectType;
@@ -42,7 +41,8 @@ const SHARED: usize = SLOTS - 1;
 /// Input channels of the app capture stream, `AUX0` to `AUX31`: slot `k` is `AUX(2k)` on the left
 /// and `AUX(2k+1)` on the right.
 const CHANNELS: usize = 2 * SLOTS;
-/// The highest volume PipeWire's audioconvert applies (`channelmix.max-volume` by default).
+/// The highest volume PipeWire's audioconvert applies when a stream does not set its own
+/// `channelmix.max-volume`.
 const MAX_VOLUME: f32 = 10.0;
 
 impl From<pw::Error> for CaptureError {
@@ -87,46 +87,91 @@ struct Proc {
 /// samples by before its output ports. `channels` are in the order of `map`, which holds SPA
 /// channel positions. pipewire-pulse and WirePlumber set `channelVolumes` and `mute` on streams,
 /// and `volume` stays 1 unless the app sets it. audioconvert would apply `softVolumes` instead if
-/// a client set them, which no standard client does on a stream, so they are not read.
+/// a client set them, which no standard client does on a stream, so they are not read. `min` and
+/// `max` are the stream's `channelmix.min-volume` and `channelmix.max-volume`, which audioconvert
+/// clamps every factor to.
 #[derive(Clone, Debug, PartialEq)]
 struct Volume {
     volume: f32,
     mute: bool,
     channels: Vec<f32>,
     map: Vec<u32>,
+    min: f32,
+    max: f32,
+}
+
+/// The elements of an array pod of 32-bit children of SPA type `ty`, in native byte order, or
+/// `None` for any other pod. Read straight from the bytes, so a pod of an unexpected shape is
+/// refused rather than handed to a decoder that may panic on it.
+fn array32(pod: &Pod, ty: u32) -> Option<Vec<[u8; 4]>> {
+    let bytes = pod.as_bytes();
+    let word = |at: usize| Some(u32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    // The pod's size and type, then the array body: its children's size and type, and them.
+    let (size, kind) = (word(0)? as usize, word(4)?);
+    if kind != pw::spa::sys::SPA_TYPE_Array || word(8)? != 4 || word(12)? != ty {
+        return None;
+    }
+    Some(
+        bytes
+            .get(16..size.checked_add(8)?)?
+            .as_chunks::<4>()
+            .0
+            .to_vec(),
+    )
+}
+
+/// `channelmix.min-volume` and `channelmix.max-volume` from a `Props` param's `params`, a struct
+/// of names and values.
+fn volume_range(params: &Pod) -> (f32, f32) {
+    let (mut min, mut max) = (0.0, MAX_VOLUME);
+    let Ok(params) = params.as_struct() else {
+        return (min, max);
+    };
+    let mut fields = params.fields();
+    while let (Some(name), Some(value)) = (fields.next(), fields.next()) {
+        let (Ok(Some(name)), Ok(value)) = (name.get_string_raw(), value.get_float()) else {
+            continue;
+        };
+        match name.to_bytes() {
+            b"channelmix.min-volume" => min = value,
+            b"channelmix.max-volume" => max = value,
+            _ => {}
+        }
+    }
+    (min, max)
 }
 
 impl Volume {
-    /// The volume in a `Props` param, or `None` when it carries no volume at all.
+    /// The volume in a `Props` param, or `None` when it carries no volume at all. Only the keys
+    /// it needs are read, each checked for its type.
     fn parse(pod: &Pod) -> Option<Volume> {
-        let Ok((_, Value::Object(obj))) = PodDeserializer::deserialize_any_from(pod.as_bytes())
-        else {
+        use pw::spa::sys::{
+            SPA_PROP_channelMap, SPA_PROP_channelVolumes, SPA_PROP_mute, SPA_PROP_params,
+            SPA_PROP_volume, SPA_TYPE_Float, SPA_TYPE_Id,
+        };
+        let obj = pod.as_object().ok()?;
+        let prop = |key| obj.find_prop(pw::spa::utils::Id(key)).map(|p| p.value());
+        let volume = prop(SPA_PROP_volume).and_then(|v| v.get_float().ok());
+        let mute = prop(SPA_PROP_mute).and_then(|v| v.get_bool().ok());
+        let channels = prop(SPA_PROP_channelVolumes)
+            .and_then(|v| array32(v, SPA_TYPE_Float))
+            .map(|c| c.into_iter().map(f32::from_ne_bytes).collect::<Vec<_>>());
+        if volume.is_none() && mute.is_none() && channels.is_none() {
             return None;
-        };
-        let mut v = Volume {
-            volume: 1.0,
-            mute: false,
-            channels: Vec::new(),
-            map: Vec::new(),
-        };
-        let mut found = false;
-        for p in obj.properties {
-            match (p.key, p.value) {
-                (pw::spa::sys::SPA_PROP_volume, Value::Float(x)) => v.volume = x,
-                (pw::spa::sys::SPA_PROP_mute, Value::Bool(m)) => v.mute = m,
-                (
-                    pw::spa::sys::SPA_PROP_channelVolumes,
-                    Value::ValueArray(ValueArray::Float(c)),
-                ) => v.channels = c,
-                (pw::spa::sys::SPA_PROP_channelMap, Value::ValueArray(ValueArray::Id(m))) => {
-                    v.map = m.into_iter().map(|id| id.0).collect();
-                    continue;
-                }
-                _ => continue,
-            }
-            found = true;
         }
-        found.then_some(v)
+        let map = prop(SPA_PROP_channelMap)
+            .and_then(|v| array32(v, SPA_TYPE_Id))
+            .map(|m| m.into_iter().map(u32::from_ne_bytes).collect())
+            .unwrap_or_default();
+        let (min, max) = prop(SPA_PROP_params).map_or((0.0, MAX_VOLUME), volume_range);
+        Some(Volume {
+            volume: volume.unwrap_or(1.0),
+            mute: mute.unwrap_or(false),
+            channels: channels.unwrap_or_default(),
+            map,
+            min,
+            max,
+        })
     }
 
     /// The factor applied to the channel at SPA position `chan`. A mono stream's one channel
@@ -147,12 +192,13 @@ impl Volume {
     }
 
     /// The gains that undo this volume on the left and right of the app's slot. Each factor is
-    /// clamped the way audioconvert clamps it, so a NaN gives silence, as it does in PipeWire.
+    /// clamped the way audioconvert clamps it (`fmaxf`, then `fminf`), so a NaN becomes `min`:
+    /// silence by default, as in PipeWire.
     fn undo(&self) -> (f32, f32) {
         if self.mute {
             return (0.0, 0.0);
         }
-        let clamp = |x: f32| x.clamp(0.0, MAX_VOLUME);
+        let clamp = |x: f32| x.max(self.min).min(self.max);
         let side = |chan| gain::undo(clamp(self.volume) * clamp(self.factor(chan)));
         (
             side(pw::spa::sys::SPA_AUDIO_CHANNEL_FL),
@@ -347,7 +393,9 @@ impl Default for Slots {
 }
 
 impl Slots {
-    /// Gives each of `nodes` a slot, keeps the slots of nodes that stay, and frees the rest.
+    /// Gives each of `nodes` a slot, keeps the slots of nodes that stay, and frees the rest. New
+    /// nodes take only slots that were free before this call, since a slot freed now may still
+    /// have its old links on the server.
     fn assign(&mut self, nodes: &[u32]) {
         let gone: Vec<u32> = self
             .of
@@ -355,18 +403,18 @@ impl Slots {
             .filter(|n| !nodes.contains(n))
             .copied()
             .collect();
-        for n in gone {
-            let slot = self.of.remove(&n).expect("key came from of");
-            if slot != SHARED {
-                self.free.push_back(slot);
-            }
-        }
+        let freed: Vec<usize> = gone
+            .iter()
+            .map(|n| self.of.remove(n).expect("key came from of"))
+            .filter(|&slot| slot != SHARED)
+            .collect();
         for &n in nodes {
             if !self.of.contains_key(&n) {
                 let slot = self.free.pop_front().unwrap_or(SHARED);
                 self.of.insert(n, slot);
             }
         }
+        self.free.extend(freed);
     }
 }
 
@@ -1079,6 +1127,18 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_freed_in_this_sync_is_not_handed_out_in_it() {
+        let mut s = slots(&(1..=15).collect::<Vec<_>>());
+        assert!(s.free.is_empty());
+        // Node 1 leaves as node 99 arrives: 99 shares, and 1's slot is free for the next one.
+        s.assign(&(2..=15).chain([99]).collect::<Vec<_>>());
+        assert_eq!(s.of[&99], SHARED);
+        assert_eq!(s.free, [0]);
+        s.assign(&(2..=15).chain([99, 100]).collect::<Vec<_>>());
+        assert_eq!(s.of[&100], 0);
+    }
+
+    #[test]
     fn apps_past_the_free_slots_share_the_last_one() {
         let nodes: Vec<u32> = (1..=20).collect();
         let s = slots(&nodes);
@@ -1103,6 +1163,8 @@ mod tests {
             mute,
             channels: channels.to_vec(),
             map: map.to_vec(),
+            min: 0.0,
+            max: MAX_VOLUME,
         }
     }
 
@@ -1140,6 +1202,21 @@ mod tests {
         assert_eq!(volume(0.0, false, &[1.0], &[]).undo(), (0.0, 0.0));
         assert_eq!(volume(f32::NAN, false, &[1.0], &[]).undo(), (0.0, 0.0));
         assert_eq!(volume(1.0, false, &[-1.0], &[]).undo(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn factors_are_clamped_to_the_stream_s_own_range() {
+        // PipeWire applies at most `max`, so the undo must not undo more.
+        let v = Volume {
+            max: 2.0,
+            ..volume(4.0, false, &[1.0], &[])
+        };
+        assert_eq!(v.undo(), (0.5, 0.5));
+        let v = Volume {
+            min: 0.5,
+            ..volume(0.25, false, &[1.0], &[])
+        };
+        assert_eq!(v.undo(), (2.0, 2.0));
     }
 
     #[test]
@@ -1185,9 +1262,10 @@ mod tests {
 
     #[test]
     fn props_parse_into_a_volume() {
+        use pw::spa::pod::ValueArray;
         use pw::spa::sys::{
-            SPA_PROP_channelMap, SPA_PROP_channelVolumes, SPA_PROP_mute, SPA_PROP_softVolumes,
-            SPA_PROP_volume,
+            SPA_PROP_channelMap, SPA_PROP_channelVolumes, SPA_PROP_mute, SPA_PROP_params,
+            SPA_PROP_softVolumes, SPA_PROP_volume,
         };
         use pw::spa::utils::Id;
         let bytes = props_pod(vec![
@@ -1205,10 +1283,27 @@ mod tests {
                 SPA_PROP_softVolumes,
                 Value::ValueArray(ValueArray::Float(vec![1.0, 1.0])),
             ),
+            (
+                SPA_PROP_params,
+                Value::Struct(vec![
+                    Value::String("channelmix.min-volume".into()),
+                    Value::Float(0.0),
+                    Value::String("resample.quality".into()),
+                    Value::Int(4),
+                    Value::String("channelmix.max-volume".into()),
+                    Value::Float(2.0),
+                ]),
+            ),
         ]);
         let mut g = Graph::default();
         assert!(g.props(7, Pod::from_bytes(&bytes).unwrap()));
-        assert_eq!(g.volumes[&7], volume(0.5, true, &[0.25, 0.125], &[FL, FR]));
+        assert_eq!(
+            g.volumes[&7],
+            Volume {
+                max: 2.0,
+                ..volume(0.5, true, &[0.25, 0.125], &[FL, FR])
+            }
+        );
         assert!(!g.props(7, Pod::from_bytes(&bytes).unwrap()), "no change");
         // A Props without any volume leaves what is known, and a removed node forgets it.
         let other = props_pod(vec![(SPA_PROP_softVolumes, Value::Float(1.0))]);
@@ -1216,6 +1311,33 @@ mod tests {
         assert!(g.volumes.contains_key(&7));
         g.remove(7);
         assert!(g.volumes.is_empty());
+    }
+
+    #[test]
+    fn props_of_unexpected_shapes_are_skipped_not_decoded() {
+        use pw::spa::pod::ValueArray;
+        use pw::spa::sys::{SPA_PROP_channelVolumes, SPA_PROP_volume};
+        // Channel volumes as integers, a pointer, and a volume of the wrong type.
+        let bytes = props_pod(vec![
+            (
+                SPA_PROP_channelVolumes,
+                Value::ValueArray(ValueArray::Int(vec![1, 2])),
+            ),
+            (77, Value::Pointer(0, std::ptr::null())),
+            (SPA_PROP_volume, Value::Int(1)),
+        ]);
+        assert_eq!(Volume::parse(Pod::from_bytes(&bytes).unwrap()), None);
+        // A bitmap pod (type 12), which the generic decoder refuses, beside a good volume.
+        let mut bytes = props_pod(vec![(SPA_PROP_volume, Value::Float(0.5))]);
+        let prop: Vec<u8> = [78u32, 0, 4, pw::spa::sys::SPA_TYPE_Bitmap, 0xff, 0]
+            .iter()
+            .flat_map(|w| w.to_ne_bytes())
+            .collect();
+        bytes.extend(&prop);
+        let size = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) + prop.len() as u32;
+        bytes[..4].copy_from_slice(&size.to_ne_bytes());
+        let v = Volume::parse(Pod::from_bytes(&bytes).unwrap()).unwrap();
+        assert_eq!(v.volume, 0.5);
     }
 
     #[test]
