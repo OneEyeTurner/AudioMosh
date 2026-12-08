@@ -23,7 +23,8 @@ export type ModeView =
 /** Whether a queue entry plays again: `more` plays after this one (1 to 9), or until turned off. */
 export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind: "loop" };
 /** How a queued track sounds: speed in percent (pitch moves with it), bass boost in dB, reverb mix in percent. */
-export interface Effects { speed: number; bassDb: number; reverb: number }
+/** `pitch` is null when it moves with the speed, else semitones set apart from it. */
+export interface Effects { speed: number; pitch: number | null; bassDb: number; reverb: number }
 export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects }
 /** The controls the stage bar may draw. The engine derives them from the room rules. */
 export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean }

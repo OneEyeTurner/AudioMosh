@@ -382,6 +382,7 @@ PY
   wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue
   wait_for 60 has_line "$log" STAGE_FX && shot c-effects
+  wait_for 30 has_line "$log" PITCH_FX && shot c-effects-pitch
   wait_for 30 has_line "$log" QUEUE_FX && shot c-effects-queue
   wait_for 90 has_line "$log" FALLBACK && shot c-fallback
   wait_for 30 has_line "$log" QUEUE_BACK && shot c-queue-back
@@ -407,6 +408,8 @@ PY
   grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on the looping track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
   grep -q '^E2E STAGE_FX chip=Nightcore speed=125 pressed=true open=true$' "$log"
   check "C Nightcore from the stage bar shows on the stage card" $? "$(grep '^E2E STAGE_FX' "$log")"
+  grep -q '^E2E PITCH_FX chip=125% · pitch +2 effects=125,2 follows=false$' "$log"
+  check "C the pitch set apart from the speed shows on the stage card" $? "$(grep '^E2E PITCH_FX' "$log")"
   grep -q '^E2E QUEUE_FX chip=Slowed + reverb effects=85,0,40$' "$log"
   check "C Slowed + reverb on a queued entry shows in its row" $? "$(grep '^E2E QUEUE_FX' "$log")"
   grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
@@ -447,7 +450,7 @@ run_effects_charts() {
     esac
   done <"$OUT/fx-measure.log"
   [ "$rc" = 0 ] || grep -q '^FAIL ' "$OUT/fx-measure.log" || check "C effects charts" 1 "$(tail -n1 "$OUT/fx-measure.log")"
-  for line in nightcore slowed bass; do
+  for line in nightcore slowed pitch tempo bass; do
     [ -s "$OUT/c-fx-$line.png" ]; check "C chart c-fx-$line" $? "target/verify/c-fx-$line.png"
   done
 }
