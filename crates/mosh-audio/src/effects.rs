@@ -1,0 +1,828 @@
+//! Effects on a queued track, run by its owner's queue playback thread between `FileSource::read`
+//! and `Sender::push`, so the room hears them through the same stream. Never in an audio callback.
+//!
+//! The chain is speed, then bass boost, then reverb, then a limiter:
+//! - Speed is a `rubato` resample: the thread reads the decoder faster or slower and resamples to
+//!   48 kHz, so the pitch moves with the speed. 125 % is nightcore, about four semitones up.
+//!   `rubato` fixes a resampler's anti-alias filter from the ratio it is built with, so each speed
+//!   gets a resampler of its own, primed with the input just played and crossfaded in over a frame.
+//! - Bass boost is an RBJ low shelf at 150 Hz with S = 1: the full gain at 60 Hz within 0.4 dB,
+//!   and 1 kHz within 0.05 dB of untouched.
+//! - Reverb is Freeverb (Jezar's public domain design): 8 combs and 4 allpasses per channel, its
+//!   delays scaled from 44.1 to 48 kHz. Its tail rings on for up to 2 s after the track ends, and
+//!   fades out over the last 200 ms of that.
+//! - The limiter turns the whole signal down while a peak would pass the ceiling, so a boosted
+//!   loud track gets quieter instead of distorted.
+//!
+//! A chain with every effect off passes audio through bit for bit.
+
+use mosh_core::room::Effects;
+use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, SAMPLE_RATE};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Async, FixedAsync, Resampler};
+
+use crate::codec::FRAME_LEN;
+use crate::resample::SINC;
+
+/// Where the bass shelf turns, in Hz.
+const SHELF_HZ: f32 = 150.0;
+/// A resampler plays one speed for its whole life: its filter is cut for that ratio.
+const RATIO_SPAN: f64 = 1.0;
+/// Input frames kept to prime a new resampler, more than one call at the fastest speed reads.
+const HISTORY: usize = 4 * FRAME_SAMPLES;
+/// No sample leaves a chain with bass boost or reverb on louder than this. Speed alone moves
+/// samples and adds no gain, so the limiter stays out of it.
+const CEILING: f32 = 0.9;
+/// How long the limiter keeps its gain after a peak: longer than one cycle at 40 Hz, so a bass
+/// note does not pump within its cycle.
+const HOLD: u32 = SAMPLE_RATE / 40;
+/// How long a reverb may ring on after the track ends, in frames, and how quiet it must get to
+/// end sooner (-60 dBFS).
+const TAIL_FRAMES: u32 = 100;
+const TAIL_FLOOR: f32 = 0.001;
+/// A tail still loud at the cap fades out over its last frames instead of stopping.
+const TAIL_FADE: u32 = 10;
+
+/// A transposed direct form II biquad.
+#[derive(Debug, Clone, Copy, Default)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Biquad {
+    /// The RBJ cookbook low shelf with slope 1, keeping the filter's state.
+    fn set_low_shelf(&mut self, f0: f32, gain_db: f32) {
+        let a = 10f32.powf(gain_db / 40.0);
+        let w0 = std::f32::consts::TAU * f0 / SAMPLE_RATE as f32;
+        let (sin, cos) = w0.sin_cos();
+        // S = 1: alpha = sin(w0) / 2 * sqrt(2).
+        let alpha = sin / 2.0 * std::f32::consts::SQRT_2;
+        let sq = 2.0 * a.sqrt() * alpha;
+        let a0 = (a + 1.0) + (a - 1.0) * cos + sq;
+        self.b0 = a * ((a + 1.0) - (a - 1.0) * cos + sq) / a0;
+        self.b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos) / a0;
+        self.b2 = a * ((a + 1.0) - (a - 1.0) * cos - sq) / a0;
+        self.a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos) / a0;
+        self.a2 = ((a + 1.0) + (a - 1.0) * cos - sq) / a0;
+    }
+
+    fn run(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+struct Comb {
+    buf: Vec<f32>,
+    at: usize,
+    store: f32,
+}
+
+impl Comb {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len],
+            at: 0,
+            store: 0.0,
+        }
+    }
+
+    fn run(&mut self, x: f32, feedback: f32, damp: f32) -> f32 {
+        let out = self.buf[self.at];
+        self.store = out * (1.0 - damp) + self.store * damp;
+        self.buf[self.at] = x + self.store * feedback;
+        self.at = (self.at + 1) % self.buf.len();
+        out
+    }
+}
+
+struct Allpass {
+    buf: Vec<f32>,
+    at: usize,
+}
+
+impl Allpass {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len],
+            at: 0,
+        }
+    }
+
+    fn run(&mut self, x: f32) -> f32 {
+        let delayed = self.buf[self.at];
+        self.buf[self.at] = x + delayed * 0.5;
+        self.at = (self.at + 1) % self.buf.len();
+        delayed - x
+    }
+}
+
+/// Freeverb with a large, fairly dark room. `mix` is 0 to 1.
+struct Reverb {
+    combs: [Vec<Comb>; 2],
+    allpasses: [Vec<Allpass>; 2],
+}
+
+impl Reverb {
+    const COMBS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+    const ALLPASSES: [usize; 4] = [556, 441, 341, 225];
+    const SPREAD: usize = 23;
+    const FEEDBACK: f32 = 0.28 * 0.85 + 0.7;
+    const DAMP: f32 = 0.4 * 0.5;
+    const INPUT_GAIN: f32 = 0.015;
+    /// Freeverb's wet scale, so a full mix is about as loud as the dry signal.
+    const WET_SCALE: f32 = 3.0;
+
+    fn new() -> Self {
+        let scale = |n: usize| n * SAMPLE_RATE as usize / 44_100;
+        let side = |spread: usize| {
+            (
+                Self::COMBS
+                    .iter()
+                    .map(|&n| Comb::new(scale(n + spread)))
+                    .collect(),
+                Self::ALLPASSES
+                    .iter()
+                    .map(|&n| Allpass::new(scale(n + spread)))
+                    .collect(),
+            )
+        };
+        let (cl, al) = side(0);
+        let (cr, ar) = side(Self::SPREAD);
+        Self {
+            combs: [cl, cr],
+            allpasses: [al, ar],
+        }
+    }
+
+    /// The wet signal of one stereo frame.
+    fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let input = (l + r) * Self::INPUT_GAIN;
+        let mut out = [0.0f32; 2];
+        for (ch, o) in out.iter_mut().enumerate() {
+            let mut acc = 0.0;
+            for c in &mut self.combs[ch] {
+                acc += c.run(input, Self::FEEDBACK, Self::DAMP);
+            }
+            for a in &mut self.allpasses[ch] {
+                acc = a.run(acc);
+            }
+            *o = acc * Self::WET_SCALE;
+        }
+        (out[0], out[1])
+    }
+}
+
+/// A stereo-linked peak limiter: instant attack, a hold, then a 100 ms release. While a peak would
+/// pass the ceiling it scales both channels by the same gain, so the waveform keeps its shape.
+#[derive(Debug, Clone, Copy)]
+struct Limiter {
+    env: f32,
+    hold: u32,
+    release: f32,
+}
+
+impl Limiter {
+    fn new() -> Self {
+        Self {
+            env: 0.0,
+            hold: 0,
+            release: (-1.0 / (0.1 * SAMPLE_RATE as f32)).exp(),
+        }
+    }
+
+    fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let peak = l.abs().max(r.abs());
+        if peak >= self.env {
+            (self.env, self.hold) = (peak, HOLD);
+        } else if self.hold > 0 {
+            self.hold -= 1;
+        } else {
+            self.env = (self.env * self.release).max(peak);
+        }
+        // The envelope is never below this sample's peak, so the gain brings it to the ceiling at
+        // most. The clamp only catches the last bit of rounding.
+        if self.env <= CEILING {
+            (l, r)
+        } else {
+            let g = CEILING / self.env;
+            (
+                (l * g).clamp(-CEILING, CEILING),
+                (r * g).clamp(-CEILING, CEILING),
+            )
+        }
+    }
+}
+
+/// How the track reaches the output: as it is at 100 %, else through a resampler for the speed.
+enum Path {
+    Direct,
+    Resampled(Box<Async<f32>>),
+}
+
+impl Path {
+    /// A path for `speed`. A resampler is primed with `history`, the input just played, so its
+    /// first frame continues the track instead of fading in from silence.
+    fn new(speed: u16, history: &[f32]) -> Self {
+        if speed == 100 {
+            return Self::Direct;
+        }
+        let r = Async::<f32>::new_sinc(
+            ratio(speed),
+            RATIO_SPAN,
+            &SINC,
+            FRAME_SAMPLES,
+            CHANNELS,
+            FixedAsync::Output,
+        )
+        .expect("the shared sinc settings build for any speed in range");
+        let mut path = Self::Resampled(Box::new(r));
+        let need = path.need();
+        let have = (history.len() / CHANNELS).min(need);
+        let mut input = vec![0.0; need * CHANNELS];
+        input[(need - have) * CHANNELS..]
+            .copy_from_slice(&history[history.len() - have * CHANNELS..]);
+        path.render(&input, &mut vec![0.0; FRAME_LEN]);
+        path
+    }
+
+    /// The input frames the next output frame takes.
+    fn need(&self) -> usize {
+        match self {
+            Self::Direct => FRAME_SAMPLES,
+            Self::Resampled(r) => r.input_frames_next(),
+        }
+    }
+
+    /// One output frame from `input`, which holds exactly `need` frames.
+    fn render(&mut self, input: &[f32], out: &mut [f32]) {
+        match self {
+            Self::Direct => out.copy_from_slice(input),
+            Self::Resampled(r) => {
+                let input = InterleavedSlice::new(input, CHANNELS, input.len() / CHANNELS)
+                    .expect("input holds whole frames");
+                let mut output = InterleavedSlice::new_mut(out, CHANNELS, FRAME_SAMPLES)
+                    .expect("output holds one frame");
+                r.process_into_buffer(&input, &mut output, None)
+                    .expect("buffers sized by the resampler");
+            }
+        }
+    }
+}
+
+/// The effects chain of one play. Build it when the play starts and change it with [`Chain::set`]
+/// while it plays.
+pub struct Chain {
+    fx: Effects,
+    path: Path,
+    /// The path the room heard before the last speed change, faded out over the next frame.
+    fading: Option<Path>,
+    bass: [Biquad; 2],
+    reverb: Option<Reverb>,
+    limiter: Limiter,
+    /// Decoded input not used yet, interleaved stereo.
+    pending: Vec<f32>,
+    /// The last input used, up to [`HISTORY`] frames, oldest first.
+    history: Vec<f32>,
+    /// One render's input, padded with silence past the end of the track.
+    input: Vec<f32>,
+    /// The fading path's frame.
+    old: Vec<f32>,
+    ended: bool,
+    /// Frames the reverb may still ring after the end.
+    tail: u32,
+}
+
+impl Chain {
+    pub fn new(fx: Effects) -> Self {
+        let mut chain = Self {
+            fx: Effects::NONE,
+            path: Path::Direct,
+            fading: None,
+            bass: [Biquad::default(); 2],
+            reverb: None,
+            limiter: Limiter::new(),
+            pending: Vec::with_capacity(4 * FRAME_LEN),
+            history: Vec::with_capacity((HISTORY + FRAME_SAMPLES) * CHANNELS),
+            input: Vec::with_capacity(HISTORY * CHANNELS),
+            old: vec![0.0; FRAME_LEN],
+            ended: false,
+            tail: TAIL_FRAMES,
+        };
+        chain.set(fx);
+        // Nothing has played yet, so there is nothing to fade from.
+        chain.fading = None;
+        chain
+    }
+
+    pub fn effects(&self) -> Effects {
+        self.fx
+    }
+
+    /// Takes new settings at the next frame. A new speed crossfades in over that frame.
+    pub fn set(&mut self, fx: Effects) {
+        if fx.speed != self.fx.speed {
+            let next = Path::new(fx.speed, &self.history);
+            let heard = std::mem::replace(&mut self.path, next);
+            // Two changes before a frame: the room heard only the path before the first.
+            if self.fading.is_none() {
+                self.fading = Some(heard);
+            }
+        }
+        if fx.bass_db != self.fx.bass_db {
+            for b in &mut self.bass {
+                b.set_low_shelf(SHELF_HZ, f32::from(fx.bass_db));
+                // A shelf that was off still holds the state it had then: start it clean.
+                if self.fx.bass_db == 0 {
+                    (b.z1, b.z2) = (0.0, 0.0);
+                }
+            }
+        }
+        // A reverb turned off lets its tail go, so turning it on again never replays an old one.
+        if fx.reverb == 0 {
+            self.reverb = None;
+        } else if self.reverb.is_none() {
+            self.reverb = Some(Reverb::new());
+        }
+        // The limiter forgets old peaks while nothing it shapes is on.
+        if fx.bass_db == 0 && fx.reverb == 0 {
+            self.limiter = Limiter::new();
+        }
+        self.fx = fx;
+    }
+
+    /// Fills `out` with the next 20 ms, reading the decoder through `read` as the speed needs.
+    /// Returns false once the input has ended and nothing of it, or of a reverb's tail, is left.
+    /// The last frame of the track is padded with silence.
+    pub fn frame(&mut self, read: &mut dyn FnMut(&mut Vec<f32>) -> usize, out: &mut [f32]) -> bool {
+        assert_eq!(out.len(), FRAME_LEN, "one 20 ms frame");
+        let need = self.path.need() * CHANNELS;
+        let want = need.max(self.fading.as_ref().map_or(0, |p| p.need() * CHANNELS));
+        while self.pending.len() < want && !self.ended {
+            if read(&mut self.pending) == 0 {
+                self.ended = true;
+            }
+        }
+        if self.pending.is_empty() {
+            return self.ring_out(out);
+        }
+        // Both paths start from the same input, and the new one fades in across the frame.
+        if let Some(mut heard) = self.fading.take() {
+            let n = heard.need() * CHANNELS;
+            fill(&mut self.input, &self.pending, n);
+            heard.render(&self.input, &mut self.old);
+            fill(&mut self.input, &self.pending, need);
+            self.path.render(&self.input, out);
+            let (frames, _) = out.as_chunks_mut::<CHANNELS>();
+            let (old, _) = self.old.as_chunks::<CHANNELS>();
+            for (i, (o, h)) in frames.iter_mut().zip(old).enumerate() {
+                let t = (i + 1) as f32 / FRAME_SAMPLES as f32;
+                for (x, y) in o.iter_mut().zip(h) {
+                    *x = *x * t + y * (1.0 - t);
+                }
+            }
+        } else {
+            fill(&mut self.input, &self.pending, need);
+            self.path.render(&self.input, out);
+        }
+        let take = need.min(self.pending.len());
+        self.history.extend_from_slice(&self.pending[..take]);
+        let over = self.history.len().saturating_sub(HISTORY * CHANNELS);
+        self.history.drain(..over);
+        self.pending.drain(..take);
+        self.shape(out);
+        true
+    }
+
+    /// A frame of the reverb's tail after the track has ended, while it is still audible.
+    fn ring_out(&mut self, out: &mut [f32]) -> bool {
+        if self.reverb.is_none() || self.tail == 0 {
+            return false;
+        }
+        self.tail -= 1;
+        out.fill(0.0);
+        self.shape(out);
+        if self.tail < TAIL_FADE {
+            // From 1 down to 0 across the last frames, sample by sample.
+            let (frames, _) = out.as_chunks_mut::<CHANNELS>();
+            let span = (TAIL_FADE * FRAME_SAMPLES as u32) as f32;
+            let left = (self.tail * FRAME_SAMPLES as u32) as f32;
+            for (i, f) in frames.iter_mut().enumerate() {
+                let g = (left + (FRAME_SAMPLES - 1 - i) as f32) / span;
+                f.iter_mut().for_each(|s| *s *= g);
+            }
+        }
+        out.iter().any(|s| s.abs() >= TAIL_FLOOR)
+    }
+
+    /// Bass, reverb and the limiter, in place. Untouched when both are off.
+    fn shape(&mut self, out: &mut [f32]) {
+        let (bass, mix) = (self.fx.bass_db > 0, f32::from(self.fx.reverb) / 100.0);
+        if !bass && mix == 0.0 {
+            return;
+        }
+        let (frames, _) = out.as_chunks_mut::<CHANNELS>();
+        for f in frames {
+            let (mut l, mut r) = (f[0], f[1]);
+            if bass {
+                l = self.bass[0].run(l);
+                r = self.bass[1].run(r);
+            }
+            if mix > 0.0
+                && let Some(rev) = &mut self.reverb
+            {
+                let (wl, wr) = rev.run(l, r);
+                let dry = 1.0 - 0.4 * mix;
+                l = l * dry + wl * mix;
+                r = r * dry + wr * mix;
+            }
+            (f[0], f[1]) = self.limiter.run(l, r);
+        }
+    }
+}
+
+/// Sets `buf` to the first `n` samples of `from`, padded with silence when it holds fewer.
+fn fill(buf: &mut Vec<f32>, from: &[f32], n: usize) {
+    buf.clear();
+    buf.extend_from_slice(&from[..n.min(from.len())]);
+    buf.resize(n, 0.0);
+}
+
+/// The resample ratio, output over input rate, that plays `speed` percent as fast.
+fn ratio(speed: u16) -> f64 {
+    100.0 / f64::from(speed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f64 = SAMPLE_RATE as f64;
+
+    fn fx(speed: u16, bass_db: u8, reverb: u8) -> Effects {
+        Effects {
+            speed,
+            bass_db,
+            reverb,
+        }
+    }
+
+    /// `secs` of a stereo sine at `amp`.
+    fn tone(hz: f64, secs: f64, amp: f32) -> Vec<f32> {
+        (0..(RATE * secs) as usize)
+            .flat_map(|i| {
+                let s = (std::f64::consts::TAU * hz * i as f64 / RATE).sin() as f32 * amp;
+                [s, s]
+            })
+            .collect()
+    }
+
+    /// Runs `input` through a chain, read in decoder-sized pieces, until it ends.
+    fn run(chain: &mut Chain, input: &[f32]) -> Vec<f32> {
+        let mut pieces = input.chunks(2 * 1152);
+        let mut read = |buf: &mut Vec<f32>| match pieces.next() {
+            Some(p) => {
+                buf.extend_from_slice(p);
+                p.len()
+            }
+            None => 0,
+        };
+        let (mut out, mut frame) = (Vec::new(), vec![0.0; FRAME_LEN]);
+        while chain.frame(&mut read, &mut frame) {
+            out.extend_from_slice(&frame);
+        }
+        out
+    }
+
+    fn left(x: &[f32]) -> Vec<f32> {
+        x.iter().step_by(2).copied().collect()
+    }
+
+    /// Frequency from rising zero crossings with linear interpolation.
+    fn frequency(x: &[f32]) -> f64 {
+        let mut crossings = Vec::new();
+        for i in 1..x.len() {
+            if x[i - 1] < 0.0 && x[i] >= 0.0 {
+                crossings.push(i as f64 - 1.0 + f64::from(-x[i - 1] / (x[i] - x[i - 1])));
+            }
+        }
+        assert!(crossings.len() > 10, "no tone");
+        (crossings.len() - 1) as f64 * RATE / (crossings[crossings.len() - 1] - crossings[0])
+    }
+
+    fn rms(x: &[f32]) -> f64 {
+        (x.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    }
+
+    /// The level change, in dB, a chain makes to a steady tone: RMS over the last second.
+    fn gain_db(chain: &mut Chain, hz: f64) -> f64 {
+        let input = tone(hz, 3.0, 0.1);
+        let out = left(&run(chain, &input));
+        let n = RATE as usize;
+        let a = rms(&out[out.len() - n - FRAME_SAMPLES..out.len() - FRAME_SAMPLES]);
+        20.0 * (a / rms(&left(&input)[..n])).log10()
+    }
+
+    #[test]
+    fn no_effects_pass_audio_through_bit_for_bit() {
+        let input = tone(440.0, 1.003, 0.5);
+        let out = run(&mut Chain::new(Effects::default()), &input);
+        assert_eq!(&out[..input.len()], &input[..]);
+        assert!(
+            out[input.len()..].iter().all(|s| *s == 0.0),
+            "only padding after"
+        );
+        assert_eq!(out.len() % FRAME_LEN, 0);
+    }
+
+    #[test]
+    fn nightcore_plays_a_440_hz_tone_at_550_hz_in_four_fifths_of_the_time() {
+        let input = tone(440.0, 4.0, 0.5);
+        let out = left(&run(&mut Chain::new(fx(125, 0, 0)), &input));
+        let hz = frequency(&out[4800..out.len() - 9600]);
+        assert!((hz - 550.0).abs() < 1.0, "{hz} Hz");
+        let secs = out.len() as f64 / RATE;
+        assert!((secs - 3.2).abs() <= 0.03, "{secs} s for 4 s at 1.25 times");
+    }
+
+    #[test]
+    fn slowing_down_lowers_the_pitch_and_stretches_the_time() {
+        let input = tone(440.0, 2.0, 0.5);
+        let out = left(&run(&mut Chain::new(fx(80, 0, 0)), &input));
+        let hz = frequency(&out[4800..out.len() - 9600]);
+        assert!((hz - 352.0).abs() < 1.0, "{hz} Hz");
+        let secs = out.len() as f64 / RATE;
+        assert!((secs - 2.5).abs() <= 0.03, "{secs} s");
+    }
+
+    #[test]
+    fn bass_boost_raises_60_hz_by_its_gain_and_leaves_1_khz_alone() {
+        for db in [6, 12] {
+            let low = gain_db(&mut Chain::new(fx(100, db, 0)), 60.0);
+            assert!(
+                (low - f64::from(db)).abs() < 0.5,
+                "+{db} dB: 60 Hz moved {low:.2} dB"
+            );
+            let mid = gain_db(&mut Chain::new(fx(100, db, 0)), 1000.0);
+            assert!(mid.abs() < 0.5, "+{db} dB: 1 kHz moved {mid:.2} dB");
+        }
+    }
+
+    #[test]
+    fn a_loud_bass_boost_never_clips() {
+        let input = tone(60.0, 1.0, 1.0);
+        let out = run(&mut Chain::new(fx(100, 12, 0)), &input);
+        assert!(out.iter().all(|s| s.abs() <= CEILING));
+        assert!(out.iter().any(|s| s.abs() > CEILING - 0.01), "still loud");
+    }
+
+    /// The level of `hz` in `x`, by correlation over whole cycles.
+    fn level(x: &[f32], hz: f64) -> f64 {
+        let n = ((x.len() as f64 * hz / RATE).floor() * RATE / hz) as usize;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, s) in x[..n].iter().enumerate() {
+            let w = std::f64::consts::TAU * hz * i as f64 / RATE;
+            re += f64::from(*s) * w.cos();
+            im += f64::from(*s) * w.sin();
+        }
+        2.0 * (re * re + im * im).sqrt() / n as f64
+    }
+
+    #[test]
+    fn the_limiter_turns_a_loud_boost_down_without_bending_the_wave() {
+        // Mastered music peaks near full scale, so +9 dB of bass would clip it.
+        let input = tone(60.0, 2.0, 0.9);
+        let out = left(&run(&mut Chain::new(fx(100, 9, 0)), &input));
+        let steady = &out[RATE as usize..2 * RATE as usize];
+        let (fundamental, third) = (level(steady, 60.0), level(steady, 180.0));
+        let distortion = 20.0 * (third / fundamental).log10();
+        assert!(distortion < -40.0, "third harmonic at {distortion:.1} dB");
+        let peak = steady.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= CEILING && peak > CEILING - 0.02, "peak {peak}");
+    }
+
+    #[test]
+    fn reverb_rings_on_after_a_click_and_none_does_not() {
+        let mut click = vec![0.0f32; 2 * 48_000];
+        click[0] = 1.0;
+        click[1] = 1.0;
+        let tail = |reverb| {
+            let out = left(&run(&mut Chain::new(fx(100, 0, reverb)), &click));
+            rms(&out[4800..24_000]) // 100 to 500 ms after the click
+        };
+        assert_eq!(tail(0), 0.0);
+        let wet = tail(60);
+        assert!(wet > 1e-4, "tail rms {wet}");
+        assert!(tail(100) > wet, "more mix, more tail");
+    }
+
+    #[test]
+    fn an_effect_turned_off_and_on_again_starts_clean() {
+        let mut click = vec![0.0f32; FRAME_LEN];
+        click[..2].fill(1.0);
+        let silence = vec![0.0f32; FRAME_LEN];
+        let mut chain = Chain::new(fx(100, 12, 100));
+        let mut out = vec![0.0; FRAME_LEN];
+        let mut frame = |chain: &mut Chain, input: &[f32]| {
+            let mut once = Some(input);
+            let mut read = |buf: &mut Vec<f32>| {
+                once.take().map_or(0, |i| {
+                    buf.extend_from_slice(i);
+                    i.len()
+                })
+            };
+            assert!(chain.frame(&mut read, &mut out));
+            out.iter().map(|x| x.abs()).fold(0.0f32, f32::max)
+        };
+        assert!(frame(&mut chain, &click) > 0.0);
+        assert!(
+            frame(&mut chain, &silence) > 0.0,
+            "the shelf and the reverb ring on"
+        );
+        chain.set(Effects::NONE);
+        assert_eq!(frame(&mut chain, &silence), 0.0);
+        chain.set(fx(100, 12, 100));
+        assert_eq!(frame(&mut chain, &silence), 0.0, "no old tail comes back");
+    }
+
+    #[test]
+    fn settings_change_while_it_plays() {
+        let mut chain = Chain::new(Effects::default());
+        let input = tone(440.0, 6.0, 0.5);
+        let mut pieces = input.chunks(2048);
+        let mut read = |buf: &mut Vec<f32>| {
+            pieces.next().map_or(0, |p| {
+                buf.extend_from_slice(p);
+                p.len()
+            })
+        };
+        let mut frame = vec![0.0; FRAME_LEN];
+        let mut grab = |chain: &mut Chain, frames: usize| {
+            let mut out = Vec::new();
+            for _ in 0..frames {
+                assert!(chain.frame(&mut read, &mut frame));
+                out.extend(frame.iter().step_by(2));
+            }
+            out
+        };
+        grab(&mut chain, 25);
+        chain.set(fx(125, 6, 30));
+        grab(&mut chain, 5); // the ramp
+        let fast = grab(&mut chain, 50);
+        assert!(
+            (frequency(&fast) - 550.0).abs() < 2.0,
+            "{}",
+            frequency(&fast)
+        );
+        chain.set(Effects::default());
+        grab(&mut chain, 5);
+        let back = grab(&mut chain, 50);
+        assert!(
+            (frequency(&back) - 440.0).abs() < 2.0,
+            "{}",
+            frequency(&back)
+        );
+        assert_eq!(chain.effects(), Effects::default());
+    }
+
+    #[test]
+    fn the_limiter_leaves_quiet_audio_alone_and_never_passes_the_ceiling() {
+        let mut l = Limiter::new();
+        assert_eq!(l.run(0.5, -0.8), (0.5, -0.8));
+        for x in [3.0f32, -7.0, 0.95, 100.0, -0.2] {
+            let (a, b) = l.run(x, x / 2.0);
+            assert!(a.abs() <= CEILING && b.abs() <= CEILING, "{x}: {a}, {b}");
+            assert!((b - a / 2.0).abs() < 1e-6, "both channels by one gain");
+        }
+    }
+
+    /// An endless stereo signal `f(t)` for a chain to read, in decoder-sized pieces.
+    fn source(f: impl Fn(f64) -> f32) -> impl FnMut(&mut Vec<f32>) -> usize {
+        let mut n = 0u64;
+        move |buf| {
+            for _ in 0..1152 {
+                let s = f(n as f64 / RATE);
+                buf.extend([s, s]);
+                n += 1;
+            }
+            2304
+        }
+    }
+
+    /// The left channel of the next `frames` frames.
+    fn grab(
+        chain: &mut Chain,
+        read: &mut dyn FnMut(&mut Vec<f32>) -> usize,
+        frames: usize,
+    ) -> Vec<f32> {
+        let mut frame = vec![0.0; FRAME_LEN];
+        let mut out = Vec::new();
+        for _ in 0..frames {
+            assert!(chain.frame(read, &mut frame));
+            out.extend(frame.iter().step_by(2));
+        }
+        out
+    }
+
+    fn sine(hz: f64, amp: f32) -> impl Fn(f64) -> f32 {
+        move |t| (std::f64::consts::TAU * hz * t).sin() as f32 * amp
+    }
+
+    #[test]
+    fn each_speed_keeps_its_own_anti_alias_filter() {
+        // Back to 100 % after 200 %: 15 kHz plays at its level again, not under 200 %'s filter.
+        let mut chain = Chain::new(fx(200, 0, 0));
+        let mut read = source(sine(15_000.0, 0.5));
+        let gone = level(
+            &grab(&mut chain, &mut read, 25)[4800..],
+            30_000.0 - 15_000.0,
+        );
+        assert!(
+            gone < 0.005,
+            "15 kHz at 200 % is 30 kHz, above Nyquist: {gone}"
+        );
+        chain.set(Effects::NONE);
+        let back = grab(&mut chain, &mut read, 25);
+        let db = 20.0 * (level(&back[960..], 15_000.0) / 0.5).log10();
+        assert!(db.abs() < 0.5, "15 kHz at 100 % after 200 %: {db:.1} dB");
+
+        // 200 % after 85 %: 16 kHz would play at 32 kHz, so it must go, not fold back to 16 kHz.
+        let mut chain = Chain::new(fx(85, 0, 0));
+        let mut read = source(sine(16_000.0, 0.5));
+        grab(&mut chain, &mut read, 25);
+        chain.set(fx(200, 0, 0));
+        let fast = grab(&mut chain, &mut read, 25);
+        let alias = 20.0 * (level(&fast[960..], 16_000.0) / 0.5).log10();
+        assert!(alias < -50.0, "16 kHz alias at {alias:.1} dB");
+    }
+
+    #[test]
+    fn a_speed_change_continues_the_track_without_a_gap_or_a_click() {
+        // A steady level stays steady through every change: the new resampler starts primed with
+        // what just played, not from silence.
+        let mut chain = Chain::new(Effects::NONE);
+        let mut read = source(|_| 0.5);
+        let mut out = grab(&mut chain, &mut read, 10);
+        for speed in [125, 200, 50, 100, 85] {
+            chain.set(fx(speed, 0, 0));
+            out.extend(grab(&mut chain, &mut read, 10));
+        }
+        let worst = out.iter().map(|s| (s - 0.5).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 0.005, "the level moved {worst} at a change");
+
+        // A tone turns into the new speed's tone without a jump: no step between samples is
+        // larger than the faster tone's own steepest step.
+        let mut chain = Chain::new(Effects::NONE);
+        let mut read = source(sine(440.0, 0.5));
+        let mut out = grab(&mut chain, &mut read, 10);
+        for speed in [125, 200, 50, 100] {
+            chain.set(fx(speed, 0, 0));
+            out.extend(grab(&mut chain, &mut read, 10));
+        }
+        let steepest = 0.5 * std::f32::consts::TAU * 880.0 / RATE as f32;
+        let step = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(step < steepest * 1.1, "a step of {step} against {steepest}");
+    }
+
+    #[test]
+    fn a_reverb_rings_on_past_the_end_of_the_track() {
+        let input = tone(440.0, 0.5, 0.5);
+        let dry = run(&mut Chain::new(Effects::NONE), &input).len();
+        assert_eq!(dry, 25 * FRAME_LEN, "no reverb, no tail");
+        let wet = run(&mut Chain::new(fx(100, 0, 40)), &input);
+        let tail = (wet.len() - dry) / FRAME_LEN;
+        assert!(
+            (10..=TAIL_FRAMES as usize).contains(&tail),
+            "{tail} frames of tail"
+        );
+        let last = &wet[wet.len() - FRAME_LEN..];
+        assert!(last.iter().all(|s| s.abs() < 0.05), "it fades out");
+    }
+
+    #[test]
+    fn a_tail_still_ringing_at_its_cap_fades_out_instead_of_stopping() {
+        let wet = run(&mut Chain::new(fx(100, 0, 100)), &tone(440.0, 1.0, 0.9));
+        let tail = wet.len() / FRAME_LEN - 50;
+        assert!(
+            tail + 1 >= TAIL_FRAMES as usize,
+            "rings to its cap: {tail} frames"
+        );
+        let peak = |f: &[f32]| f.iter().fold(0f32, |m, s| m.max(s.abs()));
+        let fade = (TAIL_FADE as usize + 1) * FRAME_LEN;
+        let before = peak(&wet[wet.len() - fade..wet.len() - fade + FRAME_LEN]);
+        let end = peak(&wet[wet.len() - 8 * CHANNELS..]);
+        assert!(before > 0.01, "still ringing before the fade: {before}");
+        assert!(end < before / 100.0, "ends at {end}, from {before}");
+    }
+}

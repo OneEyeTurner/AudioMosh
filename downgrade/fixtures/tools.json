@@ -1,0 +1,13 @@
+{
+  "ytdlp": {
+    "version": "2026.12.06",
+    "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+  },
+  "deno": {
+    "version": "2.9.8",
+    "sha256": "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986"
+  },
+  "ytdlpDue": 1800000000000,
+  "denoDue": 1800000600000,
+  "checked": 1799999000000
+}

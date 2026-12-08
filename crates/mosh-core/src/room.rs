@@ -17,8 +17,9 @@ use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::remote::Remote;
 use crate::wire::{
-    MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_REPEAT, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS,
-    MAX_TURN_MS, MIN_TURN_MS, name_key, text_ok, valid_label, valid_name,
+    MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
+    MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, SPEEDS, name_key, text_ok,
+    valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +144,39 @@ impl Repeat {
     }
 }
 
+/// How a queued track sounds. Its owner's queue playback applies them before the audio goes out,
+/// so the whole room hears the same, and every member sees them on the stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Effects {
+    /// Playback speed in percent, within [`SPEEDS`]. The pitch moves with it, as on a record, so
+    /// 125 is nightcore.
+    pub speed: u16,
+    /// Bass boost in dB, 0 to [`MAX_BASS_DB`].
+    pub bass_db: u8,
+    /// Reverb mix in percent, 0 to [`MAX_REVERB`].
+    pub reverb: u8,
+}
+
+impl Effects {
+    /// The track as it is.
+    pub const NONE: Effects = Effects {
+        speed: 100,
+        bass_db: 0,
+        reverb: 0,
+    };
+
+    /// Within the limits above.
+    pub fn is_valid(self) -> bool {
+        SPEEDS.contains(&self.speed) && self.bass_db <= MAX_BASS_DB && self.reverb <= MAX_REVERB
+    }
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub id: u32,
@@ -153,6 +187,8 @@ pub struct QueueEntry {
     /// How many plays of this entry ended. Each repeat raises it (wrapping), so the owner tells a
     /// new play of the same entry from the one that ended, and `TrackEnded` names the play it ends.
     pub played: u32,
+    /// Kept through its repeats.
+    pub effects: Effects,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -218,6 +254,11 @@ pub enum Intent {
         id: u32,
         repeat: Repeat,
     },
+    /// The owner or the host: how entry `id` sounds, from its next frame on.
+    SetEffects {
+        id: u32,
+        effects: Effects,
+    },
     /// Host only: who takes over when the host leaves. `None` means the member who joined first.
     SetHeir(Option<MemberIdx>),
     /// The sender's new alien. The host paces these (see [`crate::avatar::Pace`]).
@@ -256,6 +297,8 @@ pub enum Reject {
     NotYours,
     #[error("a queued track can play 2 to 10 times, or loop")]
     BadRepeat,
+    #[error("speed runs from 50% to 200%, bass boost up to +12 dB and reverb up to 100%")]
+    BadEffects,
     #[error("your share of the queue is full until one of your tracks plays")]
     QueueShareFull,
     #[error("only the host can do that")]
@@ -548,6 +591,7 @@ pub fn apply(
                     duration_ms,
                     repeat: Repeat::Off,
                     played: 0,
+                    effects: Effects::NONE,
                 };
                 s.queue.insert(fair_slot(&s.queue, from), entry);
             }
@@ -594,6 +638,17 @@ pub fn apply(
                     return Err(Reject::NotYours);
                 }
                 entry.repeat = repeat;
+            }
+            Intent::SetEffects { id, effects } => {
+                if !effects.is_valid() {
+                    return Err(Reject::BadEffects);
+                }
+                let entry = s.queue.iter_mut().find(|e| e.id == id);
+                let entry = entry.ok_or(Reject::UnknownQueueEntry(id))?;
+                if entry.owner != from && from != s.host {
+                    return Err(Reject::NotYours);
+                }
+                entry.effects = effects;
             }
             Intent::SetHeir(heir) => {
                 if from != s.host {
@@ -1736,6 +1791,78 @@ mod tests {
         assert!(s.queue.is_empty());
     }
 
+    fn set_effects(s: &mut RoomState, who: u8, id: u32, effects: Effects) -> Result<(), Reject> {
+        go(s, who, Intent::SetEffects { id, effects })
+    }
+
+    const NIGHTCORE: Effects = Effects {
+        speed: 125,
+        bass_db: 0,
+        reverb: 0,
+    };
+
+    #[test]
+    fn only_the_owner_or_the_host_sets_effects_within_the_limits() {
+        let mut s = room(3);
+        let a = enqueue(&mut s, 1, "a");
+        assert_eq!(
+            s.queue[0].effects,
+            Effects::NONE,
+            "a new entry plays as it is"
+        );
+        let before = s.clone();
+        assert_eq!(set_effects(&mut s, 2, a, NIGHTCORE), Err(Reject::NotYours));
+        let off = |f: fn(&mut Effects)| {
+            let mut e = Effects::NONE;
+            f(&mut e);
+            e
+        };
+        for bad in [
+            off(|e| e.speed = *SPEEDS.start() - 1),
+            off(|e| e.speed = *SPEEDS.end() + 1),
+            off(|e| e.bass_db = MAX_BASS_DB + 1),
+            off(|e| e.reverb = MAX_REVERB + 1),
+        ] {
+            assert_eq!(set_effects(&mut s, 1, a, bad), Err(Reject::BadEffects));
+        }
+        assert_eq!(
+            set_effects(&mut s, 1, 9, NIGHTCORE),
+            Err(Reject::UnknownQueueEntry(9))
+        );
+        assert_eq!(s, before);
+        set_effects(&mut s, 1, a, NIGHTCORE).unwrap();
+        assert_eq!(s.queue[0].effects, NIGHTCORE);
+        let most = Effects {
+            speed: *SPEEDS.end(),
+            bass_db: MAX_BASS_DB,
+            reverb: MAX_REVERB,
+        };
+        set_effects(&mut s, 0, a, most).unwrap();
+        assert_eq!(s.queue[0].effects, most, "the host may too");
+        let epoch = s.epoch;
+        set_effects(&mut s, 1, a, most).unwrap();
+        assert_eq!(s.epoch, epoch, "the same effects change nothing");
+        assert_eq!(s.mode, Mode::Open, "in every mode, like SetRepeat");
+    }
+
+    #[test]
+    fn effects_stay_with_an_entry_through_its_repeats_and_change_while_it_plays() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        publish(&mut s, 1, 255);
+        set_repeat(&mut s, 1, a, Repeat::Times(1)).unwrap();
+        set_effects(&mut s, 1, a, NIGHTCORE).unwrap();
+        end_head(&mut s);
+        assert_eq!((s.queue[0].id, s.queue[0].played), (a, 1));
+        assert_eq!(s.queue[0].effects, NIGHTCORE, "the repeat keeps them");
+        // On the head while it plays: the stage stays, and only the effects change.
+        let stage = s.stage;
+        set_effects(&mut s, 0, a, Effects::NONE).unwrap();
+        assert_eq!((s.stage, s.queue[0].played), (stage, 1));
+        assert_eq!(s.queue[0].effects, Effects::NONE);
+    }
+
     #[test]
     fn a_repeating_entry_counts_once_against_its_owners_share() {
         let mut s = room(2);
@@ -2243,6 +2370,20 @@ mod tests {
         ]
     }
 
+    /// Mostly valid, sometimes just past a limit.
+    fn arb_effects() -> impl Strategy<Value = Effects> {
+        (
+            prop_oneof![Just(100u16), 45u16..=205],
+            0u8..=MAX_BASS_DB + 1,
+            prop_oneof![Just(0u8), 0u8..=MAX_REVERB + 1],
+        )
+            .prop_map(|(speed, bass_db, reverb)| Effects {
+                speed,
+                bass_db,
+                reverb,
+            })
+    }
+
     fn arb_intent() -> impl Strategy<Value = Intent> {
         let src = prop_oneof![0u8..3, Just(255u8)].prop_map(SourceId);
         let title = "[a-z]{0,3}";
@@ -2266,6 +2407,7 @@ mod tests {
             (0u32..6).prop_map(Intent::Skip),
             (0u32..6, 0u32..3).prop_map(|(id, play)| Intent::TrackEnded { id, play }),
             (0u32..6, arb_repeat()).prop_map(|(id, repeat)| Intent::SetRepeat { id, repeat }),
+            (0u32..6, arb_effects()).prop_map(|(id, effects)| Intent::SetEffects { id, effects }),
             proptest::option::of((0u8..5).prop_map(MemberIdx)).prop_map(Intent::SetHeir),
             any::<[u8; 8]>().prop_map(|r| Intent::SetAvatar(Avatar::random(r))),
         ]
@@ -2298,6 +2440,10 @@ mod tests {
                 };
                 let ender = match &op {
                     Op::Apply(_, Intent::TrackEnded { .. }) => before.queue.first().cloned(),
+                    _ => None,
+                };
+                let set_fx = match &op {
+                    Op::Apply(_, Intent::SetEffects { id, effects }) => Some((*id, *effects)),
                     _ => None,
                 };
                 let ok = match op {
@@ -2353,6 +2499,18 @@ mod tests {
                     }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
+                // Effects stay in range, start off, and change only through SetEffects, so a
+                // repeat keeps them.
+                for e in &s.queue {
+                    prop_assert!(e.effects.is_valid());
+                    match before.queue.iter().find(|o| o.id == e.id) {
+                        Some(o) if o.effects != e.effects => {
+                            prop_assert_eq!(set_fx, Some((e.id, e.effects)));
+                        }
+                        Some(_) => {}
+                        None => prop_assert_eq!(e.effects, Effects::NONE),
+                    }
+                }
                 // The host is a member and is never away; terms rise only with a new host.
                 prop_assert!(s.members.is_empty() || s.members.get(&s.host).is_some_and(|m| !m.is_away()));
                 prop_assert_eq!(s.term, before.term + u64::from(s.host != before.host));

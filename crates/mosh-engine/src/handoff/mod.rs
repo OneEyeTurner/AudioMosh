@@ -34,7 +34,7 @@ use tokio::task::JoinHandle;
 
 use crate::room::{Press, Presses, Room};
 
-pub use journal::{Journal, repair};
+pub use journal::{JOURNAL_FILE, Journal, repair};
 pub use mosh_core::handoff::{Held, Policy, Support};
 
 /// A resume, unmute or check that takes longer counts as failed: each is safe to run again, even
