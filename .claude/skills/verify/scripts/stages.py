@@ -3,7 +3,7 @@
 stages.py fixture <dir>: H's two queued tracks, h-one.wav (440 Hz) and h-two.wav (660 Hz), TRACK_S
 seconds each at amplitude 0.5, 48 kHz stereo float.
 
-In F the app (ada) shares a 523 Hz tone and holds the stage. A `mosh join` peer (guest) queues the
+In H the app (ada) shares a 523 Hz tone and holds the stage. A `mosh join` peer (guest) queues the
 two tracks and puts its own queue on stage in Open mode. `timeline.json` is the app's view of who
 held the stage: `[[ms, "member:source" | "none" | "end"], ...]`, one entry per change, counted from
 ada's share, and "end" when sampling stopped. `join.wav` is what the guest heard on the stage.
@@ -52,7 +52,7 @@ def timeline(path):
 
 
 def labels(path):
-    """Each window's strongest of F's tones, or -1 for silence, and the window length in seconds."""
+    """Each window's strongest of H's tones, or -1 for silence, and the window length in seconds."""
     x, rate = read_wav(path)
     n = int(rate * WIN)
     w = x[: len(x) // n * n].reshape(-1, n).astype(np.float64)
@@ -75,7 +75,7 @@ def longest(rs):
 
 
 def heard(label):
-    """The runs F should hear, in order, as {name: (first, last)}: ada before the guest's turn, the
+    """The runs H should hear, in order, as {name: (first, last)}: ada before the guest's turn, the
     two tracks, and ada after it. A missing one is left out."""
     out = {}
     one, two = longest(runs(label, 1)), longest(runs(label, 2))

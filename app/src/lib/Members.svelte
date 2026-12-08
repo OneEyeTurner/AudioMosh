@@ -1,9 +1,8 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import type { MemberView, SourceView } from "./api";
-  import { QUEUE_SOURCE } from "./util";
+  import { MODE_LABEL, QUEUE_SOURCE, fmtTurn } from "./util";
   import Avatar from "./Avatar.svelte";
-  import { MODE_LABEL, fmtTurn } from "./util";
   import Icon from "./Icon.svelte";
   import SourceRow from "./SourceRow.svelte";
 

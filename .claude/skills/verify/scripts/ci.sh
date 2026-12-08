@@ -69,6 +69,7 @@ gif() {
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no recording.
+# H runs the app and is recorded, but its moments are its SHOTS, so it has no room screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
