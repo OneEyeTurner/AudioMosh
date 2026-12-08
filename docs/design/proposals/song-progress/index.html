@@ -156,12 +156,33 @@ button { cursor: pointer; }
 .pb.quiet .track, .pa.quiet .track { background: repeating-linear-gradient(90deg, var(--border) 0 6px, transparent 6px 10px); }
 .pc-line.quiet { height: 1px; top: -1px; background: repeating-linear-gradient(90deg, var(--muted) 0 6px, var(--surface) 6px 10px); opacity: 0.6; }
 
-/* C: the divider fills, times in the stage bar */
-.pc-line { position: absolute; left: 0; right: 0; top: -1px; height: 2px; border-radius: 1px; overflow: visible; }
-.pc-line .fill { border-radius: 1px; }
-.bar.pc { border-top-color: var(--border); }
+/* C (chosen): the divider fills as the song plays. Pointer over it, or keyboard focus on it,
+   opens it into a scrubber inside the 24 px of empty space around the divider, so nothing below
+   moves: a 6 px track, time played and time left at its ends, the time under the pointer. Only a
+   member who may seek gets a thumb. At rest the stage bar keeps "1:12 / 3:20" readable. */
+.bar.pc { border-top-color: transparent; }
+.scrub { position: absolute; left: 0; right: 0; top: -15px; height: 28px; z-index: 2; touch-action: none; }
+/* The rail holds the track, thumb, bubble and slider. Opening insets it, so the times sit at its ends
+   on the same line. */
+.s-rail { position: absolute; left: 0; right: 0; top: 6px; height: 16px; transition: left 0.12s, right 0.12s; }
+.s-track { position: absolute; left: 0; right: 0; top: 7px; height: 2px; border-radius: 1px; background: var(--border); transition: top 0.12s, height 0.12s; overflow: hidden; }
+.s-aim { position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--p, 0) * 100%); background: color-mix(in srgb, var(--text) 22%, transparent); opacity: 0; }
+.s-el, .s-left { position: absolute; top: 8px; font-size: 11px; line-height: 12px; font-weight: 600; color: var(--muted); opacity: 0; transition: opacity 0.12s; pointer-events: none; }
+.s-el { left: 0; }
+.s-left { right: 0; }
+.scrub .bubble { position: absolute; bottom: calc(100% + 4px); left: calc(var(--p, 0) * 100%); transform: translateX(-50%); padding: 2px 7px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 11px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; }
+.scrub .thumb { top: 8px; }
+.scrub:hover .s-rail, .scrub:focus-within .s-rail, .scrub.open .s-rail { left: 42px; right: 48px; }
+.scrub:hover .s-track, .scrub:focus-within .s-track, .scrub.open .s-track { top: 5px; height: 6px; border-radius: 3px; }
+.scrub:hover .s-el, .scrub:hover .s-left, .scrub:focus-within .s-el, .scrub:focus-within .s-left, .scrub.open .s-el, .scrub.open .s-left { opacity: 1; }
+.scrub.aiming .bubble, .scrub.aiming .s-aim { opacity: 1; }
+.scrub.seekable { cursor: pointer; }
+.scrub.seekable:hover .thumb, .scrub.seekable:focus-within .thumb, .scrub.seekable.open .thumb { opacity: 1; }
+.s-rail input[type="range"] { position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; width: 100%; height: calc(100% + 12px); margin: 0; opacity: 0; cursor: pointer; }
+.s-rail:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
 .ctime { font-size: 12px; flex: none; }
-.pc-line.seekable:hover, .pc-line.seekable.dragging { height: 4px; top: -2px; }
+.pc-line { position: absolute; left: 0; right: 0; top: -1px; height: 1px; }
+.pc-line.quiet { background: repeating-linear-gradient(90deg, var(--muted) 0 6px, var(--surface) 6px 10px); opacity: 0.6; }
 
 /* A queued track's length when the window missed its start, as main shows it */
 .livenote { font-size: 11px; }
@@ -173,14 +194,14 @@ button { cursor: pointer; }
 <body>
 <main class="page">
   <section class="intro">
-    <h1>Song progress: three ways to show it</h1>
-    <p class="muted">Everyone in the room sees how far the song on stage has played. Pick a placement, a source and who you are, then pause, seek, skip or join late to see what each member sees, and what travels on the wire. The prototype is throwaway; the stage card copies the app's 0.4.0 card.</p>
+    <h1>Song progress: the divider that opens into a scrubber</h1>
+    <p class="muted">Everyone in the room sees how far the song on stage has played. The owner picked C on 2026-12-08: "I like the C line for song progress. Can it open a scrubber when moused over?" Hover the line under the art. Pick a source and who you are, then pause, seek, skip or join late to see what each member sees, and what travels on the wire. A and B stay for comparison. The prototype is throwaway; the stage card copies the app's 0.4.0 card.</p>
   </section>
 
   <section class="card controls" aria-label="Prototype controls">
     <span class="lab">Placement</span>
     <div class="row"><div class="seg" data-key="variant">
-      <button data-v="a">A · Thin line</button><button data-v="b">B · Timeline row</button><button data-v="c">C · Divider fills</button><button data-v="all">All three</button>
+      <button data-v="a">A · Thin line</button><button data-v="b">B · Timeline row</button><button data-v="c">C · Divider fills (chosen)</button><button data-v="all">All three</button>
     </div></div>
     <span class="lab">On stage</span>
     <div class="row"><div class="seg" data-key="source">
@@ -196,9 +217,7 @@ button { cursor: pointer; }
       <button data-v="none">No bar (pick)</button><button data-v="line">Quiet live line</button>
     </div></div>
     <span class="lab">Seek</span>
-    <div class="row"><div class="seg" data-key="seek">
-      <button data-v="off">Display only</button><button data-v="on">Option: Ada drags her own queued track</button>
-    </div></div>
+    <div class="row muted">Only Ada, on stage, on her own queued track. Everyone else gets the preview. Hover the line, or Tab to it as Ada and use the arrow keys.</div>
     <span class="lab">Look</span>
     <div class="row">
       <div class="seg" data-key="theme"><button data-v="dark">Dark</button><button data-v="light">Light</button></div>
@@ -222,14 +241,22 @@ button { cursor: pointer; }
   </section>
 
   <section class="card notes">
+    <h2>The scrubber</h2>
+    <ul>
+      <li>At rest the card's divider is a 2 px line that fills with the cover's two colors. The stage bar says <code>1:12 / 3:20</code>, so the times are always readable, and a screen reader reads them there.</li>
+      <li>Pointer over the line: it opens into a 6 px track inside the empty space around the divider, so nothing below moves. Time played and time left sit at its two ends on the same line, and a bubble shows the time under the pointer. Moving away closes it.</li>
+      <li>Only the member on stage, on their own queued track, can seek. They get a thumb; a click or a drag moves the song for everyone. Their keyboard reaches it with Tab: arrow keys move 5 s, Page Up and Page Down 30 s, and focus opens the scrubber as the pointer does. Everyone else gets the preview and no seek.</li>
+      <li>Paused, the fill holds and turns grey. With reduced motion the fill steps once a second and the scrubber opens without easing.</li>
+      <li>A follow-up, not built now: a live share whose player can seek (MPRIS <code>SetPosition</code> on Linux, SMTC <code>TryChangePlaybackPositionAsync</code> on Windows, <code>set player position</code> in Spotify and Music on macOS) could take a seek from the room when its sharer turns on "Let the room control my player", as the media keys do. That needs a seek action on the wire, gated by version like <code>Progress</code>.</li>
+    </ul>
     <h2>What each placement costs</h2>
     <table>
-      <thead><tr><th></th><th>A · Thin line</th><th>B · Timeline row (pick)</th><th>C · Divider fills</th></tr></thead>
+      <thead><tr><th></th><th>A · Thin line</th><th>B · Timeline row</th><th>C · Divider fills (chosen)</th></tr></thead>
       <tbody>
         <tr><th>Where</th><td>Under the title and owner, above the stage bars</td><td>Its own row under the art, above the stage bar</td><td>The card's divider is the track; times sit in the stage bar</td></tr>
         <tr><th>Height</th><td>None: fits beside the 112 px art</td><td>About 18 px more</td><td>None</td></tr>
         <tr><th>Reads as</th><td>A quiet hint, times small</td><td>A music player: elapsed, a bar, time left</td><td>Very quiet; easy to miss</td></tr>
-        <tr><th>Seek target</th><td>3 px, too thin to drag well</td><td>4 px with a 20 px hit area and a thumb</td><td>2 px along a border, hard to find</td></tr>
+        <tr><th>Seek target</th><td>3 px, too thin to drag well</td><td>4 px with a 20 px hit area and a thumb</td><td>Opens to 6 px with a 28 px hit area and a thumb</td></tr>
         <tr><th>Narrow card</th><td>Shares the column with the title and bars</td><td>Full card width at every size</td><td>Full width, but times compete with keys and volume</td></tr>
         <tr><th>No timeline</th><td>Nothing shows</td><td>Nothing shows (or a dashed "live" line, below)</td><td>A plain divider</td></tr>
       </tbody>
@@ -282,8 +309,8 @@ for (const k of ["live", "none"]) for (const s of SONGS[k]) s.cover = cover(s.c[
 // ---------- state ----------
 const q = new URLSearchParams(location.search);
 const S = {
-  variant: q.get("variant") || "b", source: q.get("source") || "live", viewer: q.get("viewer") || "listener",
-  compare: q.get("compare") || "off", seek: q.get("seek") || "off", theme: q.get("theme") || "dark",
+  variant: q.get("variant") || "c", source: q.get("source") || "live", viewer: q.get("viewer") || "listener",
+  compare: q.get("compare") || "off", theme: q.get("theme") || "dark",
   motion: q.get("motion") || "full", width: q.get("width") || "narrow", quiet: q.get("quiet") || "none",
 };
 const freeze = q.has("at") ? Number(q.get("at")) : null; // pins the clock, for screenshots
@@ -330,7 +357,8 @@ function progressMsg(src, at, why) {
 function seg(key) {
   document.querySelectorAll(`.seg[data-key="${key}"] button`).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === S[key])));
 }
-function canSeek(viewer) { return S.seek === "on" && viewer === "owner" && S.source === "queued"; }
+// Seeking is where the member may: the member on stage, on their own queued track.
+function canSeek(viewer) { return viewer === "owner" && S.source === "queued"; }
 
 function track(kind, viewer, f, s) {
   // One progress track; `kind` picks its class. A seekable one carries a range input on top.
@@ -363,7 +391,9 @@ function card(variant, viewer, old) {
     b = `<div class="pb ${paused ? "paused" : ""}"><span class="t num muted"><span class="sr-only">Played </span>${times.el}</span>${track("track", viewer, f, s)}<span class="t num muted" title="Time left"><span class="sr-only">, left </span>${times.left}</span></div>`;
   }
   if (!old && variant === "c" && has) {
-    cLine = `<div class="pc-line ${paused ? "paused" : ""} ${canSeek(viewer) ? "seekable" : ""}">${track("pc-line-in", viewer, f, s).replace('class="pc-line-in', 'style="position:absolute;inset:0" class="')}</div>`;
+    const seek = canSeek(viewer);
+    const input = seek ? `<span class="thumb"></span><input type="range" min="0" max="${s.len}" step="1000" value="${Math.round(p)}" aria-label="Seek, ${s.title}" aria-valuetext="${times.el} of ${times.total}" data-seek>` : "";
+    cLine = `<div class="scrub ${paused ? "paused" : ""} ${seek ? "seekable" : ""}" data-len="${s.len}"><span class="s-el num" aria-hidden="true">${times.el}</span><span class="s-left num" aria-hidden="true">${times.left}</span><div class="s-rail"><div class="s-track" aria-hidden="true"><span class="fill"></span><span class="s-aim"></span></div>${input}<span class="bubble num" aria-hidden="true"></span></div></div>`;
     cTime = `<span class="ctime num muted"><span class="sr-only">Played </span>${times.el}<span aria-hidden="true"> / </span><span class="sr-only"> of </span>${times.total}</span>`;
   }
 
@@ -398,7 +428,7 @@ function card(variant, viewer, old) {
       <div class="side">${paused ? `<span class="chip chip-paused">Paused</span>` : `<span class="state live num"><i class="dot live"></i>Playing</span>`}<button class="icon-btn" aria-label="Favorite">${icon("heart", 18)}</button></div>
     </div>
     ${b}
-    <div class="bar ${variant === "c" ? "pc" : ""}">${cLine}${kindChip}${oldTime}${songChip}${cTime}<span class="end">${keys}${vol}${ownerBtns}</span></div>
+    <div class="bar ${variant === "c" && has ? "pc" : ""}">${cLine}${kindChip}${oldTime}${songChip}${cTime}<span class="end">${keys}${vol}${ownerBtns}</span></div>
   </section>`;
 }
 
@@ -410,14 +440,19 @@ function draw() {
   const s = song();
   root.style.setProperty("--mood-1", s.c ? s.c[0] : "var(--accent)");
   root.style.setProperty("--mood-2", s.c ? s.c[1] : "var(--cyan)");
-  for (const k of ["variant", "source", "viewer", "compare", "seek", "theme", "motion", "width", "quiet"]) seg(k);
+  for (const k of ["variant", "source", "viewer", "compare", "theme", "motion", "width", "quiet"]) seg(k);
   const variants = S.variant === "all" ? ["a", "b", "c"] : [S.variant];
-  const names = { a: "A · Thin line", b: "B · Timeline row", c: "C · Divider fills" };
+  const names = { a: "A · Thin line", b: "B · Timeline row", c: "C · Divider fills, opens into a scrubber" };
   const who = S.viewer === "owner" ? "Ada, on stage" : "Bo, listening";
   let html = variants.map((v) => `<div class="col"><span class="cap"><b>${names[v]}</b> · ${who}</span>${card(v, S.viewer, false)}</div>`).join("");
   if (S.compare === "on") html += `<div class="col"><span class="cap"><b>A 0.4.0 member</b> · Cy, listening</span>${card("b", "listener", true)}</div>`;
+  // A redraw keeps the keyboard on the scrubber.
+  const focused = document.activeElement?.matches?.("[data-seek]");
   document.getElementById("cards").innerHTML = html;
   bindSeek();
+  bindScrub();
+  if (focused) document.querySelector(".scrub [data-seek]")?.focus();
+  if (q.has("open")) document.querySelectorAll(".scrub").forEach((x) => { x.classList.add("open"); const f = Number(q.get("open")); x.style.setProperty("--p", f); x.querySelector(".bubble").textContent = clock(f * song().len); x.classList.add("aiming"); });
   tick(true);
 }
 
@@ -438,6 +473,11 @@ function tick(force) {
     el.querySelectorAll(".pa .times span:first-child, .pb .t:first-child").forEach((x) => (x.lastChild.textContent = clock(p)));
     el.querySelectorAll(".pb .t:last-child").forEach((x) => (x.lastChild.textContent = left(p, s.len)));
     el.querySelectorAll(".ctime").forEach((x) => (x.childNodes[1].textContent = clock(p)));
+    el.querySelectorAll(".scrub").forEach((x) => {
+      x.style.setProperty("--f", f);
+      x.querySelector(".s-el").textContent = clock(p);
+      x.querySelector(".s-left").textContent = left(p, s.len);
+    });
     el.querySelectorAll(".oldtime").forEach((x) => {
       if (!T.seenStart) return;
       x.firstChild.textContent = clock(p);
@@ -447,8 +487,33 @@ function tick(force) {
 }
 function loop() { tick(false); requestAnimationFrame(loop); }
 
+function seekTo(ms, why) {
+  T.at = Math.max(0, Math.min(ms, song().len - 1)); T.since = performance.now(); T.dragging = null;
+  progressMsg(S.source, T.at, why);
+  draw();
+}
+function bindScrub() {
+  document.querySelectorAll(".scrub").forEach((box) => {
+    const len = Number(box.dataset.len);
+    const bubble = box.querySelector(".bubble");
+    const aim = (x) => { box.style.setProperty("--p", x); bubble.textContent = clock(x * len); box.classList.add("aiming"); };
+    box.addEventListener("pointermove", (e) => { const r = box.querySelector(".s-rail").getBoundingClientRect(); aim(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))); });
+    box.addEventListener("pointerleave", () => { if (!T.dragging) box.classList.remove("aiming"); });
+    const input = box.querySelector("[data-seek]");
+    if (!input) return;
+    input.addEventListener("input", () => { T.dragging = Number(input.value) / len; aim(T.dragging); tick(true); });
+    input.addEventListener("change", () => seekTo(Number(input.value), "Ada dragged the scrubber"));
+    // Arrow keys move 5 s, Page keys 30 s, from where the song is now.
+    input.addEventListener("keydown", (e) => {
+      const d = { ArrowLeft: -5000, ArrowDown: -5000, ArrowRight: 5000, ArrowUp: 5000, PageDown: -30000, PageUp: 30000 }[e.key];
+      if (d === undefined) return;
+      e.preventDefault();
+      seekTo((pos() ?? 0) + d, `Ada pressed ${e.key}`);
+    });
+  });
+}
 function bindSeek() {
-  document.querySelectorAll("[data-seek]").forEach((input) => {
+  document.querySelectorAll(".seekable:not(.scrub) [data-seek]").forEach((input) => {
     const box = input.parentElement;
     const len = song().len;
     const show = () => {
