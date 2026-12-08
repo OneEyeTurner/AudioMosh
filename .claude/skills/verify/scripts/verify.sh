@@ -353,9 +353,18 @@ media_fixture() {
     convert -size 300x300 gradient:'#2bd4a4-#122a5c' "$d/2/cover.jpg"
 }
 
+# mpv_ipc <socket> <command>: sends mpv one JSON command array over its IPC socket.
+mpv_ipc() {
+  python3 -I -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
+}
+
 # Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
 # "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
-# shows the first song, mpv moves to the second. Then the app turns the switch off.
+# shows the first song, mpv moves to the second, then pauses and plays again. Then the app turns
+# the switch off.
 run_app_shows_playing() {
   local sink=mosh-null
   if [ -z "$CI_MODE" ]; then
@@ -384,16 +393,22 @@ run_app_shows_playing() {
   wait_for 60 has_file "$SECRET/d.ticket"; check "D app hosted (ticket issued)" $?
   [ -s "$SECRET/d.ticket" ] || { kill "$app" "$player" 2>/dev/null; return; }
   launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
-    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 90
+    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120
   local peer=$LAUNCHED
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
-    python3 -I -c '
-import socket, sys
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
-s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
+    mpv_ipc "$ipc" '["playlist-next"]'
     check "D mpv moved to the second track" $?
-    wait_for 40 has_line "$log" SONG2 && shot d-song2
+    if wait_for 40 has_line "$log" SONG2; then
+      shot d-song2
+      mpv_ipc "$ipc" '["set_property", "pause", true]'
+      check "D mpv paused" $?
+      if wait_for 40 has_line "$log" PAUSED; then
+        shot d-paused
+        mpv_ipc "$ipc" '["set_property", "pause", false]'
+        check "D mpv plays again" $?
+      fi
+    fi
   fi
   wait "$app"; local rc=$?
   rec_stop
@@ -409,11 +424,21 @@ s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
   check "D the stage shows mpv's song, its artist and its art" $? "$one"
   grep -q 'title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test mine=Second Wind · Mosh Test' <<<"$two"
   check "D the stage follows the track change" $? "$two"
+  local held resumed
+  held=$(grep '^E2E PAUSED' "$log"); resumed=$(grep '^E2E RESUMED' "$log")
+  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test, paused dim=true row=Second Wind · Mosh Test rowPaused=true mine=Second Wind · Mosh Test minePaused=true' <<<"$held"
+  check "D a paused song stays on the stage card and the share row, dimmed, and in Your audio, all marked Paused" $? "$held"
+  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=mpv · Second Wind by Mosh Test dim=false rowPaused=false' <<<"$resumed"
+  check "D playing again shows the same song live" $? "$resumed"
   grep -q '^E2E CLEARED art=false bar=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
   grep -q '^playing on 0:0: "Night Drive" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the song with its art" $?
   grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes)' "$OUT/d-join.err"
   check "D mosh join hears the track change" $?
+  grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes) (paused)$' "$OUT/d-join.err"
+  check "D mosh join hears the song paused" $?
+  sed -n '/"Second Wind".*(paused)$/,$p' "$OUT/d-join.err" | grep -q '^playing on 0:0: "Second Wind" by "Mosh Test" (art [0-9]* bytes)$'
+  check "D mosh join hears it play again" $?
   sed -n '/"Second Wind"/,$p' "$OUT/d-join.err" | grep -q '^playing: nothing'
   check "D mosh join hears the song cleared" $?
 }

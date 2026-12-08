@@ -61,8 +61,9 @@ export interface HandoffSupport { pause: boolean; mute: boolean; default: Handof
 export interface HandoffView { source: number; policy: HandoffPolicy; held: Held }
 
 /** What a share in the room plays. Peer text: draw it isolated. `art` is a `data:` URL of a
- * JPEG this app decoded and encoded again, never a URL a peer sent. */
-export interface SongView { member: number; source: number; title: string; artist: string; art: string | null }
+ * JPEG this app decoded and encoded again, never a URL a peer sent. `paused`: the sharer's player
+ * holds the song paused, so the room shows it dimmed and marked Paused. */
+export interface SongView { member: number; source: number; title: string; artist: string; art: string | null; paused: boolean }
 /** "Show what's playing" on one of this member's shares. */
 export interface ShowView { source: number; show: boolean }
 
