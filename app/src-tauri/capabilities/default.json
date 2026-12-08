@@ -72,6 +72,7 @@
     "allow-favorites",
     "allow-add-favorite",
     "allow-remove-favorites",
+    "allow-set-loves-current",
     "allow-open-page",
     "dialog:allow-open",
     "updater:allow-download",

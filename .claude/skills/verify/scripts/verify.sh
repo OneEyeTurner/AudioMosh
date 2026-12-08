@@ -175,6 +175,14 @@ rec_card() {
   PIDS+=($!)
 }
 
+# CI only: a few seconds of the member list, the window's top left, for the proof gallery, which
+# makes it a GIF. A no-op locally. clip <name> <seconds>
+clip() {
+  [ -n "$CI_MODE" ] || return 0
+  ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 15 -video_size "$REC_SIZE" -i "$DISP" \
+    -t "$2" -vf "crop=320:350:0:100" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
+}
+
 tone() { # tone <name> <wav> <hz>
   local r
   r=$(python3 "$HERE/tone.py" "$2" "$3" 2>&1); check "$1: tone $3 Hz within 0.6%" $? "$r"
@@ -603,7 +611,12 @@ run_app_shows_playing() {
     join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120 --love
   local peer=$LAUNCHED
   wait_for 30 has_line "$log" APPS && shot d-share
+  # From just before the app hearts Night Drive: its alien cheers, then dances. In the background,
+  # so the toast's shot is not held up.
+  local clipping=
+  if wait_for 60 has_line "$log" CLIP; then clip d-dance 5 & clipping=$!; fi
   wait_for 60 has_line "$log" LOVED && shot d-loved
+  wait_for 30 has_line "$log" BADGE && shot d-fans-still
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
     mpv_ipc "$ipc" '["playlist-next"]'
@@ -624,6 +637,7 @@ run_app_shows_playing() {
   local favs; favs=$(cat "$SECRET/d-app.key.favorites.json" 2>/dev/null)
   wait "$app"; local rc=$?
   rec_stop
+  [ -n "$clipping" ] && wait "$clipping"
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
   sleep 0.5
   check "D app exit 0" "$rc" "exit $rc"
@@ -651,6 +665,16 @@ run_app_shows_playing() {
   check "D the app, the song's owner, shows that guest loved it" $? "$(grep '^E2E LOVED' "$log")"
   grep -q '^loved the song on stage$' "$OUT/d-join.err"; check "D mosh join loved the song on stage" $?
   ! grep -q '" loved "' "$OUT/d-join.err"; check "D the guest that loved hears nothing back" $?
+  grep -q '^E2E CHEER me=cheer$' "$log"; check "D the app's alien cheers when its member hearts the song" $? "$(grep '^E2E CHEER' "$log")"
+  grep -qE '^E2E DANCE me=(cheer|dance) guest=(cheer|dance)$' "$log"
+  check "D both aliens cheer or dance while their members love the song on stage" $? "$(grep '^E2E DANCE ' "$log")"
+  grep -q '^E2E DANCING me=dance guest=dance$' "$log"; check "D after the cheer, both dance" $? "$(grep '^E2E DANCING' "$log")"
+  grep -q '^E2E BADGE reduce=grid,grid anim=none$' "$log"
+  check "D with reduced motion the aliens keep still and show a heart badge" $? "$(grep '^E2E BADGE ' "$log")"
+  grep -q '^E2E BADGE_OFF full=none$' "$log"; check "D with full motion the badge hides" $? "$(grep '^E2E BADGE_OFF' "$log")"
+  grep -qE '^E2E FANS2 me=idle guest=(cheer|dance)$' "$log"
+  check "D the next song clears the app's flag, and the guest's comes back for it" $? "$(grep '^E2E FANS2' "$log")"
+  grep -q '^fans: "ada" "guest"$' "$OUT/d-join.err"; check "D mosh join sees both members love the song" $? "$(grep '^fans:' "$OUT/d-join.err" | head -3)"
   grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
   python3 -I -c '
 import json, sys
