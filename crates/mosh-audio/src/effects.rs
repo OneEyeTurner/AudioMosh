@@ -14,8 +14,8 @@
 //! - Reverb is Freeverb (Jezar's public domain design): 8 combs and 4 allpasses per channel, its
 //!   delays scaled from 44.1 to 48 kHz. Its tail rings on for up to 2 s after the track ends, and
 //!   fades out over the last 200 ms of that.
-//! - The limiter turns the whole signal down while a peak would pass the ceiling, so a boosted
-//!   loud track gets quieter instead of distorted.
+//! - The limiter turns the whole signal down while a peak would pass the ceiling, so a boosted,
+//!   resampled or stretched loud track gets quieter instead of distorted.
 //!
 //! A chain with every effect off passes audio through bit for bit.
 
@@ -40,8 +40,10 @@ const RESAMPLE_LAG: i64 = SINC.sinc_len as i64 / 2;
 const KEEP: usize = 16_384;
 /// Played input is let go of this many frames at a time.
 const FORGET: usize = 4096;
-/// No sample leaves a chain with bass boost or reverb on louder than this. Speed alone moves
-/// samples and adds no gain, so the limiter stays out of it.
+/// The frames a stretcher has made and not yet played: its output latency, 2880 samples.
+const HELD: usize = 3;
+/// No sample leaves a chain with any effect on louder than this. A resampler's filter and a
+/// stretcher's phases both raise a loud track's peaks, by up to 4 dB.
 const CEILING: f32 = 0.9;
 /// How long the limiter keeps its gain after a peak: longer than one cycle at 40 Hz, so a bass
 /// note does not pump within its cycle.
@@ -335,6 +337,9 @@ enum Kind {
         /// Hundredths of an input frame owed to the next frame, at speeds 960 frames do not
         /// divide evenly.
         carry: u32,
+        /// The input frames each of the last [`HELD`] frames took, oldest first: what the
+        /// stretcher has read past what it plays, at the speeds it read them.
+        held: [usize; HELD],
     },
 }
 
@@ -390,10 +395,16 @@ impl Path {
                 input.fill(at + len as i64, read);
                 input.copy(at, len, scratch);
                 stretch.output_seek(&Frames(scratch), len);
+                debug_assert_eq!(stretch.output_latency(), HELD * FRAME_SAMPLES);
+                // What the seek read past its input latency counts as the frames it holds.
+                let ahead = len - stretch.input_latency();
+                let mut held = [ahead / HELD; HELD];
+                held[HELD - 1] += ahead % HELD;
                 let kind = Kind::Stretched {
                     stretch,
                     pitch,
                     carry: 0,
+                    held,
                 };
                 (kind, at + len as i64)
             }
@@ -411,7 +422,8 @@ impl Path {
         self.way == Way::of(fx)
     }
 
-    /// Takes a new speed and pitch in place: only a stretcher can.
+    /// Takes a new speed and pitch in place: only a stretcher can. The frames it holds keep the
+    /// speed they were read at.
     fn follow(&mut self, fx: Effects) {
         if let Kind::Stretched { stretch, pitch, .. } = &mut self.kind {
             self.speed = fx.speed;
@@ -440,9 +452,8 @@ impl Path {
         let behind = match &self.kind {
             Kind::Direct => 0,
             Kind::Resampled(_) => RESAMPLE_LAG,
-            Kind::Stretched { stretch, .. } => {
-                let out = stretch.output_latency() as f64 * f64::from(rate(self.speed));
-                stretch.input_latency() as i64 + out.round() as i64
+            Kind::Stretched { stretch, held, .. } => {
+                (stretch.input_latency() + held.iter().sum::<usize>()) as i64
             }
         };
         self.cursor - behind
@@ -462,9 +473,16 @@ impl Path {
         match &mut self.kind {
             Kind::Direct => out.copy_from_slice(scratch),
             Kind::Resampled(r) => render_resampled(r, scratch, out),
-            Kind::Stretched { stretch, carry, .. } => {
+            Kind::Stretched {
+                stretch,
+                carry,
+                held,
+                ..
+            } => {
                 *carry = (*carry + FRAME_SAMPLES as u32 * u32::from(self.speed)) % 100;
                 stretch.process(&Frames(scratch), n, &mut FramesMut(out), FRAME_SAMPLES);
+                held.rotate_left(1);
+                held[HELD - 1] = n;
             }
         }
         self.cursor += n as i64;
@@ -546,7 +564,7 @@ impl Chain {
             self.reverb = Some(Reverb::new());
         }
         // The limiter forgets old peaks while nothing it shapes is on.
-        if fx.bass_db == 0 && fx.reverb == 0 {
+        if !limits(fx) {
             self.limiter = Limiter::new();
         }
         self.fx = fx;
@@ -612,12 +630,12 @@ impl Chain {
         out.iter().any(|s| s.abs() >= TAIL_FLOOR)
     }
 
-    /// Bass, reverb and the limiter, in place. Untouched when both are off.
+    /// Bass, reverb and the limiter, in place. Untouched with every effect off.
     fn shape(&mut self, out: &mut [f32]) {
-        let (bass, mix) = (self.fx.bass_db > 0, f32::from(self.fx.reverb) / 100.0);
-        if !bass && mix == 0.0 {
+        if !limits(self.fx) {
             return;
         }
+        let (bass, mix) = (self.fx.bass_db > 0, f32::from(self.fx.reverb) / 100.0);
         let (frames, _) = out.as_chunks_mut::<CHANNELS>();
         for f in frames {
             let (mut l, mut r) = (f[0], f[1]);
@@ -636,6 +654,11 @@ impl Chain {
             (f[0], f[1]) = self.limiter.run(l, r);
         }
     }
+}
+
+/// Whether `fx` can raise a peak, so the limiter runs: any effect but the track as it is.
+fn limits(fx: Effects) -> bool {
+    fx.bass_db > 0 || fx.reverb > 0 || Way::of(fx) != Way::Direct
 }
 
 /// The resample ratio, output over input rate, that plays `speed` percent as fast.
@@ -1121,6 +1144,142 @@ mod tests {
         let after = grab(&mut chain, &mut read, 25);
         let hz = frequency(&after);
         assert!(cents(hz, 659.26).abs() < 10.0, "{hz} Hz");
+    }
+
+    /// 440 Hz, and from 1 s on 660 Hz: a track whose place shows in what plays.
+    fn marked() -> impl FnMut(&mut Vec<f32>) -> usize {
+        source(|t| {
+            let hz = if t < 1.0 { 440.0 } else { 660.0 };
+            (std::f64::consts::TAU * hz * t).sin() as f32 * 0.5
+        })
+    }
+
+    /// When, in seconds, `out` crosses `mid` Hz after its first `after` samples and the frame of
+    /// crossfade that follows them, in 5 ms windows.
+    fn crossing(out: &[f32], after: usize, mid: f64) -> f64 {
+        let w = 240;
+        ((after + FRAME_SAMPLES) / w + 4..out.len() / w - 4)
+            .map(|i| (i, frequency(&out[i * w - 4 * w..i * w + 4 * w])))
+            .find(|&(_, hz)| hz > mid)
+            .map(|(i, _)| i as f64 * w as f64 / RATE)
+            .expect("the change")
+    }
+
+    #[test]
+    fn a_stretch_that_just_changed_speed_hands_over_where_the_track_is() {
+        // A stretcher still plays what it made at the old speed for a few frames after a change,
+        // so a way change right then must start the new way from there, not from where the new
+        // speed would have put it.
+        for (first, then, next) in [
+            (50, apart(200, 0), Effects::NONE),
+            (200, apart(50, 0), Effects::NONE),
+            (50, apart(200, 0), fx(125, 0, 0)),
+            (125, apart(80, 0), fx(100, 0, 0)),
+        ] {
+            let mut read = marked();
+            let mut chain = Chain::new(apart(first, 0));
+            let mut out = grab(&mut chain, &mut read, 20);
+            chain.set(then);
+            out.extend(grab(&mut chain, &mut read, 1));
+            chain.set(next);
+            let after = out.len();
+            out.extend(grab(&mut chain, &mut read, 80));
+            // A stretcher plays what it read three frames before, so the room has heard 21 frames
+            // at the first speed, and the one at the new speed is still inside the stretcher.
+            let played = 21 * FRAME_SAMPLES * usize::from(first) / 100;
+            let rate = f64::from(next.speed) / 100.0;
+            let want = (after as f64 + (RATE - played as f64) / rate) / RATE;
+            let change = crossing(&out, after, 550.0 * rate);
+            assert!(
+                (change - want).abs() < 0.01,
+                "{first} % then {then:?} then {next:?}: the change at {change} s, not {want} s"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stretch_starts_where_a_resampler_or_the_track_was() {
+        for (first, next) in [
+            (fx(200, 0, 0), apart(50, 0)),
+            (fx(50, 0, 0), apart(200, 0)),
+            (Effects::NONE, apart(125, 0)),
+        ] {
+            let mut read = marked();
+            let mut chain = Chain::new(first);
+            let mut out = grab(&mut chain, &mut read, 20);
+            chain.set(next);
+            let after = out.len();
+            out.extend(grab(&mut chain, &mut read, 80));
+            let played = 20 * FRAME_SAMPLES * usize::from(first.speed) / 100;
+            let want =
+                (after as f64 + (RATE - played as f64) * 100.0 / f64::from(next.speed)) / RATE;
+            // The stretcher keeps the pitch, so the tone crosses 550 Hz.
+            let change = crossing(&out, after, 550.0);
+            assert!(
+                (change - want).abs() < 0.01,
+                "{first:?} then {next:?}: the change at {change} s, not {want} s"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stretch_follows_a_new_speed_in_place() {
+        // 2 s of 440 Hz a fifth up, set to 200 % after 20 frames. The room hears three more frames
+        // at 100 %, which the stretcher made before the change: 0.46 s of the track in 23 frames,
+        // then the other 1.54 s at 200 % in 39, so 62 frames.
+        let mut chain = Chain::new(apart(100, 7));
+        let input = tone(440.0, 2.0, 0.5);
+        let mut pieces = input.chunks(2 * 1152);
+        let mut read = |buf: &mut Vec<f32>| match pieces.next() {
+            Some(p) => {
+                buf.extend_from_slice(p);
+                p.len()
+            }
+            None => 0,
+        };
+        let (mut frames, mut frame) = (0, vec![0.0; FRAME_LEN]);
+        while chain.frame(&mut read, &mut frame) {
+            frames += 1;
+            if frames == 20 {
+                chain.set(apart(200, 7));
+            }
+        }
+        let secs = frames as f64 * FRAME_SAMPLES as f64 / RATE;
+        assert!((secs - 1.24).abs() < 0.03, "{secs} s");
+    }
+
+    #[test]
+    fn speed_and_pitch_never_pass_the_ceiling() {
+        // A loud chord with a click every 100 ms, mastered to peak at 0.98: a resampler's filter and a
+        // stretcher's phases both add peak level, and the limiter takes it back under the ceiling.
+        let chord = |t: f64| {
+            let s: f64 = [220.0, 277.18, 329.63, 440.0]
+                .iter()
+                .map(|hz| (std::f64::consts::TAU * hz * t).sin())
+                .sum();
+            let click = if (t * 10.0).fract() < 0.001 { 1.0 } else { 0.0 };
+            (s / 4.0 * 0.7 + click * 0.28) as f32
+        };
+        let mut input: Vec<f32> = (0..(2.0 * RATE) as usize)
+            .flat_map(|i| {
+                let s = chord(i as f64 / RATE);
+                [s, s]
+            })
+            .collect();
+        let loudest = input.iter().fold(0f32, |m, s| m.max(s.abs()));
+        input.iter_mut().for_each(|s| *s *= 0.98 / loudest);
+        for fx in [
+            fx(125, 0, 0),
+            fx(85, 0, 0),
+            apart(125, 0),
+            apart(85, 0),
+            apart(100, 3),
+            apart(100, -3),
+        ] {
+            let out = run(&mut Chain::new(fx), &input);
+            let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
+            assert!(peak <= CEILING, "{fx:?}: peak {peak}");
+        }
     }
 
     #[test]

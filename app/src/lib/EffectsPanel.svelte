@@ -4,7 +4,7 @@
   import { vars } from "./actions";
   import { BASS, NONE, PITCH, PRESETS, REVERB, SPEED, pitchOfSpeed, presetOf, same, semis } from "./effects";
 
-  // The effects of one queued track, for its owner and the host. Presets set all three at once.
+  // The effects of one queued track, for its owner and the host. Presets set them all at once.
   // A slider shows its value while it moves and sends it when it settles, so a drag or a held
   // arrow key is one intent, not one per step.
   let { id, effects, title, panelId, testid }: { id: number; effects: Effects; title: string; panelId: string; testid: string } = $props();
@@ -18,6 +18,8 @@
   let dropTimer: ReturnType<typeof setTimeout> | undefined;
   /** A value waiting out its debounce, for the entry it was set on. */
   let queued: { id: number; effects: Effects } | null = null;
+  /** A drag moved and has not sent its value yet. */
+  let moved = false;
   function flush() {
     const q = queued;
     queued = null;
@@ -25,6 +27,7 @@
     if (q && store.view?.queue.some((e) => e.id === q.id)) void store.intent({ kind: "setEffects", ...q });
   }
   function send(fx: Effects, wait = 0) {
+    moved = false;
     draft = fx;
     // The entry is fixed now: a send that waits out its debounce still goes to this one.
     queued = { id, effects: fx };
@@ -40,6 +43,14 @@
     // A drag keeps its own value until it is let go, even past an earlier send's wait.
     clearTimeout(dropTimer);
     draft = fx;
+    moved = true;
+  }
+  function settle() {
+    // A drag let go where it started fires no change and sends nothing: show the room's value.
+    setTimeout(() => {
+      if (moved) draft = null;
+      moved = false;
+    }, 100);
   }
   // The room took a value: show the room's from now on.
   $effect(() => {
@@ -92,6 +103,8 @@
         use:vars={{ "--fill": fill(shown[s.key], s.range) }}
         oninput={(e) => slide({ ...shown, [s.key]: e.currentTarget.valueAsNumber })}
         onchange={(e) => send({ ...shown, [s.key]: e.currentTarget.valueAsNumber }, 150)}
+        onpointerup={settle}
+        onpointercancel={settle}
       />
       <span class="val num muted" aria-hidden="true">{s.text(shown[s.key])}</span>
     </label>
@@ -112,6 +125,8 @@
       use:vars={{ "--fill": fill(pitchAt, PITCH) }}
       oninput={(e) => slide({ ...shown, pitch: e.currentTarget.valueAsNumber })}
       onchange={(e) => send({ ...shown, pitch: e.currentTarget.valueAsNumber }, 150)}
+      onpointerup={settle}
+      onpointercancel={settle}
     />
     <span class="val num muted" aria-hidden="true">{pitchText}</span>
   </label>
