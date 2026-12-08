@@ -4,8 +4,12 @@ pub mod capture;
 pub mod codec;
 pub mod control;
 pub mod file;
+#[cfg(target_os = "macos")]
+pub mod main_loop;
 pub mod playback;
 pub mod playing;
 pub mod receive;
 mod resample;
 pub mod send;
+#[cfg(target_os = "windows")]
+mod winrt;

@@ -62,7 +62,7 @@ impl Reader for Arc<Fake> {
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         match art {
-            ArtRef::Bytes(b) => Ok(b.clone()),
+            ArtRef::AppleScript(_) => Ok(png()),
             _ => Err(PlayingError::Backend("missing".into())),
         }
     }
@@ -279,7 +279,7 @@ async fn a_share_replaced_with_its_switch_off_says_nothing_more() {
 #[tokio::test(flavor = "multi_thread")]
 async fn art_is_encoded_once_per_track() {
     let (fake, room, w) = setup();
-    fake.play("One", Some(ArtRef::Bytes(png())));
+    fake.play("One", Some(ArtRef::AppleScript("com.apple.Music")));
     w.track(SourceId(1), spotify(), true);
     until(|| room.last().flatten().is_some()).await;
     let art = room.last().flatten().unwrap().art.expect("art");
@@ -291,7 +291,7 @@ async fn art_is_encoded_once_per_track() {
         "kept while the track plays"
     );
     // The same reference for a new track, as Music's is: loaded again.
-    fake.play("Two", Some(ArtRef::Bytes(png())));
+    fake.play("Two", Some(ArtRef::AppleScript("com.apple.Music")));
     until(|| room.titles().len() == 2).await;
     assert_eq!(fake.loads.load(Ordering::SeqCst), 2);
 }
