@@ -84,8 +84,10 @@ doctor() {
   python3 -c 'import numpy' 2>/dev/null; check "python numpy" $?
   if [ -n "$CI_MODE" ]; then
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
-    # D's player. A local run skips D without them.
+    # D's and E's player. A local run skips D and E without them.
     command -v mpv >/dev/null && [ -n "$(mpris_plugin)" ]; check "tool mpv with mpv-mpris" $?
+    # E's timeline chart.
+    python3 -I -c 'import PIL' 2>/dev/null; check "python PIL" $?
     # Defense in depth: even a stream that left the WAV path could only reach the null sink.
     timeout 10 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = "mosh-null"'
     check "default sink is the null sink mosh-null" $?
@@ -370,23 +372,6 @@ media_sink() {
   [ -n "$MPV_DIR" ] || MPV_DIR=$(mktemp -d /tmp/mosh-mpv.XXXXXX) || return 1
 }
 
-# mpv_pos <ipc socket>: prints mpv's position in its playlist, counted from 0.
-mpv_pos() {
-  python3 -I -c '
-import json, socket, sys
-s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])
-s.sendall(b"{\"command\": [\"get_property\", \"playlist-pos\"]}\n")
-buf = b""
-while True:
-    got = s.recv(4096)
-    if not got:
-        sys.exit(1)
-    buf += got
-    for line in buf.split(b"\n"):
-        if b"\"data\"" in line and b"\"error\":\"success\"" in line:
-            print(json.loads(line)["data"]); sys.exit(0)' "$1"
-}
-
 # Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
 # "Show what's playing" on and puts it on stage; `mosh join` prints the songs it hears. When the app
 # shows the first song, mpv moves to the second. Then the app turns the switch off.
@@ -444,11 +429,17 @@ s.sendall(b"{\"command\": [\"playlist-next\"]}\n")' "$ipc"
 }
 
 # Run E: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
-# lets every member press its keys. `mosh join` hears the first song, then presses Next from its
-# stdin, and mpv's own MPRIS player moves to the second track.
+# lets every member press its keys. `mosh join` hears the first song, then presses.py presses
+# Next, Previous and Play/Pause twice through its stdin, times each until mpv's own state changes,
+# and draws the timeline for the gallery.
 run_cli_presses_next() {
   media_sink E || return
   local sink=$MEDIA_SINK
+  # The timeline needs PIL. CI's doctor requires it, so only a local run skips.
+  if ! python3 -I -c 'import PIL' 2>/dev/null; then
+    say "--- E: skipped, it needs Python's PIL for the timeline"
+    return
+  fi
   say "--- E: mosh shares mpv and lets the room press, mosh join presses Next and mpv skips"
   [ -s "$OUT/d-media/2/track.flac" ] || media_fixture "$OUT/d-media"
   [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "E media fixture and $sink" $?
@@ -472,27 +463,31 @@ run_cli_presses_next() {
     --relays disabled --duration 60
   local peer=$LAUNCHED
   printf '%s\n' "$(<"$SECRET/e.ticket")" >&"$keys"
-  local heard=1 tries=0
+  local heard=1 line
   wait_for 60 grep -q '^playing on 0:0: "Night Drive"' "$OUT/e-join.err" && heard=0
   check "E mosh join hears mpv's first song" "$heard"
+  : >"$OUT/e-presses.txt"
   if [ "$heard" = 0 ]; then
-    # The sharer tells the room which keys mpv offers a moment after it shares, so a press that
-    # comes first is refused as unsupported. Press again until the room answers Done.
-    while [ "$tries" -lt 8 ] && ! grep -q '^pressed Next on 0:0: Done' "$OUT/e-join.err"; do
-      echo next >&"$keys"; tries=$((tries + 1))
-      wait_for 3 grep -q '^pressed Next on 0:0: Done' "$OUT/e-join.err" || sleep 1
-    done
+    python3 -I "$HERE/presses.py" "$ipc" "$SECRET/e-keys" "$OUT/e-join.err" "$OUT/e-timeline.png" \
+      >"$OUT/e-presses.txt" 2>&1
   fi
-  grep -q '^pressed Next on 0:0: Done' "$OUT/e-join.err"
-  check "E the room answers mosh join's Next with Done" $? "$(grep -c '^pressed Next' "$OUT/e-join.err") presses"
-  wait_for 20 grep -q '^playing on 0:0: "Second Wind"' "$OUT/e-join.err"
+  # Each line: the key, the room's answer, the delay until mpv changed, and what changed.
+  line=$(sed -n 1p "$OUT/e-presses.txt"); grep -qE '^next Done [0-9]+ ms playlist-pos=1$' <<<"$line"
+  check "E Next moves mpv to its second track" $? "$line"
+  line=$(sed -n 2p "$OUT/e-presses.txt"); grep -qE '^previous Done [0-9]+ ms playlist-pos=0$' <<<"$line"
+  check "E Previous moves mpv back to its first track" $? "$line"
+  line=$(sed -n 3p "$OUT/e-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=true$' <<<"$line"
+  check "E Play/Pause pauses mpv" $? "$line"
+  line=$(sed -n 4p "$OUT/e-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=false$' <<<"$line"
+  check "E Play/Pause plays mpv again" $? "$line"
+  grep -q '^playing on 0:0: "Second Wind"' "$OUT/e-join.err"
   check "E mosh join hears mpv's second song" $?
-  local pos; pos=$(mpv_pos "$ipc" 2>/dev/null)
-  [ "$pos" = 1 ]; check "E mpv moved to its second track" $? "playlist-pos ${pos:-unknown}"
+  identify "$OUT/e-timeline.png" >/dev/null 2>&1; check "E timeline chart" $? "target/verify/e-timeline.png"
   exec {keys}>&-
   kill "$peer" "$host" "$player" 2>/dev/null; wait "$peer" "$host" "$player" 2>/dev/null
-  grep -q '^pressed Next on 0:0: Done' "$OUT/e-host.err"
-  check "E the answer goes to the presser alone" $((1 - $?))
+  # The host neither pressed nor hears any answer: each goes to the presser alone.
+  grep -q '^pressed ' "$OUT/e-host.err"
+  check "E the answers go to the presser alone" $((1 - $?))
 }
 
 mode=${1:-run}

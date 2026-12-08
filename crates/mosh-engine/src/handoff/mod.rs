@@ -49,6 +49,9 @@ const CAN_EVERY: Duration = Duration::from_secs(3);
 /// A press that has not run by then, behind a slow pause, is answered `NoAnswer`. Under the host's
 /// own 8 s, so the answer still reaches the member.
 const PRESS_WAIT: Duration = Duration::from_secs(7);
+/// A press that waited this long behind earlier ones is dropped, answered `NoAnswer`: run later,
+/// it would come after the host told the member it got no answer.
+const PRESS_STALE: Duration = Duration::from_secs(2);
 
 /// Tells the room what a share's player can do: `Room::update_remote`, or a recorder in tests.
 /// An error means the room did not hear it, and the share says it again at its next read.
@@ -359,6 +362,9 @@ pub async fn serve(mut presses: Presses, handoff: Arc<Handoff>) {
 
 /// Whether this member runs press `p`: see [`serve`].
 fn may_run(room: &Room, p: &Press) -> Result<(), MediaResult> {
+    if p.received.elapsed() > PRESS_STALE {
+        return Err(MediaResult::NoAnswer);
+    }
     if p.source == SourceId::QUEUE {
         return Err(MediaResult::NotOnStage);
     }
@@ -449,6 +455,10 @@ async fn run(mut r: Run) {
         }
         // A press goes first: the machine knows the stage as of now, and runs it only on stage.
         if let Some((action, reply)) = pressed.take() {
+            // Whoever waited for it gave up: it must not run after its answer.
+            if reply.is_closed() {
+                continue;
+            }
             let result = match h.press(action) {
                 Ok(run) => {
                     let (outcome, result) = act_press(run, &r, &mut holding).await;
@@ -531,15 +541,17 @@ async fn act_press(run: Action, r: &Run, holding: &mut Holding) -> (Outcome, Med
     (outcome, result)
 }
 
-/// Presses the key on the share's player, on a blocking thread with the usual time limit.
+/// Presses the key on the share's player, on a blocking thread, and waits for it however long it
+/// takes, as a pause does: given up on, a press that landed late could run beside the next press
+/// or after the hand-off paused the player. The caller stops waiting after [`PRESS_WAIT`].
 async fn press_key(action: MediaAction, r: &Run) -> (Outcome, MediaResult) {
     let (c, target) = (r.control.clone(), r.target.clone());
-    match blocking(move || c.press(&target, action)).await {
+    match to_the_end(move || c.press(&target, action)).await {
         Some(Ok(PressResult::Done)) => (Outcome::Done, MediaResult::Done),
         Some(Ok(PressResult::NoPlayer)) => (Outcome::Nothing, MediaResult::NoPlayer),
         Some(Ok(PressResult::Refused)) => (Outcome::Failed, MediaResult::Refused),
         Some(Err(ControlError::Unsupported)) => (Outcome::Failed, MediaResult::Unsupported),
-        // Timed out, panicked, or the session bus is gone.
+        // Panicked, or the session bus is gone.
         _ => (Outcome::Failed, MediaResult::NoAnswer),
     }
 }
@@ -560,7 +572,8 @@ async fn watch_can(
         }
         let (c, t) = (control.clone(), target.clone());
         match blocking(move || c.can(&t)).await {
-            Some(Ok(can)) if told != Some(can) => {
+            // A share that ended meanwhile says nothing: its source may be a new share's now.
+            Some(Ok(can)) if told != Some(can) && !ctl.borrow().ended => {
                 if announce(source, can).is_ok() {
                     told = Some(can);
                 }

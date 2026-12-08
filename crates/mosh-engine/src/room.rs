@@ -18,7 +18,7 @@ use iroh::endpoint::Connection;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
 use mosh_core::playing::{self, Playing, Shown};
-use mosh_core::remote::{MediaAction, MediaResult, Remote};
+use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
     Intent, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
@@ -243,6 +243,8 @@ pub struct Press {
     pub from: MemberIdx,
     pub source: SourceId,
     pub action: MediaAction,
+    /// When this member got it, so one that waited too long is dropped rather than run late.
+    pub received: std::time::Instant,
 }
 
 /// The presses on this member's shares, from [`Room::take_presses`].
@@ -263,7 +265,7 @@ impl Presses {
     }
 
     /// Answers press `id` through the current host. A host that changed since drops it, and the
-    /// member who pressed hears `NoAnswer` from its own side.
+    /// member who pressed hears nothing: its stage bar stops waiting on its own.
     pub fn answer(&self, id: u32, result: MediaResult) {
         if let Some(room) = self.room.upgrade() {
             room.answer(id, result);
@@ -650,8 +652,10 @@ impl Room {
 
     /// Presses a media key on the stage stream `key`, the live share the caller sees on stage.
     /// The host checks it and passes it to the sharer only, whose player does it. The answer
-    /// comes as [`RoomEvent::Pressed`], from the host or the sharer, or `NoAnswer` after 8 s. Errs,
-    /// with nothing sent, when the command queue is full or the room is between hosts.
+    /// comes from the host as [`RoomEvent::Pressed`]: its refusal, the sharer's answer, or
+    /// `NoAnswer` when the sharer does not answer within 8 s. A press in flight when the host
+    /// changes gets no answer. Errs, with nothing sent, when the command queue is full or the
+    /// room is between hosts.
     pub fn press(&self, key: StreamKey, action: MediaAction) -> Result<(), &'static str> {
         let me = self.me();
         match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
@@ -722,8 +726,14 @@ impl Room {
                 });
             }
             Link::Guest { cmd, .. } => {
-                // A full queue drops it; a reconnect restates the source as it stands.
-                let _ = cmd.try_send(GuestMsg::Intent(intent));
+                // A full queue drops it, so the change is taken back, and a later call makes it
+                // again. A reconnect restates the source as it stands.
+                if cmd.try_send(GuestMsg::Intent(intent)).is_err() {
+                    if let Some(info) = replay.sources.get_mut(&source) {
+                        info.remote = before;
+                    }
+                    return Err("the room is busy");
+                }
             }
             Link::Down => {}
         }
@@ -1115,7 +1125,7 @@ impl Driver {
             local_rx,
             events: self.events.clone(),
             presses: self.presses.clone(),
-            desk: Default::default(),
+            desk: Desk::new(rand::random()),
             shared: self.shared.clone(),
             started,
             next_session: LOCAL_SESSION,

@@ -351,7 +351,8 @@ impl Task<'_> {
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     // Full, it is dropped, and the host answers `NoAnswer` when it gives up.
                     Ok(Some(HostMsg::Press { id, from, source, action })) => {
-                        let _ = presses.try_send(Press { id, from, source, action });
+                        let received = std::time::Instant::now();
+                        let _ = presses.try_send(Press { id, from, source, action, received });
                     }
                     Ok(Some(HostMsg::Answer { key, action, result })) => {
                         let _ = events.try_send(RoomEvent::Pressed { key, action, result });

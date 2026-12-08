@@ -233,8 +233,10 @@ async fn a_press_off_stage_is_refused_and_a_forged_answer_reaches_no_one() {
         assert_eq!(answer, MediaResult::NotOnStage);
     }
 
-    // A guest that is not the sharer answers press 0, as if the host had passed it one. The
-    // answer goes nowhere: the host passed cy no press.
+    // A guest that is not the sharer answers a press the host never passed it. The answer goes
+    // nowhere and breaks nothing. Whether a forged answer to a live press id reaches anyone is
+    // the core's `an_answer_reaches_only_the_member_who_pressed_and_only_from_the_sharer` test,
+    // which can pick the id.
     bo.press(k, MediaAction::Next).unwrap();
     cy.send_msg(&GuestMsg::Answer(0, MediaResult::Refused))
         .await;

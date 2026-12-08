@@ -486,6 +486,7 @@ impl Actor {
                 from: f.from,
                 source: f.source,
                 action: f.action,
+                received: Instant::now(),
             };
             self.presses.try_send(press).is_ok()
         } else {
@@ -916,6 +917,10 @@ impl Actor {
                         action,
                         result,
                     }),
+                }
+                // A press that a full table pushed out hears so now.
+                for a in self.desk.expire(&self.state, now_ms) {
+                    self.tell_presser(a);
                 }
             }
             HostCmd::Answer {

@@ -131,13 +131,15 @@ pub fn check(bus: &impl Bus, paused: &mut Paused) -> bool {
 }
 
 /// The player of `players` a media key goes to: the first by bus name that plays, else the first
-/// that is paused, else the first that is stopped. A player that does not say is skipped. So a
-/// share whose app runs two players, such as two browser tabs, presses the one the room hears.
+/// that is paused, else the first that is stopped. A player that does not say is skipped, and so
+/// is a name another connection took over since the share matched it. So a share whose app runs
+/// two players, such as two browser tabs, presses the one the room hears.
 pub fn pick<'p>(bus: &impl Bus, players: &[&'p PlayerInfo]) -> Option<(&'p PlayerInfo, Status)> {
     let mut players = players.to_vec();
     players.sort_by(|a, b| a.name.cmp(&b.name));
     let told: Vec<(&PlayerInfo, Status)> = players
         .into_iter()
+        .filter(|p| still_owned(bus, &p.name, &p.owner))
         .filter_map(|p| Some((p, bus.status(&p.name)?)))
         .collect();
     [Status::Playing, Status::Paused, Status::Stopped]
@@ -567,6 +569,8 @@ mod tests {
             calls: RefCell<Vec<String>>,
             /// What every call returns.
             answer: Option<fn() -> ControlError>,
+            /// Names whose owner changed since the share matched them.
+            taken: Vec<String>,
         }
 
         impl Keys {
@@ -583,7 +587,12 @@ mod tests {
                 unreachable!("the caller matches players")
             }
             fn owner(&self, name: &str) -> Option<String> {
-                Some(format!(":{name}"))
+                let taken = self.taken.iter().any(|t| t == name);
+                Some(if taken {
+                    ":other".into()
+                } else {
+                    format!(":{name}")
+                })
             }
             fn status(&self, name: &str) -> Option<Status> {
                 self.status.get(name).copied()
@@ -608,6 +617,29 @@ mod tests {
         }
 
         const ALL: [&str; 4] = ["CanGoNext", "CanGoPrevious", "CanPause", "CanPlay"];
+
+        #[test]
+        fn a_name_another_process_took_since_the_match_gets_no_key() {
+            // "a" plays, but its name now belongs to another connection than the one matched.
+            let mut bus = Keys::default().player("a", Status::Playing, &ALL).player(
+                "b",
+                Status::Paused,
+                &ALL,
+            );
+            bus.taken.push("a".into());
+            let (a, b) = (info("a"), info("b"));
+            assert_eq!(
+                press(&bus, &[&a, &b], MediaAction::Next).unwrap(),
+                PressResult::Done
+            );
+            assert_eq!(*bus.calls.borrow(), ["Next b"]);
+            bus.taken.push("b".into());
+            assert_eq!(
+                press(&bus, &[&a, &b], MediaAction::Next).unwrap(),
+                PressResult::NoPlayer
+            );
+            assert_eq!(can(&bus, &[&a, &b]), Can::default());
+        }
 
         #[test]
         fn a_key_goes_to_the_shares_player_that_plays_and_to_no_other() {

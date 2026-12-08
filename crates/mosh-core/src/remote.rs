@@ -26,7 +26,8 @@ pub const PRESS_EVERY_MS: u64 = 2_000;
 pub const SHARE_GAP_MS: u64 = 1_000;
 /// A press the sharer has not answered by then gets [`MediaResult::NoAnswer`].
 pub const PRESS_TIMEOUT_MS: u64 = 8_000;
-/// Presses the host waits on at once. One more drops the oldest, whose member times out.
+/// Presses the host waits on at once. One more drops the oldest, answered
+/// [`MediaResult::NoAnswer`] by the next [`Desk::expire`].
 pub const MAX_PENDING: usize = 32;
 /// Rate limits the host keeps before it forgets those that refilled.
 const MAX_LIMITS: usize = 64;
@@ -161,12 +162,15 @@ struct Pending {
 }
 
 /// The host's side of room control: permission, rate limits, and the presses that wait for their
-/// answer. One per host; a new host starts with an empty one, and a press in flight then times
-/// out on the member's side.
+/// answer. One per host. A new host starts with an empty one, so a press in flight when the host
+/// changes gets no answer at all: whatever shows it as waiting gives up after
+/// [`PRESS_TIMEOUT_MS`] on its own.
 #[derive(Debug, Default)]
 pub struct Desk {
     next_id: u32,
     pending: VecDeque<Pending>,
+    /// Pushed out by a full table, to answer `NoAnswer` at the next [`Desk::expire`].
+    dropped: Vec<Pending>,
     /// Each member's limit, by key, so a member that leaves and joins again keeps it: the time
     /// its burst is back to full plus [`PRESS_EVERY_MS`] (a GCRA).
     limits: BTreeMap<PeerId, u64>,
@@ -175,6 +179,15 @@ pub struct Desk {
 }
 
 impl Desk {
+    /// A desk whose press ids start at `first_id`. Each host draws it at random, so an answer
+    /// the sharer meant for the last host's press cannot match one of this host's.
+    pub fn new(first_id: u32) -> Desk {
+        Desk {
+            next_id: first_id,
+            ..Desk::default()
+        }
+    }
+
     /// Checks `from`'s press and, when it passes, notes it and says where it goes. Every press
     /// counts against its sender's limit, refused or not.
     pub fn press(
@@ -205,7 +218,7 @@ impl Desk {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         if self.pending.len() >= MAX_PENDING {
-            self.pending.pop_front();
+            self.dropped.extend(self.pending.pop_front());
         }
         self.pending.push_back(Pending {
             id,
@@ -252,16 +265,19 @@ impl Desk {
         })
     }
 
-    /// The presses whose sharer did not answer in time, answered `NoAnswer`, for members still in
-    /// the room.
+    /// The presses whose sharer did not answer in time, and those a full table pushed out,
+    /// answered `NoAnswer`, for members still in the room.
     pub fn expire(&mut self, state: &RoomState, now_ms: u64) -> Vec<Answered> {
         let mut out = Vec::new();
+        let mut gone = std::mem::take(&mut self.dropped);
         while self
             .pending
             .front()
             .is_some_and(|p| now_ms >= p.at_ms.saturating_add(PRESS_TIMEOUT_MS))
         {
-            let p = self.pending.pop_front().expect("checked above");
+            gone.extend(self.pending.pop_front());
+        }
+        for p in gone {
             if state.members.get(&p.from).map(|m| m.peer) == Some(p.from_peer) {
                 out.push(Answered {
                     to: p.from,
@@ -612,5 +628,25 @@ mod tests {
             assert!(desk.pending.len() <= MAX_PENDING);
         }
         assert_eq!(desk.pending.front().map(|p| p.id), Some(3));
+        // The three pushed out hear NoAnswer at once, not after the timeout.
+        let gone = desk.expire(&s, 0);
+        assert_eq!(gone.len(), 3);
+        assert!(
+            gone.iter()
+                .all(|a| a.to == MemberIdx(0) && a.result == MediaResult::NoAnswer)
+        );
+        assert!(desk.expire(&s, 0).is_empty());
+    }
+
+    #[test]
+    fn each_host_counts_its_presses_from_its_own_start() {
+        let s = room(true);
+        let mut desk = Desk::new(u32::MAX);
+        let first = desk.press(&s, MemberIdx(0), key(1, 0), MediaAction::Next, 0);
+        let second = desk.press(&s, MemberIdx(0), key(1, 0), MediaAction::Next, SHARE_GAP_MS);
+        assert_eq!(first.unwrap().id, u32::MAX);
+        assert_eq!(second.unwrap().id, 0, "wraps");
+        // An answer to an id this desk never gave reaches no one.
+        assert_eq!(desk.answer(&s, MemberIdx(1), 7, MediaResult::Done), None);
     }
 }

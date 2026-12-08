@@ -125,3 +125,54 @@ pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
 pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
     mute::unmute(&Pw, muted, std::process::id())
 }
+
+#[cfg(test)]
+mod live {
+    use super::*;
+    use crate::capture::{AppMatch, discord_share_active};
+    use crate::control::MediaAction;
+
+    /// Presses Next on the player of the app `MOSH_TEST_PLAYER` names, as a share of that app
+    /// would, and checks that its song changes. It never starts sound: it refuses while a Discord
+    /// share with audio is live and unless the player plays already, so the player only moves to
+    /// its next track where it plays. With the player playing a list:
+    /// `MOSH_TEST_PLAYER=spotify cargo test -p mosh-audio --lib control::linux::live -- --ignored --nocapture`
+    #[test]
+    #[ignore = "presses Next on this machine's real player"]
+    fn live_presses_next_on_the_shared_player() {
+        assert!(
+            !discord_share_active(),
+            "a Discord share with audio is live, or PipeWire cannot be read"
+        );
+        let name = std::env::var("MOSH_TEST_PLAYER")
+            .expect("set MOSH_TEST_PLAYER to the player app's name, such as spotify");
+        let target = Target::Apps(vec![AppMatch::Name(name)]);
+        let bus = ZBus::session().expect("the session bus");
+        let all = bus.players().expect("the players on the bus");
+        let ours = matched(&all, &target).expect("the share's players");
+        let (_, status) = mpris::pick(&bus, &ours).expect("no player of that app answers");
+        assert_eq!(
+            status,
+            mpris::Status::Playing,
+            "start the player first: this test never starts sound"
+        );
+        let offers = can(&target).expect("read what the player offers");
+        eprintln!("the player offers {offers:?}");
+        assert!(offers.next, "the player offers no Next");
+        let title = || {
+            crate::playing::read(&target)
+                .ok()
+                .flatten()
+                .map(|f| f.title)
+        };
+        let before = title();
+        let pressed = press(&target, MediaAction::Next).expect("press Next");
+        assert_eq!(pressed, PressResult::Done);
+        let changed = (0..20).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            title() != before
+        });
+        eprintln!("{before:?} -> {:?}", title());
+        assert!(changed, "the song did not change");
+    }
+}

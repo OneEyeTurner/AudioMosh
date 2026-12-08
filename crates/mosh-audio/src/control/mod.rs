@@ -168,38 +168,3 @@ pub fn can(target: &Target) -> Result<Can, ControlError> {
 pub fn press(target: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
     sys::press(target, action)
 }
-
-#[cfg(test)]
-mod live {
-    use super::*;
-
-    /// Presses Next on the player of the app `MOSH_TEST_PLAYER` names, as a share of that app
-    /// would, and checks that its song changes. It plays no sound of its own: the player moves to
-    /// its next track and plays on where it played. With the player open and playing a list:
-    /// `MOSH_TEST_PLAYER=spotify cargo test -p mosh-audio --lib control::live -- --ignored --nocapture`
-    #[test]
-    #[ignore = "presses Next on this machine's real player"]
-    fn live_presses_next_on_the_shared_player() {
-        let name = std::env::var("MOSH_TEST_PLAYER")
-            .expect("set MOSH_TEST_PLAYER to the player app's name, such as spotify");
-        let target = Target::Apps(vec![AppMatch::Name(name)]);
-        let offers = can(&target).expect("read what the player offers");
-        eprintln!("the player offers {offers:?}");
-        assert!(offers.next, "the player offers no Next");
-        let title = || {
-            crate::playing::read(&target)
-                .ok()
-                .flatten()
-                .map(|f| f.title)
-        };
-        let before = title();
-        let pressed = press(&target, MediaAction::Next).expect("press Next");
-        assert_eq!(pressed, PressResult::Done);
-        let changed = (0..20).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            title() != before
-        });
-        eprintln!("{before:?} -> {:?}", title());
-        assert!(changed, "the song did not change");
-    }
-}

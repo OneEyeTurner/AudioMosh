@@ -83,6 +83,7 @@ SHOTS=(
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
+  "E e-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.

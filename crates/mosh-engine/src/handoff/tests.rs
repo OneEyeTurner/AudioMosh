@@ -592,6 +592,7 @@ async fn the_sharer_runs_a_guests_press_only_while_it_lets_guests_in_whatever_th
         from: MemberIdx(from),
         source: SourceId(source),
         action: MediaAction::Next,
+        received: std::time::Instant::now(),
     };
     let me = room.me().0;
     assert_eq!(may_run(&room, &press(9, 0)), Err(MediaResult::NotAllowed));
@@ -610,5 +611,9 @@ async fn the_sharer_runs_a_guests_press_only_while_it_lets_guests_in_whatever_th
     assert_eq!(may_run(&room, &press(9, 0)), Ok(()));
     assert!(room.update_remote(SourceId::QUEUE, |_| {}).is_err());
     assert!(room.update_remote(SourceId(3), |_| {}).is_err());
+    // A press that waited behind earlier ones is not run late.
+    let mut old = press(me, 0);
+    old.received -= PRESS_STALE + std::time::Duration::from_millis(10);
+    assert_eq!(may_run(&room, &old), Err(MediaResult::NoAnswer));
     room.leave().await;
 }
