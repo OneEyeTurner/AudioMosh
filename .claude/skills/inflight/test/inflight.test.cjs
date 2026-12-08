@@ -1064,6 +1064,12 @@ test("claims: two open PRs on one resource print a CLASH; a repeat, a closed PR 
   assert.doesNotMatch(claimsText(["claim: audiomosh/15 until #81", "release: audiomosh/15", "claim: audiomosh/15 until #105"]), /CLASH/);
   // The holder line stays: the latest claim wins.
   assert.match(claimsText(["claim: audiomosh/15 until #81", "claim: audiomosh/15 until #105"]), /audiomosh\/15 until #105/);
+  // #91 on 2026-12-08: both claimed 15, then #105 moved to 16. A PR's later ALPN claim replaces its earlier one.
+  const moved = claimsText(["claim: audiomosh/15 until #105", "claim: audiomosh/15 until #81", "claim: audiomosh/16 until #105"]);
+  assert.doesNotMatch(moved, /CLASH/);
+  assert.match(moved, /\n {2}audiomosh\/15 until #81\n {2}audiomosh\/16 until #105\n/);
+  // Any other resource is not replaced by a claim on a second one.
+  assert.match(claimsText(["claim: room.rs until #105", "claim: room.rs until #81", "claim: wire.rs until #105"]), /CLASH: room\.rs is claimed by #81, #105/);
 });
 
 const ownMe = (extra = {}) => ({ branch: "mine", files: ["c.rs"], base: "a".repeat(40), pushed: ["b5"], ...extra });

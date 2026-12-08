@@ -47,7 +47,7 @@ The lowest-numbered open issue titled `In-flight work`, opened by an owner, memb
 - `release: <resource>` gives it up.
 - `ask #<PR>: <question>` asks the session that owns that PR.
 
-The latest line per resource wins. A claim whose PR is closed is stale. When two open PRs claim one resource since its last release, the report prints a `CLASH` line naming both. Those PRs settle it on the issue: one releases, or one moves to another resource.
+The latest line per resource wins. A claim whose PR is closed is stale. When two open PRs claim one resource since its last release, the report prints a `CLASH` line naming both. Those PRs settle it on the issue: one posts `release: <resource>`. For an ALPN number, one can claim another number instead: a PR's later `audiomosh/N` claim replaces its earlier one.
 
 ## Notes
 

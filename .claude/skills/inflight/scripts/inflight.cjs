@@ -344,16 +344,21 @@ function analyze(board) {
   const others = prs.filter((p) => p.number !== mine);
   const openNums = new Set(prs.map((p) => p.number));
 
+  const byTime = [...board.claims].sort((a, b) => a.at - b.at || a.id - b.id);
+  // A PR's wire takes one ALPN number: its later claim on another number replaces its earlier one.
+  const isAlpn = (r) => /^audiomosh\/\d{1,6}$/.test(r);
+  const superseded = (e, i) =>
+    isAlpn(e.resource) && byTime.some((x, j) => j > i && x.kind === "claim" && x.pr === e.pr && x.resource !== e.resource && isAlpn(x.resource));
   const latest = new Map();
-  for (const e of [...board.claims].sort((a, b) => a.at - b.at || a.id - b.id)) latest.set(e.resource, e);
-  const held = [...latest.values()].filter((e) => e.kind === "claim");
+  byTime.forEach((e, i) => latest.set(e.resource, { e, i }));
+  const held = [...latest.values()].filter(({ e, i }) => e.kind === "claim" && !superseded(e, i)).map(({ e }) => e);
   const claims = { open: held.filter((e) => openNums.has(e.pr)), stale: held.filter((e) => !openNums.has(e.pr)), clashes: [] };
   // Two open PRs claiming one resource since its last release: the holder line shows only the latest.
   const byResource = new Map();
-  for (const e of [...board.claims].sort((a, b) => a.at - b.at || a.id - b.id)) {
+  byTime.forEach((e, i) => {
     if (e.kind === "release") byResource.set(e.resource, []);
-    else if (openNums.has(e.pr)) byResource.set(e.resource, [...(byResource.get(e.resource) || []), e.pr]);
-  }
+    else if (openNums.has(e.pr) && !superseded(e, i)) byResource.set(e.resource, [...(byResource.get(e.resource) || []), e.pr]);
+  });
   for (const [resource, list] of byResource) {
     const prNums = [...new Set(list)].sort((a, b) => a - b);
     if (prNums.length > 1) claims.clashes.push({ resource, prs: prNums });
