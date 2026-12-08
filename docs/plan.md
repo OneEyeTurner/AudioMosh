@@ -326,3 +326,13 @@ Deferred. Effects (speed, pitch, EQ) wait until friends have used the app.
 - [x] Unit: the board paces flips, the wire refuses a paused byte other than 0 or 1, every OS's pick prefers a playing player and keeps what shows beside a late one, the Linux reader against fake MPRIS players (paused, playing again, stopped, no track, a paused shared player against an unshared playing one), the watcher says each flip once with the same art, the app keeps the art across a flip, and loopback tests for the flag reaching every member and the pacing.
 - [x] Live: journey D pauses mpv and screenshots the stage card and the share row with the paused song, then plays it again.
 - [x] Perf: n/a.
+
+## P28: one app, with Get dev builds
+
+- [x] Depends on: P14 (updates), the move notice in AudioMosh Dev's last builds, the downgrade check, and the owner's ask on 2026-12-08: "lets make it so that the prod and dev versions can be 'the same client' and I just have a checkbox that lets me pick the dev branch for updates and if I uncheck that toggle I can go back to the last stable prod release."
+- [x] Files: `app/src-tauri/{Cargo.toml,tauri.conf.json,capabilities/default.json,src/{update,settings,links,invites,invite_link,e2e,main}.rs}` (`tauri.dev.conf.json` and `MoveNotice.svelte` go), `app/src/lib/{update.ts,updater.svelte.ts,settings.ts,api.ts,UpdateSettings,UpdateBanner,AboutSettings,Lobby,App}.svelte`, `.github/scripts/{channel-version,check-signing,updater-manifest,publish-dev,test-channels}.sh`, `.github/workflows/{bundle,dev,ci}.yml`, `.claude/skills/verify/**`, `ARCHITECTURE.md` (Updates, Distribution, Settings), `docs/releasing.md`, `README.md`.
+- [x] Change: dev builds are AudioMosh itself. `updateChannel` in `settings.json` picks the endpoint at run time: `latest.json` of the newest release, or `update.json` on the `dev` prerelease. A comparator allows an older version only for a dev build going back to stable, never below its base. `dev/latest.json` and AudioMosh Dev's files stay frozen for its old installs.
+- [ ] Result: the owner ticks the box on a stable install, gets a dev build, unticks it and goes back to stable, on Windows, macOS and Linux.
+- [x] Unit: the comparator (dev to stable only, no older stable, no older dev), the endpoint per channel, the settings round trip, the channel's versions, manifests and publish rules (`test-channels.sh`), the checkbox's labels and the switch in `update.test.ts`.
+- [x] Live: journey A screenshots Settings, Updates with the box off and on.
+- [x] Perf: n/a.

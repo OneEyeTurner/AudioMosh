@@ -3,6 +3,7 @@
   import * as api from "./api";
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
+  import { devBuild } from "./update";
   import Icon from "./Icon.svelte";
 
   let confirming = $state(false);
@@ -10,7 +11,7 @@
   let resetBtn = $state<HTMLButtonElement>();
   let cancelBtn = $state<HTMLButtonElement>();
 
-  async function open(page: "releases" | "latest" | "repo") {
+  async function open(page: "releases" | "repo") {
     try {
       await api.openPage(page);
     } catch (e) {
@@ -28,7 +29,11 @@
       resetting = true;
       const ok = await store.resetSettings();
       resetting = false;
-      if (ok) store.toast("Settings are back to their defaults.", "info");
+      if (ok) {
+        store.toast("Settings are back to their defaults.", "info");
+        // The default follows stable releases.
+        updater.switched("stable");
+      }
     }
     confirming = false;
     await tick();
@@ -38,23 +43,21 @@
 
 <dl>
   <dt>App</dt>
-  <dd data-testid="settings-app">{updater.name}</dd>
+  <dd data-testid="settings-app">AudioMosh{#if devBuild(updater.version)} <span class="muted">· dev build</span>{/if}</dd>
   <dt>Version</dt>
   <dd class="num" data-testid="settings-version">{updater.version || "Unknown"}</dd>
   <dt>Channel</dt>
   <dd data-testid="settings-channel">
-    {#if updater.moved}
-      Dev <span class="muted">· no longer updates: dev builds are now a setting in AudioMosh</span>
-    {:else if updater.channel === "dev"}
-      Dev <span class="muted">· follows every change merged to main, and joins rooms only with other dev builds</span>
+    {#if updater.channel === "dev"}
+      Dev builds <span class="muted">· follows every change merged to main</span>
     {:else}
-      Release <span class="muted">· follows published releases</span>
+      Stable <span class="muted">· follows published releases</span>
     {/if}
   </dd>
 </dl>
 
 <div class="actions">
-  <button type="button" class="btn btn-sm" data-testid="settings-releases" onclick={() => void open(updater.moved ? "latest" : "releases")}>
+  <button type="button" class="btn btn-sm" data-testid="settings-releases" onclick={() => void open("releases")}>
     <Icon name="external" size={14} />Releases
   </button>
   <button type="button" class="btn btn-sm" data-testid="settings-repo" onclick={() => void open("repo")}>

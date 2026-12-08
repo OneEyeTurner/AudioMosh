@@ -78,7 +78,8 @@ JOURNEYS=(
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
-  "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
+  "A a-updates-off Settings, Updates: Get dev builds (from main) off, the stable channel"
+  "A a-updates-on Settings, Updates: Get dev builds (from main) on, with how to go back to stable"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"

@@ -2,36 +2,48 @@
 // `updater.svelte.ts` does the I/O and keeps this free of Svelte and Tauri imports, so
 // `node --test` runs the tests in `update.test.ts`. Time is an argument.
 
-/** "prod" follows the newest published release. "dev" is AudioMosh Dev, which follows the
- * rolling `dev` prerelease that each push to `main` replaces. */
-export type Channel = "prod" | "dev";
+/** The `updateChannel` setting. "stable" follows published releases. "dev" follows the rolling
+ * `dev` prerelease that each push to `main` replaces: "Get dev builds (from main)". */
+export type Channel = "stable" | "dev";
 
 /** The first check waits this long after launch, so it never competes with startup. */
 export const FIRST_CHECK_MS = 10_000;
 /** Then the app checks this often while it stays open. Dev builds land many times a day. */
-export const CHECK_EVERY_MS: Record<Channel, number> = { prod: 6 * 60 * 60 * 1000, dev: 5 * 60 * 1000 };
+export const CHECK_EVERY_MS: Record<Channel, number> = { stable: 6 * 60 * 60 * 1000, dev: 5 * 60 * 1000 };
 /** How long a check may take before it counts as failed. */
 export const CHECK_TIMEOUT_MS = 30_000;
 /** How long a download may take. An AppImage is about 100 MB, so this allows about 60 KB/s. */
 export const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
-export function productName(c: Channel): string {
-  return c === "dev" ? "AudioMosh Dev" : "AudioMosh";
+/** The checkbox in Settings, Updates, and what it says under it. */
+export const DEV_LABEL = "Get dev builds (from main)";
+export const DEV_HELP = "Dev builds may not join rooms of friends on stable.";
+export const DEV_OFF_HELP = "Turn this off to go back to the latest stable release.";
+
+/** The setting the checkbox saves. */
+export function channelFor(checked: boolean): { updateChannel: Channel } {
+  return { updateChannel: checked ? "dev" : "stable" };
 }
 
-/** What AudioMosh Dev tells its testers once it stops updating: dev builds are a setting in
- * AudioMosh now. `seen` is the notice's flag in localStorage. AudioMosh 0.3.0 and older have no
- * such setting yet, so the notice says it arrives with the next update. */
-export const MOVED = {
-  title: "AudioMosh Dev is now a setting in AudioMosh.",
-  steps: "Install AudioMosh, then turn on Get dev builds in Settings, Updates. If you don't see it yet, it comes with AudioMosh's next update.",
-  stays: "This app no longer updates. Its settings and identity stay here and don't carry over to AudioMosh.",
-  seenKey: "mosh.devMovedSeen",
-} as const;
+/** Whether `version` is a dev build: `X.Y.Z-dev.N`, or any prerelease. */
+export function devBuild(version: string): boolean {
+  return /^\d+\.\d+\.\d+-/.test(version);
+}
 
-/** Whether the move notice shows: only in AudioMosh Dev, until the tester closes it once. */
-export function showMoveNotice(moved: boolean, seen: string | null): boolean {
-  return moved && seen !== "1";
+/** Whether the checkbox waits: during a download or an install the user started, which the
+ * switch would not stop. A background download stops, so it does not hold the box. */
+export function channelLocked(s: UpdateState): boolean {
+  const p = s.phase;
+  return p.kind === "installing" || (p.kind === "downloading" && !p.background);
+}
+
+/** The user turned dev builds on or off, and the setting saved. An update of the other channel
+ * goes, with Later, the last check's result and a check or background download still running,
+ * except one the user is already downloading or installing. The updater checks again at once
+ * and ignores what the old check finds. */
+export function switchChannel(s: UpdateState): UpdateState {
+  if (channelLocked(s)) return { ...s, dismissed: null, last: null };
+  return { ...s, phase: { kind: "none" }, checking: null, dismissed: null, last: null };
 }
 
 export type UpdatePhase =
@@ -39,11 +51,11 @@ export type UpdatePhase =
   | { kind: "none" }
   /** An update waits for the user. `downloaded` means it is downloaded and verified, so the button
    * only installs it. `error` says why the last attempt failed, if one did. */
-  | { kind: "ready"; version: string; downloaded: boolean; error: string }
+  | { kind: "ready"; version: string; downloaded: boolean; error: string; toStable: boolean }
   /** A `background` download shows nothing. Dev builds download before they ask. */
-  | { kind: "downloading"; version: string; background: boolean; received: number; total: number | null }
+  | { kind: "downloading"; version: string; background: boolean; received: number; total: number | null; toStable: boolean }
   /** Downloaded and verified: leaving the room, installing and restarting. */
-  | { kind: "installing"; version: string };
+  | { kind: "installing"; version: string; toStable: boolean };
 
 export interface UpdateState {
   phase: UpdatePhase;
@@ -119,20 +131,20 @@ export function done(s: UpdateState): UpdateState {
   return s.checking ? { ...s, checking: null } : s;
 }
 
-/** A check found `version`, newer than the running app. With `background`, the app downloads it
- * before it shows anything. A download or an install under way keeps its update, so then the
- * result is dropped. A manual check brings back a version put off with Later, because the user
- * asked. */
-export function found(s: UpdateState, version: string, background: boolean, now: number): UpdateState {
+/** A check found `version`, which the running app may install: newer, or with `toStable` the
+ * stable release a dev build goes back to. With `background`, the app downloads it before it
+ * shows anything. A download or an install under way keeps its update, so then the result is
+ * dropped. A manual check brings back a version put off with Later, because the user asked. */
+export function found(s: UpdateState, version: string, background: boolean, now: number, toStable = false): UpdateState {
   if (!mayCheck(s)) return s;
   const dismissed = s.checking === "manual" ? null : s.dismissed;
   const t = { ...s, dismissed, last: { kind: "found", version, at: now } as const };
   if (version === dismissed) return t;
   if (s.phase.kind === "ready" && s.phase.version === version) return t;
   if (background) {
-    return { ...t, phase: { kind: "downloading", version, background, received: 0, total: null } };
+    return { ...t, phase: { kind: "downloading", version, background, received: 0, total: null, toStable } };
   }
-  return { ...t, phase: { kind: "ready", version, downloaded: false, error: "" } };
+  return { ...t, phase: { kind: "ready", version, downloaded: false, error: "", toStable } };
 }
 
 /** A check succeeded and found nothing newer, so a release that was withdrawn stops showing. */
@@ -176,8 +188,11 @@ export function later(s: UpdateState): UpdateState {
 export function start(s: UpdateState): UpdateState {
   const p = s.phase;
   if (p.kind !== "ready") return s;
-  if (p.downloaded) return { ...s, phase: { kind: "installing", version: p.version } };
-  return { ...s, phase: { kind: "downloading", version: p.version, background: false, received: 0, total: null } };
+  if (p.downloaded) return { ...s, phase: { kind: "installing", version: p.version, toStable: p.toStable } };
+  return {
+    ...s,
+    phase: { kind: "downloading", version: p.version, background: false, received: 0, total: null, toStable: p.toStable },
+  };
 }
 
 export function progress(s: UpdateState, e: DownloadEvent): UpdateState {
@@ -198,8 +213,8 @@ export function progress(s: UpdateState, e: DownloadEvent): UpdateState {
 export function downloaded(s: UpdateState): UpdateState {
   const p = s.phase;
   if (p.kind !== "downloading") return s;
-  if (p.background) return { ...s, phase: { kind: "ready", version: p.version, downloaded: true, error: "" } };
-  return { ...s, phase: { kind: "installing", version: p.version } };
+  if (p.background) return { ...s, phase: { kind: "ready", version: p.version, downloaded: true, error: "", toStable: p.toStable } };
+  return { ...s, phase: { kind: "installing", version: p.version, toStable: p.toStable } };
 }
 
 /** What to do once the update is downloaded. The user agreed to leave a room only if they were
@@ -214,7 +229,9 @@ export function nextStep(atClick: Place, now: Place): "install" | "leave" | "wai
 /** The install did not start, and the update stays downloaded for the next click. */
 export function wait(s: UpdateState): UpdateState {
   const p = s.phase;
-  return p.kind === "installing" ? { ...s, phase: { kind: "ready", version: p.version, downloaded: true, error: "" } } : s;
+  return p.kind === "installing"
+    ? { ...s, phase: { kind: "ready", version: p.version, downloaded: true, error: "", toStable: p.toStable } }
+    : s;
 }
 
 /** The download, the install or the restart failed. A download the user started offers the
@@ -224,7 +241,10 @@ export function failed(s: UpdateState, reason: string): UpdateState {
   if (p.kind === "downloading" && p.background) return { ...s, phase: { kind: "none" } };
   if (p.kind !== "downloading" && p.kind !== "installing") return s;
   const why = reason.trim().replace(/\.$/, "") || "unknown error";
-  return { ...s, phase: { kind: "ready", version: p.version, downloaded: false, error: `The update failed: ${why}.` } };
+  return {
+    ...s,
+    phase: { kind: "ready", version: p.version, downloaded: false, error: `The update failed: ${why}.`, toStable: p.toStable },
+  };
 }
 
 /** Whether the banner shows. */
@@ -243,45 +263,63 @@ export function megabytes(bytes: number): string {
 }
 
 /** The update button. In a room, or on the way into one, it says that it leaves the room,
- * because the app restarts. */
-export function actionLabel(inRoom: boolean): string {
-  return inRoom ? "Leave room and restart" : "Restart to update";
+ * because the app restarts. Going back to stable installs an older version, so it does not say
+ * "update". */
+export function actionLabel(inRoom: boolean, toStable = false): string {
+  if (inRoom) return "Leave room and restart";
+  return toStable ? "Restart to install" : "Restart to update";
 }
 
-/** What the screen reader hears when the banner changes. Progress stays on the progress bar. */
-export function announcement(p: UpdatePhase, inRoom: boolean, name = "AudioMosh"): string {
-  if (!visible(p)) return "";
+/** What the banner says. A dev build going back to stable says so, even when that release
+ * sorts above the dev build. */
+export function bannerTitle(p: UpdatePhase): string {
   switch (p.kind) {
     case "ready":
-      return p.error || `${name} ${p.version} is ready. ${actionLabel(inRoom)}, or choose Later.`;
+      return p.toStable ? `Go back to stable ${p.version}` : `AudioMosh ${p.version} is ready`;
     case "downloading":
-      return `Downloading ${name} ${p.version}.`;
+      return p.toStable ? `Downloading stable ${p.version}…` : `Downloading AudioMosh ${p.version}…`;
     case "installing":
-      return `Installing ${name} ${p.version}. It restarts in a moment.`;
+      return `Installing ${p.toStable ? "stable" : "AudioMosh"} ${p.version}. It restarts in a moment.`;
     default:
       return "";
   }
 }
 
+/** What the screen reader hears when the banner changes. Progress stays on the progress bar. */
+export function announcement(p: UpdatePhase, inRoom: boolean): string {
+  if (!visible(p)) return "";
+  switch (p.kind) {
+    case "ready":
+      return p.error || `${bannerTitle(p)}. ${actionLabel(inRoom, p.toStable)}, or choose Later.`;
+    case "downloading":
+      return bannerTitle(p).replace(/…$/, ".");
+    default:
+      return bannerTitle(p);
+  }
+}
+
 /** The Updates section's status line, and how it reads: an error, good news, an update to act
  * on, or neutral. The first that applies wins: a blocker, an install or a download under way, a
- * running check, a waiting update, then how the last check ended. */
+ * running check, a waiting update, then how the last check ended. `channel` is the saved
+ * setting: a dev build on the stable channel with nothing to go back to says so. */
 export function checkStatus(
   s: UpdateState,
   running: string,
-  name = "AudioMosh",
+  channel: Channel = "stable",
 ): { text: string; tone: "muted" | "ok" | "accent" | "error" } {
   const p = s.phase;
   const last = s.last;
   if (s.allowed.kind === "unknown") return { text: "", tone: "muted" };
   if (s.allowed.kind === "no") return { text: `This copy can't update itself: ${s.allowed.why}.`, tone: "muted" };
-  if (p.kind === "installing") return { text: `Installing version ${p.version}. ${name} restarts in a moment.`, tone: "accent" };
-  if (p.kind === "downloading") return { text: `Downloading version ${p.version}…`, tone: "accent" };
+  const what = (v: string, toStable: boolean) => (toStable ? `stable ${v}` : `version ${v}`);
+  if (p.kind === "installing") return { text: `Installing ${what(p.version, p.toStable)}. AudioMosh restarts in a moment.`, tone: "accent" };
+  if (p.kind === "downloading") return { text: `Downloading ${what(p.version, p.toStable)}…`, tone: "accent" };
   if (s.checking) return { text: "Checking…", tone: "muted" };
   if (p.kind === "ready") {
     if (p.error) return { text: p.error, tone: "error" };
     // A check that failed after this version was found. It is still ready.
-    if (last?.kind === "failed") return { text: `${last.reason} Version ${p.version} is still ready.`, tone: "error" };
+    if (last?.kind === "failed") return { text: `${last.reason} ${p.toStable ? "Stable" : "Version"} ${p.version} is still ready.`, tone: "error" };
+    if (p.toStable) return { text: `Go back to stable ${p.version}: restart to install it.`, tone: "accent" };
     return { text: `Version ${p.version} is ready.`, tone: "accent" };
   }
   if (!last) return { text: "", tone: "muted" };
@@ -292,6 +330,11 @@ export function checkStatus(
       // Only a version put off with Later gets here: any other found version is in `phase`.
       return { text: `You chose Later for version ${last.version}. Check again to get it.`, tone: "muted" };
     case "upToDate":
+      // Between a version bump on main and its release, the stable channel has nothing at or
+      // above the release this dev build grew from.
+      if (channel === "stable" && devBuild(running)) {
+        return { text: `No stable release to go back to yet. This dev build (${running}) stays until one is out.`, tone: "muted" };
+      }
       return { text: running ? `You're up to date (${running}).` : "You're up to date.", tone: "ok" };
   }
 }

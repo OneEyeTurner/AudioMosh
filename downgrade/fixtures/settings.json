@@ -24,5 +24,6 @@
     "extra": "blush",
     "skin": "tangerine",
     "backdrop": "sand"
-  }
+  },
+  "updateChannel": "dev"
 }

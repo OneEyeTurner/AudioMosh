@@ -1,8 +1,9 @@
 name: dev
 
-# AudioMosh Dev: each push to main replaces the rolling `dev` prerelease, which AudioMosh Dev
-# updates from. It installs beside AudioMosh, and AudioMosh never sees a dev build, because a
-# prerelease is never the latest release. See docs/releasing.md.
+# Dev builds: each push to main replaces the rolling `dev` prerelease, which AudioMosh updates from
+# when Get dev builds is on (dev/update.json). The stable channel never sees a dev build, because
+# a prerelease is never the latest release. The release also keeps AudioMosh Dev's last build and
+# its dev/latest.json. See docs/releasing.md.
 on:
   push:
     branches: [main]
@@ -31,9 +32,9 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-  # Only main moves the `dev` tag and replaces the prerelease. A run on any other branch stops at
-  # its AudioMosh-dev artifact, so it proves a build without touching what testers install. A
-  # publish that has started finishes: a newer one waits for it.
+  # Only main moves the `dev` tag and replaces the prerelease's dev build. A run on any other
+  # branch stops at its AudioMosh-dev artifact, so it proves a build without touching what testers
+  # install. A publish that has started finishes: a newer one waits for it.
   publish:
     if: github.ref == 'refs/heads/main' && (inputs.os || 'all') == 'all'
     needs: bundle

@@ -69,6 +69,7 @@ macro_rules! handler {
             commands::stats,
             commands::enqueue_files,
             update::update_info,
+            update::check_update,
             handoff::set_handoff,
             playing::set_show_playing,
             commands::enqueue_url,
@@ -166,9 +167,8 @@ fn main() {
             }
             Ok(())
         });
-    let context = tauri::generate_context!();
     // An install that cannot update itself never loads the updater, so no call can reach it.
-    let builder = match update::update_blocker(&context.config().identifier) {
+    let builder = match update::current_blocker() {
         None => builder.plugin(tauri_plugin_updater::Builder::new().build()),
         Some(_) => builder,
     };
@@ -180,7 +180,7 @@ fn main() {
     let builder = builder.invoke_handler(handler![]);
 
     builder
-        .build(context)
+        .build(tauri::generate_context!())
         .expect("error while building AudioMosh")
         .run(|app, event| {
             #[cfg(target_os = "macos")]

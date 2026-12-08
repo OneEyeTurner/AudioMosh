@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
-  import { actionLabel, announcement, megabytes, percent, visible } from "./update";
+  import { actionLabel, announcement, bannerTitle, megabytes, percent, visible } from "./update";
   import Icon from "./Icon.svelte";
 
   const phase = $derived(updater.state.phase);
@@ -34,22 +34,22 @@
 </script>
 
 <!-- Always in the page, so the screen reader hears each change. -->
-<p class="sr-only" role="status">{announcement(phase, inRoom, updater.name)}</p>
+<p class="sr-only" role="status">{announcement(phase, inRoom)}</p>
 
 {#if visible(phase)}
   <section class="update" aria-label="App update" data-testid="update-banner" data-phase={phase.kind} tabindex="-1" bind:this={box}>
     <Icon name="download" />
     {#if phase.kind === "ready"}
       <p class="text">
-        <b>{updater.name} {phase.version} is ready</b>
+        <b>{bannerTitle(phase)}</b>
         {#if phase.error}<span class="error" data-testid="update-error"><bdi>{phase.error}</bdi></span>{/if}
       </p>
       <div class="actions">
-        <button class="btn btn-primary btn-sm" data-testid="update-now" bind:this={now} onclick={update}>{actionLabel(inRoom)}</button>
+        <button class="btn btn-primary btn-sm" data-testid="update-now" bind:this={now} onclick={update}>{actionLabel(inRoom, phase.toStable)}</button>
         <button class="btn btn-sm" data-testid="update-later" onclick={later}>Later</button>
       </div>
     {:else if phase.kind === "downloading"}
-      <p class="text">Downloading {updater.name} {phase.version}…</p>
+      <p class="text">{bannerTitle(phase)}</p>
       <div class="actions">
         <!-- One element for both, so focus stays on it once the size is known. Without a value it
              shows that the size is unknown. -->
@@ -61,7 +61,7 @@
         {/if}
       </div>
     {:else if phase.kind === "installing"}
-      <p class="text"><span class="spinner" aria-hidden="true"></span>Installing {updater.name} {phase.version}. It restarts in a moment.</p>
+      <p class="text"><span class="spinner" aria-hidden="true"></span>{bannerTitle(phase)}</p>
     {/if}
   </section>
 {/if}

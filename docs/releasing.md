@@ -4,8 +4,10 @@ Installed apps update from the newest published release of this repo. Publishing
 
 There are two channels:
 
-- **AudioMosh** updates from published `vX.Y.Z` releases. You make each one by hand, as below.
-- **AudioMosh Dev** came from the rolling `dev` prerelease, which every push to `main` replaces on its own. Its builds from the move on no longer update. See [The dev channel](#the-dev-channel).
+- **Stable**, the default, updates from published `vX.Y.Z` releases. You make each one by hand, as below.
+- **Dev**, for testers who tick **Get dev builds (from main)** in Settings, Updates, updates from the rolling `dev` prerelease, which every push to `main` replaces on its own. See [The dev channel](#the-dev-channel).
+
+Both are the one app, AudioMosh. Unticking the box offers "Go back to stable X.Y.Z", the newest release.
 
 ## Once: the signing key
 
@@ -17,7 +19,7 @@ Done for key ID `ED428D4D81E6C6E4`: the secrets exist and its public key is in `
    `gh secret set TAURI_SIGNING_PRIVATE_KEY --repo OneEyeTurner/AudioMosh < ~/.tauri/audiomosh.key`
    `gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo OneEyeTurner/AudioMosh` (it prompts for the value)
 3. Back up `~/.tauri/audiomosh.key` and the password offline, for example in a password manager and on a USB stick. If the key is lost, every friend has to reinstall by hand.
-4. Put the contents of `~/.tauri/audiomosh.key.pub` in `plugins.updater.pubkey` in `app/src-tauri/tauri.conf.json`, and merge that through a PR. The public key is not secret. `tauri.dev.conf.json` sets no key of its own, so AudioMosh Dev uses the same one.
+4. Put the contents of `~/.tauri/audiomosh.key.pub` in `plugins.updater.pubkey` in `app/src-tauri/tauri.conf.json`, and merge that through a PR. The public key is not secret. Both channels use it.
 
 The workflows refuse to build while the secret is missing or the public key is still the placeholder. Only the sign job of `bundle.yml` receives the key.
 
@@ -42,14 +44,15 @@ A tag with a hyphen, such as `v0.3.0-rc.1`, makes a draft prerelease. Publishing
 
 ## The dev channel
 
-Every push to `main` runs `dev.yml`. It builds AudioMosh Dev version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit and replaces the files of the `dev` prerelease. AudioMosh Dev installs from before the move check every 5 minutes, take the next build, and stop there: builds from the move on never update. A newer push cancels a dev build still in progress.
+Every push to `main` runs `dev.yml`. It builds AudioMosh version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit, uploads the new files and then `update.json` to the `dev` prerelease, and deletes the last dev build's files. AudioMosh on the dev channel checks `update.json` every 5 minutes, downloads a new build in the background and asks to restart. A newer push cancels a dev build still in progress.
 
-- **Opting in.** AudioMosh Dev takes no new testers: its builds no longer update (see The move). A new tester installs AudioMosh and waits for Get dev builds in Settings, Updates. A tester who has AudioMosh Dev can uninstall it once they move.
-- **The move.** AudioMosh Dev is becoming a setting in AudioMosh. Its last builds no longer update, and tell testers once to install AudioMosh and turn on Get dev builds. Installs from before the move that have not updated yet still read `dev/latest.json`, so that file only ever names AudioMosh Dev builds (`dev.audiomosh.dev`). AudioMosh's own dev builds will use another manifest on the same release, so an AudioMosh build never installs over AudioMosh Dev.
+- **Opting in.** A tester installs AudioMosh from the newest release and ticks Get dev builds. The help under the box says dev builds may not join rooms of friends on stable.
+- **Going back.** Unticking the box checks the newest release at once, and the banner offers "Go back to stable X.Y.Z" with the usual restart. It installs a release older than the dev build only in this case, and never below the release the dev build grew from, so a replayed old manifest cannot roll anyone back. Everything a dev build writes loads in that release (`ARCHITECTURE.md`, Persisted files).
+- **The move.** AudioMosh Dev, the separate app testers used before, is retired. Its builds from `0.3.1-dev.44` on show a notice to install AudioMosh and tick Get dev builds, say that settings and the identity key don't carry over, and no longer update. Older installs still read `dev/latest.json`, so that file and the `AudioMosh_Dev_` files stay on AudioMosh Dev's last build for good. `publish-dev.sh` never writes them, and refuses to publish until `latest.json` names a build from `0.3.1-dev.44` on (`FROZEN_MIN`). An AudioMosh build never installs over AudioMosh Dev (`ARCHITECTURE.md`, The move, says why per OS). A tester who has AudioMosh Dev can uninstall it once they move.
 - **Rooms.** A dev build carries the protocol version (ALPN) that `main` has. Once `main` changes it, dev builds and releases cannot join each other's rooms, so testers stay on dev together until the next release.
-- **Never latest.** The `dev` release is always a prerelease and never marked latest, so AudioMosh never sees it. `dev.yml` checks this after each publish. If it ever fails, open the newest `vX.Y.Z` release and set it as the latest.
+- **Never latest.** The `dev` release is always a prerelease and never marked latest, so the stable channel never sees it. `dev.yml` checks this after each publish. If it ever fails, open the newest `vX.Y.Z` release and set it as the latest.
 - **Branches.** Running `dev.yml` on any other branch (`gh workflow run dev.yml --ref <branch> -f os=all`) builds, signs and verifies, and leaves the result as the `AudioMosh-dev` artifact. Only `main` moves the tag or touches the release.
-- **A bad dev build.** Push the fix to `main`. The updater never downgrades, so a revert gets a new, higher dev version like any other push. Until Get dev builds ships, a fix reaches only AudioMosh Dev installs from before the move that have not updated yet. Re-running an older run cannot replace a newer dev build: the publish refuses.
+- **A bad dev build.** Push the fix to `main`. A dev build never goes to an older dev build, so a revert gets a new, higher dev version like any other push. A tester stuck on a bad build can untick the box to go back to stable. Re-running an older run cannot replace a newer dev build: the publish refuses.
 - **Versions.** Dev builds need a plain `X.Y.Z` in `Cargo.toml`. With a prerelease version there, such as `0.3.0-rc.1`, `dev.yml` stops at its prepare job until `main` is back on `X.Y.Z`.
 
 ## Proof galleries

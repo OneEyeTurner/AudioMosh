@@ -39,6 +39,7 @@ const COMMANDS: &[&str] = &[
     "stats",
     "enqueue_files",
     "update_info",
+    "check_update",
     "set_handoff",
     "set_show_playing",
     "enqueue_url",

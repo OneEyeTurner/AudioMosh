@@ -48,6 +48,7 @@
     "allow-stats",
     "allow-enqueue-files",
     "allow-update-info",
+    "allow-check-update",
     "allow-set-handoff",
     "allow-set-show-playing",
     "allow-enqueue-url",
@@ -66,7 +67,8 @@
     "allow-remove-favorites",
     "allow-open-page",
     "dialog:allow-open",
-    "updater:default",
+    "updater:allow-download",
+    "updater:allow-install",
     "process:allow-restart",
     "allow-e2e-report",
     "allow-e2e-invite-link"
