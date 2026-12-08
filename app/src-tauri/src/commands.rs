@@ -128,15 +128,17 @@ pub(crate) fn apply_room_control(app: &AppHandle) {
     });
 }
 
-/// How often [`apply_room_control_in`] tries a share again while the room's command queue is full.
-const REMOTE_TRIES: u32 = 20;
+/// How often [`apply_room_control_in`] tries a share again while the room's command queue is full,
+/// and how many times it tries to let the room in before it gives up.
+const GRANT_TRIES: u32 = 20;
 const REMOTE_RETRY: Duration = Duration::from_millis(100);
 
 /// [`apply_room_control`] on a session. `on` is read once no share is starting: a share that is
 /// starting read the setting before it changed. Every live share this member publishes takes it,
 /// as this member published it (`Room::remote`), not as the host lists it: after a host change
 /// the new host's list can lag, and a share missing from it would keep the old choice. A full
-/// command queue takes the change back, so it is tried again while the share lasts.
+/// command queue takes the change back, so it is tried again while the share lasts (see
+/// [`set_guests`]).
 async fn apply_room_control_in(session: &Session, lock: &Mutex<()>, on: impl FnOnce() -> bool) {
     let _one_at_a_time = lock.lock().await;
     let on = on();
@@ -145,16 +147,38 @@ async fn apply_room_control_in(session: &Session, lock: &Mutex<()>, on: impl FnO
         .map(SourceId)
         .filter(|&s| s != SourceId::QUEUE && room.remote(s).is_some());
     for source in mine {
-        for attempt in 1..=REMOTE_TRIES {
-            match room.update_remote(source, |r| r.guests = on) {
-                Ok(_) => break,
-                // The share stopped meanwhile: nothing is left to change.
-                Err(_) if room.remote(source).is_none() => break,
-                Err(e) if attempt == REMOTE_TRIES => {
-                    eprintln!("room control: share {} kept its last choice: {e}", source.0);
-                }
-                Err(_) => tokio::time::sleep(REMOTE_RETRY).await,
-            }
+        let update = || room.update_remote(source, |r| r.guests = on);
+        let gone = || room.remote(source).is_none();
+        if let Err(e) = set_guests(on, REMOTE_RETRY, update, gone).await {
+            eprintln!(
+                "room control: share {} still keeps guests out: {e}",
+                source.0
+            );
+        }
+    }
+}
+
+/// Sets one share's guest choice with `update`, again every `retry` while it fails, until the
+/// share is `gone`. Letting guests in gives up after [`GRANT_TRIES`], which leaves them out.
+/// Keeping them out never gives up: a share must not go on letting guests in after its sharer
+/// said no, and the sharer checks the published choice before a press runs. It ends all the
+/// same, because a queue that stays full ends in a reconnect, and a link that is down keeps the
+/// change and restates it.
+async fn set_guests(
+    on: bool,
+    retry: Duration,
+    mut update: impl FnMut() -> Result<bool, &'static str>,
+    gone: impl Fn() -> bool,
+) -> Result<(), &'static str> {
+    let mut attempt = 0u32;
+    loop {
+        attempt = attempt.saturating_add(1);
+        match update() {
+            Ok(_) => return Ok(()),
+            // The share stopped meanwhile: nothing is left to change.
+            Err(_) if gone() => return Ok(()),
+            Err(e) if on && attempt >= GRANT_TRIES => return Err(e),
+            Err(_) => tokio::time::sleep(retry).await,
         }
     }
 }
@@ -174,7 +198,16 @@ pub async fn press(state: State<'_, AppState>, key: KeyView, action: ActionName)
     session
         .room()
         .press(key.into(), action.into())
-        .map_err(|_| "Reconnecting. Try again in a moment.".to_string())
+        .map_err(|e| press_error(e).to_string())
+}
+
+/// What the bar says when a press could not leave this member: `Room::press`'s error.
+fn press_error(e: &str) -> &'static str {
+    match e {
+        "the room is busy" => "The room is busy. Try again in a moment.",
+        "the room closed" => "You are not in a room.",
+        _ => "Reconnecting. Try again in a moment.",
+    }
 }
 
 pub(crate) async fn current_handoff(state: &AppState) -> Res<Arc<Handoff>> {
@@ -2630,6 +2663,51 @@ mod tests {
 
     fn spotify_target() -> Target {
         Target::Apps(vec![AppMatch::Binary("spotify".into())])
+    }
+
+    /// A press that could not leave says why, in the words of `Room::press`'s errors.
+    #[test]
+    fn a_press_that_could_not_leave_says_why() {
+        assert_eq!(
+            press_error("the room is busy"),
+            "The room is busy. Try again in a moment."
+        );
+        assert_eq!(press_error("the room closed"), "You are not in a room.");
+        assert_eq!(
+            press_error("the room is reconnecting"),
+            "Reconnecting. Try again in a moment."
+        );
+    }
+
+    /// A busy room drops a change of a share's guest choice. Turning guests away tries until it
+    /// takes; letting them in gives up after a while and leaves them out.
+    #[tokio::test]
+    async fn keeping_guests_out_never_gives_up_while_letting_them_in_does() {
+        use std::cell::Cell;
+        let busy_for = GRANT_TRIES + 30;
+        let tries = Cell::new(0);
+        let update = || {
+            tries.set(tries.get() + 1);
+            if tries.get() <= busy_for {
+                Err("the room is busy")
+            } else {
+                Ok(true)
+            }
+        };
+        let out = set_guests(false, Duration::ZERO, update, || false).await;
+        assert_eq!((out, tries.get()), (Ok(()), busy_for + 1));
+
+        tries.set(0);
+        let r#in = set_guests(true, Duration::ZERO, update, || false).await;
+        assert_eq!((r#in, tries.get()), (Err("the room is busy"), GRANT_TRIES));
+
+        tries.set(0);
+        let gone = set_guests(false, Duration::ZERO, update, || tries.get() >= 3).await;
+        assert_eq!(
+            (gone, tries.get()),
+            (Ok(()), 3),
+            "a share that stopped needs nothing"
+        );
     }
 
     /// "Let the room control my player" reaches a share as it starts, and a change reaches every

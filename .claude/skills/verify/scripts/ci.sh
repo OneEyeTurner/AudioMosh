@@ -76,7 +76,7 @@ JOURNEYS=(
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, which loves them, and the app favorites one"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
-  "H 0 - h-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
+  "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -112,9 +112,9 @@ SHOTS=(
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
-  "H h-pressed the stage bar right after the app pressed Next on mpv, its key showing the tick"
-  "H h-settings Settings with Let the room control my player turned on, after the host refused the guest's Next"
-  "H h-back the stage back on mpv's first track after the guest's Previous"
+  "J j-pressed the stage bar right after the app pressed Next on mpv, its key showing the tick"
+  "J j-settings Settings with Let the room control my player turned on, after the host refused the guest's Next"
+  "J j-back the stage back on mpv's first track after the guest's Previous"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
@@ -134,7 +134,7 @@ gallery() {
     for f in "$j-lobby" "$room"; do [ -s "$OUT/$f.png" ] && convert "$OUT/$f.png" -strip "$P/$f.png"; done
     add "$j-lobby.png" "lobby as the app opens"
     case $j in
-      h) add "$room.png" "the stage bar offering mpv's Previous, Play/Pause and Next on the live share, the room's control still off" ;;
+      j) add "$room.png" "the stage bar offering mpv's Previous, Play/Pause and Next on the live share, the room's control still off" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
     for f in "${SHOTS[@]}"; do

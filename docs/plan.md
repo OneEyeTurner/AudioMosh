@@ -372,10 +372,10 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 ## P31: media keys on the stage bar
 
 - [x] Depends on: P30.
-- [x] Files: `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src-tauri/src/{main,commands,handoff,settings,view}.rs`, `app/src/lib/{presses.ts,presses.test.ts,StageBar.svelte,AudioSettings.svelte,Icon.svelte,api.ts,store.svelte.ts,settings.ts,settings.test.ts}`, `.claude/skills/verify/**` (journey H), `ARCHITECTURE.md` (Stage controls, Room control, Settings).
+- [x] Files: `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src-tauri/src/{main,commands,handoff,settings,view}.rs`, `app/src/lib/{presses.ts,presses.test.ts,StageBar.svelte,AudioSettings.svelte,Icon.svelte,api.ts,store.svelte.ts,settings.ts,settings.test.ts}`, `.claude/skills/verify/**` (journey J), `ARCHITECTURE.md` (Stage controls, Room control, Settings).
 - [x] Change: Previous, Play/Pause and Next on the stage bar for a live share, each only when `StageControls` allows it. A press waits for its answer, shows a tick when done and a toast when refused. The app serves the room's presses and announces each share's keys. Settings gains "Let the room control my player" (`roomControl`), off by default, applied to live shares at once. No wire change.
 - [x] Result: on Linux a member presses Next on the stage card and the sharer's MPRIS player skips; the host refuses a guest until the sharer lets the room.
 - [x] Unit: the stage flags in `RoomView` per member and consent, the press answers' text, the settings field, the setting reaching a new share and every live share at this member and the host, the press state machine (wait, tick, refusal, give up, host change), and every registered command allowed in `build.rs` and the capability.
-- [x] Live: journey H, the app and a `mosh join` guest pressing mpv's keys through mpv-mpris, in CI's proof job.
+- [x] Live: journey J, the app and a `mosh join` guest pressing mpv's keys through mpv-mpris, in CI's proof job.
 - [x] Perf: n/a.
 - [ ] Windows and macOS: `control::can` and `control::press` are `Unsupported` until their backends land (issues #37 and #39), so the bar offers no keys there.
