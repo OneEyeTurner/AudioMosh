@@ -7,6 +7,7 @@
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
   import FavoritesSettings from "./FavoritesSettings.svelte";
+  import AvatarMaker from "./AvatarMaker.svelte";
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
@@ -16,12 +17,30 @@
 
   onMount(() => dlg.showModal());
 
-  // Esc and the close button both end here. The gear that opened Settings may have gone with
-  // the lobby or the room, so focus whichever gear the page shows now.
+  // Opened from the lobby's alien, Settings starts at the maker once the saved settings show it,
+  // unless the user has moved on inside Settings while they loaded.
+  $effect(() => {
+    if (store.settingsAt !== "alien" || !store.settingsReady) return;
+    void tick().then(() => {
+      const at = document.activeElement;
+      const close = dlg.querySelector('[data-testid="settings-close"]');
+      if (at && at !== document.body && at !== dlg && at !== close && dlg.contains(at)) return;
+      const maker = dlg.querySelector<HTMLElement>("#settings-alien");
+      maker?.scrollIntoView({ block: "start" });
+      dlg.querySelector<HTMLElement>('[data-testid="avatar-randomize"]')?.focus();
+    });
+  });
+
+  // Esc and the close button both end here. Focus goes back to what opened Settings: the lobby's
+  // alien, or the gear. Either may have gone with the lobby or the room, so focus whichever the
+  // page shows now.
   async function onclose() {
+    const from = store.settingsAt === "alien" ? "lobby-alien" : "settings-button";
     store.settingsOpen = false;
+    store.settingsAt = null;
     await tick();
-    document.querySelector<HTMLElement>('[data-testid="settings-button"]')?.focus();
+    const back = document.querySelector<HTMLElement>(`[data-testid="${from}"]`) ?? document.querySelector<HTMLElement>('[data-testid="settings-button"]');
+    back?.focus();
   }
 
   // A modal dialog already makes the page behind it inert. This also keeps Tab from leaving the
@@ -58,6 +77,11 @@
     <section aria-labelledby="settings-profile">
       <h3 id="settings-profile" class="card-title">Profile</h3>
       <ProfileSettings />
+    </section>
+
+    <section aria-labelledby="settings-alien">
+      <h3 id="settings-alien" class="card-title">Your alien</h3>
+      <AvatarMaker />
     </section>
 
     <section aria-labelledby="settings-audio">
