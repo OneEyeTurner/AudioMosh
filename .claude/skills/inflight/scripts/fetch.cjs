@@ -218,7 +218,7 @@ async function findParent(pulls, me, o) {
 // a parent PR when the branch is stacked, else the merge-base with origin/main). Needs the pulls with
 // their commit lists, so it runs after they are fetched.
 async function localMe(pulls, warnings, o = {}) {
-  const me = { branch: null, files: [], alpn: null, pr: null, parent: null };
+  const me = { branch: null, files: [], alpn: null, pr: null, parent: null, pushed: [] };
   try {
     const b = await git(["rev-parse", "--abbrev-ref", "HEAD"], o.cwd);
     me.branch = b && b !== "HEAD" ? b : null;
@@ -231,6 +231,16 @@ async function localMe(pulls, warnings, o = {}) {
   } catch (e) {
     warnings.push("git fetch origin main failed: your file list may be stale");
   }
+  // Only a push writes `update by push` to a remote-tracking reflog; a fetch writes `fetch ...`.
+  try {
+    const log = await run("git", ["reflog", "show", "--all", "--format=%gD%x09%gs"], { cwd: o.cwd });
+    const names = log.split("\n").flatMap((l) => {
+      const [ref, subject] = l.split("\t");
+      const i = ref ? ref.lastIndexOf("@{") : -1;
+      return subject === "update by push" && i > 0 && ref.startsWith("refs/remotes/origin/") ? [ref.slice("refs/remotes/origin/".length, i)] : [];
+    });
+    me.pushed = [...new Set(names)].slice(0, 50);
+  } catch (e) {}
   try {
     const parent = await findParent(pulls, me, o);
     const base = parent ? parent.sha : await git(["merge-base", "origin/main", "HEAD"], o.cwd);
