@@ -25,7 +25,8 @@ Run it before you plan, after each push, before you ask for review, and before y
 ## The report
 
 - Header: repo, main's sha and ALPN, your branch, your PR (or "no PR yet"), how many files you changed. Warnings follow.
-- Open PRs: number, title, branch, age, `ci`, `merge` state, the `## Verification` verdict, the top paths with counts, the ALPN its diff takes, and the first plan line.
+- Open PRs, two lines each. Line 1: number, title, age, `ci` (the latest run of each check), `merge` state, the `## Verification` verdict, the ALPN its diff takes, and the base when it is not main. Line 2: branch, top paths with counts, and the first plan line (`## Scope` when `## Plan` is empty).
+- Empty sections print on one line, such as `STACKS: none`.
 - Stacks: chains such as `#20 <- #21`, and a warning for auto-merge on a PR whose base is not main.
 - Overlaps with you: open PRs that change the same files, with the shared files.
 - Notes for you: comments on your PR and asks for you that arrived after your last push.
@@ -65,7 +66,7 @@ For a new ALPN, take the `next free` number. If it clashes, take the next free n
 - Stack a PR on an open PR when it builds on it or touches the same files.
 - Each PR in a stack is one kind of work. Never mix a fix and a feature.
 - Enable auto-merge only on a PR whose base is main. Never merge a stacked PR into its parent's branch.
-- Never pass `--delete-branch` to `gh pr merge`, and never `git push --delete` a merged branch. GitHub's own branch deletion retargets the children to main. A client-side delete closes them, as happened to #4 on 2026-12-05.
+- Never pass `--delete-branch` to `gh pr merge`, and never `git push --delete` a merged branch. GitHub's own branch deletion retargets the children to main. A client-side delete closes them, and a closed PR cannot be retargeted (this happened to #4 on 2026-12-05).
 - After the parent merges, run the `git rebase --onto origin/main <merged head sha> <branch>` command inflight prints. Push with `--force-with-lease`. Check the PR's base is main. Then enable auto-merge.
 - If GitHub closed a child, inflight prints the recovery: push the parent's head sha back to its branch, reopen the PR, retarget it to main, then rebase.
 

@@ -49,6 +49,36 @@ test("plan: first two lines of ## Plan, else ## Scope, outside fences and commen
   assert.deepEqual(plan("```\n## Plan\nfake\n```\n## Scope\nreal\n"), ["real"]);
   assert.deepEqual(plan("<!--\n## Plan\nfake\n-->\n## Scope\nreal\n"), ["real"]);
   assert.deepEqual(plan("no headings"), []);
+  assert.deepEqual(plan("## Plan\n<!-- what you will do -->\n## Scope\nreal scope\n"), ["real scope"]);
+});
+
+test("ci: only the latest run of each check name counts", () => {
+  const ci = (checks) => prOf(inflight.parseBoard(raw([{ ...mk(1), checks }])), 1);
+  const run = (id, name, conclusion, status = "completed") => ({ id, name, status, conclusion });
+  const ok = ci([run(1, "show-and-tell", "cancelled"), run(2, "show-and-tell", "failure"), run(3, "show-and-tell", "success"), run(4, "test", "success")]);
+  assert.equal(ok.ci, "pass");
+  assert.deepEqual(ok.failing, []);
+  const order = ci([run(3, "show-and-tell", "success"), run(1, "show-and-tell", "cancelled")]);
+  assert.equal(order.ci, "pass");
+  const bad = ci([run(1, "show-and-tell", "success"), run(2, "show-and-tell", "failure")]);
+  assert.equal(bad.ci, "fail");
+  assert.deepEqual(bad.failing, ["show-and-tell"]);
+});
+
+test("ALPN: three PRs on one number print one clash line", () => {
+  const a = run(raw([mk(88, { alpn: 10 }), mk(81, { alpn: 10 }), mk(87, { alpn: 10 })])).report.alpn;
+  assert.deepEqual(a.clashes, ["audiomosh/10 is taken by #81, #87, #88"]);
+  const both = raw([mk(1, { alpn: 11 }), mk(2, { alpn: 11 })], { issue: { number: 5, comments: [comment(1, "2026-12-08T09:00:00Z", "claim: audiomosh/11 until #3")] } });
+  assert.equal(new Set(run(both).report.alpn.clashes).size, run(both).report.alpn.clashes.length);
+});
+
+test("report: two lines per PR, empty sections on one line", () => {
+  const { text } = run(raw([mk(1, { files: ["a/b/c"], base: "x", body: "## Plan\nmy plan\n" }), mk(2)]));
+  assert.match(text, /^#1 t1 2h ci=pass merge=clean verdict=- base=x$/m);
+  assert.match(text, /^ {4}b1: a\/b\(1\) \| my plan$/m);
+  assert.match(text, /^STACKS: none$/m);
+  assert.match(text, /^OVERLAPS WITH YOU: none$/m);
+  assert.match(text, /^NOTES FOR YOU: none$/m);
 });
 
 test("overlap lists the shared files of other open PRs, and nothing for the same PR", () => {
@@ -84,7 +114,7 @@ test("ALPN: diffs and claims set the next free number; clashes are named", () =>
   assert.equal(a.main, 9);
   assert.deepEqual(a.taken, [{ who: 11, n: 10 }, { who: 12, n: 10 }]);
   assert.equal(a.next, 12);
-  assert.deepEqual(a.clashes, ["#11 and #12 both take audiomosh/10"]);
+  assert.deepEqual(a.clashes, ["audiomosh/10 is taken by #11, #12"]);
   const low = run(raw([mk(1, { alpn: 9 }), mk(2, { alpn: 4 })])).report.alpn;
   assert.equal(low.next, 10);
   assert.equal(low.clashes.length, 2);
@@ -185,14 +215,19 @@ test("renderComment: PR numbers and safe paths only", () => {
   const md = inflight.renderComment(board, 10);
   assert.ok(md.startsWith(inflight.MARKER));
   assert.match(md, /#11: `app\/src\/A\.svelte`/);
-  assert.match(md, /Overlaps at `c77f476`/);
+  assert.match(md, /Overlaps at `aaaaaaa`/);
   for (const bad of ["rm -rf", "title 12", "branch-12", "owner", "/home", "evil", "\u001b"]) assert.ok(!md.includes(bad), bad);
   const clash = inflight.renderComment(inflight.parseBoard(load("board")), 11);
   assert.match(clash, /takes `audiomosh\/10`, which #12 also takes. Next free: `audiomosh\/11`/);
   assert.ok(!clash.includes("title 1"));
   const quiet = inflight.renderComment(inflight.parseBoard(raw([mk(1, { files: ["a"] }), mk(2, { files: ["b"] })])), 1);
-  assert.match(quiet, /No overlaps at `ccccccc`/);
+  assert.match(quiet, /No overlaps at `aaaaaaa`/);
   assert.match(quiet, /inflight\.cjs/);
+  assert.match(inflight.renderComment(board, 10), /comment that starts with `from #10:`, or stack on one of them/);
+  assert.doesNotMatch(quiet, /from #/);
+  const three = inflight.renderComment(inflight.parseBoard(raw([mk(5, { alpn: 12, files: ["f"] }), mk(88, { alpn: 12, files: ["f"] }), mk(81, { alpn: 12, files: ["f"] })])), 5);
+  assert.match(three, /which #81, #88 also take\. Next free/);
+  assert.ok(three.indexOf("- #81:") < three.indexOf("- #88:"));
 });
 
 test("renderComment drops paths outside the safe charset", () => {

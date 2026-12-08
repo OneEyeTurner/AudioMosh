@@ -294,7 +294,8 @@ function section(items, name) {
 
 function parseBody(body) {
   const items = scanBody(cleanLines(body, LIM.body));
-  const planLines = section(items, "plan") || section(items, "scope") || [];
+  const planned = section(items, "plan");
+  const planLines = planned && planned.length ? planned : section(items, "scope") || [];
   const ver = section(items, "verification") || [];
   const words = ver.join("\n").match(/\b(?:MERGE|CHANGES)\b/g);
   return { plan: planLines.slice(0, 2), verdict: words ? words[words.length - 1] : null };
@@ -302,7 +303,14 @@ function parseBody(body) {
 
 const ciOf = (checks) => {
   if (!Array.isArray(checks)) return { ci: "?", failing: [] };
-  const runs = arr(checks, 200).filter(isObj);
+  // A rerun replaces its older run: only the latest run (highest id) of each check name counts.
+  const byName = new Map();
+  for (const c of arr(checks, 200).filter(isObj)) {
+    const name = clean(c.name, 40);
+    const prev = byName.get(name);
+    if (!prev || (Number(c.id) || 0) >= (Number(prev.id) || 0)) byName.set(name, c);
+  }
+  const runs = [...byName.values()];
   if (!runs.length) return { ci: "none", failing: [] };
   const failing = runs.filter((c) => ["failure", "timed_out", "cancelled", "action_required", "startup_failure"].includes(c.conclusion)).map((c) => clean(c.name, 40)).filter((n, i, a) => a.indexOf(n) === i);
   if (failing.length) return { ci: "fail", failing: failing.slice(0, 5) };
@@ -369,6 +377,7 @@ function parsePr(p, repo) {
     number: p.number,
     title: clean(p.title, LIM.title),
     branch: clean(p.head.ref, LIM.resource),
+    sha7: typeof p.head.sha === "string" && /^[0-9a-f]{7,40}$/i.test(p.head.sha) ? p.head.sha.slice(0, 7).toLowerCase() : null,
     base: isObj(p.base) ? clean(p.base.ref, LIM.resource) || "?" : "?",
     commits: arr(p.commits, 250).filter((c) => isObj(c) && /^[0-9a-f]{40}$/i.test(c.sha)).map((c) => c.sha.toLowerCase()),
     draft: p.draft === true,
@@ -465,14 +474,17 @@ function alpnReport(board, claimsLive) {
   if (board.me.alpn && !board.me.pr) taken.push({ who: "you", n: board.me.alpn });
   const claimed = claimsLive.map((c) => ({ pr: c.pr, n: Number(/^audiomosh\/(\d{1,6})$/.exec(c.resource)?.[1]) })).filter((c) => c.n);
   const m = board.main.alpn || 0;
-  const clashes = [];
+  const clashes = new Set();
   for (const t of taken) {
-    if (t.n <= m) clashes.push(`${label(t.who)} takes audiomosh/${t.n} but main has audiomosh/${m}`);
-    for (const o of taken) if (o.who !== t.who && o.n === t.n && String(t.who) < String(o.who)) clashes.push(`${label(t.who)} and ${label(o.who)} both take audiomosh/${t.n}`);
-    for (const c of claimed) if (c.n === t.n && c.pr !== t.who) clashes.push(`${label(t.who)} takes audiomosh/${t.n}, claimed by #${c.pr}`);
+    if (t.n <= m) clashes.add(`${label(t.who)} takes audiomosh/${t.n} but main has audiomosh/${m}`);
+    for (const c of claimed) if (c.n === t.n && c.pr !== t.who) clashes.add(`${label(t.who)} takes audiomosh/${t.n}, claimed by #${c.pr}`);
+  }
+  for (const n of new Set(taken.map((t) => t.n))) {
+    const who = taken.filter((t) => t.n === n).map((t) => t.who).sort((a, b) => (typeof a === typeof b ? (a < b ? -1 : 1) : typeof a === "number" ? -1 : 1));
+    if (who.length > 1) clashes.add(`audiomosh/${n} is taken by ${who.map(label).join(", ")}`);
   }
   const next = Math.max(m, ...taken.map((t) => t.n), ...claimed.map((c) => c.n)) + 1;
-  return { main: board.main.alpn, taken, claimed, next, clashes };
+  return { main: board.main.alpn, taken, claimed, next, clashes: [...clashes] };
 }
 
 // A branch name is printed in a command only when it is plain; else the reader copies it by hand.
@@ -592,46 +604,44 @@ function age(ms) {
 
 function render(r) {
   const o = [];
+  const section = (name, empty, lines) => (lines.length ? o.push(name, ...lines) : o.push(`${name}: ${empty}`));
   o.push(`inflight ${r.repo}  main ${r.main.sha7}  ALPN ${r.main.alpn ? "audiomosh/" + r.main.alpn : "?"}${r.issue ? "  issue #" + r.issue : ""}`);
   o.push(`you: ${r.branch || "no branch"}, ${r.pr ? "PR #" + r.pr : "no PR yet: open a draft with a ## Plan"}, ${r.files} files changed`);
   for (const w of r.warnings) o.push(`warning: ${w}`);
   if (!r.issue && !r.warnings.some((w) => /issue/i.test(w))) o.push("no coordination issue: claims and asks are off");
-  o.push("", `OPEN PRS (${r.prs.length})`);
+  o.push(`OPEN PRS (${r.prs.length})`);
   if (!r.prs.length) o.push("  none");
   for (const p of r.prs.slice(0, MAX_SHOWN)) {
-    const flags = [`ci=${p.ci}${p.failing.length ? "(" + p.failing.join(",") + ")" : ""}`, `merge=${p.mergeable}`, `verdict=${p.verdict || "-"}`];
+    const flags = [age(p.ageMs), `ci=${p.ci}${p.failing.length ? "(" + p.failing.join(",") + ")" : ""}`, `merge=${p.mergeable}`, `verdict=${p.verdict || "-"}`];
     if (p.alpn) flags.push(`alpn=${p.alpn}`);
-    o.push(`#${p.number}${p.me ? " (you)" : ""} ${p.title}`);
     if (p.base !== "main") flags.push(`base=${p.base}`);
-    o.push(`    ${p.branch} ${age(p.ageMs)} ${flags.join(" ")}`);
+    const head = `#${p.number}${p.me ? " (you)" : ""} `;
+    const tail = " " + flags.join(" ");
+    const room = Math.max(10, WIDTH - head.length - tail.length);
+    const title = ascii(p.title);
+    o.push(head + (title.length > room ? title.slice(0, room - 3) + "..." : title) + tail);
     const paths = p.paths.slice(0, 4).map((x) => `${x.path}(${x.count})`).join(" ");
-    if (paths || p.plan) o.push(`    ${paths}${p.plan ? " | " + p.plan : ""}`);
+    o.push(`    ${p.branch}:${paths ? " " + paths : ""}${p.plan ? " | " + p.plan : ""}`);
   }
   if (r.prs.length > MAX_SHOWN) o.push(`  and ${r.prs.length - MAX_SHOWN} more`);
-  o.push("", "STACKS");
-  if (!r.chains.length && !r.autoWarn.length) o.push("  none");
-  for (const c of r.chains.slice(0, MAX_LIST)) o.push(`  ${c.map((n) => "#" + n).join(" <- ")}`);
-  for (const w of r.autoWarn.slice(0, MAX_LIST)) o.push(`  WARN: #${w.pr} has auto-merge on but its base is ${w.base}, not main`);
-  o.push("", "OVERLAPS WITH YOU");
-  if (!r.overlaps.length) o.push("  none");
-  for (const x of r.overlaps.slice(0, MAX_LIST)) o.push(`  #${x.pr} shares ${x.files.length}: ${x.files.slice(0, 3).join(", ")}${x.files.length > 3 ? ", ..." : ""}`);
-  if (r.overlaps.length > MAX_LIST) o.push(`  and ${r.overlaps.length - MAX_LIST} more`);
-  o.push("", "NOTES FOR YOU");
-  if (!r.notes.length) o.push("  none");
-  for (const n of r.notes.slice(0, 10)) o.push(`  ${n.from ? "from #" + n.from + ": " : ""}${n.text}`);
-  o.push("", "CLAIMS");
-  if (!r.claims.open.length) o.push("  none open");
-  for (const c of r.claims.open.slice(0, MAX_LIST)) o.push(`  ${c.resource} until #${c.pr}`);
-  if (r.claims.stale.length) o.push(`  stale (PR closed): ${r.claims.stale.map((c) => `${c.resource} #${c.pr}`).join("; ")}`);
+  section("STACKS", "none", [
+    ...r.chains.slice(0, MAX_LIST).map((c) => `  ${c.map((n) => "#" + n).join(" <- ")}`),
+    ...r.autoWarn.slice(0, MAX_LIST).map((w) => `  WARN: #${w.pr} has auto-merge on but its base is ${w.base}, not main`),
+  ]);
+  section("OVERLAPS WITH YOU", "none", [
+    ...r.overlaps.slice(0, MAX_LIST).map((x) => `  #${x.pr} shares ${x.files.length}: ${x.files.slice(0, 3).join(", ")}${x.files.length > 3 ? ", ..." : ""}`),
+    ...(r.overlaps.length > MAX_LIST ? [`  and ${r.overlaps.length - MAX_LIST} more`] : []),
+  ]);
+  section("NOTES FOR YOU", "none", r.notes.slice(0, 10).map((n) => `  ${n.from ? "from #" + n.from + ": " : ""}${n.text}`));
+  section("CLAIMS", "none open", [
+    ...r.claims.open.slice(0, MAX_LIST).map((c) => `  ${c.resource} until #${c.pr}`),
+    ...(r.claims.stale.length ? [`  stale (PR closed): ${r.claims.stale.map((c) => `${c.resource} #${c.pr}`).join("; ")}`] : []),
+  ]);
   const a = r.alpn;
-  o.push("", "ALPN");
-  o.push(`  main ${a.main || "?"}; diffs: ${a.taken.map((t) => `${label(t.who)}=${t.n}`).join(" ") || "none"}; claimed: ${a.claimed.map((c) => `#${c.pr}=${c.n}`).join(" ") || "none"}`);
-  o.push(`  next free: audiomosh/${a.next}`);
+  o.push(`ALPN: main ${a.main || "?"}; diffs: ${a.taken.map((t) => `${label(t.who)}=${t.n}`).join(" ") || "none"}; claimed: ${a.claimed.map((c) => `#${c.pr}=${c.n}`).join(" ") || "none"}; next free: audiomosh/${a.next}`);
   for (const c of a.clashes) o.push(`  CLASH: ${c}`);
-  o.push("", "MERGE ORDER");
-  if (!r.order.length) o.push("  no PR is ready");
-  r.order.slice(0, MAX_LIST).forEach((x, i) => o.push(`  ${i + 1}. #${x.pr} (shares files with ${x.shares} open)`));
-  o.push("", `ADVICE: ${r.advice}`);
+  section("MERGE ORDER", "no PR is ready", r.order.slice(0, MAX_LIST).map((x, i) => `  ${i + 1}. #${x.pr} (shares files with ${x.shares} open)`));
+  o.push(`ADVICE: ${r.advice}`);
   const text = o.map((l) => fit(ascii(l)));
   if (r.actions.length) {
     text.push("", "ACTIONS");
@@ -646,23 +656,25 @@ function renderComment(board, prNumber) {
   const pr = board.prs.find((p) => p.number === prNumber);
   const o = [MARKER];
   const safe = (f) => SAFE_PATH.test(f);
-  const hits = pr ? board.prs.filter((p) => p.number !== prNumber).map((p) => ({ n: p.number, files: shared(pr.files, p.files).filter(safe) })).filter((h) => h.files.length) : [];
+  const hits = pr ? board.prs.filter((p) => p.number !== prNumber).sort((a, b) => a.number - b.number).map((p) => ({ n: p.number, files: shared(pr.files, p.files).filter(safe) })).filter((h) => h.files.length) : [];
   const notes = [];
   if (pr && pr.alpn) {
     const m = board.main.alpn || 0;
     const taken = board.prs.filter((p) => p.number !== prNumber && p.alpn);
     const next = Math.max(m, ...taken.map((p) => p.alpn)) + 1;
-    const clash = taken.filter((p) => p.alpn === pr.alpn).map((p) => `#${p.number}`);
+    const clash = taken.filter((p) => p.alpn === pr.alpn).sort((a, b) => a.number - b.number).map((p) => `#${p.number}`);
     if (pr.alpn <= m) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, but main has \`audiomosh/${m}\`. Next free: \`audiomosh/${next}\`.`);
-    else if (clash.length) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, which ${clash.join(", ")} also takes. Next free: \`audiomosh/${next}\`.`);
+    else if (clash.length) notes.push(`This PR takes \`audiomosh/${pr.alpn}\`, which ${clash.join(", ")} also ${clash.length > 1 ? "take" : "takes"}. Next free: \`audiomosh/${next}\`.`);
     else notes.push(`This PR takes \`audiomosh/${pr.alpn}\`. No other open PR takes it.`);
   }
-  if (!hits.length) o.push(`No overlaps at \`${board.main.sha7}\`.`);
+  const at = pr && pr.sha7 ? ` at \`${pr.sha7}\`` : "";
+  if (!hits.length) o.push(`No overlaps${at}.`);
   else {
-    o.push(`Overlaps at \`${board.main.sha7}\`: other open PRs change the same files.`, "");
+    o.push(`Overlaps${at}: other open PRs change the same files.`, "");
     for (const h of hits.slice(0, 30)) o.push(`- #${h.n}: ${h.files.slice(0, 10).map((f) => `\`${f}\``).join(", ")}${h.files.length > 10 ? ` and ${h.files.length - 10} more` : ""}`);
     if (hits.length > 30) o.push(`- and ${hits.length - 30} more PRs`);
     o.push("", "Land them in order, and rebase once after the last that shares your files.");
+    o.push(`Tell each of them what you change in a comment that starts with \`from #${prNumber}:\`, or stack on one of them.`);
   }
   if (notes.length) o.push("", ...notes);
   o.push("", "Run `node .claude/skills/inflight/scripts/inflight.cjs` for the full board.");
