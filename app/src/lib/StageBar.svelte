@@ -3,6 +3,7 @@
   import { store } from "./store.svelte";
   import { vars } from "./actions";
   import { fmtElapsed } from "./util";
+  import { repeatLabel, repeatWords, toggleLoop } from "./repeat";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
@@ -18,7 +19,14 @@
   const hearing = $derived(
     np.can.volume && (store.listen.kind !== "solo" || (store.listen.member === np.key.member && store.listen.source === np.key.source)),
   );
-  const since = $derived(store.stageTrack?.entry === np.entry ? (store.stageTrack?.since ?? null) : null);
+  const since = $derived(store.stageTrack?.entry === np.entry && store.stageTrack?.play === np.play ? (store.stageTrack?.since ?? null) : null);
+  const looping = $derived(np.repeat.kind === "loop");
+  // Everyone sees that the track plays again. Whoever may loop it has the Loop button instead of
+  // the "Loop" chip; a count still shows.
+  const repeatChip = $derived(np.can.repeat && looping ? "" : repeatLabel(np.repeat));
+  function loop() {
+    if (np.entry !== null) void store.intent({ kind: "setRepeat", id: np.entry, repeat: toggleLoop(np.repeat) });
+  }
   // Only a queued track has a length (`view.rs` sends none for a share).
   const total = $derived(np.durationMs);
 
@@ -38,6 +46,9 @@
     {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
     {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
   </span>
+  {#if repeatChip}
+    <span class="chip repeat" data-testid="stage-repeat"><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
+  {/if}
   {#if song}
     <!-- The card's title is the song now, so the bar keeps the share's label beside it. -->
     <span class="song trunc muted" data-testid="stage-song"><bdi>{np.title}</bdi>{" · "}<bdi>{song.title}</bdi>{#if song.artist}<span class="sr-only">{" by "}<bdi>{song.artist}</bdi></span>{/if}{#if song.paused}<span class="sr-only">{", paused"}</span>{/if}</span>
@@ -55,6 +66,11 @@
     {#if hearing}
       <span class="vol" data-testid="stage-volume"><Icon name="speaker" size={14} /><VolumeSlider member={np.key.member} source={np.key.source} label={`the stage, ${named}`} testid="stage-volume-slider" /></span>
     {/if}
+    {#if np.can.repeat}
+      <button class="btn btn-sm loop" data-testid="stage-loop" aria-pressed={looping} title={looping ? "Stop looping" : "Play this track again until you turn Loop off"} onclick={loop}>
+        <Icon name="repeat" size={14} />Loop<span class="sr-only"> <bdi>{np.title}</bdi></span>
+      </button>
+    {/if}
     {#if np.can.skip}
       <button class="btn btn-sm" data-testid="stage-skip" onclick={() => np.entry !== null && void store.intent({ kind: "skip", id: np.entry })}>
         <Icon name="skip" size={14} />Skip<span class="sr-only"> <bdi>{np.title}</bdi></span>
@@ -66,7 +82,9 @@
 <style>
   /* 12px padding plus a 28px small button and its border, so the bar keeps its height with no Skip. */
   .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); min-height: 41px; }
-  .kind { flex: none; }
+  .kind, .repeat { flex: none; }
+  .repeat { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+  .loop[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
   .kind.live { color: var(--green-text); border-color: var(--green); }
   .kind .dot { width: 6px; height: 6px; }
   .song { flex: 1 1 160px; min-width: 0; font-size: 12px; }

@@ -1,6 +1,6 @@
 # What's playing: show the song on a share
 
-Status: built for v0.3.0: the wire, the host and the guest (`feat(room)`), the readers (`feat(share)`) and the UI (`feat(app)`). Paused songs (`feat(share)`, `audiomosh/7`) came after: on 2026-12-08 the owner asked that the room see the song a member has paused or selected, so a paused player now shows its song, marked paused (see Which player).
+Status: built for v0.3.0: the wire, the host and the guest (`feat(room)`), the readers (`feat(share)`) and the UI (`feat(app)`). Paused songs (`feat(share)`, `audiomosh/8`) came after: on 2026-12-08 the owner asked that the room see the song a member has paused or selected, so a paused player now shows its song, marked paused (see Which player).
 
 ## The problem
 
@@ -31,7 +31,7 @@ GuestMsg::Playing(SourceId, Option<Playing>)    // what one of my live shares pl
 HostMsg::Playing(StreamKey, Option<Playing>)    // what a share plays, or None
 ```
 
-It adds a variant to both enums. A peer on the old protocol cannot decode it and would drop the connection, so the ALPN moves from `audiomosh/4`, which fail-over took, to `audiomosh/5`. Nothing after `audiomosh/1` has shipped in a release (v0.2.0 speaks `audiomosh/1`), so the order of these bumps only matters to dev builds. The `paused` field came later and changed the song's bytes, so the ALPN moved again, from `audiomosh/6` to `audiomosh/7`.
+It adds a variant to both enums. A peer on the old protocol cannot decode it and would drop the connection, so the ALPN moves from `audiomosh/4`, which fail-over took, to `audiomosh/5`. Nothing after `audiomosh/1` has shipped in a release (v0.2.0 speaks `audiomosh/1`), so the order of these bumps only matters to dev builds. The `paused` field came later and changed the song's bytes, so the ALPN moved again, from `audiomosh/7` (the queue's repeat) to `audiomosh/8`.
 
 **Limits, checked when a frame is decoded, by the host and by every guest** (`mosh_core::playing::check`):
 

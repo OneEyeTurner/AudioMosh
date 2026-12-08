@@ -13,7 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
-use mosh_core::room::{Intent, Reject, RoomState, SourceInfo, SourceKind, may_enqueue};
+use mosh_core::room::{Intent, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue};
 use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
@@ -29,7 +29,7 @@ use tokio::sync::{Mutex, oneshot, watch};
 
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::recent::{self, Recent, Visit};
-use crate::view::{KeyView, ModeName, RoomView, reject_text, room_view};
+use crate::view::{KeyView, ModeName, RepeatView, RoomView, reject_text, room_view};
 
 pub(crate) const MAX_TEXT: usize = 256;
 pub(crate) const MAX_APPS: usize = 64;
@@ -1425,6 +1425,11 @@ pub enum IntentSpec {
     RemoveQueued {
         id: u32,
     },
+    /// The entry's owner or the host: whether it plays again.
+    SetRepeat {
+        id: u32,
+        repeat: RepeatView,
+    },
 }
 
 #[tauri::command]
@@ -1438,6 +1443,13 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
         IntentSpec::Skip { id } => Intent::Skip(id),
         IntentSpec::RemoveQueued { id } => Intent::RemoveQueued(id),
         IntentSpec::SetHeir { member } => Intent::SetHeir(member.map(MemberIdx)),
+        IntentSpec::SetRepeat { id, repeat } => {
+            let repeat = Repeat::from(repeat);
+            if !repeat.is_valid() {
+                return Err(reject_text(&Reject::BadRepeat));
+            }
+            Intent::SetRepeat { id, repeat }
+        }
     };
     let (session, _) = current(&state).await?;
     session.room().intent(intent);
@@ -1796,6 +1808,16 @@ mod tests {
         assert!(matches!(skip, IntentSpec::Skip { id: 7 }));
         let vote: IntentSpec = serde_json::from_str(r#"{"kind":"vote","key":null}"#).unwrap();
         assert!(matches!(vote, IntentSpec::Vote { key: None }));
+        let repeat: IntentSpec =
+            serde_json::from_str(r#"{"kind":"setRepeat","id":4,"repeat":{"kind":"loop"}}"#)
+                .unwrap();
+        assert!(matches!(
+            repeat,
+            IntentSpec::SetRepeat {
+                id: 4,
+                repeat: RepeatView::Loop
+            }
+        ));
         let solo: ListenSpec =
             serde_json::from_str(r#"{"kind":"solo","member":1,"source":2}"#).unwrap();
         assert!(matches!(

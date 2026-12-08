@@ -119,7 +119,7 @@ class RoomStore {
   /** The queued track on stage and when this window saw it start (`performance.now()`). The
    * room carries no clock, so `since` is null for a track already playing when the window
    * first saw the room, and the stage bar then shows its length only. */
-  stageTrack = $state<{ entry: number; since: number | null } | null>(null);
+  stageTrack = $state<{ entry: number; play: number; since: number | null } | null>(null);
   /** The pasted link being downloaded, or null. Only this machine fetches it. */
   fetching = $state<FetchProgress | null>(null);
   linkError = $state("");
@@ -607,8 +607,9 @@ class RoomStore {
     const seen = this.view !== null;
     this.view = v;
     const entry = v.nowPlaying?.entry ?? null;
+    const play = v.nowPlaying?.play ?? 0;
     if (entry === null) this.stageTrack = null;
-    else if (this.stageTrack?.entry !== entry) this.stageTrack = { entry, since: seen ? performance.now() : null };
+    else if (this.stageTrack?.entry !== entry || this.stageTrack.play !== play) this.stageTrack = { entry, play, since: seen ? performance.now() : null };
     if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
     const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
     // The engine forgets a volume when its stream is unpublished.
