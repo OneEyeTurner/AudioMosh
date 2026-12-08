@@ -1,0 +1,288 @@
+{
+ "repo": "o/r",
+ "now": "2026-12-08T12:00:00Z",
+ "main": {
+  "sha": "c77f476000000000000000000000000000000000",
+  "wire": "pub const ALPN: &[u8] = b\"audiomosh/9\";\n"
+ },
+ "pulls": [
+  {
+   "number": 20,
+   "title": "title 20",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 20\n\n## Verification\nMERGE\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-20",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "app/src/A.svelte"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 21,
+   "title": "title 21",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 21\n\n## Verification\nMERGE\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "branch-20"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-21",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "app/src/A.svelte"
+    },
+    {
+     "filename": "app/src/D.svelte"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 22,
+   "title": "title 22",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 22\n\n## Verification\n\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "branch-21"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-22",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "app/src/D.svelte"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 23,
+   "title": "title 23",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 23\n\n## Verification\nMERGE\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [
+    {
+     "sha": "3333333333333333333333333333333333333333"
+    },
+    {
+     "sha": "1111111111111111111111111111111111111111"
+    },
+    {
+     "sha": "4444444444444444444444444444444444444444"
+    }
+   ],
+   "head": {
+    "ref": "branch-23",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "crates/x/y.rs"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 24,
+   "title": "title 24",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 24\n\n## Verification\nMERGE\n",
+   "auto_merge": {
+    "merge_method": "squash"
+   },
+   "base": {
+    "ref": "branch-20"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-24",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "z"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 25,
+   "title": "title 25",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 25\n\n## Verification\n\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "me-branch",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "m"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  }
+ ],
+ "issue": null,
+ "me": {
+  "branch": "me-branch",
+  "files": [],
+  "alpn": null,
+  "pr": null,
+  "base": "5555555555555555555555555555555555555555"
+ },
+ "warnings": [],
+ "merged": [
+  {
+   "number": 19,
+   "head": {
+    "ref": "branch-19",
+    "sha": "1111111111111111111111111111111111111111"
+   },
+   "merged_at": "2026-12-08T09:00:00Z"
+  }
+ ],
+ "closed": [
+  {
+   "number": 18,
+   "base": {
+    "ref": "branch-19"
+   },
+   "head": {
+    "ref": "branch-18"
+   },
+   "closed_at": "2026-12-08T09:00:05Z"
+  },
+  {
+   "number": 17,
+   "base": {
+    "ref": "branch-19"
+   },
+   "head": {
+    "ref": "branch-17"
+   },
+   "closed_at": "2026-12-08T08:00:00Z"
+  }
+ ]
+}
