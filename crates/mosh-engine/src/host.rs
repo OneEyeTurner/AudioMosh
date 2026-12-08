@@ -17,6 +17,7 @@ use mosh_core::invite::{
 use mosh_core::love::{self, Fans, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
+use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
@@ -33,7 +34,7 @@ use crate::guest::{self, Connected};
 use crate::net::SILENT_MS;
 use crate::room::{ON_KEY, Press, Shared};
 use crate::router::{Bucket, Out, Router, Sink};
-use crate::{RoomEvent, RoomTicket, addr, now_ms_since};
+use crate::{Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
 
 /// A new connection must deliver its `Hello` or `Probe` within this time.
 pub(crate) const HELLO_DEADLINE: Duration = Duration::from_secs(4);
@@ -78,8 +79,8 @@ const INTENT_BURST: f64 = MAX_QUEUE as f64 + 50.0;
 // song of each share still lands. The reader keeps reading while songs wait.
 const SONG_RATE: f64 = MAX_SOURCES_PER_MEMBER as f64 / 2.0;
 const SONG_BURST: f64 = 2.0 * MAX_SOURCES_PER_MEMBER as f64;
-/// Sources whose songs may wait at once. A guest has at most 8 shares; past this the oldest
-/// waiting song is dropped.
+/// Songs and progress that may wait at once, one of each for each source. A guest has at most 8
+/// shares; past this the oldest waiting one is dropped.
 const MAX_WAITING_SONGS: usize = 2 * MAX_SOURCES_PER_MEMBER;
 
 /// The host's own member always uses session 0. Guests start at 1.
@@ -183,6 +184,13 @@ pub(crate) enum HostCmd {
         session: u64,
         source: SourceId,
         playing: Option<Playing>,
+    },
+    /// How far one of a member's shares has played, as of the moment the actor reads it.
+    Progress {
+        who: MemberIdx,
+        session: u64,
+        source: SourceId,
+        progress: Option<Progress>,
     },
     /// A member favorited `play`. See [`mosh_core::love`].
     Love {
@@ -349,6 +357,8 @@ pub(crate) struct Actor {
     pub heard: HashMap<MemberIdx, Heard>,
     /// What each share plays, at most one change per share every 2 s.
     pub board: Board,
+    /// How far each share has played, at most one change per share every 2 s.
+    pub progress: progress::Board,
     /// Who loved the play on stage, so each member's love reaches its owner once.
     pub loves: Loves,
     /// The loves this host showed for its own plays: a second guard, as each guest owner keeps.
@@ -398,6 +408,7 @@ impl Actor {
                     self.tick(now_ms);
                     self.tick_gate();
                     self.board.tick(now_ms);
+                    self.progress.tick(now_ms);
                 }
                 _ = prober.tick() => self.probe(&probed_tx),
                 Some(probed) = probed_rx.recv() => match probed {
@@ -430,9 +441,11 @@ impl Actor {
                 }
             }
             self.board.retain(&self.state);
+            self.progress.retain(&self.state);
             self.follow_play();
             self.publish();
             self.publish_playing();
+            self.publish_progress();
             self.publish_gate();
         };
         probed_rx.close();
@@ -757,6 +770,29 @@ impl Actor {
             .send_if_modified(|s| replace_if_changed(s, self.board.shown().clone()));
     }
 
+    /// After `publish`, as songs are. Each progress is stamped with when it arrived, so a writer
+    /// ages it to the moment it sends.
+    pub(crate) fn publish_progress(&self) {
+        let shown: Progresses = self
+            .progress
+            .shown()
+            .iter()
+            .map(|(k, s)| {
+                let at = self.started + Duration::from_millis(s.at_ms);
+                (
+                    *k,
+                    Timed {
+                        progress: s.progress,
+                        at,
+                    },
+                )
+            })
+            .collect();
+        self.router
+            .progress
+            .send_if_modified(|p| replace_if_changed(p, shown));
+    }
+
     /// Publishes the door list and the gate's view when they may have changed.
     fn publish_gate(&mut self) {
         let members = self.member_keys();
@@ -952,6 +988,21 @@ impl Actor {
                     && self.state.is_published(key)
                 {
                     self.board.offer(key, playing, now_ms);
+                }
+            }
+            HostCmd::Progress {
+                who,
+                session,
+                source,
+                progress,
+            } => {
+                let key = StreamKey {
+                    member: who,
+                    source,
+                };
+                // Only the share's owner, for a share the room lists, the queue source included.
+                if self.is_current(who, session) && self.state.is_published(key) {
+                    self.progress.offer(key, progress, now_ms);
                 }
             }
             HostCmd::Love { who, session, play } => {
@@ -1547,6 +1598,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
     let watches = Watches {
         state: ctx.router.state.subscribe(),
         playing: ctx.router.playing.subscribe(),
+        progress: ctx.router.progress.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
     };
     control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
@@ -1672,11 +1724,10 @@ async fn control_reader(
         let read = tokio::select! {
             read = read_msg(&mut recv, &mut dec) => read,
             _ = release.tick(), if songs.waiting() => {
-                if let Some((source, playing)) = songs.release(Instant::now()) {
-                    let msg = HostCmd::Playing { who, session, source, playing };
-                    if cmd.send(msg).await.is_err() {
-                        return;
-                    }
+                if let Some((source, word)) = songs.release(Instant::now())
+                    && cmd.send(word.into_cmd(who, session, source)).await.is_err()
+                {
+                    return;
                 }
                 continue;
             }
@@ -1697,13 +1748,15 @@ async fn control_reader(
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
             Ok(Some(GuestMsg::Say(say))) => HostCmd::Say { who, session, say },
             Ok(Some(GuestMsg::Playing(source, playing))) => {
-                match songs.offer(source, playing, Instant::now()) {
-                    Some((source, playing)) => HostCmd::Playing {
-                        who,
-                        session,
-                        source,
-                        playing,
-                    },
+                match songs.offer(source, Word::Song(playing), Instant::now()) {
+                    Some((source, word)) => word.into_cmd(who, session, source),
+                    None => continue,
+                }
+            }
+            Ok(Some(GuestMsg::Progress(source, progress))) => {
+                let now = Instant::now();
+                match songs.offer(source, Word::Progress(progress, now), now) {
+                    Some((source, word)) => word.into_cmd(who, session, source),
                     None => continue,
                 }
             }
@@ -1737,11 +1790,47 @@ async fn control_reader(
     let _ = cmd.send(end).await;
 }
 
-/// The songs one guest's reader passes on: at most [`SONG_RATE`] a second after a burst of
-/// [`SONG_BURST`]. Faster ones wait, the newest for each source, oldest source first.
+/// What a guest says about one of its shares: what it plays, or how far it has played and when
+/// the reader read that.
+#[derive(Debug, PartialEq)]
+enum Word {
+    Song(Option<Playing>),
+    Progress(Option<Progress>, Instant),
+}
+
+impl Word {
+    fn same_kind(&self, other: &Word) -> bool {
+        matches!(
+            (self, other),
+            (Word::Song(_), Word::Song(_)) | (Word::Progress(..), Word::Progress(..))
+        )
+    }
+
+    /// The actor's command for it. A progress that waited at the reader is aged by its wait.
+    fn into_cmd(self, who: MemberIdx, session: u64, source: SourceId) -> HostCmd {
+        match self {
+            Word::Song(playing) => HostCmd::Playing {
+                who,
+                session,
+                source,
+                playing,
+            },
+            Word::Progress(progress, read) => HostCmd::Progress {
+                who,
+                session,
+                source,
+                progress: progress.map(|p| p.after(read.elapsed().as_millis() as u64)),
+            },
+        }
+    }
+}
+
+/// The songs and progress one guest's reader passes on, together: at most [`SONG_RATE`] a second
+/// after a burst of [`SONG_BURST`]. Faster ones wait, the newest of each kind for each source,
+/// oldest first.
 struct Songs {
     bucket: Bucket,
-    waiting: VecDeque<(SourceId, Option<Playing>)>,
+    waiting: VecDeque<(SourceId, Word)>,
 }
 
 impl Songs {
@@ -1756,35 +1845,34 @@ impl Songs {
         !self.waiting.is_empty()
     }
 
-    /// The song to pass on now, or `None` when it waits. A song for a source that has one
-    /// waiting takes its place.
-    fn offer(
-        &mut self,
-        source: SourceId,
-        playing: Option<Playing>,
-        now: Instant,
-    ) -> Option<(SourceId, Option<Playing>)> {
-        if let Some(slot) = self.waiting.iter_mut().find(|(s, _)| *s == source) {
-            slot.1 = playing;
+    /// The word to pass on now, or `None` when it waits. A word for a source that has one of its
+    /// kind waiting takes its place.
+    fn offer(&mut self, source: SourceId, word: Word, now: Instant) -> Option<(SourceId, Word)> {
+        if let Some(slot) = self
+            .waiting
+            .iter_mut()
+            .find(|(s, w)| *s == source && w.same_kind(&word))
+        {
+            slot.1 = word;
             return None;
         }
         if self.waiting.is_empty() && self.bucket.take(now) {
-            return Some((source, playing));
+            return Some((source, word));
         }
         if self.waiting.len() >= MAX_WAITING_SONGS {
             self.waiting.pop_front();
         }
-        self.waiting.push_back((source, playing));
+        self.waiting.push_back((source, word));
         None
     }
 
-    /// Drops the song waiting for `source`, if one does.
+    /// Drops the words waiting for `source`, if any do.
     fn forget(&mut self, source: SourceId) {
         self.waiting.retain(|(s, _)| *s != source);
     }
 
-    /// The oldest waiting song, once the rate allows it.
-    fn release(&mut self, now: Instant) -> Option<(SourceId, Option<Playing>)> {
+    /// The oldest waiting word, once the rate allows it.
+    fn release(&mut self, now: Instant) -> Option<(SourceId, Word)> {
         if self.waiting.is_empty() || !self.bucket.take(now) {
             return None;
         }
@@ -1815,6 +1903,7 @@ async fn datagram_reader(conn: Connection, who: MemberIdx, session: u64, router:
 struct Watches {
     state: watch::Receiver<RoomState>,
     playing: watch::Receiver<Shown>,
+    progress: watch::Receiver<Progresses>,
     bubbles: broadcast::Receiver<Said>,
 }
 
@@ -1875,20 +1964,65 @@ fn song_turn(
     (state, song_update(sent, k, now))
 }
 
-/// Writes each share's turn ([`song_turn`]) in `keys`. False once a write fails. Each song is read
-/// and copied only when its turn to be written comes, so a guest that withholds stream credit
+/// The progress a guest was sent for each share, as the board stamped it.
+type Told = HashMap<StreamKey, Timed>;
+
+/// The shares whose progress differs from what the guest was told: gone, or stamped anew.
+fn progress_to_send(told: &Told, now: &Progresses) -> Vec<StreamKey> {
+    let mut out: Vec<StreamKey> = told
+        .keys()
+        .filter(|k| !now.contains_key(k))
+        .copied()
+        .collect();
+    out.extend(
+        now.iter()
+            .filter(|(k, t)| told.get(k) != Some(t))
+            .map(|(k, _)| *k),
+    );
+    out
+}
+
+/// Share `k`'s progress turn in a writer, as [`song_turn`] for songs: the newest state first if
+/// one waits, then the progress the board holds now, aged to this moment, if the guest was not
+/// told it.
+fn progress_turn(
+    k: StreamKey,
+    state_rx: &mut watch::Receiver<RoomState>,
+    progress_rx: &watch::Receiver<Progresses>,
+    told: &mut Told,
+) -> (Option<HostMsg>, Option<HostMsg>) {
+    let now = progress_rx.borrow().get(&k).copied();
+    let state = state_rx
+        .has_changed()
+        .unwrap_or(false)
+        .then(|| HostMsg::State(state_rx.borrow_and_update().clone()));
+    let msg = match now {
+        None => told.remove(&k).map(|_| HostMsg::Progress(k, None)),
+        Some(t) if told.get(&k) == Some(&t) => None,
+        Some(t) => {
+            told.insert(k, t);
+            Some(HostMsg::Progress(k, Some(t.now())))
+        }
+    };
+    (state, msg)
+}
+
+/// Writes each share's turn in `keys`: [`song_turn`] or [`progress_turn`]. False once a write
+/// fails. Each turn reads its share only when it comes, so a guest that withholds stream credit
 /// makes the writer hold one song, not a board of copies.
-async fn write_songs(
+async fn write_turns(
     send: &mut SendStream,
     version: Version,
     keys: Vec<StreamKey>,
     state_rx: &mut watch::Receiver<RoomState>,
-    playing_rx: &watch::Receiver<Shown>,
-    sent: &mut Sent,
+    mut turn: impl FnMut(
+        StreamKey,
+        &mut watch::Receiver<RoomState>,
+    ) -> (Option<HostMsg>, Option<HostMsg>),
 ) -> bool {
     for k in keys {
-        let (state, song) = song_turn(k, state_rx, playing_rx, sent);
-        for msg in state.iter().chain(&song) {
+        let (state, msg) = turn(k, state_rx);
+        for msg in state.iter().chain(&msg) {
             if write_msg(send, msg, version).await.is_err() {
                 return false;
             }
@@ -1897,15 +2031,17 @@ async fn write_songs(
     true
 }
 
-/// What a writer sends next: one message, or the songs that changed.
+/// What a writer sends next: one message, or the songs or progress that changed.
 enum Next {
     Msg(HostMsg),
     Songs(Vec<StreamKey>),
+    Progress(Vec<StreamKey>),
 }
 
 /// Writes the welcome, then the latest snapshot after each change, and what each share plays
-/// whenever that changes. A slow guest skips snapshots and songs instead of queueing them. A
-/// guest never hears of a song before the state that lists its share.
+/// and, to a guest that speaks [`Version::V21`], how far it has played, whenever that changes. A
+/// slow guest skips snapshots, songs and progress instead of queueing them. A guest never hears
+/// of a song or a progress before the state that lists its share.
 async fn control_writer(
     conn: Connection,
     send: &mut SendStream,
@@ -1917,6 +2053,7 @@ async fn control_writer(
     let Watches {
         state: mut state_rx,
         playing: mut playing_rx,
+        progress: mut progress_rx,
         bubbles: mut bubbles_rx,
     } = w;
     let welcome = HostMsg::Welcome {
@@ -1930,7 +2067,16 @@ async fn control_writer(
     // guest, so a love held for its return names a song it has.
     let mut sent = Sent::new();
     let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
-    if !write_songs(send, version, keys, &mut state_rx, &playing_rx, &mut sent).await {
+    let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
+    if !write_turns(send, version, keys, &mut state_rx, songs).await {
+        return;
+    }
+    // Then how far each share has played, aged to now. `write_msg` drops it for a guest on
+    // `audiomosh/20`.
+    let mut told = Told::new();
+    let keys = progress_to_send(&told, &progress_rx.borrow_and_update());
+    let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
+    if !write_turns(send, version, keys, &mut state_rx, turns).await {
         return;
     }
     loop {
@@ -1949,6 +2095,10 @@ async fn control_writer(
                 if changed.is_err() { break }
                 Next::Songs(songs_to_send(&sent, &playing_rx.borrow_and_update()))
             }
+            changed = progress_rx.changed() => {
+                if changed.is_err() { break }
+                Next::Progress(progress_to_send(&told, &progress_rx.borrow_and_update()))
+            }
             // A guest that reads slowly misses bubbles rather than queueing them: they are of
             // the moment. The sender outlives every writer, since the room handle holds it.
             said = bubbles_rx.recv() => match said {
@@ -1961,7 +2111,15 @@ async fn control_writer(
         let msg = match next {
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
-                if !write_songs(send, version, keys, &mut state_rx, &playing_rx, &mut sent).await {
+                let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
+                if !write_turns(send, version, keys, &mut state_rx, songs).await {
+                    return;
+                }
+                continue;
+            }
+            Next::Progress(keys) => {
+                let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
+                if !write_turns(send, version, keys, &mut state_rx, turns).await {
                     return;
                 }
                 continue;
@@ -1999,6 +2157,7 @@ mod tests {
         Arc::new(Router::new(
             watch::channel(state).0,
             watch::channel(Shown::new()).0,
+            watch::channel(Progresses::new()).0,
             broadcast::channel(4).0,
         ))
     }
@@ -2006,12 +2165,12 @@ mod tests {
     #[test]
     fn songs_past_the_rate_wait_newest_first_per_source_and_all_land() {
         let song = |t: &str| {
-            Some(Playing {
+            Word::Song(Some(Playing {
                 title: t.into(),
                 artist: String::new(),
                 art: None,
                 paused: false,
-            })
+            }))
         };
         let t0 = Instant::now();
         let mut songs = Songs::new(t0);
@@ -2022,7 +2181,7 @@ mod tests {
         assert!(songs.offer(SourceId(1), song("old"), t0).is_none());
         assert!(songs.offer(SourceId(2), song("two"), t0).is_none());
         assert!(songs.offer(SourceId(1), song("new"), t0).is_none());
-        assert!(songs.offer(SourceId(3), None, t0).is_none());
+        assert!(songs.offer(SourceId(3), Word::Song(None), t0).is_none());
         assert_eq!(songs.waiting.len(), 3);
         assert_eq!(songs.release(t0), None, "no token yet");
         let tick = Duration::from_secs_f64(1.0 / SONG_RATE);
@@ -2034,7 +2193,7 @@ mod tests {
             [
                 (SourceId(1), song("new")),
                 (SourceId(2), song("two")),
-                (SourceId(3), None)
+                (SourceId(3), Word::Song(None))
             ]
         );
         assert!(!songs.waiting());
@@ -2047,20 +2206,75 @@ mod tests {
         let t0 = Instant::now();
         let mut songs = Songs::new(t0);
         for n in 0..SONG_BURST as u8 {
-            songs.offer(SourceId(n % 8), None, t0);
+            songs.offer(SourceId(n % 8), Word::Song(None), t0);
         }
-        let song = Some(Playing {
+        let song = Word::Song(Some(Playing {
             title: "spotify".into(),
             artist: String::new(),
             art: None,
             paused: false,
-        });
+        }));
         assert!(songs.offer(SourceId(1), song, t0).is_none());
-        assert!(songs.offer(SourceId(2), None, t0).is_none());
+        assert!(songs.offer(SourceId(2), Word::Song(None), t0).is_none());
         songs.forget(SourceId(1));
         let tick = Duration::from_secs_f64(1.0 / SONG_RATE);
-        assert_eq!(songs.release(t0 + tick), Some((SourceId(2), None)));
+        assert_eq!(
+            songs.release(t0 + tick),
+            Some((SourceId(2), Word::Song(None)))
+        );
         assert_eq!(songs.release(t0 + tick * 2), None);
+    }
+
+    #[test]
+    fn progress_waits_beside_its_song_under_the_same_rate_and_lands_aged() {
+        let t0 = Instant::now();
+        let mut songs = Songs::new(t0);
+        for n in 0..SONG_BURST as u8 {
+            assert!(songs.offer(SourceId(n % 8), Word::Song(None), t0).is_some());
+        }
+        let p = |at_ms| Progress {
+            at_ms,
+            length_ms: 200_000,
+            paused: false,
+        };
+        // A song and a progress for one source wait side by side; a newer progress replaces the
+        // older one and keeps its own read time.
+        assert!(
+            songs
+                .offer(SourceId(1), Word::Progress(Some(p(0)), t0), t0)
+                .is_none()
+        );
+        assert!(songs.offer(SourceId(1), Word::Song(None), t0).is_none());
+        assert!(
+            songs
+                .offer(SourceId(1), Word::Progress(Some(p(5_000)), t0), t0)
+                .is_none()
+        );
+        assert_eq!(songs.waiting.len(), 2);
+        let tick = Duration::from_secs_f64(1.0 / SONG_RATE);
+        let (source, word) = songs.release(t0 + tick).unwrap();
+        assert_eq!(source, SourceId(1));
+        assert!(matches!(word, Word::Progress(Some(q), at) if q == p(5_000) && at == t0));
+        // Passed on, it is aged by its wait at the reader.
+        let HostCmd::Progress { progress, .. } = word.into_cmd(MemberIdx(1), 1, source) else {
+            panic!("not a progress");
+        };
+        let waited = t0.elapsed().as_millis() as u32;
+        assert!(progress.unwrap().at_ms >= 5_000 + waited);
+        assert_eq!(
+            songs.release(t0 + tick * 2),
+            Some((SourceId(1), Word::Song(None)))
+        );
+        // An unpublish takes both along.
+        assert!(songs.offer(SourceId(3), Word::Song(None), t0).is_none());
+        assert!(
+            songs
+                .offer(SourceId(3), Word::Progress(None, t0), t0)
+                .is_none()
+        );
+        assert_eq!(songs.waiting.len(), 2);
+        songs.forget(SourceId(3));
+        assert!(!songs.waiting());
     }
 
     #[test]
@@ -2068,10 +2282,10 @@ mod tests {
         let t0 = Instant::now();
         let mut songs = Songs::new(t0);
         for n in 0..SONG_BURST as u8 {
-            songs.offer(SourceId(n), None, t0);
+            songs.offer(SourceId(n), Word::Song(None), t0);
         }
         for n in 0..=255u8 {
-            assert!(songs.offer(SourceId(n), None, t0).is_none());
+            assert!(songs.offer(SourceId(n), Word::Song(None), t0).is_none());
         }
         assert_eq!(songs.waiting.len(), MAX_WAITING_SONGS);
         // The oldest went: the newest sources wait.
@@ -2439,6 +2653,7 @@ mod tests {
             router: Arc::new(Router::new(
                 watch::channel(state.clone()).0,
                 watch::channel(Shown::new()).0,
+                watch::channel(Progresses::new()).0,
                 broadcast::channel(4).0,
             )),
             host,
@@ -2468,6 +2683,7 @@ mod tests {
             lost: VecDeque::new(),
             heard: HashMap::new(),
             board: Board::default(),
+            progress: Default::default(),
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),

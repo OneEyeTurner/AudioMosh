@@ -11,6 +11,7 @@ use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::love::{self, Loves};
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
+use mosh_core::progress::Progress;
 use mosh_core::room::{Profile, Reject, RoomState};
 use mosh_core::wire::{
     DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version, parse_datagram,
@@ -24,7 +25,7 @@ use crate::host::{
     CLOSE_UNKNOWN_INVITE,
 };
 use crate::room::Press;
-use crate::{AudioIn, RoomEvent, RoomTicket};
+use crate::{AudioIn, Progresses, RoomEvent, RoomTicket, Timed};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -289,6 +290,7 @@ pub(crate) struct Task<'a> {
     pub endpoint: &'a Endpoint,
     pub state_tx: &'a watch::Sender<RoomState>,
     pub playing_tx: &'a watch::Sender<Shown>,
+    pub progress_tx: &'a watch::Sender<Progresses>,
     pub bubbles_tx: &'a broadcast::Sender<Said>,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
@@ -302,6 +304,7 @@ impl Task<'_> {
             endpoint,
             state_tx,
             playing_tx,
+            progress_tx,
             bubbles_tx,
             mut cmd_rx,
             events,
@@ -356,6 +359,11 @@ impl Task<'_> {
                             shown.retain(|k, _| s.is_published(*k));
                             shown.len() != before
                         });
+                        progress_tx.send_if_modified(|shown| {
+                            let before = shown.len();
+                            shown.retain(|k, _| s.is_published(*k));
+                            shown.len() != before
+                        });
                         if let Some((from, old_host)) = moved {
                             // Closing tells the old host that the hand-off was read.
                             conn.close(0u32.into(), b"moved");
@@ -375,8 +383,9 @@ impl Task<'_> {
                     }
                     // Nobody may be listening, which is fine: a bubble is of the moment.
                     Ok(Some(HostMsg::Said(said))) => { let _ = bubbles_tx.send(said); }
-                    // The host shows no progress yet.
-                    Ok(Some(HostMsg::Progress(..))) => {}
+                    Ok(Some(HostMsg::Progress(key, progress))) => {
+                        show_progress(progress_tx, &state_tx.borrow(), key, progress);
+                    }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     // Full, it is dropped, and the host answers `NoAnswer` when it gives up.
                     Ok(Some(HostMsg::Press { id, from, source, action })) => {
@@ -428,6 +437,25 @@ fn show(shown: &watch::Sender<Shown>, state: &RoomState, key: StreamKey, song: O
     shown.send_if_modified(|m| match song {
         Some(p) if playing::may_carry(key.source) && state.is_published(key) => {
             m.insert(key, p.into());
+            true
+        }
+        Some(_) => false,
+        None => m.remove(&key).is_some(),
+    });
+}
+
+/// Records how far the host says `key` has played, as of now on this machine's clock. As with
+/// songs, a progress for a share the state does not list is dropped.
+fn show_progress(
+    shown: &watch::Sender<Progresses>,
+    state: &RoomState,
+    key: StreamKey,
+    progress: Option<Progress>,
+) {
+    shown.send_if_modified(|m| match progress {
+        Some(progress) if state.is_published(key) => {
+            let at = std::time::Instant::now();
+            m.insert(key, Timed { progress, at });
             true
         }
         Some(_) => false,

@@ -15,7 +15,7 @@ use mosh_core::room::RoomState;
 use mosh_core::wire::{AudioHeader, DATAGRAM_HEADER_LEN, HostMsg, encode_datagram};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::AudioIn;
+use crate::{AudioIn, Progresses};
 
 pub(crate) const RATE_PER_SEC: f64 = 100.0;
 pub(crate) const BURST: f64 = 20.0;
@@ -94,6 +94,8 @@ pub(crate) struct Router {
     pub state: watch::Sender<RoomState>,
     /// What each share plays, as the host's board shows it.
     pub playing: watch::Sender<Shown>,
+    /// How far each share has played, as the host's progress board shows it.
+    pub progress: watch::Sender<Progresses>,
     /// The bubbles the room shows. Each guest's writer sends them on.
     pub bubbles: broadcast::Sender<Said>,
     pub sinks: RwLock<HashMap<MemberIdx, Sink>>,
@@ -102,16 +104,18 @@ pub(crate) struct Router {
 }
 
 impl Router {
-    /// `state`, `playing` and `bubbles` are the room handle's own, so every host the handle runs
-    /// publishes to the same receivers.
+    /// `state`, `playing`, `progress` and `bubbles` are the room handle's own, so every host the
+    /// handle runs publishes to the same receivers.
     pub fn new(
         state: watch::Sender<RoomState>,
         playing: watch::Sender<Shown>,
+        progress: watch::Sender<Progresses>,
         bubbles: broadcast::Sender<Said>,
     ) -> Self {
         Self {
             state,
             playing,
+            progress,
             bubbles,
             sinks: RwLock::default(),
             buckets: Mutex::default(),
