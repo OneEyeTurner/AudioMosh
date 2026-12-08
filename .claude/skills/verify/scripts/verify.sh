@@ -793,6 +793,21 @@ answers_past() { [ "$(grep -c "^pressed $2 on " "$1")" -gt "$3" ]; }
 # mpv_is <ipc> <property> <json value>: true while mpv's <property> is that value.
 mpv_is() { [ "$(mpv_get "$1" "$2")" = "$3" ]; }
 
+# mpris_keys <mpv pid>: the stage bar's keys that mpv says over MPRIS it takes now, in the bar's
+# order. Play/Pause reads CanPause, since mpv plays throughout. mpv-mpris adds an instance suffix
+# when the name is taken, so the name is the one that pid owns.
+mpris_keys() {
+  local name k out=()
+  name=$(busctl --user list --no-legend 2>/dev/null |
+    awk -v pid="$1" '$1 ~ /^org\.mpris\.MediaPlayer2\.mpv/ && $2 == pid { print $1; exit }')
+  [ -n "$name" ] || { echo "no MPRIS name for pid $1"; return 1; }
+  for k in CanGoPrevious:previous CanPause:playPause CanGoNext:next; do
+    [ "$(busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
+      out+=("${k#*:}")
+  done
+  local IFS=,; echo "${out[*]}"
+}
+
 # press_until <fifo fd> <join stderr> <key> <Action> <answer> <ipc>: writes the key until the room
 # answers it with <answer>, at most 5 times, 2.2 s apart. Prints the last answer, and mpv's
 # playlist-pos just before that press and once it was answered, so a check can tell what that
@@ -812,11 +827,13 @@ press_until() {
   echo "${got:-none} ${before:-none} ${after:-none}"
 }
 
-# Run J: mpv plays the two tracks of D, silent and into the null sink. The app hosts, shares mpv
-# and puts it on stage, and its stage bar offers the keys mpv offers. A `mosh join` guest presses
-# Next, which the host refuses while the app does not let the room control its player. The app
-# presses Next on its own stage bar, which moves mpv on, and Previous shows. Then the app turns on
-# "Let the room control my player" in Settings, and the guest's Previous moves mpv back.
+# Run J: mpv plays the two tracks of D and the first again, silent and into the null sink, so the
+# second sits mid-list, where every mpv-mpris takes Previous and Next (from 1.2 it takes neither at
+# an end of the list). The app hosts, shares mpv and puts it on stage, and its stage bar offers
+# exactly the keys mpv says it takes. A `mosh join` guest presses Next, which the host refuses while
+# the app does not let the room control its player. The app presses Next on its own stage bar,
+# which moves mpv on, and the bar offers Previous too. Then the app turns on "Let the room control
+# my player" in Settings, and the guest's Previous moves mpv back.
 run_app_offers_keys() {
   media_sink J || return
   local sink=$MEDIA_SINK
@@ -826,7 +843,8 @@ run_app_offers_keys() {
   [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "J media fixture and $sink" $?
   [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink" || return
   local ipc=$MPV_DIR/j-ipc
-  launch_player "$sink" "$ipc" "$OUT/j-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  launch_player "$sink" "$ipc" "$OUT/j-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac" \
+    "$OUT/d-media/1/track.flac"
   local player=$LAUNCHED
   wait_for 20 test -S "$ipc"
   cat "$E2E/lib.js" "$E2E/keys.js" >"$OUT/j-script.js"
@@ -845,9 +863,10 @@ run_app_offers_keys() {
     --relays disabled --duration 100
   local peer=$LAUNCHED
   printf '%s\n' "$(<"$SECRET/j.ticket")" >&"$keys"
-  local refused after
+  local refused after offers1="" offers2=""
   if wait_for 60 has_line "$log" KEYS; then
     shot j-keys
+    offers1=$(mpris_keys "$player")
     refused=$(press_until "$keys" "$OUT/j-join.err" next Next NotAllowed "$ipc")
     # The answer, then mpv's playlist-pos before the refused press and after its answer.
     [ "$refused" = "NotAllowed 0 0" ]
@@ -858,7 +877,10 @@ run_app_offers_keys() {
     wait_for 5 mpv_is "$ipc" playlist-pos 1
     check "J the app's Next on its stage bar moves mpv to its second track" $? "playlist-pos $(mpv_get "$ipc" playlist-pos)"
   fi
-  wait_for 30 has_line "$log" KEYS2 && shot j-song2
+  if wait_for 30 has_line "$log" KEYS2; then
+    shot j-song2
+    offers2=$(mpris_keys "$player")
+  fi
   if wait_for 30 has_line "$log" "CONSENT on="; then
     sleep 1; shot j-settings
     after=$(press_until "$keys" "$OUT/j-join.err" previous Previous Done "$ipc")
@@ -872,11 +894,15 @@ run_app_offers_keys() {
   exec {keys}>&-
   kill "$peer" "$player" 2>/dev/null; wait "$peer" "$player" 2>/dev/null
   check "J app exit 0" "$rc" "exit $rc"
-  # mpv-mpris 1.x offers no Previous on a first track; 0.7 does.
-  grep -qE '^E2E KEYS (previous,)?playPause,next roomControl=false$' "$log"
-  check "J the stage bar offers mpv's Play/Pause and Next to the sharer, with the room's control off" $? "$(grep '^E2E KEYS ' "$log")"
-  grep -q '^E2E KEYS2 previous,playPause,next$' "$log"
-  check "J the stage bar offers Previous too once mpv plays its second track" $? "$(grep '^E2E KEYS2' "$log")"
+  # mpv-mpris 1.2 and later take no Previous on the first track; 0.7 to 1.1 take it on every track.
+  local bar1 bar2
+  bar1=$(sed -n 's/^E2E KEYS \([a-zA-Z,]*\) roomControl=false$/\1/p' "$log")
+  bar2=$(sed -n 's/^E2E KEYS2 \([a-zA-Z,]*\)$/\1/p' "$log")
+  [ "$bar1" = "$offers1" ] && [[ $bar1 =~ ^(previous,)?playPause,next$ ]]
+  check "J on mpv's first track the stage bar offers the sharer exactly the keys mpv takes, with the room's control off" $? \
+    "bar $bar1, mpv $offers1"
+  [ "$bar2" = "$offers2" ] && [ "$bar2" = previous,playPause,next ]
+  check "J on mpv's second track the stage bar offers Previous, Play/Pause and Next, as mpv takes" $? "bar $bar2, mpv $offers2"
   grep -q '^E2E PRESSED tick=true status=Next: done\.$' "$log"
   check "J the app's key shows its tick and says it is done" $? "$(grep '^E2E PRESSED' "$log")"
   grep -q '^E2E CONSENT before=false$' "$log" && grep -q '^E2E CONSENT on=true checked=true$' "$log"

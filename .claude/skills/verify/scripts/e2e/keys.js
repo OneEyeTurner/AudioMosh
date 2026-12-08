@@ -1,7 +1,7 @@
 // The app hosts, shares mpv with "Show what's playing" on and puts it on stage. Its stage bar offers
-// the keys mpv offers, since the sharer may always press them. A `mosh join` guest presses Next
+// the keys mpv takes, since the sharer may always press them. A `mosh join` guest presses Next
 // while the app does not let the room control its player, and the host refuses it. The app presses
-// Next on its own stage bar, mpv moves to its second track, and Previous shows. Then the app turns
+// Next on its own stage bar, mpv moves to its second track, and the bar offers Previous too. Then the app turns
 // on "Let the room control my player" in Settings, and the guest's Previous moves mpv back.
 // verify.sh plays the tracks in mpv, silent and into a null sink, writes the guest's keys and takes
 // the screenshots. The TICKET line carries the room secret. verify.sh strips it from stdout before
@@ -58,9 +58,11 @@
       (toasts().length ? " toast=" + toasts().join(" | ") : ""));
     await waitText("stage-label", "Second Wind", 20000);
     await report("SONG2");
-    // mpv-mpris 1.x offers Previous only past the first track, and the sharer reads the keys again
-    // every 3 s. Older builds offer it on every track.
+    // mpv-mpris 1.2 and later take Previous only past the first track, and the sharer reads the
+    // keys again every 3 s. Older builds take it on every track. The tick goes first, so the
+    // screenshot shows Next's own icon.
     for (let i = 0; i < 100 && !q("stage-previous"); i++) await sleep(100);
+    for (let i = 0; i < 50 && q("stage-next")?.classList.contains("done"); i++) await sleep(100);
     await report("KEYS2 " + keys());
     // Time for verify.sh's screenshot of the keys.
     await sleep(2500);
