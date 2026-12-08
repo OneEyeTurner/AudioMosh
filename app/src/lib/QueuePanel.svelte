@@ -7,6 +7,7 @@
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
   import LinkBox from "./LinkBox.svelte";
+  import LibraryButton from "./LibraryButton.svelte";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
@@ -39,6 +40,7 @@
   <div class="head">
     <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if v.queue.length}<span class="sr-only">, {v.queue.length === 1 ? "1 track" : `${v.queue.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{v.queue.length}</span>{/if}</h2>
     <div class="actions">
+      <LibraryButton />
       <button class="btn btn-sm" data-testid="queue-skip" disabled={!live || !v.queue.length} onclick={() => void store.intent({ kind: "skip", id: v.queue[0].id })}><Icon name="skip" size={14} />Skip</button>
       <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
         {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}

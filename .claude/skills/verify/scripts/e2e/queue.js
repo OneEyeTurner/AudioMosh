@@ -2,7 +2,8 @@
 // A `mosh join` peer queues one track, listens to the stage and records it. verify.sh replaces
 // __TRACK__ with the generated WAV's path. Last, YouTube links: verify.sh points MOSH_E2E_TOOLS at
 // a folder that stands in for the yt-dlp and Deno releases on GitHub, so "Enable YouTube links"
-// runs the real download, checksum and signature checks with no network.
+// runs the real download, checksum and signature checks with no network. Then the library:
+// verify.sh replaces __LINK__ with a link to a WAV on a local server that counts its downloads.
 (async () => {
   try {
     await wait("name-input");
@@ -181,6 +182,65 @@
     await click("settings-close");
     await wait("youtube-enable");
     await report("YT_OFFER_AGAIN");
+    // The library. Saving downloads is off until the user turns it on in Settings.
+    await click("settings-button");
+    const keep = await wait("library-keep");
+    keep.scrollIntoView({ block: "center" });
+    const keepBefore = keep.checked;
+    keep.click();
+    const kept = async () => (await invoke("get_settings")).settings.keepDownloads;
+    for (let i = 0; i < 50 && !(await kept()); i++) await sleep(100);
+    q("library-cap").scrollIntoView({ block: "center" });
+    await report("LIB_KEEP before=" + keepBefore + " after=" + (await kept()));
+    await sleep(2500); // verify.sh screenshots the Library section after LIB_KEEP
+    await click("settings-close");
+    // A pasted link to a file on a local server: verify.sh counts the server's GETs.
+    const paste = async () => {
+      const before = (await queueNow()).length;
+      await type("queue-link-input", "__LINK__");
+      await click("queue-link-add");
+      for (let i = 0; i < 300 && (await queueNow()).length === before; i++) await sleep(100);
+      return (await queueNow()).length - before;
+    };
+    await report("LIB_LINK queued=" + (await paste()));
+    // A local file is listed where it is. A folder and a missing file are refused.
+    const added = await invoke("library_add_files", { paths: ["__TRACK__", "/", "/no/such/file.wav"] });
+    const entries = added.library.entries;
+    const dl = entries.find((e) => e.kind === "download");
+    const local = entries.find((e) => e.kind === "local");
+    await report("LIB_ADD failed=" + added.failed.length + " entries=" + entries.length + " download=" + (dl?.bytes > 0) + " local=" + local?.fileName);
+    await click("library-button");
+    await wait("library-entry-" + dl.id);
+    await wait("library-entry-" + local.id);
+    const sizes = [dl, local].map((e) => q("library-size-" + e.id).textContent.trim());
+    // A row counts as shown only with real height inside the table's visible box, so a panel whose
+    // list collapses (a WebKitGTK flex quirk once did) fails while the rows are still in the DOM.
+    const box = q("library-table").parentElement.getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-testid^="library-entry-"]')];
+    const visible = rows.filter((r) => { const b = r.getBoundingClientRect(); return b.height > 0 && b.top >= box.top - 1 && b.bottom <= box.bottom + 1; }).length;
+    await report("LIB_PANEL rows=" + rows.length + " shown=" + visible + " summary=" + q("library-summary").textContent.trim() + " sizes=" + sizes.join(","));
+    await sleep(2500); // verify.sh screenshots the panel after LIB_PANEL
+    // Queue the saved download from the panel, then paste its link again: neither downloads.
+    const inQueue = (await queueNow()).length;
+    await click("library-queue-" + dl.id);
+    for (let i = 0; i < 50 && (await queueNow()).length === inQueue; i++) await sleep(100);
+    await click("library-close");
+    const pastedAgain = await paste();
+    q("queue-panel").scrollIntoView({ block: "center" });
+    await report("LIB_AGAIN queued=" + ((await queueNow()).length - inQueue) + " pasted=" + pastedAgain);
+    await sleep(2500); // verify.sh screenshots the queue after LIB_AGAIN
+    // Empty the queue, so nothing holds the saved file, then remove both entries.
+    for (let n = 0, e; n < 10 && (e = document.querySelector('[data-testid^="queue-remove-"]')); n++) { e.click(); await sleep(500); }
+    await wait("queue-empty", 10000);
+    await click("library-button");
+    for (const e of [dl, local]) {
+      await click("library-remove-" + e.id);
+      if (e.kind === "download") await click("library-remove-confirm-" + e.id); // a local file goes at once
+      for (let i = 0; i < 50 && q("library-entry-" + e.id); i++) await sleep(100);
+    }
+    await wait("library-empty");
+    await report("LIB_REMOVED left=" + (await invoke("library_list")).entries.length + " summary=" + q("library-summary").textContent.trim());
+    await click("library-close");
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

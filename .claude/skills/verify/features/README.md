@@ -11,6 +11,7 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Effects on a queued track (presets, sliders, pitch apart from speed, chips for everyone) | covered in SKILL.md | yes, run C after the guest leaves: Nightcore from the stage bar, its pitch set apart, and Slowed + reverb on the next entry, screenshots `c-effects`, `c-effects-pitch` and `c-effects-queue`; `mosh-audio`'s `effects` tests and the engine's `queue` tests measure the sound |
 | A live share holds the stage while the queue is empty | covered in SKILL.md | yes, run C: the app shares a tone after the queue empties, screenshots `c-fallback` and `c-queue-back`; the engine's `queue` tests measure the share heard after the last track |
 | Enable, update and remove YouTube links | covered in SKILL.md | yes, run C, against a local stand-in for GitHub; a real YouTube link is not queued |
+| Library: save downloads, list local files, queue again, remove | covered in SKILL.md | yes, run C, with a link to a local server; not the dialog, drop or the limit's suggestions (unit tests cover those) |
 | Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run A that a vote moves the stage in Elected and a guest's track takes it in Queue, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
 | Per-stream volume, listen modes solo and mix | not mapped yet | screenshots only: run A shows Solo and Mix; no audio check |

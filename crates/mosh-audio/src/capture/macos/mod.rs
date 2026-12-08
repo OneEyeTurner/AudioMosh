@@ -4,20 +4,24 @@
 //! is read through a private aggregate device that lists it, with an IO proc that hands each
 //! cycle's buffers to the shared `Convert`, which writes them into the ring at 48 kHz.
 //! `model` holds the pure rules, `hal` every call into Core Audio.
+//!
+//! An app share's tap is listed while it runs, so the stage hand-off can mute the app through it
+//! (`control::macos`).
 
 mod hal;
 
 use super::convert::Convert;
 use super::macos_model as model;
-use super::{AppInfo, CaptureError, CaptureTarget};
-use hal::{IoState, Running, State};
+use super::{AppInfo, AppMatch, CaptureError, CaptureTarget};
+use hal::{IoState, Running, State, TapControl};
 use model::{Process, app_info, supports_process_tap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// `running` must drop before `_state`: the IO proc writes through `_state` until `running` stops
-/// it.
+/// `_listed` drops first, so the hand-off never changes a tap that is being destroyed. `running`
+/// must drop before `_state`: the IO proc writes through `_state` until `running` stops it.
 pub struct Handle {
+    _listed: Option<Listed>,
     running: Running,
     _state: State,
     panicked: Arc<AtomicBool>,
@@ -105,12 +109,93 @@ pub fn open(
         drop(running);
         running = Running::start(hal::open_tap(&plan)?, &state)?;
     }
+    let listed = match &target {
+        CaptureTarget::Apps(apps) => Some(Listed::new(apps.clone(), running.tap())),
+        _ => None,
+    };
     Ok(Handle {
+        _listed: listed,
         running,
         _state: state,
         panicked,
         nominal_rate,
     })
+}
+
+/// The taps of the app shares that run. A tap holds exactly the processes its share picked, so
+/// muting it mutes just the shared app. Every change to a tap is made under the lock, and a tap
+/// leaves the list before it is destroyed.
+static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
+
+struct Live {
+    apps: Vec<AppMatch>,
+    tap: TapControl,
+    muted: bool,
+}
+
+fn live() -> MutexGuard<'static, Vec<Live>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps a share's tap on the list while its capture runs.
+struct Listed(hal::Object);
+
+impl Listed {
+    fn new(apps: Vec<AppMatch>, tap: TapControl) -> Listed {
+        let id = tap.id();
+        live().push(Live {
+            apps,
+            tap,
+            muted: false,
+        });
+        Listed(id)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        live().retain(|l| l.tap.id() != self.0);
+    }
+}
+
+/// A running tap of an app share, as the stage hand-off sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveTap {
+    pub id: u32,
+    /// The matches the share was opened with.
+    pub apps: Vec<AppMatch>,
+    pub muted: bool,
+}
+
+/// Whether this Mac can make process taps at all.
+pub fn can_tap() -> bool {
+    check_os().is_ok()
+}
+
+pub fn taps() -> Vec<LiveTap> {
+    live()
+        .iter()
+        .map(|l| LiveTap {
+            id: l.tap.id(),
+            apps: l.apps.clone(),
+            muted: l.muted,
+        })
+        .collect()
+}
+
+/// Sets the mute of each listed tap of `apps` that still runs. A tap that stopped took its mute
+/// with it, and a tap the HAL gave its id since belongs to another share, so neither is touched.
+pub fn set_taps_muted(apps: &[AppMatch], changes: &[(u32, bool)]) -> Result<(), CaptureError> {
+    let mut live = live();
+    for &(id, muted) in changes {
+        if let Some(l) = live.iter_mut().find(|l| l.tap.id() == id && l.apps == apps) {
+            l.tap
+                .set_muted(muted)
+                .map_err(|s| hal::error("muting the shared app", s))?;
+            l.muted = muted;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

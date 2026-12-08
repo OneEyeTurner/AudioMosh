@@ -342,11 +342,11 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 ## P28: a personal library
 
 - [x] Depends on: P20, P21, P26.
-- [x] Files: `crates/mosh-engine/src/fetch/{mod,ytdlp,http}.rs`, `crates/mosh-engine/src/{session.rs,session/queue.rs,lib.rs}`, `crates/mosh-audio/src/file.rs`, `crates/mosh-engine/tests/{queue,queue_url}.rs`, `app/src-tauri/src/{library,commands,settings,main}.rs`, `app/src/lib/settings{.ts,.test.ts}`, `ARCHITECTURE.md` (Links, Library, Settings). The panel and its proof follow in a second PR.
+- [x] Files: `crates/mosh-engine/src/fetch/{mod,ytdlp,http}.rs`, `crates/mosh-engine/src/{session.rs,session/queue.rs,lib.rs}`, `crates/mosh-audio/src/file.rs`, `crates/mosh-engine/tests/{queue,queue_url}.rs`, `app/src-tauri/src/{library,files,commands,settings,main}.rs`, `app/src/lib/settings{.ts,.test.ts}`, `ARCHITECTURE.md` (Links, Library, Settings), then the panel: `app/src/lib/{library.ts,library.test.ts,library.svelte.ts,LibraryPanel,LibrarySettings,LibraryButton}`, with `App`, `Lobby`, `QueuePanel`, `Settings`, `Icon`, `api.ts`, `dialog.ts` and `store.svelte.ts`, and the verify skill's queue journey.
 - [x] Change: an opt-in switch, "Save every download to my library", off by default, moves a fetched link into a library folder in the app's local data folder, under a random name with its media extension, and indexes it in `library.json`. Local files the user picks join the same index by path, never copied. A pasted link the library holds queues its saved file with no download. Removing a saved download deletes its file once the queue lets go; removing a local file only forgets it. No wire change.
 - [ ] Result: a pasted YouTube song stays in the library after it plays and queues again with no download; local files can be added; every entry and the total show sizes; big or old downloads can be removed from the panel.
-- [x] Unit: the index's field-by-field load, its limits, the damaged file kept aside, dedupe by key, totals, kept files outliving their track and the session, a temporary download living through its repeats and a loop, removal of downloads but never local files, holds shared by queued copies, missing files.
-- [ ] Live: the panel in the proof gallery (second PR).
+- [x] Unit: the index's field-by-field load, its limits, the damaged file kept aside, dedupe by key, totals, kept files outliving their track and the session, a temporary download living through its repeats and a loop, removal of downloads but never local files, holds shared by queued copies, missing files. `library.ts` under `node --test`: sizes, days, search, sort, and the removals the limit suggests.
+- [x] Live: the proof gallery's queue journey turns on saving in Settings, pastes a link to a local server, adds a local file, screenshots the panel with sizes and the total, queues the saved song from the panel and pastes its link again while the server sees one download, then removes both: the saved file goes, the local file stays.
 - [x] Perf: n/a, a listing stats each file once.
 
 ## P29: pitch and speed apart
@@ -378,4 +378,4 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [x] Unit: the stage flags in `RoomView` per member and consent, the press answers' text, the settings field, the setting reaching a new share and every live share at this member and the host, the press state machine (wait, tick, refusal, give up, host change), and every registered command allowed in `build.rs` and the capability.
 - [x] Live: journey J, the app and a `mosh join` guest pressing mpv's keys through mpv-mpris, in CI's proof job.
 - [x] Perf: n/a.
-- [ ] Windows and macOS: `control::can` and `control::press` are `Unsupported` until their backends land (issues #37 and #39), so the bar offers no keys there.
+- [ ] Windows and macOS: their keys landed in #106 (`control::media`), so the bar offers them there too. Tested live on Linux only; the owner tests macOS and friends Windows.

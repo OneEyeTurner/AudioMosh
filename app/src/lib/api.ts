@@ -9,6 +9,7 @@ import type { RecentRoom } from "./recent";
 import type { FavoriteView } from "./favorites";
 import type { Loved } from "./notice";
 import type { MediaKey, PressedEvent } from "./presses";
+import type { LibraryView } from "./library";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -240,6 +241,17 @@ export const installTools = () => call<ToolsView | null>("install_tools");
 export const cancelTools = () => call<void>("cancel_tools");
 export const updateTools = () => call<UpdateView>("update_tools");
 export const removeTools = () => call<ToolsView>("remove_tools");
+
+/** What `library_add_files` returns: one readable line per file that was not added. */
+export interface LibraryAdded { failed: string[]; library: LibraryView }
+/** The library, newest first, with sizes read from disk now. */
+export const libraryList = () => call<LibraryView>("library_list");
+/** Adds files the user picked or dropped. Rust checks each path; it never copies a file. */
+export const libraryAddFiles = (paths: string[]) => call<LibraryAdded>("library_add_files", { paths });
+/** Forgets entries. A saved download's file goes, once the queue lets go of it. */
+export const libraryRemove = (ids: number[]) => call<LibraryView>("library_remove", { ids });
+/** Queues entries in this room, like files. One readable line per entry that did not queue. */
+export const libraryQueue = (ids: number[]) => call<string[]>("library_queue", { ids });
 
 /** A link download in progress. `title` is the site's, once yt-dlp has named it. */
 export interface FetchProgress { title: string | null; bytes: number }
