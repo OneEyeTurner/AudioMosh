@@ -34,7 +34,7 @@
     const heights = bars.map((i) => Number(/scaleY\(([\d.]+)\)/.exec(i.style.transform)?.[1] ?? -1));
     const animated = bars.some((i) => getComputedStyle(i).animationName !== "none");
     const card = q("stage-card").getBoundingClientRect();
-    await report("BARS h=" + heights.map((h) => h.toFixed(2)).join(",") + " animated=" + animated + " card=" + [card.x, card.y, card.width, card.height].map(Math.round).join(","));
+    await report("BARS h=" + heights.map((h) => h.toFixed(2)).join(",") + " animated=" + animated + " card=" + [card.x, card.y, card.width, card.height].map((v) => Math.round(v * devicePixelRatio)).join(","));
     // verify.sh takes the stage card's close-up for the gallery meanwhile.
     await sleep(1500);
     await report("READY");

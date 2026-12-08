@@ -405,26 +405,33 @@ enum Running {
     Feed(Box<dyn Feed>),
 }
 
-/// Measures a source of mine while it holds the stage, for the stage bars: I hear my own live
-/// audio from the app itself, not through the room, so no mixer measures it. Runs on the source's
-/// thread, beside the encoder.
+/// The stage bars' levels for my own live share, and whether anyone asks for them.
+#[derive(Clone)]
+struct OwnStage {
+    levels: Arc<Levels>,
+    measure: watch::Receiver<bool>,
+}
+
+/// Measures a source of mine while it holds the stage and someone asks, for the stage bars: I hear
+/// my own live audio from the app itself, not through the room, so no mixer measures it. Runs on
+/// the source's thread, beside the encoder.
 struct StageTap<'a> {
     room: &'a Room,
     state: watch::Receiver<RoomState>,
     source: SourceId,
-    levels: &'a Levels,
+    own: OwnStage,
     analyzer: Analyzer,
     on: bool,
     dry: u32,
 }
 
 impl<'a> StageTap<'a> {
-    fn new(room: &'a Room, source: SourceId, levels: &'a Levels) -> Self {
+    fn new(room: &'a Room, source: SourceId, own: OwnStage) -> Self {
         Self {
             room,
             state: room.state(),
             source,
-            levels,
+            own,
             analyzer: Analyzer::new(SAMPLE_RATE),
             on: false,
             dry: 0,
@@ -437,7 +444,7 @@ impl<'a> StageTap<'a> {
             member: self.room.me(),
             source: self.source,
         };
-        if self.state.borrow().stage != Some(mine) {
+        if !*self.own.measure.borrow() || self.state.borrow().stage != Some(mine) {
             self.leave();
             return;
         }
@@ -452,14 +459,14 @@ impl<'a> StageTap<'a> {
             self.dry = 0;
             self.analyzer.push(samples);
         }
-        self.levels.store(&self.analyzer.levels());
+        self.own.levels.store(&self.analyzer.levels());
     }
 
-    /// The source left the stage or stopped: it no longer speaks for the bars.
+    /// The source left the stage or stopped, or no one asks: it no longer speaks for the bars.
     fn leave(&mut self) {
         if std::mem::take(&mut self.on) {
             self.analyzer.reset();
-            self.levels.store(&[0.0; BANDS]);
+            self.own.levels.store(&[0.0; BANDS]);
         }
     }
 }
@@ -475,7 +482,7 @@ fn run_source(
     source: SourceId,
     input: Running,
     sent: &AtomicU64,
-    own_stage: &Levels,
+    own_stage: OwnStage,
     stopped: &tmpsc::UnboundedSender<SourceStopped>,
     stop: &AtomicBool,
 ) {
@@ -551,6 +558,8 @@ pub struct Session {
     received: Arc<AtomicU64>,
     /// The band levels of my own live source while it holds the stage, from its `StageTap`.
     own_stage: Arc<Levels>,
+    /// Whether anyone shows the stage bars. Nothing is measured while no one does.
+    measure: watch::Sender<bool>,
     tasks: [AbortOnDrop; 2],
     queue: Queue,
 }
@@ -573,6 +582,7 @@ impl Session {
         let gains = Gains::default();
         let (default_gain, default_rx) = watch::channel(1.0);
         let (listen, listen_rx) = watch::channel(Listen::Stage);
+        let (measure, measure_rx) = watch::channel(false);
         let received = Arc::new(AtomicU64::new(0));
         let sent = Arc::<AtomicU64>::default();
         let queue = Queue::start(room.clone(), sent.clone());
@@ -582,6 +592,7 @@ impl Session {
             sink_rx.clone(),
             gains.clone(),
             default_rx,
+            measure_rx,
         ));
         let receive = tokio::spawn({
             let (room, sink, received) = (room.clone(), sink_rx, received.clone());
@@ -607,6 +618,7 @@ impl Session {
             sent,
             received,
             own_stage: Arc::default(),
+            measure,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
             queue,
         })
@@ -673,14 +685,17 @@ impl Session {
                 PUBLISH_WAIT.as_secs()
             );
         }
-        let (room, sent, own_stage, stopped) = (
+        let own_stage = OwnStage {
+            levels: self.own_stage.clone(),
+            measure: self.measure.subscribe(),
+        };
+        let (room, sent, stopped) = (
             self.room.clone(),
             self.sent.clone(),
-            self.own_stage.clone(),
             self.stopped_tx.clone(),
         );
         let worker = Worker::spawn("mosh-source", move |stop| {
-            run_source(&room, source, running, &sent, &own_stage, &stopped, stop)
+            run_source(&room, source, running, &sent, own_stage, &stopped, stop)
         })?;
         sources.insert(source, worker);
         Ok(())
@@ -807,10 +822,18 @@ impl Session {
         })
     }
 
-    /// The stage's seven band levels, 0 to 1 from bass to treble, as this member hears it: measured
-    /// after decode from the stage stream before its local volume, or for my own live share on
-    /// stage, from its capture. They fall to 0 within `mosh_audio::levels::DECAY_MS` when the stage
-    /// goes quiet, stops, empties or is not what this member listens to. Lock-free.
+    /// Measures the stage for the stage bars while `on`, and nothing while not, so no one pays for
+    /// bars no one sees. Off until asked.
+    pub fn measure_stage(&self, on: bool) {
+        self.measure.send_replace(on);
+    }
+
+    /// The stage's seven band levels, 0 to 1 from bass to treble, as this member hears it, while
+    /// [`Session::measure_stage`] is on: measured after decode from the stage stream before its
+    /// local volume, or for my own live share on stage, from what it sends. They fall to 0 within
+    /// `mosh_audio::levels::DECAY_MS` when the stage goes quiet or stops, when this member listens
+    /// to something else, or when measuring stops, and read 0 at once when the stage empties.
+    /// Lock-free.
     pub fn stage_levels(&self) -> [f32; BANDS] {
         let stage = self.room.state().borrow().stage;
         match stage {
@@ -882,6 +905,7 @@ async fn follow(
     mut sink: watch::Receiver<Arc<Sink>>,
     gains: Gains,
     mut default_gain: watch::Receiver<f32>,
+    mut measure: watch::Receiver<bool>,
 ) {
     let mut state = room.state();
     let mut applied = Vec::new();
@@ -926,8 +950,9 @@ async fn follow(
                 }
                 new_default = false;
             }
-            // The stage bars show the stage only while this member hears it.
-            let stage = state.stage.filter(|k| applied.contains(k));
+            // The stage bars show the stage only while this member hears it and someone asks.
+            let measuring = *measure.borrow_and_update();
+            let stage = state.stage.filter(|k| measuring && applied.contains(k));
             if analyzed != Some(stage) {
                 sink.analyze(stage);
                 analyzed = Some(stage);
@@ -938,6 +963,7 @@ async fn follow(
             r = listen.changed() => if r.is_err() { return },
             r = sink.changed() => if r.is_err() { return } else { new_sink = true; analyzed = None },
             r = default_gain.changed() => if r.is_err() { return } else { new_default = true },
+            r = measure.changed() => if r.is_err() { return },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
     }

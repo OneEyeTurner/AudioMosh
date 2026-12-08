@@ -30,7 +30,11 @@
     motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
     let off: (() => void) | undefined;
     let gone = false;
-    void api.onStageLevels((l) => (levels = l)).then((f) => (gone ? f() : (off = f)));
+    // A frame already on its way when the page stopped asking must not stay up.
+    const show = (l: number[]) => {
+      if (want) levels = l;
+    };
+    void api.onStageLevels(show).then((f) => (gone ? f() : (off = f)));
     return () => {
       gone = true;
       off?.();

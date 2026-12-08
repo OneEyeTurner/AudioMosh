@@ -1,6 +1,7 @@
 //! The stage bars. The page asks for the stage's band levels while it shows them, and a task per
-//! room sends them as `stage://levels` about 30 times a second while the stage makes a sound. The
-//! levels are measured in the engine, off the audio callback; see `Session::stage_levels`.
+//! room has the engine measure the stage only then and sends the levels as `stage://levels` about
+//! 30 times a second while the stage makes a sound. The engine measures off the audio callback;
+//! see `Session::stage_levels`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,10 +42,17 @@ async fn run(app: AppHandle, session: Arc<Session>, mut wanted: watch::Receiver<
     let mut tick = tokio::time::interval(EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut frames = Frames::default();
+    let mut measuring = false;
     loop {
-        if !*wanted.borrow_and_update() {
-            // A page that shows the bars again starts them at rest.
-            frames = Frames::default();
+        let on = *wanted.borrow_and_update();
+        if on != measuring {
+            session.measure_stage(on);
+            measuring = on;
+            // A page that asks again shows the next frame, at rest or not, so no frame it kept
+            // from before stays up.
+            frames = Frames { at_rest: !on };
+        }
+        if !on {
             if wanted.changed().await.is_err() {
                 return;
             }
@@ -66,7 +74,8 @@ async fn run(app: AppHandle, session: Arc<Session>, mut wanted: watch::Receiver<
 }
 
 /// Which frames go to the page: every frame with a sound in it, then one at rest when the stage
-/// falls silent, and nothing more until it sounds again.
+/// falls silent, and nothing more until it sounds again. The first frame after the page asks
+/// again always goes.
 #[derive(Debug)]
 struct Frames {
     at_rest: bool,
@@ -121,5 +130,17 @@ mod tests {
             "too quiet to show is at rest"
         );
         assert!(f.next(loud).is_some(), "sound again");
+    }
+
+    #[test]
+    fn a_page_that_asks_again_gets_a_frame_even_at_rest() {
+        // As `run` sets it when the page asks again over a silent stage.
+        let mut f = Frames { at_rest: false };
+        assert_eq!(
+            f.next([0.0; BANDS]),
+            Some([0; BANDS]),
+            "clears what the page kept"
+        );
+        assert_eq!(f.next([0.0; BANDS]), None);
     }
 }

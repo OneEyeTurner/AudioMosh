@@ -261,10 +261,32 @@ async fn the_stage_levels_follow_the_stage_each_member_hears() {
     let guest = Session::start(guest(&ticket, "g").await, Output::Wav(path.clone()))
         .await
         .unwrap();
+    // Nothing is measured until someone shows the bars.
+    tokio::time::sleep(SETTLE * 2).await;
+    assert_eq!(
+        guest.stage_levels(),
+        [0.0; BANDS],
+        "the guest measured unasked"
+    );
+    assert_eq!(
+        host.stage_levels(),
+        [0.0; BANDS],
+        "the host measured unasked"
+    );
+    guest.measure_stage(true);
+    host.measure_stage(true);
     // The guest measures the stream it decodes; the host, whose own share is not played back to
     // it, measures the tone it sends.
     levels_reach(|| guest.stage_levels(), bass, "the guest hears 60 Hz").await;
     levels_reach(|| host.stage_levels(), bass, "the host sends 60 Hz").await;
+    // Hiding the bars stops the measuring, and the levels drop.
+    guest.measure_stage(false);
+    host.measure_stage(false);
+    levels_reach(|| guest.stage_levels(), quiet, "guest no longer asked").await;
+    levels_reach(|| host.stage_levels(), quiet, "host no longer asked").await;
+    guest.measure_stage(true);
+    host.measure_stage(true);
+    levels_reach(|| host.stage_levels(), bass, "the host asked again").await;
     // A guest that listens to something else does not hear the stage, so its bars fall.
     guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
     levels_reach(|| guest.stage_levels(), quiet, "solo elsewhere").await;

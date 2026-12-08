@@ -121,7 +121,7 @@ wait_for() { # wait_for <secs> <command...>: poll until the command succeeds
 has_line() { grep -q "^E2E $2" "$1" 2>/dev/null; } # has_line <log> <prefix>
 has_file() { [ -s "$1" ]; }
 
-crop_card() { # crop_card <name> <log>: cut a screenshot down to the stage card the BARS line places
+crop_card() { # crop_card <name> <log>: cut a screenshot down to the stage card the BARS line places, in device pixels
   local r; r=$(grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' "$2" | head -n1 | cut -d= -f2)
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
