@@ -438,7 +438,7 @@ PY
   grep -q '^E2E BAD_FILES 2$' "$log"; check "C a folder and a missing file are refused" $?
   grep -q '^E2E QUEUED failed=0$' "$log"; check "C the WAV queued" $?
   grep -q '^E2E ON_STAGE' "$log"; check "C the queue panel marks the track on stage" $?
-  grep -q '^E2E SKIP outside=true queue=false$' "$log"; check "C Skip works only in Queue mode" $? "$(grep '^E2E SKIP' "$log")"
+  grep -q '^E2E SKIP outside=true queue=false$' "$log"; check "C Skip is enabled only while a track plays" $? "$(grep '^E2E SKIP' "$log")"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "C app sent packets" $? "$(grep '^E2E STATS' "$log")"
   grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
   grep -q '^E2E ORDER 0,0,1,0$' "$log"; check "C the guest's track lands behind the host's next one" $? "$(grep '^E2E ORDER' "$log")"
