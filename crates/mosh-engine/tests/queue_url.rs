@@ -226,6 +226,7 @@ async fn a_kept_download_outlives_its_track_and_the_session_and_a_temporary_one_
         title: Some("Kept".into()),
         duration_ms: None,
         hold: std::sync::Arc::new(NoHold),
+        origin: None,
     })
     .await
     .unwrap();

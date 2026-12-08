@@ -649,6 +649,7 @@ async fn a_kept_file_plays_under_its_own_title_and_its_hold_lasts_until_the_queu
             title: Some("Kept Song".into()),
             duration_ms: Some(30_000),
             hold: probe.clone(),
+            origin: Some("https://example.com/kept.wav?k=1".into()),
         })
         .await
         .unwrap();
@@ -663,6 +664,11 @@ async fn a_kept_file_plays_under_its_own_title_and_its_hold_lasts_until_the_queu
     drop(probe);
     assert!(!dropped.load(Ordering::Relaxed), "the queue still holds it");
     let head = st.queue[0].id;
+    // A favorite of the entry finds the link the file was saved from.
+    assert_eq!(
+        s.entry_origin(head).as_deref(),
+        Some("https://example.com/kept.wav?k=1")
+    );
     s.room().intent(Intent::Skip(head));
     wait_state(s.room(), |st| st.queue.is_empty()).await;
     tokio::time::timeout(WAIT, async {

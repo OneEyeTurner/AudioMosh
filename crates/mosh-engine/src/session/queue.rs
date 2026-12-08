@@ -104,11 +104,11 @@ impl TrackFile {
         }
     }
 
-    pub(super) fn held(path: PathBuf, hold: Arc<dyn TrackHold>) -> Self {
+    pub(super) fn held(path: PathBuf, hold: Arc<dyn TrackHold>, origin: Option<String>) -> Self {
         Self {
             path,
             ext: None,
-            origin: None,
+            origin,
             _temp: None,
             hold: Some(hold),
         }

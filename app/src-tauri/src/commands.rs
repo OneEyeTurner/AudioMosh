@@ -2318,6 +2318,9 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].extension().unwrap(), "wav");
         let first = host.state().borrow().queue[0].id;
+        // A favorite of a saved download's entry finds its link, as one of a fresh paste does.
+        let session = current_session(&state).await.unwrap();
+        assert_eq!(session.entry_origin(first), Some(link.clone()));
         host.intent(Intent::RemoveQueued(first));
         let mut rx = host.state();
         rx.wait_for(|s| s.queue.is_empty()).await.unwrap();
@@ -2336,6 +2339,8 @@ mod tests {
             "queued from the library"
         );
         rx.wait_for(|s| s.queue.len() == 1).await.unwrap();
+        let from_library = host.state().borrow().queue[0].id;
+        assert_eq!(session.entry_origin(from_library), Some(link.clone()));
         // A new link with the switch off downloads to a temporary file the library never names.
         let title = enqueue_link(&state, &format!("{base}/Other.wav"), &opts, off, report()).await;
         assert_eq!(title.unwrap(), "Other");

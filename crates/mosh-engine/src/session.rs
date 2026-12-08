@@ -41,6 +41,10 @@ pub struct KeptTrack {
     pub title: Option<String>,
     pub duration_ms: Option<u32>,
     pub hold: Arc<dyn TrackHold>,
+    /// The link a saved download came from, as [`crate::fetch::MediaUrl::origin`] gives it, so
+    /// a favorite of its entry records the link as one of a fresh paste does. None for a local
+    /// file.
+    pub origin: Option<String>,
 }
 
 const CAPTURE_POLL: Duration = Duration::from_millis(10);
@@ -663,7 +667,7 @@ impl Session {
             fallback: None,
             duration_ms: track.duration_ms,
         };
-        let file = TrackFile::held(track.path, track.hold);
+        let file = TrackFile::held(track.path, track.hold, track.origin);
         self.queue.enqueue(&self.room, file, naming).await
     }
 

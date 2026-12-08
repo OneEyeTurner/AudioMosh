@@ -363,6 +363,7 @@ impl Fetched {
             artist,
             fallback_title,
             duration_ms,
+            origin,
         } = self;
         let mut tries = 0;
         let failed = loop {
@@ -405,6 +406,7 @@ impl Fetched {
             artist,
             fallback_title,
             duration_ms,
+            origin,
         };
         Err(Box::new((back, failed)))
     }
@@ -807,6 +809,7 @@ mod tests {
             artist: None,
             fallback_title: "x".into(),
             duration_ms: None,
+            origin: "https://example.com/x".into(),
         }
     }
 

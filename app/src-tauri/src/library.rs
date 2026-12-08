@@ -456,6 +456,7 @@ impl Shared {
             title: Some(entry.title.clone()),
             duration_ms: entry.duration_ms,
             hold: self.hold(inner, entry),
+            origin: origin(entry),
         }
     }
 }
@@ -684,6 +685,7 @@ impl Library {
                 });
                 Kept::Track(KeptTrack {
                     path,
+                    origin: origin(&entry),
                     title: Some(entry.title),
                     duration_ms: entry.duration_ms,
                     hold,
@@ -923,6 +925,15 @@ fn same_key(url: &str, key: &str) -> bool {
 /// The link as it is stored: the form `MediaUrl` parsed, query included.
 fn url_string(url: &MediaUrl) -> String {
     url.stored()
+}
+
+/// The link a saved download came from, without its fragment, for a favorite of its queue entry.
+/// None for a local file.
+fn origin(entry: &Entry) -> Option<String> {
+    match &entry.source {
+        Source::Download { url, .. } => MediaUrl::parse(url).ok().map(|u| u.origin()),
+        Source::Local { .. } => None,
+    }
 }
 
 /// Reads the index, keeping aside a file that cannot be read or lost entries.
