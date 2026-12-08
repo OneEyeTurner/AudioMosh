@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
-use mosh_core::room::{Intent, ModeKind, Reject, SourceInfo, SourceKind};
+use mosh_core::room::{Intent, ModeKind, Reject, Repeat, SourceInfo, SourceKind};
 use mosh_core::wire::{MAX_QUEUE, MAX_SOURCES_PER_MEMBER};
 use mosh_engine::{Listen, Output, RoomTicket, Session, SourceInput};
 
@@ -300,6 +300,28 @@ async fn a_member_with_8_sources_skips_its_track_at_once() {
         start.elapsed()
     );
     assert!(!st.members[&s.room().me()].sources.contains_key(&QUEUE));
+
+    // A looping track that cannot play leaves too, rather than coming straight back.
+    s.room().intent(Intent::SetMode(ModeKind::Open));
+    s.enqueue(dir.tone("loop.wav", 440.0, 30.0)).await.unwrap();
+    let id = wait_state(s.room(), |st| st.queue.len() == 1).await.queue[0].id;
+    s.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Loop,
+    });
+    wait_state(s.room(), |st| {
+        st.queue.first().is_some_and(|e| e.repeat == Repeat::Loop)
+    })
+    .await;
+    let (start, epoch) = (Instant::now(), s.room().state().borrow().epoch);
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "skipped after {:?}",
+        start.elapsed()
+    );
+    assert!(st.epoch - epoch < 10, "{} state changes", st.epoch - epoch);
     s.close().await;
 }
 
@@ -333,6 +355,146 @@ async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
         song > 0.05 && share < song / 10.0,
         "song {song:.4}, live share {share:.4}"
     );
+}
+
+/// Whether each 10 ms window of the left channel is louder than -26 dBFS.
+fn loud_windows(w: &wavcheck::Wav) -> Vec<bool> {
+    let l = w.left();
+    let loud = |c: &[f32]| c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32 > 0.05f32.powi(2);
+    l.as_chunks::<480>()
+        .0
+        .iter()
+        .map(|c| loud(&c[..]))
+        .collect()
+}
+
+/// Milliseconds of the left channel louder than -26 dBFS, in 10 ms windows.
+fn sounding_ms(w: &wavcheck::Wav) -> usize {
+    loud_windows(w).iter().filter(|&&l| l).count() * 10
+}
+
+/// The frequency of the longest stretch with no quiet 10 ms window, and its length in ms. A
+/// slow runner's recording can drop out, and a gap would count as time without crossings.
+fn steady_hz(w: &wavcheck::Wav) -> (f64, usize) {
+    let (mut best, mut start) = ((0, 0), 0);
+    for (i, loud) in loud_windows(w).into_iter().chain([false]).enumerate() {
+        if !loud {
+            if i - start > best.1 - best.0 {
+                best = (start, i);
+            }
+            start = i + 1;
+        }
+    }
+    // Leave out the edge windows, which hold the fade in or out of a gap.
+    let (from, to) = ((best.0 + 1) * 480, best.1.saturating_sub(1) * 480);
+    let run = wavcheck::Wav {
+        samples: w.samples[from * 2..to.max(from) * 2].to_vec(),
+    };
+    (run.frequency(0), (best.1 - best.0) * 10)
+}
+
+/// A guest's track set to play twice more reaches the host three times: 440 Hz for three times
+/// its length, then the entry leaves the queue.
+#[tokio::test]
+async fn a_track_set_to_repeat_plays_that_many_more_times() {
+    let dir = Dir::new("repeat");
+    let (room, ticket) = host().await;
+    let wav = dir.0.join("host.wav");
+    let h = Session::start(room, Output::Wav(wav.clone()))
+        .await
+        .unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Queue));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    g.enqueue(dir.tone("song.wav", 440.0, 1.2)).await.unwrap();
+    let id = g.room().state().borrow().queue[0].id;
+    g.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Times(2),
+    });
+    wait_state(h.room(), |st| {
+        st.queue.first().is_some_and(|e| e.played == 1)
+    })
+    .await;
+    let st = wait_state(h.room(), |st| st.queue.is_empty()).await;
+    assert_eq!(st.next_queue_id, 1, "no new entry was queued");
+    // 60 packets a play, three plays.
+    let n = sent(&g).await;
+    assert!(
+        (178..=182).contains(&n),
+        "{n} packets for three 1.2 s plays"
+    );
+    // The tail after the last play reaches the host before it closes.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    g.close().await;
+    h.close().await;
+    let w = wavcheck::read(&wav);
+    let (hz, run) = steady_hz(&w);
+    assert!(run >= 500, "no steady tone: the longest is {run} ms");
+    assert!((hz - 440.0).abs() < 2.5, "{hz} Hz"); // drift correction may shift it 0.5%
+    // A slow runner's recording can drop out, so the time heard is only checked loosely: more
+    // than two plays and no more than three.
+    let ms = sounding_ms(&w);
+    assert!(
+        (2600..=3800).contains(&ms),
+        "{ms} ms of tone for three 1.2 s plays"
+    );
+}
+
+/// Loop plays the head again with no one else queued, until its owner turns it off. Each play
+/// is a new play of the same entry, so the sender plays the whole file every time.
+#[tokio::test]
+async fn a_looping_track_plays_until_it_is_turned_off() {
+    let dir = Dir::new("loop");
+    let (s, _t) = queue_session().await;
+    s.enqueue(dir.tone("loop.wav", 440.0, 0.6)).await.unwrap();
+    let id = s.room().state().borrow().queue[0].id;
+    s.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Loop,
+    });
+    wait_state(s.room(), |st| {
+        st.queue.first().is_some_and(|e| e.played >= 2)
+    })
+    .await;
+    s.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Off,
+    });
+    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    assert_eq!(st.next_queue_id, 1);
+    let n = sent(&s).await;
+    // 30 packets a play; turning it off lets the play that is on finish.
+    let whole = n % 30 <= 2 || n % 30 >= 28;
+    assert!(n >= 88 && whole, "{n} packets for whole plays of 0.6 s");
+    s.close().await;
+}
+
+/// A looping entry whose file is gone at its turn leaves the queue instead of trying again.
+#[tokio::test]
+async fn a_looping_file_that_cannot_open_leaves_the_queue() {
+    let dir = Dir::new("loop-gone");
+    let (s, _t) = queue_session().await;
+    s.room().intent(Intent::SetMode(ModeKind::Open));
+    let path = dir.tone("gone.wav", 440.0, 0.5);
+    s.enqueue(&path).await.unwrap();
+    let id = s.room().state().borrow().queue[0].id;
+    s.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Loop,
+    });
+    wait_state(s.room(), |st| {
+        st.queue.first().is_some_and(|e| e.repeat == Repeat::Loop)
+    })
+    .await;
+    std::fs::remove_file(&path).unwrap();
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    assert_eq!(st.queue.len(), 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(sent(&s).await, 0, "nothing played");
+    s.close().await;
 }
 
 /// A skip leaves the playback thread stuck in `open` on a FIFO with no writer, as a dead network

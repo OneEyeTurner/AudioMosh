@@ -35,14 +35,7 @@ pub struct ManagedTools {
 /// Beside the identity key when `MOSH_IDENTITY` names one, so two instances keep their own,
 /// else under the app's local data folder, which AudioMosh and AudioMosh Dev each have.
 fn dir(app: &AppHandle) -> Option<PathBuf> {
-    if let Some(mut p) = std::env::var_os("MOSH_IDENTITY").filter(|p| !p.is_empty()) {
-        p.push(".tools");
-        return Some(p.into());
-    }
-    app.path()
-        .app_local_data_dir()
-        .ok()
-        .map(|d| d.join("tools"))
+    crate::files::beside_identity(app.path().app_local_data_dir(), "tools")
 }
 
 impl ManagedTools {
