@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to E and H against a `mosh` peer, and F between
-#           two `mosh` peers. Default.
+#   run     doctor, build, then journeys A to E and H against a `mosh` peer, F between two
+#           `mosh` peers, and I between the app and two `mosh` peers. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -164,11 +164,12 @@ tone() { # tone <name> <wav> <hz>
 # The only ways to start the app and `mosh`. Both default to a real audio device when the output is
 # left out, so each takes the output as a required argument and refuses anything but none or wav:<path>.
 safe_output() { case ${1:-} in none | wav:?*) ;; *) echo "refusing output '${1:-}': only none or wav:<path>" >&2; exit 1 ;; esac; }
-# launch_app <output> <script> <identity key> <stdout fifo> <stderr file>; sets LAUNCHED to the pid
+# launch_app <output> <script> <identity key> <stdout fifo> <stderr file>; sets LAUNCHED to the pid.
+# The app stops after APP_TIMEOUT seconds, 120 unless set.
 launch_app() {
   safe_output "${1:-}"
   env "${APP_ENV[@]}" MOSH_IDENTITY="$3" MOSH_E2E_SCRIPT="$2" MOSH_E2E_OUTPUT="$1" \
-    timeout 120 "$APP" >"$4" 2>"$5" &
+    timeout "${APP_TIMEOUT:-120}" "$APP" >"$4" 2>"$5" &
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
 }
 # launch_mosh <output> <stdin> <stdout> <stderr> <mosh args...>; sets LAUNCHED to the pid
@@ -815,6 +816,74 @@ run_cli_presses_next() {
   check "F the answers go to the presser alone" $((1 - $?))
 }
 
+# Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 0 for each
+# choice, so each one wants to speak at every chance: only the host's floor and each alien's own
+# gaps keep the room quiet. The app queues a 5 s tone 16 times in Queue mode, so the song changes
+# every 5 s. Its script logs each song change and each bubble and reaction the member list shows,
+# with its time. timeline.py checks them against the floor's limits and draws i-timeline.png.
+run_app_chatters() {
+  say "--- I: app hosts two mosh guests, and their aliens quip, answer, talk and react"
+  local log=$OUT/i-app.log track=$OUT/i-tone.wav; : >"$log"
+  python3 - "$track" <<'PY'
+import sys, wave, numpy as np
+t = np.arange(48000 * 5) / 48000
+x = (0.4 * np.sin(2 * np.pi * 392 * t) * np.minimum(1, (5 - t) * 20) * 32767).astype("<i2")
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
+  local js; js=$(cat "$E2E/lib.js" "$E2E/chatter.js"); js=${js//__TRACK__/$track}
+  printf '%s' "${js//__TRACKS__/16}" >"$OUT/i-script.js"
+  rec_start i
+  MOSH_E2E_ROLL=0 APP_TIMEOUT=180 launch_app none "$OUT/i-script.js" "$SECRET/i-app.key" "$OUT/i-app.fifo" "$OUT/i-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY && shot i-lobby
+  wait_for 30 has_line "$log" CHATTER && shot i-settings
+  wait_for 60 has_file "$SECRET/i.ticket"; check "I app hosted (ticket issued)" $?
+  [ -s "$SECRET/i.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  # The guests' aliens talk as eagerly as the app's. As it joins, cy pops one reaction and bo four
+  # at once, one past the burst, so the host hushes at least one try whatever the timing.
+  launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-bo.err" \
+    join - --name bo --identity "$SECRET/i-bo.key" --relays disabled --duration 170 --chatter lively --chatter-roll 0 \
+    --react ufo --react planet --react comet --react invader
+  local bo=$LAUNCHED
+  wait_for 30 grep -q '^joined as member' "$OUT/i-bo.err"
+  launch_mosh none "$SECRET/i.ticket" /dev/null "$OUT/i-cy.err" \
+    join - --name cy --identity "$SECRET/i-cy.key" --relays disabled --duration 170 --chatter lively --chatter-roll 0 --react flyby
+  local cy=$LAUNCHED
+  wait_for 90 has_line "$log" QUIP && shot i-room
+  wait_for 30 has_line "$log" REPLY && shot i-reply
+  wait_for 30 has_line "$log" WORDS && shot i-words
+  wait_for 30 has_line "$log" PICKER && shot i-picker
+  wait_for 30 has_line "$log" BEAM && shot i-beam
+  wait "$app"; local rc=$?
+  rec_stop
+  kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
+  sleep 0.5
+  check "I app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E CHATTER level=lively bubbles=true checked=true$' "$log"; check "I Settings sets the app's alien to Lively, with bubbles on" $? "$(grep '^E2E CHATTER' "$log")"
+  grep -q '^E2E MEMBERS 0:ada,1:bo,2:cy$' "$log"; check "I both guests joined" $? "$(grep '^E2E MEMBERS' "$log")"
+  grep -q '^E2E QUEUED failed=0$' "$log"; check "I the tone queued 16 times" $?
+  grep -q '^E2E WORDS shown=true cleared=true bdi=true$' "$log"; check "I words typed in the say box show over the app's alien, in <bdi>" $? "$(grep '^E2E WORDS' "$log")"
+  grep -q '^E2E PICKER first=react-alien focus=react-tractorBeam expanded=true$' "$log"
+  check "I the picker opens on its first reaction, and End then Left reach the tractor beam" $? "$(grep '^E2E PICKER' "$log")"
+  grep -q '^E2E BEAM lifted=true picker=false focus=react-open$' "$log"
+  check "I the tractor beam lifts the app's alien, and focus goes back to the React button" $? "$(grep '^E2E BEAM' "$log")"
+  grep -q '^E2E POP .* from=1 reaction=ufo$' "$log" && grep -q '^E2E POP .* from=2 reaction=flyby$' "$log"
+  check "I the guests' reactions pop over their aliens" $?
+  local bo_pops
+  bo_pops=$(grep '^E2E POP .* from=1 ' "$log" | sed 's/.*reaction=//' | paste -sd, -)
+  [ "$bo_pops" = "ufo,planet,comet" ]
+  check "I four reactions at once: three pop, and the host hushes the fourth" $? "bo popped ${bo_pops:-nothing}"
+  grep -q '^E2E HUSHED [1-9]' "$log"; check "I the host hushed the tries it did not show" $? "$(grep '^E2E HUSHED' "$log" | cut -d' ' -f1-3)"
+  local r
+  r=$(python3 -I "$HERE/timeline.py" "$log" "$OUT/i-timeline.png" "$OUT/i-bo.err" "$OUT/i-cy.err" 2>&1)
+  say "I timeline: $(tail -n1 <<<"$r")"
+  grep -q '^quip=1 ' <<<"$r"; check "I a song change brings a quip within 3 s" $? "$(grep '^quip=' <<<"$r")"
+  grep -q '^answer=1 ' <<<"$r"; check "I another alien answers it once, 7 to 10 s later" $? "$(grep '^answer=' <<<"$r")"
+  grep -q '^apart=1 ' <<<"$r"; check "I no two automatic bubbles share the screen, and each alien keeps its 2 minutes" $? "$(grep '^apart=' <<<"$r")"
+  grep -q '^same=1 ' <<<"$r"; check "I both guests saw the same words, quips and answers as the app" $? "$(grep '^same=' <<<"$r")"
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -836,7 +905,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host h-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host h-app i-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -845,6 +914,7 @@ strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
 strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
 strip "$SECRET/f.ticket" "$OUT/f-host.log" <"$OUT/f-host.fifo" & PIDS+=($!)
 strip "$SECRET/h.ticket" "$OUT/h-app.log" <"$OUT/h-app.fifo" & PIDS+=($!)
+strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -853,6 +923,7 @@ run_app_shows_playing
 run_app_volume
 run_cli_presses_next
 run_personal_queue
+run_app_chatters
 rec_stop
 
 cleanup

@@ -78,6 +78,7 @@ JOURNEYS=(
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
   "H 0 - - in Open mode mosh join puts its own queue of two tones on stage, then the app takes the free stage from the spotlight toast"
+  "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -121,6 +122,12 @@ SHOTS=(
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
   "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
   "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
+  "I i-settings Settings: how often your alien talks on its own, and Show speech bubbles"
+  "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
+  "I i-words words typed in the say box, over the app's alien"
+  "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
+  "I i-beam the tractor beam lifting the app's alien"
+  "I i-timeline every song change and every bubble and reaction the room showed, over time, with the measured count"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
@@ -139,7 +146,8 @@ gallery() {
     # -strip drops PNG text chunks, which could carry a path.
     for f in "$j-lobby" "$room"; do [ -s "$OUT/$f.png" ] && convert "$OUT/$f.png" -strip "$P/$f.png"; done
     add "$j-lobby.png" "lobby as the app opens"
-    if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi
+    if [ "$id" = I ]; then add "$room.png" "room as the first song change brings a quip"
+    elif [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi
     for f in "${SHOTS[@]}"; do
       read -r sid shot cap <<<"$f"
       [ "$sid" = "$id" ] || continue

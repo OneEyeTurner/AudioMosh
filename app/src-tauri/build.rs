@@ -38,6 +38,8 @@ const COMMANDS: &[&str] = &[
     "kick",
     "stats",
     "enqueue_files",
+    "say",
+    "react",
     "update_info",
     "set_handoff",
     "set_show_playing",

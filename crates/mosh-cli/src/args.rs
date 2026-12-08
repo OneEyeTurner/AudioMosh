@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
+use mosh_core::chatter::{Chatter, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
@@ -119,6 +120,30 @@ pub struct Common {
     pub identity: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = RelayArg::Default)]
     pub relays: RelayArg,
+    /// How often this member's alien speaks on its own: off, rare or lively. Off by default, so
+    /// a headless peer keeps quiet unless asked.
+    #[arg(long, value_parser = parse_chatter, default_value = "off")]
+    pub chatter: Chatter,
+    /// Every choice the alien makes draws this instead of a random value: 0 always quips and
+    /// always answers. For tests.
+    #[arg(long, hide = true)]
+    pub chatter_roll: Option<u32>,
+    /// Words for this member's alien to say once joined, as `--say="hello there"`: 1 to 40
+    /// characters on one line. Repeatable, 5 s apart, as the host allows. The `=` is required, so
+    /// a line may start with `-` and a missing one never swallows the next argument, which clap
+    /// would echo, ticket and all. Checked by `parse_says`, not by clap, so a refused line is
+    /// never echoed into a terminal log.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        require_equals = true,
+        allow_hyphen_values = true
+    )]
+    pub say: Vec<String>,
+    /// A reaction to pop over this member's alien once joined: alien, ufo, planet, comet,
+    /// galaxy, invader, telescope, potion, tractorBeam or flyby. Repeatable.
+    #[arg(long, value_name = "NAME", value_parser = parse_reaction)]
+    pub react: Vec<Reaction>,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -197,6 +222,34 @@ fn nonempty(what: &str, s: &str) -> Result<String> {
         bail!("{what} is empty");
     }
     Ok(s.to_owned())
+}
+
+pub fn parse_chatter(s: &str) -> Result<Chatter> {
+    Ok(match s {
+        "off" => Chatter::Off,
+        "rare" => Chatter::Rare,
+        "lively" => Chatter::Lively,
+        _ => bail!("expected off, rare or lively"),
+    })
+}
+
+pub fn parse_words(s: &str) -> Result<Words> {
+    Words::new(s).context("say 1 to 40 characters on one line")
+}
+
+/// Every `--say`, as words, or which one is refused, by its place: never its text.
+pub fn parse_says(says: &[String]) -> Result<Vec<Words>> {
+    says.iter()
+        .enumerate()
+        .map(|(i, s)| parse_words(s).with_context(|| format!("--say number {}", i + 1)))
+        .collect()
+}
+
+pub fn parse_reaction(s: &str) -> Result<Reaction> {
+    Reaction::named(s).with_context(|| {
+        let names: Vec<&str> = Reaction::ALL.iter().map(|r| r.name()).collect();
+        format!("expected one of {}", names.join(", "))
+    })
 }
 
 pub fn parse_mode(s: &str) -> Result<ModeKind> {
@@ -319,6 +372,50 @@ mod tests {
         assert_eq!(parse_key("play-pause").unwrap(), MediaAction::PlayPause);
         for bad in ["", "Next", "stop", "next next"] {
             assert!(parse_key(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn chatter_words_and_reactions() {
+        assert_eq!(parse_chatter("lively").unwrap(), Chatter::Lively);
+        assert!(parse_chatter("Lively").is_err());
+        assert_eq!(parse_words("  hi\nthere ").unwrap().as_str(), "hi there");
+        assert!(parse_words(&"x".repeat(41)).is_err());
+        assert!(parse_words("\u{202E}").is_err());
+        assert_eq!(
+            parse_reaction("tractorBeam").unwrap(),
+            Reaction::TractorBeam
+        );
+        let e = parse_reaction("beam").unwrap_err().to_string();
+        assert!(e.contains("ufo") && e.contains("flyby"), "{e}");
+        let cli = Cli::try_parse_from(["mosh", "join", "-", "--say=hi", "--react", "ufo"]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(
+            common.chatter,
+            Chatter::Off,
+            "a headless peer keeps quiet by default"
+        );
+        assert_eq!((common.say.len(), common.react), (1, vec![Reaction::Ufo]));
+        // A refused line names its place, never its text.
+        let says = ["hi".to_owned(), "my secret plans\u{202E}".repeat(4)];
+        let e = format!("{:#}", parse_says(&says).unwrap_err());
+        assert!(e.contains("--say number 2") && !e.contains("secret"), "{e}");
+        assert_eq!(parse_says(&says[..1]).unwrap()[0].as_str(), "hi");
+        // A line that starts like a flag is still a line, never an "unexpected argument".
+        let cli = Cli::try_parse_from(["mosh", "join", "-", "--say=-psecret", "--say=--x"]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.say, ["-psecret", "--x"]);
+        // Without the `=`, clap refuses at once and echoes neither the words nor what follows.
+        for argv in [
+            ["mosh", "join", "--say", "secret", "TICKETxyz"],
+            ["mosh", "join", "--say", "--react", "TICKETxyz"],
+        ] {
+            let e = Cli::try_parse_from(argv).unwrap_err().to_string();
+            assert!(!e.contains("secret") && !e.contains("TICKETxyz"), "{e}");
         }
     }
 
