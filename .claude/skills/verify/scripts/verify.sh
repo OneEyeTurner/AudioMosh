@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A, B, C and D against a `mosh` peer. Default.
+#   run     doctor, build, then journeys A to E against a `mosh` peer. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
-# Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`, and
-# launch_player plays mpv at volume 0 into a null sink only.
+# Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
+# launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
 # Run it from the worktree you changed: ROOT is the current directory's repo and must be this script's repo.
 # No invite reaches a log: `strip` moves every ticket line into $SECRET.
 # VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
@@ -87,6 +87,9 @@ doctor() {
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
     # D's player. A local run skips D without them.
     command -v mpv >/dev/null && [ -n "$(mpris_plugin)" ]; check "tool mpv with mpv-mpris" $?
+    # E's tone app and its recorder. A local run skips E without them.
+    command -v pw-play >/dev/null && command -v pw-record >/dev/null && command -v pw-cli >/dev/null
+    check "tool pw-play, pw-record and pw-cli" $?
     # Defense in depth: even a stream that left the WAV path could only reach the null sink.
     timeout 10 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = "mosh-null"'
     check "default sink is the null sink mosh-null" $?
@@ -198,6 +201,34 @@ launch_player() {
     </dev/null >/dev/null 2>&1 &
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
 }
+
+# The only way to start E's tone app. pw-play plays the WAV into the null sink $1 only, as the app
+# mosh-level-tone, never moves to another sink, and stops after 40 s. WirePlumber saves a stream's
+# volume under its media.role first, and pw-play's default role is Music, which the owner's own
+# players share. So the tone has a role of its own, and its volume steps touch no other app's.
+# launch_tone <null sink> <wav> <log>; sets LAUNCHED to the pid and LAUNCHED_AT to the start time
+launch_tone() {
+  local sink=$1 wav=$2 log=$3
+  null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
+  if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
+  LAUNCHED_AT=$(now)
+  timeout 40 pw-play --target "$sink" \
+    -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
+    "$wav" </dev/null >"$log" 2>&1 &
+  LAUNCHED=$!; PIDS+=("$LAUNCHED")
+}
+# The PipeWire node of E's tone app, once it plays.
+tone_node() {
+  timeout 10 pw-dump 2>/dev/null | python3 -c '
+import json, sys
+print(next((o["id"] for o in json.load(sys.stdin) if o.get("type") == "PipeWire:Interface:Node"
+            and o.get("info", {}).get("props", {}).get("application.name") == "mosh-level-tone"
+            and o["info"]["props"].get("media.class") == "Stream/Output/Audio"), ""))'
+}
+has_tone_node() { TONE_ID=$(tone_node); [ -n "$TONE_ID" ]; } # sets TONE_ID
+now() { local t=$EPOCHREALTIME; echo "${t/[^0-9]/.}"; } # epoch seconds with a point, whatever the locale
+# sleep_until <epoch seconds>
+sleep_until() { sleep "$(awk -v t="$1" -v now="$(now)" 'BEGIN { d = t - now; printf "%.3f", (d > 0 ? d : 0) }')"; }
 
 # Run A: the app hosts and shares tone:523, `mosh join` records it.
 run_app_hosts() {
@@ -479,6 +510,77 @@ run_app_shows_playing() {
   check "D mosh join hears the song cleared" $?
 }
 
+# Run E: a tone app plays into the null sink and `mosh host` shares it. While `mosh join` records what a
+# friend hears, the app's own volume goes 1.0, 0.5, 0.1, muted and 1.0 again, 3 s each and 5 s for
+# the last, as a mixer slider sets it. Each step plays its own frequency, so levels.py finds it in a
+# recording whatever the delay. The null sink's monitor records the app's own output, which is what
+# AudioMosh sent before it undid the app's volume. levels.py measures both and draws e-levels.png.
+run_app_volume() {
+  local sink=mosh-null
+  if [ -z "$CI_MODE" ]; then
+    if ! command -v pw-play >/dev/null || ! command -v pw-record >/dev/null || ! command -v pw-cli >/dev/null ||
+      ! command -v pactl >/dev/null; then
+      say "--- E: skipped, it needs pw-play, pw-record, pw-cli and pactl"
+      return
+    fi
+    sink=mosh-verify-null
+    [ -n "$NULL_MODULE" ] || NULL_MODULE=$(pactl load-module module-null-sink "sink_name=$sink") || NULL_MODULE=
+  fi
+  say "--- E: mosh shares a tone app at app volume 1.0, 0.5, 0.1 and muted, mosh join records it"
+  wait_for 10 null_sink "$sink"; check "E $sink is a null sink" $?
+  python3 -I "$HERE/levels.py" fixture "$OUT/e-tone.wav"; check "E tone fixture" $?
+  null_sink "$sink" && [ -s "$OUT/e-tone.wav" ] || return
+  launch_mosh none /dev/null "$OUT/e-host.fifo" "$OUT/e-host.err" \
+    host --name host --publish app:mosh-level-tone --identity "$SECRET/e-host.key" --relays disabled --duration 60
+  local host=$LAUNCHED
+  wait_for 30 has_file "$SECRET/e.ticket"; check "E mosh host ready (ticket issued)" $?
+  [ -s "$SECRET/e.ticket" ] || { kill "$host" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/e-join.wav" "$SECRET/e.ticket" /dev/null "$OUT/e-join.err" \
+    join - --name guest --identity "$SECRET/e-guest.key" --listen solo:0:0 --relays disabled --duration 45
+  local peer=$LAUNCHED
+  wait_for 30 grep -q '^joined as member' "$OUT/e-join.err"; check "E mosh join joined" $?
+  # A capture of the sink's monitor: it records, and plays nothing.
+  pw-record --target "$sink" -P '{ stream.capture.sink = true node.dont-reconnect = true node.dont-fallback = true }' \
+    --format f32 --rate 48000 --channels 2 "$OUT/e-app.wav" </dev/null >/dev/null 2>"$OUT/e-monitor.err" &
+  local monitor=$!; PIDS+=("$monitor")
+  sleep 2
+  launch_tone "$sink" "$OUT/e-tone.wav" "$OUT/e-tone.log"
+  local player=$LAUNCHED t0=$LAUNCHED_AT id=
+  TONE_ID=
+  wait_for 5 has_tone_node; id=$TONE_ID
+  [ -n "$id" ]; check "E the tone app plays into $sink" $? "node $id"
+  if [ -n "$id" ]; then
+    # WirePlumber restores the tone's last volume, so the steps start from full, and end there. Each
+    # step is set at its time in the tone, counted from the player's start, so a slow pw-cli or
+    # pw-dump delays one step and not the ones after it.
+    local step at err set=0
+    for step in '{ volume: 1.0, mute: false, channelVolumes: [ 1.0, 1.0 ] }@0' \
+      '{ channelVolumes: [ 0.5, 0.5 ] }@3.1' '{ channelVolumes: [ 0.1, 0.1 ] }@6.1' '{ mute: true }@9.1' \
+      '{ mute: false, channelVolumes: [ 1.0, 1.0 ] }@12.1'; do
+      at=${step##*@}
+      [ "$at" = 0 ] || sleep_until "$(awk -v a="$t0" -v b="$at" 'BEGIN { printf "%.3f", a + b }')"
+      # pw-cli exits 0 on an error too, and prints it on stderr.
+      err=$(pw-cli set-param "$id" Props "${step%@*}" 2>&1 >/dev/null) && [ -z "$err" ] && set=$((set + 1))
+    done
+    [ "$set" = 5 ]; check "E pw-cli set all five volume steps, the last one back to full" $? "$set of 5"
+  fi
+  wait "$player"
+  sleep 1
+  kill -INT "$monitor" 2>/dev/null; wait "$monitor" 2>/dev/null
+  # Ctrl-C, which the CLI takes as the end of its stay: the WAV is finished.
+  kill -INT "$peer" "$host" 2>/dev/null; wait "$peer" "$host" 2>/dev/null
+  local r
+  r=$(python3 -I "$HERE/levels.py" "$OUT/e-join.wav" "$OUT/e-app.wav" "$OUT/e-levels.png" 2>&1)
+  grep -q '^held=1' <<<"$r"
+  check "E the friend hears the app at full level at app volume 1.0, 0.5 and 0.1" $? "$(grep '^step=' <<<"$r" | tr '\n' ' ')"
+  grep -q ' silent=1' <<<"$r"; check "E the friend hears the muted app as silence" $?
+  grep -q ' followed=1' <<<"$r"; check "E the app's own output follows its volume, so the volume did change" $? "$(tail -n1 <<<"$r")"
+  if command -v sox >/dev/null && [ -s "$OUT/e-join.wav" ]; then
+    sox "$OUT/e-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
+      -t "E: what the friend heard, app volume 1.0, 0.5, 0.1, muted, 1.0" -o "$OUT/e-heard.png"
+  fi
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -500,17 +602,19 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
 strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
+strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
 run_app_queues
 run_app_shows_playing
+run_app_volume
 rec_stop
 
 cleanup
