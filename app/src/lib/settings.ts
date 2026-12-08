@@ -33,6 +33,12 @@ export interface Settings {
   discordJoin: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
+  /** "Save every download to my library": songs downloaded from links stay in the library after
+   * they play. Off by default. */
+  keepDownloads: boolean;
+  /** The size kept downloads may take before the library warns, in GB: 1, 2, 5 or 10. Null
+   * never warns. */
+  libraryCapGb: number | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -52,6 +58,8 @@ export const DEFAULT_SETTINGS: Settings = {
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
+  keepDownloads: false,
+  libraryCapGb: null,
 };
 
 export const MAX_VOLUME = 200;
