@@ -217,7 +217,15 @@ fn is_ignorable(c: char) -> bool {
 /// Two members' names clash when this matches. It drops the characters that render as nothing
 /// and collapses whitespace, so neither can make a second name that looks like the first.
 pub(crate) fn name_key(name: &str) -> String {
-    let key: String = name
+    text_key(name)
+}
+
+/// Text as a person reads it, for telling whether two texts are the same: without the characters
+/// that render as nothing, lowercased, with whitespace trimmed and collapsed to single spaces.
+/// Member names clash by it, and a favorite song matches by it. The app's `favorites.ts` does the
+/// same, and `favorites.cases.json` holds the cases both must agree on.
+pub fn text_key(s: &str) -> String {
+    let key: String = s
         .chars()
         .filter(|c| !is_ignorable(*c))
         .flat_map(char::to_lowercase)

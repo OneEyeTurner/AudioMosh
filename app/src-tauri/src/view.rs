@@ -219,6 +219,9 @@ pub struct RoomView {
     pub members: Vec<MemberView>,
     pub queue: Vec<QueueView>,
     pub now_playing: Option<NowPlayingView>,
+    /// When the stage plays my queued download: its link's id (`favorites::link_id`), so the
+    /// stage card's heart tells two links with one title apart. Never the link itself.
+    pub stage_link: Option<String>,
 }
 
 fn short_id(p: &PeerId) -> String {
@@ -314,6 +317,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
             })
             .collect(),
         now_playing: now_playing(s, me),
+        stage_link: None,
     }
 }
 
