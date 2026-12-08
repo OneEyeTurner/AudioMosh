@@ -1,4 +1,4 @@
-//! COM and WinRT on Windows, for song reading and control.
+//! COM and WinRT on Windows: an apartment guard and a wait with a timeout.
 
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};

@@ -318,7 +318,24 @@ async fn song(found: Found, reader: &Arc<dyn Reader>, cache: &mut ArtCache) -> O
 /// art reference names the player, not the track.
 #[derive(Default)]
 struct ArtCache {
-    last: Option<((ArtRef, String, String), Option<Art>)>,
+    last: Option<Cached>,
+}
+
+struct Cached {
+    key: (ArtRef, String, String),
+    art: Option<Art>,
+    /// How many times this track's art has loaded.
+    loads: u8,
+}
+
+/// How many times the art of one track loads, on as many reads in a row. A Windows media session
+/// may set its thumbnail after its title, so its art loads again on the next read: that load
+/// replaces the art unless it fails. Any other reference names its art, or loads it once.
+fn loads(r: &ArtRef) -> u8 {
+    match r {
+        ArtRef::Smtc { .. } => 2,
+        _ => 1,
+    }
 }
 
 impl ArtCache {
@@ -330,18 +347,32 @@ impl ArtCache {
         reader: &Arc<dyn Reader>,
     ) -> Option<Art> {
         let key = (r, title.to_owned(), artist.to_owned());
-        if let Some((k, art)) = &self.last
-            && *k == key
+        if let Some(c) = &mut self.last
+            && c.key == key
         {
-            return art.clone();
+            if c.loads < loads(&key.0) {
+                c.loads += 1;
+                if let Some(again) = load(key.0, reader).await {
+                    c.art = Some(again);
+                }
+            }
+            return c.art.clone();
         }
-        let art = tokio::time::timeout(ART_BUDGET, make_art(key.0.clone(), reader.clone()))
-            .await
-            .ok()
-            .flatten();
-        self.last = Some((key, art.clone()));
+        let art = load(key.0.clone(), reader).await;
+        self.last = Some(Cached {
+            key,
+            art: art.clone(),
+            loads: 1,
+        });
         art
     }
+}
+
+async fn load(r: ArtRef, reader: &Arc<dyn Reader>) -> Option<Art> {
+    tokio::time::timeout(ART_BUDGET, make_art(r, reader.clone()))
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn make_art(r: ArtRef, reader: Arc<dyn Reader>) -> Option<Art> {

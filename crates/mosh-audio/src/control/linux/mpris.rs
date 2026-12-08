@@ -209,20 +209,25 @@ pub struct ZBus {
 impl ZBus {
     /// The user's session bus.
     pub fn session() -> Result<ZBus, ControlError> {
-        ZBus::connect(connection::Builder::session)
+        ZBus::connect(&GIVEN_UP, connection::Builder::session)
     }
 
-    /// The bus at `address`, for tests on a private bus.
+    /// The bus at `address`, for tests on a private bus. Each has a slot of its own, so a slow
+    /// connect in one test refuses no other test's.
     #[cfg(test)]
     pub fn at(address: &str) -> Result<ZBus, ControlError> {
         let address = address.to_owned();
-        ZBus::connect(move || connection::Builder::address(address.as_str()))
+        let given_up = GivenUp::new(None);
+        ZBus::connect(&given_up, move || {
+            connection::Builder::address(address.as_str())
+        })
     }
 
     fn connect(
+        given_up: &GivenUp,
         builder: impl FnOnce() -> zbus::Result<connection::Builder<'static>> + Send + 'static,
     ) -> Result<ZBus, ControlError> {
-        let conn = connect_within(&GIVEN_UP, CONNECT_TIMEOUT, builder)?;
+        let conn = connect_within(given_up, CONNECT_TIMEOUT, builder)?;
         let dbus = DBusProxy::new(&conn).map_err(backend)?;
         Ok(ZBus { conn, dbus })
     }
@@ -592,7 +597,6 @@ mod tests {
         assert_eq!(bus.status("a"), Some(Status::Playing));
     }
 
-    /// A fake MPRIS player, served on a private bus.
     #[test]
     fn a_connect_that_hangs_holds_one_thread_until_it_ends() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -635,6 +639,7 @@ mod tests {
         assert!(given_up.lock().unwrap().is_none());
     }
 
+    /// A fake MPRIS player, served on a private bus.
     mod private_bus {
         use super::super::*;
         use crate::control::linux::testbus::daemon;

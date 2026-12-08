@@ -73,9 +73,14 @@ pub enum ArtRef {
     /// The current track's artwork in the app with this bundle id, through AppleScript.
     AppleScript(&'static str),
     /// The thumbnail of the Windows media session (SMTC) of the app with this AUMID whose song
-    /// has this title, as the session gave it. Read when the art loads, from the first such
-    /// session, so art never comes from a song that followed.
-    Smtc { app: String, title: String },
+    /// has this title and artist, as [`Found`] gives them. Read when the art loads, from the first
+    /// such session, so art never comes from a song that followed. A session may set its
+    /// thumbnail after its title, so the engine loads it twice per song.
+    Smtc {
+        app: String,
+        title: String,
+        artist: String,
+    },
 }
 
 /// What the share's player plays now, or holds paused, or `None` when none of its players has a
@@ -153,7 +158,7 @@ pub fn load_art(art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
         ArtRef::Https(_) => Err(PlayingError::Backend("https art is the engine's".into())),
         ArtRef::AppleScript(bundle) => sys::script_art(bundle),
         #[cfg(target_os = "windows")]
-        ArtRef::Smtc { app, title } => sys::smtc_art(app, title),
+        ArtRef::Smtc { app, title, artist } => sys::smtc_art(app, title, artist),
         #[cfg(not(target_os = "windows"))]
         ArtRef::Smtc { .. } => Err(PlayingError::Unsupported),
     }

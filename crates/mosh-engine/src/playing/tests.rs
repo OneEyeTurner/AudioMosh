@@ -60,9 +60,12 @@ impl Reader for Arc<Fake> {
         Ok(self.now.lock().unwrap().clone())
     }
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
-        self.loads.fetch_add(1, Ordering::SeqCst);
+        let before = self.loads.fetch_add(1, Ordering::SeqCst);
         match art {
             ArtRef::AppleScript(_) => Ok(png()),
+            // A session that sets its thumbnail after its title has none on the first load.
+            ArtRef::Smtc { .. } if before == 0 => Err(PlayingError::Backend("not yet".into())),
+            ArtRef::Smtc { .. } => Ok(png()),
             _ => Err(PlayingError::Backend("missing".into())),
         }
     }
@@ -294,6 +297,24 @@ async fn art_is_encoded_once_per_track() {
     fake.play("Two", Some(ArtRef::AppleScript("com.apple.Music")));
     until(|| room.titles().len() == 2).await;
     assert_eq!(fake.loads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn windows_art_loads_again_on_the_next_read_and_then_stays() {
+    let (fake, room, w) = setup();
+    let smtc = ArtRef::Smtc {
+        app: "Spotify.exe".into(),
+        title: "One".into(),
+        artist: "Ann".into(),
+    };
+    fake.play("One", Some(smtc));
+    w.track(SourceId(1), spotify(), true);
+    // The first load finds no thumbnail yet; the next read's load does.
+    until(|| room.last().flatten().is_some_and(|p| p.art.is_some())).await;
+    assert_eq!(room.titles().len(), 2, "said without art, then with it");
+    settle().await;
+    assert_eq!(fake.loads.load(Ordering::SeqCst), 2, "twice per song");
+    assert_eq!(room.titles().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

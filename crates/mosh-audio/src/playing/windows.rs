@@ -2,12 +2,13 @@
 //! flyout feeds: Spotify, the Media Player, browsers and more.
 //!
 //! A media session names its app only by an AUMID, so [`aumid::wanted`] matches it to the share
-//! (see there). Its art is a thumbnail, a PNG or a JPEG, that a read names by app and title
-//! ([`ArtRef::Smtc`]) and reads only when the engine loads the art of a new song.
+//! (see there). Its art is a thumbnail, a PNG or a JPEG, that a read names by app, title and
+//! artist ([`ArtRef::Smtc`]) and reads only when the engine loads the art of a new song.
 //!
-//! Each SMTC call has a 1 s timeout, finding the sessions 2 s, and a read asks sessions for at
-//! most 4 s, inside the watcher's 5 s limit. A session that hangs holds a read for no longer, so
-//! the next read finds out whether it answers again.
+//! Each async SMTC call has a 1 s timeout, finding the sessions 2 s, and a read asks sessions for
+//! at most 4 s, inside the watcher's 5 s limit. A session whose async call hangs holds a read for
+//! no longer, so the next read finds out whether it answers again. The plain getters, such as a
+//! session's playback state, have no timeout of their own: they read what the broker holds.
 
 use std::time::{Duration, Instant};
 
@@ -37,9 +38,9 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// All the sessions of one read.
 const BUDGET: Duration = Duration::from_secs(4);
-/// Opening or reading a thumbnail, which the player may fetch first. With finding the sessions
-/// and asking one, inside the engine's 8 s for art.
-const ART_TIMEOUT: Duration = Duration::from_secs(2);
+/// All of one art load: finding the sessions, asking those of the app, and opening and reading
+/// the thumbnail, which the player may fetch first. Inside the engine's 8 s for art.
+const ART_BUDGET: Duration = Duration::from_secs(7);
 
 fn backend(e: windows::core::Error) -> PlayingError {
     PlayingError::Backend(format!("media controls: {e}"))
@@ -67,10 +68,10 @@ pub fn script_art(_bundle: &str) -> Result<Vec<u8>, PlayingError> {
     Err(PlayingError::Unsupported)
 }
 
-/// The thumbnail of the first media session of the app with AUMID `app` whose song is `title`.
-/// An error when no such session plays or holds it now, or when it has no art.
-pub fn smtc_art(app: &str, title: &str) -> Result<Vec<u8>, PlayingError> {
-    on_own_thread(|| art_on_mta(app, title))
+/// The thumbnail of the first media session of the app with AUMID `app` whose song is `title`
+/// by `artist`. An error when no such session plays or holds it now, or when it has no art.
+pub fn smtc_art(app: &str, title: &str, artist: &str) -> Result<Vec<u8>, PlayingError> {
+    on_own_thread(|| art_on_mta(app, title, artist))
 }
 
 /// A thread of its own: the caller's may be an STA, and blocking on WinRT there can hang.
@@ -149,13 +150,7 @@ fn song(
         _ => return Ok(None),
     };
     let props = properties(session, timeout)?;
-    let artist = text(props.Artist()).or_else(|| text(props.AlbumArtist()));
-    let meta = Meta {
-        title: text(props.Title()),
-        artists: artist.into_iter().collect(),
-        art_url: None,
-    };
-    let Some(mut song) = found(meta, paused) else {
+    let Some(mut song) = song_of(&props, paused) else {
         return Ok(None);
     };
     // Only whether it has art: the thumbnail is read when the art loads.
@@ -163,9 +158,21 @@ fn song(
         song.art = Some(ArtRef::Smtc {
             app,
             title: song.title.clone(),
+            artist: song.artist.clone(),
         });
     }
     Ok(Some(song))
+}
+
+/// The song the properties name, without its art.
+fn song_of(props: &Properties, paused: bool) -> Option<Found> {
+    let artist = text(props.Artist()).or_else(|| text(props.AlbumArtist()));
+    let meta = Meta {
+        title: text(props.Title()),
+        artists: artist.into_iter().collect(),
+        art_url: None,
+    };
+    found(meta, paused)
 }
 
 fn properties(session: &Session, timeout: Duration) -> Result<Properties, NoSong> {
@@ -178,16 +185,25 @@ fn text(s: windows::core::Result<HSTRING>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn art_on_mta(app: &str, title: &str) -> Result<Vec<u8>, PlayingError> {
+fn art_on_mta(app: &str, title: &str, artist: &str) -> Result<Vec<u8>, PlayingError> {
     let _mta = Mta::init().map_err(backend)?;
+    let deadline = Instant::now() + ART_BUDGET;
     let mut was_late = false;
     for (session, _) in sessions()?.filter(|(_, id)| id == app) {
-        match properties(&session, TIMEOUT) {
-            Ok(props) if text(props.Title()).as_deref() == Some(title) => {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            was_late = true;
+            break;
+        }
+        match properties(&session, TIMEOUT.min(left)) {
+            Ok(props)
+                if song_of(&props, false)
+                    .is_some_and(|s| s.title == title && s.artist == artist) =>
+            {
                 let thumbnail = props
                     .Thumbnail()
                     .map_err(|_| PlayingError::Backend("the song has no art".into()))?;
-                return read_thumbnail(&thumbnail);
+                return read_thumbnail(&thumbnail, deadline);
             }
             Ok(_) | Err(NoSong::Failed(_)) => {}
             Err(NoSong::Late) => was_late = true,
@@ -200,8 +216,12 @@ fn art_on_mta(app: &str, title: &str) -> Result<Vec<u8>, PlayingError> {
     })
 }
 
-fn read_thumbnail(t: &IRandomAccessStreamReference) -> Result<Vec<u8>, PlayingError> {
-    let stream = wait(t.OpenReadAsync().map_err(backend)?, ART_TIMEOUT)
+fn read_thumbnail(
+    t: &IRandomAccessStreamReference,
+    deadline: Instant,
+) -> Result<Vec<u8>, PlayingError> {
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let stream = wait(t.OpenReadAsync().map_err(backend)?, left())
         .map_err(backend)?
         .ok_or_else(|| late("the art"))?;
     let size = u32::try_from(stream.Size().map_err(backend)?)
@@ -210,7 +230,7 @@ fn read_thumbnail(t: &IRandomAccessStreamReference) -> Result<Vec<u8>, PlayingEr
         .ok_or_else(|| PlayingError::Backend("the art is empty or too large".into()))?;
     let input = stream.GetInputStreamAt(0).map_err(backend)?;
     let reader = DataReader::CreateDataReader(&input).map_err(backend)?;
-    let loaded = wait(reader.LoadAsync(size).map_err(backend)?, ART_TIMEOUT)
+    let loaded = wait(reader.LoadAsync(size).map_err(backend)?, left())
         .map_err(backend)?
         .ok_or_else(|| late("the art"))?;
     let mut bytes = vec![0u8; loaded.min(size) as usize];
