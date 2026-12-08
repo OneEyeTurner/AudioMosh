@@ -74,8 +74,8 @@
     await sleep(1500);
     await report("SKIPPED left=" + (await queueNow()).length);
     // Effects, once the guest has left with its recording, so its 660 Hz check hears none: the
-    // Nightcore preset on the track on stage from the stage bar, then Slowed + reverb on the next
-    // entry from its row. verify.sh screenshots each.
+    // Nightcore preset on the track on stage from the stage bar, its pitch set apart from its
+    // speed, then Slowed + reverb on the next entry from its row. verify.sh screenshots each.
     // The stage chip holds its words for a screen reader too; the queue chip is all visible text.
     const chip = (id) => (id === "stage-effects" ? q(id)?.querySelector("span[aria-hidden]") : q(id))?.textContent.trim();
     await click("stage-effects-open");
@@ -83,6 +83,18 @@
     for (let i = 0; i < 50 && chip("stage-effects") !== "Nightcore"; i++) await sleep(100);
     const head = (await queueNow())[0];
     await report("STAGE_FX chip=" + chip("stage-effects") + " speed=" + head.effects.speed + " pressed=" + q("stage-fx-preset-nightcore")?.getAttribute("aria-pressed") + " open=" + q("stage-effects-open").getAttribute("aria-expanded"));
+    await sleep(2500);
+    // The pitch apart from the speed: untick "Pitch moves with speed", then raise the pitch 2
+    // semitones as a slider let go of there would.
+    await click("stage-fx-pitch-follows");
+    for (let i = 0; i < 50 && (await queueNow())[0].effects.pitch !== 0; i++) await sleep(100);
+    const pitch = q("stage-fx-pitch");
+    pitch.value = "2";
+    pitch.dispatchEvent(new Event("input", { bubbles: true }));
+    pitch.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let i = 0; i < 50 && chip("stage-effects") !== "125% · pitch +2"; i++) await sleep(100);
+    const apart = (await queueNow())[0].effects;
+    await report("PITCH_FX chip=" + chip("stage-effects") + " effects=" + [apart.speed, apart.pitch].join(",") + " follows=" + q("stage-fx-pitch-follows").checked);
     await sleep(2500);
     await click("stage-effects-open");
     const later = (await queueNow())[1];

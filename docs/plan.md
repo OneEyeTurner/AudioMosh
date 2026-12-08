@@ -37,7 +37,8 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P26 | `feat(queue): repeat a song` | P21 | `main` | |
 | P27 | `feat(share): show a paused song` | P24 | `main` after P24 | |
 | P28 | `feat(library): save downloads and local files in a personal library`, then `feat(app): the Library panel` | P26 | `main` | |
-| P29 | `feat(stage): bars that follow the music` | P24 | `main` | |
+| P29 | `feat(queue): pitch and speed apart` | P13 | `main` after P13 | |
+| P30 | `feat(stage): bars that follow the music` | P24 | `main` | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waited. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26), then for effects on queued tracks (P13).
 
@@ -347,7 +348,17 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [ ] Live: the panel in the proof gallery (second PR).
 - [x] Perf: n/a, a listing stats each file once.
 
-## P29: bars that follow the music
+## P29: pitch and speed apart
+
+- [x] Depends on: P13.
+- [x] Files: `crates/mosh-core/src/{room,wire}.rs`, `crates/mosh-audio/{Cargo.toml,src/effects.rs,examples/effects_proof.rs}`, `crates/mosh-engine/tests/queue.rs`, `app/src-tauri/src/{view,commands}.rs`, `app/src/lib/{api.ts,effects.ts,effects.test.ts,EffectsPanel.svelte}`, the verify skill's queue journey and effects charts, root `Cargo.toml` (dev opt-level), `ARCHITECTURE.md` (core types, Wire protocol, queue playback, Stage controls, Security, Later).
+- [x] Change: `Effects` gains `pitch: Option<i8>`: `None` moves the pitch with the speed as P13 does, and semitones (-12 to 12) set it apart through `audio-stretch` (MIT, pure Rust), so the speed keeps the pitch and the pitch keeps the speed. Each way through the chain keeps its own place in the track, so a change of way picks the track up where it plays. The panel gains a pitch slider and a "Pitch moves with speed" box. Wire change: `audiomosh/13`.
+- [ ] Result: a friend speeds a song up without the chipmunk voice, or moves its key without its tempo.
+- [x] Unit: pitch +12 semitones at 100 % turns 440 Hz into 880 Hz in the same 2 s (and -12, +7 within 10 cents); 125 % at the same pitch keeps 440 Hz in four fifths of the time; a change of way lands within 4 frames of where the old way played; a stretch starts and stops where the track is, with no gap; a stretch follows a new pitch in place. The engine records +12 semitones at the host: 880 Hz over the same 100 packets. Reducer and wire tests for the pitch limit; `effects.ts` labels and limits under `node --test`.
+- [x] Live: the proof gallery's queue journey unticks "Pitch moves with speed" on the Nightcore track and raises the pitch 2 semitones (`c-effects-pitch`); charts measure pitch and tempo apart before and after.
+- [x] Perf: the stretcher runs on the playback thread, one 20 ms frame at a time, built only while the pitch is apart; `audio-stretch` and `rustfft` build optimized in dev builds too.
+
+## P30: bars that follow the music
 
 - [x] Depends on: P24 (the stage card's song and art).
 - [x] Files: `crates/mosh-audio/{Cargo.toml,src/levels.rs,src/receive.rs,src/playback.rs,src/lib.rs}`, `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/session.rs`, `app/src-tauri/src/{levels.rs,commands.rs,main.rs}`, `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src/lib/{StageCard.svelte,levels.ts,levels.test.ts,api.ts}`, `.claude/skills/verify/**` (journeys B and F), `.github/workflows/ci.yml` (matplotlib for F's chart), `ARCHITECTURE.md` (Stack, Audio pipeline, Stage visualizer, App shell).

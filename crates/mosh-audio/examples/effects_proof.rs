@@ -24,8 +24,14 @@ fn main() -> std::io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let fx = |speed, bass_db, reverb| Effects {
         speed,
+        pitch: None,
         bass_db,
         reverb,
+    };
+    let apart = |speed, pitch| Effects {
+        speed,
+        pitch: Some(pitch),
+        ..Effects::NONE
     };
     // A tone with 10 ms fades, so its ends do not click across the spectrum.
     let tone = |hz: f64, secs: f64, amp: f64| -> Vec<f32> {
@@ -47,6 +53,10 @@ fn main() -> std::io::Result<()> {
     // No silence after the tone: the chain rings the reverb's tail out on its own.
     let slowed = tone(440.0, 2.0, 0.5);
     pair(&dir, "slowed", &slowed, fx(85, 0, 40))?;
+
+    // The pitch and the speed apart: an octave up at the same speed, and faster at the same pitch.
+    pair(&dir, "pitch", &tone(440.0, 2.0, 0.5), apart(100, 12))?;
+    pair(&dir, "tempo", &tone(440.0, 4.0, 0.5), apart(125, 0))?;
 
     let tones = mix(tone(60.0, 3.0, 0.2), tone(1000.0, 3.0, 0.2));
     pair(&dir, "bass-tones", &tones, fx(100, 9, 0))?;
