@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Verifies each updater file in a release folder against the public key in tauri.conf.json, then
-# writes latest.json beside them, with download URLs under the release tag. AudioMosh fetches it
-# from releases/latest/download/latest.json, AudioMosh Dev from releases/download/dev/latest.json.
-# Each picks its platform's URL and installs the download only if its signature checks out
+# writes the channel's manifest beside them, with download URLs under the release tag: latest.json
+# for a release, which the stable channel fetches from releases/latest/download/latest.json, or
+# update.json for a dev build, which Get dev builds fetches from releases/download/dev/update.json.
+# The app picks its platform's URL and installs the download only if its signature checks out
 # against the same key.
-# With PARTIAL=1 it verifies whatever updater files the folder holds and writes no latest.json,
-# which must name all three platforms.
-# Needs jq and minisign. Usage: updater-manifest.sh <folder> <owner/repo> <version> <tag>
+# With PARTIAL=1 it verifies whatever updater files the folder holds and writes no manifest, which
+# must name all three platforms.
+# Needs jq and minisign.
+# Usage: updater-manifest.sh <folder> <owner/repo> <version> <tag> <latest.json|update.json>
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -14,7 +16,15 @@ dir=$1
 repo=$2
 version=$3
 tag=$4
+manifest=${5:-}
 conf=${CONF:-app/src-tauri/tauri.conf.json}
+case $manifest in
+  latest.json | update.json) ;;
+  *)
+    echo "::error::the manifest must be latest.json or update.json, not '$manifest'" >&2
+    exit 1
+    ;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -63,7 +73,7 @@ if [ "${PARTIAL:-}" = 1 ]; then
   for file in "${files[@]}"; do
     verify "$file"
   done
-  echo "latest.json must name all three platforms, so a partial run writes none." >&2
+  echo "$manifest must name all three platforms, so a partial run writes none." >&2
   exit 0
 fi
 
@@ -84,5 +94,5 @@ jq -n \
   --argjson macos "$macos" \
   '{version: $version, notes: $notes, pub_date: $date, platforms: {
     "windows-x86_64": $windows, "linux-x86_64": $linux, "darwin-aarch64": $macos}}' \
-  > "$dir/latest.json"
-cat "$dir/latest.json"
+  > "$dir/$manifest"
+cat "$dir/$manifest"

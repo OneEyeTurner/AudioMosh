@@ -78,6 +78,10 @@ jobs:
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
+      # The release scripts' channel rules: versions, manifest names and what the dev publish keeps.
+      - name: Test the release channels
+        if: runner.os == 'Linux'
+        run: .github/scripts/test-channels.sh
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2

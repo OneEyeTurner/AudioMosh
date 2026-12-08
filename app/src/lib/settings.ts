@@ -9,6 +9,8 @@ export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
 export type Motion = "system" | "reduce" | "full";
 export type TextSize = "normal" | "large";
+/** Which builds the updater follows: published releases, or the dev builds of `main`. */
+export type UpdateChannel = "stable" | "dev";
 /** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
 export type Chatter = "off" | "rare" | "lively";
 
@@ -35,6 +37,8 @@ export interface Settings {
   discordJoin: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
+  /** "Get dev builds (from main)" in Settings, Updates. Stable by default. */
+  updateChannel: UpdateChannel;
   /** "Save every download to my library": songs downloaded from links stay in the library after
    * they play. Off by default. */
   keepDownloads: boolean;
@@ -64,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
+  updateChannel: "stable",
   keepDownloads: false,
   libraryCapGb: null,
   chatter: "rare",

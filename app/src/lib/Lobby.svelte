@@ -7,7 +7,7 @@
   import LibraryButton from "./LibraryButton.svelte";
   import { clock } from "./invite";
   import { company } from "./recent";
-  import { ago } from "./update";
+  import { DEV_HELP, ago, devBuild } from "./update";
 
   let ticket = $state("");
   // An installing update restarts the app in a moment, which would cut a new room short.
@@ -24,7 +24,7 @@
   <form class="card panel" onsubmit={(e) => { e.preventDefault(); if (!busy) void store.join(ticket); }}>
     <div class="brand">
       <Wordmark large />
-      {#if updater.channel === "dev"}<span class="chip dev" data-testid="dev-badge" title="AudioMosh Dev follows main. It joins rooms only with other dev builds.">Dev</span>{/if}
+      {#if devBuild(updater.version)}<span class="chip dev" data-testid="dev-badge" title={`A dev build of main. ${DEV_HELP}`}>Dev</span>{/if}
       <span class="gear"><LibraryButton icon /><SettingsButton /></span>
     </div>
     <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>

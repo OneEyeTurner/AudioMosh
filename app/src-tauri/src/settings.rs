@@ -1,9 +1,8 @@
-//! The user's settings: one JSON file in the app's config folder. AudioMosh and AudioMosh Dev
-//! have different identifiers, so each keeps its own file. Loading reads the file field by
-//! field: a missing or invalid field takes its default, so a file from an older or newer version
-//! still loads. A file that is not a JSON object is moved aside under a new name, never deleted,
-//! and the UI says so once. A file with no valid avatar gets a random alien, saved at once, so
-//! the room sees the same alien every time.
+//! The user's settings: one JSON file in the app's config folder. Loading reads the file field
+//! by field: a missing or invalid field takes its default, so a file from an older or newer
+//! version still loads. A file that is not a JSON object is moved aside under a new name, never
+//! deleted, and the UI says so once. A file with no valid avatar gets a random alien, saved at
+//! once, so the room sees the same alien every time.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -17,6 +16,7 @@ use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::{MAX_APPS, MAX_TEXT, Res, text_ok};
+use crate::update::Channel;
 use crate::view::ModeName;
 
 /// The loudest a stream may play, in percent. The mixer takes gains up to 2.
@@ -93,6 +93,8 @@ pub struct Settings {
     pub discord_join: bool,
     /// The alien the room shows beside your name. A first run draws one at random.
     pub avatar: Avatar,
+    /// Which builds the updater follows: stable releases, or the dev builds of `main`.
+    pub update_channel: Channel,
     /// "Save every download to my library": songs downloaded from links stay in the library
     /// after they play. Off by default, so a download is deleted once its entry is done with it.
     pub keep_downloads: bool,
@@ -123,6 +125,7 @@ impl Default for Settings {
             discord_presence: false,
             discord_join: false,
             avatar: Avatar::default(),
+            update_channel: Channel::Stable,
             keep_downloads: false,
             library_cap_gb: None,
             chatter: Chatter::default(),
@@ -260,6 +263,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         discord_presence,
         discord_join: discord_presence
             && field(&obj, "discordJoin", |_: &bool| true).unwrap_or(d.discord_join),
+        update_channel: field(&obj, "updateChannel", |_: &Channel| true)
+            .unwrap_or(d.update_channel),
         keep_downloads: field(&obj, "keepDownloads", |_: &bool| true).unwrap_or(d.keep_downloads),
         library_cap_gb: field(&obj, "libraryCapGb", cap_ok).unwrap_or(d.library_cap_gb),
         avatar: avatar.unwrap_or(fallback),
@@ -521,6 +526,7 @@ mod tests {
             discord_presence: true,
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
+            update_channel: Channel::Dev,
             keep_downloads: true,
             library_cap_gb: Some(5),
             chatter: Chatter::Lively,
@@ -622,6 +628,43 @@ mod tests {
     }
 
     #[test]
+    fn the_update_channel_is_stable_until_dev_builds_are_turned_on() {
+        assert_eq!(Settings::default().update_channel, Channel::Stable);
+        assert_eq!(parse("{}").unwrap().update_channel, Channel::Stable);
+        let dev = parse(r#"{"updateChannel":"dev"}"#).unwrap();
+        assert_eq!(dev.update_channel, Channel::Dev);
+        for bad in [r#""Dev""#, r#""prod""#, "true", "null"] {
+            let s = parse(&format!(r#"{{"updateChannel":{bad}}}"#)).unwrap();
+            assert_eq!(s.update_channel, Channel::Stable, "{bad}");
+        }
+        // It is saved under its own name, beside the other fields.
+        let json: Value = serde_json::to_value(full()).unwrap();
+        assert_eq!(json["updateChannel"], "dev");
+    }
+
+    #[test]
+    fn the_update_channel_survives_a_save_and_a_load() {
+        let d = dir("channel");
+        let path = d.0.join("settings.json");
+        let store = load(Some(path.clone()), 1);
+        let saved = store
+            .set(Settings {
+                update_channel: Channel::Dev,
+                ..Settings::default()
+            })
+            .unwrap();
+        assert_eq!(saved.update_channel, Channel::Dev);
+        let again = load(Some(path.clone()), 2);
+        assert_eq!(again.get().update_channel, Channel::Dev);
+        // The UI must send it: the command's object has every field.
+        let mut ui = serde_json::to_value(Settings::default()).unwrap();
+        ui.as_object_mut().unwrap().remove("updateChannel");
+        assert!(serde_json::from_value::<Settings>(ui).is_err());
+        again.set(Settings::default()).unwrap();
+        assert_eq!(load(Some(path), 3).get().update_channel, Channel::Stable);
+    }
+
+    #[test]
     fn unknown_fields_are_ignored() {
         let s = parse(r#"{"name":"Ada","discord":true,"future":{"x":1}}"#).unwrap();
         assert_eq!(s.name, "Ada");
@@ -642,6 +685,7 @@ mod tests {
             "textSize": "huge",
             "discordPresence": "on",
             "discordJoin": 1,
+            "updateChannel": "nightly",
             "keepDownloads": null,
             "libraryCapGb": 4,
             "chatter": "chatty",
