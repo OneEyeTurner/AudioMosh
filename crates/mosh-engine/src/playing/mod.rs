@@ -3,10 +3,10 @@
 //!
 //! [`Watcher`] runs one task per tracked share. While the share's switch is on, the task asks the
 //! share's player what it plays, or holds paused, every 2 s, on a blocking thread, and tells the
-//! room when that changes, a flip between paused and playing included. While it is off, the task reads nothing and the room shows nothing. Text is cleaned
-//! to the room's rules and art is fetched, scaled and encoded here ([`art`]), once per track. The
-//! caller tracks a share after `publish` and lets go of it on stop; unpublishing clears the song
-//! in the room.
+//! room when that changes, a flip between paused and playing included. While it is off, the task
+//! reads nothing and the room shows nothing. Text is cleaned to the room's rules and art is
+//! fetched, scaled and encoded here ([`art`]), once per track. The caller tracks a share after
+//! `publish` and lets go of it on stop; unpublishing clears the song in the room.
 
 pub mod art;
 

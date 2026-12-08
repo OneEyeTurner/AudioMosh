@@ -40,7 +40,8 @@ const SEP: char = '\u{1F}';
 /// Asks the player what it plays, only if it runs: `tell` would launch it. The answer is
 /// `playing` or `paused`, the title, the artist, and the art URL (Spotify) or the artwork count
 /// (Music), split by [`SEP`], or nothing when the player is stopped, or fast forwards or rewinds
-/// (Music).
+/// (Music), or is paused with no track to read. A playing player whose track fails to read fails
+/// the script, as before.
 pub fn now_script(p: &Player) -> String {
     let art = if p.art_url {
         "(artwork url of t)"
@@ -58,9 +59,14 @@ pub fn now_script(p: &Player) -> String {
 		else
 			return ""
 		end if
-		set t to current track
 		set s to character id 31
-		return w & s & (name of t) & s & (artist of t) & s & {art}
+		try
+			set t to current track
+			return w & s & (name of t) & s & (artist of t) & s & {art}
+		on error e number n
+			if w is "paused" then return ""
+			error e number n
+		end try
 	end tell
 end if
 return """#,
@@ -452,10 +458,16 @@ mod tests {
                 "if application id \"{}\" is running then",
                 p.bundle
             )));
-            // Only a playing or paused player names its track; a stopped one has none.
+            // Only a playing or paused player names its track; a stopped one has none, and a
+            // paused one with no track answers nothing where a playing one fails.
             let state = s.find("set st to player state").unwrap();
             let track = s.find("set t to current track").unwrap();
             assert!(state < track && s.contains("\t\telse\n\t\t\treturn \"\"\n"));
+            let caught = s.find("on error e number n").unwrap();
+            assert!(s.find("\t\ttry\n").unwrap() < track && track < caught);
+            assert!(s[caught..].starts_with(
+                "on error e number n\n\t\t\tif w is \"paused\" then return \"\"\n\t\t\terror e number n\n"
+            ));
             assert!(art_script(p.bundle).contains("is running"));
         }
     }

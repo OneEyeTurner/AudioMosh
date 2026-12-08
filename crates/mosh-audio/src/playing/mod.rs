@@ -76,13 +76,15 @@ pub enum ArtRef {
 /// song to show. An error when none plays and a player did not answer in time, or every player
 /// failed, so what shows stays.
 pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
-    Ok(sys::read(target)?.filter(|f| !f.paused || shows_paused(target)))
+    sys::read(target)
 }
 
 /// Whether a share falls back to a paused player when none plays. Only an app share does: its
 /// paused player is the one the member chose to share. A share of everything takes every app,
-/// so a browser tab paused hours ago could stand for it. A playing player still wins for both,
-/// so this filter, after the pick, keeps an everything share as it was.
+/// so a browser tab paused hours ago could stand for it. For such a share each backend counts a
+/// paused player as quiet before it asks for its song, so the share reads as it did before
+/// paused songs showed: no metadata or art fetched for nothing, and no late answer from a paused
+/// player that keeps a stale song.
 pub fn shows_paused(target: &Target) -> bool {
     matches!(target, Target::Apps(_))
 }

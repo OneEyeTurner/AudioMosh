@@ -13,7 +13,7 @@ use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 
 use super::osa::{self, Player};
-use super::{Found, MAX_ART_SOURCE, PlayingError, Target};
+use super::{Found, MAX_ART_SOURCE, PlayingError, Target, shows_paused};
 use crate::capture;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
@@ -33,6 +33,9 @@ pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
         .into_iter()
         .filter(|p| running(p.bundle))
         .collect();
+    // One script answers state and song together, so a paused song that does not show costs
+    // nothing more to drop.
+    let paused_shows = shows_paused(target);
     osa::first_song(&players, BUDGET, |p, left| {
         let out = osa::run(
             OSASCRIPT,
@@ -41,7 +44,7 @@ pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
             TIMEOUT.min(left),
             MAX_NOW,
         )?;
-        Ok(osa::parse_now(&out, p))
+        Ok(osa::parse_now(&out, p).filter(|s| !s.paused || paused_shows))
     })
     .map_err(|e| PlayingError::Backend(e.to_string()))
 }

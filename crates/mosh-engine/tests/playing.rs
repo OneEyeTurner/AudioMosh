@@ -165,29 +165,29 @@ async fn a_paused_song_reaches_every_member_and_playing_again_is_paced() {
     a.set_playing(SourceId(1), Some(on.clone())).unwrap();
     a.set_playing(SourceId(1), Some(held.clone())).unwrap();
     a.set_playing(SourceId(1), Some(on.clone())).unwrap();
-    // What b shows each time it changes, from paused.
+    // What b shows each time it changes, from paused, until one more paced change after playing
+    // again lands: a host that queued the pause instead of replacing it would show it then.
     let mut seen = Vec::new();
-    tokio::time::timeout(LANDS + Duration::from_secs(1), async {
-        loop {
-            rx.changed().await.unwrap();
-            let now = rx.borrow_and_update().get(&k).cloned();
-            let now = now.expect("the song left the share");
-            if now.paused != seen.last().copied().unwrap_or(true) {
-                seen.push(now.paused);
-            }
-            if !now.paused {
-                break;
-            }
+    let mut landed = None;
+    let mut until = tokio::time::Instant::now() + LANDS + Duration::from_secs(1);
+    while let Ok(changed) = tokio::time::timeout_at(until, rx.changed()).await {
+        changed.unwrap();
+        let now = rx.borrow_and_update().get(&k).cloned();
+        let now = now.expect("the song left the share");
+        if now.paused != seen.last().copied().unwrap_or(true) {
+            seen.push(now.paused);
         }
-    })
-    .await
-    .expect("playing again never landed");
+        if !now.paused && landed.is_none() {
+            landed = Some(start.elapsed());
+            until = tokio::time::Instant::now() + Duration::from_millis(MIN_GAP_MS + 750);
+        }
+    }
+    let landed = landed.expect("playing again never landed");
     assert_eq!(seen, [false], "only the last word lands");
     assert_eq!(*b.playing().borrow()[&k], on);
     assert!(
-        start.elapsed() >= Duration::from_millis(MIN_GAP_MS - 400),
-        "playing again landed {:?} after the pause",
-        start.elapsed()
+        landed >= Duration::from_millis(MIN_GAP_MS - 400),
+        "playing again landed {landed:?} after the pause"
     );
 }
 
