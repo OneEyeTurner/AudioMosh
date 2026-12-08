@@ -21,6 +21,23 @@ export function oneFewer(r: Repeat): Repeat {
 }
 
 export const canAddPlay = (r: Repeat) => r.kind === "off" || (r.kind === "times" && r.more < MAX_MORE);
+export const canDropPlay = (r: Repeat) => r.kind === "times";
+
+/** How long a press waits for the room to show it before the next press stops building on it. */
+export const PRESS_WAIT_MS = 1000;
+
+/** The last value a press sent for an entry, and when. */
+export type Pressed = { repeat: Repeat; at: number };
+
+/**
+ * What the next press starts from. A press sends the value it wants, not a step, so an intent
+ * sent twice never adds a play. A press before the room shows the last one builds on what that
+ * one sent, so a quick double press still adds two plays. After `PRESS_WAIT_MS` the room's value
+ * wins again, so a refused press is forgotten.
+ */
+export function pressBase(room: Repeat, last: Pressed | undefined, now: number): Repeat {
+  return last && now - last.at < PRESS_WAIT_MS ? last.repeat : room;
+}
 
 /** Loop on, or off again. Turning a loop on drops a count, and turning it off plays once more. */
 export const toggleLoop = (r: Repeat): Repeat => (r.kind === "loop" ? OFF : LOOP);

@@ -210,7 +210,7 @@ pub enum Reject {
     NameTaken,
     #[error("only its owner or the host may change a queue entry")]
     NotYours,
-    #[error("a queued track can be set to play at most 10 times")]
+    #[error("a queued track can play 2 to 10 times, or loop")]
     BadRepeat,
     #[error("your share of the queue is full until one of your tracks plays")]
     QueueShareFull,

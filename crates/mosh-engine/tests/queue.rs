@@ -300,6 +300,28 @@ async fn a_member_with_8_sources_skips_its_track_at_once() {
         start.elapsed()
     );
     assert!(!st.members[&s.room().me()].sources.contains_key(&QUEUE));
+
+    // A looping track that cannot play leaves too, rather than coming straight back.
+    s.room().intent(Intent::SetMode(ModeKind::Open));
+    s.enqueue(dir.tone("loop.wav", 440.0, 30.0)).await.unwrap();
+    let id = wait_state(s.room(), |st| st.queue.len() == 1).await.queue[0].id;
+    s.room().intent(Intent::SetRepeat {
+        id,
+        repeat: Repeat::Loop,
+    });
+    wait_state(s.room(), |st| {
+        st.queue.first().is_some_and(|e| e.repeat == Repeat::Loop)
+    })
+    .await;
+    let (start, epoch) = (Instant::now(), s.room().state().borrow().epoch);
+    s.room().intent(Intent::SetMode(ModeKind::Queue));
+    let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "skipped after {:?}",
+        start.elapsed()
+    );
+    assert!(st.epoch - epoch < 10, "{} state changes", st.epoch - epoch);
     s.close().await;
 }
 
@@ -339,7 +361,8 @@ async fn whoever_queued_a_track_hears_it_but_not_their_live_share() {
 fn sounding_ms(w: &wavcheck::Wav) -> usize {
     let l = w.left();
     let loud = |c: &[f32]| c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32 > 0.05f32.powi(2);
-    l.chunks_exact(480).filter(|c| loud(c)).count() * 10
+    let (windows, _) = l.as_chunks::<480>();
+    windows.iter().filter(|c| loud(&c[..])).count() * 10
 }
 
 /// A guest's track set to play twice more reaches the host three times: 440 Hz for three times
@@ -429,7 +452,10 @@ async fn a_looping_file_that_cannot_open_leaves_the_queue() {
         id,
         repeat: Repeat::Loop,
     });
-    wait_state(s.room(), |st| st.queue[0].repeat == Repeat::Loop).await;
+    wait_state(s.room(), |st| {
+        st.queue.first().is_some_and(|e| e.repeat == Repeat::Loop)
+    })
+    .await;
     std::fs::remove_file(&path).unwrap();
     s.room().intent(Intent::SetMode(ModeKind::Queue));
     let st = wait_state(s.room(), |st| st.queue.is_empty()).await;

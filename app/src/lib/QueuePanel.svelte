@@ -2,7 +2,7 @@
   import { store } from "./store.svelte";
   import { findMember, fmtDuration } from "./util";
   import type { QueueView, Repeat } from "./api";
-  import { canAddPlay, oneFewer, oneMore, repeatLabel, repeatWords, toggleLoop } from "./repeat";
+  import { canAddPlay, canDropPlay, oneFewer, oneMore, pressBase, repeatLabel, repeatWords, toggleLoop, type Pressed } from "./repeat";
   import Icon from "./Icon.svelte";
   import LinkBox from "./LinkBox.svelte";
 
@@ -10,21 +10,16 @@
   const live = $derived(v.mode.kind === "queue");
   let title: HTMLHeadingElement;
 
-  const setRepeat = (q: QueueView, repeat: Repeat) => void store.intent({ kind: "setRepeat", id: q.id, repeat });
-  // "One play fewer" goes away when the entry is back to one play, with focus in it, so focus
-  // moves to its "Play again" once the room says so.
-  let refocus: number | null = null;
-  function fewer(q: QueueView) {
-    const next = oneFewer(q.repeat);
-    if (next.kind === "off") refocus = q.id;
-    setRepeat(q, next);
+  // A press builds on an earlier press the room has not shown yet (see `pressBase`).
+  const pressed = new Map<number, Pressed>();
+  function press(q: QueueView, allowed: (r: Repeat) => boolean, step: (r: Repeat) => Repeat) {
+    const now = Date.now();
+    const base = pressBase(q.repeat, pressed.get(q.id), now);
+    if (!allowed(base)) return;
+    const repeat = step(base);
+    pressed.set(q.id, { repeat, at: now });
+    void store.intent({ kind: "setRepeat", id: q.id, repeat });
   }
-  $effect(() => {
-    const id = refocus;
-    if (id === null || v.queue.find((e) => e.id === id)?.repeat.kind === "times") return;
-    refocus = null;
-    if (document.activeElement === null || document.activeElement === document.body) document.querySelector<HTMLElement>(`[data-testid="queue-again-${id}"]`)?.focus();
-  });
 
   function remove(id: number) {
     void store.intent({ kind: "removeQueued", id });
@@ -61,12 +56,12 @@
           {#if q.repeat.kind !== "off"}<span class="chip rep" data-testid={`queue-repeat-${q.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(q.repeat)}</span>{/if}
           <span class="num muted dur">{fmtDuration(q.durationMs)}</span>
           {#if q.owner === v.me || v.me === v.host}
-            <span class="tools" role="group" aria-label={`Repeat ${q.title}`}>
-              {#if q.repeat.kind === "times"}
-                <button class="icon-btn" data-testid={`queue-fewer-${q.id}`} aria-label={`Play ${q.title} one time fewer`} title="One play fewer" onclick={() => fewer(q)}><Icon name="minus" /></button>
-              {/if}
-              <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" disabled={!canAddPlay(q.repeat)} onclick={() => setRepeat(q, oneMore(q.repeat))}><Icon name="plus" /></button>
-              <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => setRepeat(q, toggleLoop(q.repeat))}><Icon name="repeat" /></button>
+            <!-- The count buttons stay put and only say when they are unavailable, so a press or a
+                 play that runs the count out never drops keyboard focus. -->
+            <span class="tools" role="group" aria-label={`Change ${q.title}`}>
+              <button class="icon-btn" data-testid={`queue-fewer-${q.id}`} aria-label={`Play ${q.title} one time fewer`} title="One play fewer" aria-disabled={!canDropPlay(q.repeat)} onclick={() => press(q, canDropPlay, oneFewer)}><Icon name="minus" /></button>
+              <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
+              <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => press(q, () => true, toggleLoop)}><Icon name="repeat" /></button>
               <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
             </span>
           {:else}

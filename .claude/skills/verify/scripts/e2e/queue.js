@@ -49,11 +49,16 @@
       await click("queue-again-" + next.id);
       for (let i = 0; i < 50 && q("queue-repeat-" + next.id)?.textContent.trim() !== chip; i++) await sleep(100);
     }
-    await report("AGAIN chip=" + q("queue-repeat-" + next.id)?.textContent.trim() + " fewer=" + !!q("queue-fewer-" + next.id));
-    // verify.sh screenshots the window after this line.
+    await report("AGAIN chip=" + q("queue-repeat-" + next.id)?.textContent.trim() + " fewer=" + (!!q("queue-fewer-" + next.id) && q("queue-fewer-" + next.id).getAttribute("aria-disabled") !== "true"));
+    // verify.sh screenshots the window after each of these lines: the stage bar, then the queue
+    // entry, which sits below the fold. Then the room scrolls back to the top for c-queue.
     await report("REPEAT_SHOWN");
     await sleep(2500);
-    await sleep(6000);
+    q("queue-entry-" + next.id).scrollIntoView({ block: "center" });
+    await report("AGAIN_SHOWN");
+    await sleep(2500);
+    q("stage-card").closest(".body")?.scrollTo(0, 0);
+    await sleep(3500);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ tx: st.packetsSent, underruns: st.underruns }));
     await report("UI stage=" + q("stage-card").dataset.state + " queue-share=" + (q("my-share-255") ? "shown" : "hidden") + " hint=" + q("stage-card").querySelector(".hint")?.textContent.trim());

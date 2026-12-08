@@ -304,6 +304,7 @@ PY
     join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat
+  wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on

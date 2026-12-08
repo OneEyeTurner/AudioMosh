@@ -199,11 +199,18 @@ struct Track {
 }
 
 impl Track {
+    /// The end of a play that ran: a repeating entry plays again.
     fn end(&self) -> Intent {
         Intent::TrackEnded {
             id: self.id,
             play: self.play,
         }
+    }
+
+    /// The end of an entry the task cannot play. It leaves the queue with its repeats, so a loop
+    /// never comes straight back to a track that did not play.
+    fn give_up(&self) -> Intent {
+        Intent::RemoveQueued(self.id)
     }
 }
 
@@ -364,7 +371,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                     .as_ref()
                     .is_some_and(|p| p.unplayable.load(Ordering::Relaxed))
                 {
-                    room.intent(Intent::RemoveQueued(t.id));
+                    room.intent(t.give_up());
                 } else {
                     room.intent(t.end());
                 }
@@ -376,7 +383,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                         "mosh: skipping a queued track: {MAX_SOURCES_PER_MEMBER} sources are published already, the most a member may have"
                     );
                 }
-                room.intent(t.end());
+                room.intent(t.give_up());
             }
             Head::Play(t) if label.as_deref() != Some(&t.label) => {
                 room.intent(Intent::Publish(
@@ -406,7 +413,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                 eprintln!("mosh: the host did not list the queue source, skipping a track");
                 // A host that lists it late must not keep a silent source on the stage.
                 room.intent(Intent::Unpublish(SourceId::QUEUE));
-                room.intent(t.end());
+                room.intent(t.give_up());
                 label = None;
             }
             Head::Play(t) => {
@@ -426,7 +433,7 @@ async fn run(room: Arc<Room>, files: Arc<Files>, sent: Arc<AtomicU64>, stop: Arc
                     }
                     Err(e) => {
                         eprintln!("mosh: cannot start playback: {e}");
-                        room.intent(t.end());
+                        room.intent(t.give_up());
                     }
                 }
             }
