@@ -96,6 +96,7 @@ SHOTS=(
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-effects stage card with Nightcore on and the effects panel open"
+  "C c-effects-pitch stage card with the pitch apart from the speed: 125%, +2 semitones"
   "C c-effects-queue queued entry with Slowed + reverb and its effects panel"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
   "C c-queue-back a queued song takes the stage back from the share"

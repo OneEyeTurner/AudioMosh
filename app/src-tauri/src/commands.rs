@@ -1993,7 +1993,7 @@ mod tests {
             }
         ));
         let fx: IntentSpec = serde_json::from_str(
-            r#"{"kind":"setEffects","id":4,"effects":{"speed":85,"bassDb":0,"reverb":40}}"#,
+            r#"{"kind":"setEffects","id":4,"effects":{"speed":85,"pitch":null,"bassDb":0,"reverb":40}}"#,
         )
         .unwrap();
         assert!(matches!(
@@ -2002,9 +2002,24 @@ mod tests {
                 id: 4,
                 effects: EffectsView {
                     speed: 85,
+                    pitch: None,
                     bass_db: 0,
                     reverb: 40
                 }
+            }
+        ));
+        let apart: IntentSpec = serde_json::from_str(
+            r#"{"kind":"setEffects","id":4,"effects":{"speed":100,"pitch":-5,"bassDb":0,"reverb":0}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            apart,
+            IntentSpec::SetEffects {
+                effects: EffectsView {
+                    pitch: Some(-5),
+                    ..
+                },
+                ..
             }
         ));
         let solo: ListenSpec =
