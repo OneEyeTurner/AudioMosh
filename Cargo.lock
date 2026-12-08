@@ -3591,6 +3591,7 @@ dependencies = [
  "mosh-audio",
  "mosh-core",
  "mosh-engine",
+ "rand",
  "tokio",
 ]
 
@@ -3603,6 +3604,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@
   import FavoritesSettings from "./FavoritesSettings.svelte";
   import AvatarMaker from "./AvatarMaker.svelte";
   import LibrarySettings from "./LibrarySettings.svelte";
+  import ChatterSettings from "./ChatterSettings.svelte";
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
@@ -66,6 +67,7 @@
     <section aria-labelledby="settings-alien">
       <h3 id="settings-alien" class="card-title">Your alien</h3>
       <AvatarMaker />
+      <ChatterSettings />
     </section>
 
     <section aria-labelledby="settings-audio">

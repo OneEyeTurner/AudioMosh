@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
+use mosh_core::chatter::Chatter;
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -97,6 +98,12 @@ pub struct Settings {
     pub keep_downloads: bool,
     /// The size kept downloads may take before the library warns, in GB. None warns never.
     pub library_cap_gb: Option<u32>,
+    /// How often your alien speaks on its own. Off also hides the other aliens' quips and
+    /// answers here; typed words and reactions still show.
+    pub chatter: Chatter,
+    /// Whether the room's speech bubbles show here: typed words, quips and answers. Reactions
+    /// show either way.
+    pub bubbles: bool,
 }
 
 impl Default for Settings {
@@ -118,6 +125,8 @@ impl Default for Settings {
             avatar: Avatar::default(),
             keep_downloads: false,
             library_cap_gb: None,
+            chatter: Chatter::default(),
+            bubbles: true,
         }
     }
 }
@@ -254,6 +263,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         keep_downloads: field(&obj, "keepDownloads", |_: &bool| true).unwrap_or(d.keep_downloads),
         library_cap_gb: field(&obj, "libraryCapGb", cap_ok).unwrap_or(d.library_cap_gb),
         avatar: avatar.unwrap_or(fallback),
+        chatter: field(&obj, "chatter", |_: &Chatter| true).unwrap_or(d.chatter),
+        bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
     };
     Some(Loaded {
         settings,
@@ -512,6 +523,8 @@ mod tests {
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
             keep_downloads: true,
             library_cap_gb: Some(5),
+            chatter: Chatter::Lively,
+            bubbles: false,
         }
     }
 
@@ -565,6 +578,21 @@ mod tests {
     }
 
     #[test]
+    fn aliens_chat_rarely_and_bubbles_show_until_changed() {
+        let fresh = Settings::fresh(DRAWN);
+        assert_eq!((fresh.chatter, fresh.bubbles), (Chatter::Rare, true));
+        let s = parse(r#"{"chatter":"off","bubbles":false}"#).unwrap();
+        assert_eq!((s.chatter, s.bubbles), (Chatter::Off, false));
+        let s = parse(r#"{"chatter":"lively"}"#).unwrap();
+        assert_eq!((s.chatter, s.bubbles), (Chatter::Lively, true));
+        let text = serde_json::to_value(full()).unwrap();
+        assert_eq!(
+            (&text["chatter"], &text["bubbles"]),
+            (&"lively".into(), &false.into())
+        );
+    }
+
+    #[test]
     fn letting_discord_friends_ask_is_off_until_turned_on() {
         assert!(!Settings::fresh(DRAWN).discord_join);
         assert!(
@@ -615,7 +643,9 @@ mod tests {
             "discordPresence": "on",
             "discordJoin": 1,
             "keepDownloads": null,
-            "libraryCapGb": 4
+            "libraryCapGb": 4,
+            "chatter": "chatty",
+            "bubbles": "no"
         }"#;
         let mut s = parse(bad).unwrap();
         // rememberShare fell back to true, so lastApps is read, and it is missing.

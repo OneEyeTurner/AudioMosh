@@ -13,6 +13,7 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Enable, update and remove YouTube links | covered in SKILL.md | yes, run C, against a local stand-in for GitHub; a real YouTube link is not queued |
 | Stage bars that follow the music | covered in SKILL.md | yes, run B (a tone stands at its band) and run G (each bar follows its band of a beat) |
 | Library: save downloads, list local files, queue again, remove | covered in SKILL.md | yes, run C, with a link to a local server; not the dialog, drop or the limit's suggestions (unit tests cover those) |
+| Speech bubbles, quips, answers and reactions | covered in SKILL.md | yes, run I: typed words, a quip on a song change, one answer, the picker by keyboard, the tractor beam, and the floor's limits over 16 song changes (`i-timeline`) |
 | Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run A that a vote moves the stage in Elected and a guest's track takes it in Queue, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
 | Per-stream volume, listen modes solo and mix | not mapped yet | screenshots only: run A shows Solo and Mix; no audio check |
