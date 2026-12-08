@@ -65,7 +65,7 @@ test("each rule fails with its own message", () => {
 });
 
 test("each vague word fails, as a whole word in any case", () => {
-  for (const [subject, word] of [["fix misc things", "misc"], ["updates to the lobby", "updates"], ["small tweaks", "tweaks"], ["do the followup", "followup"], ["do the follow-up", "follow-up"], ["address review", "address review"], ["wip on the lobby", "wip"], ["WIP lobby", "wip"], ["Misc cleanup", "misc"]]) {
+  for (const [subject, word] of [["fix misc things", "misc"], ["updates to the lobby", "updates"], ["small tweaks", "tweaks"], ["followup on the lobby", "followup"], ["follow-up on the lobby", "follow-up"], ["address review", "address review"], ["wip on the lobby", "wip"], ["WIP lobby", "wip"], ["Misc cleanup", "misc"]]) {
     bad(`chore(room): ${subject}`, new RegExp(`vague word "${word}"`));
   }
   assert.equal(lint("chore(room): rename the wiper").ok, true);
@@ -73,6 +73,9 @@ test("each vague word fails, as a whole word in any case", () => {
   assert.equal(lint("chore(room): address the review hook").ok, true);
   // "updates" as a noun later in the subject says what changes; as the first word it does not.
   assert.equal(lint("feat(app): check for dev updates every 5 minutes").ok, true);
+  // The same for follow-up: it names a feature when it is not the first word.
+  assert.equal(lint("feat(app): show the follow-up prompt").ok, true);
+  assert.equal(lint("fix(app): close the followup dialog").ok, true);
 });
 
 test("a first word that is not imperative fails", () => {
@@ -82,6 +85,10 @@ test("a first word that is not imperative fails", () => {
   bad("feat(room): adds the avatar", /imperative/);
   bad("fix(room): fixing the crash", /imperative/);
   bad("fix(room): fixes the crash", /imperative/);
+  // A -s word may start a sentence ("checks run twice"), so there is no guessed fix to try.
+  const third = bad("fix(room): checks run twice on join", /imperative/);
+  assert.doesNotMatch(third.join("\n"), /Try/);
+  assert.doesNotMatch(bad("fix(room): adds the avatar", /imperative/).join("\n"), /Try/);
   for (const w of ["updated", "updating", "removed", "removes", "changed", "changes", "improved", "improves", "made", "makes", "moved", "moves", "renamed", "refactored", "bumped", "bumps", "created", "creates", "enabled", "enables"]) {
     bad(`chore(room): ${w} the thing`, /imperative/);
   }
@@ -95,6 +102,11 @@ test("a first word that is not imperative fails", () => {
 test("a capitalized first word passes only as a proper noun, acronym or inner capital", () => {
   for (const w of ["Discord", "Linux", "Windows", "YouTube", "GitHub", "AudioMosh", "PipeWire", "Tauri", "Svelte", "Spotify", "Opus", "Rust", "MPRIS", "SMTC", "ALPN", "OCR", "ABCs", "FooBar"]) {
     assert.equal(lint(`fix(share): ${w} links open`).ok, true, w);
+  }
+  // A shouted verb is not an acronym.
+  for (const w of ["ADD", "FIX", "FIXES", "REMOVE"]) {
+    const p = bad(`fix(share): ${w} the link`, /start lowercase/);
+    assert.match(p.join("\n"), new RegExp(`"${w.toLowerCase()} the link"`));
   }
   bad("fix(share): Links open", /start lowercase/);
   bad("fix(share): A link opens", /start lowercase/);
@@ -152,6 +164,9 @@ test("the check CLI fails a bad title and names the fix with the PR number", () 
   assert.match(r.stdout, /^::error title=PR title::The title must have the form/m);
   assert.match(r.stdout, /gh pr edit 91 --title "type\(scope\): subject"/);
   assert.match(r.stdout, /gh api -X PATCH repos\/OneEyeTurner\/AudioMosh\/pulls\/91 -f title='type\(scope\): subject'/);
+  // The REST form comes first: cloud sessions refuse `gh pr`.
+  assert.ok(r.stdout.indexOf("gh api -X PATCH") < r.stdout.indexOf("gh pr edit"));
+  assert.ok(r.summary.indexOf("gh api -X PATCH") < r.summary.indexOf("gh pr edit"));
   assert.match(r.stdout, /^title: "Fix stuff"$/m);
   assert.match(r.summary, /PR title: FAIL/);
   assert.match(r.summary, /gh pr edit 91/);

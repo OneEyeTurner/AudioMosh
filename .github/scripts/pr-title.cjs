@@ -23,9 +23,10 @@ const MAX_SHOWN = 120; // characters of the title a log line shows
 
 const TYPES = ["feat", "fix", "perf", "refactor", "test", "ci", "docs", "build", "chore"];
 const SCOPE = /^[a-z0-9][a-z0-9-]*(?:[,/][a-z0-9][a-z0-9-]*)*$/;
-const VAGUE = ["misc", "tweaks", "followup", "follow-up", "wip", "address review"];
-// Vague only as the subject's first word: "updates to X" says nothing, "check for updates" does.
-const VAGUE_FIRST = ["updates"];
+const VAGUE = ["misc", "tweaks", "wip", "address review"];
+// Vague only as the subject's first word: "updates to X" says nothing, "check for updates" does, and
+// "show the follow-up prompt" names a feature.
+const VAGUE_FIRST = ["updates", "followup", "follow-up"];
 // Capitalized first words that are proper nouns. Any all-caps word of 2+ letters, or a word with an
 // inner capital (YouTube, AudioMosh), passes too.
 const PROPER = new Set(["Discord", "Linux", "Windows", "YouTube", "GitHub", "AudioMosh", "PipeWire", "Tauri", "Svelte", "Spotify", "Opus", "Rust", "MPRIS", "SMTC", "ALPN", "Chrome", "Firefox", "Apple", "Google", "Microsoft", "Mac", "Android", "Node", "Cargo", "Git"]);
@@ -65,7 +66,10 @@ function baseOf(w) {
   return cands.find((c) => BASES.has(c) && c !== w) || null;
 }
 
-const isProper = (w) => PROPER.has(w) || /^[A-Z][A-Z0-9]*[A-Z][A-Z0-9]*$/.test(w) || /^[A-Za-z][a-z0-9]*[A-Z]/.test(w);
+// An all-caps word is an acronym unless it is a verb shouted: ADD, FIX, FIXES.
+const isAcronym = (w) => /^[A-Z][A-Z0-9]*[A-Z][A-Z0-9]*$/.test(w) && !BASES.has(w.toLowerCase()) && !baseOf(w.toLowerCase());
+const innerCapital = (w) => w !== w.toUpperCase() && /^[A-Za-z][a-z0-9]*[A-Z]/.test(w);
+const isProper = (w) => PROPER.has(w) || isAcronym(w) || innerCapital(w);
 
 // rules(title): [{rule, fix}] for each rule the title breaks. `rule` is fixed text that never holds
 // the title, so it is safe for a `::error` line. `fix` is a corrected example built from the title,
@@ -123,12 +127,17 @@ function rules(raw) {
   const first = /^[A-Za-z0-9]+/.exec(subject);
   const word = first ? first[0] : "";
   if (/^[A-Z]/.test(word) && !isProper(word)) {
-    add("The subject must start lowercase, unless its first word is a proper noun or an acronym.", `Try ${q(subject[0].toLowerCase() + subject.slice(1))} as the subject.`);
+    const allCaps = word === word.toUpperCase();
+    const lowered = allCaps ? word.toLowerCase() + subject.slice(word.length) : subject[0].toLowerCase() + subject.slice(1);
+    add("The subject must start lowercase, unless its first word is a proper noun or an acronym.", `Try ${q(lowered)} as the subject.`);
   }
   if (word && !isProper(word)) {
     const w = word.toLowerCase();
     const base = baseOf(w);
-    if (base) add("The subject must be imperative: start with the bare verb, as in \"add\", not \"added\", \"adds\" or \"adding\".", `Try ${q(base + subject.slice(word.length))} as the subject.`);
+    // A -s word may open a sentence ("checks run twice"), so the guessed fix could be wrong: no "Try".
+    const thirdPerson = /s$/.test(w);
+    const rule = "The subject must be imperative: start with the bare verb, as in \"add\", not \"added\", \"adds\" or \"adding\".";
+    if (base) add(rule, thirdPerson ? "" : `Try ${q(base + subject.slice(word.length))} as the subject.`);
     else if (/^[a-z]{3,}(ed|ing)$/.test(w) && !IMPERATIVE_OK.has(w)) add("The subject must be imperative: start with the bare verb, as in \"add\", not \"added\" or \"adding\".");
   }
   return out;
@@ -147,9 +156,10 @@ letters, digits and hyphens, several joined by , or /. Subject: one space after 
 mood, lowercase unless the first word is a proper noun or acronym, no trailing period, no PR or issue
 number, and no vague words (${VAGUE.join(", ")}, or ${VAGUE_FIRST.join(", ")} as the first word).`;
 
+// The REST form first: cloud sessions refuse `gh pr`.
 const fixCommands = (n, repo) =>
-  `gh pr edit ${n} --title "type(scope): subject"\n` +
-  `gh api -X PATCH repos/${repo}/pulls/${n} -f title='type(scope): subject'`;
+  `gh api -X PATCH repos/${repo}/pulls/${n} -f title='type(scope): subject'\n` +
+  `gh pr edit ${n} --title "type(scope): subject"`;
 
 function readLimited(file, max) {
   const st = fs.statSync(file);
