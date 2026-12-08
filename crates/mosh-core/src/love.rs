@@ -2,7 +2,8 @@
 //!
 //! The member names the play it saw, never a title: the host knows the play's owner and title from
 //! the room state and its song board. The host forwards a love only for the play on stage now, at
-//! most once per member and play, never from the play's own owner, and only to that owner. Nothing
+//! most once per member and play, never from the play's own owner, and only to that owner while it
+//! is not away. A love the host cannot deliver is not kept, so it may come again. Nothing
 //! goes back to the member who loved, so it learns nothing new. The owner checks the message
 //! again against its own view, so a host cannot make it show a name or a title the room does not
 //! hold, nor show one love twice.
@@ -107,8 +108,9 @@ impl Loves {
 
     /// The host: a love from `from` that names `named`, while `now` is the play on stage. Returns
     /// the member to tell, the play's owner, or None to drop it without a word: a play that is not
-    /// on stage, the sender's own play, a sender the room does not list, or a second love from the
-    /// sender for this play.
+    /// on stage, the sender's own play, a sender the room does not list, an owner who is away, or
+    /// a second love from the sender for this play. It keeps the love only when it returns the
+    /// owner, so a love for an owner who is away may come again once the owner is back.
     pub fn take(
         &mut self,
         state: &RoomState,
@@ -121,6 +123,9 @@ impl Loves {
         }
         let peer = state.members.get(&from)?.peer;
         let to = owner(state, named).filter(|o| *o != from)?;
+        if state.members.get(&to)?.is_away() {
+            return None;
+        }
         self.first(peer, named).then_some(to)
     }
 

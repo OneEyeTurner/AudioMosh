@@ -1158,29 +1158,36 @@ impl Actor {
     }
 
     /// Forwards `who`'s love for `play` to the play's owner, once, and only for the play on
-    /// stage. The sender hears nothing back. A love for the host's own play shows here.
+    /// stage. The sender hears nothing back. A love for the host's own play shows here. A love
+    /// for a guest's play is spent only with a slot in the owner's control channel, so one the
+    /// host cannot send, to an owner who is away or whose channel is full, may come again.
     fn love(&mut self, who: MemberIdx, play: Play) {
         let song = love::stage_song(&self.state, self.board.shown());
         let now = love::current_play(&self.state, song);
-        let Some(to) = self.loves.take(&self.state, now, who, play) else {
+        let Some(to) = love::owner(&self.state, play) else {
             return;
         };
         if to == self.me {
-            if let Some(l) = self.loved_mine.heard(&self.state, song, self.me, who, play) {
+            if self.loves.take(&self.state, now, who, play).is_some()
+                && let Some(l) = self.loved_mine.heard(&self.state, song, self.me, who, play)
+            {
                 let _ = self.events.try_send(RoomEvent::Loved {
                     name: l.name,
                     title: l.title,
                 });
             }
-        } else if let Some(ctrl) = self
-            .router
-            .sinks
-            .read()
-            .unwrap()
+            return;
+        }
+        let sinks = self.router.sinks.read().unwrap();
+        let Some(Ok(permit)) = sinks
             .get(&to)
             .and_then(|s| s.ctrl.as_ref())
-        {
-            let _ = ctrl.try_send(HostMsg::Loved { by: who, play });
+            .map(|ctrl| ctrl.try_reserve())
+        else {
+            return;
+        };
+        if self.loves.take(&self.state, now, who, play).is_some() {
+            permit.send(HostMsg::Loved { by: who, play });
         }
     }
 
