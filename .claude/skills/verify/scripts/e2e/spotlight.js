@@ -1,0 +1,65 @@
+// F: Open mode's personal queue. The app hosts and shares a 523 Hz tone, which takes the empty
+// stage. A `mosh join` peer queues two short tones and puts its own queue on stage
+// (--play-queue). Both play, the stage is left free for anyone, the spotlight toast shows here,
+// and its button takes the stage with the tone. The app samples the stage for the timeline chart.
+// The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
+(async () => {
+  try {
+    await wait("name-input");
+    if (await refuseDuringDiscordShare()) return;
+    await type("name-input", "ada");
+    await click("host-button");
+    await wait("copy-invite", 30000);
+    await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
+    await click("share-button");
+    await click("share-tab-tone");
+    await type("tone-hz", "523");
+    await click("share-submit");
+    await wait("my-share-0", 10000);
+    const stageOf = async () => {
+      const r = (await invoke("current_room")).room;
+      return r.stage ? r.stage.member + ":" + r.stage.source : "none";
+    };
+    // Who holds the stage, each change with its time in ms, from the share on.
+    const t0 = performance.now();
+    const timeline = [];
+    let sampling = true;
+    const sampler = (async () => {
+      let last = null;
+      while (sampling) {
+        const s = await stageOf();
+        if (s !== last) { timeline.push([Math.round(performance.now() - t0), s]); last = s; }
+        await sleep(50);
+      }
+    })();
+    await wait("member-1", 60000);
+    await report("GUEST_JOINED stage=" + (await stageOf()));
+    for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
+    // The guest's own queue on stage: the app's tone waits, and its first track is the one on stage.
+    for (let i = 0; i < 50 && !q("queue-current"); i++) await sleep(100);
+    const current = q("queue-current")?.closest("li")?.querySelector(".owner")?.textContent.trim();
+    await report("TURN stage=" + (await stageOf()) + " current=" + current + " note=" + q("queue-open-note")?.textContent.trim());
+    q("stage-card")?.closest(".body")?.scrollTo(0, 0);
+    await sleep(2500); // verify.sh screenshots f-turn
+    const toast = await wait("spotlight-toast", 30000);
+    const button = toast.querySelector('[data-testid="toast-action"]');
+    const count = () => document.querySelectorAll('[data-testid="spotlight-toast"]').length;
+    await report("SPOTLIGHT stage=" + (await stageOf()) + " role=" + toast.getAttribute("role") +
+      " text=" + toast.querySelector(".text").textContent.trim() + " button=" + button.getAttribute("aria-label") +
+      " focus=" + toast.contains(document.activeElement) + " count=" + count());
+    await sleep(2500); // verify.sh screenshots f-spotlight
+    // Still free, and still one toast: a share that was already live does not take the stage.
+    await report("STILL_FREE stage=" + (await stageOf()) + " count=" + count());
+    button.click();
+    for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
+    await report("CLAIMED stage=" + (await stageOf()) + " toast=" + count());
+    await sleep(2500); // verify.sh screenshots f-claimed
+    sampling = false;
+    await sampler;
+    timeline.push([Math.round(performance.now() - t0), "end"]);
+    await report("TIMELINE " + JSON.stringify(timeline));
+    // stay until the peer's recording ends, so the app is still sending while it records
+    for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
+    await report("EXIT 0");
+  } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
+})();

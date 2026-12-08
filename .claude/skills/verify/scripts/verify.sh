@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to E against a `mosh` peer. Default.
+#   run     doctor, build, then journeys A to F against a `mosh` peer. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -558,6 +558,48 @@ run_app_volume() {
   fi
 }
 
+run_personal_queue() {
+  say "--- F: in Open mode mosh join plays its own queue on stage, then the app claims the free stage"
+  local log=$OUT/f-app.log; : >"$log"
+  python3 -I "$HERE/stages.py" fixture "$OUT"; check "F two test tracks, 440 and 660 Hz" $?
+  local js; js=$(cat "$E2E/lib.js" "$E2E/spotlight.js")
+  printf '%s' "$js" >"$OUT/f-script.js"
+  rec_start f
+  launch_app none "$OUT/f-script.js" "$SECRET/f-app.key" "$OUT/f-app.fifo" "$OUT/f-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_file "$SECRET/f.ticket"; check "F app hosted (ticket issued)" $?
+  [ -s "$SECRET/f.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/f-join.wav" "$SECRET/f.ticket" /dev/null "$OUT/f-join.err" \
+    join - --name guest --identity "$SECRET/f-guest.key" --listen stage --relays disabled --duration 20 \
+    --queue "$OUT/f-one.wav" --queue "$OUT/f-two.wav" --play-queue
+  local peer=$LAUNCHED
+  wait_for 60 has_line "$log" TURN && shot f-turn
+  wait_for 30 has_line "$log" SPOTLIGHT && shot f-spotlight
+  wait_for 30 has_line "$log" CLAIMED && shot f-claimed
+  wait "$app"; local rc=$?
+  rec_stop
+  wait "$peer"; local prc=$?
+  sleep 0.5
+  check "F app exit 0" "$rc" "exit $rc"
+  check "F mosh join exit 0" "$prc" "exit $prc"
+  grep -q "^E2E TURN stage=1:255 current=guest note=Each friend's tracks play when they take the stage.$" "$log"
+  check "F the guest's own queue holds the stage, its first track marked On stage" $? "$(grep '^E2E TURN' "$log")"
+  grep -q "^E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with .* focus=false count=1$" "$log"
+  check "F the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
+  grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
+  check "F the app's live share does not take the free stage, and the toast shows once" $? "$(grep '^E2E STILL_FREE' "$log")"
+  grep -q '^E2E CLAIMED stage=0:0 toast=0$' "$log"; check "F Take the stage puts the app's share on stage" $? "$(grep '^E2E CLAIMED' "$log")"
+  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/f-timeline.json"
+  local r
+  r=$(python3 -I "$HERE/stages.py" "$OUT/f-timeline.json" "$OUT/f-join.wav" "$OUT/f-stages.png" 2>&1)
+  grep -q '^ok=1$' <<<"$r"
+  check "F the stage went ada, the guest's queue, free, ada, and the guest heard both tracks in full" $? "$(head -n1 <<<"$r")"
+  if command -v sox >/dev/null && [ -s "$OUT/f-join.wav" ]; then
+    sox "$OUT/f-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
+      -t "F: what the guest heard: ada 523 Hz, its own 440 and 660 Hz tracks, the free stage, ada" -o "$OUT/f-heard.png"
+  fi
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -579,19 +621,21 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
 strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
 strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
+strip "$SECRET/f.ticket" "$OUT/f-app.log" <"$OUT/f-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
 run_app_queues
 run_app_shows_playing
 run_app_volume
+run_personal_queue
 rec_stop
 
 cleanup

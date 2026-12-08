@@ -74,6 +74,7 @@ JOURNEYS=(
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
+  "F 0 - - in Open mode mosh join puts its own queue of two tones on stage, then the app takes the free stage from the spotlight toast"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -90,6 +91,11 @@ SHOTS=(
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
+  "F f-turn Open mode: the guest's own queue holds the stage, its first track marked On stage, and the panel says when tracks play"
+  "F f-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
+  "F f-claimed Take the stage put the app's share on stage, and the toast is gone"
+  "F f-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
+  "F f-heard spectrogram, 0 to 2 kHz, of what the guest heard: the app's 523 Hz, its own 440 and 660 Hz tracks, the free stage, the app again"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.

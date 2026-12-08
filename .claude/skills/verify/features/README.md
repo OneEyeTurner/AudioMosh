@@ -9,6 +9,7 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Queue local files from the app | covered in SKILL.md | yes, run C (not the dialog or drop) |
 | Loop the track on stage, play a queued entry again | covered in SKILL.md | yes, run C: Loop on the stage bar and Play again twice on the next entry, screenshots `c-repeat` and `c-again`; the engine's `queue` tests measure the repeated plays |
 | A live share holds the stage while the queue is empty | covered in SKILL.md | yes, run C: the app shares a tone after the queue empties, screenshots `c-fallback` and `c-queue-back`; the engine's `queue` tests measure the share heard after the last track |
+| A personal queue in Open mode, and the free stage's spotlight toast | covered in SKILL.md | yes, run F: `mosh join --play-queue` puts its own two tones on stage, the app's toast claims the free stage, screenshots `f-turn`, `f-spotlight` and `f-claimed`, timeline `f-stages`; the ▷ on a queue row and the toast's Share sheet path are not clicked, and the engine's `queue` tests measure the tracks heard in order |
 | Enable, update and remove YouTube links | covered in SKILL.md | yes, run C, against a local stand-in for GitHub; a real YouTube link is not queued |
 | Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
