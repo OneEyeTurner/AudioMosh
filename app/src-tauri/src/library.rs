@@ -1310,6 +1310,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_write_back_leaves_the_library_for_the_next_launch() {
+        let d = dir("failed-writeback");
+        let path = d.0.join("library.json");
+        let good = local(1, ABS);
+        // One song reads, one does not (a relative path), as after a rule changed between builds.
+        std::fs::write(&path, json(&[good.clone(), local(2, "relative")])).unwrap();
+        // The write-back fails, as on a full disk: a folder sits where its temporary file goes.
+        let tmp = d.0.join(format!("library.json.{}.tmp", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let lib = open(&d, 7);
+        let first = lib.list();
+        assert_eq!(
+            first.entries.len(),
+            1,
+            "this launch lists the song that read"
+        );
+        println!("first launch notice: {:?}", first.notice);
+        drop(lib);
+        std::fs::remove_dir(&tmp).unwrap(); // the disk has room again
+        println!(
+            "library.json exists before the next launch: {}",
+            path.exists()
+        );
+        let next = open(&d, 8).list();
+        assert_eq!(
+            next.entries.len(),
+            1,
+            "the next launch lost the song that read, with notice {:?}",
+            next.notice
+        );
+    }
+
+    #[test]
     fn an_index_that_lost_entries_is_kept_aside_and_the_rest_written_back() {
         let d = dir("lost");
         let path = d.0.join("library.json");
