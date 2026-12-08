@@ -4,7 +4,9 @@
 //! [`Watcher`] runs one task per tracked share. While the share's switch is on, the task asks the
 //! share's player what it plays, or holds paused, every 2 s, on a blocking thread, and tells the
 //! room when that changes, a flip between paused and playing included. While it is off, the task
-//! reads nothing and the room shows nothing. Text is cleaned to the room's rules and art is
+//! reads nothing and the room shows nothing. Where the player stands in its track goes with the
+//! song as a [`Progress`]: once when it starts, again only when it leaves the course the room
+//! runs on by itself (a seek, a pause, a new length), and `None` once it has no timeline. Text is cleaned to the room's rules and art is
 //! fetched, scaled and encoded here ([`art`]), once per track. The caller tracks a share after
 //! `publish` and lets go of it on stop; unpublishing clears the song in the room.
 
@@ -14,16 +16,17 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mosh_audio::playing as reader;
 use mosh_core::ids::SourceId;
 use mosh_core::playing::{self, Art, Playing};
+use mosh_core::progress::{self, Progress};
 use mosh_core::wire::{MAX_TITLE_CHARS, clean_text};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-pub use mosh_audio::playing::{ArtRef, Found, PlayingError, Target, known_player};
+pub use mosh_audio::playing::{ArtRef, Found, Now, PlayingError, Target, Timeline, known_player};
 
 /// How often a share asks its player. A track change shows within this and the room's 2 s limit.
 const POLL: Duration = Duration::from_secs(2);
@@ -38,6 +41,11 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub trait Reader: Send + Sync + 'static {
     /// What the share's player plays, or holds paused (`Found::paused`). Blocks.
     fn read(&self, target: &Target) -> Result<Option<Found>, PlayingError>;
+    /// What [`Reader::read`] finds and where the player stands in it, when it says. Blocks. A
+    /// reader that knows no timeline keeps this default, and the room shows no progress.
+    fn now(&self, target: &Target) -> Result<Option<Now>, PlayingError> {
+        Ok(self.read(target)?.map(Now::untimed))
+    }
     /// The bytes of art the player keeps on this machine. Blocks.
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError>;
     /// The bytes at an `https` URL the player named.
@@ -49,6 +57,9 @@ pub struct System;
 
 impl Reader for System {
     fn read(&self, target: &Target) -> Result<Option<Found>, PlayingError> {
+        Ok(reader::read(target)?.map(|n| n.song))
+    }
+    fn now(&self, target: &Target) -> Result<Option<Now>, PlayingError> {
         reader::read(target)
     }
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
@@ -59,10 +70,19 @@ impl Reader for System {
     }
 }
 
-/// Tells the room what a share plays: `Room::set_playing`, or a recorder in tests. An error means
-/// the room did not hear it, and the watcher says it again at the next poll.
-pub type Announce =
-    Arc<dyn Fn(SourceId, Option<Playing>) -> Result<(), &'static str> + Send + Sync>;
+/// What a share's task tells the room.
+#[derive(Debug, Clone, PartialEq)]
+pub enum News {
+    /// What the share plays: `Room::set_playing`.
+    Song(Option<Playing>),
+    /// Where it stands in it: `Room::set_progress`.
+    Progress(Option<Progress>),
+}
+
+/// Tells the room what a share plays: `Room::set_playing` and `Room::set_progress`, or a recorder
+/// in tests. An error means the room did not hear it, and the watcher says it again at the next
+/// poll.
+pub type Announce = Arc<dyn Fn(SourceId, News) -> Result<(), &'static str> + Send + Sync>;
 
 struct Share {
     show: watch::Sender<bool>,
@@ -199,13 +219,52 @@ impl Switch {
 
 /// What one ask of the player found.
 enum Read {
-    Song(Found),
+    Song(Now),
     Nothing,
     /// It failed or took too long: what shows stays.
     Failed,
 }
 
-/// One share's task. It says a song only when it differs from the last one the room heard.
+/// What one round found: the song, and where it stood when the player was asked.
+struct Heard {
+    song: Option<Playing>,
+    progress: Option<Progress>,
+    at: Instant,
+}
+
+impl Heard {
+    fn nothing() -> Heard {
+        Heard {
+            song: None,
+            progress: None,
+            at: Instant::now(),
+        }
+    }
+}
+
+/// The progress the room heard last, for the song it heard with it.
+struct Told {
+    song: Option<Playing>,
+    progress: Option<Progress>,
+    at: Instant,
+}
+
+impl Told {
+    /// Whether the room should hear `heard`'s progress: it goes with another song, it has come or
+    /// gone, or it left the course the room runs on.
+    fn news(told: Option<&Told>, heard: &Heard) -> bool {
+        let Some(told) = told else { return true };
+        let ago = ms(heard.at.saturating_duration_since(told.at));
+        told.song != heard.song || progress::news(told.progress, ago, heard.progress)
+    }
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// One share's task. It says a song only when it differs from the last one the room heard, and
+/// where it stands only after the room heard that song.
 async fn watch_share(
     source: SourceId,
     target: Target,
@@ -216,25 +275,39 @@ async fn watch_share(
 ) {
     let target = Arc::new(target);
     let mut said: Option<Option<Playing>> = None;
+    let mut told: Option<Told> = None;
     let mut cache = ArtCache::default();
-    let mut pending: Option<JoinHandle<Result<Option<Found>, PlayingError>>> = None;
+    let mut pending: Option<JoinHandle<Result<Option<Now>, PlayingError>>> = None;
     loop {
-        let song = if *switch.show.borrow_and_update() {
+        let heard = if *switch.show.borrow_and_update() {
             let work = async {
+                let at = Instant::now();
                 match read(&reader, &target, &mut pending).await {
-                    Read::Song(found) => Some(song(found, &reader, &mut cache).await),
-                    Read::Nothing => Some(None),
+                    Read::Song(now) => {
+                        let paused = now.song.paused;
+                        let song = song(now.song, &reader, &mut cache).await;
+                        let progress = song.as_ref().and(now.timeline).and_then(|t| {
+                            progress::at_rate(
+                                t.position_ms as f64,
+                                t.length_ms as f64,
+                                t.rate,
+                                paused,
+                            )
+                        });
+                        Some(Heard { song, progress, at })
+                    }
+                    Read::Nothing => Some(Heard::nothing()),
                     Read::Failed => None,
                 }
             };
             tokio::select! {
                 biased;
                 // Turned off mid-read: what the player said is dropped.
-                () = switch.off() => Some(None),
-                song = work => song,
+                () = switch.off() => Some(Heard::nothing()),
+                heard = work => heard,
             }
         } else {
-            Some(None)
+            Some(Heard::nothing())
         };
         {
             let _gate = lock(&switch.gate);
@@ -242,16 +315,29 @@ async fn watch_share(
                 // The watcher let go of the share.
                 return;
             }
-            let song = if *switch.show.borrow() {
-                song
+            let heard = if *switch.show.borrow() {
+                heard
             } else {
-                Some(None)
+                Some(Heard::nothing())
             };
-            if let Some(song) = song
-                && said.as_ref() != Some(&song)
-                && announce(source, song.clone()).is_ok()
-            {
-                said = Some(song);
+            if let Some(heard) = heard {
+                if said.as_ref() != Some(&heard.song)
+                    && announce(source, News::Song(heard.song.clone())).is_ok()
+                {
+                    said = Some(heard.song.clone());
+                }
+                if said.as_ref() == Some(&heard.song) && Told::news(told.as_ref(), &heard) {
+                    // Where it stands now, not when the player was asked: art may have taken
+                    // seconds.
+                    let now = heard.progress.map(|p| p.after(ms(heard.at.elapsed())));
+                    if announce(source, News::Progress(now)).is_ok() {
+                        told = Some(Told {
+                            song: heard.song,
+                            progress: heard.progress,
+                            at: heard.at,
+                        });
+                    }
+                }
             }
         }
         tokio::select! {
@@ -267,19 +353,19 @@ async fn watch_share(
 async fn read(
     reader: &Arc<dyn Reader>,
     target: &Arc<Target>,
-    pending: &mut Option<JoinHandle<Result<Option<Found>, PlayingError>>>,
+    pending: &mut Option<JoinHandle<Result<Option<Now>, PlayingError>>>,
 ) -> Read {
     if pending.as_ref().is_some_and(|h| !h.is_finished()) {
         return Read::Failed;
     }
     let (reader, target) = (reader.clone(), target.clone());
-    let handle = pending.insert(tokio::task::spawn_blocking(move || reader.read(&target)));
+    let handle = pending.insert(tokio::task::spawn_blocking(move || reader.now(&target)));
     let Ok(done) = tokio::time::timeout(READ_TIMEOUT, handle).await else {
         return Read::Failed;
     };
     *pending = None;
     match done {
-        Ok(Ok(Some(found))) => Read::Song(found),
+        Ok(Ok(Some(now))) => Read::Song(now),
         // A system that cannot tell shows nothing.
         Ok(Ok(None) | Err(PlayingError::Unsupported)) => Read::Nothing,
         Ok(Err(PlayingError::Backend(_))) | Err(_) => Read::Failed,

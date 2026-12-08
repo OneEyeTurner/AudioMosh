@@ -1,8 +1,8 @@
 //! Systems with no way to read what plays.
 
-use super::{Found, PlayingError, Target};
+use super::{Now, PlayingError, Target};
 
-pub fn read(_target: &Target) -> Result<Option<Found>, PlayingError> {
+pub fn read(_target: &Target) -> Result<Option<Now>, PlayingError> {
     Err(PlayingError::Unsupported)
 }
 

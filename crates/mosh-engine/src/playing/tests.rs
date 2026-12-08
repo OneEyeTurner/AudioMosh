@@ -9,6 +9,8 @@ use mosh_audio::capture::AppMatch;
 #[derive(Default)]
 struct Fake {
     now: Mutex<Option<Found>>,
+    /// Where the player stands, and when that was so: it runs on from there while it plays.
+    timeline: Mutex<Option<(Timeline, Instant)>>,
     fail: AtomicBool,
     /// While set, a read does not answer, for at most 2 s.
     held: AtomicBool,
@@ -35,6 +37,15 @@ impl Fake {
     fn stop(&self) {
         *self.now.lock().unwrap() = None;
     }
+    /// The player stands `position_ms` into a track of `length_ms` from now, at `rate`.
+    fn at(&self, position_ms: u64, length_ms: u64, rate: f64) {
+        let t = Timeline::new(position_ms as f64, length_ms as f64, rate).unwrap();
+        *self.timeline.lock().unwrap() = Some((t, Instant::now()));
+    }
+    /// The player says no more where it stands.
+    fn untimed(&self) {
+        *self.timeline.lock().unwrap() = None;
+    }
 }
 
 fn png() -> Vec<u8> {
@@ -48,7 +59,10 @@ fn png() -> Vec<u8> {
 }
 
 impl Reader for Arc<Fake> {
-    fn read(&self, _: &Target) -> Result<Option<Found>, PlayingError> {
+    fn read(&self, target: &Target) -> Result<Option<Found>, PlayingError> {
+        Ok(self.now(target)?.map(|n| n.song))
+    }
+    fn now(&self, _: &Target) -> Result<Option<Now>, PlayingError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let start = Instant::now();
         while self.held.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(2) {
@@ -57,7 +71,21 @@ impl Reader for Arc<Fake> {
         if self.fail.load(Ordering::SeqCst) {
             return Err(PlayingError::Backend("no bus".into()));
         }
-        Ok(self.now.lock().unwrap().clone())
+        let Some(song) = self.now.lock().unwrap().clone() else {
+            return Ok(None);
+        };
+        let timeline = self.timeline.lock().unwrap().map(|(t, since)| {
+            let ran = if song.paused {
+                0
+            } else {
+                (since.elapsed().as_millis() as f64 * t.rate) as u64
+            };
+            Timeline {
+                position_ms: (t.position_ms + ran).min(t.length_ms),
+                ..t
+            }
+        });
+        Ok(Some(Now { song, timeline }))
     }
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
         let before = self.loads.fetch_add(1, Ordering::SeqCst);
@@ -88,6 +116,8 @@ impl Reader for Arc<Fake> {
 #[derive(Default)]
 struct Room {
     heard: Mutex<Vec<(SourceId, Option<Playing>)>>,
+    /// Each progress, and the song the room showed when it came.
+    progress: Mutex<Vec<(Option<Progress>, Option<String>)>>,
     busy: AtomicBool,
 }
 
@@ -102,6 +132,9 @@ impl Room {
     fn last(&self) -> Option<Option<Playing>> {
         self.heard.lock().unwrap().last().map(|(_, p)| p.clone())
     }
+    fn progress(&self) -> Vec<(Option<Progress>, Option<String>)> {
+        self.progress.lock().unwrap().clone()
+    }
 }
 
 const POLL_MS: u64 = 20;
@@ -114,11 +147,17 @@ fn setup_with(poll: Duration) -> (Arc<Fake>, Arc<Room>, Watcher) {
     let fake = Arc::new(Fake::default());
     let room = Arc::new(Room::default());
     let heard = room.clone();
-    let announce: Announce = Arc::new(move |source, song| {
+    let announce: Announce = Arc::new(move |source, news| {
         if heard.busy.load(Ordering::SeqCst) {
             return Err("busy");
         }
-        heard.heard.lock().unwrap().push((source, song));
+        match news {
+            News::Song(song) => heard.heard.lock().unwrap().push((source, song)),
+            News::Progress(p) => {
+                let showing = heard.last().flatten().map(|s| s.title);
+                heard.progress.lock().unwrap().push((p, showing));
+            }
+        }
         Ok(())
     });
     let w = Watcher::with_poll(Arc::new(fake.clone()), announce, poll);
@@ -130,10 +169,14 @@ fn spotify() -> Target {
 }
 
 /// Waits until `pred` holds, for at most 3 s.
-async fn until(mut pred: impl FnMut() -> bool) {
+async fn until(pred: impl FnMut() -> bool) {
+    until_within(Duration::from_secs(3), pred).await;
+}
+
+async fn until_within(most: Duration, mut pred: impl FnMut() -> bool) {
     let start = Instant::now();
     while !pred() {
-        assert!(start.elapsed() < Duration::from_secs(3), "never happened");
+        assert!(start.elapsed() < most, "never happened");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -433,4 +476,111 @@ async fn untrack_stops_reading_and_track_replaces() {
 fn known_players_default_on() {
     assert!(known_player(&AppMatch::Binary("spotify".into())));
     assert!(!known_player(&AppMatch::Binary("firefox".into())));
+}
+
+/// `p` stands `at_ms` into `length_ms`, give or take what a few polls run on.
+fn near(p: Option<Progress>, at_ms: u32, length_ms: u32, paused: bool) -> bool {
+    p.is_some_and(|p| {
+        p.length_ms == length_ms && p.paused == paused && (at_ms..at_ms + 1_000).contains(&p.at_ms)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn where_a_song_stands_is_said_after_it_and_again_only_off_its_course() {
+    let (fake, room, w) = setup();
+    fake.play("One", None);
+    fake.at(60_000, 200_000, 1.0);
+    w.track(SourceId(1), spotify(), true);
+    until(|| room.progress().len() == 1).await;
+    let (p, showing) = room.progress()[0].clone();
+    assert!(near(p, 60_000, 200_000, false), "{p:?}");
+    assert_eq!(showing.as_deref(), Some("One"), "the song goes first");
+    settle().await;
+    assert_eq!(
+        room.progress().len(),
+        1,
+        "a play on its course is said once"
+    );
+
+    // A seek.
+    fake.at(150_000, 200_000, 1.0);
+    until(|| room.progress().len() == 2).await;
+    assert!(near(room.progress()[1].0, 150_000, 200_000, false));
+    // A pause stops it where it is.
+    fake.pause(true);
+    until(|| room.progress().len() == 3).await;
+    assert!(near(room.progress()[2].0, 150_000, 200_000, true));
+    settle().await;
+    assert_eq!(room.progress().len(), 3, "a paused play is said once");
+    // A new song that happens to stand where the old one would is said again.
+    fake.play("Two", None);
+    until(|| room.progress().len() == 4).await;
+    assert_eq!(room.progress()[3].1.as_deref(), Some("Two"));
+    // A player that stops telling its timeline clears it.
+    fake.untimed();
+    until(|| room.progress().len() == 5).await;
+    assert_eq!(room.progress()[4], (None, Some("Two".into())));
+    settle().await;
+    assert_eq!(room.progress().len(), 5, "no timeline is said once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_at_another_rate_runs_on_the_rooms_clock() {
+    let (fake, room, w) = setup();
+    fake.play("One", None);
+    fake.at(60_000, 200_000, 2.0);
+    w.track(SourceId(1), spotify(), true);
+    until(|| !room.progress().is_empty()).await;
+    assert!(near(room.progress()[0].0, 30_000, 100_000, false));
+    settle().await;
+    settle().await;
+    assert_eq!(
+        room.progress().len(),
+        1,
+        "a play at twice its speed runs on the course the room keeps"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_song_gone_or_hidden_takes_its_progress_with_it() {
+    let (fake, room, w) = setup();
+    fake.play("One", None);
+    fake.at(1_000, 200_000, 1.0);
+    w.track(SourceId(1), spotify(), true);
+    until(|| room.progress().len() == 1).await;
+    w.set_show(SourceId(1), false);
+    until(|| room.progress().len() == 2).await;
+    assert_eq!(room.progress()[1], (None, None));
+    assert_eq!(room.last(), Some(None));
+    w.set_show(SourceId(1), true);
+    until(|| room.progress().len() == 3).await;
+    fake.stop();
+    until(|| room.progress().len() == 4).await;
+    assert_eq!(room.progress()[3], (None, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_room_hears_the_song_and_then_where_it_stands_now() {
+    let (fake, room, w) = setup();
+    room.busy.store(true, Ordering::SeqCst);
+    fake.play("One", None);
+    fake.at(10_000, 200_000, 1.0);
+    w.track(SourceId(1), spotify(), true);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    room.busy.store(false, Ordering::SeqCst);
+    until(|| room.progress().len() == 1).await;
+    let (p, showing) = room.progress()[0].clone();
+    assert_eq!(showing.as_deref(), Some("One"));
+    assert!(p.unwrap().at_ms >= 10_600, "{p:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_song_whose_art_is_slow_says_where_it_stands_once_the_art_is_in() {
+    let (fake, room, w) = setup();
+    fake.play("One", Some(ArtRef::Https("https://art/slow".into())));
+    fake.at(10_000, 200_000, 1.0);
+    w.track(SourceId(1), spotify(), true);
+    until_within(Duration::from_secs(9), || room.progress().len() == 1).await;
+    let p = room.progress()[0].0.unwrap();
+    assert!(p.at_ms >= 15_900, "the 6 s the art took count: {p:?}");
 }

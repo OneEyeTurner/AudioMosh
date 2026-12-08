@@ -58,6 +58,52 @@ pub struct Found {
     pub paused: bool,
 }
 
+/// Where a player stands in its track: how far in and how long, in the track's own time, and the
+/// rate it plays at, 1 for its own speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timeline {
+    /// At most `length_ms`.
+    pub position_ms: u64,
+    /// More than 0.
+    pub length_ms: u64,
+    /// A positive finite number.
+    pub rate: f64,
+}
+
+impl Timeline {
+    /// `None` for a length or rate that is zero, negative or not finite, or a position that is
+    /// not finite. A position before the start or past the end is taken to that end.
+    pub fn new(position_ms: f64, length_ms: f64, rate: f64) -> Option<Timeline> {
+        let positive = |x: f64| x.is_finite() && x > 0.0;
+        if !positive(length_ms) || !positive(rate) || !position_ms.is_finite() {
+            return None;
+        }
+        let length_ms = length_ms.round() as u64;
+        (length_ms > 0).then(|| Timeline {
+            position_ms: (position_ms.round().max(0.0) as u64).min(length_ms),
+            length_ms,
+            rate,
+        })
+    }
+}
+
+/// What a player plays now, or holds paused, and where it stands in it, when it says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Now {
+    pub song: Found,
+    pub timeline: Option<Timeline>,
+}
+
+impl Now {
+    /// A song with no timeline.
+    pub fn untimed(song: Found) -> Now {
+        Now {
+            song,
+            timeline: None,
+        }
+    }
+}
+
 /// Where a player keeps the art of what it plays. Each comes from this machine's own player.
 /// None holds the image itself, so a read costs no more for art than its reference, and the
 /// engine loads the art only for a song it has not seen.
@@ -83,10 +129,10 @@ pub enum ArtRef {
     },
 }
 
-/// What the share's player plays now, or holds paused, or `None` when none of its players has a
-/// song to show. An error when none plays and a player did not answer in time, or every player
-/// failed, so what shows stays.
-pub fn read(target: &Target) -> Result<Option<Found>, PlayingError> {
+/// What the share's player plays now, or holds paused, and where it stands in it, or `None` when
+/// none of its players has a song to show. An error when none plays and a player did not answer
+/// in time, or every player failed, so what shows stays.
+pub fn read(target: &Target) -> Result<Option<Now>, PlayingError> {
     sys::read(target)
 }
 
@@ -104,7 +150,7 @@ pub fn shows_paused(target: &Target) -> bool {
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) enum Answer {
     /// It plays this, or holds it paused (`Found::paused`).
-    Song(Found),
+    Song(Now),
     /// It answered: it is stopped, or has nothing with a title.
     Quiet,
     /// It did not answer in time: a D-Bus or SMTC call timed out, or the read ran out of time
@@ -122,11 +168,11 @@ pub(crate) enum Answer {
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) fn first_playing(
     answers: impl IntoIterator<Item = Answer>,
-) -> Result<Option<Found>, PlayingError> {
+) -> Result<Option<Now>, PlayingError> {
     let (mut answered, mut late, mut failed, mut paused) = (false, false, None, None);
     for a in answers {
         match a {
-            Answer::Song(song) if !song.paused => return Ok(Some(song)),
+            Answer::Song(now) if !now.song.paused => return Ok(Some(now)),
             Answer::Song(song) => {
                 answered = true;
                 paused.get_or_insert(song);
@@ -145,6 +191,39 @@ pub(crate) fn first_playing(
         Some(e) if !answered => Err(PlayingError::Backend(e)),
         _ => Ok(paused),
     }
+}
+
+/// 100 ns ticks in a millisecond, the unit of SMTC times.
+#[cfg(any(target_os = "windows", test))]
+const TICKS_PER_MS: f64 = 10_000.0;
+
+/// A WinRT `DateTime`, 100 ns ticks since 1601, for a time `since_unix` after the Unix epoch.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn winrt_ticks(since_unix: std::time::Duration) -> i64 {
+    /// The Unix epoch on the WinRT clock.
+    const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+    UNIX_EPOCH_TICKS.saturating_add(i64::try_from(since_unix.as_nanos() / 100).unwrap_or(i64::MAX))
+}
+
+/// The timeline of an SMTC session from its timeline properties, in 100 ns ticks: `start`,
+/// `end`, and `position` as of `updated`, an instant on the clock `now` reads. While the session
+/// plays, the time since `updated`, at `rate`, is added, since a session states its position
+/// only when something changes. `None` when the end is not after the start, or the rate is not a
+/// positive finite number.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn smtc_timeline(
+    [start, end, position]: [i64; 3],
+    updated: i64,
+    now: i64,
+    playing: bool,
+    rate: f64,
+) -> Option<Timeline> {
+    let length = end.checked_sub(start)? as f64 / TICKS_PER_MS;
+    let mut at = position.saturating_sub(start) as f64 / TICKS_PER_MS;
+    if playing && updated > 0 {
+        at += now.saturating_sub(updated).max(0) as f64 / TICKS_PER_MS * rate;
+    }
+    Timeline::new(at, length, rate)
 }
 
 /// The bytes of `art`, at most [`MAX_ART_SOURCE`]. Refuses [`ArtRef::Https`], which the engine
@@ -474,7 +553,10 @@ mod tests {
             except: crate::capture::default_exclusions(),
         };
         match read(&everything) {
-            Ok(Some(found)) => {
+            Ok(Some(Now {
+                song: found,
+                timeline,
+            })) => {
                 let art = found.art.as_ref().map(|a| match a {
                     ArtRef::Https(_) => "an https URL".to_owned(),
                     other => load_art(other)
@@ -482,7 +564,7 @@ mod tests {
                 });
                 let state = if found.paused { "paused" } else { "playing" };
                 eprintln!(
-                    "{:?} by {:?}, {state}, art: {art:?}",
+                    "{:?} by {:?}, {state}, art: {art:?}, timeline: {timeline:?}",
                     found.title, found.artist
                 );
             }
@@ -491,20 +573,93 @@ mod tests {
         }
     }
 
-    fn song(title: &str) -> Found {
-        Found {
+    fn song(title: &str) -> Now {
+        Now::untimed(Found {
             title: title.into(),
             artist: String::new(),
             art: None,
             paused: false,
+        })
+    }
+
+    fn paused(title: &str) -> Now {
+        let mut now = song(title);
+        now.song.paused = true;
+        now
+    }
+
+    #[test]
+    fn a_timeline_needs_a_length_and_a_rate() {
+        let t = |p, l, r| Timeline::new(p, l, r);
+        assert_eq!(
+            t(72_000.4, 200_000.0, 1.0),
+            Some(Timeline {
+                position_ms: 72_000,
+                length_ms: 200_000,
+                rate: 1.0
+            })
+        );
+        assert_eq!(t(-3.0, 1_000.0, 2.0).unwrap().position_ms, 0);
+        assert_eq!(t(5_000.0, 1_000.0, 2.0).unwrap().position_ms, 1_000);
+        for (p, l, r) in [
+            (0.0, 0.0, 1.0),
+            (0.0, 0.4, 1.0),
+            (0.0, -1.0, 1.0),
+            (0.0, f64::NAN, 1.0),
+            (0.0, f64::INFINITY, 1.0),
+            (0.0, 1_000.0, 0.0),
+            (0.0, 1_000.0, -1.0),
+            (0.0, 1_000.0, f64::NAN),
+            (f64::NAN, 1_000.0, 1.0),
+        ] {
+            assert_eq!(t(p, l, r), None, "{p} {l} {r}");
         }
     }
 
-    fn paused(title: &str) -> Found {
-        Found {
-            paused: true,
-            ..song(title)
-        }
+    #[test]
+    fn winrt_ticks_count_from_1601() {
+        use std::time::Duration;
+        assert_eq!(winrt_ticks(Duration::ZERO), 116_444_736_000_000_000);
+        // 2026-12-08T00:00:00Z.
+        let t = winrt_ticks(Duration::from_secs(1_796_688_000) + Duration::from_nanos(250));
+        assert_eq!(t, 116_444_736_000_000_000 + 17_966_880_000_000_000 + 2);
+        assert_eq!(winrt_ticks(Duration::MAX), i64::MAX);
+    }
+
+    #[test]
+    fn an_smtc_position_runs_on_from_when_it_was_stated_while_it_plays() {
+        let s = 10_000; // ticks in a millisecond
+        // A 200 s track whose position was 72 s two seconds ago.
+        let props = [0, 200_000 * s, 72_000 * s];
+        let (updated, now) = (1_000_000 * s, 1_002_000 * s);
+        let t = smtc_timeline(props, updated, now, true, 1.0).unwrap();
+        assert_eq!((t.position_ms, t.length_ms), (74_000, 200_000));
+        // Paused, it stays put; at 1.5 times its speed it ran 3 s of the track.
+        let t = smtc_timeline(props, updated, now, false, 1.0).unwrap();
+        assert_eq!(t.position_ms, 72_000);
+        let t = smtc_timeline(props, updated, now, true, 1.5).unwrap();
+        assert_eq!((t.position_ms, t.rate), (75_000, 1.5));
+        // A start past zero, a clock behind the update, an update never stated, the end.
+        let t = smtc_timeline([5_000 * s, 65_000 * s, 35_000 * s], updated, now, true, 1.0);
+        assert_eq!(
+            t.map(|t| (t.position_ms, t.length_ms)),
+            Some((32_000, 60_000))
+        );
+        let t = smtc_timeline(props, now, updated, true, 1.0).unwrap();
+        assert_eq!(t.position_ms, 72_000);
+        let t = smtc_timeline(props, 0, now, true, 1.0).unwrap();
+        assert_eq!(t.position_ms, 72_000);
+        let near_end = [0, 200_000 * s, 199_000 * s];
+        let t = smtc_timeline(near_end, updated, now, true, 1.0).unwrap();
+        assert_eq!(t.position_ms, 200_000);
+        // No length, a length that runs backwards, or no rate.
+        assert_eq!(smtc_timeline([0, 0, 0], updated, now, true, 1.0), None);
+        assert_eq!(smtc_timeline([10, 5, 0], updated, now, true, 1.0), None);
+        assert_eq!(smtc_timeline(props, updated, now, true, 0.0), None);
+        assert_eq!(
+            smtc_timeline([i64::MIN, i64::MAX, 0], updated, now, true, 1.0),
+            None
+        );
     }
 
     #[test]
