@@ -76,8 +76,9 @@
     document.querySelector<HTMLElement>(`[data-testid="library-remove-cancel-${e.id}"]`)?.focus();
   }
   async function remove(e: LibraryEntry) {
-    if (library.busy[e.id]) return; // a second press while the first works
     const done = await library.remove([e.id]);
+    // Another action on this song still works, and the store said so: leave the row as it is.
+    if (!done && library.busy[e.id]) return;
     if (confirming === e.id) confirming = null;
     await tick();
     // The row's buttons go with it.
