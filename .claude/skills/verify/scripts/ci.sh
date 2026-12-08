@@ -76,7 +76,7 @@ JOURNEYS=(
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, which loves them, and the app favorites one"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
-  "G 0 - - in Open mode mosh join puts its own queue of two tones on stage, then the app takes the free stage from the spotlight toast"
+  "H 0 - - in Open mode mosh join puts its own queue of two tones on stage, then the app takes the free stage from the spotlight toast"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -112,11 +112,11 @@ SHOTS=(
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
-  "G g-turn Open mode: the guest's own queue holds the stage, its first track marked On stage, and the panel says when tracks play"
-  "G g-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
-  "G g-claimed Take the stage put the app's share on stage, and the toast is gone"
-  "G g-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
-  "G g-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
+  "H h-turn Open mode: the guest's own queue holds the stage, its first track marked On stage, and the panel says when tracks play"
+  "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
+  "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
+  "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
+  "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.

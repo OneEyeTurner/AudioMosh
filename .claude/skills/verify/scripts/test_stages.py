@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for stages.py: run `python3 -I test_stages.py`. Needs numpy and ImageMagick's `convert`.
 
-Each test builds what journey G records, the app's stage timeline and the guest's WAV, and runs
+Each test builds what journey H records, the app's stage timeline and the guest's WAV, and runs
 stages.py on them, so the timeline parsing, the run finding and the verdict are all in the loop.
 """
 import json
