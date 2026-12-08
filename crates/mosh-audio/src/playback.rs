@@ -14,6 +14,7 @@ use mosh_core::wire::CHANNELS;
 use rtrb::{Consumer, Producer, RingBuffer};
 use thiserror::Error;
 
+use crate::levels::{BANDS, Levels};
 use crate::receive::{Mixer, ReceiveError, StreamStats};
 
 /// Ring depth in 10 ms mix blocks when the device period is small.
@@ -60,6 +61,7 @@ enum Command {
     Packet(StreamKey, u32, Vec<u8>),
     Gain(StreamKey, f32),
     Subscribe(Vec<StreamKey>),
+    Analyze(Option<StreamKey>),
 }
 
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
@@ -69,6 +71,7 @@ type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
 pub struct PlaybackHandle {
     commands: Sender<Command>,
     stats: SharedStats,
+    levels: Arc<Levels>,
     device_underruns: Arc<AtomicU64>,
     device_errors: Arc<AtomicU64>,
 }
@@ -86,6 +89,16 @@ impl PlaybackHandle {
     /// Plays only these streams. Packets for any other stream are dropped.
     pub fn subscribe(&self, streams: &[StreamKey]) {
         let _ = self.commands.send(Command::Subscribe(streams.to_vec()));
+    }
+
+    /// Measures the band levels of `stream`, or of silence for `None`. See [`Mixer::analyze`].
+    pub fn analyze(&self, stream: Option<StreamKey>) {
+        let _ = self.commands.send(Command::Analyze(stream));
+    }
+
+    /// The analyzed stream's band levels as the mix thread last rendered them. Lock-free.
+    pub fn levels(&self) -> [f32; BANDS] {
+        self.levels.load()
     }
 
     /// Per-stream stats, refreshed about every 100 ms.
@@ -140,6 +153,7 @@ impl Playback {
             return Err(PlaybackError::NoChannels);
         }
         let mixer = Mixer::new(config.sample_rate)?;
+        let levels = mixer.levels();
         let block_frames = mixer.block_frames();
         let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity(block_frames));
         let device_underruns = Arc::new(AtomicU64::new(0));
@@ -174,6 +188,7 @@ impl Playback {
         let handle = PlaybackHandle {
             commands,
             stats,
+            levels,
             device_underruns,
             device_errors,
         };
@@ -283,6 +298,7 @@ fn mix_loop(
                 Ok(Command::Packet(s, seq, p)) => mixer.push_packet(s, seq, p),
                 Ok(Command::Gain(s, g)) => mixer.set_gain(s, g),
                 Ok(Command::Subscribe(streams)) => mixer.subscribe(&streams),
+                Ok(Command::Analyze(stream)) => mixer.analyze(stream),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }

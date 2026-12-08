@@ -1,6 +1,7 @@
 //! Per-stream receive pipeline: jitter buffer, decode, drift-corrected resample, mix.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use mosh_core::ids::StreamKey;
 use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
@@ -10,6 +11,7 @@ use rubato::{Adjustable, Async, FixedAsync, Resampler};
 use thiserror::Error;
 
 use crate::codec::{FRAME_LEN, OpusDecoder};
+use crate::levels::{Analyzer, Levels};
 use crate::resample::{RATE_RANGE, SINC};
 
 /// Steady buffer: 200 ms at 48 kHz.
@@ -125,15 +127,16 @@ impl StreamPlayer {
         }
     }
 
-    /// Adds one 10 ms block (`2 * block_frames` interleaved samples) into `out`.
+    /// Adds one 10 ms block (`2 * block_frames` interleaved samples) into `out`, and returns that
+    /// block before the gain, or `None` when it added nothing.
     /// Adds nothing until the queue first reaches the target, and again after an underrun. Then starts at the target.
-    pub fn render(&mut self, out: &mut [f32]) {
+    pub fn render(&mut self, out: &mut [f32]) -> Option<&[f32]> {
         assert_eq!(out.len(), self.block_frames * CHANNELS, "wrong block size");
         self.decode_ahead();
         let mut queued = self.queue.len() / CHANNELS;
         if !self.playing {
             if queued < TARGET_FRAMES {
-                return;
+                return None;
             }
             // Packets that came late and together leave more than the target buffered, and drift correction removes
             // only 5 ms of it per second. Drop the oldest audio instead, which no one has heard.
@@ -145,7 +148,7 @@ impl StreamPlayer {
             // Count pending sequences here too: one still in flight holds no audio yet, and waiting for the queue
             // alone would trim again from each newer packet and never start.
             if queued + self.jitter.pending() as usize * FRAME_SAMPLES < TARGET_FRAMES {
-                return;
+                return None;
             }
             self.playing = true;
             self.drift = DriftController::new(TARGET_FRAMES, SAMPLE_RATE);
@@ -159,7 +162,7 @@ impl StreamPlayer {
         if queued < need {
             self.playing = false;
             self.underruns += 1;
-            return;
+            return None;
         }
         for (dst, src) in self
             .resample_in
@@ -177,18 +180,25 @@ impl StreamPlayer {
             .resampler
             .process_into_buffer(&input, &mut output, None)
             .expect("buffers sized by the resampler");
-        for (o, s) in out.iter_mut().zip(&self.resample_out[..written * CHANNELS]) {
+        let block = &self.resample_out[..written * CHANNELS];
+        for (o, s) in out.iter_mut().zip(block) {
             *o += s * self.gain;
         }
+        Some(block)
     }
 }
 
-/// Mixes every subscribed stream into one output block.
+/// Mixes every subscribed stream into one output block, and measures the band levels of one of
+/// them for the stage visualizer.
 pub struct Mixer {
     device_rate: u32,
     players: HashMap<StreamKey, StreamPlayer>,
     /// The streams to play and their gains. Packets for any other stream are dropped.
     subscribed: HashMap<StreamKey, f32>,
+    /// The stream whose levels `levels` shows, before its gain.
+    analyzed: Option<StreamKey>,
+    analyzer: Analyzer,
+    levels: Arc<Levels>,
 }
 
 impl Mixer {
@@ -200,6 +210,9 @@ impl Mixer {
             device_rate,
             players: HashMap::new(),
             subscribed: HashMap::new(),
+            analyzed: None,
+            analyzer: Analyzer::new(device_rate),
+            levels: Arc::default(),
         })
     }
 
@@ -249,12 +262,33 @@ impl Mixer {
         self.players.iter().map(|(k, p)| (*k, p.stats())).collect()
     }
 
+    /// Measures the levels of `stream` from the next block on, or of silence for `None`. A stream
+    /// that renders nothing, unsubscribed or starved, measures as silence, so its bands fall.
+    pub fn analyze(&mut self, stream: Option<StreamKey>) {
+        self.analyzed = stream;
+    }
+
+    /// The analyzed stream's band levels, updated every block. The same `Levels` for the life of
+    /// the mixer, so a reader on another thread keeps it.
+    pub fn levels(&self) -> Arc<Levels> {
+        self.levels.clone()
+    }
+
     /// Overwrites `out` (`2 * block_frames()` interleaved samples) with the mix, clamped to [-1, 1].
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
-        for p in self.players.values_mut() {
-            p.render(out);
+        let mut heard = false;
+        for (key, p) in &mut self.players {
+            let block = p.render(out);
+            if let Some(block) = block.filter(|_| self.analyzed == Some(*key)) {
+                self.analyzer.push(block);
+                heard = true;
+            }
         }
+        if !heard {
+            self.analyzer.silence(self.block_frames());
+        }
+        self.levels.store(&self.analyzer.levels());
         for s in out.iter_mut() {
             *s = s.clamp(-1.0, 1.0);
         }
@@ -265,6 +299,7 @@ impl Mixer {
 mod tests {
     use super::*;
     use crate::codec::testutil::*;
+    use crate::levels::BANDS;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
     use mosh_core::playout::TRIM_AFTER;
@@ -556,6 +591,108 @@ mod tests {
         assert_eq!(mixer.stats().len(), 1);
         mixer.subscribe(&[]);
         assert!(mixer.stats().is_empty());
+    }
+
+    /// On-time packets of a 0.5 sine at `hz`, `frames` of them.
+    fn tone(hz: f64, frames: usize) -> Vec<(f64, u32, Vec<u8>)> {
+        let mut sender = Sender::new(7);
+        let mut out = Vec::new();
+        for k in 0..frames {
+            let pcm = sine_stereo(hz, 48_000.0, 0.5, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            sender.push(&pcm, |seq, p| {
+                out.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()))
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn the_mixer_measures_only_the_analyzed_stream_and_its_bands_fall_when_it_stops() {
+        use crate::levels::DECAY_MS;
+        let low = KEY;
+        let high = StreamKey {
+            member: MemberIdx(2),
+            ..KEY
+        };
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&[low, high]);
+        let levels = mixer.levels();
+        mixer.analyze(Some(low));
+        let (lows, highs) = (tone(60.0, 150), tone(5_000.0, 150));
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        let mut sent = 0;
+        let mut render = |mixer: &mut Mixer, blocks: usize| {
+            for _ in 0..blocks {
+                let now = (sent + 1) as f64 * 10.0;
+                for (k, pkts) in [(low, &lows), (high, &highs)] {
+                    for p in pkts.iter().filter(|p| p.0 <= now && p.0 > now - 10.0) {
+                        mixer.push_packet(k, p.1, p.2.clone());
+                    }
+                }
+                mixer.render(&mut block);
+                sent += 1;
+            }
+        };
+        // The 200 ms prebuffer, then 400 ms of both tones.
+        render(&mut mixer, 60);
+        let l = levels.load();
+        assert!(l[0] > 0.9 && l[BANDS - 1] < 0.05, "60 Hz stream: {l:?}");
+        // The other stream's bars fall at their own pace, not at once.
+        mixer.analyze(Some(high));
+        render(&mut mixer, DECAY_MS as usize / 10);
+        let l = levels.load();
+        assert!(l[BANDS - 1] > 0.9 && l[0] < 0.05, "5 kHz stream: {l:?}");
+        // Nothing analyzed: the bands fall while both streams play on.
+        mixer.analyze(None);
+        render(&mut mixer, DECAY_MS as usize / 10);
+        assert_eq!(levels.load(), [0.0; BANDS]);
+        // The analyzed stream stops: its player runs dry and the bands fall again.
+        mixer.analyze(Some(low));
+        render(&mut mixer, 20);
+        assert!(levels.load()[0] > 0.9, "{:?}", levels.load());
+        // The 3 s streams play out by 3.2 s, and the bands are down 500 ms later.
+        render(&mut mixer, 250);
+        assert_eq!(levels.load(), [0.0; BANDS], "after the stream stopped");
+    }
+
+    /// What measuring the stage adds to the mix thread: one stream decoded, resampled and mixed
+    /// at 48 kHz, with and without its levels. Run in release:
+    /// `cargo test -p mosh-audio --release --lib receive::tests::levels_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn levels_cost() {
+        use std::time::Instant;
+        let pkts = tone(440.0, 3_000);
+        let cost = |analyze: bool| {
+            let mut mixer = Mixer::new(48_000).unwrap();
+            mixer.subscribe(&[KEY]);
+            mixer.analyze(analyze.then_some(KEY));
+            let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+            let mut next = 0;
+            let mut spent = std::time::Duration::ZERO;
+            for b in 0..6_000 {
+                let now = (b + 1) as f64 * 10.0;
+                while next < pkts.len() && pkts[next].0 <= now {
+                    mixer.push_packet(KEY, pkts[next].1, pkts[next].2.clone());
+                    next += 1;
+                }
+                let start = Instant::now();
+                mixer.render(&mut block);
+                // The first 2 s warm up: the prebuffer, then a steady stream.
+                if b >= 200 {
+                    spent += start.elapsed();
+                }
+            }
+            spent.as_secs_f64() / 5_800.0
+        };
+        let (plain, measured) = (cost(false), cost(true));
+        println!(
+            "mix block: {:.1} us without levels, {:.1} us with ({:+.1} us, {:+.0}%)",
+            plain * 1e6,
+            measured * 1e6,
+            (measured - plain) * 1e6,
+            (measured / plain - 1.0) * 100.0
+        );
     }
 
     #[test]

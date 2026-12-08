@@ -11,6 +11,8 @@ mosh-core = { path = "../mosh-core" }
 opus = "0.4"
 cpal = "0.18"
 rubato = "5"
+# Already in the tree through rubato. The stage visualizer's band levels.
+realfft = "3"
 # Pitch apart from speed on queued tracks. MIT, pure Rust (a port of Signalsmith Stretch).
 audio-stretch = "=0.1.0"
 rtrb = "0.3"

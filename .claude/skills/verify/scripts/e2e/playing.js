@@ -32,7 +32,7 @@
   const held = async () =>
     `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
     ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
-    ` minePaused=${!!q("my-paused-0")}`;
+    ` minePaused=${!!q("my-paused-0")} bars=${q("stage-eq").classList.contains("on") ? "on" : "idle"}`;
   try {
     await wait("name-input");
     if (await refuseDuringDiscordShare()) return;
