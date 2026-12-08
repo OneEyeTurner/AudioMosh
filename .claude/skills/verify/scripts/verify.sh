@@ -485,6 +485,7 @@ run_app_shows_playing() {
   launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
     join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120
   local peer=$LAUNCHED
+  wait_for 30 has_line "$log" APPS && shot d-share
   if wait_for 60 has_line "$log" SONG1; then
     shot d-song1
     mpv_ipc "$ipc" '["playlist-next"]'
@@ -510,6 +511,7 @@ run_app_shows_playing() {
   check "D app exit 0" "$rc" "exit $rc"
   grep -q '^E2E SWITCH default=false' "$log"; check "D Show what's playing starts off for mpv" $?
   grep -q '^E2E SWITCH on=true' "$log"; check "D the share sheet turns it on" $?
+  grep -q '^E2E APPS hint=true' "$log"; check "D the share sheet tells the sharer to keep the player at full" $?
   grep -q '^E2E SHARED state=live' "$log"; check "D share is live in the UI" $?
   local one two
   one=$(grep '^E2E SONG1' "$log"); two=$(grep '^E2E SONG2' "$log")

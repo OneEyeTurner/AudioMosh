@@ -43,6 +43,7 @@ pub struct FileSource {
     resample: Option<Resample>,
     title: String,
     tagged: bool,
+    artist: Option<String>,
     duration_ms: Option<u32>,
     ready: Vec<f32>,
     scratch: Vec<f32>,
@@ -86,18 +87,29 @@ impl FileSource {
                 u32::try_from(frames.checked_mul(1000)? / u64::from(rate)).ok()
             });
         let track = track.id;
-        let tagged = format
+        let (tagged, artist) = format
             .metadata()
             .skip_to_latest()
-            .and_then(|m| {
-                m.media.tags.iter().find_map(|t| match &t.std {
-                    Some(StandardTag::TrackTitle(title)) => {
-                        Some(clean_text(title, MAX_TITLE_CHARS))
-                    }
+            .map(|m| {
+                let find = |want: fn(&StandardTag) -> Option<&str>| {
+                    m.media
+                        .tags
+                        .iter()
+                        .find_map(|t| t.std.as_ref().and_then(want))
+                        .map(|s| clean_text(s, MAX_TITLE_CHARS))
+                        .filter(|s| !s.is_empty())
+                };
+                let title = find(|t| match t {
+                    StandardTag::TrackTitle(s) => Some(s.as_str()),
                     _ => None,
-                })
+                });
+                let artist = find(|t| match t {
+                    StandardTag::Artist(s) => Some(s.as_str()),
+                    _ => None,
+                });
+                (title, artist)
             })
-            .filter(|t| !t.is_empty());
+            .unwrap_or_default();
         let has_tag = tagged.is_some();
         let title = tagged.unwrap_or_else(|| {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -113,6 +125,7 @@ impl FileSource {
             resample: None,
             title,
             tagged: has_tag,
+            artist,
             duration_ms,
             ready: Vec::new(),
             scratch: Vec::new(),
@@ -134,6 +147,11 @@ impl FileSource {
     /// Whether [`FileSource::title`] came from a `TrackTitle` tag rather than the file name.
     pub fn titled_by_tag(&self) -> bool {
         self.tagged
+    }
+
+    /// The `Artist` tag, cleaned like the title, if the file has one.
+    pub fn artist(&self) -> Option<&str> {
+        self.artist.as_deref()
     }
 
     /// The length the container declares. `None` when it declares none, as some MP3s do not.
@@ -463,6 +481,30 @@ mod tests {
             (file.title().as_str(), file.titled_by_tag()),
             ("Plain Name.v2", false)
         );
+    }
+
+    #[test]
+    fn the_artist_is_the_tag_cleaned_like_a_title() {
+        let syncsafe = |n: u32| [21, 14, 7, 0].map(|shift| (n >> shift) as u8 & 0x7f);
+        let mut frames = Vec::new();
+        for (id, text) in [(b"TIT2", "Song"), (b"TPE1", " The\u{7} Band ")] {
+            frames.extend(id);
+            frames.extend(syncsafe(1 + text.len() as u32));
+            frames.extend([0, 0, 3]);
+            frames.extend(text.as_bytes());
+        }
+        let mut b = b"ID3\x04\x00\x00".to_vec();
+        b.extend(syncsafe(frames.len() as u32));
+        b.extend(frames);
+        b.extend(wav_bytes(440.0, 0.1, 48_000, 2, None));
+        let dir = Dir::new("artist");
+        let file = FileSource::open(&dir.write("a.wav", &b)).unwrap();
+        assert_eq!(
+            (file.title().as_str(), file.artist()),
+            ("Song", Some("The Band"))
+        );
+        let plain = dir.write("b.wav", &wav_bytes(440.0, 0.1, 48_000, 2, Some("x")));
+        assert_eq!(FileSource::open(&plain).unwrap().artist(), None);
     }
 
     #[test]

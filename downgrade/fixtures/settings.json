@@ -24,5 +24,7 @@
     "extra": "blush",
     "skin": "tangerine",
     "backdrop": "sand"
-  }
+  },
+  "keepDownloads": true,
+  "libraryCapGb": 5
 }
