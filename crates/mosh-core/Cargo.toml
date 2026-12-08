@@ -10,6 +10,7 @@ publish.workspace = true
 serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
+unicode-segmentation = "1.13"
 
 [dev-dependencies]
 proptest = "1.12.0"

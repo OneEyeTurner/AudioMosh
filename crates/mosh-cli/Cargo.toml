@@ -17,3 +17,4 @@ mosh-engine.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+rand.workspace = true

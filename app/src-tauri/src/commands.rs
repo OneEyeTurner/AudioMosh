@@ -304,6 +304,7 @@ async fn enter(
     let mut tasks = forward(app, &session, &watcher, &share_lock, kept);
     tasks.push(handoff::forward(app, events));
     tasks.push(crate::playing::forward(app, &session));
+    tasks.push(crate::chatter::follow(app, &session));
     tasks.push(crate::presence::follow(app, &session));
     // A pending invite link lapses once the app is in a room.
     app.state::<crate::invite_link::Links>().clear();
@@ -1657,6 +1658,7 @@ pub struct DropsView {
     send_failed: u64,
     local_full: u64,
     intents_rate_limited: u64,
+    bubbles_hushed: u64,
 }
 
 #[derive(Serialize)]
@@ -1698,6 +1700,7 @@ pub async fn stats(state: State<'_, AppState>) -> Res<StatsView> {
             send_failed: s.drops.send_failed,
             local_full: s.drops.local_full,
             intents_rate_limited: s.drops.intents_rate_limited,
+            bubbles_hushed: s.drops.bubbles_hushed,
         },
     })
 }

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
 import type { Avatar } from "./avatar";
+import type { BubbleView, ReactionName } from "./bubbles";
 import type { ToolsView, UpdateView } from "./youtube";
 import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
@@ -120,7 +121,7 @@ export type Intent =
 export interface StreamStats {
   member: number; source: number; received: number; lost: number; late: number; underruns: number; errorMs: number;
 }
-export interface Drops { malformed: number; unpublished: number; rateLimited: number; sendFailed: number; localFull: number; intentsRateLimited: number }
+export interface Drops { malformed: number; unpublished: number; rateLimited: number; sendFailed: number; localFull: number; intentsRateLimited: number; bubblesHushed: number }
 export interface Stats { packetsSent: number; packetsReceived: number; underruns: number; streams: StreamStats[]; drops: Drops }
 
 export interface EndedEvent { reason: "kicked" | "ended" | "disconnected"; detail: string }
@@ -265,6 +266,11 @@ export const saveSettings = (settings: Settings) => call<Settings>("set_settings
 export const resetSettings = () => call<Settings>("reset_settings");
 /** Opens a page in the browser. The app knows the URLs: `releases` is this channel's. */
 export const openPage = (page: "releases" | "latest" | "repo") => call<void>("open_page", { page });
+/** Has this member's alien say `text`. The host shows it unless this member typed less than 5 s
+ * ago. */
+export const say = (text: string) => call<void>("say", { text });
+/** Pops `reaction` over this member's alien. */
+export const react = (reaction: ReactionName) => call<void>("react", { reaction });
 
 export interface RoomEvents {
   state(view: RoomView): void;
@@ -283,6 +289,8 @@ export interface RoomEvents {
   knocking(device: string): void;
   /** Another member favorited my song on stage. */
   loved(e: Loved): void;
+  /** A bubble or a reaction the room showed, as this member's settings let it show. */
+  bubble(v: BubbleView): void;
 }
 
 export async function subscribe(h: RoomEvents): Promise<() => void> {
@@ -300,6 +308,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),
     listen<{ device: string }>("room://knocking", (e) => h.knocking(e.payload.device)),
     listen<Loved>("room://loved", (e) => h.loved(e.payload)),
+    listen<BubbleView>("room://bubble", (e) => h.bubble(e.payload)),
   ]);
   return () => offs.forEach((off) => off());
 }
