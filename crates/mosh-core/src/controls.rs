@@ -7,7 +7,7 @@
 //! tracks only: they add a flag here and a control in the bar.
 
 use crate::ids::{MemberIdx, SourceId, StreamKey};
-use crate::room::{Mode, RoomState};
+use crate::room::RoomState;
 
 /// What kind of stream is on stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +32,9 @@ pub struct StageControls {
     pub key: StreamKey,
     pub kind: StageKind,
     pub role: Role,
-    /// The queue entry on stage: the head, while the room is in Queue mode and the stage is its
-    /// owner's queue source.
+    /// The queue entry on stage: the room's current track ([`RoomState::current_track`]), while
+    /// the stage is its owner's queue source. That is the head in Queue mode, and in Open mode the
+    /// first track of the member whose queue holds the stage.
     pub entry: Option<u32>,
     /// The host accepts `Intent::Skip(entry)` from this member, and it ends the entry on stage.
     pub skip: bool,
@@ -66,16 +67,15 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
         Role::Guest
     };
     let entry = state
-        .queue
-        .first()
-        .filter(|e| kind == StageKind::Queued && state.mode == Mode::Queue && e.owner == key.member)
+        .current_track()
+        .filter(|e| kind == StageKind::Queued && e.owner == key.member)
         .map(|e| e.id);
     Some(StageControls {
         key,
         kind,
         role,
         entry,
-        // Any member may skip in Queue mode, and Skip pops the head, which is the entry on stage.
+        // Any member may skip the current track, and it is the entry on stage.
         skip: entry.is_some(),
         volume: key.audible_to(me),
         // The entry's owner is the stage stream's member.
@@ -201,11 +201,34 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_source_outside_queue_mode_has_no_entry_to_skip() {
+    fn a_queue_on_stage_in_open_mode_can_be_skipped_by_anyone() {
+        let mut s = room();
+        enqueue(&mut s, 1);
+        go(&mut s, 1, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
+        assert_eq!(
+            stage_controls(&s, MemberIdx(2)),
+            None,
+            "nothing to control before the queue source is published"
+        );
+        publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
+        let head = Some(s.queue[0].id);
+        let c = controls(&s, 2);
+        assert_eq!((c.entry, c.skip, c.repeat), (head, true, false));
+        let c = controls(&s, 0);
+        assert_eq!(
+            (c.entry, c.skip, c.repeat),
+            (head, true, true),
+            "the host sets repeats"
+        );
+    }
+
+    #[test]
+    fn a_queue_source_where_no_queue_plays_has_no_entry_to_skip() {
         let mut s = room();
         enqueue(&mut s, 1);
         publish(&mut s, 1, SourceId::QUEUE.0, SourceKind::File);
-        go(&mut s, 2, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
+        go(&mut s, 0, Intent::SetMode(ModeKind::Elected));
+        go(&mut s, 2, Intent::Vote(Some(key(1, SourceId::QUEUE.0))));
         let c = controls(&s, 2);
         assert_eq!(
             (c.kind, c.entry, c.skip, c.repeat),
@@ -290,24 +313,25 @@ mod tests {
                 for me in (0..4).map(MemberIdx) {
                     let c = stage_controls(&s, me);
                     let in_room = s.members.contains_key(&me);
-                    prop_assert_eq!(c.is_some(), in_room && s.stage.is_some());
+                    // A queue that takes the stage in Open mode has nothing to control until its
+                    // owner publishes the queue source.
+                    prop_assert_eq!(c.is_some(), in_room && s.stage.is_some_and(|k| s.is_published(k)));
                     let Some(c) = c else { continue };
                     prop_assert_eq!(Some(c.key), s.stage);
                     prop_assert_eq!(c.volume, c.key.audible_to(me));
-                    // With the head on stage, the bar offers Skip exactly when a Skip of the head
-                    // from this member is accepted and ends it. A Skip naming a gone head is
+                    // With the current track on stage, the bar offers Skip exactly when a Skip of it
+                    // from this member is accepted and ends it. A Skip naming a gone track is
                     // accepted too but changes nothing, so acceptance alone is not enough. A live
                     // share that keeps the stage until the head's owner publishes is not the
-                    // head, so the bar offers no Skip for it.
+                    // current track, so the bar offers no Skip for it.
                     let head = s
-                        .queue
-                        .first()
+                        .current_track()
                         .filter(|e| s.stage == Some(StreamKey { member: e.owner, source: SourceId::QUEUE }))
                         .map(|e| e.id);
                     let mut after = s.clone();
                     let skipped = head.is_some_and(|h| {
                         apply(&mut after, me, Intent::Skip(h), now).is_ok()
-                            && after.queue.first().map(|e| e.id) != Some(h)
+                            && after.queue.iter().all(|e| e.id != h)
                     });
                     prop_assert_eq!(c.skip, skipped, "Skip offered and accepted differ");
                     if c.skip {
