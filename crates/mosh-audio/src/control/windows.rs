@@ -2,9 +2,9 @@
 //! mute through their audio sessions (`ISimpleAudioVolume`).
 //!
 //! [`smtc`] holds the rules for media sessions: an app's sessions are one player, named by its
-//! AUMID. Each SMTC call has a 1 s timeout and finding the sessions gives up after 2 s, so a player
-//! that hangs cannot hold the hand-off. A call given up on may still land: the shared rules read
-//! the status again.
+//! AUMID, and a play goes to the sessions AudioMosh paused, which [`OURS`] keeps. Each SMTC call
+//! has a 1 s timeout and finding the sessions gives up after 2 s, so a player that hangs cannot
+//! hold the hand-off. A call given up on may still land: the shared rules read the status again.
 //!
 //! A mute sets every audio session, on every active output device, of the processes the share
 //! captures: the shared apps and the processes they started, as process loopback takes them. Its
@@ -14,6 +14,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Once;
 use std::time::Duration;
 
 use windows::Media::Control::{
@@ -29,11 +30,11 @@ use windows::Win32::Media::Audio::{
     IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::core::{GUID, IUnknown, Interface, Owned, PWSTR};
 
-use super::media::{self, Players, Status};
+use super::media::{self, Status};
 use super::mixer::{self, Mixer};
 use super::smtc::{self, Call};
 use super::{
@@ -68,12 +69,22 @@ pub fn support(target: &Target) -> Support {
 /// Every call here runs on the caller's thread, so a mute's `record` does too. SMTC calls are
 /// waited on by polling, which an STA thread survives, where `.join()` could hang it.
 fn apartment() -> Result<Option<Mta>, ControlError> {
+    // The sessions in `OURS` outlive the call that found them, so the multithreaded apartment
+    // must outlive it too.
+    static KEEP_MTA: Once = Once::new();
+    KEEP_MTA.call_once(|| {
+        // SAFETY: no pointers are passed, and the usage it adds is never given back.
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
     match Mta::init() {
         Ok(mta) => Ok(Some(mta)),
         Err(e) if e.code() == RPC_E_CHANGED_MODE => Ok(None),
         Err(e) => Err(backend("starting COM")(e)),
     }
 }
+
+/// The sessions AudioMosh paused, for the life of the process: each call opens its own [`Smtc`].
+static OURS: smtc::Ours<Session> = smtc::Ours::new();
 
 /// The SMTC session manager.
 struct Smtc {
@@ -106,19 +117,6 @@ impl Smtc {
             .collect())
     }
 
-    /// The sessions of the app with this AUMID, with how each plays.
-    fn of(&self, name: &str) -> Vec<(Session, Option<Status>)> {
-        self.sessions()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(id, _)| id == name)
-            .map(|(_, s)| {
-                let status = status(&s);
-                (s, status)
-            })
-            .collect()
-    }
-
     /// The share's players among the sessions there are now.
     fn players(&self, target: &Target) -> Result<Vec<PlayerRef>, ControlError> {
         let procs = match target {
@@ -129,101 +127,68 @@ impl Smtc {
         let aumids: Vec<String> = self.sessions()?.into_iter().map(|(id, _)| id).collect();
         Ok(smtc::players(target, &aumids, &procs, &own))
     }
-}
 
-/// How the session plays. A session that is opening or changing tracks has not said.
-fn status(s: &Session) -> Option<Status> {
-    match s.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? {
-        PlaybackStatus::Playing => Some(Status::Playing),
-        PlaybackStatus::Paused => Some(Status::Paused),
-        PlaybackStatus::Stopped | PlaybackStatus::Closed => Some(Status::Stopped),
-        _ => None,
+    /// The sessions as players for the shared rules.
+    fn apps(&self) -> smtc::Apps<'_, Smtc> {
+        smtc::Apps {
+            list: self,
+            ours: &OURS,
+        }
     }
 }
 
-fn allows(s: &Session, call: Call) -> bool {
-    let Ok(c) = s.GetPlaybackInfo().and_then(|i| i.Controls()) else {
-        return false;
-    };
-    match call {
-        Call::Pause => c.IsPauseEnabled(),
-        Call::Play => c.IsPlayEnabled(),
-        Call::PlayPause => c.IsPlayPauseToggleEnabled(),
-        Call::Next => c.IsNextEnabled(),
-        Call::Previous => c.IsPreviousEnabled(),
-    }
-    .unwrap_or(false)
-}
+impl smtc::Sessions for Smtc {
+    type Session = Session;
 
-fn send(s: &Session, call: Call) -> Result<(), ControlError> {
-    let op = match call {
-        Call::Pause => s.TryPauseAsync(),
-        Call::Play => s.TryPlayAsync(),
-        Call::PlayPause => s.TryTogglePlayPauseAsync(),
-        Call::Next => s.TrySkipNextAsync(),
-        Call::Previous => s.TrySkipPreviousAsync(),
-    }
-    .map_err(backend("media controls"))?;
-    match wait(op, TIMEOUT).map_err(backend("media controls"))? {
-        Some(true) => Ok(()),
-        Some(false) => Err(ControlError::Backend(format!(
-            "the player refused {call:?}"
-        ))),
-        None => Err(ControlError::Timeout),
+    fn of(&self, aumid: &str) -> Result<Vec<Session>, ControlError> {
+        let sessions = self.sessions()?.into_iter();
+        Ok(sessions
+            .filter(|(id, _)| id == aumid)
+            .map(|(_, s)| s)
+            .collect())
     }
 }
 
-impl Players for Smtc {
-    fn owner(&self, name: &str) -> Option<String> {
-        (!self.of(name).is_empty()).then(|| name.to_owned())
+impl smtc::MediaSession for Session {
+    fn status(&self) -> Option<Status> {
+        match self.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? {
+            PlaybackStatus::Playing => Some(Status::Playing),
+            PlaybackStatus::Paused => Some(Status::Paused),
+            PlaybackStatus::Stopped | PlaybackStatus::Closed => Some(Status::Stopped),
+            _ => None,
+        }
     }
 
-    fn status(&self, name: &str) -> Option<Status> {
-        let states: Vec<_> = self.of(name).into_iter().map(|(_, s)| s).collect();
-        smtc::status_of(&states)
-    }
-
-    fn can(&self, name: &str, property: &str) -> bool {
-        let Some(call) = Call::of_property(property) else {
+    fn allows(&self, call: Call) -> bool {
+        let Ok(c) = self.GetPlaybackInfo().and_then(|i| i.Controls()) else {
             return false;
         };
-        let sessions = self.of(name);
-        let states: Vec<_> = sessions.iter().map(|(_, s)| *s).collect();
-        smtc::acts_on(call, &states)
-            .into_iter()
-            .any(|i| allows(&sessions[i].0, call))
+        match call {
+            Call::Pause => c.IsPauseEnabled(),
+            Call::Play => c.IsPlayEnabled(),
+            Call::PlayPause => c.IsPlayPauseToggleEnabled(),
+            Call::Next => c.IsNextEnabled(),
+            Call::Previous => c.IsPreviousEnabled(),
+        }
+        .unwrap_or(false)
     }
 
-    fn call(&self, name: &str, method: &str) -> Result<(), ControlError> {
-        let call = Call::of_method(method)
-            .ok_or_else(|| ControlError::Backend(format!("no call {method}")))?;
-        let sessions = self.of(name);
-        let states: Vec<_> = sessions.iter().map(|(_, s)| *s).collect();
-        let picked = smtc::acts_on(call, &states);
-        if picked.is_empty() {
-            return Err(ControlError::Backend(format!("no session to {call:?}")));
+    fn send(&self, call: Call) -> Result<(), ControlError> {
+        let op = match call {
+            Call::Pause => self.TryPauseAsync(),
+            Call::Play => self.TryPlayAsync(),
+            Call::PlayPause => self.TryTogglePlayPauseAsync(),
+            Call::Next => self.TrySkipNextAsync(),
+            Call::Previous => self.TrySkipPreviousAsync(),
         }
-        // Each one is asked, so one that fails does not leave the rest as they were.
-        let results: Vec<_> = picked
-            .iter()
-            .map(|&i| (i, send(&sessions[i].0, call)))
-            .collect();
-        if call == Call::Pause && results.iter().any(|(_, r)| r.is_err()) {
-            // A pause that timed out may still have landed. If every session reads paused now,
-            // the pause worked and the shared rules record it.
-            if picked
-                .iter()
-                .all(|&i| status(&sessions[i].0) == Some(Status::Paused))
-            {
-                return Ok(());
-            }
-            // Else the app plays on, the pause fails, and nothing would record the sessions that
-            // did pause: play them again rather than leave them paused for good.
-            for (i, _) in results.iter().filter(|(_, r)| r.is_ok()) {
-                let _ = send(&sessions[*i].0, Call::Play);
-            }
+        .map_err(backend("media controls"))?;
+        match wait(op, TIMEOUT).map_err(backend("media controls"))? {
+            Some(true) => Ok(()),
+            Some(false) => Err(ControlError::Backend(format!(
+                "the player refused {call:?}"
+            ))),
+            None => Err(ControlError::Timeout),
         }
-        results.into_iter().try_for_each(|(_, r)| r)
     }
 }
 
@@ -231,7 +196,7 @@ pub fn pause(target: &Target) -> Result<PauseResult, ControlError> {
     let _com = apartment()?;
     let smtc = Smtc::open()?;
     let players = smtc.players(target)?;
-    Ok(media::pause(&smtc, &players))
+    Ok(media::pause(&smtc.apps(), &players))
 }
 
 pub fn play(target: &Target) -> Result<PlayResult, ControlError> {
@@ -241,31 +206,33 @@ pub fn play(target: &Target) -> Result<PlayResult, ControlError> {
     let _com = apartment()?;
     let smtc = Smtc::open()?;
     let players = smtc.players(target)?;
-    Ok(media::play(&smtc, &players))
+    Ok(media::play(&smtc.apps(), &players))
 }
 
 pub fn can(target: &Target) -> Result<Can, ControlError> {
     let _com = apartment()?;
     let smtc = Smtc::open()?;
     let players = smtc.players(target)?;
-    Ok(media::can(&smtc, &players))
+    Ok(media::can(&smtc.apps(), &players))
 }
 
 pub fn press(target: &Target, action: MediaAction) -> Result<PressResult, ControlError> {
     let _com = apartment()?;
     let smtc = Smtc::open()?;
     let players = smtc.players(target)?;
-    media::press(&smtc, &players, action)
+    media::press(&smtc.apps(), &players, action)
 }
 
 pub fn resume(paused: &Paused) -> Result<ResumeResult, ControlError> {
     let _com = apartment()?;
-    Ok(media::resume(&Smtc::open()?, paused))
+    let smtc = Smtc::open()?;
+    Ok(media::resume(&smtc.apps(), paused))
 }
 
 pub fn check_paused(paused: &mut Paused) -> Result<bool, ControlError> {
     let _com = apartment()?;
-    Ok(media::check(&Smtc::open()?, paused))
+    let smtc = Smtc::open()?;
+    Ok(media::check(&smtc.apps(), paused))
 }
 
 /// One app audio session, as the mixer needs it.
@@ -625,6 +592,8 @@ mod tests {
         #[test]
         #[ignore = "plays a tone aloud: check no screen share with audio is live, then run with MOSH_TEST_TONE=1 and -- --ignored --test-threads=1"]
         fn pauses_resumes_and_plays_a_media_session() {
+            use crate::control::media::Players;
+            use crate::control::smtc::{MediaSession, Sessions};
             // Windows PowerShell 5.1 loads WinRT types; its MediaPlayer opens a media session.
             let media_player = |path: &str| {
                 format!(
@@ -642,6 +611,7 @@ mod tests {
             let _child = Kill(child);
             let _com = apartment().unwrap();
             let smtc = Smtc::open().unwrap();
+            let apps = smtc.apps();
             let name = until("PowerShell's media session", || {
                 let ids: Vec<String> = smtc
                     .sessions()
@@ -660,7 +630,7 @@ mod tests {
             );
             let status = |want| {
                 until(&format!("{want:?}"), || {
-                    (smtc.status(&name) == Some(want)).then_some(())
+                    (apps.status(&name) == Some(want)).then_some(())
                 })
             };
             status(Status::Playing);
@@ -668,29 +638,29 @@ mod tests {
                 name: name.clone(),
                 owner: name.clone(),
             }];
-            let PauseResult::Paused(paused) = media::pause(&smtc, &player) else {
+            let PauseResult::Paused(paused) = media::pause(&apps, &player) else {
                 panic!("not paused");
             };
             status(Status::Paused);
             let mut held = paused.clone();
-            assert!(media::check(&smtc, &mut held), "still paused, still ours");
-            assert_eq!(media::resume(&smtc, &paused), ResumeResult::Resumed);
+            assert!(media::check(&apps, &mut held), "still paused, still ours");
+            assert_eq!(media::resume(&apps, &paused), ResumeResult::Resumed);
             status(Status::Playing);
-            // Paused by hand, then picked: the pick plays it.
-            smtc.call(&name, "Pause").unwrap();
+            // Paused by hand, so not kept, then picked: the pick plays the first paused session.
+            smtc.of(&name).unwrap()[0].send(Call::Pause).unwrap();
             status(Status::Paused);
-            assert_eq!(media::play(&smtc, &player), PlayResult::Played);
+            assert_eq!(media::play(&apps, &player), PlayResult::Played);
             status(Status::Playing);
-            assert_eq!(media::play(&smtc, &player), PlayResult::Nothing, "it plays");
+            assert_eq!(media::play(&apps, &player), PlayResult::Nothing, "it plays");
             // The room's Play/Pause, as `control::press` runs it.
-            assert!(media::can(&smtc, &player).play_pause);
+            assert!(media::can(&apps, &player).play_pause);
             let key = crate::control::MediaAction::PlayPause;
             assert_eq!(
-                media::press(&smtc, &player, key).unwrap(),
+                media::press(&apps, &player, key).unwrap(),
                 crate::control::PressResult::Done
             );
             status(Status::Paused);
-            media::press(&smtc, &player, key).unwrap();
+            media::press(&apps, &player, key).unwrap();
             status(Status::Playing);
         }
     }
