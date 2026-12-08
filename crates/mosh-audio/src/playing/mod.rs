@@ -59,17 +59,28 @@ pub struct Found {
 }
 
 /// Where a player keeps the art of what it plays. Each comes from this machine's own player.
+/// None holds the image itself, so a read costs no more for art than its reference, and the
+/// engine loads the art only for a song it has not seen.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ArtRef {
-    /// Image bytes the player handed over, or put in a `data:image/…;base64,` URL as mpv-mpris
-    /// does for a cover embedded in the file.
-    Bytes(Vec<u8>),
+    /// A `data:image/…;base64,` URL, as mpv-mpris gives for a cover embedded in the file, at most
+    /// [`MAX_ART_SOURCE`] once decoded. Decoded when the art loads.
+    DataUrl(String),
     /// An image file the player wrote, from a `file://` URL.
     File(PathBuf),
     /// An `https` URL the player named. The engine fetches it; nothing here does networking.
     Https(String),
     /// The current track's artwork in the app with this bundle id, through AppleScript.
     AppleScript(&'static str),
+    /// The thumbnail of the Windows media session (SMTC) of the app with this AUMID whose song
+    /// has this title and artist, as [`Found`] gives them. Read when the art loads, from the first
+    /// such session, so art never comes from a song that followed. A session may set its
+    /// thumbnail after its title, so the engine loads it twice per song.
+    Smtc {
+        app: String,
+        title: String,
+        artist: String,
+    },
 }
 
 /// What the share's player plays now, or holds paused, or `None` when none of its players has a
@@ -96,9 +107,8 @@ pub(crate) enum Answer {
     Song(Found),
     /// It answered: it is stopped, or has nothing with a title.
     Quiet,
-    /// It did not answer in time. Only D-Bus calls time out; on Windows the engine's own read
-    /// timeout covers a call that hangs.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// It did not answer in time: a D-Bus or SMTC call timed out, or the read ran out of time
+    /// before it was asked.
     Late,
     /// It answered with an error, or its call failed.
     Failed(String),
@@ -141,11 +151,16 @@ pub(crate) fn first_playing(
 /// fetches.
 pub fn load_art(art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
     match art {
-        ArtRef::Bytes(b) if b.len() <= MAX_ART_SOURCE => Ok(b.clone()),
-        ArtRef::Bytes(_) => Err(PlayingError::Backend("the art is too large".into())),
+        ArtRef::DataUrl(url) => {
+            data_url(url).ok_or_else(|| PlayingError::Backend("the art URL is not base64".into()))
+        }
         ArtRef::File(path) => read_capped(path),
         ArtRef::Https(_) => Err(PlayingError::Backend("https art is the engine's".into())),
         ArtRef::AppleScript(bundle) => sys::script_art(bundle),
+        #[cfg(target_os = "windows")]
+        ArtRef::Smtc { app, title, artist } => sys::smtc_art(app, title, artist),
+        #[cfg(not(target_os = "windows"))]
+        ArtRef::Smtc { .. } => Err(PlayingError::Unsupported),
     }
 }
 
@@ -184,41 +199,60 @@ pub(crate) fn found(meta: Meta, paused: bool) -> Option<Found> {
     Some(Found {
         title,
         artist: artists.join(", "),
-        art: meta.art_url.as_deref().and_then(art_ref),
+        art: meta.art_url.and_then(art_ref),
         paused,
     })
 }
 
-/// A `file://` URL becomes the file, an `https://` URL stays a URL for the engine, anything else
-/// has no art.
-pub(crate) fn art_ref(url: &str) -> Option<ArtRef> {
-    let url = url.trim();
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("https://") && url.len() > "https://".len() {
-        Some(ArtRef::Https(url.to_owned()))
-    } else if lower.starts_with("file://") {
-        file_url_path(url).map(ArtRef::File)
-    } else if lower.starts_with("data:image/") {
-        data_url(url).map(ArtRef::Bytes)
+/// A `file://` URL becomes the file, an `https://` URL stays a URL for the engine, a
+/// `data:image/` URL stays a URL until the art loads, anything else has no art. Nothing here
+/// copies or decodes a data URL, which may hold megabytes.
+pub(crate) fn art_ref(url: String) -> Option<ArtRef> {
+    let trimmed = url.trim();
+    let starts = |prefix: &str| {
+        trimmed
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    };
+    if starts("https://") && trimmed.len() > "https://".len() {
+        Some(ArtRef::Https(trimmed.to_owned()))
+    } else if starts("file://") {
+        file_url_path(trimmed).map(ArtRef::File)
+    } else if starts("data:image/") {
+        data_body(trimmed)?;
+        Some(ArtRef::DataUrl(if trimmed.len() == url.len() {
+            url
+        } else {
+            trimmed.to_owned()
+        }))
     } else {
         None
     }
+}
+
+/// The base64 body of a `data:image/…;base64,` URL that decodes to at most [`MAX_ART_SOURCE`]
+/// bytes, by its length and alphabet alone.
+fn data_body(url: &str) -> Option<&str> {
+    let (head, body) = url.split_once(',')?;
+    let base64 = head
+        .len()
+        .checked_sub(";base64".len())
+        .and_then(|i| head.get(i..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(";base64"));
+    // Base64 holds 3 bytes in every 4 characters.
+    let fits = !body.is_empty() && body.len() <= MAX_ART_SOURCE.div_ceil(3) * 4;
+    let alphabet = body
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+    (base64 && fits && alphabet).then_some(body)
 }
 
 /// The bytes of a `data:image/…;base64,` URL, at most [`MAX_ART_SOURCE`]. The engine decodes
 /// them only as JPEG, PNG or WebP, whatever type the URL names.
 fn data_url(url: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
-    let (head, body) = url.split_once(',')?;
-    if !head.to_ascii_lowercase().ends_with(";base64") {
-        return None;
-    }
-    // Base64 holds 3 bytes in every 4 characters: refuse a longer URL before decoding it.
-    if body.len() > MAX_ART_SOURCE.div_ceil(3) * 4 {
-        return None;
-    }
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body)
+        .decode(data_body(url)?)
         .ok()?;
     (!bytes.is_empty() && bytes.len() <= MAX_ART_SOURCE).then_some(bytes)
 }
@@ -342,6 +376,7 @@ mod tests {
 
     #[test]
     fn art_urls_become_files_or_stay_https() {
+        let art_ref = |url: &str| art_ref(url.to_owned());
         assert_eq!(
             art_ref("https://i.scdn.co/image/ab67616d0000b273"),
             Some(ArtRef::Https(
@@ -360,15 +395,21 @@ mod tests {
             art_ref("file://localhost/home/ada/cover.png"),
             Some(ArtRef::File("/home/ada/cover.png".into()))
         );
-        // mpv-mpris hands over an embedded cover this way.
+        // mpv-mpris hands over an embedded cover this way. It is decoded when it loads.
+        let jpeg = art_ref(" data:image/jpeg;base64,/9j/4AAQ ").unwrap();
         assert_eq!(
-            art_ref("data:image/jpeg;base64,/9j/4AAQ"),
-            Some(ArtRef::Bytes(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]))
+            jpeg,
+            ArtRef::DataUrl("data:image/jpeg;base64,/9j/4AAQ".into())
         );
         assert_eq!(
-            art_ref("DATA:image/png;BASE64,iVBORw0KGgo="),
-            Some(ArtRef::Bytes(b"\x89PNG\r\n\x1a\n".to_vec()))
+            load_art(&jpeg).unwrap(),
+            [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]
         );
+        let png = art_ref("DATA:image/png;BASE64,iVBORw0KGgo=").unwrap();
+        assert_eq!(load_art(&png).unwrap(), b"\x89PNG\r\n\x1a\n");
+        // Its alphabet passes, but it is not base64: it loads no art.
+        let bad = art_ref("data:image/png;base64,abcde").unwrap();
+        assert!(load_art(&bad).is_err());
         let too_big = format!(
             "data:image/png;base64,{}",
             "A".repeat(MAX_ART_SOURCE / 3 * 4 + 8)
@@ -380,6 +421,8 @@ mod tests {
             "data:image/png,rawbytes",
             "data:image/png;base64,",
             "data:image/png;base64,not base64!",
+            "data:image/png;notbase64,iVBORw0KGgo=",
+            "data:image/png;base6,iVBORw0KGgo=",
             "data:text/html;base64,PGI+",
             "file://server/share/a.jpg",
             "file:relative.jpg",
@@ -583,7 +626,8 @@ mod tests {
             );
         }
         assert!(load_art(&ArtRef::Https("https://a/b".into())).is_err());
-        assert!(load_art(&ArtRef::Bytes(vec![0; MAX_ART_SOURCE + 1])).is_err());
+        let too_big = "A".repeat(MAX_ART_SOURCE / 3 * 4 + 8);
+        assert!(load_art(&ArtRef::DataUrl(format!("data:image/png;base64,{too_big}"))).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -49,5 +49,5 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-core-audio = "0.3"
 objc2-core-audio-types = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSProcessInfo", "NSString", "NSUUID", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSDictionary", "NSObject", "NSProcessInfo", "NSRunLoop", "NSString", "NSUUID", "NSValue"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }

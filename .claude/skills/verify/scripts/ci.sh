@@ -81,6 +81,8 @@ JOURNEYS=(
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
   "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
+  "A a-maker the alien maker in Settings, opened from the lobby's alien"
+  "A a-aliens eight aliens from Randomize, side by side"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-effects stage card with Nightcore on and the effects panel open"

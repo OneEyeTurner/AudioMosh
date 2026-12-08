@@ -2,8 +2,10 @@
 //!
 //! [`ZBus`] lists the players and runs the shared rules of [`super::super::media`] through
 //! [`Players`]. Every call has a 1 s timeout, so a player that hangs cannot hold the hand-off, and
-//! connecting gives up after 2 s.
+//! connecting gives up after 2 s. While a connect given up on still runs, no other starts.
 
+use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use zbus::blocking::fdo::DBusProxy;
@@ -31,6 +33,43 @@ fn backend(e: impl std::fmt::Display) -> ControlError {
     ControlError::Backend(format!("D-Bus: {e}"))
 }
 
+/// The thread of the last connect given up on, while it may still run.
+type GivenUp = Mutex<Option<JoinHandle<()>>>;
+
+static GIVEN_UP: GivenUp = Mutex::new(None);
+
+/// Connecting has no timeout of its own, so it runs on a thread of its own, given up on after
+/// `timeout`. Nothing has changed by then. A thread given up on ends when the connection does, so
+/// while it runs no other connect starts: a dbus-daemon that hangs holds one thread, not one per
+/// read. Connects take turns, so a second waits for the first to connect or be given up on.
+fn connect_within(
+    given_up: &GivenUp,
+    timeout: Duration,
+    builder: impl FnOnce() -> zbus::Result<connection::Builder<'static>> + Send + 'static,
+) -> Result<Connection, ControlError> {
+    let mut stuck = given_up.lock().unwrap_or_else(PoisonError::into_inner);
+    if stuck.as_ref().is_some_and(|t| !t.is_finished()) {
+        return Err(backend(
+            "the session bus has not answered an earlier connect",
+        ));
+    }
+    *stuck = None;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("mosh-dbus-connect".into())
+        .spawn(move || {
+            let _ = tx.send(builder().and_then(|b| b.method_timeout(TIMEOUT).build()));
+        })
+        .map_err(backend)?;
+    match rx.recv_timeout(timeout) {
+        Ok(conn) => conn.map_err(backend),
+        Err(_) => {
+            *stuck = Some(thread);
+            Err(backend("the session bus did not answer"))
+        }
+    }
+}
+
 /// A connection to a D-Bus bus.
 pub struct ZBus {
     conn: Connection,
@@ -40,32 +79,25 @@ pub struct ZBus {
 impl ZBus {
     /// The user's session bus.
     pub fn session() -> Result<ZBus, ControlError> {
-        ZBus::connect(connection::Builder::session)
+        ZBus::connect(&GIVEN_UP, connection::Builder::session)
     }
 
-    /// The bus at `address`, for tests on a private bus.
+    /// The bus at `address`, for tests on a private bus. Each has a slot of its own, so a slow
+    /// connect in one test refuses no other test's.
     #[cfg(test)]
     pub fn at(address: &str) -> Result<ZBus, ControlError> {
         let address = address.to_owned();
-        ZBus::connect(move || connection::Builder::address(address.as_str()))
+        let given_up = GivenUp::new(None);
+        ZBus::connect(&given_up, move || {
+            connection::Builder::address(address.as_str())
+        })
     }
 
-    /// Connecting has no timeout of its own, so it runs on a thread of its own, given up on after
-    /// 2 s. Nothing has changed by then. A thread given up on ends when the connection does.
     fn connect(
+        given_up: &GivenUp,
         builder: impl FnOnce() -> zbus::Result<connection::Builder<'static>> + Send + 'static,
     ) -> Result<ZBus, ControlError> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("mosh-dbus-connect".into())
-            .spawn(move || {
-                let _ = tx.send(builder().and_then(|b| b.method_timeout(TIMEOUT).build()));
-            })
-            .map_err(backend)?;
-        let conn = rx
-            .recv_timeout(CONNECT_TIMEOUT)
-            .map_err(|_| backend("the session bus did not answer"))?
-            .map_err(backend)?;
+        let conn = connect_within(given_up, CONNECT_TIMEOUT, builder)?;
         let dbus = DBusProxy::new(&conn).map_err(backend)?;
         Ok(ZBus { conn, dbus })
     }
@@ -185,6 +217,50 @@ impl Players for ZBus {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connect_that_hangs_holds_one_thread_until_it_ends() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+        let given_up = GivenUp::new(None);
+        let started = Arc::new(AtomicUsize::new(0));
+        let (release, hang) = mpsc::channel::<()>();
+        let s = started.clone();
+        let hung = connect_within(&given_up, Duration::from_millis(50), move || {
+            s.fetch_add(1, Ordering::SeqCst);
+            let _ = hang.recv();
+            Err(zbus::Error::Failure("hung".into()))
+        });
+        assert!(matches!(hung, Err(ControlError::Backend(e)) if e.contains("did not answer")));
+        // While the first thread still runs, a second connect starts no thread.
+        let s = started.clone();
+        let refused = connect_within(&given_up, Duration::from_millis(50), move || {
+            s.fetch_add(1, Ordering::SeqCst);
+            Err(zbus::Error::Failure("never".into()))
+        });
+        assert!(matches!(refused, Err(ControlError::Backend(e)) if e.contains("earlier connect")));
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        // Once it ends, connecting tries again.
+        release.send(()).unwrap();
+        while given_up
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let s = started.clone();
+        let again = connect_within(&given_up, Duration::from_secs(5), move || {
+            s.fetch_add(1, Ordering::SeqCst);
+            Err(zbus::Error::Failure("refused".into()))
+        });
+        assert!(matches!(again, Err(ControlError::Backend(e)) if e.contains("refused")));
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert!(given_up.lock().unwrap().is_none());
+    }
+
     /// A fake MPRIS player, served on a private bus.
     mod private_bus {
         use super::super::*;

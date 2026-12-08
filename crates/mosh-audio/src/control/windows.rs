@@ -13,8 +13,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::marker::PhantomData;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
@@ -29,12 +28,9 @@ use windows::Win32::Media::Audio::{
     IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::core::{GUID, IUnknown, Interface, Owned, PWSTR};
-use windows_future::{AsyncStatus, IAsyncOperation};
 
 use super::media::{self, Players, Status};
 use super::mixer::{self, Mixer};
@@ -45,6 +41,7 @@ use super::{
 };
 use crate::capture::{self, AppInfo, AppMatch, CaptureTarget, loopback, selected};
 use crate::playing::aumid::Ident;
+use crate::winrt::{Mta, wait};
 
 /// One SMTC call.
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -66,26 +63,6 @@ pub fn support(target: &Target) -> Support {
     }
 }
 
-/// Pairs `CoInitializeEx` with `CoUninitialize` on one thread. Declared before any COM or WinRT
-/// object, so they are released first.
-pub(crate) struct Mta(PhantomData<*const ()>);
-
-impl Mta {
-    pub(crate) fn init() -> windows::core::Result<Mta> {
-        // SAFETY: no pointers are passed. `Drop` pairs the call on this thread, because `Mta` is
-        // not `Send`.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
-        Ok(Mta(PhantomData))
-    }
-}
-
-impl Drop for Mta {
-    fn drop(&mut self) {
-        // SAFETY: `init` succeeded on this thread.
-        unsafe { CoUninitialize() }
-    }
-}
-
 /// COM on the caller's thread: the multithreaded apartment, or the one the thread is in already.
 /// Every call here runs on the caller's thread, so a mute's `record` does too. SMTC calls are
 /// waited on by polling, which an STA thread survives, where `.join()` could hang it.
@@ -95,23 +72,6 @@ fn apartment() -> Result<Option<Mta>, ControlError> {
         Err(e) if e.code() == RPC_E_CHANGED_MODE => Ok(None),
         Err(e) => Err(backend("starting COM")(e)),
     }
-}
-
-/// The operation's result, or an error once `timeout` passes. An operation given up on is
-/// cancelled, but may still have acted.
-fn wait<T: windows::core::RuntimeType + 'static>(
-    op: IAsyncOperation<T>,
-    timeout: Duration,
-) -> windows::core::Result<Option<T>> {
-    let deadline = Instant::now() + timeout;
-    while op.Status()? == AsyncStatus::Started {
-        if Instant::now() >= deadline {
-            let _ = op.Cancel();
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    op.GetResults().map(Some)
 }
 
 /// The SMTC session manager.
@@ -511,6 +471,7 @@ mod tests {
         use crate::capture::{CaptureTarget, open};
         use crate::codec::testutil::{left, peak, sine_stereo, wav};
         use std::process::{Child, Command};
+        use std::time::Instant;
 
         fn quoted(s: &str) -> String {
             format!("'{}'", s.replace('\'', "''"))
