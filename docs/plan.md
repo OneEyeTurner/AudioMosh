@@ -38,7 +38,9 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P27 | `feat(share): show a paused song` | P24 | `main` after P24 | |
 | P28 | `feat(library): save downloads and local files in a personal library`, then `feat(app): the Library panel` | P26 | `main` | |
 | P29 | `feat(queue): pitch and speed apart` | P13 | `main` after P13 | |
-| P30 | `feat(stage): bars that follow the music` | P24 | `main` | |
+| P30 | `feat(room): let the room press Next, Previous and Play/Pause` | P15, P23 | `main` | |
+| P31 | `feat(app): media keys on the stage bar` | P30 | `main` after P30 | |
+| P32 | `feat(stage): bars that follow the music` | P24 | `main` | |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waited. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26), then for effects on queued tracks (P13).
 
@@ -358,12 +360,28 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [x] Live: the proof gallery's queue journey unticks "Pitch moves with speed" on the Nightcore track and raises the pitch 2 semitones (`c-effects-pitch`); charts measure pitch and tempo apart before and after.
 - [x] Perf: the stretcher runs on the playback thread, one 20 ms frame at a time, built only while the pitch is apart; `audio-stretch` and `rustfft` build optimized in dev builds too.
 
-## P30: bars that follow the music
+## P30: let the room press Next, Previous and Play/Pause
+
+- [x] Depends on: P15 (stage controls), P23 (players matched to a share).
+- [x] Files: `crates/mosh-core/src/{remote,room,wire,controls,handoff,lib}.rs`, `crates/mosh-audio/src/control/`, `crates/mosh-engine/src/{room,host,guest,session,lib}.rs`, `crates/mosh-engine/src/handoff/`, `crates/mosh-engine/tests/remote.rs` (new), `crates/mosh-cli/src/*`, `.claude/skills/verify/**` (journey F), `ARCHITECTURE.md` (Core types, Wire protocol, Stage controls, Room control, Security).
+- [x] Change: ALPN `audiomosh/15`. A member presses a fixed `MediaAction` on the stage share; the host checks who may, limits the rate and passes it to the sharer alone; the sharer runs it in the share's hand-off task on its matched MPRIS player, only while the share holds the stage, and the answer goes back to the presser alone. The sharer publishes what its player offers and whether guests may press (off by default). `StageControls` gains `next`, `previous` and `play_pause`. The CLI gains `--let-room-press` and `--keys-from-stdin`.
+- [ ] Result: on Linux a member presses Next on the stage card and the sharer's player skips (the app's keys land in P31).
+- [x] Unit: permissions, rate limits, forwarding to the sharer alone, answers to the presser alone, the flood cap, the stage flags against the desk, the press and the hand-off in a model test, MPRIS keys on a private bus, the sharer's own consent check.
+- [x] Live: journey F, `mosh host --publish app:mpv --let-room-press` and `mosh join --keys-from-stdin` pressing Next on mpv through mpv-mpris, in CI's proof job.
+- [x] Perf: n/a, a press is a few bytes, at most one per share per second.
+
+## P31: media keys on the stage bar
+
+- [ ] Depends on: P30.
+- [ ] Change: Next, Previous and Play/Pause on the stage bar, each only when `StageControls` allows it, with a pressed state and a short message for a refusal. Settings gains "Let the room control my player", off by default, applied to the current shares. Journey D presses Next from `mosh join` and screenshots the keys.
+- [ ] Windows and macOS: `control::can` and `control::press` are `Unsupported` until their backends land (issues #37 and #39).
+
+## P32: bars that follow the music
 
 - [x] Depends on: P24 (the stage card's song and art).
-- [x] Files: `crates/mosh-audio/{Cargo.toml,src/levels.rs,src/receive.rs,src/playback.rs,src/lib.rs}`, `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/session.rs`, `app/src-tauri/src/{levels.rs,commands.rs,main.rs}`, `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src/lib/{StageCard.svelte,levels.ts,levels.test.ts,api.ts}`, `.claude/skills/verify/**` (journeys B and F), `.github/workflows/ci.yml` (matplotlib for F's chart), `ARCHITECTURE.md` (Stack, Audio pipeline, Stage visualizer, App shell).
+- [x] Files: `crates/mosh-audio/{Cargo.toml,src/levels.rs,src/receive.rs,src/playback.rs,src/lib.rs}`, `crates/mosh-engine/src/session.rs`, `crates/mosh-engine/tests/session.rs`, `app/src-tauri/src/{levels.rs,commands.rs,main.rs}`, `app/src-tauri/{build.rs,capabilities/default.json}`, `app/src/lib/{StageCard.svelte,levels.ts,levels.test.ts,api.ts}`, `.claude/skills/verify/**` (journeys B and G), `.github/workflows/ci.yml` (matplotlib for G's chart), `ARCHITECTURE.md` (Stack, Audio pipeline, Stage visualizer, App shell).
 - [x] Change: each member measures the stage it hears after decode, or its own live share on stage from what it sends, in seven log-spaced bands with attack and decay, off the audio callback. The app sends the levels as `stage://levels` about 30 times a second while the stage card shows and the stage sounds, and the bars follow them in place of the canned animation. Reduced motion holds a calm level. The bars take the hue of the song's art. No wire change.
 - [ ] Result: the owner sees the bars follow a song on Linux and macOS, and a friend on Windows.
 - [x] Unit: a 60 Hz tone lifts the lowest band and leaves the top band low, 5 kHz does the reverse, silence falls to 0 within 500 ms, equal sines read equally in every band and at every device rate, nothing is measured unasked, the mixer measures only the analyzed stream, a loopback guest and host follow the stage, the frames sent, the bar heights, when the page asks, the art's hue.
-- [x] Live: journey B reads the bar heights while `mosh host` plays 440 Hz, and the gallery shows the stage card. Journey F has `mosh host` play a beat from its queue: the app samples its bars for 10 s, and `beat.py` correlates each bar with its band of the recording, with a chart and a close-up GIF in the gallery. The cloud session ran the proof job itself on a private PipeWire with only a null sink.
+- [x] Live: journey B reads the bar heights while `mosh host` plays 440 Hz, and the gallery shows the stage card. Journey G has `mosh host` play a beat from its queue: the app samples its bars for 10 s, and `beat.py` correlates each bar with its band of the recording, with a chart and a close-up GIF in the gallery. The cloud session ran the proof job itself on a private PipeWire with only a null sink.
 - [x] Perf: 5 to 6 µs per 10 ms block at 48 kHz, about 0.06% of one core, adding 3 to 6 µs to a one-stream mix block of 32 to 35 µs, and nothing while no one shows the bars.

@@ -849,6 +849,7 @@ mod tests {
         let info = SourceInfo {
             label: "mpv".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         let key = StreamKey {
             member: MemberIdx(1),
@@ -913,6 +914,7 @@ mod tests {
         let info = SourceInfo {
             label: "queue".into(),
             kind: SourceKind::File,
+            remote: Default::default(),
         };
         apply(
             &mut s,

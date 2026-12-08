@@ -20,6 +20,7 @@ fn label(label: &str) -> SourceInfo {
     SourceInfo {
         label: label.into(),
         kind: SourceKind::System,
+        remote: Default::default(),
     }
 }
 

@@ -981,6 +981,8 @@ fn forward(
                             },
                         );
                     }
+                    // The stage bar has no media keys yet, so no press is made from here.
+                    Some(RoomEvent::Pressed { .. }) => {}
                     Some(RoomEvent::Kicked) => {
                         return room_ended(&app, &session, EndReason::Kicked, String::new()).await;
                     }
@@ -1181,7 +1183,15 @@ async fn share_in(
     // this one, whatever this one is.
     watcher.untrack(SourceId(id));
     session
-        .publish(SourceId(id), SourceInfo { label, kind }, input)
+        .publish(
+            SourceId(id),
+            SourceInfo {
+                label,
+                kind,
+                remote: Default::default(),
+            },
+            input,
+        )
         .await
         .map_err(err)?;
     if let Some(target) = target {
@@ -2597,6 +2607,7 @@ mod tests {
         let info = || SourceInfo {
             label: "Tone".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         let listed = |id: u8| {
             let k = mosh_core::ids::StreamKey {

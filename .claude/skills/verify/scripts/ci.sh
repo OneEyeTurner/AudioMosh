@@ -68,15 +68,18 @@ gif() {
 }
 
 # A journey's files: id, tone Hz, the WAV that recorded it, its room screenshot, what it shows. D is
-# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). F plays a
-# beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up GIF in CLIPS.
+# about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
+# run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
+# recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
+# GIF in CLIPS.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, which loves them, and the app favorites one"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
-  "F 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
+  "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
+  "G 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -112,13 +115,14 @@ SHOTS=(
   "D d-favorites Settings listing the favorited song"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
-  "F f-room the room while mosh host plays the beat from its queue"
-  "F f-chart each bar's height against its band of the input the app recorded, with Pearson r"
+  "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
+  "G g-room the room while mosh host plays the beat from its queue"
+  "G g-chart each bar's height against its band of the input the app recorded, with Pearson r"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
-  "F f-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
+  "G g-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.

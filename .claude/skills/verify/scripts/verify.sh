@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to F against a `mosh` peer. Default.
+#   run     doctor, build, then journeys A to E and G against a `mosh` peer, and F between
+#           two `mosh` peers. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -31,8 +32,9 @@ CI_MODE=${VERIFY_CI:-}
 # The window's size in tauri.conf.json, which is also ci.sh's Xvfb screen, so a recording holds only the window.
 REC_SIZE=1100x720
 REC_PID=
-# The null sink a local run of D loads with pactl, unloaded on exit. CI's mosh-null is ci.sh's.
+# The null sink a local run of D and E loads with pactl, unloaded on exit. CI's mosh-null is ci.sh's.
 NULL_MODULE=
+MEDIA_SINK= # the null sink mpv plays into, once media_sink found or loaded it
 MPV_DIR= # holds mpv's IPC socket, short enough for the 108-byte limit
 PIDS=()
 FAILS=0
@@ -85,11 +87,13 @@ doctor() {
   python3 -I -c 'import numpy' 2>/dev/null; check "python numpy" $?
   if [ -n "$CI_MODE" ]; then
     command -v ffmpeg >/dev/null; check "tool ffmpeg" $?
-    # D's player. A local run skips D without them.
+    # D's and E's player. A local run skips D and E without them.
     command -v mpv >/dev/null && [ -n "$(mpris_plugin)" ]; check "tool mpv with mpv-mpris" $?
     # E's tone app and its recorder. A local run skips E without them.
     command -v pw-play >/dev/null && command -v pw-record >/dev/null && command -v pw-cli >/dev/null
     check "tool pw-play, pw-record and pw-cli" $?
+    # F's timeline chart.
+    python3 -I -c 'import PIL' 2>/dev/null; check "python PIL" $?
     # Defense in depth: even a stream that left the WAV path could only reach the null sink.
     timeout 10 wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | grep -q 'node.name = "mosh-null"'
     check "default sink is the null sink mosh-null" $?
@@ -499,6 +503,25 @@ media_fixture() {
     convert -size 300x300 gradient:'#2bd4a4-#122a5c' "$d/2/cover.jpg"
 }
 
+# media_sink <journey>: sets MEDIA_SINK to the null sink mpv may play into, and MPV_DIR to the folder
+# of its IPC sockets, once per run. Locally it loads a null sink, and fails, saying why, without
+# mpv, mpv-mpris, ffmpeg, pactl or a session bus. CI's sink is ci.sh's mosh-null.
+media_sink() {
+  if [ -z "$MEDIA_SINK" ]; then
+    if [ -n "$CI_MODE" ]; then
+      MEDIA_SINK=mosh-null
+    elif ! command -v mpv >/dev/null || [ -z "$(mpris_plugin)" ] || ! command -v ffmpeg >/dev/null ||
+      ! command -v pactl >/dev/null || [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+      say "--- $1: skipped, it needs mpv, mpv-mpris, ffmpeg, pactl and a session bus"
+      return 1
+    else
+      MEDIA_SINK=mosh-verify-null
+      NULL_MODULE=$(pactl load-module module-null-sink "sink_name=$MEDIA_SINK") || NULL_MODULE=
+    fi
+  fi
+  [ -n "$MPV_DIR" ] || MPV_DIR=$(mktemp -d /tmp/mosh-mpv.XXXXXX) || return 1
+}
+
 # mpv_ipc <socket> <command>: sends mpv one JSON command array over its IPC socket.
 mpv_ipc() {
   python3 -I -c '
@@ -512,22 +535,13 @@ s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 # loves each, which the app shows as a toast. When the app shows the first song, mpv moves to the
 # second, then pauses and plays again. Then the app turns the switch off.
 run_app_shows_playing() {
-  local sink=mosh-null
-  if [ -z "$CI_MODE" ]; then
-    if ! command -v mpv >/dev/null || [ -z "$(mpris_plugin)" ] || ! command -v ffmpeg >/dev/null ||
-      ! command -v pactl >/dev/null || [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-      say "--- D: skipped, it needs mpv, mpv-mpris, ffmpeg, pactl and a session bus"
-      return
-    fi
-    sink=mosh-verify-null
-    NULL_MODULE=$(pactl load-module module-null-sink "sink_name=$sink") || NULL_MODULE=
-  fi
+  media_sink D || return
+  local sink=$MEDIA_SINK
   say "--- D: app shares mpv with Show what's playing on, mosh joins and hears the songs"
   local log=$OUT/d-app.log; : >"$log"
   media_fixture "$OUT/d-media"; check "D media fixture" $?
   wait_for 10 null_sink "$sink"; check "D $sink is a null sink" $?
   [ -s "$OUT/d-media/2/cover.jpg" ] && null_sink "$sink" || return
-  MPV_DIR=$(mktemp -d /tmp/mosh-mpv.XXXXXX) || return
   local ipc=$MPV_DIR/ipc
   launch_player "$sink" "$ipc" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
   local player=$LAUNCHED
@@ -679,36 +693,98 @@ run_app_volume() {
   fi
 }
 
-# Run F: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
+# Run F: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
+# lets every member press its keys. `mosh join` hears the first song, then presses.py presses
+# Next, Previous and Play/Pause twice through its stdin, times each until mpv's own state changes,
+# and draws the timeline for the gallery.
+run_cli_presses_next() {
+  media_sink F || return
+  local sink=$MEDIA_SINK
+  # The timeline needs PIL. CI's doctor requires it, so only a local run skips.
+  if ! python3 -I -c 'import PIL' 2>/dev/null; then
+    say "--- F: skipped, it needs Python's PIL for the timeline"
+    return
+  fi
+  say "--- F: mosh shares mpv and lets the room press, mosh join presses Next and mpv skips"
+  [ -s "$OUT/d-media/2/track.flac" ] || media_fixture "$OUT/d-media"
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink"; check "F media fixture and $sink" $?
+  [ -s "$OUT/d-media/2/track.flac" ] && null_sink "$sink" || return
+  local ipc=$MPV_DIR/f-ipc
+  launch_player "$sink" "$ipc" "$OUT/f-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  local player=$LAUNCHED
+  wait_for 20 test -S "$ipc"
+  launch_mosh none /dev/null "$OUT/f-host.fifo" "$OUT/f-host.err" \
+    host --name h --publish app:mpv --show-playing --let-room-press --relays disabled \
+    --identity "$SECRET/f-host.key" --duration 90
+  local host=$LAUNCHED
+  wait_for 30 has_file "$SECRET/f.ticket"; check "F mosh host ready (ticket issued)" $?
+  [ -s "$SECRET/f.ticket" ] || { kill "$host" "$player" 2>/dev/null; return; }
+  # The join's stdin carries the ticket, then the keys. Opened read-write, so neither side waits.
+  mkfifo "$SECRET/f-keys"
+  local keys
+  exec {keys}<>"$SECRET/f-keys"
+  launch_mosh none "$SECRET/f-keys" /dev/null "$OUT/f-join.err" \
+    join - --name guest --identity "$SECRET/f-guest.key" --listen stage --keys-from-stdin \
+    --relays disabled --duration 60
+  local peer=$LAUNCHED
+  printf '%s\n' "$(<"$SECRET/f.ticket")" >&"$keys"
+  local heard=1 line
+  wait_for 60 grep -q '^playing on 0:0: "Night Drive"' "$OUT/f-join.err" && heard=0
+  check "F mosh join hears mpv's first song" "$heard"
+  : >"$OUT/f-presses.txt"
+  if [ "$heard" = 0 ]; then
+    python3 -I "$HERE/presses.py" "$ipc" "$SECRET/f-keys" "$OUT/f-join.err" "$OUT/f-timeline.png" \
+      >"$OUT/f-presses.txt" 2>&1
+  fi
+  # Each line: the key, the room's answer, the delay until mpv changed, and what changed.
+  line=$(sed -n 1p "$OUT/f-presses.txt"); grep -qE '^next Done [0-9]+ ms playlist-pos=1$' <<<"$line"
+  check "F Next moves mpv to its second track" $? "$line"
+  line=$(sed -n 2p "$OUT/f-presses.txt"); grep -qE '^previous Done [0-9]+ ms playlist-pos=0$' <<<"$line"
+  check "F Previous moves mpv back to its first track" $? "$line"
+  line=$(sed -n 3p "$OUT/f-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=true$' <<<"$line"
+  check "F Play/Pause pauses mpv" $? "$line"
+  line=$(sed -n 4p "$OUT/f-presses.txt"); grep -qE '^play-pause Done [0-9]+ ms pause=false$' <<<"$line"
+  check "F Play/Pause plays mpv again" $? "$line"
+  grep -q '^playing on 0:0: "Second Wind"' "$OUT/f-join.err"
+  check "F mosh join hears mpv's second song" $?
+  identify "$OUT/f-timeline.png" >/dev/null 2>&1; check "F timeline chart" $? "target/verify/f-timeline.png"
+  exec {keys}>&-
+  kill "$peer" "$host" "$player" 2>/dev/null; wait "$peer" "$host" "$player" 2>/dev/null
+  # The host neither pressed nor hears any answer: each goes to the presser alone.
+  grep -q '^pressed ' "$OUT/f-host.err"
+  check "F the answers go to the presser alone" $((1 - $?))
+}
+
+# Run G: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
 # hears. The page samples its stage bars for 10 s, and beat.py lines them up with the recording:
 # each bar must rise and fall with its band of the input, which a canned animation cannot.
 run_app_follows_beat() {
-  say "--- F: mosh hosts a beat from its queue, the app joins and its stage bars follow it"
-  local log=$OUT/f-app.log beat=$OUT/f-beat.wav; : >"$log"
-  python3 "$HERE/beat.py" make "$beat"; check "F beat fixture" $?
+  say "--- G: mosh hosts a beat from its queue, the app joins and its stage bars follow it"
+  local log=$OUT/g-app.log beat=$OUT/g-beat.wav; : >"$log"
+  python3 "$HERE/beat.py" make "$beat"; check "G beat fixture" $?
   [ -s "$beat" ] || return
-  launch_mosh none /dev/null "$OUT/f-host.fifo" "$OUT/f-host.err" \
-    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/f-host.key" --duration 60
+  launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
+    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 60
   local host=$LAUNCHED
-  wait_for 30 has_file "$SECRET/f.ticket"; check "F mosh host ready (ticket issued)" $?
-  [ -s "$SECRET/f.ticket" ] || return
-  local t js; t=$(<"$SECRET/f.ticket"); js=$(cat "$E2E/lib.js" "$E2E/beat.js")
-  printf '%s' "${js//__TICKET__/$t}" >"$SECRET/f-script.js"; t=
-  rec_start f
-  launch_app "wav:$OUT/f-app.wav" "$SECRET/f-script.js" "$SECRET/f-app.key" "$OUT/f-app.fifo" "$OUT/f-app.err"
+  wait_for 30 has_file "$SECRET/g.ticket"; check "G mosh host ready (ticket issued)" $?
+  [ -s "$SECRET/g.ticket" ] || return
+  local t js; t=$(<"$SECRET/g.ticket"); js=$(cat "$E2E/lib.js" "$E2E/beat.js")
+  printf '%s' "${js//__TICKET__/$t}" >"$SECRET/g-script.js"; t=
+  rec_start g
+  launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
   local app=$LAUNCHED
-  wait_for 90 has_line "$log" CARD && rec_card f-bars "$log" 11 && shot f-room
+  wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 && shot g-room
   wait "$app"; local rc=$?
   rec_stop
   kill "$host" 2>/dev/null; wait "$host" 2>/dev/null
   sleep 0.5
-  check "F app exit 0" "$rc" "exit $rc"
-  grep -q '^E2E JOINED' "$log"; check "F app joined the room" $?
-  grep -q '^E2E PLAYING state=playing on=true' "$log"; check "F the stage plays the beat and the bars are on" $? "$(grep '^E2E PLAYING' "$log")"
-  grep -q '^E2E SAMPLED n=[0-9]* animated=false' "$log"; check "F the page sampled the bars, with no animation" $? "$(grep '^E2E SAMPLED' "$log")"
-  local r; r=$(python3 "$HERE/beat.py" check "$OUT/f-app.wav" "$log" "$OUT/f-chart.png" 2>&1)
-  check "F the bass and treble bars follow their bands of the beat, r >= 0.8" $? "$r"
-  grep -q '^E2E LEFT' "$log"; check "F app left cleanly" $?
+  check "G app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E JOINED' "$log"; check "G app joined the room" $?
+  grep -q '^E2E PLAYING state=playing on=true' "$log"; check "G the stage plays the beat and the bars are on" $? "$(grep '^E2E PLAYING' "$log")"
+  grep -q '^E2E SAMPLED n=[0-9]* animated=false' "$log"; check "G the page sampled the bars, with no animation" $? "$(grep '^E2E SAMPLED' "$log")"
+  local r; r=$(python3 "$HERE/beat.py" check "$OUT/g-app.wav" "$log" "$OUT/g-chart.png" 2>&1)
+  check "G the bass and treble bars follow their bands of the beat, r >= 0.8" $? "$r"
+  grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
 }
 
 mode=${1:-run}
@@ -732,14 +808,14 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-app f-host; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
 strip "$SECRET/c.ticket" "$OUT/c-app.log" <"$OUT/c-app.fifo" & PIDS+=($!)
 strip "$SECRET/d.ticket" "$OUT/d-app.log" <"$OUT/d-app.fifo" & PIDS+=($!)
 strip "$SECRET/e.ticket" "$OUT/e-host.log" <"$OUT/e-host.fifo" & PIDS+=($!)
-strip "$SECRET/f.ticket" "$OUT/f-app.log" <"$OUT/f-app.fifo" & PIDS+=($!)
+strip "$SECRET/g.ticket" "$OUT/g-app.log" <"$OUT/g-app.fifo" & PIDS+=($!)
 strip "$SECRET/f.ticket" "$OUT/f-host.log" <"$OUT/f-host.fifo" & PIDS+=($!)
 
 run_app_hosts
@@ -747,6 +823,7 @@ run_app_joins
 run_app_queues
 run_app_shows_playing
 run_app_volume
+run_cli_presses_next
 run_app_follows_beat
 rec_stop
 

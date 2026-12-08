@@ -77,6 +77,7 @@ async fn host_forwarding_latency() {
             mosh_core::room::SourceInfo {
                 label: "t".into(),
                 kind: mosh_core::room::SourceKind::System,
+                remote: Default::default(),
             },
         ));
     }

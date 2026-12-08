@@ -238,6 +238,7 @@ mod tests {
         let info = SourceInfo {
             label: "LabelSpotify".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId(0), info), 0).unwrap();
         let song = Intent::Enqueue {
