@@ -1089,6 +1089,11 @@ test("own parent: the advice says wait and restart from main, with no stacking c
   assert.equal(rep.advice, "#5 is your own open PR, and you can push only b5: wait until #5 merges, then restart b5 from main, move this branch's new commits onto it, and open the next PR");
   // A detached HEAD on top of an own PR waits too.
   assert.match(run(raw([parent], { me: ownMe({ parent: 5, branch: null }) })).report.advice, /^#5 is your own open PR/);
+  // A branch name a shell would run is never printed as a command.
+  const odd = mk(5, { files: ["p.rs"], body: "", extra: { head: { ref: "x;$(id)", sha: "a".repeat(40), repo: { full_name: "o/r" } } } });
+  const oddAdvice = run(raw([odd], { me: ownMe({ parent: 5, pushed: ["x;$(id)"] }) })).report.advice;
+  assert.match(oddAdvice, /^#5 is your own open PR, and you can push only <branch with unusual characters>: .* restart <branch with unusual characters> from main/);
+  assert.doesNotMatch(oddAdvice, /\$\(id\)/);
   assert.deepEqual(rep.actions, []);
   // A parent from another session still stacks.
   assert.match(run(raw([parent], { me: ownMe({ parent: 5, pushed: [] }) })).report.advice, /^stacked on #5: open your PR with base b5;/);
