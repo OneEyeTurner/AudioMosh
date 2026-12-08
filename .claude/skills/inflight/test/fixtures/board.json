@@ -1,0 +1,382 @@
+{
+ "repo": "o/r",
+ "now": "2026-12-08T12:00:00Z",
+ "main": {
+  "sha": "c77f476000000000000000000000000000000000",
+  "wire": "pub const ALPN: &[u8] = b\"audiomosh/9\";\n"
+ },
+ "pulls": [
+  {
+   "number": 10,
+   "title": "title 10",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 10\n\n## Verification\nCHANGES\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "me-branch",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "app/src/A.svelte"
+    },
+    {
+     "filename": "app/src/B.svelte"
+    },
+    {
+     "filename": "docs/x.md"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": [],
+   "pushed_at": "2026-12-08T09:00:00Z",
+   "comments": [
+    {
+     "id": 1,
+     "created_at": "2026-12-08T08:00:00Z",
+     "author_association": "OWNER",
+     "user": {
+      "type": "User",
+      "login": "owner"
+     },
+     "body": "from #11: before the push"
+    },
+    {
+     "id": 2,
+     "created_at": "2026-12-08T10:00:00Z",
+     "author_association": "OWNER",
+     "user": {
+      "type": "User",
+      "login": "owner"
+     },
+     "body": "from #11: please rebase after me"
+    },
+    {
+     "id": 3,
+     "created_at": "2026-12-08T10:01:00Z",
+     "author_association": "OWNER",
+     "user": {
+      "type": "User",
+      "login": "owner"
+     },
+     "body": "from #10: my own note"
+    },
+    {
+     "id": 4,
+     "created_at": "2026-12-08T10:02:00Z",
+     "author_association": "OWNER",
+     "user": {
+      "type": "User",
+      "login": "owner"
+     },
+     "body": "a plain note"
+    },
+    {
+     "id": 5,
+     "created_at": "2026-12-08T10:03:00Z",
+     "author_association": "OWNER",
+     "user": {
+      "type": "Bot",
+      "login": "x[bot]"
+     },
+     "body": "from #12: bot says hi"
+    },
+    {
+     "id": 6,
+     "created_at": "2026-12-08T10:04:00Z",
+     "author_association": "NONE",
+     "user": {
+      "type": "User",
+      "login": "owner"
+     },
+     "body": "from #12: stranger"
+    },
+    {
+     "id": 7,
+     "created_at": "2026-12-08T10:05:00Z",
+     "author_association": "OWNER",
+     "user": {
+      "type": "User",
+      "login": "owner"
+     },
+     "body": "<!-- audiomosh-overlap -->\nNo overlaps"
+    }
+   ]
+  },
+  {
+   "number": 11,
+   "title": "title 11",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 11\n\n## Verification\nMERGE\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-11",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "app/src/A.svelte"
+    },
+    {
+     "filename": "crates/mosh-core/src/wire.rs"
+    },
+    {
+     "filename": "crates/mosh-core/src/wire.rs",
+     "patch": "+pub const ALPN: &[u8] = b\"audiomosh/10\";"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 12,
+   "title": "title 12",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 12\n\n## Verification\n\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-12",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "app/src/B.svelte"
+    },
+    {
+     "filename": "app/src/C.svelte"
+    },
+    {
+     "filename": "crates/mosh-core/src/wire.rs",
+     "patch": "+pub const ALPN: &[u8] = b\"audiomosh/10\";"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": [
+    {
+     "state": "APPROVED",
+    "author_association": "MEMBER"
+    }
+   ]
+  },
+  {
+   "number": 13,
+   "title": "title 13",
+   "draft": true,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 13\n\n## Verification\nMERGE\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-13",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "docs/y.md"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 14,
+   "title": "title 14",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 14\n\n## Verification\nMERGE\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-14",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "app/src/A.svelte"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "dirty"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "success"
+    }
+   ],
+   "reviews": []
+  },
+  {
+   "number": 15,
+   "title": "title 15",
+   "draft": false,
+   "updated_at": "2026-12-08T10:00:00Z",
+   "body": "## Plan\nplan line 15\n\n## Verification\nMERGE\n",
+   "auto_merge": null,
+   "base": {
+    "ref": "main"
+   },
+   "commits": [],
+   "head": {
+    "ref": "branch-15",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": {
+     "full_name": "o/r"
+    }
+   },
+   "files": [
+    {
+     "filename": "README.md"
+    }
+   ],
+   "detail": {
+    "mergeable": true,
+    "mergeable_state": "clean"
+   },
+   "checks": [
+    {
+     "id": 1,
+     "name": "test",
+     "status": "completed",
+     "conclusion": "failure"
+    }
+   ],
+   "reviews": []
+  }
+ ],
+ "issue": {
+  "number": 91,
+  "comments": [
+   {
+    "id": 1,
+    "created_at": "2026-12-08T07:00:00Z",
+    "author_association": "OWNER",
+    "user": {
+     "type": "User",
+     "login": "owner"
+    },
+    "body": "claim: audiomosh/11 until #12\nclaim: app/src/B.svelte until #11"
+   },
+   {
+    "id": 2,
+    "created_at": "2026-12-08T07:05:00Z",
+    "author_association": "OWNER",
+    "user": {
+     "type": "User",
+     "login": "owner"
+    },
+    "body": "release: app/src/B.svelte\nclaim: old thing until #99"
+   },
+   {
+    "id": 3,
+    "created_at": "2026-12-08T10:10:00Z",
+    "author_association": "OWNER",
+    "user": {
+     "type": "User",
+     "login": "owner"
+    },
+    "body": "ask #10: which crate owns the stage rules?"
+   },
+   {
+    "id": 4,
+    "created_at": "2026-12-08T07:06:00Z",
+    "author_association": "NONE",
+    "user": {
+     "type": "User",
+     "login": "owner"
+    },
+    "body": "claim: audiomosh/30 until #12"
+   }
+  ]
+ },
+ "me": {
+  "branch": "me-branch",
+  "files": [],
+  "alpn": null,
+  "pr": null
+ },
+ "warnings": []
+}
