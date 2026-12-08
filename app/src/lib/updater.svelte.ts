@@ -163,7 +163,7 @@ class Updater {
     } catch {
       return; // #download has put the reason in the banner.
     }
-    // The app the update starts rejoins the room this one leaves, if it starts within 2 minutes.
+    // The app the update starts rejoins the room this one leaves, if it starts within 5 minutes.
     let resume = false;
     try {
       const step = u.nextStep(atClick, store.phase);

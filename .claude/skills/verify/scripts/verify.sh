@@ -303,6 +303,8 @@ PY
   launch_mosh "wav:$OUT/c-join.wav" "$SECRET/c.ticket" /dev/null "$OUT/c-join.err" \
     join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat
+  wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue
   wait_for 90 has_line "$log" FALLBACK && shot c-fallback
   wait_for 30 has_line "$log" QUEUE_BACK && shot c-queue-back
@@ -323,7 +325,9 @@ PY
   grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
   grep -q '^E2E ORDER 0,0,1,0$' "$log"; check "C the guest's track lands behind the host's next one" $? "$(grep '^E2E ORDER' "$log")"
   grep -q '^E2E HOST_REMOVED button=true gone=true$' "$log"; check "C the host removes the guest's entry" $? "$(grep '^E2E HOST_REMOVED' "$log")"
-  grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on one track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
+  grep -q '^E2E LOOP pressed=true head=loop$' "$log"; check "C Loop on the stage bar loops the track on stage" $? "$(grep '^E2E LOOP' "$log")"
+  grep -q '^E2E AGAIN chip=×3 fewer=true$' "$log"; check "C Play again sets a queued entry to play 3 times" $? "$(grep '^E2E AGAIN' "$log")"
+  grep -q '^E2E SKIPPED left=2$' "$log"; check "C two Skip presses on the looping track skip it once" $? "$(grep '^E2E SKIPPED' "$log")"
   grep -q '^E2E REMOVABLE 2$' "$log" && grep -q '^E2E REMOVED' "$log"; check "C the owner removed the 2 entries left after the skip" $?
   grep -q '^E2E REMOVED focus=queue-title$' "$log"; check "C focus stays on the queue heading after a removal" $? "$(grep '^E2E REMOVED' "$log")"
   grep -q '^E2E FALLBACK mode=queue stage=0:0 state=playing note=Queue mode: playing your audio until someone queues a song.$' "$log"

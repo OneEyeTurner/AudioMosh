@@ -15,8 +15,8 @@ use thiserror::Error;
 
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::wire::{
-    MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS,
-    MIN_TURN_MS, name_key, text_ok, valid_label, valid_name,
+    MAX_FORMER, MAX_MEMBERS, MAX_QUEUE, MAX_REPEAT, MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS,
+    MAX_TURN_MS, MIN_TURN_MS, name_key, text_ok, valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,12 +75,48 @@ pub enum ModeKind {
     Queue,
 }
 
+/// Whether a queue entry plays again after the play that is on, or comes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Repeat {
+    /// Leaves the queue once it has played.
+    #[default]
+    Off,
+    /// Plays this many more times, 1 to [`MAX_REPEAT`].
+    Times(u8),
+    /// Plays again every time, until someone turns it off.
+    Loop,
+}
+
+impl Repeat {
+    /// Within the limits: `Times` holds 1 to [`MAX_REPEAT`].
+    pub fn is_valid(self) -> bool {
+        match self {
+            Repeat::Times(n) => (1..=MAX_REPEAT).contains(&n),
+            Repeat::Off | Repeat::Loop => true,
+        }
+    }
+
+    /// What is left once a play ends, or `None` when the entry leaves the queue.
+    fn after_play(self) -> Option<Repeat> {
+        match self {
+            Repeat::Off => None,
+            Repeat::Times(1) => Some(Repeat::Off),
+            Repeat::Times(n) => Some(Repeat::Times(n - 1)),
+            Repeat::Loop => Some(Repeat::Loop),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub id: u32,
     pub owner: MemberIdx,
     pub title: String,
     pub duration_ms: Option<u32>,
+    pub repeat: Repeat,
+    /// How many plays of this entry ended. Each repeat raises it (wrapping), so the owner tells a
+    /// new play of the same entry from the one that ended, and `TrackEnded` names the play it ends.
+    pub played: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -133,9 +169,18 @@ pub enum Intent {
         duration_ms: Option<u32>,
     },
     RemoveQueued(u32),
-    /// Names the entry its sender saw at the head of the queue.
+    /// Names the entry its sender saw at the head of the queue. Ends the entry, repeats and all.
     Skip(u32),
-    TrackEnded(u32),
+    /// The owner's play `play` (the entry's `played` when it started) of the head `id` ended.
+    TrackEnded {
+        id: u32,
+        play: u32,
+    },
+    /// The owner or the host: whether entry `id` plays again.
+    SetRepeat {
+        id: u32,
+        repeat: Repeat,
+    },
     /// Host only: who takes over when the host leaves. `None` means the member who joined first.
     SetHeir(Option<MemberIdx>),
 }
@@ -168,8 +213,10 @@ pub enum Reject {
     UnknownQueueEntry(u32),
     #[error("another member already uses that name")]
     NameTaken,
-    #[error("only its owner or the host may remove a queue entry")]
+    #[error("only its owner or the host may change a queue entry")]
     NotYours,
+    #[error("a queued track can play 2 to 10 times, or loop")]
+    BadRepeat,
     #[error("your share of the queue is full until one of your tracks plays")]
     QueueShareFull,
     #[error("only the host can do that")]
@@ -457,6 +504,8 @@ pub fn apply(
                     owner: from,
                     title,
                     duration_ms,
+                    repeat: Repeat::Off,
+                    played: 0,
                 };
                 s.queue.insert(fair_slot(&s.queue, from), entry);
             }
@@ -478,14 +527,31 @@ pub fn apply(
                     s.queue.remove(0);
                 }
             }
-            // Stale ends arrive after skips, so anything but the owner's own head is a no-op.
-            Intent::TrackEnded(id) => {
+            // Stale ends arrive after skips, and a resent end after its entry played again, so
+            // anything but the owner's own head at the play it names is a no-op.
+            Intent::TrackEnded { id, play } => {
                 if s.queue
                     .first()
-                    .is_some_and(|e| e.id == id && e.owner == from)
+                    .is_some_and(|e| e.id == id && e.owner == from && e.played == play)
                 {
-                    s.queue.remove(0);
+                    let mut ended = s.queue.remove(0);
+                    if let Some(left) = ended.repeat.after_play() {
+                        ended.repeat = left;
+                        ended.played = ended.played.wrapping_add(1);
+                        play_again(&mut s.queue, ended);
+                    }
                 }
+            }
+            Intent::SetRepeat { id, repeat } => {
+                if !repeat.is_valid() {
+                    return Err(Reject::BadRepeat);
+                }
+                let entry = s.queue.iter_mut().find(|e| e.id == id);
+                let entry = entry.ok_or(Reject::UnknownQueueEntry(id))?;
+                if entry.owner != from && from != s.host {
+                    return Err(Reject::NotYours);
+                }
+                entry.repeat = repeat;
             }
             Intent::SetHeir(heir) => {
                 if from != s.host {
@@ -536,6 +602,22 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
         }
     }
     queue.len()
+}
+
+/// Puts an entry that ended and repeats back in as its owner's next track, without taking a
+/// friend's turn. It goes where a new entry of its owner would go, then the owner's entries shift
+/// one slot of the owner's along, so it takes the owner's first slot, the new head included when
+/// that is the owner's. Every slot keeps its owner, as after an `Enqueue`, so a loop gives friends
+/// their turns, and alone it plays again at once.
+fn play_again(queue: &mut Vec<QueueEntry>, entry: QueueEntry) {
+    let owner = entry.owner;
+    queue.insert(fair_slot(queue, owner), entry);
+    let slots: Vec<usize> = (0..queue.len())
+        .filter(|&i| queue[i].owner == owner)
+        .collect();
+    for pair in slots.windows(2).rev() {
+        queue.swap(pair[0], pair[1]);
+    }
 }
 
 /// Marks a guest whose connection dropped as away until `until`, on the host's clock. It keeps its
@@ -742,6 +824,17 @@ mod tests {
     }
     fn mode(s: &mut RoomState, k: ModeKind) {
         go(s, 0, Intent::SetMode(k)).unwrap();
+    }
+    fn ended(id: u32, play: u32) -> Intent {
+        Intent::TrackEnded { id, play }
+    }
+    fn set_repeat(s: &mut RoomState, who: u8, id: u32, repeat: Repeat) -> Result<(), Reject> {
+        go(s, who, Intent::SetRepeat { id, repeat })
+    }
+    /// The head's owner ends its current play.
+    fn end_head(s: &mut RoomState) {
+        let e = s.queue[0].clone();
+        go(s, e.owner.0, ended(e.id, e.played)).unwrap();
     }
     fn track(title: &str) -> Intent {
         Intent::Enqueue {
@@ -1270,12 +1363,13 @@ mod tests {
 
         // stale or foreign TrackEnded: Ok, no change, no epoch bump
         let before = s.clone();
-        go(&mut s, 2, Intent::TrackEnded(a)).unwrap();
-        go(&mut s, 1, Intent::TrackEnded(b)).unwrap();
-        go(&mut s, 1, Intent::TrackEnded(77)).unwrap();
+        go(&mut s, 2, ended(a, 0)).unwrap();
+        go(&mut s, 1, ended(b, 0)).unwrap();
+        go(&mut s, 1, ended(77, 0)).unwrap();
+        go(&mut s, 1, ended(a, 1)).unwrap();
         assert_eq!(s, before);
 
-        go(&mut s, 1, Intent::TrackEnded(a)).unwrap();
+        go(&mut s, 1, ended(a, 0)).unwrap();
         assert_eq!(s.queue.iter().map(|e| e.id).collect::<Vec<_>>(), [b, c]);
         assert_eq!(s.stage, None, "new head's owner has no queue source");
         go(&mut s, 0, Intent::RemoveQueued(b)).unwrap();
@@ -1292,11 +1386,11 @@ mod tests {
         publish(&mut s, 1, 0);
         mode(&mut s, ModeKind::Queue);
         assert_eq!(s.stage, Some(key(1, 0)), "an empty queue keeps the share");
-        let a = enqueue(&mut s, 0, "a");
+        enqueue(&mut s, 0, "a");
         publish(&mut s, 0, 255);
         assert_eq!(s.stage, Some(key(0, 255)), "the queue takes the stage");
         assert_eq!(s.fallback, Some(key(1, 0)));
-        go(&mut s, 0, Intent::TrackEnded(a)).unwrap();
+        end_head(&mut s);
         assert!(s.queue.is_empty());
         assert_eq!(s.stage, Some(key(1, 0)), "the live share holds the stage");
         assert_eq!(s.mode, Mode::Queue);
@@ -1328,17 +1422,17 @@ mod tests {
         let mut s = room(2);
         publish(&mut s, 1, 0);
         mode(&mut s, ModeKind::Queue);
-        let a = enqueue(&mut s, 0, "a");
+        enqueue(&mut s, 0, "a");
         publish(&mut s, 0, 255);
-        go(&mut s, 0, Intent::TrackEnded(a)).unwrap();
+        end_head(&mut s);
         assert_eq!(s.stage, Some(key(1, 0)));
         // The owner's queue source is still published while it plays out its last track.
-        let b = enqueue(&mut s, 1, "b");
+        enqueue(&mut s, 1, "b");
         assert_eq!(s.stage, Some(key(1, 0)), "until b's owner publishes");
         publish(&mut s, 1, 255);
         assert_eq!(s.stage, Some(key(1, 255)), "the head takes the stage");
         let c = enqueue(&mut s, 0, "c");
-        go(&mut s, 1, Intent::TrackEnded(b)).unwrap();
+        end_head(&mut s);
         assert_eq!(
             s.stage,
             Some(key(0, 255)),
@@ -1359,12 +1453,12 @@ mod tests {
         publish(&mut s, 3, 0);
         go(&mut s, 0, Intent::TakeStage(key(3, 0))).unwrap();
         mode(&mut s, ModeKind::Queue);
-        let a = enqueue(&mut s, 0, "a");
+        enqueue(&mut s, 0, "a");
         publish(&mut s, 0, 255);
         go(&mut s, 3, Intent::Unpublish(SourceId(0))).unwrap();
         assert_eq!(s.fallback, None, "an unpublished fallback is dropped");
         assert_eq!(s.stage, Some(key(0, 255)), "the queue keeps playing");
-        go(&mut s, 0, Intent::TrackEnded(a)).unwrap();
+        end_head(&mut s);
         assert_eq!(s.stage, Some(key(1, 0)), "the lowest live share");
         go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
         assert_eq!(s.stage, Some(key(2, 0)), "the stage share unpublished");
@@ -1381,12 +1475,12 @@ mod tests {
         let mut s = room(2);
         publish(&mut s, 1, 0);
         mode(&mut s, ModeKind::Queue);
-        let a = enqueue(&mut s, 0, "a");
+        enqueue(&mut s, 0, "a");
         publish(&mut s, 0, 255);
         go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
         publish(&mut s, 1, 0);
         away(&mut s, MemberIdx(1), T);
-        go(&mut s, 0, Intent::TrackEnded(a)).unwrap();
+        end_head(&mut s);
         assert_eq!(s.stage, None, "a new pick skips a member who is away");
         join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
         assert_eq!(s.stage, Some(key(1, 0)), "back, and on stage");
@@ -1405,9 +1499,9 @@ mod tests {
             publish(&mut s, 2, 0);
             go(&mut s, 0, Intent::TakeStage(key(2, 0))).unwrap();
             mode(&mut s, k);
-            let a = enqueue(&mut s, 0, "a");
+            enqueue(&mut s, 0, "a");
             publish(&mut s, 0, 255);
-            go(&mut s, 0, Intent::TrackEnded(a)).unwrap();
+            end_head(&mut s);
             assert_eq!(s.stage, Some(key(2, 0)), "{k:?}");
             assert_eq!(s.fallback, None, "{k:?}");
             go(&mut s, 2, Intent::Unpublish(SourceId(0))).unwrap();
@@ -1420,6 +1514,139 @@ mod tests {
         assert_eq!(s.fallback, Some(key(1, 0)));
         mode(&mut s, ModeKind::Open);
         assert_eq!((s.stage, s.fallback), (Some(key(1, 0)), None));
+    }
+
+    #[test]
+    fn only_the_owner_or_the_host_sets_a_repeat_within_the_limit() {
+        let mut s = room(3);
+        let a = enqueue(&mut s, 1, "a");
+        let before = s.clone();
+        assert_eq!(
+            set_repeat(&mut s, 2, a, Repeat::Loop),
+            Err(Reject::NotYours)
+        );
+        for bad in [Repeat::Times(0), Repeat::Times(MAX_REPEAT + 1)] {
+            assert_eq!(set_repeat(&mut s, 1, a, bad), Err(Reject::BadRepeat));
+        }
+        assert_eq!(
+            set_repeat(&mut s, 1, 9, Repeat::Loop),
+            Err(Reject::UnknownQueueEntry(9))
+        );
+        assert_eq!(s, before);
+        set_repeat(&mut s, 1, a, Repeat::Times(MAX_REPEAT)).unwrap();
+        assert_eq!(s.queue[0].repeat, Repeat::Times(MAX_REPEAT));
+        set_repeat(&mut s, 0, a, Repeat::Loop).unwrap();
+        assert_eq!(s.queue[0].repeat, Repeat::Loop, "the host may too");
+        let epoch = s.epoch;
+        set_repeat(&mut s, 1, a, Repeat::Loop).unwrap();
+        assert_eq!(s.epoch, epoch, "the same repeat changes nothing");
+        // Outside Queue mode too, like RemoveQueued.
+        assert_eq!(s.mode, Mode::Open);
+    }
+
+    #[test]
+    fn a_looping_track_alone_plays_again_until_it_is_turned_off() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        publish(&mut s, 1, 255);
+        set_repeat(&mut s, 1, a, Repeat::Loop).unwrap();
+        for play in 0..3 {
+            assert_eq!((s.queue[0].id, s.queue[0].played), (a, play));
+            end_head(&mut s);
+            assert_eq!(ids(&s), [a], "play {play}");
+            assert_eq!(s.stage, Some(key(1, 255)), "the stage stays on it");
+        }
+        // A resent end names a play that is over, so it changes nothing.
+        let before = s.clone();
+        go(&mut s, 1, ended(a, 2)).unwrap();
+        assert_eq!(s, before);
+        set_repeat(&mut s, 0, a, Repeat::Off).unwrap();
+        end_head(&mut s);
+        assert!(s.queue.is_empty());
+    }
+
+    #[test]
+    fn a_repeat_count_plays_that_many_more_times() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        set_repeat(&mut s, 1, a, Repeat::Times(2)).unwrap();
+        end_head(&mut s);
+        assert_eq!(s.queue[0].repeat, Repeat::Times(1));
+        end_head(&mut s);
+        assert_eq!(s.queue[0].repeat, Repeat::Off);
+        assert_eq!(s.queue[0].played, 2);
+        end_head(&mut s);
+        assert!(s.queue.is_empty(), "three plays in all");
+    }
+
+    #[test]
+    fn a_loop_lets_friends_play_between_its_plays() {
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 0, "a");
+        set_repeat(&mut s, 0, a, Repeat::Loop).unwrap();
+        let b1 = enqueue(&mut s, 1, "b1");
+        let b2 = enqueue(&mut s, 1, "b2");
+        let c1 = enqueue(&mut s, 2, "c1");
+        assert_eq!(ids(&s), [a, b1, c1, b2]);
+        end_head(&mut s);
+        // The head is not a turn, so b2 is b's first turn after b1 and a's comes after it.
+        assert_eq!(
+            ids(&s),
+            [b1, c1, b2, a],
+            "a waits for its turn in the round"
+        );
+        for _ in 0..3 {
+            end_head(&mut s);
+        }
+        assert_eq!(ids(&s), [a]);
+        end_head(&mut s);
+        assert_eq!(ids(&s), [a], "alone again, it plays on");
+    }
+
+    #[test]
+    fn a_repeat_plays_before_its_owners_other_tracks_in_their_slots() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a1 = enqueue(&mut s, 0, "a1");
+        let a2 = enqueue(&mut s, 0, "a2");
+        let b1 = enqueue(&mut s, 1, "b1");
+        let a3 = enqueue(&mut s, 0, "a3");
+        assert_eq!(ids(&s), [a1, a2, b1, a3]);
+        set_repeat(&mut s, 0, a1, Repeat::Times(1)).unwrap();
+        end_head(&mut s);
+        // a2 would have played next, so the repeat takes that slot and b1 keeps its place.
+        assert_eq!(ids(&s), [a1, b1, a2, a3]);
+        let owners: Vec<u8> = s.queue.iter().map(|e| e.owner.0).collect();
+        assert_eq!(owners, [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn skip_and_remove_end_a_repeating_entry() {
+        let mut s = room(2);
+        mode(&mut s, ModeKind::Queue);
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 1, "b");
+        set_repeat(&mut s, 1, a, Repeat::Loop).unwrap();
+        set_repeat(&mut s, 1, b, Repeat::Times(3)).unwrap();
+        go(&mut s, 0, Intent::Skip(a)).unwrap();
+        assert_eq!(ids(&s), [b], "Skip ends the loop with its entry");
+        go(&mut s, 1, Intent::RemoveQueued(b)).unwrap();
+        assert!(s.queue.is_empty());
+    }
+
+    #[test]
+    fn a_repeating_entry_counts_once_against_its_owners_share() {
+        let mut s = room(2);
+        for _ in 0..99 {
+            enqueue(&mut s, 1, "t");
+        }
+        let last = enqueue(&mut s, 1, "t");
+        set_repeat(&mut s, 1, last, Repeat::Times(MAX_REPEAT)).unwrap();
+        assert_eq!(go(&mut s, 1, track("t")), Err(Reject::QueueShareFull));
+        assert_eq!(may_enqueue(&s, MemberIdx(0)), Ok(()));
     }
 
     #[test]
@@ -1909,6 +2136,14 @@ mod tests {
         (0u8..4, prop_oneof![0u8..3, Just(255u8)]).prop_map(|(m, s)| key(m, s))
     }
 
+    fn arb_repeat() -> impl Strategy<Value = Repeat> {
+        prop_oneof![
+            Just(Repeat::Off),
+            Just(Repeat::Loop),
+            (0u8..=MAX_REPEAT + 1).prop_map(Repeat::Times),
+        ]
+    }
+
     fn arb_intent() -> impl Strategy<Value = Intent> {
         let src = prop_oneof![0u8..3, Just(255u8)].prop_map(SourceId);
         let title = "[a-z]{0,3}";
@@ -1930,7 +2165,8 @@ mod tests {
             }),
             (0u32..6).prop_map(Intent::RemoveQueued),
             (0u32..6).prop_map(Intent::Skip),
-            (0u32..6).prop_map(Intent::TrackEnded),
+            (0u32..6, 0u32..3).prop_map(|(id, play)| Intent::TrackEnded { id, play }),
+            (0u32..6, arb_repeat()).prop_map(|(id, repeat)| Intent::SetRepeat { id, repeat }),
             proptest::option::of((0u8..5).prop_map(MemberIdx)).prop_map(Intent::SetHeir),
         ]
     }
@@ -1958,6 +2194,10 @@ mod tests {
                 let before = s.clone();
                 let enqueuer = match &op {
                     Op::Apply(m, Intent::Enqueue { .. }) => Some(MemberIdx(*m)),
+                    _ => None,
+                };
+                let ender = match &op {
+                    Op::Apply(_, Intent::TrackEnded { .. }) => before.queue.first().cloned(),
                     _ => None,
                 };
                 let ok = match op {
@@ -2038,6 +2278,26 @@ mod tests {
                     prop_assert_eq!(&rest, &before.queue, "enqueue only inserts");
                     prop_assert!(at > 0 || before.queue.is_empty(), "the head never moves");
                     prop_assert!(s.queue[at + 1..].iter().all(|e| e.owner != who), "own order kept");
+                }
+                for e in &s.queue {
+                    prop_assert!(e.repeat.is_valid());
+                }
+                // A repeat goes back in where an Enqueue of its owner would leave every slot's
+                // owner, plays first of its owner's entries, and leaves everyone's order alone.
+                if let Some(head) = ender.filter(|h| s.queue.iter().any(|e| e.id == h.id && e.played != h.played)) {
+                    let mut expect = before.queue[1..].to_vec();
+                    expect.insert(fair_slot(&expect, head.owner), head.clone());
+                    let owners = |q: &[QueueEntry]| q.iter().map(|e| e.owner).collect::<Vec<_>>();
+                    prop_assert_eq!(owners(&s.queue), owners(&expect), "slots keep their owners");
+                    let mine = |q: &[QueueEntry]| q.iter().filter(|e| e.owner == head.owner).map(|e| e.id).collect::<Vec<_>>();
+                    let mut order = vec![head.id];
+                    order.extend(mine(&before.queue[1..]));
+                    prop_assert_eq!(mine(&s.queue), order, "the repeat plays first of its owner's");
+                    let others = |q: &[QueueEntry]| q.iter().filter(|e| e.owner != head.owner).map(|e| e.id).collect::<Vec<_>>();
+                    prop_assert_eq!(others(&s.queue), others(&before.queue[1..]));
+                    let again = s.queue.iter().find(|e| e.id == head.id).unwrap();
+                    prop_assert_eq!(again.played, head.played.wrapping_add(1));
+                    prop_assert_eq!(Some(again.repeat), head.repeat.after_play());
                 }
             }
         }

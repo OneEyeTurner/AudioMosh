@@ -39,14 +39,35 @@
     removeTheirs?.click();
     for (let i = 0; i < 50 && theirs && q("queue-entry-" + theirs.id); i++) await sleep(100);
     await report("HOST_REMOVED button=" + !!removeTheirs + " gone=" + !(theirs && q("queue-entry-" + theirs.id)));
-    await sleep(6000);
+    // Loop the track on stage from the stage bar, then set the next entry to play 3 times with
+    // Play again. Each press waits for the room, which counts from the repeat it last showed.
+    // The shot shows the stage playing, so wait for its first second of packets.
+    for (let i = 0; i < 30 && q("stage-card").dataset.state !== "playing"; i++) await sleep(100);
+    await click("stage-loop");
+    for (let i = 0; i < 50 && (await queueNow())[0].repeat.kind !== "loop"; i++) await sleep(100);
+    await report("LOOP pressed=" + q("stage-loop").getAttribute("aria-pressed") + " head=" + (await queueNow())[0].repeat.kind);
+    const next = (await queueNow())[1];
+    for (const chip of ["×2", "×3"]) {
+      await click("queue-again-" + next.id);
+      for (let i = 0; i < 50 && q("queue-repeat-" + next.id)?.textContent.trim() !== chip; i++) await sleep(100);
+    }
+    await report("AGAIN chip=" + q("queue-repeat-" + next.id)?.textContent.trim() + " fewer=" + (!!q("queue-fewer-" + next.id) && q("queue-fewer-" + next.id).getAttribute("aria-disabled") !== "true"));
+    // verify.sh screenshots the window after each of these lines: the stage bar, then the queue
+    // entry, which sits below the fold. Then the room scrolls back to the top for c-queue.
+    await report("REPEAT_SHOWN");
+    await sleep(2500);
+    q("queue-entry-" + next.id).scrollIntoView({ block: "center" });
+    await report("AGAIN_SHOWN");
+    await sleep(2500);
+    q("stage-card").closest(".body")?.scrollTo(0, 0);
+    await sleep(1500);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ tx: st.packetsSent, underruns: st.underruns }));
     await report("UI stage=" + q("stage-card").dataset.state + " queue-share=" + (q("my-share-255") ? "shown" : "hidden") + " hint=" + q("stage-card").querySelector(".hint")?.textContent.trim());
     await report("READY");
     for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
     // Two presses before the next state arrives both name the same head, as when two members press
-    // Skip at once. The host skips that track once.
+    // Skip at once. The host skips that track once, though it loops: Skip ends it, repeats and all.
     const skip = q("queue-skip");
     skip.click();
     skip.click();

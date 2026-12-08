@@ -77,6 +77,8 @@ JOURNEYS=(
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
+  "C c-repeat stage bar looping the track on stage"
+  "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
   "C c-queue-back a queued song takes the stage back from the share"
   "C c-youtube queue panel offering Enable YouTube links, before any download"

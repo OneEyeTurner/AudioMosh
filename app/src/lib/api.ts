@@ -17,9 +17,11 @@ export type ModeView =
   | { kind: "elected" }
   | { kind: "roundRobin"; turnMs: number }
   | { kind: "queue" };
-export interface QueueView { id: number; owner: number; title: string; durationMs: number | null }
+/** Whether a queue entry plays again: `more` plays after this one (1 to 9), or until turned off. */
+export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind: "loop" };
+export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat }
 /** The controls the stage bar may draw. The engine derives them from the room rules. */
-export interface StageCan { skip: boolean; volume: boolean }
+export interface StageCan { skip: boolean; volume: boolean; repeat: boolean }
 export interface NowPlayingView {
   key: KeyView;
   kind: "live" | "queued";
@@ -28,7 +30,10 @@ export interface NowPlayingView {
   title: string;
   sourceKind: SourceKind;
   entry: number | null;
+  /** Which play of the entry this is: a repeat starts the elapsed time again. */
+  play: number;
   durationMs: number | null;
+  repeat: Repeat;
   can: StageCan;
 }
 export interface RoomView {
@@ -96,6 +101,7 @@ export type Intent =
   | { kind: "vote"; key: KeyView | null }
   | { kind: "skip"; id: number }
   | { kind: "removeQueued"; id: number }
+  | { kind: "setRepeat"; id: number; repeat: Repeat }
   | { kind: "setHeir"; member: number | null };
 
 export interface StreamStats {

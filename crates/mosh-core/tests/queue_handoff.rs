@@ -110,10 +110,28 @@ fn the_share_pauses_for_the_queue_and_plays_when_the_last_track_ends() {
         at(1_100, |s| go(s, 0, publish(SourceId::QUEUE))),
         at(1_200, |s| go(s, 2, enqueue(2))),
         // Track 0 ends; member 2 publishes its queue source 400 ms later.
-        at(5_000, |s| go(s, 0, Intent::TrackEnded(s.queue[0].id))),
+        at(5_000, |s| {
+            go(
+                s,
+                0,
+                Intent::TrackEnded {
+                    id: s.queue[0].id,
+                    play: s.queue[0].played,
+                },
+            )
+        }),
         at(5_050, |s| go(s, 0, Intent::Unpublish(SourceId::QUEUE))),
         at(5_400, |s| go(s, 2, publish(SourceId::QUEUE))),
-        at(9_000, |s| go(s, 2, Intent::TrackEnded(s.queue[0].id))),
+        at(9_000, |s| {
+            go(
+                s,
+                2,
+                Intent::TrackEnded {
+                    id: s.queue[0].id,
+                    play: s.queue[0].played,
+                },
+            )
+        }),
         at(9_100, |s| go(s, 2, Intent::Unpublish(SourceId::QUEUE))),
     ]);
     assert_eq!(
@@ -154,7 +172,16 @@ fn a_player_the_user_paused_plays_when_the_share_gets_the_stage_back() {
         vec![
             at(1_000, |s| go(s, 0, enqueue(0))),
             at(1_100, |s| go(s, 0, publish(SourceId::QUEUE))),
-            at(5_000, |s| go(s, 0, Intent::TrackEnded(s.queue[0].id))),
+            at(5_000, |s| {
+                go(
+                    s,
+                    0,
+                    Intent::TrackEnded {
+                        id: s.queue[0].id,
+                        play: s.queue[0].played,
+                    },
+                )
+            }),
         ],
         |a| match a {
             Action::Pause => Outcome::Nothing,
