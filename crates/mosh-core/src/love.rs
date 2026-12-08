@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::playing::{Playing, Shown};
 use crate::room::RoomState;
+use crate::wire::MAX_MEMBERS;
 
 /// A song on stage, as a member names it. Fixed size, with no text in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -146,11 +147,18 @@ impl Loves {
 /// [`Member::loves_current`]: crate::room::Member::loves_current
 pub const MAX_FLAG_CHANGES: u8 = 4;
 
+/// Change counts a [`Fans`] keeps before it drops those of members who left. Above
+/// [`MAX_MEMBERS`], so dropping them always makes room.
+const MAX_CHANGE_COUNTS: usize = 64;
+const _: () = assert!(MAX_CHANGE_COUNTS > MAX_MEMBERS);
+
 /// The host's record behind each member's `loves_current` flag: each member's last word, the play
 /// the flags are for, and how often each member's flag changed during it. Words and changes are
 /// kept by peer key, so a member who takes the index of one who left starts with none. A change
 /// count lasts the play, as an intent bucket outlives its member, so leaving and rejoining refills
-/// nothing. A flag is on exactly when its member's word names the play on stage, within
+/// nothing, up to `MAX_CHANGE_COUNTS` devices. Past them it drops the counts of members who left,
+/// so one who left gets its changes back only after that many other devices changed their flags
+/// during the play. A flag is on exactly when its member's word names the play on stage, within
 /// [`MAX_FLAG_CHANGES`]. Pure: the caller passes [`current_play`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Fans {
@@ -159,6 +167,7 @@ pub struct Fans {
     /// The play each member last said it loves. A word for a play the host does not show yet, as
     /// after a host change before the stage's song reaches it, takes effect when the play does.
     words: BTreeMap<PeerId, Play>,
+    /// How often each member's flag changed during the play. A flag that never changed has none.
     changes: BTreeMap<PeerId, u8>,
 }
 
@@ -206,12 +215,17 @@ impl Fans {
             None => self.words.remove(&m.peer),
         };
         let on = named.is_some() && named == now;
-        let n = self.changes.entry(m.peer).or_default();
-        if m.loves_current == on || *n >= MAX_FLAG_CHANGES {
+        let n = self.changes.get(&m.peer).copied().unwrap_or(0);
+        if m.loves_current == on || n >= MAX_FLAG_CHANGES {
             return false;
         }
-        *n += 1;
         m.loves_current = on;
+        let peer = m.peer;
+        if self.changes.len() >= MAX_CHANGE_COUNTS && !self.changes.contains_key(&peer) {
+            self.changes
+                .retain(|p, _| state.members.values().any(|m| m.peer == *p));
+        }
+        self.changes.insert(peer, n + 1);
         state.epoch = state.epoch.saturating_add(1);
         true
     }
@@ -681,6 +695,32 @@ mod tests {
         let back = join(&mut s, PeerId([2; 32]), "m2".into(), PeerAddr::default()).unwrap();
         assert!(!fans.set(&mut s, now, back, now), "leaving refills nothing");
         assert_eq!(flags(&s), [2]);
+    }
+
+    #[test]
+    fn devices_that_turn_their_flags_on_and_leave_keep_the_record_bounded() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let mut fans = Fans::default();
+        for i in 0..MAX_FLAG_CHANGES {
+            fans.set(&mut s, now, m(2), (i % 2 == 0).then_some(now.unwrap()));
+        }
+        for n in 0..4 * MAX_CHANGE_COUNTS as u16 {
+            let mut peer = [9; 32];
+            peer[..2].copy_from_slice(&n.to_le_bytes());
+            let idx = join(&mut s, PeerId(peer), "visitor".into(), PeerAddr::default()).unwrap();
+            assert!(
+                fans.set(&mut s, now, idx, now),
+                "device {n} turns its flag on"
+            );
+            leave(&mut s, idx);
+        }
+        assert!(fans.changes.len() <= MAX_CHANGE_COUNTS);
+        assert!(
+            !fans.set(&mut s, now, m(2), now),
+            "a member who stays keeps its count"
+        );
     }
 
     #[test]
