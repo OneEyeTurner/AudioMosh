@@ -23,11 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read # main's wire.rs, for the ALPN number
-      pull-requests: write # the open PRs and their files, and the sticky comment
+      contents: read # git over https: main's wire.rs and every open PR's head
+      pull-requests: write # the list of open PRs, and the sticky comment
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The files of each PR come from git, not one REST call per PR: GITHUB_TOKEN's 1,000 calls an
+          # hour per repository are shared with the proof job. All history and no blobs; the PR heads
+          # are fetched anonymously (the repo is public), so no credential stays in .git.
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Post the overlap comment
         env:
