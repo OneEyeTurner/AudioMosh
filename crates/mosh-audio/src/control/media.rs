@@ -16,13 +16,24 @@ pub enum Status {
     Stopped,
 }
 
+/// Who holds a player's name now, as the OS answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// This connection (Linux), process (macOS) or app (Windows) holds it.
+    Is(String),
+    /// No player has the name: it quit.
+    Gone,
+    /// The OS did not answer. The player may still be there. macOS always answers.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+    NoAnswer,
+}
+
 /// What the rules need from the OS's media players. Properties and methods go by their MPRIS
 /// names (`CanPause`, `Pause`, `CanPlay`, `Play`), which each platform maps to its own.
 pub trait Players {
     /// Who holds the player called `name` now, so a player that quit and came back is not taken
-    /// for the one AudioMosh paused: on Linux the unique name of its bus connection. `None` when
-    /// no player has the name or the OS did not answer.
-    fn owner(&self, name: &str) -> Option<String>;
+    /// for the one AudioMosh paused: on Linux the unique name of its bus connection.
+    fn owner(&self, name: &str) -> Owner;
     /// `None` when the player did not answer or sent something else.
     fn status(&self, name: &str) -> Option<Status>;
     /// A boolean player property such as `CanPause`. False when the player did not answer.
@@ -31,18 +42,38 @@ pub trait Players {
     fn call(&self, name: &str, method: &str) -> Result<(), ControlError>;
 }
 
-fn still_owned(bus: &impl Players, name: &str, owner: &str) -> bool {
-    bus.owner(name).as_deref() == Some(owner)
+/// Whether a player is still the one a share matched, as the OS answered.
+#[derive(PartialEq, Eq)]
+enum Same {
+    Yes,
+    /// It quit, or another owner took its name since.
+    No,
+    /// The OS did not say who holds the name.
+    NoAnswer,
+}
+
+fn same(bus: &impl Players, p: &PlayerRef) -> Same {
+    match bus.owner(&p.name) {
+        Owner::Is(owner) if owner == p.owner => Same::Yes,
+        Owner::Is(_) | Owner::Gone => Same::No,
+        Owner::NoAnswer => Same::NoAnswer,
+    }
 }
 
 /// Pauses each of `players` that plays. A player that plays but cannot be paused, or did not say
-/// whether it plays, makes the result `Unable` unless another one paused, so a mute can follow.
+/// whether it plays or who it is, makes the result `Unable` unless another one paused, so a mute
+/// can follow.
 pub fn pause(bus: &impl Players, players: &[PlayerRef]) -> PauseResult {
     let mut paused = Vec::new();
     let mut unable = players.is_empty();
     for p in players {
-        if !still_owned(bus, &p.name, &p.owner) {
-            continue;
+        match same(bus, p) {
+            Same::Yes => {}
+            Same::No => continue,
+            Same::NoAnswer => {
+                unable = true;
+                continue;
+            }
         }
         match bus.status(&p.name) {
             Some(Status::Playing) => {
@@ -74,11 +105,11 @@ pub fn pause(bus: &impl Players, players: &[PlayerRef]) -> PauseResult {
 
 /// Plays each of `players` that is paused, whoever paused it, unless one of them plays already:
 /// the share is heard then. A stopped player may have nothing to play and is left alone, as is one
-/// that did not say how it plays.
+/// that did not say how it plays or who it is.
 pub fn play(bus: &impl Players, players: &[PlayerRef]) -> PlayResult {
     let mut paused = Vec::new();
     for p in players {
-        if !still_owned(bus, &p.name, &p.owner) {
+        if same(bus, p) != Same::Yes {
             continue;
         }
         match bus.status(&p.name) {
@@ -103,13 +134,18 @@ pub fn play(bus: &impl Players, players: &[PlayerRef]) -> PlayResult {
 
 /// Plays each player of `paused` that is still the same connection and still paused. A player
 /// the user resumed, stopped or quit is let go. One that is still paused and did not answer, or
-/// would not play, comes back in `Failed`, to try again.
+/// would not play, comes back in `Failed`, to try again, as does one the OS did not say is there.
 pub fn resume(bus: &impl Players, paused: &Paused) -> ResumeResult {
     let mut resumed = false;
     let mut failed = Vec::new();
     for r in &paused.players {
-        if !still_owned(bus, &r.name, &r.owner) {
-            continue;
+        match same(bus, r) {
+            Same::Yes => {}
+            Same::No => continue,
+            Same::NoAnswer => {
+                failed.push(r.clone());
+                continue;
+            }
         }
         match bus.status(&r.name) {
             Some(Status::Paused) => {
@@ -137,11 +173,12 @@ pub fn resume(bus: &impl Players, paused: &Paused) -> ResumeResult {
 }
 
 /// Forgets each player of `paused` that the user resumed or stopped, or that quit. A player that
-/// did not answer stays. Returns false when none is left.
+/// did not answer stays, as does one the OS did not say is there. Returns false when none is left.
 pub fn check(bus: &impl Players, paused: &mut Paused) -> bool {
-    paused.players.retain(|r| {
-        still_owned(bus, &r.name, &r.owner)
-            && !matches!(bus.status(&r.name), Some(Status::Playing | Status::Stopped))
+    paused.players.retain(|r| match same(bus, r) {
+        Same::Yes => !matches!(bus.status(&r.name), Some(Status::Playing | Status::Stopped)),
+        Same::No => false,
+        Same::NoAnswer => true,
     });
     !paused.players.is_empty()
 }
@@ -155,7 +192,7 @@ pub fn pick<'p>(bus: &impl Players, players: &'p [PlayerRef]) -> Option<(&'p Pla
     players.sort_by(|a, b| a.name.cmp(&b.name));
     let told: Vec<(&PlayerRef, Status)> = players
         .into_iter()
-        .filter(|p| still_owned(bus, &p.name, &p.owner))
+        .filter(|p| same(bus, p) == Same::Yes)
         .filter_map(|p| Some((p, bus.status(&p.name)?)))
         .collect();
     [Status::Playing, Status::Paused, Status::Stopped]
@@ -220,7 +257,7 @@ mod tests {
     use std::collections::HashMap;
 
     /// A player's owner, status, CanPause and CanPlay.
-    type FakePlayer = (String, Option<Status>, bool, bool);
+    type FakePlayer = (Owner, Option<Status>, bool, bool);
 
     /// Players by name. Records every call.
     #[derive(Default)]
@@ -236,9 +273,10 @@ mod tests {
         fn with(players: &[(&str, Option<Status>, bool)]) -> Fake {
             let f = Fake::default();
             for &(name, status, can) in players {
-                f.players
-                    .borrow_mut()
-                    .insert(name.into(), (format!(":{name}"), status, can, can));
+                f.players.borrow_mut().insert(
+                    name.into(),
+                    (Owner::Is(format!(":{name}")), status, can, can),
+                );
             }
             f
         }
@@ -257,8 +295,9 @@ mod tests {
     }
 
     impl Players for Fake {
-        fn owner(&self, name: &str) -> Option<String> {
-            self.players.borrow().get(name).map(|p| p.0.clone())
+        fn owner(&self, name: &str) -> Owner {
+            let players = self.players.borrow();
+            players.get(name).map_or(Owner::Gone, |p| p.0.clone())
         }
         fn status(&self, name: &str) -> Option<Status> {
             self.players.borrow().get(name)?.1
@@ -345,7 +384,7 @@ mod tests {
         assert!(check(&bus, &mut paused));
         bus.set("a", Status::Playing);
         // c quit and came back as a new connection.
-        bus.players.borrow_mut().get_mut("c").unwrap().0 = ":new".into();
+        bus.players.borrow_mut().get_mut("c").unwrap().0 = Owner::Is(":new".into());
         assert!(check(&bus, &mut paused));
         assert_eq!(paused.players.len(), 1);
         assert_eq!(resume(&bus, &paused), ResumeResult::Resumed);
@@ -449,7 +488,7 @@ mod tests {
         // A player that quit and came back as a new connection is not the one matched.
         let bus = Fake::with(&[("a", Some(Status::Paused), true)]);
         let infos = refs(&bus, &["a"]);
-        bus.players.borrow_mut().get_mut("a").unwrap().0 = ":new".into();
+        bus.players.borrow_mut().get_mut("a").unwrap().0 = Owner::Is(":new".into());
         assert_eq!(play(&bus, &infos[0..1]), PlayResult::Nothing);
     }
 
@@ -460,6 +499,73 @@ mod tests {
         bus.fail("Pause a", false);
         assert_eq!(pause(&bus, &infos[0..1]), PauseResult::Unable);
         assert_eq!(bus.status("a"), Some(Status::Playing));
+    }
+
+    /// The bus does not answer the owner lookup once (a 1 s D-Bus timeout on Linux, a failed
+    /// `GetSessions` on Windows): `Players::owner` says `Owner::NoAnswer`. The player is still
+    /// there, still paused by the hand-off.
+    #[test]
+    fn an_owner_lookup_that_did_not_answer_keeps_the_pause() {
+        struct NoOwnerAnswer;
+        impl Players for NoOwnerAnswer {
+            fn owner(&self, _: &str) -> Owner {
+                Owner::NoAnswer
+            }
+            fn status(&self, _: &str) -> Option<Status> {
+                Some(Status::Paused)
+            }
+            fn can(&self, _: &str, _: &str) -> bool {
+                true
+            }
+            fn call(&self, _: &str, _: &str) -> Result<(), ControlError> {
+                Ok(())
+            }
+        }
+        let mut paused = Paused {
+            players: vec![PlayerRef {
+                name: "org.mpris.MediaPlayer2.spotify".into(),
+                owner: ":1.42".into(),
+            }],
+        };
+        assert!(
+            check(&NoOwnerAnswer, &mut paused),
+            "check dropped the paused player: the hand-off lets go and never resumes it"
+        );
+        assert!(
+            matches!(resume(&NoOwnerAnswer, &paused), ResumeResult::Failed(_)),
+            "resume reported Nothing: the hand-off lets go instead of trying again"
+        );
+    }
+
+    /// The paused player quit: no player has its name now.
+    #[test]
+    fn a_player_that_quit_is_let_go() {
+        let bus = Fake::with(&[("a", Some(Status::Playing), true)]);
+        let infos = refs(&bus, &["a"]);
+        let PauseResult::Paused(mut paused) = pause(&bus, &infos) else {
+            panic!("nothing paused");
+        };
+        bus.players.borrow_mut().remove("a");
+        assert_eq!(resume(&bus, &paused), ResumeResult::Nothing);
+        assert!(!check(&bus, &mut paused));
+    }
+
+    /// The OS does not say who holds `a` while it plays. It may be another player now, so it gets
+    /// no pause, and the pause falls back to a mute unless another player paused.
+    #[test]
+    fn a_player_the_os_did_not_answer_for_is_not_paused() {
+        let bus = Fake::with(&[
+            ("a", Some(Status::Playing), true),
+            ("b", Some(Status::Playing), true),
+        ]);
+        let infos = refs(&bus, &["a", "b"]);
+        bus.players.borrow_mut().get_mut("a").unwrap().0 = Owner::NoAnswer;
+        assert_eq!(pause(&bus, &infos[0..1]), PauseResult::Unable);
+        let PauseResult::Paused(paused) = pause(&bus, &infos) else {
+            panic!("b was not paused");
+        };
+        assert_eq!(paused.players, [infos[1].clone()]);
+        assert_eq!(*bus.calls.borrow(), ["Pause b"]);
     }
 
     /// Media keys against a fake whose players have any `Can*` properties.
@@ -490,9 +596,9 @@ mod tests {
         }
 
         impl Players for Keys {
-            fn owner(&self, name: &str) -> Option<String> {
+            fn owner(&self, name: &str) -> Owner {
                 let taken = self.taken.iter().any(|t| t == name);
-                Some(if taken {
+                Owner::Is(if taken {
                     ":other".into()
                 } else {
                     format!(":{name}")

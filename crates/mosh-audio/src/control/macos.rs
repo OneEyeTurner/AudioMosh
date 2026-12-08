@@ -71,8 +71,8 @@ fn script(program: &str) -> Result<String, osa::RunError> {
 }
 
 impl Players for Scripts {
-    fn owner(&self, name: &str) -> Option<String> {
-        pid_of(name).map(|pid| pid.to_string())
+    fn owner(&self, name: &str) -> media::Owner {
+        pid_of(name).map_or(media::Owner::Gone, |pid| media::Owner::Is(pid.to_string()))
     }
 
     fn status(&self, name: &str) -> Option<Status> {

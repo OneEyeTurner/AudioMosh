@@ -15,7 +15,7 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::OwnedValue;
 
 use super::super::ControlError;
-use super::super::media::{Players, Status};
+use super::super::media::{Owner, Players, Status};
 use super::super::players::{PREFIX, PlayerInfo};
 
 pub(crate) const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -159,7 +159,9 @@ impl Bus for ZBus {
             .filter(|n| n.starts_with(PREFIX))
             .filter_map(|name| {
                 let bus_name = BusName::try_from(name).ok()?;
-                let owner = self.owner(name)?;
+                let Owner::Is(owner) = self.owner(name) else {
+                    return None;
+                };
                 let pid = self.dbus.get_connection_unix_process_id(bus_name).ok();
                 let root = self.proxy(name, ROOT);
                 let text = |p: &str| root.as_ref()?.get_property::<String>(p).ok();
@@ -176,10 +178,15 @@ impl Bus for ZBus {
 }
 
 impl Players for ZBus {
-    fn owner(&self, name: &str) -> Option<String> {
-        let bus_name = BusName::try_from(name).ok()?;
-        let owner = self.dbus.get_name_owner(bus_name).ok()?;
-        Some(owner.to_string())
+    fn owner(&self, name: &str) -> Owner {
+        let Ok(bus_name) = BusName::try_from(name) else {
+            return Owner::Gone;
+        };
+        match self.dbus.get_name_owner(bus_name) {
+            Ok(owner) => Owner::Is(owner.to_string()),
+            Err(zbus::fdo::Error::NameHasNoOwner(_)) => Owner::Gone,
+            Err(_) => Owner::NoAnswer,
+        }
     }
 
     fn status(&self, name: &str) -> Option<Status> {
@@ -416,7 +423,7 @@ mod tests {
             );
             assert_eq!(*status.lock().unwrap(), "Playing");
             assert_eq!(bus.status("org.mpris.MediaPlayer2.nobody"), None);
-            assert_eq!(bus.owner("org.mpris.MediaPlayer2.nobody"), None);
+            assert_eq!(bus.owner("org.mpris.MediaPlayer2.nobody"), Owner::Gone);
         }
     }
 }
