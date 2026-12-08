@@ -456,6 +456,18 @@ mod tests {
     }
 
     #[test]
+    fn the_last_stable_release_reads_the_rooms_and_resume_files_this_build_writes() {
+        let dir = Dir::new("downgrade");
+        let recent = dir.recent();
+        recent.remember(visit(1, NOW - 60_000), NOW);
+        recent.remember(visit(2, NOW), NOW);
+        recent.write_resume(&visit(2, NOW)).unwrap();
+        for name in ["rooms.json", "resume.json"] {
+            crate::files::downgrade_fixture(name, &std::fs::read(dir.path().join(name)).unwrap());
+        }
+    }
+
+    #[test]
     fn the_list_keeps_the_five_newest_rooms_of_the_last_day_once_each() {
         let mut list = Vec::new();
         for i in 0..7u8 {

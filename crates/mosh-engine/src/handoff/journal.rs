@@ -268,6 +268,32 @@ mod tests {
     }
 
     #[test]
+    fn the_last_stable_release_reads_the_journal_this_build_writes() {
+        let p = path("downgrade");
+        let entry = |id, muted| Entry { id, muted };
+        let file = File {
+            version: VERSION,
+            mutes: vec![
+                entry(
+                    u64::MAX - 1,
+                    Muted {
+                        apps: vec![
+                            AppMatch::Binary("spotify".into()),
+                            AppMatch::Name("Firefox".into()),
+                        ],
+                        ours: vec![41, 42],
+                        theirs: vec![43],
+                    },
+                ),
+                entry(7, muted("Game")),
+            ],
+        };
+        write(&p, &file).unwrap();
+        crate::downgrade::fixture("handoff.json", &std::fs::read(&p).unwrap());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
     fn live_entries_are_not_leftovers_until_orphaned_and_survive_a_restart() {
         let p = path("restart");
         let _ = std::fs::remove_file(&p);

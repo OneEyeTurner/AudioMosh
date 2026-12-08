@@ -36,6 +36,7 @@ The workflows refuse to build while the secret is missing or the public key is s
 6. Smoke-test the draft's files by hand if the change is risky. The apps cannot see a draft.
 7. Publish. Leave "Set as the latest release" on and "Set as a pre-release" off. Publishing is the moment friends get the update.
 8. Confirm the live manifest: `curl -sL https://github.com/OneEyeTurner/AudioMosh/releases/latest/download/latest.json | jq .version`
+9. Put the new tag in `downgrade/LAST_STABLE` and merge that through a PR. From then on, CI loads the files each build writes with that release's code (ARCHITECTURE.md, Persisted files). If the release renamed a loader, fix `downgrade/last-stable/` in the same PR.
 
 A tag with a hyphen, such as `v0.3.0-rc.1`, makes a draft prerelease. Publishing it reaches nobody, because the apps read only the latest release.
 

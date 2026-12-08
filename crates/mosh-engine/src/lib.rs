@@ -3,6 +3,8 @@
 
 mod addr;
 mod ctl;
+#[cfg(test)]
+mod downgrade;
 pub mod fetch;
 mod guest;
 pub mod handoff;

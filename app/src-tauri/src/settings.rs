@@ -491,6 +491,14 @@ mod tests {
     }
 
     #[test]
+    fn the_last_stable_release_reads_the_settings_this_build_writes() {
+        let d = dir("downgrade");
+        let path = d.0.join("settings.json");
+        write(&path, &full()).unwrap();
+        crate::files::downgrade_fixture("settings.json", &std::fs::read(&path).unwrap());
+    }
+
+    #[test]
     fn a_saved_file_reads_back_the_same() {
         let text = serde_json::to_string(&full()).unwrap();
         assert_eq!(parse(&text), Some(full()));

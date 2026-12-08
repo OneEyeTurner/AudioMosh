@@ -108,6 +108,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_last_stable_release_reads_the_identity_key_this_build_writes() {
+        // A fixed key, so the fixture stays put. A real one comes from SecretKey::generate.
+        let key = SecretKey::from_bytes(&[7; 32]);
+        crate::downgrade::fixture("identity.key", &key.to_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.key");
+        fs::write(&path, key.to_bytes()).unwrap();
+        assert_eq!(
+            load_or_create_identity(&path).unwrap().to_bytes(),
+            key.to_bytes()
+        );
+    }
+
+    #[test]
     fn identity_is_created_once_and_private() {
         let dir = std::env::temp_dir().join(format!("mosh-id-{}", rand::random::<u64>()));
         let path = dir.join("sub/key");

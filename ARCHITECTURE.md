@@ -423,6 +423,14 @@ Settings opens from the gear in the lobby and in the room header, as a modal `<d
 
 **Avatar.** `set_settings` takes the avatar as named options, which serde checks. `reset_settings` draws a new random alien, as a first run does (see Avatars).
 
+## Persisted files
+
+The app keeps these files, each beside `MOSH_IDENTITY` with the override: in the app config directory `settings.json` (`settings.rs`), `rooms.json` and `resume.json` (`recent.rs`), `known.json` (`invites.rs`), `handoff.json` (the mute journal, `mosh_engine::handoff`), `identity.key` (32 raw bytes, `mosh_engine::load_or_create_identity`) and `relaunch` (an empty marker), and in the local data directory `tools/tools.json` (`mosh_engine::tools`) with the programs it lists. The UI keeps a few keys in web storage.
+
+**Persisted formats only add fields.** An older build must read whatever a newer one left behind: a tester may go back to the last stable release, and an update can fail and leave the old app. Each loader reads JSON with unknown fields ignored, and `settings.json` field by field, so a new field is safe. A change must never rename or remove a field, change its type or meaning, add a variant to an enum an older build reads (`AppMatch`, `Theme` and the like), or raise a version an older build checks: the mute journal's `version` is 1, and an older build sets aside a journal with any other, leaving its mutes on. A new format goes in a new file. Web storage keys follow the same rule.
+
+**The check.** `downgrade/fixtures` holds each file as this build writes it, from fixed values. Each owner's test writes its file with the real writer and fails when the bytes differ; `MOSH_WRITE_FIXTURES=1` writes them again. `downgrade/check.sh`, a CI job, checks out the tag in `downgrade/LAST_STABLE` (now `v0.3.0`), adds the modules in `downgrade/last-stable/` to that release's own loaders as test modules, and loads each fixture there. A file must load without a corrupt notice or being set aside, and everything the old release writes back must equal the fixture. Only fields the fixture adds may be missing. After each release, `LAST_STABLE` moves to it (`docs/releasing.md`).
+
 ## Later
 
 Effects on the send path for queued tracks (pitch, EQ, reverb, speed; see Stage controls), playing a link while it downloads, WebM and Opus from sites (libopus is already linked; it needs a Matroska demuxer), mesh audio for large rooms.

@@ -821,6 +821,11 @@ mod tests {
     }
 
     #[test]
+    fn the_last_stable_release_reads_the_known_devices_this_build_writes() {
+        crate::files::downgrade_fixture("known.json", known_json(&[peer(1), peer(2)]).as_bytes());
+    }
+
+    #[test]
     fn known_devices_round_trip_and_junk_is_skipped() {
         let devices = vec![peer(1), peer(200)];
         assert_eq!(parse_known(&known_json(&devices)), devices);

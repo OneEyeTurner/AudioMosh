@@ -30,6 +30,7 @@ npm --prefix app run tauri dev
 
 - Keep `mosh-core` pure. If a rule needs the time, take `now_ms`. If it needs randomness, take the random value as an argument.
 - The audio output and capture callbacks never lock, allocate or block. Move data through SPSC rings.
+- Persisted formats only add fields: the last stable release must read every file a newer build writes. Never rename, remove or retype a field, add a variant to an enum it reads, or raise a version it checks. A changed file fails its fixture test; write it again with `MOSH_WRITE_FIXTURES=1`, then `downgrade/check.sh` must pass (ARCHITECTURE.md, Persisted files).
 - Parse everything a peer sends at the boundary, with the limits in `ARCHITECTURE.md`. Trust internal types after that.
 - The host never trusts the `member` byte of a datagram. It stamps the sender's real index from the connection.
 - Never log a room secret or a full ticket.

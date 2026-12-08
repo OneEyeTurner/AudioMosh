@@ -47,6 +47,28 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Checks `bytes`, a file this build writes, against `downgrade/fixtures/<name>`, which
+/// `downgrade/check.sh` loads with the last stable release's own code. A dev build may go back to
+/// stable, so whatever it writes must load there (ARCHITECTURE.md, Persisted files).
+/// `MOSH_WRITE_FIXTURES=1` writes the fixture instead; run `downgrade/check.sh` after.
+#[cfg(test)]
+pub fn downgrade_fixture(name: &str, bytes: &[u8]) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../downgrade/fixtures")
+        .join(name);
+    if std::env::var_os("MOSH_WRITE_FIXTURES").is_some_and(|v| v == "1") {
+        std::fs::write(&path, bytes).unwrap();
+        return;
+    }
+    let want = std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}. MOSH_WRITE_FIXTURES=1 writes it.", path.display()));
+    assert!(
+        bytes == want.as_slice(),
+        "this build writes {name} unlike downgrade/fixtures/{name}. Persisted formats only add \
+         fields. Write it again with MOSH_WRITE_FIXTURES=1, then run downgrade/check.sh."
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
