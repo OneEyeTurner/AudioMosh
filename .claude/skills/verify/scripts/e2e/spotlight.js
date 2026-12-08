@@ -38,12 +38,14 @@
     await wait("member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
-    // The guest's own queue on stage: the app's tone waits, and its first track is the one on stage.
-    for (let i = 0; i < 50 && !q("queue-current"); i++) await sleep(100);
+    // The guest's own queue on stage: the app's tone waits, and the guest's card lists the track on
+    // stage. The queue is the guest's own, so the app's panel lists only the app's tracks: none.
+    const card = () => q("source-1-255");
+    for (let i = 0; i < 50 && !card()?.classList.contains("stage"); i++) await sleep(100);
     // The app records the stage, so its card plays once the guest's first packets arrive.
     for (let i = 0; i < 30 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
-    const current = q("queue-current")?.closest("li")?.querySelector(".owner")?.textContent.trim();
-    await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " current=" + current + " note=" + q("queue-open-note")?.textContent.trim());
+    await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " card=" + card()?.querySelector(".label")?.textContent.trim() +
+      " on=" + !!card()?.classList.contains("stage") + " panel=" + document.querySelectorAll('[data-testid^="queue-entry-"]').length + " note=" + q("queue-note")?.textContent.trim());
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots h-turn
     const SPOT = '[data-testid="toast"][data-kind="spotlight"]';

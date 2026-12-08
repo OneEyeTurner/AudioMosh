@@ -351,9 +351,13 @@ PY
   check "A the narrow shots reach Your audio, which marks the share On stage, and In the room, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
   grep -q '^E2E SOLO width=[0-9]* note=You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\.$' "$log"
   check "A the stage card says Solo plays only the guest's tone" $? "$(grep '^E2E SOLO ' "$log")"
-  grep -q '^E2E MIX row=true$' "$log"; check "A Mix puts the guest's volume on its source in In the room" $? "$(grep '^E2E MIX' "$log")"
-  grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none$' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
+  grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in In the room, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
+  grep -q "^E2E QUEUE_CARD row=Queue, 1 track next=Next: a-track stage=false panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
+  check "A in Open mode the guest's queued track waits on its card, with no stage button, and not in the app's queue" $? "$(grep '^E2E QUEUE_CARD' "$log")"
+  grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none ' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
   check "A in Elected the host's vote moves the stage, and In the room names the mode" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
+  grep -q "^E2E ELECTED_OTHER .* row=none next=none stage=false panel=0 note=Queue mode plays friends' songs in turn\. Add files now and they wait for it\.$" "$log"
+  check "A Elected plays no queue: the guest's card shows none, and the app's queue lists only its own tracks" $? "$(grep '^E2E ELECTED_OTHER' "$log")"
   grep -q '^E2E ELECTED_ME .* bar=true barSong=none mine=On stage note=Not played back to you$' "$log"
   check "A Your audio marks the app's share On stage, and the stage bar leaves its label and song to Your audio" $? "$(grep '^E2E ELECTED_ME' "$log")"
   grep -q '^E2E QUEUE_OTHER owner=guest room=queue$' "$log"; check "A in Queue the guest's track takes the stage" $? "$(grep '^E2E QUEUE_OTHER' "$log")"
@@ -364,12 +368,20 @@ PY
 run_app_joins() {
   say "--- B: mosh hosts and publishes, app joins and records"
   local log=$OUT/b-app.log; : >"$log"
+  # A track each queues in Open mode. Neither takes the stage, so neither plays.
+  python3 - "$OUT/b-host-track.wav" "$OUT/b-my-track.wav" <<'PY'
+import sys, wave, numpy as np
+x = (0.5 * np.sin(2 * np.pi * 392 * np.arange(48000 * 10) / 48000) * 32767).astype("<i2")
+for path in sys.argv[1:]:
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
   launch_mosh none /dev/null "$OUT/b-host.fifo" "$OUT/b-host.err" \
-    host --name h --publish tone:440 --relays disabled --identity "$SECRET/b-host.key" --duration 60
+    host --name h --publish tone:440 --queue "$OUT/b-host-track.wav" --relays disabled --identity "$SECRET/b-host.key" --duration 60
   local host=$LAUNCHED
   wait_for 30 has_file "$SECRET/b.ticket"; check "B mosh host ready (ticket issued)" $?
   [ -s "$SECRET/b.ticket" ] || return
-  local t js; t=$(<"$SECRET/b.ticket"); js=$(cat "$E2E/lib.js" "$E2E/join.js")
+  local t js; t=$(<"$SECRET/b.ticket"); js=$(cat "$E2E/lib.js" "$E2E/join.js"); js=${js//__TRACK__/$OUT/b-my-track.wav}
   printf '%s' "${js//__TICKET__/$t}" >"$SECRET/b-script.js"; t=
   rec_start b
   launch_app "wav:$OUT/b-app.wav" "$SECRET/b-script.js" "$SECRET/b-app.key" "$OUT/b-app.fifo" "$OUT/b-app.err"
@@ -387,6 +399,8 @@ run_app_joins() {
   grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
   grep -q '^E2E MODE_REFUSED toasts=.*Only the host can do that\..* mode=open$' "$log"
   check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
+  grep -q '^E2E MY_QUEUE failed=0 mine=Your queue, 1 track|Next: b-my-track host=Queue, 1 track|Next: b-host-track panel=b-my-track$' "$log"
+  check "B in Open mode the app's queue lists only its own track, and the host's waits on the host's card" $? "$(grep '^E2E MY_QUEUE' "$log")"
   local st; st=$(grep '^E2E STATS' "$log")
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
   check "B app received packets, no underruns, one stream" $? "$st"
@@ -830,8 +844,8 @@ run_personal_queue() {
   sleep 0.5
   check "H app exit 0" "$rc" "exit $rc"
   check "H mosh join exit 0" "$prc" "exit $prc"
-  grep -q "^E2E TURN stage=1:255 state=playing current=guest note=Each friend's tracks play when they take the stage.$" "$log"
-  check "H the guest's own queue holds the stage and plays in the app, its first track marked On stage" $? "$(grep '^E2E TURN' "$log")"
+  grep -q "^E2E TURN stage=1:255 state=playing card=h-one on=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
+  check "H the guest's own queue holds the stage and plays in the app, its track on the guest's card, not in the app's queue" $? "$(grep '^E2E TURN' "$log")"
   grep -q "^E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with .* focus=false count=1$" "$log"
   check "H the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
   grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
