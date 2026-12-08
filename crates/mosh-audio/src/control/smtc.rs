@@ -219,6 +219,129 @@ mod tests {
         assert!(acts_on(Call::Pause, &[Some(Paused)]).is_empty());
     }
 
+    /// `impl Players for Smtc` in `control/windows.rs`, line for line, over fake sessions: one
+    /// AUMID's sessions are one player, `status` is `status_of`, `can` and `call` act on the
+    /// sessions `acts_on` picks. Every session allows every call and every call lands.
+    mod windows_glue {
+        use super::super::*;
+        use crate::control::media::{self, Players};
+        use crate::control::{ControlError, PauseResult, ResumeResult};
+        use std::cell::RefCell;
+
+        struct Sessions(RefCell<Vec<(String, Option<Status>)>>);
+
+        impl Sessions {
+            fn of(&self, name: &str) -> Vec<(usize, Option<Status>)> {
+                (self.0.borrow().iter().enumerate())
+                    .filter(|(_, (id, _))| id == name)
+                    .map(|(i, (_, s))| (i, *s))
+                    .collect()
+            }
+            fn state(&self, i: usize) -> Option<Status> {
+                self.0.borrow()[i].1
+            }
+        }
+
+        impl Players for Sessions {
+            fn owner(&self, name: &str) -> Option<String> {
+                (!self.of(name).is_empty()).then(|| name.to_owned())
+            }
+            fn status(&self, name: &str) -> Option<Status> {
+                let states: Vec<_> = self.of(name).into_iter().map(|(_, s)| s).collect();
+                status_of(&states)
+            }
+            fn can(&self, name: &str, property: &str) -> bool {
+                let Some(call) = Call::of_property(property) else {
+                    return false;
+                };
+                let states: Vec<_> = self.of(name).into_iter().map(|(_, s)| s).collect();
+                !acts_on(call, &states).is_empty()
+            }
+            fn call(&self, name: &str, method: &str) -> Result<(), ControlError> {
+                let call = Call::of_method(method).unwrap();
+                let sessions = self.of(name);
+                let states: Vec<_> = sessions.iter().map(|(_, s)| *s).collect();
+                for i in acts_on(call, &states) {
+                    let next = match call {
+                        Call::Pause => Status::Paused,
+                        // TryTogglePlayPauseAsync.
+                        Call::PlayPause if states[i] == Some(Status::Playing) => Status::Paused,
+                        _ => Status::Playing,
+                    };
+                    self.0.borrow_mut()[sessions[i].0].1 = Some(next);
+                }
+                Ok(())
+            }
+        }
+
+        const EDGE: &str = "MSEdge";
+
+        fn edge() -> [PlayerRef; 1] {
+            [PlayerRef {
+                name: EDGE.into(),
+                owner: EDGE.into(),
+            }]
+        }
+
+        /// The user paused tab 0 earlier and listens to tab 1. Someone else takes the stage, the
+        /// hand-off pauses tab 1, and the share comes back: tab 1 should play again, tab 0 stay.
+        #[test]
+        fn resume_plays_the_tab_the_hand_off_paused() {
+            let s = Sessions(RefCell::new(vec![
+                (EDGE.into(), Some(Status::Paused)),
+                (EDGE.into(), Some(Status::Playing)),
+            ]));
+            let PauseResult::Paused(paused) = media::pause(&s, &edge()) else {
+                panic!("not paused");
+            };
+            assert_eq!(s.state(1), Some(Status::Paused), "the hand-off paused tab 1");
+            assert_eq!(media::resume(&s, &paused), ResumeResult::Resumed);
+            assert_eq!(
+                (s.state(0), s.state(1)),
+                (Some(Status::Paused), Some(Status::Playing)),
+                "tab 0 is the user's pause, tab 1 the hand-off's"
+            );
+        }
+
+        /// The room hears tab 1; the user paused tab 0 earlier. The room presses Play/Pause to
+        /// pause, then again to play: the tab it paused should play again.
+        #[test]
+        fn the_rooms_second_play_pause_plays_the_tab_its_first_paused() {
+            use crate::control::{MediaAction, PressResult};
+            let s = Sessions(RefCell::new(vec![
+                (EDGE.into(), Some(Status::Paused)),
+                (EDGE.into(), Some(Status::Playing)),
+            ]));
+            let key = MediaAction::PlayPause;
+            assert_eq!(media::press(&s, &edge(), key).unwrap(), PressResult::Done);
+            assert_eq!(s.state(1), Some(Status::Paused), "the room paused tab 1");
+            assert_eq!(media::press(&s, &edge(), key).unwrap(), PressResult::Done);
+            assert_eq!(
+                (s.state(0), s.state(1)),
+                (Some(Status::Paused), Some(Status::Playing)),
+                "the room's Play started the tab the user paused"
+            );
+        }
+
+        /// Two tabs play. The hand-off pauses both, and its resume should play both again.
+        #[test]
+        fn resume_plays_every_tab_the_hand_off_paused() {
+            let s = Sessions(RefCell::new(vec![
+                (EDGE.into(), Some(Status::Playing)),
+                (EDGE.into(), Some(Status::Playing)),
+            ]));
+            let PauseResult::Paused(paused) = media::pause(&s, &edge()) else {
+                panic!("not paused");
+            };
+            assert_eq!(media::resume(&s, &paused), ResumeResult::Resumed);
+            assert_eq!(
+                (s.state(0), s.state(1)),
+                (Some(Status::Playing), Some(Status::Playing)),
+                "a tab the hand-off paused stays paused, and nothing holds it any more"
+            );
+        }
+    }
+
     #[test]
     fn calls_go_by_their_mpris_names() {
         for (method, property, call) in [
