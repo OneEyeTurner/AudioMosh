@@ -180,7 +180,7 @@ rec_card() {
 clip() {
   [ -n "$CI_MODE" ] || return 0
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 15 -video_size "$REC_SIZE" -i "$DISP" \
-    -t "$2" -vf "crop=320:290:0:100" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
+    -t "$2" -vf "crop=320:350:0:100" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
 }
 
 tone() { # tone <name> <wav> <hz>
