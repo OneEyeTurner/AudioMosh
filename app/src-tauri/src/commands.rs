@@ -312,6 +312,15 @@ pub struct AppInfoView {
     discord_presence: bool,
 }
 
+/// The OS the UI shows. A debug build takes another from `MOSH_E2E_OS`.
+fn os() -> &'static str {
+    #[cfg(debug_assertions)]
+    if let Some(os) = crate::e2e::os_override() {
+        return os;
+    }
+    std::env::consts::OS
+}
+
 #[tauri::command]
 pub async fn app_info() -> Res<AppInfoView> {
     let user = std::env::var("USER")
@@ -324,7 +333,7 @@ pub async fn app_info() -> Res<AppInfoView> {
         } else {
             "friend".into()
         },
-        os: std::env::consts::OS,
+        os: os(),
         discord_share: blocking(capture::discord_share_active).await?,
         handoff: handoff::support(),
         discord_presence: crate::presence::available(),
