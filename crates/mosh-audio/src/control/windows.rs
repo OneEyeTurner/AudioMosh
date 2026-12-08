@@ -35,7 +35,7 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFOR
 use windows::core::{GUID, IUnknown, Interface, Owned, PWSTR};
 
 use super::media::{self, Status};
-use super::mixer::{self, Mixer};
+use super::mixer::{self, Listing, Mixer};
 use super::smtc::{self, Call};
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
@@ -245,10 +245,12 @@ struct Entry {
     volume: ISimpleAudioVolume,
 }
 
-/// The app audio sessions of every active output device. System sounds and expired sessions are
-/// left out, and so is a session that cannot be read. A device that cannot be read fails the
-/// whole list, so an unmute never reports done while a device kept the app muted.
-fn audio_sessions() -> Result<Vec<Entry>, ControlError> {
+/// The app audio sessions of every active output device that can be read, and why the first one
+/// that cannot was left out. System sounds and expired sessions are left out, and so is a session
+/// that cannot be read. A device left out keeps its error, so an unmute still reaches the other
+/// devices but never reports done while that device may hold the app muted. It fails only when
+/// the devices cannot be listed.
+fn audio_sessions() -> Result<(Vec<Entry>, Option<ControlError>), ControlError> {
     // SAFETY: COM is initialized on this thread (`apartment`), and each method is called on an
     // interface it returned.
     unsafe {
@@ -262,17 +264,23 @@ fn audio_sessions() -> Result<Vec<Entry>, ControlError> {
             .GetCount()
             .map_err(backend("counting the output devices"))?;
         let mut out = Vec::new();
+        let mut unread = None;
         for d in 0..count {
-            let read = backend("reading an output device's sessions");
-            let device = devices.Item(d).map_err(&read)?;
-            let manager: IAudioSessionManager2 =
-                device.Activate(CLSCTX_ALL, None).map_err(&read)?;
-            let list = manager.GetSessionEnumerator().map_err(&read)?;
-            for i in 0..list.GetCount().map_err(&read)? {
-                out.extend(entry(&list, i));
+            let read = || -> windows::core::Result<Vec<Entry>> {
+                let manager: IAudioSessionManager2 = devices.Item(d)?.Activate(CLSCTX_ALL, None)?;
+                let list = manager.GetSessionEnumerator()?;
+                Ok((0..list.GetCount()?)
+                    .filter_map(|i| entry(&list, i))
+                    .collect())
+            };
+            match read() {
+                Ok(entries) => out.extend(entries),
+                Err(e) => {
+                    unread.get_or_insert(backend("reading an output device's sessions")(e));
+                }
             }
         }
-        Ok(out)
+        Ok((out, unread))
     }
 }
 
@@ -309,8 +317,8 @@ struct Audio {
 impl Mixer for Audio {
     /// One stream per audio session, named as the capture names its process. An app has one
     /// session per output device it plays on, and each is muted or not on its own.
-    fn streams(&self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
-        let entries = audio_sessions()?;
+    fn streams(&self) -> Listing {
+        let (entries, unread) = audio_sessions().unwrap_or_else(|e| (Vec::new(), Some(e)));
         let own = std::process::id();
         let mut paths = HashMap::new();
         let streams = entries
@@ -331,7 +339,7 @@ impl Mixer for Audio {
             })
             .collect();
         *self.entries.borrow_mut() = entries;
-        Ok(streams)
+        Listing { streams, unread }
     }
 
     fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
@@ -497,6 +505,7 @@ mod tests {
             let _com = apartment().unwrap();
             audio_sessions()
                 .unwrap()
+                .0
                 .iter()
                 .filter(|e| e.pid == pid)
                 .map(|e| e.id)
@@ -507,6 +516,7 @@ mod tests {
             let _com = apartment().unwrap();
             audio_sessions()
                 .unwrap()
+                .0
                 .iter()
                 .filter(|e| e.pid == pid)
                 .map(|e| e.muted)

@@ -23,7 +23,7 @@ use objc2_foundation::NSString;
 
 use super::apple;
 use super::media::{self, Players, Status};
-use super::mixer::{self, Mixer};
+use super::mixer::{self, Listing, Mixer};
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
     ResumeResult, Support, Target,
@@ -150,7 +150,7 @@ struct Taps {
 }
 
 impl Mixer for Taps {
-    fn streams(&self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
+    fn streams(&self) -> Listing {
         let taps = capture::macos::taps();
         let streams = taps
             .iter()
@@ -166,7 +166,10 @@ impl Mixer for Taps {
             })
             .collect();
         *self.listed.borrow_mut() = taps;
-        Ok(streams)
+        Listing {
+            streams,
+            unread: None,
+        }
     }
 
     fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
