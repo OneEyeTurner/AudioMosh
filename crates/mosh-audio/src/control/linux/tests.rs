@@ -1,0 +1,232 @@
+//! The stage hand-off's model driven against fake MPRIS players on a private bus: what happens to
+//! the shared player, and to another app's player, as the share's stage moves. The share's player
+//! matches by name here, as a paused player with no stream does: the bus has no PipeWire beside it.
+
+use std::sync::{Arc, Mutex};
+
+use mosh_core::handoff::{Action, Handoff, Outcome, Policy, Stage, Step, Support};
+
+use super::ProcFs;
+use super::mpris::{self, Bus, PATH, ZBus};
+use super::testbus::{daemon, on_thread};
+use crate::capture::AppMatch;
+use crate::control::players::{self, PlayerInfo};
+use crate::control::{PauseResult, Paused, PlayResult, ResumeResult};
+
+type Status = Arc<Mutex<&'static str>>;
+
+struct Root(&'static str);
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2")]
+impl Root {
+    #[zbus(property)]
+    fn identity(&self) -> String {
+        self.0.into()
+    }
+}
+
+struct Player(Status);
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+impl Player {
+    fn pause(&self) {
+        *self.0.lock().unwrap() = "Paused";
+    }
+    fn play(&self) {
+        *self.0.lock().unwrap() = "Playing";
+    }
+    #[zbus(property)]
+    fn playback_status(&self) -> String {
+        (*self.0.lock().unwrap()).into()
+    }
+    #[zbus(property)]
+    fn can_pause(&self) -> bool {
+        true
+    }
+    #[zbus(property)]
+    fn can_play(&self) -> bool {
+        true
+    }
+}
+
+/// A fake player on the bus at `address`, served until the connection drops.
+fn serve(
+    address: &str,
+    name: &str,
+    identity: &'static str,
+    status: &Status,
+) -> zbus::blocking::Connection {
+    zbus::blocking::connection::Builder::address(address)
+        .unwrap()
+        .name(format!("org.mpris.MediaPlayer2.{name}"))
+        .unwrap()
+        .serve_at(PATH, Root(identity))
+        .unwrap()
+        .serve_at(PATH, Player(status.clone()))
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+const PAUSE: Support = Support {
+    pause: true,
+    mute: false,
+};
+
+/// Runs what the model asks for at `now`, as the engine does, on the players of a Spotify share.
+struct Driver {
+    bus: ZBus,
+    ours: Vec<PlayerInfo>,
+    paused: Option<Paused>,
+}
+
+impl Driver {
+    /// The fake players run in this process, so AudioMosh's own pid here is one no process has.
+    fn new(address: &str) -> Driver {
+        let bus = ZBus::at(address).unwrap();
+        let all = bus.players().unwrap();
+        let wanted = [AppMatch::Name("Spotify".into())];
+        let ours: Vec<PlayerInfo> = players::for_apps(&all, &[], &wanted, &ProcFs, u32::MAX)
+            .into_iter()
+            .cloned()
+            .collect();
+        assert_eq!(ours.len(), 1, "{all:?}");
+        Driver {
+            bus,
+            ours,
+            paused: None,
+        }
+    }
+
+    fn drive(&mut self, h: &mut Handoff, now: u64) -> Vec<Action> {
+        let mut acted = Vec::new();
+        while let Step::Act(a) = h.next(now) {
+            let outcome = self.act(a);
+            h.outcome(outcome, now);
+            acted.push(a);
+        }
+        acted
+    }
+
+    fn act(&mut self, action: Action) -> Outcome {
+        let ours: Vec<&PlayerInfo> = self.ours.iter().collect();
+        match action {
+            Action::Pause => match mpris::pause(&self.bus, &ours) {
+                PauseResult::Paused(p) => {
+                    self.paused = Some(p);
+                    Outcome::Done
+                }
+                PauseResult::NotPlaying => Outcome::Nothing,
+                PauseResult::Unable => Outcome::Failed,
+            },
+            Action::Resume => match mpris::resume(&self.bus, self.paused.as_ref().unwrap()) {
+                ResumeResult::Resumed => Outcome::Done,
+                ResumeResult::Nothing => Outcome::Nothing,
+                ResumeResult::Failed(_) => Outcome::Failed,
+            },
+            Action::Check => {
+                let p = self.paused.as_mut().unwrap();
+                if mpris::check(&self.bus, p) {
+                    Outcome::Done
+                } else {
+                    Outcome::Nothing
+                }
+            }
+            Action::Play => match mpris::play(&self.bus, &ours) {
+                PlayResult::Played => Outcome::Done,
+                PlayResult::Nothing => Outcome::Nothing,
+                PlayResult::Unable => Outcome::Failed,
+            },
+            Action::Mute | Action::Unmute => Outcome::Failed,
+        }
+    }
+}
+
+/// Spotify is the share's player, VLC another app's. Both start as given.
+fn with_players(
+    spotify: &'static str,
+    vlc: &'static str,
+    test: impl FnOnce(&str, &Status, &Status) + Send + 'static,
+) {
+    let Some(daemon) = daemon() else {
+        return;
+    };
+    let address = daemon.address.clone();
+    on_thread(move || {
+        let (s, v) = (Arc::new(Mutex::new(spotify)), Arc::new(Mutex::new(vlc)));
+        let _spotify = serve(&address, "spotify", "Spotify", &s);
+        let _vlc = serve(&address, "vlc", "VLC media player", &v);
+        test(&address, &s, &v);
+    });
+    drop(daemon);
+}
+
+fn status(s: &Status) -> &'static str {
+    *s.lock().unwrap()
+}
+
+/// The owner's report: the user paused Spotify, then their share was picked. It plays now.
+#[test]
+fn a_share_picked_with_its_player_paused_by_the_user_plays_it() {
+    with_players("Paused", "Paused", |address, spotify, vlc| {
+        let mut d = Driver::new(address);
+        let mut h = Handoff::new(Policy::Pause, PAUSE, 0);
+        h.stage(Stage::Mine, 0);
+        h.stage(Stage::Other, 10_000);
+        assert_eq!(
+            d.drive(&mut h, 11_000),
+            [Action::Pause],
+            "not playing: nothing held"
+        );
+        assert_eq!(status(spotify), "Paused");
+        h.stage(Stage::Mine, 20_000);
+        assert!(
+            d.drive(&mut h, 20_500).is_empty(),
+            "the pick holds for a second first"
+        );
+        assert_eq!(d.drive(&mut h, 21_000), [Action::Play]);
+        assert_eq!(status(spotify), "Playing");
+        assert_eq!(status(vlc), "Paused", "another app's player is left alone");
+    });
+}
+
+#[test]
+fn a_share_picked_again_resumes_what_the_handoff_paused() {
+    with_players("Playing", "Paused", |address, spotify, vlc| {
+        let mut d = Driver::new(address);
+        let mut h = Handoff::new(Policy::Pause, PAUSE, 0);
+        h.stage(Stage::Mine, 0);
+        h.stage(Stage::Other, 10_000);
+        assert_eq!(d.drive(&mut h, 11_000), [Action::Pause]);
+        assert_eq!(status(spotify), "Paused");
+        assert_eq!(d.drive(&mut h, 13_000), [Action::Check]);
+        h.stage(Stage::Mine, 20_000);
+        assert_eq!(d.drive(&mut h, 20_250), [Action::Resume]);
+        assert_eq!(status(spotify), "Playing");
+        assert!(
+            d.drive(&mut h, 21_000).is_empty(),
+            "the resume was the play"
+        );
+        assert_eq!(status(vlc), "Paused");
+    });
+}
+
+#[test]
+fn a_pause_pressed_while_on_stage_stays_and_other_players_are_never_touched() {
+    with_players("Paused", "Playing", |address, spotify, vlc| {
+        let mut d = Driver::new(address);
+        let mut h = Handoff::new(Policy::Pause, PAUSE, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 5_000);
+        assert_eq!(d.drive(&mut h, 6_000), [Action::Play]);
+        assert_eq!(status(spotify), "Playing");
+        // The user pauses Spotify while the room hears it.
+        *spotify.lock().unwrap() = "Paused";
+        for t in [7_000, 30_000, 120_000] {
+            h.stage(Stage::Mine, t);
+            assert!(d.drive(&mut h, t).is_empty());
+        }
+        assert_eq!(status(spotify), "Paused");
+        assert_eq!(status(vlc), "Playing", "never paused by Spotify's hand-off");
+    });
+}

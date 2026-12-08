@@ -59,6 +59,15 @@ impl Control for Fake {
             }],
         }))
     }
+    fn play(&self, _: &Target) -> Result<PlayResult, ControlError> {
+        self.log("play");
+        let mut playing = self.playing.lock().unwrap();
+        if *playing {
+            return Ok(PlayResult::Nothing);
+        }
+        *playing = true;
+        Ok(PlayResult::Played)
+    }
     fn resume(&self, paused: &Paused) -> Result<ResumeResult, ControlError> {
         self.log("resume");
         let mut fails = self.resume_fails.lock().unwrap();
@@ -191,6 +200,37 @@ async fn pauses_while_another_member_holds_the_stage_and_resumes_after() {
     assert_eq!(calls.first(), Some(&"pause"));
     assert_eq!(calls.last(), Some(&"resume"));
     h.close().await;
+}
+
+async fn wait_for_call(fake: &Fake, call: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fake.calls().contains(&call) {
+        assert!(Instant::now() < deadline, "no {call}: {:?}", fake.calls());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_share_picked_with_its_player_paused_plays_it_once() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    // The user paused the player.
+    *fake.playing.lock().unwrap() = false;
+    let (h, mut events) = Handoff::start(ME, state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    take_stage(&tx, 0);
+    wait_for_call(&fake, "pause").await;
+    take_stage(&tx, 1);
+    wait_for_call(&fake, "play").await;
+    assert!(*fake.playing.lock().unwrap());
+    assert_eq!(fake.calls(), ["pause", "play"]);
+    // The user pauses it on stage: it stays paused.
+    *fake.playing.lock().unwrap() = false;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(fake.calls(), ["pause", "play"]);
+    assert!(events.try_recv().is_err(), "a play holds nothing");
+    h.close().await;
+    assert_eq!(fake.calls(), ["pause", "play"], "ending plays nothing");
 }
 
 #[tokio::test]

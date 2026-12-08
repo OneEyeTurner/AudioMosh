@@ -42,7 +42,8 @@
     <div class="explain" role="note" data-testid="handoff-explain">
       <p>
         While someone else is on stage, AudioMosh pauses the player of the app you share, or mutes the app, so its sound does not clash with
-        the stage. It comes back when your share is on stage again, and when you stop sharing or leave. Change this for each share below.
+        the stage. It comes back when your share is on stage again, and when you stop sharing or leave. When someone picks your app share for the
+        stage, a paused player starts too. Change this for each share below.
       </p>
       <button class="btn btn-sm" data-testid="handoff-explain-ok" onclick={() => store.dismissHandoffExplain()}>Got it</button>
     </div>
