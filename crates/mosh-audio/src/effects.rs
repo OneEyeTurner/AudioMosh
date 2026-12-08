@@ -211,6 +211,10 @@ impl Limiter {
         }
     }
 
+    fn reset(&mut self) {
+        (self.env, self.hold) = (0.0, 0);
+    }
+
     fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
         let peak = l.abs().max(r.abs());
         if peak >= self.env {
@@ -563,10 +567,6 @@ impl Chain {
         } else if self.reverb.is_none() {
             self.reverb = Some(Reverb::new());
         }
-        // The limiter forgets old peaks while nothing it shapes is on.
-        if !limits(fx) {
-            self.limiter = Limiter::new();
-        }
         self.fx = fx;
     }
 
@@ -595,6 +595,14 @@ impl Chain {
         // Both paths play the same moment of the track, and the new one fades in across the frame.
         if let Some(mut heard) = self.fading.take() {
             heard.render(&mut self.input, read, &mut self.scratch, &mut self.old);
+            // A resampler or a stretcher fading out into the track as it is can still raise a
+            // peak, so it is limited on its own: the fade is never louder than the track or the
+            // ceiling, and the frames after it pass the track through untouched.
+            if !limits(self.fx) && heard.way != Way::Direct {
+                for f in self.old.as_chunks_mut::<CHANNELS>().0 {
+                    (f[0], f[1]) = self.limiter.run(f[0], f[1]);
+                }
+            }
             let (frames, _) = out.as_chunks_mut::<CHANNELS>();
             let (old, _) = self.old.as_chunks::<CHANNELS>();
             for (i, (o, h)) in frames.iter_mut().zip(old).enumerate() {
@@ -633,6 +641,8 @@ impl Chain {
     /// Bass, reverb and the limiter, in place. Untouched with every effect off.
     fn shape(&mut self, out: &mut [f32]) {
         if !limits(self.fx) {
+            // The limiter forgets old peaks while nothing it shapes is on.
+            self.limiter.reset();
             return;
         }
         let (bass, mix) = (self.fx.bass_db > 0, f32::from(self.fx.reverb) / 100.0);
@@ -1248,10 +1258,8 @@ mod tests {
         assert!((secs - 1.24).abs() < 0.03, "{secs} s");
     }
 
-    #[test]
-    fn speed_and_pitch_never_pass_the_ceiling() {
-        // A loud chord with a click every 100 ms, mastered to peak at 0.98: a resampler's filter and a
-        // stretcher's phases both add peak level, and the limiter takes it back under the ceiling.
+    /// 2 s of a loud chord with a click every 100 ms, mastered to peak at 0.98.
+    fn loud() -> Vec<f32> {
         let chord = |t: f64| {
             let s: f64 = [220.0, 277.18, 329.63, 440.0]
                 .iter()
@@ -1268,6 +1276,14 @@ mod tests {
             .collect();
         let loudest = input.iter().fold(0f32, |m, s| m.max(s.abs()));
         input.iter_mut().for_each(|s| *s *= 0.98 / loudest);
+        input
+    }
+
+    #[test]
+    fn speed_and_pitch_never_pass_the_ceiling() {
+        // A resampler's filter and a stretcher's phases both add peak level, and the limiter takes
+        // it back under the ceiling.
+        let input = loud();
         for fx in [
             fx(125, 0, 0),
             fx(85, 0, 0),
@@ -1279,6 +1295,31 @@ mod tests {
             let out = run(&mut Chain::new(fx), &input);
             let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
             assert!(peak <= CEILING, "{fx:?}: peak {peak}");
+        }
+    }
+
+    #[test]
+    fn a_way_fading_out_is_never_louder_than_the_track() {
+        // A stretcher only a frame or two old can ring past the ceiling. Back to the track as it
+        // is, it is limited on its own as it fades out, so the fade never passes the track's own
+        // level, and the frames after it are the track untouched.
+        for (from, frames) in [(apart(50, 7), 2), (apart(100, -12), 1), (fx(195, 0, 0), 1)] {
+            let mut read = source(sine(440.0, 0.9));
+            let mut chain = Chain::new(Effects::NONE);
+            let mut frame = vec![0.0; FRAME_LEN];
+            for n in 0..150 {
+                let step = n % (frames + 3);
+                if step == 0 {
+                    chain.set(from);
+                } else if step == frames {
+                    chain.set(Effects::NONE);
+                }
+                assert!(chain.frame(&mut read, &mut frame));
+                if step == frames {
+                    let p = frame.iter().fold(0f32, |m, s| m.max(s.abs()));
+                    assert!(p <= 0.9 + 1e-4, "{from:?} for {frames}, frame {n}: {p}");
+                }
+            }
         }
     }
 
