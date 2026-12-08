@@ -499,7 +499,7 @@ run_app_volume() {
   grep -q ' followed=1' <<<"$r"; check "E the app's own output follows its volume, so the volume did change" $? "$(tail -n1 <<<"$r")"
   if command -v sox >/dev/null && [ -s "$OUT/e-join.wav" ]; then
     sox "$OUT/e-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
-      -t "E: what the friend heard, app volume 1.0, 0.5, 0.1, muted, 1.0" -o "$OUT/e-spec.png"
+      -t "E: what the friend heard, app volume 1.0, 0.5, 0.1, muted, 1.0" -o "$OUT/e-heard.png"
   fi
 }
 

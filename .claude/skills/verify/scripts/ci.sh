@@ -83,7 +83,7 @@ SHOTS=(
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
-  "E e-spec spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute"
+  "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
