@@ -19,6 +19,21 @@ export function productName(c: Channel): string {
   return c === "dev" ? "AudioMosh Dev" : "AudioMosh";
 }
 
+/** What AudioMosh Dev tells its testers once it stops updating: dev builds are a setting in
+ * AudioMosh now. `seen` is the notice's flag in localStorage. AudioMosh 0.3.0 and older have no
+ * such setting yet, so the notice says it arrives with the next update. */
+export const MOVED = {
+  title: "AudioMosh Dev is now a setting in AudioMosh.",
+  steps: "Install AudioMosh, then turn on Get dev builds in Settings, Updates. If you don't see it yet, it comes with AudioMosh's next update.",
+  stays: "This app no longer updates. Its settings and identity stay here and don't carry over to AudioMosh.",
+  seenKey: "mosh.devMovedSeen",
+} as const;
+
+/** Whether the move notice shows: only in AudioMosh Dev, until the tester closes it once. */
+export function showMoveNotice(moved: boolean, seen: string | null): boolean {
+  return moved && seen !== "1";
+}
+
 export type UpdatePhase =
   /** Nothing to show: no update found, or the user chose Later. */
   | { kind: "none" }

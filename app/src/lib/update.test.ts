@@ -22,11 +22,13 @@ import {
   later,
   mayCheck,
   megabytes,
+  MOVED,
   nextStep,
   percent,
   plainError,
   productName,
   progress,
+  showMoveNotice,
   start,
   upToDate,
   visible,
@@ -384,4 +386,18 @@ test("a marker that cannot be written does not stop the update", async () => {
     relaunch: async () => void log.push("relaunch"),
   });
   assert.deepEqual(log, ["install", "relaunch"]);
+});
+
+test("AudioMosh Dev shows the move notice once, and AudioMosh never does", () => {
+  assert.equal(showMoveNotice(true, null), true);
+  assert.equal(showMoveNotice(true, "1"), false);
+  assert.equal(showMoveNotice(false, null), false);
+  assert.equal(showMoveNotice(false, "1"), false);
+});
+
+test("the move notice says where dev builds went and what stays behind", () => {
+  assert.equal(MOVED.title, "AudioMosh Dev is now a setting in AudioMosh.");
+  assert.match(MOVED.steps, /^Install AudioMosh, then turn on Get dev builds/);
+  assert.match(MOVED.stays, /no longer updates/);
+  assert.match(MOVED.stays, /settings and identity stay here/);
 });

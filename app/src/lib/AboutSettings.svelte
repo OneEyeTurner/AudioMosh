@@ -10,7 +10,7 @@
   let resetBtn = $state<HTMLButtonElement>();
   let cancelBtn = $state<HTMLButtonElement>();
 
-  async function open(page: "releases" | "repo") {
+  async function open(page: "releases" | "latest" | "repo") {
     try {
       await api.openPage(page);
     } catch (e) {
@@ -43,7 +43,9 @@
   <dd class="num" data-testid="settings-version">{updater.version || "Unknown"}</dd>
   <dt>Channel</dt>
   <dd data-testid="settings-channel">
-    {#if updater.channel === "dev"}
+    {#if updater.moved}
+      Dev <span class="muted">· no longer updates: dev builds are now a setting in AudioMosh</span>
+    {:else if updater.channel === "dev"}
       Dev <span class="muted">· follows every change merged to main, and joins rooms only with other dev builds</span>
     {:else}
       Release <span class="muted">· follows published releases</span>
@@ -52,7 +54,7 @@
 </dl>
 
 <div class="actions">
-  <button type="button" class="btn btn-sm" data-testid="settings-releases" onclick={() => void open("releases")}>
+  <button type="button" class="btn btn-sm" data-testid="settings-releases" onclick={() => void open(updater.moved ? "latest" : "releases")}>
     <Icon name="external" size={14} />Releases
   </button>
   <button type="button" class="btn btn-sm" data-testid="settings-repo" onclick={() => void open("repo")}>

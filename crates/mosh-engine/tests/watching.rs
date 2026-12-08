@@ -5,6 +5,7 @@ mod common;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,8 +16,14 @@ use mosh_core::playing::Shown;
 use mosh_engine::Room;
 use mosh_engine::playing::{Announce, ArtRef, Found, PlayingError, Reader, Target, Watcher};
 
-/// A player that plays whatever the test says, with art as PNG bytes.
-struct Player(Mutex<Option<String>>);
+/// A player that plays, or holds paused, whatever the test says, with art as PNG bytes.
+struct Player(Mutex<Option<String>>, AtomicBool);
+
+impl Player {
+    fn new(title: &str) -> Player {
+        Player(Mutex::new(Some(title.into())), AtomicBool::new(false))
+    }
+}
 
 impl Reader for Player {
     fn read(&self, _: &Target) -> Result<Option<Found>, PlayingError> {
@@ -24,6 +31,7 @@ impl Reader for Player {
             title,
             artist: "The Artist".into(),
             art: Some(ArtRef::Bytes(png())),
+            paused: self.1.load(Ordering::SeqCst),
         }))
     }
     fn load_art(&self, art: &ArtRef) -> Result<Vec<u8>, PlayingError> {
@@ -65,7 +73,7 @@ async fn a_watched_player_shows_on_every_member_and_follows_the_track_and_the_sw
     let k = key(ann.me(), 1);
     wait_state(&bo, |s| s.is_published(k)).await;
 
-    let player = Arc::new(Player(Mutex::new(Some("First".into()))));
+    let player = Arc::new(Player::new("First"));
     let room = ann.clone();
     let announce: Announce = Arc::new(move |source, song| room.set_playing(source, song));
     let watcher = Watcher::new(player.clone(), announce);
@@ -80,6 +88,16 @@ async fn a_watched_player_shows_on_every_member_and_follows_the_track_and_the_sw
     }
     *player.0.lock().unwrap() = Some("Second".into());
     shows(&bo, |s| s.get(&k).is_some_and(|p| p.title == "Second")).await;
+    // Paused: every member sees the same song and art, marked paused. Play: it goes live again.
+    player.1.store(true, Ordering::SeqCst);
+    for room in [&host, &bo, &*ann] {
+        let shown = shows(room, |s| s.get(&k).is_some_and(|p| p.paused)).await;
+        assert_eq!(shown[&k].title, "Second");
+        assert!(shown[&k].art.is_some());
+    }
+    player.1.store(false, Ordering::SeqCst);
+    let shown = shows(&bo, |s| s.get(&k).is_some_and(|p| !p.paused)).await;
+    assert_eq!(shown[&k].title, "Second");
     // Off: the room shows nothing, and the player is no longer read.
     watcher.set_show(SourceId(1), false);
     shows(&bo, |s| !s.contains_key(&k)).await;
@@ -97,7 +115,7 @@ async fn a_session_closed_beside_its_watcher_still_says_goodbye() {
         .await
         .unwrap();
     wait_state(&host, |s| s.members.len() == 2).await;
-    let player = Arc::new(Player(Mutex::new(Some("First".into()))));
+    let player = Arc::new(Player::new("First"));
     let watcher = Watcher::new(player, session.announce_playing());
     let spotify = Target::Apps(vec![AppMatch::Binary("spotify".into())]);
     watcher.track(SourceId(1), spotify, true);

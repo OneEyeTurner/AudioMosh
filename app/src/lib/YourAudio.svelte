@@ -60,7 +60,12 @@
               <span class="label trunc"><bdi>{s.label}</bdi></span>
               {#if s.state === "live"}
                 <span class="state live"><i class="dot live"></i>Live</span>
-                {#if song}<span class="song muted trunc" data-testid={`my-song-${s.id}`}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>{/if}
+                {#if song}
+                  <span class="songline">
+                    <span class="song muted trunc" data-testid={`my-song-${s.id}`}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>
+                    {#if song.paused}<span class="chip chip-paused" data-testid={`my-paused-${s.id}`}>Paused</span>{/if}
+                  </span>
+                {/if}
               {:else}
                 <span class="state muted"><i class="dot"></i>Stopped: {s.reason || "ended"}</span>
               {/if}
@@ -117,7 +122,9 @@
   .label { font-weight: 600; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
   .state.live { color: var(--green-text); }
-  .song { font-size: 12px; }
+  .songline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .song { font-size: 12px; min-width: 0; }
+  .songline .chip { flex: none; }
   .showline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
   .showline input { accent-color: var(--accent-strong); width: 14px; height: 14px; margin: 0; flex: none; }
   .handoff { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }

@@ -16,10 +16,10 @@ Run it from the worktree you changed. The script takes the repo from the current
 
 ## What it proves
 
-- **A, the app hosts and shares.** The app window hosts, shares `tone:523` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 523 Hz within 0.6%.
+- **A, the app hosts and shares.** The app runs with `MOSH_E2E_MOVED=1`, so it first acts as AudioMosh Dev's last build: the lobby shows the move notice, Settings, Updates says where dev builds went and has no check button (`a-moved-settings`), and Got it closes the notice for good. Then the app window hosts, shares `tone:523` from the Share dialog, and `mosh join --listen solo:0:0 --output wav:` records it. Checks: share is `live`, the guest appears, the app sent packets, the recording holds 523 Hz within 0.6%.
 - **B, the app joins.** `mosh host --publish tone:440 --output none` hosts, the app joins from the lobby with `MOSH_E2E_OUTPUT=wav:`. Checks: the ticket field masks the ticket before the paste, the guest sees the mode buttons disabled with the reason, the host refuses the guest's `SetMode` with a toast and the mode stays Open, packets received, zero underruns, one stream, stage `playing`, a clean leave, the recording holds 440 Hz within 0.6%.
 - **C, the app queues a file.** The app hosts, queues a generated 660 Hz WAV three times through `enqueue_files` (the real dialog cannot be scripted), then switches to Queue mode. A folder and a missing file must come back as errors. `mosh join --queue <the WAV> --listen stage --output wav:` queues one track and records the stage. Checks: Skip is disabled until Queue mode, the queue panel marks the head on stage, the guest's track lands behind the host's next one (owners take turns), the host removes the guest's entry, Loop on the stage bar loops the head and Play again sets the next entry to ×3 (screenshots `c-repeat` and `c-again`), two Skip presses before the state comes back skip the looping track once, the stage plays, the queue source is hidden from "Your audio", the owner removes the two entries left and the keyboard focus lands on the queue heading, the recording holds 660 Hz within 0.6%. Then YouTube links, with no network: `tools_fixture` builds a folder that stands in for the yt-dlp and Deno releases on GitHub (yt-dlp's checksums signed with the engine's test key, a fake yt-dlp they list, a Deno zip and its checksum), and the debug-only `MOSH_E2E_TOOLS` points the app at it. Checks: the queue panel offers "Enable YouTube links" with the terms notice and the install commands closed, one click installs both through the real checksum and signature checks and moves focus to the paste box, Settings shows the versions, Update now finds both current, Remove deletes them from the app's folder and the button comes back.
-- **D, the app shows what's playing.** mpv, with the mpv-mpris plugin, plays two tagged FLAC tones, each beside a `cover.jpg`. The app hosts, picks mpv in the Share dialog and turns on **Show what's playing**, then puts the share on stage. `mosh join --listen stage --output none` joins and prints each song it hears. When the app shows the first song, the script sends mpv `playlist-next` over its IPC socket. Then the app turns the switch off in "Your audio". Checks: the switch starts off for mpv, which is not a known music player, and turns on; the stage card shows the title, the artist and 128 × 128 art from a `data:` URL; the stage bar names the share and the song; the stage follows the track change; turning the switch off clears the song; and `mosh join` prints both songs with their art, then `playing: nothing`. D needs mpv, mpv-mpris, ffmpeg, `pactl` and a session bus. A local run without them says `D: skipped`. CI requires them.
+- **D, the app shows what's playing.** mpv, with the mpv-mpris plugin, plays two tagged FLAC tones, each beside a `cover.jpg`. The app hosts, picks mpv in the Share dialog and turns on **Show what's playing**, then puts the share on stage. `mosh join --listen stage --output none` joins and prints each song it hears. When the app shows the first song, the script sends mpv `playlist-next` over its IPC socket. When it shows the second, the script pauses mpv, and once the app shows it paused, plays it again. Then the app turns the switch off in "Your audio". Checks: the switch starts off for mpv, which is not a known music player, and turns on; the stage card shows the title, the artist and 128 × 128 art from a `data:` URL; the stage bar names the share and the song; the stage follows the track change; paused, the stage card says Paused with the art dimmed, and the share's row in the room and "Your audio" keep the song marked Paused (`d-paused.png`); playing again shows the same song live; turning the switch off clears the song; and `mosh join` prints both songs with their art, the second once with `(paused)` and again without, then `playing: nothing`. D needs mpv, mpv-mpris, ffmpeg, `pactl` and a session bus. A local run without them says `D: skipped`. CI requires them.
 - **E, an app's own volume does not reach friends.** `pw-play` plays a tone app, `mosh-level-tone`, into the null sink, and `mosh host --publish app:mosh-level-tone` shares it. `mosh join --listen solo:0:0 --output wav:` records what a friend hears while `pw-cli set-param` sets the app's `Props` as a mixer slider does: `channelVolumes` 1.0, 0.5, 0.1, then `mute`, 3 s each, then 1.0 again for 5 s. Each step is set at its time counted from the player's start, and plays its own frequency (440 to 880 Hz), so `scripts/levels.py` finds it in a recording whatever the delay. `pw-record` records the null sink's monitor, the app's own output, which is what AudioMosh sent before it undid the app's volume. Checks: `pw-cli` set all five steps, the friend hears every unmuted step within 0.5 dB of the first and the first within 1 dB of the app at full volume, the muted one as silence, and the app's own output follows its volume, so the volume did change. `levels.py` draws `e-levels.png`, and `sox` draws `e-heard.png` when it is installed. E needs `pw-play`, `pw-record`, `pw-cli` and `pactl`. A local run without them says `E: skipped`. CI requires them.
 - Screenshots of the lobby and the room, one pair per direction, plus C's repeat steps (`c-repeat`, `c-again`) and YouTube links steps (`c-youtube`, `c-youtube-on`, `c-youtube-settings`), checked for more than 10 colors so a blank window fails.
 
@@ -63,13 +63,55 @@ Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.
 
 A file's URL is `base` plus its name. `pr` is null on `main`, and `before` is null until `main` has a gallery.
 
+## Show and tell
+
+Every PR that changes what a user sees or hears shows it in its body, in `## Show and tell`, right after `## Why`. That is the bar in `AGENTS.md` (Workflow), and `.github/pull_request_template.md` has the section. Two or three sentences say what is new and why. A fenced `show` block declares what proves it, one line each:
+
+````markdown
+```show
+b-bars: the stage card while mosh host plays 440 Hz: the bars stand at the tone's band
+c.gif: the whole queue journey, with the loop pressed on the stage bar
+mermaid: how a knock reaches the host
+```
+````
+
+- `<file>: <caption>` names a file of this PR's gallery: the journey's letter, dashed words, then `.png`, `.gif`, `.webp`, `.webm` or `.svg`, with `.png` when left out. Today the gallery makes `.png` and `.gif`: the lobby and room shots, each `SHOTS` entry, `<j>.gif`, `<j>-spec.png` and `<j>-wave.png`. The proof comment lists them all, and so does `proof.json`.
+- `mermaid: <caption>` declares a ```` ```mermaid ```` block in the same section, which GitHub draws itself. No file needed.
+- `none: <reason>` alone, for a refactor, CI or docs that nobody sees or hears.
+- The caption says what to look at, and for a chart its measured number, such as `440 Hz heard, purity 1.0`. Up to 12 lines.
+
+Pick the format by what it shows. This is how a PR body showed each one from a `raw.githubusercontent.com/.../proof/...` URL on 2026-12-08 (#85). GitHub links raw URLs directly, with no camo proxy, and raw serves each by its extension:
+
+| Format | Served as | In a PR body or comment | Use it for |
+|---|---|---|---|
+| `.png` | `image/png` | shows | a still of the exact screen, the default |
+| `.webp` | `image/webp` | shows, and an animated one moves | a short animation of one step, far smaller than a GIF |
+| `.gif` | `image/gif` | shows and moves | an animation where WebP will not do |
+| `.svg` | `image/svg+xml` | shows as an `<img>`; give it a width | a measured chart or a diagram |
+| `.webm` | `audio/webm` | does not play: `<video>` is stripped, `<img>` is broken, a bare URL is a link | a long recording, linked, with a `.webp` or `.gif` of it shown beside it |
+| `mermaid` | no file | GitHub draws it | a flow or state diagram, in a ```` ```mermaid ```` block of the section |
+
+The `show-and-tell` job of `.github/workflows/show-and-tell.yml` runs on every PR and on every edit of its body. It fails when the PR changes code under `app/src`, `app/src-tauri/src` or `crates/*/src` (not `*.test.ts` and not test folders) and the body declares nothing, and on any malformed `show` block. Its log says what to add. `.github/scripts/show-and-tell.cjs` parses the body as untrusted input: it never runs it or echoes it.
+
+**Adding a shot for your change.** The shot should show the exact screen of the change, scripted by a journey. In the journey's e2e script, bring the screen up, report a line such as `REPEAT_SHOWN`, and wait about 2.5 s. In `verify.sh`, add `wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat` at the matching point. In `ci.sh`, add a `SHOTS` line (`"C c-repeat <what it shows>"`). For behavior with no screen, point at the measured files, `<j>-spec.png` and `<j>-wave.png`, with `tone.py`'s numbers in the caption.
+
+**Pasting the images.** Once the proof comment is up, paste the declared files under the block, from the proof branch:
+
+```markdown
+| main `d9cff10` | this PR `d6a3f10` |
+|---|---|
+| <img src="https://raw.githubusercontent.com/OneEyeTurner/AudioMosh/proof/main/d9cff10/b-room.png" width="400"> | <img src="https://raw.githubusercontent.com/OneEyeTurner/AudioMosh/proof/pr-78/d6a3f10/b-bars.png" width="400"> |
+```
+
+The PR's folder is `pr-<N>/<short sha>/`, the comment's "all files" link. main's is the comment's before, `proof.json`'s `before`. Write a shot main lacks as new, with no before. Paste `raw.githubusercontent.com/<owner>/<repo>/proof/...` URLs (or github.com `raw` or `blob` URLs of the branch `proof`), so `publish` can find them. Each publish keeps the newest gallery of every open PR whole. Of older galleries, and after the merge, it keeps only the files a PR body links, up to 24 files and 16 MB per body, so pasted images outlive later pushes. Paste again only to show a newer gallery.
+
 ## Doctor
 
 `verify.sh doctor` checks tools, the X socket and the Discord guard. Run it first when a run fails before building.
 
 ## Driving the app yourself
 
-The debug hook, from `app/src-tauri/src/e2e.rs`: `MOSH_E2E_SCRIPT=<file>` runs a JavaScript file in the webview, `e2e_report` prints `E2E <line>` and `EXIT <code>` exits the app, `MOSH_E2E_OUTPUT` sets the output, `MOSH_IDENTITY` picks a key file so two instances run side by side (AudioMosh's yt-dlp and Deno then live in `<key>.tools`), `MOSH_E2E_TOOLS=<absolute dir>` replaces GitHub with a folder laid out as `tools_fixture` makes it and ignores any yt-dlp installed on the machine. Scripts are `scripts/e2e/lib.js` (helpers: `wait`, `click`, `type` by `data-testid`) plus `host.js` or `join.js`. To add a journey, write a new script and call it from `verify.sh` the same way. Use `data-testid` handles, never coordinates.
+The debug hook, from `app/src-tauri/src/e2e.rs`: `MOSH_E2E_SCRIPT=<file>` runs a JavaScript file in the webview, `e2e_report` prints `E2E <line>` and `EXIT <code>` exits the app, `MOSH_E2E_OUTPUT` sets the output, `MOSH_IDENTITY` picks a key file so two instances run side by side (AudioMosh's yt-dlp and Deno then live in `<key>.tools`), `MOSH_E2E_TOOLS=<absolute dir>` replaces GitHub with a folder laid out as `tools_fixture` makes it and ignores any yt-dlp installed on the machine. `MOSH_E2E_MOVED=1` makes `update_info` answer as AudioMosh Dev's last build, so the move notice shows. Scripts are `scripts/e2e/lib.js` (helpers: `wait`, `click`, `type` by `data-testid`) plus `host.js` or `join.js`. To add a journey, write a new script and call it from `verify.sh` the same way. Use `data-testid` handles, never coordinates.
 
 The script builds the app through the Tauri CLI (`npm --prefix app run tauri build -- --debug --no-bundle`), the way CI's `build-app` job does. The CLI builds the frontend and embeds `app/dist`, and it fails when an npm package and its Rust crate differ in minor version, such as `@tauri-apps/plugin-dialog` and `tauri-plugin-dialog`. A plain `cargo build` skips that check, and without `--features tauri/custom-protocol` it points the window at `localhost:1420`, so the lobby never appears.
 

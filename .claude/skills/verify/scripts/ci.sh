@@ -78,12 +78,14 @@ JOURNEYS=(
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
+  "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-youtube queue panel offering Enable YouTube links, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
+  "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
 )

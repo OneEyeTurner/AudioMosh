@@ -26,7 +26,7 @@ Install once by hand, then AudioMosh updates itself. It checks this repo's Relea
 - **Windows:** the installer shows a short progress window and starts AudioMosh again.
 - **macOS:** the app replaces itself in Applications. Run it from Applications, not from the mounted dmg. macOS may ask for the audio capture permission again after an update.
 
-Testers can install **AudioMosh Dev** from the [`dev` prerelease](https://github.com/OneEyeTurner/AudioMosh/releases/tag/dev). It follows `main`, installs beside AudioMosh, updates itself every 5 minutes, and joins rooms only with other dev builds once `main` changes the protocol.
+Dev builds of `main` are becoming a setting in AudioMosh: **Get dev builds** in Settings, Updates. **AudioMosh Dev**, the separate app testers used until now, no longer updates. If you have it, install AudioMosh.
 
 A tagged build lands in a draft release. Once the owner publishes it, installed apps offer the update and new friends download the file for their OS from the Releases page. The steps are in `docs/releasing.md`.
 

@@ -12,6 +12,8 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 interface UpdateInfo {
   channel: u.Channel;
   blocker: string | null;
+  /** AudioMosh Dev, whose testers move to AudioMosh. */
+  moved: boolean;
 }
 
 /** Checks GitHub Releases for a newer AudioMosh and installs it when the user asks. A failed
@@ -21,6 +23,8 @@ class Updater {
   /** The running version, shown in the lobby so a tester can see an update land. */
   version = $state("");
   channel = $state<u.Channel>("prod");
+  /** This is AudioMosh Dev, which no longer updates. See `u.MOVED`. */
+  moved = $state(false);
   #update: Update | null = null;
   /** The held update once its download is verified, so a check that finds it again does not
    * download it again. */
@@ -50,6 +54,7 @@ class Updater {
         return;
       }
       this.channel = info.channel;
+      this.moved = info.moved === true;
       this.state = u.allow(this.state, info.blocker);
       if (info.blocker) {
         console.info(`Update check skipped: ${info.blocker}.`);

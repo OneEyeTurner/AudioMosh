@@ -8,6 +8,8 @@
 //! - `MOSH_E2E_TOOLS=<dir>`: "Enable YouTube links" installs from this folder, laid out as
 //!   `mosh_engine::tools::Source::Dir` describes, instead of GitHub, and fetches ignore any
 //!   yt-dlp the user installed. The proof journey installs fakes this way without the network.
+//! - `MOSH_E2E_MOVED=1`: `update_info` answers as AudioMosh Dev's last build does, so the proof
+//!   journey shows its move notice in an app with AudioMosh's identifier.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -43,6 +45,11 @@ pub fn e2e_report(app: AppHandle, line: String) {
     if let Some(code) = line.strip_prefix("EXIT ") {
         app.exit(code.trim().parse().unwrap_or(1));
     }
+}
+
+/// `MOSH_E2E_MOVED=1`: act as AudioMosh Dev's last build in the UI.
+pub fn moved() -> bool {
+    std::env::var_os("MOSH_E2E_MOVED").is_some_and(|v| v == "1")
 }
 
 /// `MOSH_E2E_OUTPUT`, when set. Any value but `none` or `wav:<path>` is an error, so a typo never

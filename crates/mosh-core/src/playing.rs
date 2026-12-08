@@ -1,4 +1,5 @@
-//! What a shared player is playing, as the room sees it: a title, an artist and small album art.
+//! What a shared player is playing, as the room sees it: a title, an artist, small album art, and
+//! whether the player holds the song paused.
 //!
 //! The sharer reads it from its own player, cleans the text with `wire::clean_text` and
 //! re-encodes the art. Every receiver checks [`check`] at the wire boundary, so nothing here is
@@ -32,6 +33,10 @@ pub struct Playing {
     /// Empty when the player names no artist, else text that passes [`shows_text`].
     pub artist: String,
     pub art: Option<Art>,
+    /// The player holds this song paused, or has it selected and not playing. The room shows it,
+    /// marked paused. Postcard reads a `bool` from one byte that must be 0 or 1, so any other byte
+    /// fails the frame at decode.
+    pub paused: bool,
 }
 
 /// A JPEG of at most [`MAX_ART_SIDE`] pixels a side and [`MAX_ART_BYTES`] bytes.
@@ -166,8 +171,9 @@ fn scan_end(b: &[u8], mut at: usize) -> Option<usize> {
 pub type Shown = BTreeMap<StreamKey, Arc<Playing>>;
 
 /// The host's record of what each share plays. A share changes what it shows at most once per
-/// [`MIN_GAP_MS`]. An update that comes sooner waits, and a newer one replaces it, so the last
-/// word always lands, at most 2 s late. Pure: time is `now_ms`, the host's monotonic clock.
+/// [`MIN_GAP_MS`], and a flip between paused and playing is a change like any other. An update
+/// that comes sooner waits, and a newer one replaces it, so the last word always lands, at most
+/// 2 s late. Pure: time is `now_ms`, the host's monotonic clock.
 #[derive(Debug, Default)]
 pub struct Board {
     shown: Shown,
@@ -279,6 +285,14 @@ mod tests {
             title: title.into(),
             artist: "Artist".into(),
             art: None,
+            paused: false,
+        }
+    }
+
+    fn paused(title: &str) -> Playing {
+        Playing {
+            paused: true,
+            ..playing(title)
         }
     }
 
@@ -555,6 +569,31 @@ mod tests {
         assert!(!b.tick(5_000), "the held update was dropped");
         assert_eq!(titles(&b), [(0, "a")]);
         assert!(!b.offer(key(1, 1), None, 0), "clearing nothing");
+    }
+
+    #[test]
+    fn pausing_and_playing_again_are_changes_the_limit_paces() {
+        let mut b = Board::default();
+        let k = key(1, 0);
+        assert!(b.offer(k, Some(paused("a")), 0));
+        assert!(b.shown()[&k].paused);
+        assert!(!b.offer(k, Some(paused("a")), 100), "still paused");
+        // Play, pause and play again within the gap: only the last word lands, after the gap.
+        assert!(!b.offer(k, Some(playing("a")), 500));
+        assert!(!b.offer(k, Some(paused("a")), 900));
+        assert!(!b.offer(k, Some(playing("a")), 1_200));
+        assert!(b.shown()[&k].paused, "held, not shown");
+        assert!(!b.tick(1_999));
+        assert!(b.tick(2_000));
+        assert_eq!(titles(&b), [(0, "a")]);
+        assert!(!b.shown()[&k].paused);
+        // Pausing again within the gap of that flip waits too, and an update back to what shows
+        // drops it.
+        assert!(!b.offer(k, Some(paused("a")), 2_500));
+        assert!(!b.offer(k, Some(playing("a")), 2_600));
+        assert!(!b.tick(10_000));
+        assert!(!b.shown()[&k].paused);
+        assert!(b.offer(k, Some(paused("a")), 10_000), "the gap is over");
     }
 
     #[test]
