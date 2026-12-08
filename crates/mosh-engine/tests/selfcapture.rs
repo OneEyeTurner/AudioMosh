@@ -86,5 +86,6 @@ fn info_for(label: &str) -> mosh_core::room::SourceInfo {
     mosh_core::room::SourceInfo {
         label: label.into(),
         kind: mosh_core::room::SourceKind::System,
+        remote: Default::default(),
     }
 }

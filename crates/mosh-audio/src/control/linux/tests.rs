@@ -1,17 +1,19 @@
 //! The stage hand-off's model driven against fake MPRIS players on a private bus: what happens to
 //! the shared player, and to another app's player, as the share's stage moves. The share's player
 //! matches by name here, as a paused player with no stream does: the bus has no PipeWire beside it.
+//! The room's media keys run through the same model and land on the same player.
 
 use std::sync::{Arc, Mutex};
 
 use mosh_core::handoff::{Action, Handoff, Outcome, Policy, Stage, Step, Support};
+use mosh_core::remote::MediaAction;
 
 use super::ProcFs;
 use super::mpris::{self, Bus, PATH, ZBus};
 use super::testbus::{daemon, on_thread};
 use crate::capture::AppMatch;
 use crate::control::players::{self, PlayerInfo};
-use crate::control::{PauseResult, Paused, PlayResult, ResumeResult};
+use crate::control::{PauseResult, Paused, PlayResult, PressResult, ResumeResult};
 
 type Status = Arc<Mutex<&'static str>>;
 
@@ -34,6 +36,10 @@ impl Player {
     }
     fn play(&self) {
         *self.0.lock().unwrap() = "Playing";
+    }
+    fn play_pause(&self) {
+        let mut s = self.0.lock().unwrap();
+        *s = if *s == "Playing" { "Paused" } else { "Playing" };
     }
     #[zbus(property)]
     fn playback_status(&self) -> String {
@@ -145,6 +151,14 @@ impl Driver {
                     PlayResult::Unable => Outcome::Failed,
                 }
             }
+            // The engine presses the players a pick may play.
+            Action::Press(key) => {
+                match mpris::press(&self.bus, &self.to_play.iter().collect::<Vec<_>>(), key) {
+                    Ok(PressResult::Done) => Outcome::Done,
+                    Ok(PressResult::NoPlayer) => Outcome::Nothing,
+                    Ok(PressResult::Refused) | Err(_) => Outcome::Failed,
+                }
+            }
             Action::Mute | Action::Unmute => Outcome::Failed,
         }
     }
@@ -236,5 +250,29 @@ fn a_pause_pressed_while_on_stage_stays_and_other_players_are_never_touched() {
         }
         assert_eq!(status(spotify), "Paused");
         assert_eq!(status(vlc), "Playing", "never paused by Spotify's hand-off");
+    });
+}
+
+/// The room pauses the share it just picked before the pick's play runs: the play does not undo
+/// the room's pause, and the key never reaches another app's player.
+#[test]
+fn a_play_pause_the_room_pressed_before_the_pick_played_stays() {
+    with_players("Playing", "Paused", |address, spotify, vlc| {
+        let mut d = Driver::new(address);
+        let mut h = Handoff::new(Policy::Pause, PAUSE, 0);
+        h.stage(Stage::Empty, 0);
+        h.stage(Stage::Mine, 5_000);
+        let run = h.press(MediaAction::PlayPause).expect("on stage");
+        let outcome = d.act(run);
+        h.outcome(outcome, 5_100);
+        assert_eq!(outcome, Outcome::Done);
+        assert_eq!(status(spotify), "Paused");
+        assert!(
+            d.drive(&mut h, 6_000).is_empty(),
+            "no play after the room's pause"
+        );
+        assert!(d.drive(&mut h, 60_000).is_empty());
+        assert_eq!(status(spotify), "Paused");
+        assert_eq!(status(vlc), "Paused", "another app's player is left alone");
     });
 }

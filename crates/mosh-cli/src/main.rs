@@ -10,15 +10,17 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use args::{Cli, Cmd, Common, QueueItem};
+use args::{Cli, Cmd, Common, QueueItem, parse_key};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
 use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::love::{self, Play};
+use mosh_core::remote::Remote;
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
+use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
 use mosh_engine::{
     Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
@@ -261,6 +263,10 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 .take(mosh_core::wire::MAX_LABEL_CHARS)
                 .collect(),
             kind: p.kind(),
+            remote: Remote {
+                can: Default::default(),
+                guests: c.let_room_press,
+            },
         };
         if let Err(e) = session.publish(SourceId(i as u8), info, input).await {
             // Leave with a Bye, so the host does not keep this member until the idle timeout.
@@ -268,18 +274,38 @@ async fn run(room: Room, c: Common) -> Result<()> {
             return Err(e);
         }
     }
+    let targets: Vec<(SourceId, Target)> = c
+        .publish
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| Some((SourceId(i as u8), Target::of(p.target().as_ref()?)?)))
+        .collect();
     let watcher = Watcher::new(Arc::new(playing::System), session.announce_playing());
     if c.show_playing {
-        let targets = c
-            .publish
-            .iter()
-            .map(|p| p.target().as_ref().and_then(Target::of));
-        for (i, target) in targets.enumerate() {
-            if let Some(target) = target {
-                watcher.track(SourceId(i as u8), target, true);
-            }
+        for (source, target) in &targets {
+            watcher.track(*source, target.clone(), true);
         }
     }
+    // The room's presses on each share's player. The CLI leaves the player alone when the stage
+    // moves on, so the hand-off runs only for the keys.
+    let (keys, _) = Handoff::start(
+        session.room().me(),
+        session.room().state(),
+        Arc::new(handoff::System),
+        Journal::in_memory(),
+    );
+    let keys = Arc::new(keys.with_announce(session.announce_can()));
+    for (source, target) in targets {
+        keys.track(source, target, Policy::Off);
+    }
+    if let Some(presses) = session.take_presses() {
+        tokio::spawn(handoff::serve(presses, keys.clone()));
+    }
+    let mut lines = if c.keys_from_stdin {
+        stdin_lines()
+    } else {
+        tokio::sync::mpsc::channel(1).1
+    };
 
     let mut stop = std::pin::pin!(stop_signal());
     if c.queue.iter().any(|q| matches!(q, QueueItem::Link(_))) {
@@ -299,12 +325,14 @@ async fn run(room: Room, c: Common) -> Result<()> {
         r = queue_all => r,
         () = &mut stop => {
             watcher.close();
+            keys.close().await;
             session.close().await;
             return Ok(());
         }
     };
     if let Err(e) = queued {
         watcher.close();
+        keys.close().await;
         session.close().await;
         return Err(e);
     }
@@ -359,6 +387,9 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 Some(RoomEvent::Kicked) => { outcome = Err(anyhow::anyhow!("kicked from the room")); break }
                 Some(RoomEvent::Ended) => { outcome = Err(anyhow::anyhow!("the host ended the room")); break }
                 Some(RoomEvent::Disconnected(why)) => { outcome = Err(anyhow::anyhow!("disconnected: {why}")); break }
+                Some(RoomEvent::Pressed { key, action, result }) => {
+                    eprintln!("pressed {action:?} on {}:{}: {result:?}", key.member.0, key.source.0);
+                }
                 None => break,
             },
             r = state.changed() => {
@@ -375,6 +406,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
                 }
                 if c.love { love_new_play(session.room(), &mut loved) }
             }
+            Some(line) = lines.recv() => press(session.room(), &line),
             r = songs.changed() => {
                 if r.is_err() { break }
                 let lines = describe_songs(&songs.borrow_and_update());
@@ -384,6 +416,7 @@ async fn run(room: Room, c: Common) -> Result<()> {
         }
     }
     watcher.close();
+    keys.close().await;
     eprintln!("leaving: {:?}", session.stats());
     session.close().await;
     outcome
@@ -402,6 +435,37 @@ fn love_new_play(room: &Room, last: &mut Option<Play>) {
         room.love(play);
         eprintln!("loved the song on stage");
     }
+}
+
+/// Presses the key on `line` on the share on stage. The answer comes back as
+/// [`RoomEvent::Pressed`].
+fn press(room: &Room, line: &str) {
+    let action = match parse_key(line) {
+        Ok(a) => a,
+        Err(e) => return eprintln!("{e}"),
+    };
+    let stage = room.state().borrow().stage;
+    let Some(key) = stage else {
+        return eprintln!("nothing is on stage to press {action:?} on");
+    };
+    if let Err(e) = room.press(key, action) {
+        eprintln!("could not press {action:?}: {e}");
+    }
+}
+
+/// Lines from stdin, read on a plain thread: a read on tokio's stdin blocks the runtime's exit
+/// until the next line comes.
+fn stdin_lines() -> tokio::sync::mpsc::Receiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { return };
+            if tx.blocking_send(line).is_err() {
+                return;
+            }
+        }
+    });
+    rx
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.

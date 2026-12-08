@@ -9,6 +9,7 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
 use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
 use mosh_engine::fetch::MediaUrl;
@@ -82,6 +83,15 @@ pub struct Common {
     /// and art. Off by default.
     #[arg(long)]
     pub show_playing: bool,
+    /// Let every member press Next, Previous and Play/Pause on the player of each `app:` and
+    /// `everything` share. The host and this member always can. Off by default.
+    #[arg(long)]
+    pub let_room_press: bool,
+    /// Read keys from stdin, one per line: next, previous or play-pause. Each presses that key on
+    /// the share on stage, and the room's answer goes to stderr. With `join -`, the ticket's line
+    /// comes first.
+    #[arg(long)]
+    pub keys_from_stdin: bool,
     /// Favorite each song that goes on stage, once, so the host tells its owner. Saves nothing.
     #[arg(long)]
     pub love: bool,
@@ -258,6 +268,16 @@ pub fn parse_listen(s: &str) -> Result<Listen> {
     })
 }
 
+/// A key from `--keys-from-stdin`: next, previous or play-pause.
+pub fn parse_key(s: &str) -> Result<MediaAction> {
+    Ok(match s.trim() {
+        "next" => MediaAction::Next,
+        "previous" => MediaAction::Previous,
+        "play-pause" => MediaAction::PlayPause,
+        _ => bail!("a key is next, previous or play-pause"),
+    })
+}
+
 pub fn parse_output(s: &str) -> Result<OutputSpec> {
     Ok(match s.split_once(':') {
         None if s == "device" => OutputSpec::Device(None),
@@ -284,6 +304,16 @@ mod tests {
         assert_eq!(url.redacted(), "https://example.com/a.mp3");
         for bad in ["file:///etc/passwd", "ftp://example.com/a.mp3", "https://"] {
             assert!(parse_queue(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn keys() {
+        assert_eq!(parse_key("next").unwrap(), MediaAction::Next);
+        assert_eq!(parse_key(" previous\n").unwrap(), MediaAction::Previous);
+        assert_eq!(parse_key("play-pause").unwrap(), MediaAction::PlayPause);
+        for bad in ["", "Next", "stop", "next next"] {
+            assert!(parse_key(bad).is_err(), "{bad}");
         }
     }
 

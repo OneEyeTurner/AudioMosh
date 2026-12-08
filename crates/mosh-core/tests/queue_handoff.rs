@@ -44,6 +44,7 @@ fn publish(id: SourceId) -> Intent {
         SourceInfo {
             label: label.into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         },
     )
 }

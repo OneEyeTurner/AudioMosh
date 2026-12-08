@@ -4,9 +4,11 @@
 //! the host accepts from this member right now, or a local setting that changes what this member
 //! hears. Live audio plays as it is captured, so nothing can retime it. A queued track is decoded
 //! from a file on its owner's machine, so later speed, pitch and effects controls belong to queued
-//! tracks only: they add a flag here and a control in the bar.
+//! tracks only: they add a flag here and a control in the bar. A live share's own player can skip
+//! and pause, so Next, Previous and Play/Pause go to live shares only (see `remote`).
 
 use crate::ids::{MemberIdx, SourceId, StreamKey};
+use crate::remote::{MediaAction, may_press};
 use crate::room::{Mode, RoomState};
 
 /// What kind of stream is on stage.
@@ -46,6 +48,12 @@ pub struct StageControls {
     /// The host accepts `Intent::SetEffects` for the entry on stage from this member: the same
     /// members as `repeat`.
     pub effects: bool,
+    /// The host forwards this member's press of Next, Previous or Play/Pause to the sharer
+    /// (`remote::may_press`): a live share whose player can do it, pressed by the sharer, the
+    /// host, or a guest the sharer lets in.
+    pub next: bool,
+    pub previous: bool,
+    pub play_pause: bool,
 }
 
 /// The controls `me` may use on the stage. `None` when nothing is on stage or `me` is not in the
@@ -84,6 +92,9 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
         // The entry's owner is the stage stream's member.
         repeat: entry.is_some() && (role == Role::Owner || me == state.host),
         effects: entry.is_some() && (role == Role::Owner || me == state.host),
+        next: may_press(state, me, key, MediaAction::Next).is_ok(),
+        previous: may_press(state, me, key, MediaAction::Previous).is_ok(),
+        play_pause: may_press(state, me, key, MediaAction::PlayPause).is_ok(),
     })
 }
 
@@ -91,8 +102,9 @@ pub fn stage_controls(state: &RoomState, me: MemberIdx) -> Option<StageControls>
 mod tests {
     use super::*;
     use crate::ids::{PeerAddr, PeerId};
+    use crate::remote::{Can, Desk, Remote};
     use crate::room::{
-        Effects, Intent, ModeKind, Repeat, SourceInfo, SourceKind, apply, join, leave, tick,
+        Effects, Intent, ModeKind, Repeat, SourceInfo, SourceKind, apply, away, join, leave, tick,
     };
     use proptest::prelude::*;
 
@@ -111,6 +123,7 @@ mod tests {
         let info = SourceInfo {
             label: "x".into(),
             kind,
+            remote: Default::default(),
         };
         go(s, who, Intent::Publish(SourceId(src), info));
     }
@@ -168,11 +181,68 @@ mod tests {
                 volume: true,
                 repeat: false,
                 effects: false,
+                next: false,
+                previous: false,
+                play_pause: false,
             }
         );
         let mine = controls(&s, 1);
         assert_eq!((mine.role, mine.volume), (Role::Owner, false));
         assert_eq!(controls(&s, 0).role, Role::Host);
+    }
+
+    #[test]
+    fn media_keys_follow_the_player_and_the_sharers_consent() {
+        let mut s = room();
+        let can = Can {
+            next: true,
+            previous: false,
+            play_pause: true,
+        };
+        let publish_with = |s: &mut RoomState, guests: bool| {
+            let info = SourceInfo {
+                label: "Spotify".into(),
+                kind: SourceKind::Apps,
+                remote: Remote { can, guests },
+            };
+            go(s, 1, Intent::Publish(SourceId(0), info));
+        };
+        publish_with(&mut s, false);
+        let keys = |c: StageControls| (c.next, c.previous, c.play_pause);
+        assert_eq!(
+            keys(controls(&s, 0)),
+            (true, false, true),
+            "the host always"
+        );
+        assert_eq!(
+            keys(controls(&s, 1)),
+            (true, false, true),
+            "the sharer always"
+        );
+        assert_eq!(
+            keys(controls(&s, 2)),
+            (false, false, false),
+            "a guest not yet"
+        );
+        publish_with(&mut s, true);
+        assert_eq!(keys(controls(&s, 2)), (true, false, true), "a guest let in");
+        // A queued track has no player to press.
+        go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
+        enqueue(&mut s, 1);
+        let mut info = SourceInfo {
+            label: "song".into(),
+            kind: SourceKind::File,
+            remote: Remote { can, guests: true },
+        };
+        go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info.clone()));
+        assert_eq!(keys(controls(&s, 2)), (false, false, false));
+        info.kind = SourceKind::Apps;
+        go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info));
+        assert_eq!(
+            keys(controls(&s, 0)),
+            (false, false, false),
+            "whatever it claims"
+        );
     }
 
     #[test]
@@ -232,6 +302,7 @@ mod tests {
     enum Op {
         Join(u8),
         Leave(u8),
+        Away(u8),
         Apply(u8, Intent),
         Tick,
     }
@@ -239,12 +310,21 @@ mod tests {
     fn arb_op() -> impl Strategy<Value = (u64, Op)> {
         let src = prop_oneof![0u8..2, Just(255u8)].prop_map(SourceId);
         let kind = prop_oneof![Just(SourceKind::Apps), Just(SourceKind::File)];
+        let remote = any::<[bool; 4]>().prop_map(|[next, previous, play_pause, guests]| Remote {
+            can: Can {
+                next,
+                previous,
+                play_pause,
+            },
+            guests,
+        });
         let intent = prop_oneof![
-            (src.clone(), kind).prop_map(|(i, kind)| Intent::Publish(
+            (src.clone(), kind, remote).prop_map(|(i, kind, remote)| Intent::Publish(
                 i,
                 SourceInfo {
                     label: "x".into(),
-                    kind
+                    kind,
+                    remote,
                 }
             )),
             src.clone().prop_map(Intent::Unpublish),
@@ -272,6 +352,7 @@ mod tests {
         let op = prop_oneof![
             (0u8..6).prop_map(Op::Join),
             (1u8..4).prop_map(Op::Leave),
+            (1u8..4).prop_map(Op::Away),
             (0u8..4, intent).prop_map(|(m, i)| Op::Apply(m, i)),
             Just(Op::Tick),
         ];
@@ -291,6 +372,7 @@ mod tests {
                 match op {
                     Op::Join(p) => { let _ = join(&mut s, PeerId([p; 32]), format!("m{p}").into(), PeerAddr::default()); }
                     Op::Leave(m) => leave(&mut s, MemberIdx(m)),
+                    Op::Away(m) => away(&mut s, MemberIdx(m), now + 20_000),
                     Op::Apply(m, i) => { let _ = apply(&mut s, MemberIdx(m), i, now); }
                     Op::Tick => { tick(&mut s, now); }
                 }
@@ -338,6 +420,20 @@ mod tests {
                     prop_assert_eq!(c.effects, shaped, "effects offered and accepted differ");
                     if c.kind == StageKind::Live {
                         prop_assert!(c.entry.is_none() && !c.skip && !c.repeat && !c.effects);
+                    }
+                    // The bar offers a media key exactly when the host's desk, with no press
+                    // before, forwards it to the sharer.
+                    for (offered, action) in [
+                        (c.next, MediaAction::Next),
+                        (c.previous, MediaAction::Previous),
+                        (c.play_pause, MediaAction::PlayPause),
+                    ] {
+                        let forwarded = Desk::default().press(&s, me, c.key, action, now);
+                        prop_assert_eq!(offered, forwarded.is_ok(), "{:?} offered and forwarded differ", action);
+                        if let Ok(f) = forwarded {
+                            prop_assert_eq!((f.to, f.source, f.from), (c.key.member, c.key.source, me));
+                            prop_assert_eq!(c.kind, StageKind::Live, "a media key on a queued track");
+                        }
                     }
                 }
             }

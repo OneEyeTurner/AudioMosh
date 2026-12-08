@@ -20,6 +20,7 @@ use crate::host::{
     CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
     CLOSE_UNKNOWN_INVITE,
 };
+use crate::room::Press;
 use crate::{AudioIn, RoomEvent, RoomTicket};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -283,6 +284,7 @@ pub(crate) struct Task<'a> {
     pub playing_tx: &'a watch::Sender<Shown>,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
+    pub presses: &'a mpsc::Sender<Press>,
 }
 
 impl Task<'_> {
@@ -294,6 +296,7 @@ impl Task<'_> {
             playing_tx,
             mut cmd_rx,
             events,
+            presses,
         } = self;
         let Connected {
             conn,
@@ -361,6 +364,14 @@ impl Task<'_> {
                         }
                     }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
+                    // Full, it is dropped, and the host answers `NoAnswer` when it gives up.
+                    Ok(Some(HostMsg::Press { id, from, source, action })) => {
+                        let received = std::time::Instant::now();
+                        let _ = presses.try_send(Press { id, from, source, action, received });
+                    }
+                    Ok(Some(HostMsg::Answer { key, action, result })) => {
+                        let _ = events.try_send(RoomEvent::Pressed { key, action, result });
+                    }
                     Ok(Some(HostMsg::Kicked)) => break Some(Lost::Event(RoomEvent::Kicked)),
                     Ok(Some(HostMsg::Ended)) => break Some(Lost::Event(RoomEvent::Ended)),
                     Ok(Some(HostMsg::Welcome { .. })) => break Some(Lost::Event(RoomEvent::Disconnected("host sent a second Welcome".into()))),
@@ -498,6 +509,7 @@ mod tests {
         let info = SourceInfo {
             label: "Spotify".into(),
             kind: SourceKind::Apps,
+            remote: Default::default(),
         };
         apply(
             &mut state,
