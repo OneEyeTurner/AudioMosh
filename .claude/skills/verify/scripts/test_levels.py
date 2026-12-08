@@ -18,17 +18,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from tone import read_wav  # noqa: E402
 from test_tone import write_wav  # noqa: E402
+from levels import SECS  # noqa: E402
 
 LEVELS = os.path.join(HERE, "levels.py")
 RATE = 48000
 STEP = 3 * RATE
+EDGES = np.cumsum([0] + [int(s * RATE) for s in SECS])
 
 
 def recording(tone, gains, delay_s):
-    """`tone` with each 3 s step scaled by its gain, after `delay_s` of silence."""
+    """`tone` with each step scaled by its gain, after `delay_s` of silence."""
     x = tone.copy()
     for k, g in enumerate(gains):
-        x[k * STEP : (k + 1) * STEP] *= g
+        x[EDGES[k] : EDGES[k + 1]] *= g
     return np.concatenate([np.zeros(int(delay_s * RATE)), x])
 
 
@@ -80,6 +82,23 @@ class Levels(unittest.TestCase):
         rc, out = self.run_levels(recording(self.tone, [1, 1, 1, 0, 1], 1.3), flat)
         self.assertEqual(rc, 1, out)
         self.assertIn("held=1 silent=1 followed=0", out)
+
+    def test_a_friend_off_by_the_same_amount_at_every_step_fails(self):
+        app = recording(self.tone, [1, 0.5, 0.1, 0, 1], 0.2)
+        rc, out = self.run_levels(recording(self.tone, [1.5, 1.5, 1.5, 0, 1.5], 1.3), app)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("step=1.0 hz=440 friend=-2.50 app=-6.02", out)
+        self.assertIn("held=0 silent=1 followed=1", out)
+
+    def test_a_stray_window_does_not_stretch_a_step(self):
+        app = recording(self.tone, [1, 0.5, 0.1, 0, 1], 0.2)
+        # 0.1 s of the first step's 440 Hz, at the 0.1 step's level, in the middle of that step.
+        at = int(0.2 * RATE) + EDGES[2] + int(1.5 * RATE)
+        n = int(0.1 * RATE)
+        app[at : at + n] = 0.05 * np.sin(2 * np.pi * 440 * np.arange(n) / RATE)
+        rc, out = self.run_levels(recording(self.tone, [1, 1, 1, 0, 1], 1.3), app)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("step=1.0 hz=440 friend=-6.02 app=-6.02", out)
 
     def test_a_missing_step_fails(self):
         app = recording(self.tone, [1, 0.5, 0.1, 0, 1], 0.2)

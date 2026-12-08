@@ -1687,7 +1687,9 @@ mod live {
                     "--target",
                     SINK,
                     "-P",
-                    &format!("{{ application.name = \"{app}\" }}"),
+                    // A media.role of its own: WirePlumber saves a stream's volume under its role
+                    // first, and pw-play's default, Music, is the owner's players' too.
+                    &format!("{{ application.name = \"{app}\" media.role = \"{app}\" }}"),
                 ])
                 .arg(&wav)
                 .stdout(Stdio::null())
@@ -1857,8 +1859,8 @@ mod live {
 
     /// The measurement behind the volume undo, with a tone of amplitude 0.5: the app's own stream
     /// volume, then the null sink's volume, then a mute and a level under the floor. WirePlumber
-    /// stores a stream's volume per app and restores it on the next run, so the test resets it
-    /// first and last.
+    /// saves a stream's volume under its role, which `Rig::play` makes the app's name, and restores
+    /// it on the next run, so the test resets it first and last.
     #[test]
     #[ignore]
     fn capture_level_ignores_stream_and_sink_volume() {
