@@ -15,6 +15,8 @@
   const solo = $derived(store.listen.kind === "solo" && store.listen.member === member.idx && store.listen.source === source.id);
   const mode = $derived(view.mode.kind);
   const showVolume = $derived(store.listen.kind !== "mix" && store.heard(member.idx, source.id));
+  // What the share's player plays or holds paused, if its owner shows it.
+  const song = $derived(store.songFor({ member: member.idx, source: source.id }));
 </script>
 
 <li class="source" class:stage={onStage} data-testid={`source-${member.idx}-${source.id}`}>
@@ -33,6 +35,13 @@
       {/if}
     </span>
   </div>
+  {#if song}
+    <div class="songline" data-testid={`source-song-${member.idx}-${source.id}`}>
+      {#if song.art}<img class="art" class:art-paused={song.paused} src={song.art} alt="" width="28" height="28" />{/if}
+      <span class="song trunc" class:muted={song.paused}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>
+      {#if song.paused}<span class="chip chip-paused" data-testid={`source-paused-${member.idx}-${source.id}`}>Paused</span>{/if}
+    </div>
+  {/if}
   {#if showVolume}<div class="volline"><VolumeSlider member={member.idx} source={source.id} label={source.label} /></div>{/if}
 </li>
 
@@ -46,4 +55,8 @@
   .label { flex: 1; font-size: 13px; }
   .actions { display: inline-flex; gap: 2px; flex: none; }
   .volline { display: flex; padding: 0 0 4px 24px; }
+  .songline { display: flex; align-items: center; gap: 8px; padding: 0 0 4px 24px; min-width: 0; }
+  .songline .art { width: 28px; height: 28px; flex: none; border-radius: 4px; object-fit: cover; background: var(--surface-2); }
+  .song { flex: 1; min-width: 0; font-size: 12px; }
+  .songline .chip { flex: none; }
 </style>

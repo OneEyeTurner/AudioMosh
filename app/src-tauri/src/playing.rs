@@ -33,6 +33,8 @@ pub struct SongView {
     pub artist: String,
     /// A `data:image/jpeg;base64,` URL of art this app encoded, or `None`.
     pub art: Option<String>,
+    /// The sharer's player holds the song paused.
+    pub paused: bool,
 }
 
 /// One of this member's shares and its switch, for a reloaded UI.
@@ -58,19 +60,24 @@ pub fn status(watcher: &Watcher) -> Vec<ShowView> {
         .collect()
 }
 
-/// A song as the webview sees it. Art that does not decode as a small JPEG is left out.
-fn song_view(key: StreamKey, p: &Playing) -> SongView {
+/// A song as the webview sees it, with its art as `art_url` made it.
+fn song_view(key: StreamKey, p: &Playing, art: Option<String>) -> SongView {
     SongView {
         member: key.member.0,
         source: key.source.0,
         title: p.title.clone(),
         artist: p.artist.clone(),
-        art: p
-            .art
-            .as_ref()
-            .and_then(art::reencode)
-            .map(|a| format!("data:image/jpeg;base64,{}", STANDARD.encode(&a.0))),
+        art,
+        paused: p.paused,
     }
+}
+
+/// The song's art as a `data:` URL. Art that does not decode as a small JPEG is left out.
+fn art_url(p: &Playing) -> Option<String> {
+    p.art
+        .as_ref()
+        .and_then(art::reencode)
+        .map(|a| format!("data:image/jpeg;base64,{}", STANDARD.encode(&a.0)))
 }
 
 /// Builds the views for `shown`, encoding art only for songs that changed since `cache`.
@@ -88,13 +95,14 @@ impl Views {
     pub(crate) fn update(&mut self, shown: &Shown) -> Vec<SongView> {
         self.cache.retain(|k, _| shown.contains_key(k));
         for (k, p) in shown {
-            let same = self
-                .cache
-                .get(k)
-                .is_some_and(|(old, _)| Arc::ptr_eq(old, p));
-            if !same {
-                self.cache.insert(*k, (p.clone(), song_view(*k, p)));
-            }
+            let art = match self.cache.get(k) {
+                Some((old, _)) if Arc::ptr_eq(old, p) => continue,
+                // A flip between paused and playing keeps the same art: no decode, and the page
+                // gets the same URL, so its image does not reload.
+                Some((old, view)) if old.art == p.art => view.art.clone(),
+                _ => art_url(p),
+            };
+            self.cache.insert(*k, (p.clone(), song_view(*k, p, art)));
         }
         self.cache.values().map(|(_, v)| v.clone()).collect()
     }
@@ -182,6 +190,7 @@ mod tests {
             title: title.into(),
             artist: "Mosh".into(),
             art: art.map(Art),
+            paused: false,
         })
     }
 
@@ -237,6 +246,42 @@ mod tests {
     }
 
     #[test]
+    fn a_flip_between_paused_and_playing_keeps_the_art_it_made() {
+        let mut views = Views::new();
+        let one = song("One", Some(jpeg(32)));
+        let mut shown = Shown::new();
+        shown.insert(key(0, 1), one.clone());
+        let first = views.update(&shown);
+        assert!(!first[0].paused && first[0].art.is_some());
+        // Mark the cached view, so a decode would show.
+        views.cache.get_mut(&key(0, 1)).unwrap().1.art = Some("data:kept".into());
+        let held = Arc::new(Playing {
+            paused: true,
+            ..(*one).clone()
+        });
+        shown.insert(key(0, 1), held);
+        let out = views.update(&shown);
+        assert!(out[0].paused);
+        assert_eq!(out[0].title, "One");
+        assert_eq!(
+            out[0].art.as_deref(),
+            Some("data:kept"),
+            "not decoded again"
+        );
+        // New art is decoded again.
+        shown.insert(key(0, 1), song("One", Some(jpeg(16))));
+        let out = views.update(&shown);
+        assert!(!out[0].paused);
+        assert!(
+            out[0]
+                .art
+                .as_deref()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
+    }
+
+    #[test]
     fn the_page_gets_camel_case_fields() {
         let v = SongView {
             member: 1,
@@ -244,10 +289,11 @@ mod tests {
             title: "T".into(),
             artist: String::new(),
             art: None,
+            paused: true,
         };
         assert_eq!(
             serde_json::to_string(&v).unwrap(),
-            r#"{"member":1,"source":2,"title":"T","artist":"","art":null}"#
+            r#"{"member":1,"source":2,"title":"T","artist":"","art":null,"paused":true}"#
         );
     }
 }

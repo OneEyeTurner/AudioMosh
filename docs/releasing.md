@@ -5,7 +5,7 @@ Installed apps update from the newest published release of this repo. Publishing
 There are two channels:
 
 - **AudioMosh** updates from published `vX.Y.Z` releases. You make each one by hand, as below.
-- **AudioMosh Dev** updates from the rolling `dev` prerelease, which every push to `main` replaces on its own. See [The dev channel](#the-dev-channel).
+- **AudioMosh Dev** came from the rolling `dev` prerelease, which every push to `main` replaces on its own. Its builds from the move on no longer update. See [The dev channel](#the-dev-channel).
 
 ## Once: the signing key
 
@@ -41,13 +41,14 @@ A tag with a hyphen, such as `v0.3.0-rc.1`, makes a draft prerelease. Publishing
 
 ## The dev channel
 
-Every push to `main` runs `dev.yml`. It builds AudioMosh Dev version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit and replaces the files of the `dev` prerelease. Installed dev builds check every 5 minutes, download in the background, then offer the restart. To get a build right after it publishes, open Settings with the gear and choose **Check for updates**. A newer push cancels a dev build still in progress.
+Every push to `main` runs `dev.yml`. It builds AudioMosh Dev version `X.Y.(Z+1)-dev.N`, where `X.Y.Z` is the Cargo version and `N` the run number. It moves the `dev` tag to that commit and replaces the files of the `dev` prerelease. AudioMosh Dev installs from before the move check every 5 minutes, take the next build, and stop there: builds from the move on never update. A newer push cancels a dev build still in progress.
 
-- **Opting in.** A friend installs AudioMosh Dev once from the `dev` prerelease on the Releases page (`https://github.com/OneEyeTurner/AudioMosh/releases/tag/dev`). It installs beside AudioMosh, with its own name, settings and identity, and updates itself from then on. To leave, uninstall it.
+- **Opting in.** AudioMosh Dev takes no new testers: its builds no longer update (see The move). A new tester installs AudioMosh and waits for Get dev builds in Settings, Updates. A tester who has AudioMosh Dev can uninstall it once they move.
+- **The move.** AudioMosh Dev is becoming a setting in AudioMosh. Its last builds no longer update, and tell testers once to install AudioMosh and turn on Get dev builds. Installs from before the move that have not updated yet still read `dev/latest.json`, so that file only ever names AudioMosh Dev builds (`dev.audiomosh.dev`). AudioMosh's own dev builds will use another manifest on the same release, so an AudioMosh build never installs over AudioMosh Dev.
 - **Rooms.** A dev build carries the protocol version (ALPN) that `main` has. Once `main` changes it, dev builds and releases cannot join each other's rooms, so testers stay on dev together until the next release.
 - **Never latest.** The `dev` release is always a prerelease and never marked latest, so AudioMosh never sees it. `dev.yml` checks this after each publish. If it ever fails, open the newest `vX.Y.Z` release and set it as the latest.
 - **Branches.** Running `dev.yml` on any other branch (`gh workflow run dev.yml --ref <branch> -f os=all`) builds, signs and verifies, and leaves the result as the `AudioMosh-dev` artifact. Only `main` moves the tag or touches the release.
-- **A bad dev build.** Push the fix to `main`. The updater never downgrades, so a revert gets a new, higher dev version like any other push. Re-running an older run cannot replace a newer dev build: the publish refuses.
+- **A bad dev build.** Push the fix to `main`. The updater never downgrades, so a revert gets a new, higher dev version like any other push. Until Get dev builds ships, a fix reaches only AudioMosh Dev installs from before the move that have not updated yet. Re-running an older run cannot replace a newer dev build: the publish refuses.
 - **Versions.** Dev builds need a plain `X.Y.Z` in `Cargo.toml`. With a prerelease version there, such as `0.3.0-rc.1`, `dev.yml` stops at its prepare job until `main` is back on `X.Y.Z`.
 
 ## Proof galleries
@@ -56,7 +57,8 @@ Every PR gets one comment from `github-actions[bot]` that shows what it ships: p
 
 - **Where the files live.** On the orphan branch `proof`: `pr-<N>/<short sha>/` for a PR, `main/<short sha>/` for a push to `main`, and `main/LATEST` names main's newest. The comment embeds them through `raw.githubusercontent.com`. Each folder holds `proof.json`, a manifest under 2 KB with the PR, commit, each journey's result and numbers, and every file with a caption. Read that instead of the images.
 - **Why a branch.** `gh pr comment --attach` would let GitHub host the files, but it refuses the job's `GITHUB_TOKEN` ("attaching files requires write access to the repository", even with `contents: write`), and the repo uses no personal token.
-- **Size limits.** Each publish replaces the branch with one parentless commit, so it has no history to grow. It keeps the newest gallery of each open PR, the last 3 of `main`, the one `main/LATEST` names and every `main` gallery an open PR shows as its before. Every publish deletes the folders of closed PRs, so the comments of a closed PR lose their images. GitHub caches images it has shown for a while. A gallery is at most about 21 MB (four GIFs of up to 5 MB). A normal `git clone` fetches the branch too; `git clone --single-branch` skips it.
+- **Size limits.** Each publish replaces the branch with one parentless commit, so it has no history to grow. It keeps the newest gallery of each open PR, the last 3 of `main`, the one `main/LATEST` names and every `main` gallery an open PR shows as its before. Of every other gallery, an open PR's older ones and a closed PR's, it keeps only the images a PR body links, at most 24 files and 16 MB per body (`.github/scripts/proof-keep.cjs`). So the images pasted into a PR's `## Show and tell` outlive later pushes and the merge, and the comments of a closed PR lose the rest. Every open PR's body counts, a fork's too. A closed PR's body is read once, into `pr-<N>/KEPT`. While any body cannot be read, the publish prunes nothing. Those kept files grow the branch with each merged PR; the script's `shortcut:` note says when to move them. GitHub caches images it has shown for a while. A gallery is at most about 21 MB (four GIFs of up to 5 MB). A normal `git clone` fetches the branch too; `git clone --single-branch` skips it.
+- **Show and tell.** Each PR declares in its body the gallery files that show its change, and the `show-and-tell` check fails a PR that changes app or engine code without one. `.claude/skills/verify/SKILL.md` (Show and tell) has the format and how to paste the images.
 - **Forks.** A PR from a fork runs the journeys but publishes nothing. Its gallery is the run's `proof` artifact.
 - **Never commit to `proof`.** The next publish replaces it.
 

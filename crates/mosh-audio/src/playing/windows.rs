@@ -21,6 +21,7 @@ use windows::core::{Owned, PWSTR};
 use super::aumid::{self, Ident};
 use super::{
     Answer, ArtRef, Found, MAX_ART_SOURCE, Meta, PlayingError, Target, first_playing, found,
+    shows_paused,
 };
 use crate::capture::{self, AppMatch};
 
@@ -77,31 +78,35 @@ fn on_mta(target: &Target, procs: &[Ident]) -> Result<Option<Found>, PlayingErro
         .join()
         .map_err(backend)?;
     let sessions = manager.GetSessions().map_err(backend)?;
+    let paused_shows = shows_paused(target);
     // A session that does not say which app it is cannot be told to be the share's.
     let shared = (0..sessions.Size().map_err(backend)?).filter_map(|i| {
         let session = sessions.GetAt(i).ok()?;
         let id = session.SourceAppUserModelId().ok()?;
-        aumid::wanted(target, &id.to_string_lossy(), procs).then(|| ask(&session))
+        aumid::wanted(target, &id.to_string_lossy(), procs).then(|| ask(&session, paused_shows))
     });
     first_playing(shared)
 }
 
-/// How the session answers: its song while it plays. A call that fails is a failed answer, so
-/// a busy player does not clear what shows.
-fn ask(session: &Session) -> Answer {
-    match song(session) {
+/// How the session answers: its song while it plays, or holds it paused when `paused_shows`. A
+/// call that fails is a failed answer, so a busy player does not clear what shows.
+fn ask(session: &Session, paused_shows: bool) -> Answer {
+    match song(session, paused_shows) {
         Ok(Some(song)) => Answer::Song(song),
         Ok(None) => Answer::Quiet,
         Err(e) => Answer::Failed(format!("media controls: {e}")),
     }
 }
 
-/// The session's song while it plays.
-fn song(session: &Session) -> windows::core::Result<Option<Found>> {
-    let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
-    if status != Status::Playing {
-        return Ok(None);
-    }
+/// The session's song while it plays, or holds it paused when `paused_shows`. A stopped,
+/// closed, opening or changing session shows nothing, and so does a paused one that does not
+/// show, unasked for its properties and thumbnail.
+fn song(session: &Session, paused_shows: bool) -> windows::core::Result<Option<Found>> {
+    let paused = match session.GetPlaybackInfo()?.PlaybackStatus()? {
+        Status::Playing => false,
+        Status::Paused if paused_shows => true,
+        _ => return Ok(None),
+    };
     let props = session.TryGetMediaPropertiesAsync()?.join()?;
     let text = |s: windows::core::Result<windows::core::HSTRING>| {
         s.ok()
@@ -109,11 +114,12 @@ fn song(session: &Session) -> windows::core::Result<Option<Found>> {
             .filter(|s| !s.is_empty())
     };
     let artist = text(props.Artist()).or_else(|| text(props.AlbumArtist()));
-    let Some(mut song) = found(Meta {
+    let meta = Meta {
         title: text(props.Title()),
         artists: artist.into_iter().collect(),
         art_url: None,
-    }) else {
+    };
+    let Some(mut song) = found(meta, paused) else {
         return Ok(None);
     };
     song.art = props

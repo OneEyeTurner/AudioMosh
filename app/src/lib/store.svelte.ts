@@ -132,6 +132,13 @@ class RoomStore {
     if (v.stage.member === v.me) return this.outPps > 0;
     return (this.streamPps[keyOf(v.stage.member, v.stage.source)] ?? 0) > 0;
   });
+  /** The share on stage shows a song its player holds paused. Audio may still flow (a capture
+   * sends silence), so the stage card says Paused, not Playing, and the stage bars can read this. */
+  stagePaused = $derived.by(() => {
+    const v = this.view;
+    if (!v?.stage || v.nowPlaying?.kind !== "live") return false;
+    return this.songs[keyOf(v.stage.member, v.stage.source)]?.paused === true;
+  });
 
   get output() {
     return this.settings.output;

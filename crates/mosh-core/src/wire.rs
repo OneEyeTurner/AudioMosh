@@ -15,7 +15,7 @@ use crate::playing::{self, Playing};
 use crate::room::{Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/8";
+pub const ALPN: &[u8] = b"audiomosh/9";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -610,6 +610,13 @@ mod tests {
             GuestMsg::Bye,
             GuestMsg::Probe,
             GuestMsg::Playing(SourceId(0), Some(song())),
+            GuestMsg::Playing(
+                SourceId(0),
+                Some(Playing {
+                    paused: true,
+                    ..song()
+                }),
+            ),
             GuestMsg::Playing(SourceId(1), None),
         ]
     }
@@ -621,6 +628,7 @@ mod tests {
             art: Some(crate::playing::Art(crate::playing::test_jpeg(
                 0xC0, 128, 128, 3,
             ))),
+            paused: false,
         }
     }
     fn host_msgs() -> Vec<HostMsg> {
@@ -641,6 +649,15 @@ mod tests {
             HostMsg::Claim { term: MAX_COUNT },
             HostMsg::Ended,
             HostMsg::Playing(key(1, 0), Some(song())),
+            HostMsg::Playing(
+                key(1, 0),
+                Some(Playing {
+                    paused: true,
+                    artist: String::new(),
+                    art: None,
+                    ..song()
+                }),
+            ),
             HostMsg::Playing(key(1, 0), None),
         ]
     }
@@ -778,6 +795,28 @@ mod tests {
             rejected(&GuestMsg::Playing(SourceId(0), Some(p.clone())));
             rejected(&HostMsg::Playing(key(0, 0), Some(p)));
         }
+    }
+
+    /// The paused flag is the song's last byte and the frame's. Postcard reads a `bool` only as 0
+    /// or 1, so a peer cannot slip any other value past the boundary.
+    #[test]
+    fn a_paused_flag_that_is_not_0_or_1_fails_the_frame_both_ways() {
+        let paused = Playing {
+            paused: true,
+            ..song()
+        };
+        fn flipped<T: Message + std::fmt::Debug>(msg: &T) {
+            let mut frame = encode_frame(msg);
+            assert_eq!(frame.last(), Some(&1), "{msg:?}");
+            for bad in [2, 0x80, 0xFF] {
+                *frame.last_mut().unwrap() = bad;
+                let mut d = FrameDecoder::<T>::new();
+                d.push(&frame);
+                assert!(matches!(d.next_msg(), Err(WireError::Decode(_))), "{bad}");
+            }
+        }
+        flipped(&GuestMsg::Playing(SourceId(0), Some(paused.clone())));
+        flipped(&HostMsg::Playing(key(0, 0), Some(paused)));
     }
 
     #[test]

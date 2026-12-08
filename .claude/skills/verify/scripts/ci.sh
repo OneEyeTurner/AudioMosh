@@ -77,6 +77,7 @@ JOURNEYS=(
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
+  "A a-moved-settings AudioMosh Dev's last build: Settings, Updates says dev builds moved into AudioMosh"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
@@ -85,6 +86,7 @@ SHOTS=(
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
+  "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
