@@ -11,7 +11,7 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Effects on a queued track (presets, sliders, chips for everyone) | covered in SKILL.md | yes, run C after the guest leaves: Nightcore from the stage bar and Slowed + reverb on the next entry, screenshots `c-effects` and `c-effects-queue`; `mosh-audio`'s `effects` tests and the engine's `queue` tests measure the sound |
 | A live share holds the stage while the queue is empty | covered in SKILL.md | yes, run C: the app shares a tone after the queue empties, screenshots `c-fallback` and `c-queue-back`; the engine's `queue` tests measure the share heard after the last track |
 | Enable, update and remove YouTube links | covered in SKILL.md | yes, run C, against a local stand-in for GitHub; a real YouTube link is not queued |
-| Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run C that a double Skip skips once |
+| Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run A that a vote moves the stage in Elected and a guest's track takes it in Queue, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
-| Per-stream volume, listen modes solo and mix | not mapped yet | no |
+| Per-stream volume, listen modes solo and mix | not mapped yet | screenshots only: run A shows Solo and Mix; no audio check |
 | App capture (`app:<name>`, everything) | covered in SKILL.md | partly: run E shares a `pw-play` tone app through `mosh host --publish app:` and checks that its own volume and mute do not change what a friend hears; everything is not run |
