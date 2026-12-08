@@ -1339,3 +1339,92 @@ mod tests {
         assert!(end < before / 100.0, "ends at {end}, from {before}");
     }
 }
+
+#[cfg(test)]
+mod mid_track_changes {
+    use super::*;
+
+    const RATE: f64 = SAMPLE_RATE as f64;
+
+    fn fx(speed: u16, pitch: Option<i8>, bass_db: u8, reverb: u8) -> Effects {
+        Effects {
+            speed,
+            pitch,
+            bass_db,
+            reverb,
+        }
+    }
+
+    fn source(f: impl Fn(f64) -> f32) -> impl FnMut(&mut Vec<f32>) -> usize {
+        let mut n = 0u64;
+        move |buf| {
+            for _ in 0..1152 {
+                let s = f(n as f64 / RATE);
+                buf.extend([s, s]);
+                n += 1;
+            }
+            2304
+        }
+    }
+
+    /// The largest step between two samples of the left channel of a tone, over the 20 frames
+    /// before a change made at frame 50, and over the change.
+    fn steps(start: Effects, change: Effects, hz: f64, amp: f32) -> (f32, f32) {
+        let mut chain = Chain::new(start);
+        let mut read = source(move |t| (std::f64::consts::TAU * hz * t).sin() as f32 * amp);
+        let mut frame = vec![0.0; FRAME_LEN];
+        let mut left = Vec::new();
+        for n in 0..100 {
+            if n == 50 {
+                chain.set(change);
+            }
+            assert!(chain.frame(&mut read, &mut frame));
+            left.extend(frame.iter().step_by(2).copied());
+        }
+        let step = |x: &[f32]| {
+            x.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let at = 50 * FRAME_SAMPLES;
+        (
+            step(&left[at - 20 * FRAME_SAMPLES..at - 1]),
+            step(&left[at - 1..at + 2 * FRAME_SAMPLES]),
+        )
+    }
+
+    #[test]
+    fn turning_bass_or_reverb_off_mid_track_is_not_a_click() {
+        let mut clicks = Vec::new();
+        for (start, change, what) in [
+            (fx(100, None, 9, 0), Effects::NONE, "Bass boost preset off"),
+            (fx(100, None, 12, 0), Effects::NONE, "bass +12 off"),
+            (
+                fx(85, None, 0, 40),
+                fx(85, None, 0, 0),
+                "reverb 40 off at 85 %",
+            ),
+            (fx(100, None, 0, 100), Effects::NONE, "reverb 100 off"),
+            (
+                fx(100, None, 0, 40),
+                fx(100, None, 0, 100),
+                "reverb 40 to 100",
+            ),
+            (
+                fx(85, None, 0, 40),
+                Effects::NONE,
+                "Slowed + reverb preset to None",
+            ),
+        ] {
+            let (steady, at_change) = steps(start, change, 60.0, 0.3);
+            println!("{what}: steady step {steady:.4}, step at the change {at_change:.4}");
+            clicks.push((what, steady, at_change));
+        }
+        for (what, steady, at_change) in clicks {
+            assert!(
+                at_change < steady * 1.5,
+                "{what}: a step of {at_change:.4} at the change against {steady:.4} before it"
+            );
+        }
+    }
+}
