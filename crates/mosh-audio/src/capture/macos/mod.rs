@@ -193,7 +193,8 @@ mod live {
             return;
         }
         let path = std::env::temp_dir().join("audiomosh-p9-440hz.wav");
-        let tone = sine_stereo(440.0, 44_100.0, 0.2, 0, 44_100 * 8);
+        // Long enough that a slow start never ends the tone inside the measured window.
+        let tone = sine_stereo(440.0, 44_100.0, 0.2, 0, 44_100 * 12);
         std::fs::write(&path, wav(44_100, &tone)).unwrap();
         let _player = Player(
             Command::new("afplay")

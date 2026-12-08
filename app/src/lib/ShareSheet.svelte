@@ -140,7 +140,7 @@
             {/each}
           </ul>
         {/if}
-        <p class="muted volume-hint" data-testid="app-volume-hint">Turn the player itself up to full, and use the system or mixer volume to set how loud you hear it. Friends get the full level either way.</p>
+        {#if !store.appsError}<p class="help volume-hint" data-testid="app-volume-hint">Turn the player itself up to full, and use the system or mixer volume to set how loud you hear it. Friends get the full level either way.</p>{/if}
       {:else if tab === "everything"}
         <p>Shares all system audio. AudioMosh and Discord are skipped, so the room does not echo back into itself or into your call.</p>
         {#if store.os === "windows"}<p class="inline-warning" data-testid="windows-everything-warning" role="note"><Icon name="warning" size={14} /><span>On Windows this also shares Discord. Only AudioMosh can be skipped, so your friends' voices would play back into the room. Share individual apps instead, or mute Discord's voice output.</span></p>
@@ -237,5 +237,5 @@
   .show label { display: flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; font-weight: 500; font-size: 13px; }
   .show input { accent-color: var(--accent-strong); width: 16px; height: 16px; margin: 0; flex: none; }
   .show .help { font-size: 12px; }
-  .volume-hint { font-size: 12px; margin-top: 8px; }
+  .volume-hint { margin-top: 8px; }
 </style>
