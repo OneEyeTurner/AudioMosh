@@ -4,6 +4,7 @@
   import Wordmark from "./Wordmark.svelte";
   import SettingsButton from "./SettingsButton.svelte";
   import Avatar from "./Avatar.svelte";
+  import LibraryButton from "./LibraryButton.svelte";
   import { clock } from "./invite";
   import { company } from "./recent";
   import { DEV_HELP, ago, devBuild } from "./update";
@@ -24,7 +25,7 @@
     <div class="brand">
       <Wordmark large />
       {#if devBuild(updater.version)}<span class="chip dev" data-testid="dev-badge" title={`A dev build of main. ${DEV_HELP}`}>Dev</span>{/if}
-      <span class="gear"><SettingsButton /></span>
+      <span class="gear"><LibraryButton icon /><SettingsButton /></span>
     </div>
     <p class="tag muted">Share live computer audio with your friends. Keep talking in Discord.</p>
 
@@ -146,7 +147,7 @@
   .mono { font-family: var(--mono); }
   .version { font-size: 12px; text-align: center; }
   .brand { display: flex; align-items: center; gap: 10px; }
-  .gear { margin-left: auto; }
+  .gear { margin-left: auto; display: flex; gap: 4px; }
   .dev { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
   .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 4px 0; }
   .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }

@@ -27,6 +27,17 @@ pub struct PlayerInfo {
     pub desktop_entry: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
+impl PlayerInfo {
+    /// The player as the hand-off records it.
+    pub fn player_ref(&self) -> super::PlayerRef {
+        super::PlayerRef {
+            name: self.name.clone(),
+            owner: self.owner.clone(),
+        }
+    }
+}
+
 /// The process tree, as `/proc` shows it.
 pub trait Procs {
     fn parent(&self, pid: u32) -> Option<u32>;

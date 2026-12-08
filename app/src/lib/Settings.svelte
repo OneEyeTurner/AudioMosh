@@ -3,11 +3,13 @@
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
+  import { trapTab } from "./dialog";
   import AboutSettings from "./AboutSettings.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
   import FavoritesSettings from "./FavoritesSettings.svelte";
   import AvatarMaker from "./AvatarMaker.svelte";
+  import LibrarySettings from "./LibrarySettings.svelte";
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
@@ -43,25 +45,7 @@
     back?.focus();
   }
 
-  // A modal dialog already makes the page behind it inert. This also keeps Tab from leaving the
-  // dialog for the webview's host window, and brings focus back if it fell out.
-  function trap(e: KeyboardEvent) {
-    if (e.key !== "Tab") return;
-    const all = dlg.querySelectorAll<HTMLElement>("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
-    const els = [...all].filter((el) => !el.matches(":disabled") && el.getClientRects().length > 0);
-    if (!els.length) return;
-    const first = els[0];
-    const last = els[els.length - 1];
-    const at = document.activeElement;
-    const inside = at instanceof HTMLElement && dlg.contains(at) && at !== dlg;
-    if (e.shiftKey && (!inside || at === first)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && (!inside || at === last)) {
-      e.preventDefault();
-      first.focus();
-    }
-  }
+  const trap = (e: KeyboardEvent) => trapTab(dlg, e);
 </script>
 
 <dialog bind:this={dlg} class="settings card" data-testid="settings" aria-labelledby="settings-title" {onclose} onkeydown={trap}>
@@ -87,6 +71,11 @@
     <section aria-labelledby="settings-audio">
       <h3 id="settings-audio" class="card-title">Audio</h3>
       <AudioSettings />
+    </section>
+
+    <section aria-labelledby="settings-library">
+      <h3 id="settings-library" class="card-title">Library</h3>
+      <LibrarySettings />
     </section>
 
     <section aria-labelledby="settings-appearance">

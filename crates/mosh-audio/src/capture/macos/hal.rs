@@ -12,7 +12,7 @@ use objc2_core_audio::{
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
     AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
-    AudioObjectPropertyAddress, CATapDescription, CATapMuteBehavior,
+    AudioObjectPropertyAddress, AudioObjectSetPropertyData, CATapDescription, CATapMuteBehavior,
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceIsStackedKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
@@ -21,7 +21,8 @@ use objc2_core_audio::{
     kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
     kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
     kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
-    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyDescription,
+    kAudioTapPropertyFormat,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -296,54 +297,122 @@ pub fn tap_supported() -> bool {
 }
 
 pub struct Tap {
-    id: Object,
     uid: String,
     api: &'static TapApi,
+    control: TapControl,
 }
 
 impl Drop for Tap {
     fn drop(&mut self) {
-        // SAFETY: `id` came from `api.create` and is destroyed only here.
-        let _ = unsafe { (self.api.destroy)(self.id) };
+        // SAFETY: the id came from `api.create` and is destroyed only here.
+        let _ = unsafe { (self.api.destroy)(self.control.id) };
     }
+}
+
+impl Tap {
+    pub fn control(&self) -> TapControl {
+        self.control.clone()
+    }
+}
+
+/// What it takes to describe a live tap again, so another thread can change its mute behavior.
+/// It must not outlive the tap: the capture's registry of live taps drops it first.
+#[derive(Clone)]
+pub struct TapControl {
+    id: Object,
+    plan: Plan,
+    uuid: Retained<NSUUID>,
+}
+
+impl TapControl {
+    pub fn id(&self) -> Object {
+        self.id
+    }
+
+    /// `MutedWhenTapped` keeps the tapped processes off the speakers while AudioMosh reads the
+    /// tap, and still hands their audio to the tap. The mute ends with the tap, so a crash cannot
+    /// leave the app muted. The description is built again rather than read back: the HAL does not
+    /// say who releases the one it hands out.
+    pub fn set_muted(&self, muted: bool) -> Result<(), i32> {
+        pooled(|| {
+            let desc = describe(&self.plan, &self.uuid, muted);
+            let addr = address(kAudioTapPropertyDescription);
+            let value = Retained::as_ptr(&desc);
+            // SAFETY: `addr` and `value` are live locals, and `value` points at a description
+            // that `desc` keeps alive through the call. The id is a live tap's: the registry of
+            // live taps drops this control before the tap is destroyed.
+            check(unsafe {
+                AudioObjectSetPropertyData(
+                    self.id,
+                    NonNull::from(&addr),
+                    0,
+                    ptr::null(),
+                    size_of::<*const CATapDescription>() as u32,
+                    NonNull::from(&value).cast::<c_void>(),
+                )
+            })
+        })
+    }
+}
+
+/// The description of the tap `plan` asks for, named by `uuid`: the aggregate device finds its
+/// tap by that.
+fn describe(plan: &Plan, uuid: &NSUUID, muted: bool) -> Retained<CATapDescription> {
+    let (Plan::Only(objects) | Plan::AllBut(objects)) = plan;
+    let numbers: Vec<_> = objects.iter().map(|&o| NSNumber::new_u32(o)).collect();
+    let list = NSArray::from_retained_slice(&numbers);
+    let this = CATapDescription::alloc();
+    // SAFETY: `list` holds NSNumbers of process object ids, as the initializers document.
+    let desc = unsafe {
+        match plan {
+            Plan::Only(_) => CATapDescription::initStereoMixdownOfProcesses(this, &list),
+            Plan::AllBut(_) => {
+                CATapDescription::initStereoGlobalTapButExcludeProcesses(this, &list)
+            }
+        }
+    };
+    let behavior = if muted {
+        CATapMuteBehavior::MutedWhenTapped
+    } else {
+        CATapMuteBehavior::Unmuted
+    };
+    // SAFETY: plain setters on a description we own.
+    unsafe {
+        desc.setName(ns_string!("AudioMosh"));
+        desc.setPrivate(true);
+        desc.setUUID(uuid);
+        desc.setMuteBehavior(behavior);
+    }
+    desc
 }
 
 fn create_tap(plan: &Plan) -> Result<Tap, CaptureError> {
     let api = tap_api()?;
     pooled(|| {
-        let (Plan::Only(objects) | Plan::AllBut(objects)) = plan;
-        let numbers: Vec<_> = objects.iter().map(|&o| NSNumber::new_u32(o)).collect();
-        let list = NSArray::from_retained_slice(&numbers);
-        let this = CATapDescription::alloc();
-        // SAFETY: `list` holds NSNumbers of process object ids, as the initializers document.
-        let desc = unsafe {
-            match plan {
-                Plan::Only(_) => CATapDescription::initStereoMixdownOfProcesses(this, &list),
-                Plan::AllBut(_) => {
-                    CATapDescription::initStereoGlobalTapButExcludeProcesses(this, &list)
-                }
-            }
-        };
-        // SAFETY: plain setters and a getter on a description we own.
-        let uid = unsafe {
-            desc.setName(ns_string!("AudioMosh"));
-            desc.setPrivate(true);
-            desc.setMuteBehavior(CATapMuteBehavior::Unmuted);
-            desc.UUID().UUIDString().to_string()
-        };
+        let uuid = NSUUID::new();
+        let desc = describe(plan, &uuid, false);
         let mut id: Object = 0;
         // SAFETY: `desc` is a valid description and `id` a live out slot.
         check(unsafe { (api.create)(Some(&desc), &mut id) })
             .map_err(|s| error("creating the process tap", s))?;
-        Ok(Tap { id, uid, api })
+        Ok(Tap {
+            uid: uuid.UUIDString().to_string(),
+            api,
+            control: TapControl {
+                id,
+                plan: plan.clone(),
+                uuid,
+            },
+        })
     })
 }
 
 fn tap_rate(tap: &Tap) -> Result<f64, CaptureError> {
     // SAFETY: a stream description is plain numbers, so every bit pattern is valid.
-    let format =
-        unsafe { get::<AudioStreamBasicDescription>(tap.id, kAudioTapPropertyFormat, None) }
-            .map_err(|s| error("reading the tap format", s))?;
+    let format = unsafe {
+        get::<AudioStreamBasicDescription>(tap.control.id, kAudioTapPropertyFormat, None)
+    }
+    .map_err(|s| error("reading the tap format", s))?;
     super::model::tap_rate(
         format.mSampleRate,
         format.mFormatFlags & objc2_core_audio_types::kAudioFormatFlagIsFloat != 0,
@@ -420,7 +489,7 @@ impl Aggregate {
 /// Fields drop in declaration order: the aggregate device before the tap it reads.
 pub struct TapDevice {
     pub aggregate: Aggregate,
-    _tap: Tap,
+    tap: Tap,
     pub nominal_rate: f64,
 }
 
@@ -431,7 +500,7 @@ pub fn open_tap(plan: &Plan) -> Result<TapDevice, CaptureError> {
     let nominal_rate = aggregate.nominal_rate().unwrap_or(tap_rate);
     Ok(TapDevice {
         aggregate,
-        _tap: tap,
+        tap,
         nominal_rate,
     })
 }
@@ -616,6 +685,10 @@ impl Running {
         let io = Io::new(device.aggregate.id, state)?;
         io.run()?;
         Ok(Self { _io: io, device })
+    }
+
+    pub fn tap(&self) -> TapControl {
+        self.device.tap.control()
     }
 
     /// `rate` is the one the converter was built for: audio at another rate would play at the
