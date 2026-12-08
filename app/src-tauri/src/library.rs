@@ -32,6 +32,8 @@ const MAX_FILE_NAME: usize = 64;
 /// At most this many files are added in one call.
 pub const MAX_ADD: usize = 1000;
 const INDEX_VERSION: u32 = 1;
+/// Ids stay exact as JavaScript numbers, which the panel sends back.
+const MAX_ID: u64 = (1 << 53) - 1;
 
 /// Where an entry's audio lives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -51,7 +53,7 @@ pub struct Entry {
     pub title: String,
     pub artist: Option<String>,
     pub duration_ms: Option<u32>,
-    /// The size when the file was last seen. Listings read it again.
+    /// The size when the entry was added. Listings read the file's size again.
     pub bytes: u64,
     pub added_ms: u64,
     pub played_ms: Option<u64>,
@@ -64,9 +66,25 @@ struct Index<'a> {
     entries: &'a [Entry],
 }
 
-/// A title or an artist: what `clean_text` leaves unchanged, 1 to 128 characters.
+/// A title or an artist as the index keeps it: cleaned for the wire, at most 128 characters,
+/// with no space at either end (a cut can leave one). None when nothing is left.
+fn text(s: &str) -> Option<String> {
+    let t = clean_text(s, MAX_TITLE_CHARS);
+    let t = t.trim_end();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+/// A title or an artist that [`text`] leaves unchanged.
 fn text_ok(s: &str) -> bool {
-    !s.is_empty() && clean_text(s, MAX_TITLE_CHARS) == s
+    text(s).as_deref() == Some(s)
+}
+
+/// A name `keep` gives a kept download: 16 hex digits and a media extension.
+fn kept_name(name: &str) -> bool {
+    file_name_ok(name)
+        && name.split_once('.').is_some_and(|(stem, _)| {
+            stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit())
+        })
 }
 
 /// A kept download's name in the library folder: ASCII letters, digits, `-` and `_`, then one
@@ -112,7 +130,10 @@ fn entry(v: &Value) -> Option<Entry> {
         _ => return None,
     };
     Some(Entry {
-        id: o.get("id")?.as_u64()?,
+        id: o
+            .get("id")?
+            .as_u64()
+            .filter(|id| (1..=MAX_ID).contains(id))?,
         title: text("title")?.to_owned(),
         artist: text("artist").map(str::to_owned),
         duration_ms: o
@@ -125,6 +146,15 @@ fn entry(v: &Value) -> Option<Entry> {
         played_ms: o.get("playedMs").and_then(Value::as_u64),
         source,
     })
+}
+
+/// Whether `e` reads back from the index as it is: the app never saves an entry its own load
+/// would drop.
+fn loads_back(e: &Entry) -> bool {
+    serde_json::to_value(e)
+        .ok()
+        .and_then(|v| entry(&v))
+        .is_some_and(|back| back == *e)
 }
 
 /// What a read of the index kept, and how many entries it could not keep.
@@ -200,13 +230,18 @@ fn encode(entries: &[Entry]) -> Res<Vec<u8>> {
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        mosh_engine::fetch::make_private_dir(dir)?;
     }
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
     let result = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
+        // The index holds full links and local paths: only the user reads it.
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let mut file = open.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -449,8 +484,13 @@ impl Library {
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Library {
         let (index, entries, notice) = load(index, now_secs);
-        let next_id = entries.iter().map(|e| e.id + 1).max().unwrap_or(1);
+        let next_id = entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
         let dir = dir.filter(|_| index.is_some());
+        // A start that lost entries leaves their files for one start, so the backup still names
+        // them; the next start sweeps them.
+        if let (Some(d), None) = (&dir, &notice) {
+            sweep(d, &entries);
+        }
         if let Some(n) = &notice {
             eprintln!("mosh: {n}");
         }
@@ -548,7 +588,16 @@ impl Library {
         let Some(dir) = self.0.dir.clone() else {
             return Kept::Temporary(fetched);
         };
-        if self.0.lock().entries.len() >= MAX_ENTRIES {
+        // A link that percent-encodes past the limit cannot be stored to find it again.
+        let stored = url_string(url);
+        if !url_ok(&stored) {
+            return Kept::Temporary(fetched);
+        }
+        let full = {
+            let inner = self.0.lock();
+            inner.entries.len() >= MAX_ENTRIES || inner.next_id > MAX_ID
+        };
+        if full {
             self.0.say(format!(
                 "Your library is full, so a download was not kept. It holds at most {MAX_ENTRIES} songs."
             ));
@@ -582,11 +631,14 @@ impl Library {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let tagged = file.titled_by_tag().then(|| file.title());
-        let title = title
-            .or(tagged)
-            .or(Some(fallback).filter(|f| !f.is_empty()))
-            .unwrap_or_else(|| file.title());
-        let artist = artist.or_else(|| file.artist().map(str::to_owned));
+        let title = [title, tagged, Some(fallback), Some(file.title())]
+            .into_iter()
+            .flatten()
+            .find_map(|t| text(&t))
+            .unwrap_or_else(|| UNTITLED.into());
+        let artist = artist
+            .or_else(|| file.artist().map(str::to_owned))
+            .and_then(|a| text(&a));
         let duration_ms = duration_ms.or(file.duration_ms()).filter(|&ms| ms > 0);
         drop(file);
         let key = url.library_key();
@@ -602,21 +654,25 @@ impl Library {
             played_ms: None,
             source: Source::Download {
                 file: name,
-                url: url_string(url),
+                url: stored,
             },
         };
         let shared = &self.0;
-        let added = shared.change(&mut inner, |entries| {
-            // An entry of the same link whose file is gone gives way to the new download.
-            entries.retain(|e| match &e.source {
-                Source::Download { url, .. } if same_key(url, &key) => shared
-                    .path_of(&e.source)
-                    .and_then(|p| regular_size(&p))
-                    .is_some(),
-                _ => true,
-            });
-            entries.push(entry.clone());
-        });
+        let added = if !loads_back(&entry) {
+            Err("This download cannot be listed.".to_owned())
+        } else {
+            shared.change(&mut inner, |entries| {
+                // An entry of the same link whose file is gone gives way to the new download.
+                entries.retain(|e| match &e.source {
+                    Source::Download { url, .. } if same_key(url, &key) => shared
+                        .path_of(&e.source)
+                        .and_then(|p| regular_size(&p))
+                        .is_some(),
+                    _ => true,
+                });
+                entries.push(entry.clone());
+            })
+        };
         match added {
             Ok(()) => {
                 inner.next_id += 1;
@@ -652,17 +708,8 @@ impl Library {
             return Err(format!("Add at most {MAX_ADD} files at a time."));
         }
         let mut failed = Vec::new();
-        let mut new: Vec<Entry> = Vec::new();
-        let have: HashSet<String> = self
-            .0
-            .lock()
-            .entries
-            .iter()
-            .filter_map(|e| match &e.source {
-                Source::Local { path } => Some(path.clone()),
-                Source::Download { .. } => None,
-            })
-            .collect();
+        let mut new: Vec<(String, Entry)> = Vec::new();
+        let mut picked = HashSet::new();
         for raw in paths {
             let path = match local_file(&raw) {
                 Ok(p) => p,
@@ -673,12 +720,7 @@ impl Library {
             };
             let name = file_name(&path);
             // `local_file` checked the length, NUL and that it is absolute.
-            let text = raw;
-            if have.contains(&text)
-                || new
-                    .iter()
-                    .any(|e| e.source == Source::Local { path: text.clone() })
-            {
+            if !picked.insert(raw.clone()) {
                 failed.push(format!("{name} is already in your library."));
                 continue;
             }
@@ -689,27 +731,61 @@ impl Library {
                     continue;
                 }
             };
-            new.push(Entry {
-                id: 0,
-                title: file.title(),
-                artist: file.artist().map(str::to_owned),
+            let e = Entry {
+                id: 1,
+                title: text(&file.title())
+                    .or_else(|| text(&name))
+                    .unwrap_or_else(|| UNTITLED.into()),
+                artist: file.artist().and_then(text),
                 duration_ms: file.duration_ms().filter(|&ms| ms > 0),
                 bytes: regular_size(&path).unwrap_or(0),
                 added_ms: now_ms,
                 played_ms: None,
-                source: Source::Local { path: text },
-            });
+                source: Source::Local { path: raw },
+            };
+            if loads_back(&e) {
+                new.push((name, e));
+            } else {
+                failed.push(format!("{name} cannot be listed."));
+            }
         }
         if new.is_empty() {
             return Ok(failed);
         }
+        // Checked under the lock that the save holds, so two adds at once never list a file twice.
         let mut inner = self.0.lock();
+        let have: HashSet<&str> = inner
+            .entries
+            .iter()
+            .filter_map(|e| match &e.source {
+                Source::Local { path } => Some(path.as_str()),
+                Source::Download { .. } => None,
+            })
+            .collect();
+        let mut fresh = Vec::new();
+        for (name, e) in new {
+            match &e.source {
+                Source::Local { path } if have.contains(path.as_str()) => {
+                    failed.push(format!("{name} is already in your library."));
+                }
+                _ => fresh.push(e),
+            }
+        }
+        drop(have);
+        if fresh.is_empty() {
+            return Ok(failed);
+        }
         let first = inner.next_id;
-        for (n, e) in new.iter_mut().enumerate() {
+        let count = fresh.len() as u64;
+        if first + count - 1 > MAX_ID {
+            return Err(format!(
+                "Your library is full: it holds at most {MAX_ENTRIES} songs."
+            ));
+        }
+        for (n, e) in fresh.iter_mut().enumerate() {
             e.id = first + n as u64;
         }
-        let count = new.len() as u64;
-        self.0.change(&mut inner, |entries| entries.extend(new))?;
+        self.0.change(&mut inner, |entries| entries.extend(fresh))?;
         inner.next_id += count;
         Ok(failed)
     }
@@ -759,14 +835,43 @@ impl Library {
         Ok(self.0.track(&mut inner, &entry, path))
     }
 
-    /// The entry's title, for a line that says it was not queued.
-    pub fn title(&self, id: u64) -> Option<String> {
+    /// The titles of the entries `ids` names, for lines that say they were not queued. Blocks
+    /// while a save holds the library.
+    pub fn titles(&self, ids: &[u64]) -> HashMap<u64, String> {
         let inner = self.0.lock();
         inner
             .entries
             .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.title.clone())
+            .filter(|e| ids.contains(&e.id))
+            .map(|e| (e.id, e.title.clone()))
+            .collect()
+    }
+}
+
+/// The title of a song with no title anywhere.
+const UNTITLED: &str = "Untitled";
+
+/// Deletes the files in the library folder that no entry names and that only `keep` could have
+/// made: a crash between keeping a file and saving its entry, a removed file the queue still held
+/// when the app ended, an entry a damaged index lost. Nothing could list, queue or remove them.
+/// Any other file is left alone.
+fn sweep(dir: &Path, entries: &[Entry]) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let named: HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| match &e.source {
+            Source::Download { file, .. } => Some(file.as_str()),
+            Source::Local { .. } => None,
+        })
+        .collect();
+    for f in files.flatten() {
+        let name = f.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if kept_name(name) && !named.contains(name) && f.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(f.path());
+        }
     }
 }
 
@@ -1204,6 +1309,15 @@ pub(crate) mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["library.json", "song.wav"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(d.0.join("library.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "only the user reads the index");
+        }
     }
 
     /// 0.1 s of mono silence as a WAV.
@@ -1474,6 +1588,75 @@ pub(crate) mod tests {
         }
         let saved = parse(&std::fs::read_to_string(d.0.join("library.json")).unwrap()).unwrap();
         assert!(saved.entries[0].played_ms.is_some(), "saved too");
+    }
+
+    #[test]
+    fn entries_the_app_writes_load_back_whole() {
+        let d = dir("roundtrip");
+        let lib = open(&d, 1);
+        // A file name cut at 128 characters right after a space.
+        let long = d.0.join(format!("{} tail.wav", "a".repeat(127)));
+        let plain = d.0.join("plain.wav");
+        for f in [&long, &plain] {
+            std::fs::write(f, silence()).unwrap();
+        }
+        let paths = [&long, &plain].map(|p| p.display().to_string()).to_vec();
+        assert!(lib.add_files(paths, 5).unwrap().is_empty());
+        let titles: Vec<String> = lib.list().entries.iter().map(|e| e.title.clone()).collect();
+        assert!(titles.contains(&"a".repeat(127)), "{titles:?}");
+        let again = open(&d, 2);
+        let view = again.list();
+        assert_eq!(view.notice, None, "nothing dropped");
+        assert_eq!(view.entries.len(), 2);
+        assert_eq!(
+            view.entries.iter().map(|e| &e.title).collect::<Vec<_>>(),
+            lib.list()
+                .entries
+                .iter()
+                .map(|e| &e.title)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ids_past_what_the_panel_can_send_back_are_dropped() {
+        let ok = download(MAX_ID, "a.mp3", "https://example.com/a.mp3");
+        let big = download(MAX_ID + 1, "b.mp3", "https://example.com/b.mp3");
+        let max = download(u64::MAX, "c.mp3", "https://example.com/c.mp3");
+        let zero = download(0, "d.mp3", "https://example.com/d.mp3");
+        let parsed = parse(&json(&[ok.clone(), big, max, zero])).unwrap();
+        assert_eq!(parsed.entries, [ok]);
+        assert_eq!(parsed.dropped, 3);
+    }
+
+    #[test]
+    fn files_no_entry_names_are_swept_at_open_unless_entries_were_lost() {
+        let d = dir("sweep");
+        let lib = open(&d, 1);
+        let named = "00112233445566aa.wav";
+        kept(&lib, &d, named, "https://example.com/a.wav", 0);
+        let folder = d.0.join("library");
+        let orphan = folder.join("ffeeddccbbaa9988.mp3");
+        let other = folder.join("notes.txt");
+        std::fs::write(&orphan, "left by a crash").unwrap();
+        std::fs::write(&other, "not AudioMosh's").unwrap();
+        drop(lib);
+        // An index that lost an entry sweeps nothing this start: its backup names the files.
+        let index = d.0.join("library.json");
+        let text = std::fs::read_to_string(&index).unwrap();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "id": "broken" }));
+        std::fs::write(&index, v.to_string()).unwrap();
+        assert!(open(&d, 2).list().notice.is_some());
+        assert!(orphan.exists() && folder.join(named).exists());
+        // A clean start sweeps the file no entry names, and only that one.
+        assert_eq!(open(&d, 3).list().notice, None);
+        assert!(!orphan.exists());
+        assert!(folder.join(named).exists());
+        assert!(other.exists());
     }
 
     #[test]

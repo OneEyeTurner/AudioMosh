@@ -1269,11 +1269,24 @@ async fn enqueue_items(
         return Err(format!("Add at most {MAX_QUEUE} songs at a time."));
     }
     let (session, _) = current(state).await?;
+    // The library's lock can wait on a save, so its titles come in one blocking call.
+    let ids: Vec<u64> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Library(id) => Some(*id),
+            Item::Path(_) => None,
+        })
+        .collect();
+    let titles = match library {
+        Some(l) if !ids.is_empty() => {
+            let l = l.clone();
+            blocking(move || l.titles(&ids)).await?
+        }
+        _ => std::collections::HashMap::new(),
+    };
     let name_of = |item: &Item| match item {
         Item::Path(p) => file_name(Path::new(p)),
-        Item::Library(id) => library
-            .and_then(|l| l.title(*id))
-            .unwrap_or_else(|| "A song".into()),
+        Item::Library(id) => titles.get(id).cloned().unwrap_or_else(|| "A song".into()),
     };
     let not_added = |item: &Item| format!("{}: not added", name_of(item));
     let mut failed = Vec::new();
@@ -2092,8 +2105,8 @@ mod tests {
         host.leave().await;
     }
 
-    /// A local web server: `/slow.wav` sends part of a file and stalls, any other path is
-    /// `silence()`. Nothing reaches the internet.
+    /// A local web server: `/slow.wav` sends part of a file and stalls, `/junk.wav` sends bytes
+    /// that do not play, any other path is `silence()`. Nothing reaches the internet.
     async fn serve() -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2109,7 +2122,11 @@ mod tests {
                             Ok(n) => req.extend_from_slice(&buf[..n]),
                         }
                     }
-                    let wav = silence();
+                    let wav = if req.starts_with(b"GET /junk.wav") {
+                        b"not audio at all".to_vec()
+                    } else {
+                        silence()
+                    };
                     let slow = req.starts_with(b"GET /slow.wav");
                     let len = if slow { 1 << 20 } else { wav.len() };
                     let head = format!(
@@ -2199,6 +2216,64 @@ mod tests {
         let session = current_session(&state).await.unwrap();
         assert_eq!(session.entry_origin(entry.id), Some(link));
         host.leave().await;
+    }
+
+    async fn fetched(link: &str) -> (mosh_engine::fetch::Fetched, MediaUrl) {
+        let url = MediaUrl::parse(link).unwrap();
+        let f = mosh_engine::fetch::fetch(&url, &offline(), |_| {})
+            .await
+            .unwrap();
+        (f, url)
+    }
+
+    fn files_in(d: &Path) -> usize {
+        std::fs::read_dir(d).map_or(0, |r| r.count())
+    }
+
+    #[tokio::test]
+    async fn a_download_that_does_not_play_is_deleted_not_kept() {
+        let base = serve().await;
+        let d = crate::library::tests::dir("keep-junk");
+        let lib = crate::library::tests::open(&d, 1);
+        let (f, url) = fetched(&format!("{base}/junk.wav")).await;
+        assert!(matches!(lib.keep(f, &url, 1), Kept::Failed(_)));
+        assert_eq!(files_in(&d.0.join("library")), 0);
+        assert!(lib.list().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_download_the_index_cannot_save_plays_once_then_goes() {
+        let base = serve().await;
+        let d = crate::library::tests::dir("keep-unsaved");
+        let lib = crate::library::tests::open(&d, 1);
+        // A folder where the index goes: every save fails.
+        std::fs::create_dir(d.0.join("library.json")).unwrap();
+        let (f, url) = fetched(&format!("{base}/a.wav")).await;
+        let Kept::Track(track) = lib.keep(f, &url, 1) else {
+            panic!("still queued")
+        };
+        assert!(track.path.exists());
+        let view = lib.list();
+        assert!(view.entries.is_empty());
+        assert!(view.notice.unwrap().contains("was not kept"));
+        drop(track);
+        assert_eq!(
+            files_in(&d.0.join("library")),
+            0,
+            "deleted once the queue lets go"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_link_too_long_to_store_stays_temporary() {
+        let base = serve().await;
+        let d = crate::library::tests::dir("keep-long");
+        let lib = crate::library::tests::open(&d, 1);
+        // Short enough to paste, too long once percent-encoded.
+        let (f, url) = fetched(&format!("{base}/{}.wav", "é".repeat(1500))).await;
+        assert!(matches!(lib.keep(f, &url, 1), Kept::Temporary(_)));
+        assert_eq!(files_in(&d.0.join("library")), 0);
+        assert!(lib.list().entries.is_empty());
     }
 
     #[tokio::test]

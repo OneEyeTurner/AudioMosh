@@ -356,22 +356,73 @@ impl Fetched {
         if let Err(e) = make_private_dir(dir) {
             return Err(Box::new((self, e)));
         }
+        let Fetched {
+            mut file,
+            ext: hint,
+            title,
+            artist,
+            fallback_title,
+            duration_ms,
+        } = self;
         let mut tries = 0;
-        loop {
+        let failed = loop {
             let dest = dir.join(format!("{:016x}.{ext}", rand::random::<u64>()));
-            match move_new(&self.file, &dest) {
+            // A rename that never replaces a file. On Windows it also clears the temporary
+            // attribute the cache file was made with.
+            let e = match file.persist_noclobber(&dest) {
                 Ok(()) => {
-                    // The file is in place under its new name. Dropping the temporary path
-                    // deletes what is left at the old name: nothing after a rename, the
-                    // original after a copy.
-                    drop(self.file);
+                    flush(&dest, dir);
                     return Ok(dest);
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
-                Err(e) => return Err(Box::new((self, e))),
+                Err(back) => {
+                    file = back.path;
+                    back.error
+                }
+            };
+            let e = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                e
+            } else {
+                // Another drive, or a file system that cannot rename into the folder.
+                match copy_new(&file, &dest) {
+                    Ok(()) => {
+                        // Dropping the temporary path deletes the original in the cache.
+                        drop(file);
+                        flush(&dest, dir);
+                        return Ok(dest);
+                    }
+                    Err(e) => e,
+                }
+            };
+            if e.kind() != std::io::ErrorKind::AlreadyExists || tries >= 8 {
+                break e;
             }
-        }
+            tries += 1;
+        };
+        let back = Fetched {
+            file,
+            ext: hint,
+            title,
+            artist,
+            fallback_title,
+            duration_ms,
+        };
+        Err(Box::new((back, failed)))
     }
+}
+
+/// Flushes a kept file and the folder that names it to disk, so the index, flushed after it,
+/// never names a file a power cut emptied. Best effort: the file is in place either way.
+fn flush(file: &Path, dir: &Path) {
+    // Windows flushes only a handle open for writing. Opening for write never truncates.
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(file) {
+        let _ = f.sync_all();
+    }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// The first bytes of a file, enough to tell its format. Empty when it cannot be read.
@@ -423,16 +474,9 @@ pub fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     mkdir.create(dir)
 }
 
-/// Moves `from` to `to`, which must not exist yet. A rename that cannot cross drives falls back
-/// to a copy into a new file, flushed to disk. A failed copy leaves nothing at `to`.
-fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    // `hard_link` refuses a target that exists, where `rename` would replace it.
-    match std::fs::hard_link(from, to) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
-        // Another drive, or a file system without hard links (FAT, some network shares).
-        Err(_) => {}
-    }
+/// Copies `from` into `to`, a new file, flushed to disk. Refuses a `to` that exists, and a failed
+/// copy leaves nothing at `to`.
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let copied = (|| {
         let mut src = std::fs::File::open(from)?;
         let mut dst = std::fs::OpenOptions::new()
@@ -442,13 +486,12 @@ fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
         std::io::copy(&mut src, &mut dst)?;
         dst.sync_all()
     })();
-    if let Err(e) = copied {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = std::fs::remove_file(to);
-        }
-        return Err(e);
+    if let Err(e) = &copied
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        let _ = std::fs::remove_file(to);
     }
-    Ok(())
+    copied
 }
 
 /// Which `yt-dlp` resolves links to web pages.
@@ -796,17 +839,20 @@ mod tests {
     }
 
     #[test]
-    fn moving_never_replaces_a_file_and_falls_back_to_a_copy() {
+    fn a_copy_never_replaces_a_file_and_leaves_nothing_when_it_fails() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         std::fs::write(&a, "new").unwrap();
+        copy_new(&a, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "new");
+        assert!(a.exists(), "a copy leaves the source to its owner");
         std::fs::write(&b, "old").unwrap();
-        let e = move_new(&a, &b).unwrap_err();
+        let e = copy_new(&a, &b).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "old");
         // A source that cannot be read leaves nothing behind.
         let c = dir.path().join("c");
-        assert!(move_new(&dir.path().join("missing"), &c).is_err());
+        assert!(copy_new(&dir.path().join("missing"), &c).is_err());
         assert!(!c.exists());
     }
 
