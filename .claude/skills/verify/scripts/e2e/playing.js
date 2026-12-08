@@ -3,7 +3,9 @@
 // second track once this script reports THEME1, the first cover's accent and mood once they settle.
 // Once it reports THEME2, the second cover's, verify.sh pauses mpv, and once it reports PAUSED,
 // plays it again. A `mosh join --love` peer prints every song it hears and loves each one, so this
-// app, the songs' owner, shows who loved them.
+// app, the songs' owner, shows who loved them. Both members love Night Drive, so both aliens cheer,
+// then dance: verify.sh records a clip of the app's heart turning its alien to a cheer and a dance,
+// and a screenshot of the heart badges that stand in for the dance with reduced motion.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   const text = (id) => q(id)?.textContent.trim() ?? "";
@@ -87,17 +89,48 @@
     await report("GUEST_JOINED");
     await click("stage-0-0");
     await waitText("stage-label", "Night Drive", 20000);
-    // The heart favorites the song on this machine, before verify.sh's screenshot of it.
+    // This app's member is 0 and mosh join's is 1. Each alien cheers when its member starts to love
+    // the song on stage, then dances.
+    const mood = (i) => q(`alien-${i}`)?.dataset.mood ?? "none";
+    const loving = (m) => m === "cheer" || m === "dance";
+    // The heart favorites the song on this machine, before verify.sh's screenshot of it. verify.sh
+    // starts its clip of the member list once CLIP is out.
     const heart = await wait("stage-favorite", 10000);
     const before = heart.dataset.state;
     const had = (await invoke("favorites")).favorites.length;
+    await report("CLIP");
+    await sleep(1500);
+    const cheered = (async () => {
+      for (let i = 0; i < 60; i++) {
+        if (mood(0) === "cheer") return true;
+        await sleep(50);
+      }
+      return false;
+    })();
     heart.click();
     for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
     const saved = (await invoke("favorites")).favorites.map((f) => `${f.title} · ${f.artist}`).join(",");
     await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
+    await report("CHEER me=" + ((await cheered) ? "cheer" : mood(0)));
     // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
     await report("LOVED " + (await waitToast("love", 20000)));
-    await sleep(1500);
+    for (let i = 0; i < 150 && !(loving(mood(0)) && loving(mood(1))); i++) await sleep(100);
+    await report(`DANCE me=${mood(0)} guest=${mood(1)}`);
+    // Long enough for verify.sh's clip to end before the aliens keep still.
+    await sleep(5000);
+    await report(`DANCING me=${mood(0)} guest=${mood(1)}`);
+    // With reduced motion the aliens keep still and a heart badge says it, for verify.sh's shot.
+    const motion = root.dataset.motion;
+    const badge = (i) => (q(`fan-${i}`) ? getComputedStyle(q(`fan-${i}`)).display : "absent");
+    const still = () => getComputedStyle(q("alien-0").querySelector(".body")).animationName;
+    root.dataset.motion = "reduce";
+    await sleep(300);
+    await report(`BADGE reduce=${badge(0)},${badge(1)} anim=${still()}`);
+    // verify.sh shoots it within a second; the rest is margin.
+    await sleep(4000);
+    root.dataset.motion = motion;
+    await sleep(300);
+    await report(`BADGE_OFF ${root.dataset.motion}=${badge(0)}`);
     await report("SONG1 " + (await song()));
     const t1 = await theme();
     await report("THEME1 " + t1.line);
@@ -105,6 +138,9 @@
     await report("SONG2 " + (await song()));
     // Second Wind is not a favorite, so its heart is empty.
     await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
+    // The new song cleared both flags. mosh join loves this one too, so its alien dances again.
+    for (let i = 0; i < 100 && !(mood(0) === "idle" && loving(mood(1))); i++) await sleep(100);
+    await report(`FANS2 me=${mood(0)} guest=${mood(1)}`);
     await report("THEME2 " + (await theme(t1.accent)).line);
     // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
     await waitText("stage-state", "Paused", 30000);

@@ -93,7 +93,8 @@ pub struct Common {
     /// comes first.
     #[arg(long)]
     pub keys_from_stdin: bool,
-    /// Favorite each song that goes on stage, once, so the host tells its owner. Saves nothing.
+    /// Favorite each song that goes on stage, once, so the host tells its owner, and say so to the
+    /// room, so this member's alien dances for it. Saves nothing.
     #[arg(long)]
     pub love: bool,
     /// An audio file, or an http(s) link that this machine downloads first, to add to the room's

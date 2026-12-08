@@ -93,6 +93,7 @@ macro_rules! handler {
             favorites::favorites,
             favorites::add_favorite,
             favorites::remove_favorites,
+            favorites::set_loves_current,
             links::open_page,
             chatter::say,
             chatter::react,

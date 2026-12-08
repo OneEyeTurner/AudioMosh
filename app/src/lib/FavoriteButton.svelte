@@ -6,6 +6,8 @@
   // shows and whether it is full, from the song on stage and the saved favorites. It is never
   // disabled while a save runs, which would drop the keyboard focus: the store ignores the click.
   const h = $derived(heart(store.favorites, store.stageSong));
+  // The room hears whether the song on stage is one of my favorites, so it sees me cheer.
+  $effect(() => store.announceLove(store.stageSong, h.show && h.on));
 </script>
 
 {#if h.show}
