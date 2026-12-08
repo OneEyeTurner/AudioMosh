@@ -73,6 +73,7 @@ JOURNEYS=(
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
   "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join"
+  "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -81,6 +82,8 @@ SHOTS=(
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
+  "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
+  "E e-spec spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
