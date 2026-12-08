@@ -1,18 +1,34 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
+
+  // A toast that closes with the focus in it would drop the focus to the page. Svelte detaches it
+  // before any teardown runs, so hand the focus on before the page changes: to the stage heading
+  // after Take the stage, else to the next toast that stays, else the stage heading, else the
+  // page's first control. Moving it first also gives a sheet the button opens a place to return to.
+  $effect.pre(() => {
+    const stay = new Set(store.toasts.map((t) => t.id));
+    const from = document.activeElement?.closest<HTMLElement>("[data-toast-id]");
+    if (!from || stay.has(Number(from.dataset.toastId))) return;
+    const stage = document.getElementById("stage-title");
+    const next = [...document.querySelectorAll<HTMLElement>("[data-toast-id]")]
+      .find((el) => stay.has(Number(el.dataset.toastId)))
+      ?.querySelector<HTMLElement>("[data-testid='toast-dismiss']");
+    const first = document.querySelector<HTMLElement>("#main-view :is(button, input, select, textarea, a[href]):not(:disabled)");
+    ((from.dataset.kind === "spotlight" ? stage : null) ?? next ?? stage ?? first)?.focus();
+  });
 </script>
 
 <div class="toasts" aria-live="polite" aria-atomic="false">
   {#each store.toasts as t (t.id)}
-    <div class="toast card" class:error={t.kind === "error"} class:love={t.kind === "love"} class:spotlight={t.kind === "spotlight"} data-testid="toast" data-kind={t.kind} role={t.kind === "error" ? "alert" : "status"}>
+    <div class="toast card" class:error={t.kind === "error"} class:love={t.kind === "love"} class:spotlight={t.kind === "spotlight"} data-testid="toast" data-kind={t.kind} data-toast-id={t.id} role={t.kind === "error" ? "alert" : "status"}>
       <Icon name={t.kind === "error" ? "warning" : t.kind === "love" ? "heart" : t.kind === "spotlight" ? "stage" : "check"} />
       <span class="text"><bdi>{t.text}</bdi></span>
       {#if t.action}
         {@const action = t.action}
         <button class="btn btn-sm btn-primary" data-testid="toast-action" aria-label={action.aria()} onclick={() => { action.run(); store.dismissToast(t.id); }}>{action.label}</button>
       {/if}
-      <button class="icon-btn" aria-label="Dismiss" onclick={() => store.dismissToast(t.id)}><Icon name="close" size={14} /></button>
+      <button class="icon-btn" data-testid="toast-dismiss" aria-label="Dismiss" onclick={() => store.dismissToast(t.id)}><Icon name="close" size={14} /></button>
     </div>
   {/each}
 </div>

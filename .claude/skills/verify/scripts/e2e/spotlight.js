@@ -60,9 +60,11 @@
     await sleep(2500); // verify.sh screenshots f-spotlight
     // Still free, and still one toast: a share that was already live does not take the stage.
     await report("STILL_FREE stage=" + (await stageOf()) + " count=" + count());
+    // As a keyboard user presses it: the toast closes, and the focus moves to the stage heading.
+    button.focus();
     button.click();
     for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
-    await report("CLAIMED stage=" + (await stageOf()) + " toast=" + count());
+    await report("CLAIMED stage=" + (await stageOf()) + " toast=" + count() + " focus=" + document.activeElement?.id);
     await sleep(2500); // verify.sh screenshots f-claimed
     sampling = false;
     await sampler;

@@ -674,7 +674,7 @@ run_personal_queue() {
   check "F the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
   grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
   check "F the app's live share does not take the free stage, and the toast shows once" $? "$(grep '^E2E STILL_FREE' "$log")"
-  grep -q '^E2E CLAIMED stage=0:0 toast=0$' "$log"; check "F Take the stage puts the app's share on stage" $? "$(grep '^E2E CLAIMED' "$log")"
+  grep -q '^E2E CLAIMED stage=0:0 toast=0 focus=stage-title$' "$log"; check "F Take the stage puts the app's share on stage, and the focus on the stage heading" $? "$(grep '^E2E CLAIMED' "$log")"
   sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/f-timeline.json"
   local r
   r=$(python3 -I "$HERE/stages.py" "$OUT/f-timeline.json" "$OUT/f-join.wav" "$OUT/f-stages.png" 2>&1)

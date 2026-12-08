@@ -883,6 +883,8 @@ class RoomStore {
     try {
       await api.kick(member);
     } catch (e) {
+      // The member stays, so a stage they empty later is not this window's doing.
+      if (this.#ends.kicked === member) this.#ends = { ...this.#ends, kicked: null };
       this.#fail(e);
     }
   }
