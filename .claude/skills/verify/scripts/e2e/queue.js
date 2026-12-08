@@ -41,6 +41,8 @@
     await report("HOST_REMOVED button=" + !!removeTheirs + " gone=" + !(theirs && q("queue-entry-" + theirs.id)));
     // Loop the track on stage from the stage bar, then set the next entry to play 3 times with
     // Play again. Each press waits for the room, which counts from the repeat it last showed.
+    // The shot shows the stage playing, so wait for its first second of packets.
+    for (let i = 0; i < 30 && q("stage-card").dataset.state !== "playing"; i++) await sleep(100);
     await click("stage-loop");
     for (let i = 0; i < 50 && (await queueNow())[0].repeat.kind !== "loop"; i++) await sleep(100);
     await report("LOOP pressed=" + q("stage-loop").getAttribute("aria-pressed") + " head=" + (await queueNow())[0].repeat.kind);
@@ -58,7 +60,7 @@
     await report("AGAIN_SHOWN");
     await sleep(2500);
     q("stage-card").closest(".body")?.scrollTo(0, 0);
-    await sleep(3500);
+    await sleep(1500);
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ tx: st.packetsSent, underruns: st.underruns }));
     await report("UI stage=" + q("stage-card").dataset.state + " queue-share=" + (q("my-share-255") ? "shown" : "hidden") + " hint=" + q("stage-card").querySelector(".hint")?.textContent.trim());
