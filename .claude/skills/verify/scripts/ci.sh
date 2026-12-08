@@ -73,7 +73,7 @@ JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
   "C 660 c-join.wav c-queue app queues a 660 Hz file in Queue mode, mosh join records the stage"
-  "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join"
+  "D 0 - d-song1 app shares mpv with Show what's playing on, its songs reach the stage and mosh join, and the app favorites one"
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
 )
@@ -90,6 +90,7 @@ SHOTS=(
   "C c-youtube-settings Settings showing the installed yt-dlp and Deno"
   "D d-song2 the stage after mpv moved to its second track"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
+  "D d-favorites Settings listing the favorited song"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
   "E e-heard spectrogram, 0 to 2 kHz, of what the friend heard: one step per tone, the gap is the mute, a thin line marks each change"
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
@@ -111,7 +112,7 @@ gallery() {
     # -strip drops PNG text chunks, which could carry a path.
     for f in "$j-lobby" "$room"; do [ -s "$OUT/$f.png" ] && convert "$OUT/$f.png" -strip "$P/$f.png"; done
     add "$j-lobby.png" "lobby as the app opens"
-    if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song"; else add "$room.png" "room while the tone plays"; fi
+    if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi
     for f in "${SHOTS[@]}"; do
       read -r sid shot cap <<<"$f"
       [ "$sid" = "$id" ] || continue

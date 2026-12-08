@@ -25,7 +25,9 @@ pub fn beside_identity<E>(folder: Result<PathBuf, E>, name: &str) -> Option<Path
 
 /// Writes `bytes` through a temporary file, flushed to disk, and a rename, so a crash or a power
 /// loss leaves the old file or the new one. The temporary name carries the process id, so two
-/// instances never write the same one. Two writers in one process must take turns.
+/// instances never write the same one. Two writers in one process must take turns. On unix only
+/// its user may read the file: a favorite's link can carry a token in its query, and the other
+/// files name rooms and devices.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
@@ -35,7 +37,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
     let result = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut file = opts.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
