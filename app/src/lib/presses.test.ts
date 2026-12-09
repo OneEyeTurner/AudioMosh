@@ -70,14 +70,22 @@ test("a key that goes hands the focus to the key at its place, else the last, el
   assert.equal(refocusAt(1, 0), null);
 });
 
-/** A page's focus: an element takes it when shown, and a hidden one refuses it, as in the DOM. */
+/** A page's focus: an element takes it when shown, and a hidden one refuses it, as in the DOM.
+ * `scrolls` lists each element asked to scroll to the focus. */
 function page() {
   let active: { name: string } | null = null;
+  const scrolls: string[] = [];
   const el = (name: string, shown = true) => {
-    const e = { name, focus: () => void (shown && (active = e)) };
+    const e = {
+      name,
+      focus: (options?: { preventScroll?: boolean }) => {
+        if (!options?.preventScroll) scrolls.push(name);
+        if (shown) active = e;
+      },
+    };
     return e;
   };
-  return { el, active: () => active };
+  return { el, active: () => active, scrolls };
 }
 
 test("the focus goes to a key, else the bar, else the heading when a compact bar hides", () => {
@@ -87,7 +95,16 @@ test("the focus goes to a key, else the bar, else the heading when a compact bar
     [[], false, "heading"],
   ] as const) {
     const p = page();
-    refocus(2, keys.map((k) => p.el(k)), p.el("bar", barShown), p.el("heading"), p.active);
+    refocus(2, true, keys.map((k) => p.el(k)), p.el("bar", barShown), p.el("heading"), p.active);
     assert.equal(p.active()?.name, want, `${keys.length} keys left, the bar ${barShown ? "shown" : "hidden"}`);
+  }
+});
+
+test("only a focus the keyboard showed scrolls to the heading", () => {
+  for (const shown of [true, false]) {
+    const p = page();
+    refocus(0, shown, [], p.el("bar", false), p.el("heading"), p.active);
+    assert.equal(p.active()?.name, "heading");
+    assert.deepEqual(p.scrolls, shown ? ["bar", "heading"] : [], `a focus ${shown ? "the keyboard showed" : "a click left"}`);
   }
 });

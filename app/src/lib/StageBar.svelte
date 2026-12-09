@@ -126,19 +126,22 @@
   // A poll can take away the key that has the focus, as mpv takes Previous away on its first
   // track. Svelte detaches it before any teardown runs, so note which key had the focus before the
   // keys change, and give the focus after to the key now at its place, else the last key, else
-  // the bar, else the stage heading when a compact bar hides.
+  // the bar, else the stage heading when a compact bar hides. A click leaves the focus on its key
+  // too, so only a focus the keyboard showed scrolls to where it goes.
   let bar: HTMLDivElement;
   const keyButtons = () => [...bar.querySelectorAll<HTMLButtonElement>("[data-testid='stage-keys'] button")];
   let keyHadFocus: number | null = null;
+  let keyFocusShown = false;
   $effect.pre(() => {
     void keys;
     const at = bar ? keyButtons().indexOf(document.activeElement as HTMLButtonElement) : -1;
     keyHadFocus = at < 0 ? null : at;
+    keyFocusShown = at >= 0 && document.activeElement!.matches(":focus-visible");
   });
   $effect(() => {
     void keys;
     if (keyHadFocus === null || (document.activeElement !== null && document.activeElement !== document.body)) return;
-    refocus(keyHadFocus, keyButtons(), bar, document.getElementById("stage-title"), () => document.activeElement);
+    refocus(keyHadFocus, keyFocusShown, keyButtons(), bar, document.getElementById("stage-title"), () => document.activeElement);
   });
   const mine = $derived(store.press?.key === keyId(np.key) ? store.press : null);
   const waiting = $derived(store.press?.state === "waiting");

@@ -28,17 +28,20 @@ export function refocusAt(at: number, left: number): number | null {
 
 /** What can take the keyboard focus, as an element can. */
 export interface Focusable {
-  focus(): void;
+  focus(options?: { preventScroll?: boolean }): void;
 }
 
 /** Gives the focus back when the key that held it, at `at` in the row, is gone and `keys` stay:
  * to the key [`refocusAt`] names, else the bar, else the stage heading. A compact bar with nothing
- * left in it hides, and a hidden element takes no focus. `active` says what holds the focus. */
-export function refocus(at: number, keys: Focusable[], bar: Focusable, heading: Focusable | null, active: () => unknown): void {
+ * left in it hides, and a hidden element takes no focus. `active` says what holds the focus. It
+ * scrolls only when `shown`, a focus the keyboard showed (`:focus-visible`): a clicked key keeps
+ * the focus too, and the heading's would scroll the room away from the mouse. */
+export function refocus(at: number, shown: boolean, keys: Focusable[], bar: Focusable, heading: Focusable | null, active: () => unknown): void {
+  const options = { preventScroll: !shown };
   const to = refocusAt(at, keys.length);
   const first = to === null ? bar : keys[to];
-  first.focus();
-  if (active() !== first) heading?.focus();
+  first.focus(options);
+  if (active() !== first) heading?.focus(options);
 }
 
 export function keyId(k: KeyView): string {
