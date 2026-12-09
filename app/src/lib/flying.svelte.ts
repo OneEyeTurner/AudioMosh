@@ -9,7 +9,7 @@ import {
   scheduleKey, sectionAt, seedFor, slotAt, songMood, timed, type Dancer, type Plan, type PlayRef, type Timed,
 } from "./dance";
 import {
-  PATTERNS, crashes, newCraft, newWorld, openSky, parking, patternById, scaleFor, sizeWorld, step, inRect,
+  PATTERNS, covers, crashes, newCraft, newWorld, openSky, parking, patternById, scaleFor, sizeWorld, step, inRect,
   type Craft, type Mood, type Rect, type World,
 } from "./flight";
 import { beamAt, kindOf, react, trailAt } from "./reactions";
@@ -565,7 +565,7 @@ export class Flight {
       r.tag.style.top = `${70 + 30 * k + 2}px`;
       r.ship.apply(P, k, bank, moving && r.plan.dancing ? 0.25 + bass * 0.65 : 0.3, (c.rush ? Math.sign(c.vx) : c.dash?.dir ?? r.dir) <= 0);
       const over = w.panels.some((p) => inRect(c.x, c.y, p, 0, 0));
-      const clear = w.keep.some((q) => inRect(c.x, c.y, q, c.r * 0.8, c.r * 0.6));
+      const clear = w.keep.some((q) => covers(c, q));
       this.#flag(r, "over", over && !sh);
       this.#flag(r, "show", !!sh);
       this.#flag(r, "perf", playing);
