@@ -273,8 +273,7 @@ impl RoomState {
     }
 
     /// Whether `key` can hold an Elected stage, so votes for it count: a live share, or a queue
-    /// with a track that plays or can start. A vote for any other queue stays, counting for
-    /// nothing, until its owner queues a track or leaves.
+    /// with a track that plays or can start.
     pub fn can_win(&self, key: StreamKey) -> bool {
         if key.source == SourceId::QUEUE {
             self.queue_ready(key) || (self.is_published(key) && self.has_queued(key.member))
@@ -625,9 +624,6 @@ pub fn apply(
                 if s.mode != Mode::Open {
                     return Err(Reject::WrongMode);
                 }
-                // Any member puts a queue on stage while it has a track and its owner is here.
-                // It holds the stage before its owner publishes the queue source: publishing
-                // follows the stage.
                 let ok = if key.source == SourceId::QUEUE {
                     s.queue_ready(key)
                 } else {
@@ -638,7 +634,6 @@ pub fn apply(
                 }
                 s.stage = Some(key);
             }
-            // A vote names a live share, or a member's queue that can win.
             Intent::Vote(target) => {
                 if let Some(key) = target.filter(|k| !s.can_win(*k)) {
                     return Err(Reject::UnknownStream(key));
@@ -675,8 +670,6 @@ pub fn apply(
             }
             // A Skip that crossed a TrackEnded or another Skip names a gone head, so it is a no-op.
             Intent::Skip(id) => {
-                // In RoundRobin nothing plays, so the head is only the next entry waiting. In Open
-                // and Elected a member's queue plays while it holds the stage.
                 if matches!(s.mode, Mode::RoundRobin { .. }) {
                     return Err(Reject::WrongMode);
                 }
@@ -918,13 +911,11 @@ fn open_stage(s: &RoomState) -> (Option<StreamKey>, bool) {
 /// How long a queue may hold the stage before its owner's app starts it: publishes its source.
 pub const START_WAIT_MS: u64 = 5_000;
 
-/// A queue on stage in Open mode whose owner has not published it yet, on the host's clock. The
-/// host keeps it beside the room state and never sends it, so the wire stays as it is.
+/// A queue on stage whose owner has not published it yet, on the host's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartWait {
     pub key: StreamKey,
     /// Who put the queue on stage: the host tells them when it does not start.
-    /// The member whose action put it there, who hears when it does not start.
     pub by: Option<MemberIdx>,
     /// What held the stage before, which gets it back. `None` was an empty stage.
     pub before: Option<StreamKey>,
@@ -959,7 +950,6 @@ pub enum Start {
     Waits,
     /// The queue started, or it lost the stage: the wait ends.
     Over,
-    /// The wait ran out and the stage moved on. The host tells the member who put it there.
     Late,
 }
 
@@ -980,7 +970,6 @@ pub fn check_start(state: &mut RoomState, wait: StartWait, now_ms: u64) -> Start
                 m.vote = m.vote.filter(|v| *v != wait.key);
             }
         }
-        // Never back to a queue that has not started either, so two cannot trade the stage.
         s.stage = wait.before.filter(|b| s.is_published(*b));
         s.claimable = s.stage.is_none();
         repair(s);
@@ -1015,7 +1004,6 @@ fn queue_stage(
     )
 }
 
-/// Whether a vote for `v` goes: a share once it is unpublished, a queue once its owner leaves.
 fn stale_vote(s: &RoomState, v: StreamKey) -> bool {
     if v.source == SourceId::QUEUE {
         !s.members.contains_key(&v.member)
@@ -1024,7 +1012,6 @@ fn stale_vote(s: &RoomState, v: StreamKey) -> bool {
     }
 }
 
-/// The plurality of the votes that count: those for a stream that [`RoomState::can_win`].
 fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
     let mut tally: BTreeMap<StreamKey, usize> = BTreeMap::new();
     for key in s.members.values().filter_map(|m| m.vote) {
@@ -1659,7 +1646,6 @@ mod tests {
         assert_eq!(s.stage, Some(queue_of(1)), "once its owner is back");
     }
 
-    /// Member `by` puts `owner`'s queue on stage at `now`, and the host starts its wait.
     fn pick(s: &mut RoomState, by: u8, owner: u8, now: u64) -> StartWait {
         let before = s.stage;
         apply(s, MemberIdx(by), Intent::TakeStage(queue_of(owner)), now).unwrap();
@@ -2430,7 +2416,6 @@ mod tests {
         assert_eq!(go(&mut s, 0, skip.clone()), Err(Reject::WrongMode));
         assert_eq!(s, before);
 
-        // In Elected a queue plays once it wins, so a skip of a queue off stage changes nothing.
         mode(&mut s, ModeKind::Elected);
         let before = s.clone();
         go(&mut s, 0, skip).unwrap();
@@ -2816,7 +2801,6 @@ mod tests {
         );
     }
 
-    /// Six members in Elected: 0 and 1 share live, 2 and 3 have a song queued each.
     fn elected_with_queues() -> RoomState {
         let mut s = room(6);
         publish(&mut s, 0, 0);
@@ -2977,12 +2961,8 @@ mod tests {
         MoveHost(u8),
         Promote(u8),
         Away(u8),
-        /// The first member puts the second's queue on stage.
         TakeQueue(u8, u8),
-        /// The first member votes for the second's queue.
         VoteQueue(u8, u8),
-        /// The host checks the wait for a queue a member put on stage, as its actor does each
-        /// tick.
         CheckStart,
         /// The owner of the current track ends its play.
         EndCurrent,
@@ -3129,8 +3109,6 @@ mod tests {
                     prop_assert!(!changed, "a rejection must not change state");
                 }
                 prop_assert!(!(ok && owner_away), "a queue whose owner is away took the stage");
-                // The host's wait: each move of the stage to a queue its owner has not started
-                // starts one, and the stage leaves the queue once it runs out.
                 match (start, wait) {
                     (Some(Start::Waits), Some(w)) => {
                         prop_assert!(now < w.due_ms && s.stage == Some(w.key));
@@ -3154,7 +3132,6 @@ mod tests {
                     (Some(Start::Over), _) => wait = None,
                     _ => {}
                 }
-                // As the host's actor does: every move of the stage starts a new wait, or ends it.
                 if s.stage != before.stage {
                     wait = StartWait::after_move(&s, mover.filter(|_| ok), before.stage, now);
                 }
@@ -3198,12 +3175,9 @@ mod tests {
                         prop_assert!(s.stage.is_some_and(|k| k.source != SourceId::QUEUE), "empty queue, empty stage");
                     }
                 }
-                // A vote names a live share, or the queue of a member still in the room.
                 for m in s.members.values() {
                     prop_assert!(m.vote.is_none_or(|k| s.is_published(k) || (k.source == SourceId::QUEUE && s.members.contains_key(&k.member))));
                 }
-                // Only the votes for a stream that can win count. Marking a member away moves no
-                // stage: the next change does, or the host's wait.
                 if s.mode == Mode::Elected && !marked_away {
                     let votes = |k| s.members.values().filter(|m| m.vote == Some(k)).count();
                     let counted = s.members.values().filter_map(|m| m.vote).filter(|k| s.can_win(*k));
@@ -3213,16 +3187,18 @@ mod tests {
                     }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
-                // A guest takes every state the reducer makes. A 0.4.0 guest takes the view its
-                // `/20` link gets: 0.4.0 refuses a vote for an unpublished stream, and a stage
-                // on one unless it is an Open queue with a track.
+                // A guest takes every state the reducer makes. A guest before `/24` takes the view
+                // its link gets: 0.4.0 and the `/21` dev builds refuse a vote for an unpublished
+                // stream, and a stage on one unless it is an Open queue with a track.
                 if !s.members.is_empty() {
                     prop_assert_eq!(crate::wire::validate_state(&s), Ok(()));
-                    let old = crate::wire::state_for(&s, crate::wire::Version::V20);
-                    prop_assert!(old.members.values().all(|m| m.vote.is_none_or(|k| old.is_published(k))));
-                    let open_turn = |k: StreamKey| old.mode == Mode::Open && k.source == SourceId::QUEUE && old.has_queued(k.member);
-                    prop_assert!(old.stage.is_none_or(|k| old.is_published(k) || open_turn(k)));
-                    prop_assert_eq!(crate::wire::validate_state(&old), Ok(()));
+                    for v in [crate::wire::Version::V20, crate::wire::Version::V21] {
+                        let old = crate::wire::state_for(&s, v);
+                        prop_assert!(old.members.values().all(|m| m.vote.is_none_or(|k| old.is_published(k))));
+                        let open_turn = |k: StreamKey| old.mode == Mode::Open && k.source == SourceId::QUEUE && old.has_queued(k.member);
+                        prop_assert!(old.stage.is_none_or(|k| old.is_published(k) || open_turn(k)));
+                        prop_assert_eq!(crate::wire::validate_state(&old), Ok(()));
+                    }
                 }
                 // Effects stay in range, start off, and change only through SetEffects, so a
                 // repeat keeps them.

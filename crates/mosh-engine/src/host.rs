@@ -365,7 +365,6 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
-    /// The queue on stage that its owner has not started yet.
     pub start_wait: Option<StartWait>,
 }
 
@@ -401,7 +400,6 @@ impl Actor {
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
-        // A queue on stage that its owner has not started gets its wait from this host too.
         self.watch_start(None, None, now_ms_since(self.started));
         let joined = loop {
             let before = self.state.stage;
@@ -444,7 +442,6 @@ impl Actor {
                     self.handle(cmd, now_ms_since(self.started));
                 }
             }
-            // The stage can move without an intent: a member leaves, a wait runs out.
             self.watch_start(None, before, now_ms_since(self.started));
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
@@ -536,8 +533,6 @@ impl Actor {
         self.release_avatars(now_ms);
     }
 
-    /// Starts the wait for a queue the stage moved to from `before`, if its owner has not started
-    /// it, by `by`'s intent if one moved it. Taking the queue that waits again keeps its wait.
     fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
         let stage = self.state.stage;
         if stage != before && self.start_wait.is_none_or(|w| Some(w.key) != stage) {
@@ -545,7 +540,6 @@ impl Actor {
         }
     }
 
-    /// The version member `who` speaks: its connection's, or this build's for the host's own.
     fn version_of(&self, who: MemberIdx) -> Version {
         match self.router.sinks.read().unwrap().get(&who).map(|s| &s.out) {
             Some(Out::Conn(c)) => crate::net::version(c),
@@ -553,8 +547,6 @@ impl Actor {
         }
     }
 
-    /// Gives the stage back from a queue whose owner did not start it in time, and tells the member
-    /// who put it there.
     fn check_start(&mut self, now_ms: u64) {
         let Some(wait) = self.start_wait else {
             return;
@@ -1005,10 +997,11 @@ impl Actor {
                     },
                     intent => intent,
                 };
-                // A 0.4.0 app plays no queue in Elected, so its queue takes no vote.
+                // An app before `audiomosh/24` plays no queue in Elected, so its queue takes no
+                // vote.
                 if let Intent::Vote(Some(k)) = intent
                     && k.source == SourceId::QUEUE
-                    && self.version_of(k.member) < Version::V21
+                    && self.version_of(k.member) < Version::V24
                 {
                     return self.reject(who, Reject::UnknownStream(k));
                 }

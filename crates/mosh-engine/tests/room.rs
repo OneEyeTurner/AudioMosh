@@ -6,7 +6,7 @@ use common::*;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, ModeKind, Reject};
-use mosh_core::wire::GuestMsg;
+use mosh_core::wire::{ALPN, ALPN_20, ALPN_21, GuestMsg};
 use mosh_engine::{CLOSE_LEFT, Room, RoomEvent, RoomTicket};
 
 async fn no_audio_within(room: &mut mosh_engine::Room, ms: u64) -> bool {
@@ -195,7 +195,6 @@ async fn graceful_leave_removes_member() {
 async fn refused_intent_comes_back_as_event() {
     let (_host, ticket) = host().await;
     let g = guest(&ticket, "ann").await;
-    // The host's queue is empty, so it has nothing to put on stage.
     let queue = StreamKey {
         member: MemberIdx(0),
         source: SourceId::QUEUE,
@@ -206,6 +205,45 @@ async fn refused_intent_comes_back_as_event() {
         .unwrap()
         .unwrap();
     assert_eq!(ev, RoomEvent::Rejected(Reject::UnknownStream(queue)));
+}
+
+/// An app before `audiomosh/24` plays no queue in Elected, so the host refuses a vote for its
+/// queue, and takes one for the queue of an app on `/24`.
+#[tokio::test]
+async fn a_vote_for_the_queue_of_an_app_before_24_is_refused() {
+    let (host, ticket) = host().await;
+    host.intent(Intent::SetMode(ModeKind::Elected));
+    let voter = guest(&ticket, "ann").await;
+    let mut owners = Vec::new();
+    for (name, alpn, takes) in [
+        ("bo", ALPN_20, false),
+        ("cy", ALPN_21, false),
+        ("di", ALPN, true),
+    ] {
+        let mut owner = RawGuest::join_speaking(&ticket, name, alpn).await;
+        let song = Intent::Enqueue {
+            title: "a".into(),
+            duration_ms: None,
+        };
+        owner.send_msg(&GuestMsg::Intent(song)).await;
+        wait_state(&host, |s| s.has_queued(owner.me)).await;
+        let queue = StreamKey {
+            member: owner.me,
+            source: SourceId::QUEUE,
+        };
+        voter.intent(Intent::Vote(Some(queue)));
+        if takes {
+            wait_state(&host, |s| s.members[&voter.me()].vote == Some(queue)).await;
+        } else {
+            let ev = tokio::time::timeout(WAIT, voter.next_event())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ev, RoomEvent::Rejected(Reject::UnknownStream(queue)));
+            assert_eq!(host.state().borrow().members[&voter.me()].vote, None);
+        }
+        owners.push(owner);
+    }
 }
 
 #[tokio::test]
