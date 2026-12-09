@@ -459,9 +459,9 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
 /// CI, 2026-12-09). A failed check counts the stalls from `LEAD` before each window it read to
 /// that window's end. When every failed check saw one, the test runs again, up to three times, and
 /// passes only on a run that passes every check; a failed check that saw none fails it at once.
-/// Audio recorded across a freeze holds a gap, and a freeze over the last step's end leaves the WAV
-/// short: the test closes the session as soon as the process runs again, before the WAV's writer
-/// renders the blocks it missed (Windows CI, 2026-12-09).
+/// Audio recorded across a freeze holds a gap, and a freeze over the end leaves the WAV short: the
+/// session closes as soon as the process runs again, before the WAV's writer renders the blocks it
+/// missed (Windows CI, 2026-12-09).
 #[tokio::test]
 async fn in_multi_a_seated_stream_plays_at_its_seat_level_times_the_stage_gain() {
     // The guest's jitter buffer plays on for 200 ms into a freeze.
@@ -539,6 +539,10 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
     hold(&mut heard, Instant::now()).await;
+    // The WAV's writer renders each block once its time has passed, and stops without catching up.
+    // A sleep that wakes late leaves it behind by as much (on macOS CI, 2026-12-09, the recording
+    // ended tens of ms before the last window did), so the session records on past that window.
+    tokio::time::sleep(SETTLE).await;
     guest.close().await;
     host.close().await;
     let closed = Instant::now();
