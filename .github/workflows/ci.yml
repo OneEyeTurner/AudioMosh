@@ -61,6 +61,11 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ matrix.os }}
+    # Without a limit a job may run for GitHub's default 360 minutes, and GitHub re-runs no job
+    # of a run that is still going. On 2026-12-09 a Windows job whose runner was lost held its
+    # run for 52 minutes. The slowest of 217 passing jobs since 2026-12-08 took 32.9 minutes,
+    # 25.6 of them installing the Linux packages; macOS and Windows took at most 15.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -229,9 +234,11 @@ jobs:
     # which is every push to main. So the condition names the result it needs.
     if: ${{ !cancelled() && needs.build-app.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
-    # The OCR scan reads every distinct GIF frame and grows with each clip: on 2026-12-09 main's
-    # job took 24 of the 25 minutes it had then, 14 of them in the scan.
-    timeout-minutes: 40
+    # The journeys and the OCR scan, which reads every distinct GIF frame, grow with each clip.
+    # Between 2026-12-08 and 2026-12-09 the slowest runs of each step took 9.9 minutes to install,
+    # 27.6 for the journeys, 9.3 for the scan and 5.1 to publish, 52 together, and three jobs
+    # were cut at the old limit of 40 minutes after their journeys had run.
+    timeout-minutes: 60
     permissions:
       contents: write # the orphan branch `proof`, which holds the images
       pull-requests: write # the sticky comment
