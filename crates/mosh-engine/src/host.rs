@@ -8,12 +8,13 @@ use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::avatar::{Avatar, Pace};
-use mosh_core::chatter::{Floor, Said, Say};
+use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
     Door, DoorList, Gate, InviteError, InviteId, InviteInfo, InvitePolicy, InviteToken, Knock,
     KnockId, Refusal,
 };
+use mosh_core::looks::Looks;
 use mosh_core::love::{self, Fans, Loves, Play};
 use mosh_core::migrate::{accepts_claim, yields};
 use mosh_core::playing::{self, Board, Playing, Shown};
@@ -31,10 +32,11 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
+use crate::looks::Table;
 use crate::net::SILENT_MS;
 use crate::room::{ON_KEY, Press, Shared};
 use crate::router::{Bucket, Out, Router, Sink};
-use crate::{Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
+use crate::{Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
 
 /// A new connection must deliver its `Hello` or `Probe` within this time.
 pub(crate) const HELLO_DEADLINE: Duration = Duration::from_secs(4);
@@ -217,6 +219,14 @@ pub(crate) enum HostCmd {
         who: MemberIdx,
         session: u64,
         say: Say,
+        /// What the sender picked for typed words. The room shows a line's own feeling instead.
+        feeling: Feeling,
+    },
+    /// How a member's alien and bubbles look, for the table to pace and show.
+    Looks {
+        who: MemberIdx,
+        session: u64,
+        looks: Looks,
     },
     /// A member's word on whether the play on stage is one of its favorites. See
     /// [`mosh_core::love::Fans`].
@@ -333,7 +343,9 @@ pub(crate) struct Actor {
     /// Guests' intent limits, by index and the peer that holds it. See `take_intent_token`.
     pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
     /// Each member's avatar pace, by index and the peer that holds it, like `intent_buckets`.
-    pub avatar_paces: HashMap<MemberIdx, (PeerId, Pace)>,
+    pub avatar_paces: HashMap<MemberIdx, (PeerId, Pace<Avatar>)>,
+    /// The members' looks, each paced like its avatar.
+    pub looks: Table,
     /// What the room's aliens may say. Each host starts its own: bubbles do not outlive it.
     pub floor: Floor,
     pub gate: Gate,
@@ -441,12 +453,14 @@ impl Actor {
             }
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
+            self.looks.retain(&self.state);
             let songs = &self.board;
             self.progress.tick(|k| songs.holds(k));
             self.follow_play();
             self.publish();
             self.publish_playing();
             self.publish_progress();
+            self.publish_looks();
             self.publish_gate();
         };
         probed_rx.close();
@@ -526,6 +540,7 @@ impl Actor {
             self.tell_presser(late);
         }
         self.release_avatars(now_ms);
+        self.looks.release(&self.state, now_ms);
     }
 
     /// Passes a press the desk let through to its sharer only: this member's own sharer task, or
@@ -771,6 +786,19 @@ impl Actor {
             .send_if_modified(|s| replace_if_changed(s, self.board.shown().clone()));
     }
 
+    /// The members' looks, after `publish`: a member that left has no entry, and a writer sends
+    /// the whole table whenever it changes.
+    pub(crate) fn publish_looks(&self) {
+        let table = self.looks.view();
+        self.router.looks.send_if_modified(|shown| {
+            let changed = *shown != table;
+            if changed {
+                *shown = table;
+            }
+            changed
+        });
+    }
+
     /// After `publish`, as songs are. Each progress is stamped with when it arrived, so a writer
     /// ages it to the moment it sends.
     pub(crate) fn publish_progress(&self) {
@@ -927,7 +955,12 @@ impl Actor {
                 self.publish_gate();
                 let _ = done.send(());
             }
-            HostCmd::Say { who, session, say } => {
+            HostCmd::Say {
+                who,
+                session,
+                say,
+                feeling,
+            } => {
                 if !self.is_current(who, session) {
                     return;
                 }
@@ -938,9 +971,23 @@ impl Actor {
                 match self.floor.offer(who, peer, say, now_ms) {
                     // Nobody may be listening yet, which is fine: a bubble is of the moment.
                     Ok(said) => {
-                        let _ = self.router.bubbles.send(said);
+                        let feeling = feeling_of(&said.say, feeling);
+                        let _ = self.router.bubbles.send(Bubble { said, feeling });
                     }
                     Err(_) => self.router.count_hushed(),
+                }
+            }
+            HostCmd::Looks {
+                who,
+                session,
+                looks,
+            } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                // The sender is the connection's member, never a field of the message.
+                if let Some(peer) = self.state.members.get(&who).map(|m| m.peer) {
+                    self.looks.offer(who, peer, looks, now_ms);
                 }
             }
             HostCmd::Intent {
@@ -1602,6 +1649,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         playing: ctx.router.playing.subscribe(),
         progress: ctx.router.progress.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
+        looks: ctx.router.looks.subscribe(),
     };
     control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
 }
@@ -1748,7 +1796,23 @@ async fn control_reader(
                 }
             }
             Ok(Some(GuestMsg::Subscribe(keys))) => HostCmd::Subscribe { who, session, keys },
-            Ok(Some(GuestMsg::Say(say))) => HostCmd::Say { who, session, say },
+            Ok(Some(GuestMsg::Say(say))) => HostCmd::Say {
+                who,
+                session,
+                say,
+                feeling: Feeling::Plain,
+            },
+            Ok(Some(GuestMsg::SayFelt(words, feeling))) => HostCmd::Say {
+                who,
+                session,
+                say: Say::Typed(words),
+                feeling,
+            },
+            Ok(Some(GuestMsg::Looks(looks))) => HostCmd::Looks {
+                who,
+                session,
+                looks,
+            },
             Ok(Some(GuestMsg::Playing(source, playing))) => {
                 match songs.offer(source, Word::Song(playing), Instant::now()) {
                     Some((source, word)) => word.into_cmd(who, session, source),
@@ -1906,7 +1970,8 @@ struct Watches {
     state: watch::Receiver<RoomState>,
     playing: watch::Receiver<Shown>,
     progress: watch::Receiver<Progresses>,
-    bubbles: broadcast::Receiver<Said>,
+    bubbles: broadcast::Receiver<Bubble>,
+    looks: watch::Receiver<LooksTable>,
 }
 
 /// The songs a guest was sent, by allocation. A `Weak` keeps the allocation's address, so no new
@@ -2033,6 +2098,25 @@ async fn write_turns(
     true
 }
 
+/// The message that shows a bubble: typed words with a feeling go as `SaidFelt`, everything else
+/// as `Said`. `write_msg` sends a guest on an older version the plain `Said`.
+fn said_msg(Bubble { said, feeling }: Bubble) -> HostMsg {
+    match said.say {
+        Say::Typed(words) if feeling != Feeling::Plain => HostMsg::SaidFelt {
+            id: said.id,
+            from: said.from,
+            words,
+            feeling,
+        },
+        say => HostMsg::Said(Said { say, ..said }),
+    }
+}
+
+/// The message that sends the whole table of looks.
+fn looks_msg(table: LooksTable) -> HostMsg {
+    HostMsg::Looks(table.into_iter().collect())
+}
+
 /// What a writer sends next: one message, or the songs or progress that changed.
 enum Next {
     Msg(HostMsg),
@@ -2057,6 +2141,7 @@ async fn control_writer(
         playing: mut playing_rx,
         progress: mut progress_rx,
         bubbles: mut bubbles_rx,
+        looks: mut looks_rx,
     } = w;
     let welcome = HostMsg::Welcome {
         you,
@@ -2081,6 +2166,12 @@ async fn control_writer(
     if !write_turns(send, version, keys, &mut state_rx, turns).await {
         return;
     }
+    // Then every member's looks, which `write_msg` drops for a guest on `audiomosh/22` or older.
+    // A table with nothing in it has nothing to say to a guest that starts with none.
+    let table = looks_rx.borrow_and_update().clone();
+    if !table.is_empty() && write_msg(send, &looks_msg(table), version).await.is_err() {
+        return;
+    }
     loop {
         let next = tokio::select! {
             changed = state_rx.changed() => {
@@ -2101,10 +2192,14 @@ async fn control_writer(
                 if changed.is_err() { break }
                 Next::Progress(progress_to_send(&told, &progress_rx.borrow_and_update()))
             }
+            changed = looks_rx.changed() => {
+                if changed.is_err() { break }
+                Next::Msg(looks_msg(looks_rx.borrow_and_update().clone()))
+            }
             // A guest that reads slowly misses bubbles rather than queueing them: they are of
             // the moment. The sender outlives every writer, since the room handle holds it.
             said = bubbles_rx.recv() => match said {
-                Ok(said) => Next::Msg(HostMsg::Said(said)),
+                Ok(bubble) => Next::Msg(said_msg(bubble)),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -2161,6 +2256,7 @@ mod tests {
             watch::channel(Shown::new()).0,
             watch::channel(Progresses::new()).0,
             broadcast::channel(4).0,
+            watch::channel(LooksTable::new()).0,
         ))
     }
 
@@ -2657,6 +2753,7 @@ mod tests {
                 watch::channel(Shown::new()).0,
                 watch::channel(Progresses::new()).0,
                 broadcast::channel(4).0,
+                watch::channel(LooksTable::new()).0,
             )),
             host,
             me,
@@ -2672,6 +2769,7 @@ mod tests {
             next_session: 1,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            looks: Default::default(),
             floor: Floor::new(),
             gate: Gate::default(),
             clock: Arc::new(|| 0),

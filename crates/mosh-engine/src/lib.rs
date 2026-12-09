@@ -12,6 +12,7 @@ pub mod handoff;
 mod host;
 #[cfg(test)]
 mod invite_tests;
+mod looks;
 mod net;
 pub mod playing;
 mod room;
@@ -24,8 +25,11 @@ mod wav;
 
 pub use host::{CLOSE_LEFT, CLOSE_MOVED, CLOSE_ROOM_ENDED, GateView};
 pub use iroh::{Endpoint, SecretKey};
+pub use looks::LooksTable;
 pub use net::{IDENTITY_FILE, Relays, bind, load_or_create_identity};
-pub use room::{AudioIn, Contact, Press, Presses, Progresses, RejoinError, Room, RoomEvent, Timed};
+pub use room::{
+    AudioIn, Bubble, Contact, Press, Presses, Progresses, RejoinError, Room, RoomEvent, Timed,
+};
 pub use router::DropStats;
 pub use session::{
     KeptTrack, Listen, NotListed, Output, QueuedDownload, Session, SessionStats, SourceInput,

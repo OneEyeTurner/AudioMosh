@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, TransportErrorCode};
 use iroh::{Endpoint, EndpointAddr};
-use mosh_core::chatter::Said;
+use mosh_core::chatter::{Feeling, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
 use mosh_core::love::{self, Loves};
@@ -25,7 +25,7 @@ use crate::host::{
     CLOSE_UNKNOWN_INVITE,
 };
 use crate::room::Press;
-use crate::{AudioIn, Progresses, RoomEvent, RoomTicket, Timed};
+use crate::{AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -291,7 +291,8 @@ pub(crate) struct Task<'a> {
     pub state_tx: &'a watch::Sender<RoomState>,
     pub playing_tx: &'a watch::Sender<Shown>,
     pub progress_tx: &'a watch::Sender<Progresses>,
-    pub bubbles_tx: &'a broadcast::Sender<Said>,
+    pub bubbles_tx: &'a broadcast::Sender<Bubble>,
+    pub looks_tx: &'a watch::Sender<LooksTable>,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
     pub presses: &'a mpsc::Sender<Press>,
@@ -306,6 +307,7 @@ impl Task<'_> {
             playing_tx,
             progress_tx,
             bubbles_tx,
+            looks_tx,
             mut cmd_rx,
             events,
             presses,
@@ -382,7 +384,23 @@ impl Task<'_> {
                         }
                     }
                     // Nobody may be listening, which is fine: a bubble is of the moment.
-                    Ok(Some(HostMsg::Said(said))) => { let _ = bubbles_tx.send(said); }
+                    Ok(Some(HostMsg::Said(said))) => {
+                        let feeling = feeling_of(&said.say, Feeling::Plain);
+                        let _ = bubbles_tx.send(Bubble { said, feeling });
+                    }
+                    Ok(Some(HostMsg::SaidFelt { id, from, words, feeling })) => {
+                        let said = Said { id, from, say: Say::Typed(words) };
+                        let _ = bubbles_tx.send(Bubble { said, feeling });
+                    }
+                    // The whole table: what the host shows replaces what this member showed.
+                    Ok(Some(HostMsg::Looks(table))) => {
+                        let table: LooksTable = table.into_iter().collect();
+                        looks_tx.send_if_modified(|shown| {
+                            let changed = *shown != table;
+                            *shown = table;
+                            changed
+                        });
+                    }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
                     }

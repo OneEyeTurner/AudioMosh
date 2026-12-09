@@ -14,13 +14,15 @@ use args::{Cli, Cmd, Common, QueueItem, parse_key};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
-use mosh_core::chatter::{Cue, Said, Say, TYPED_EVERY_MS, Words};
+use mosh_core::chatter::{Cue, Feeling, Say, TYPED_EVERY_MS, Words};
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
+use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
 use mosh_core::remote::Remote;
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
@@ -89,6 +91,7 @@ async fn cli() -> Result<()> {
             common,
         } => {
             let says = args::parse_says(&common.say)?;
+            args::parse_feel(common.feel.as_deref())?;
             let endpoint = open_endpoint(&common, "identity.key").await?;
             let room = Room::host(endpoint, me(&common)).await?;
             let policy = InvitePolicy {
@@ -107,6 +110,7 @@ async fn cli() -> Result<()> {
         }
         Cmd::Join { mut ticket, common } => {
             let says = args::parse_says(&common.say)?;
+            args::parse_feel(common.feel.as_deref())?;
             if ticket == "-" {
                 ticket.clear();
                 std::io::stdin()
@@ -385,22 +389,28 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The alien and the words borrow the room, so they end before the session closes.
     let outcome = {
         let room = session.room();
+        // The room's Everyone tab shows the temperament `--chatter` sets, with no tint.
+        room.set_looks(Looks::new(
+            Temperament::from_chatter(c.chatter),
+            Tint::default(),
+        ));
         let roll = c.chatter_roll.map_or_else(
             || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
             |r| Box::new(move || r),
         );
         let mut chat = std::pin::pin!(mosh_engine::chatter::run(
             room,
-            || c.chatter,
+            || Temperament::from_chatter(c.chatter),
             roll,
-            |said| {
-                let line = describe_bubble(&room.state().borrow(), said);
+            |bubble| {
+                let line = describe_bubble(&room.state().borrow(), bubble);
                 eprintln!("{line}");
             },
         ));
+        let feel = args::parse_feel(c.feel.as_deref())?;
         // What `--react` and `--say` ask for, once: reactions at once, words 5 s apart.
         for r in &c.react {
-            room.say(Say::React(*r));
+            room.say(Say::React(*r), Feeling::Plain);
         }
         let mut says = std::pin::pin!(async {
             for (i, w) in says.iter().enumerate() {
@@ -408,7 +418,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     tokio::time::sleep(std::time::Duration::from_millis(TYPED_EVERY_MS + 100))
                         .await;
                 }
-                room.say(Say::Typed(w.clone()));
+                room.say(Say::Typed(w.clone()), feel);
             }
             std::future::pending::<()>().await
         });
@@ -561,10 +571,16 @@ fn stdin_lines() -> tokio::sync::mpsc::Receiver<String> {
 
 /// One bubble the room showed, without what it says: the CLI never prints a member's words.
 /// Quips and answers are named by their ids, which index the tables in `mosh_core::chatter`.
-fn describe_bubble(s: &RoomState, said: &Said) -> String {
+/// Typed words name the feeling they came in.
+fn describe_bubble(s: &RoomState, bubble: &mosh_engine::Bubble) -> String {
+    let said = &bubble.said;
     let name = s.members.get(&said.from).map_or("?", |m| m.name.as_str());
     let what = match &said.say {
-        Say::Typed(w) => format!("words ({} graphemes)", w.len()),
+        Say::Typed(w) => format!(
+            "words ({} graphemes) feeling={}",
+            w.len(),
+            bubble.feeling.name()
+        ),
         Say::Quip(q) => {
             let (cue, line): (Cue, u8) = (*q).into();
             format!("quip {} {line}", cue.name())
