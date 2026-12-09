@@ -50,15 +50,40 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
+# lit <mkv>: the input options "-ss A -to B" that leave out the frames of one solid colour a
+# recording starts with before the window paints and ends with after it closes: black, or the
+# webview's blank page before it draws (#F7F5F4, then #0B0C13). A frame is solid when its luma
+# spans at most 2 levels (signalstats YMAX - YMIN). The cut keeps the first frame that is not solid
+# through the last one, whole. Prints nothing when no frame at either end is solid, when every frame
+# is, or when less than a second would be left, so a dark recording keeps every frame.
+lit() {
+  ffmpeg -nostdin -i "$1" -vf "signalstats,metadata=mode=print:file=-" -an -f null - 2>/dev/null |
+    awk '
+      /^frame:/ { n++; for (i = 1; i <= NF; i++) if ($i ~ /^pts_time:/) t[n] = substr($i, 10) }
+      /signalstats\.YMIN=/ { lo[n] = substr($0, index($0, "=") + 1) }
+      /signalstats\.YMAX=/ { hi[n] = substr($0, index($0, "=") + 1) }
+      END {
+        if (n < 2) exit
+        step = (t[n] - t[1]) / (n - 1)
+        for (i = 1; i <= n; i++) if (hi[i] - lo[i] > 2) { if (!first) first = i; last = i }
+        if (!first || (first == 1 && last == n)) exit
+        from = t[first]; to = t[last] + step
+        if (to - from >= 1) printf "-ss %s -to %.3f\n", from, to
+      }'
+}
+
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
-# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX. It never shrinks the picture, so
-# proof-scan.sh reads text at the size its canary proves. On failure it leaves no GIF behind.
+# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the solid frames at either
+# end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
+# proves. On failure it leaves no GIF behind.
 gif() {
-  local src=$1 dst=$2 fps pal=$OUT/palette.png
+  local src=$1 dst=$2 fps pal=$OUT/palette.png cut
   shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
+  cut=$(lit "$src")
   for fps in "$@"; do
-    if ! { ffmpeg -nostdin -loglevel error -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
-      ffmpeg -nostdin -loglevel error -i "$src" -i "$pal" \
+    # $cut is unquoted on purpose: it is zero or four words.
+    if ! { ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
+      ffmpeg -nostdin -loglevel error $cut -i "$src" -i "$pal" \
         -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
       break
     fi
@@ -71,7 +96,7 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H and K run the app and are recorded, but their moments are their SHOTS, so they have
+# GIF in CLIPS. H, K and L run the app and are recorded, but their moments are their SHOTS, so they have
 # no room screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
@@ -85,7 +110,8 @@ JOURNEYS=(
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
-  "L 0 - l-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
+  "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
+  "M 0 - m-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -156,12 +182,13 @@ SHOTS=(
   "K k-reminder a room on macOS: the Discord reminder under the header, with its close button"
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
-  "L l-settings Settings, Profile: your alien's temperament, with Tweak temperament"
-  "L l-sheet the temperament sheet over Settings after the Hype preset"
-  "L l-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
-  "L l-everyone the sheet's Everyone tab: each member's title and five traits"
-  "L l-mine the app's words, excited as the say box guessed, inside its pink glow"
-  "L l-still with reduced motion, a confused bubble holds its still look"
+  "L l-friend the stage card while a guest's mpv share plays: the line shows how far the song has played and the time left, with no slider"
+  "M m-settings Settings, Profile: your alien's temperament, with Tweak temperament"
+  "M m-sheet the temperament sheet over Settings after the Hype preset"
+  "M m-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
+  "M m-everyone the sheet's Everyone tab: each member's title and five traits"
+  "M m-mine the app's words, excited as the say box guessed, inside its pink glow"
+  "M m-still with reduced motion, a confused bubble holds its still look"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -194,7 +221,7 @@ gallery() {
     case $j in
       i) add "$room.png" "room as the first song change brings a quip" ;;
       j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
-      l) add "$room.png" "a guest's words in the feeling it picked: bo's confused bubble" ;;
+      m) add "$room.png" "a guest's words in the feeling it picked: bo's confused bubble" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
     for f in "${SHOTS[@]}"; do

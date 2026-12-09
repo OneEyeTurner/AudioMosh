@@ -163,19 +163,35 @@ pub(crate) enum Answer {
     Failed(String),
 }
 
-/// The song of the first player that plays, asking `answers` lazily in order. When none plays, a
-/// player that did not answer in time makes the read fail, and so does every player failing, so
-/// a slow or busy player does not make the song flicker: the late one may be the one that plays.
-/// Otherwise the first paused song, if any, else `None`: players that answered that they do not
-/// play clear it, as `osa::first_song` does on macOS.
+/// The song of the first player that plays, asking `answers` lazily in order. When it does not
+/// say where it stands, its timeline is that of the next player that plays the same song and
+/// does: an Electron app such as Cider owns its own player beside Chromium's, whose bus name
+/// sorts first and which names no length. When none plays, a player that did not answer in time
+/// makes the read fail, and so does every player failing, so a slow or busy player does not make
+/// the song flicker: the late one may be the one that plays. Otherwise the first paused song, if
+/// any, else `None`: players that answered that they do not play clear it, as `osa::first_song`
+/// does on macOS.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) fn first_playing(
     answers: impl IntoIterator<Item = Answer>,
 ) -> Result<Option<Now>, PlayingError> {
     let (mut answered, mut late, mut failed, mut paused) = (false, false, None, None);
+    let mut untimed: Option<Now> = None;
     for a in answers {
         match a {
-            Answer::Song(now) if !now.song.paused => return Ok(Some(now)),
+            Answer::Song(now) if !now.song.paused => match &mut untimed {
+                None if now.timeline.is_some() => return Ok(Some(now)),
+                None => untimed = Some(now),
+                Some(first) => {
+                    if now.timeline.is_some()
+                        && (&now.song.title, &now.song.artist)
+                            == (&first.song.title, &first.song.artist)
+                    {
+                        first.timeline = now.timeline;
+                        return Ok(untimed);
+                    }
+                }
+            },
             Answer::Song(song) => {
                 answered = true;
                 paused.get_or_insert(song);
@@ -186,6 +202,9 @@ pub(crate) fn first_playing(
                 failed.get_or_insert(e);
             }
         }
+    }
+    if untimed.is_some() {
+        return Ok(untimed);
     }
     match failed {
         _ if late => Err(PlayingError::Backend(
@@ -585,6 +604,14 @@ mod tests {
         })
     }
 
+    /// A playing song `position_ms` into a track of 3:20.
+    fn timed(title: &str, position_ms: f64) -> Now {
+        Now {
+            timeline: Timeline::new(position_ms, 200_000.0, 1.0),
+            ..song(title)
+        }
+    }
+
     fn paused(title: &str) -> Now {
         let mut now = song(title);
         now.song.paused = true;
@@ -688,6 +715,35 @@ mod tests {
     }
 
     #[test]
+    fn a_later_player_of_the_same_song_gives_the_timeline_the_first_lacks() {
+        use Answer::*;
+        // An Electron app's Chromium player comes first and names no length; the app's own player
+        // of the same song says where it stands. The song stays the first player's.
+        let mut art = song("One");
+        art.song.art = Some(ArtRef::File("/tmp/chromium.png".into()));
+        let mut want = art.clone();
+        want.timeline = timed("One", 72_000.0).timeline;
+        let r = first_playing([Song(art), Song(timed("One", 72_000.0))]);
+        assert_eq!(r.unwrap(), Some(want));
+        // Another song's timeline, or a paused player's, never lands on it.
+        let r = first_playing([Song(song("One")), Song(timed("Two", 1_000.0))]);
+        assert_eq!(r.unwrap(), Some(song("One")));
+        let mut held = timed("One", 1_000.0);
+        held.song.paused = true;
+        assert_eq!(
+            first_playing([Song(song("One")), Song(held)]).unwrap(),
+            Some(song("One"))
+        );
+        // Asking on for a timeline never costs the song: a late or failing player after it.
+        assert_eq!(
+            first_playing([Song(song("One")), Late]).unwrap(),
+            Some(song("One"))
+        );
+        let r = first_playing([Song(song("One")), Failed("no".into())]);
+        assert_eq!(r.unwrap(), Some(song("One")));
+    }
+
+    #[test]
     fn only_an_app_share_shows_a_paused_player() {
         let app = Target::Apps(vec![AppMatch::Binary("spotify".into())]);
         let everything = Target::Everything { except: vec![] };
@@ -699,14 +755,17 @@ mod tests {
     fn a_player_that_does_not_answer_keeps_what_shows() {
         use Answer::*;
         let failed = || Failed("no such property".into());
-        // A song wins, and players after it are never asked.
+        // A song that says where it stands wins, and players after it are never asked.
         let asked = std::cell::Cell::new(0);
-        let answers = [Late, Song(song("One")), Song(song("Two"))]
+        let answers = [Late, Song(timed("One", 72_000.0)), Song(song("Two"))]
             .into_iter()
             .inspect(|_| {
                 asked.set(asked.get() + 1);
             });
-        assert_eq!(first_playing(answers).unwrap(), Some(song("One")));
+        assert_eq!(
+            first_playing(answers).unwrap(),
+            Some(timed("One", 72_000.0))
+        );
         assert_eq!(asked.get(), 2);
         // A slow player: what shows stays, even beside one that answered.
         assert!(first_playing([Late]).is_err());

@@ -134,7 +134,8 @@ fn send_looks(saved: &crate::settings::Settings, session: &Session) {
 
 /// Lets every member press the keys of this member's live shares, or only the host and this
 /// member, after "Let the room control my player" changed. Like [`apply_default_gain`], it runs
-/// on its own and reads the setting once it holds the room, so the latest save wins.
+/// on its own and reads the setting once it holds the room, so the latest save wins. Letting
+/// guests in can give up on a busy room, and a toast says so: the switch still reads on.
 pub(crate) fn apply_room_control(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -147,16 +148,25 @@ pub(crate) fn apply_room_control(app: &AppHandle) {
                 .get()
                 .room_control
         };
-        apply_room_control_on(session, &lock, on).await;
+        if let Err(e) = apply_room_control_on(session, &lock, on).await {
+            let message = format!(
+                "Guests still cannot press your player's keys: {e}. Turn \"Let the room control my player\" off and on to try again."
+            );
+            let _ = app.emit("room://rejected", Rejected { message });
+        }
     });
 }
 
 /// [`apply_room_control_in`] on a session this task held. It lets go of it first and keeps only a
 /// weak hold between tries, so a leave never waits on a room that stays busy.
-async fn apply_room_control_on(session: Arc<Session>, lock: &Mutex<()>, on: impl Fn() -> bool) {
+async fn apply_room_control_on(
+    session: Arc<Session>,
+    lock: &Mutex<()>,
+    on: impl Fn() -> bool,
+) -> Result<(), &'static str> {
     let weak = Arc::downgrade(&session);
     drop(session);
-    apply_room_control_in(weak, lock, on).await;
+    apply_room_control_in(weak, lock, on).await
 }
 
 /// How long [`keep_trying`] waits before it tries a busy room again.
@@ -169,8 +179,13 @@ const GRANT_TRIES: u32 = 20;
 /// the new host's list can lag, and a share missing from it would keep the old choice. Each try
 /// reads the setting under the share lock, so a share that is starting has read it already, and a
 /// newer change, which applies itself, ends this one. A busy room drops a change, so the shares
-/// it dropped are tried again while they last and the session does (see [`keep_trying`]).
-async fn apply_room_control_in(session: Weak<Session>, lock: &Mutex<()>, on: impl Fn() -> bool) {
+/// it dropped are tried again while they last and the session does (see [`keep_trying`]). Fails
+/// with the room's error when letting guests in gave up.
+async fn apply_room_control_in(
+    session: Weak<Session>,
+    lock: &Mutex<()>,
+    on: impl Fn() -> bool,
+) -> Result<(), &'static str> {
     let mut want = None;
     let mut left: Option<Vec<SourceId>> = None;
     let step = || {
@@ -203,9 +218,7 @@ async fn apply_room_control_in(session: Weak<Session>, lock: &Mutex<()>, on: imp
             Some(error) => Try::Busy { grant: now, error },
         }
     };
-    if let Err(e) = keep_trying(lock, REMOTE_RETRY, step).await {
-        eprintln!("room control: a share still keeps guests out: {e}");
-    }
+    keep_trying(lock, REMOTE_RETRY, step).await
 }
 
 /// One try of [`keep_trying`].
@@ -1081,18 +1094,18 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<Stri
 
 /// Stops reading the player of a share whose capture stopped on its own, once the room no longer
 /// lists it. Under the share lock, and only while the room still does not list it, so a new share
-/// that took the id since keeps its own reading.
+/// that took the id since keeps its own reading. `me` finds this member whatever its index.
 async fn untrack_stopped(
     mut state: watch::Receiver<RoomState>,
-    me: MemberIdx,
+    me: PeerId,
     source: SourceId,
     watcher: Arc<Watcher>,
     share_lock: Arc<Mutex<()>>,
 ) {
     let listed = |s: &RoomState| {
         s.members
-            .get(&me)
-            .is_some_and(|m| m.sources.contains_key(&source))
+            .values()
+            .any(|m| m.peer == me && m.sources.contains_key(&source))
     };
     let gone = state.wait_for(|s| !listed(s));
     if !matches!(tokio::time::timeout(UNTRACK_WAIT, gone).await, Ok(Ok(_))) {
@@ -1235,7 +1248,7 @@ fn forward(
                         );
                         untracking.spawn(untrack_stopped(
                             session.room().state(),
-                            session.room().me(),
+                            session.room().peer(),
                             s.source,
                             watcher.clone(),
                             share_lock.clone(),
@@ -2332,7 +2345,7 @@ mod tests {
         let session = Session::start(guest, Output::None).await.unwrap();
         // Nothing is shared, so the hand-off never acts.
         let (handoff, _) = mosh_engine::handoff::Handoff::start(
-            session.room().me(),
+            session.handoff_me(),
             session.room().state(),
             Arc::new(mosh_engine::handoff::System),
             mosh_engine::handoff::Journal::in_memory(),
@@ -2954,29 +2967,37 @@ mod tests {
         .await;
         assert_eq!((r#in, tries), (Err("the room is busy"), GRANT_TRIES));
 
-        // A room that stays busy: Stop and a new share still get the lock between tries.
+        // A room that stays busy: Stop and a new share get the lock at once while the task waits
+        // out a long retry. A guard held across even one wait would hold them for that second.
         let stop = Arc::new(AtomicBool::new(false));
+        let tried = Arc::new(tokio::sync::Notify::new());
         let task = tokio::spawn({
-            let (lock, stop) = (lock.clone(), stop.clone());
+            let (lock, stop, tried) = (lock.clone(), stop.clone(), tried.clone());
             async move {
-                let step = || match stop.load(Ordering::SeqCst) {
-                    true => Try::Done,
-                    false => busy(false),
+                let step = || {
+                    tried.notify_one();
+                    match stop.load(Ordering::SeqCst) {
+                        true => Try::Done,
+                        false => busy(false),
+                    }
                 };
-                keep_trying(&lock, Duration::from_millis(20), step).await
+                keep_trying(&lock, Duration::from_secs(1), step).await
             }
         });
-        for _ in 0..5 {
-            let held = tokio::time::timeout(Duration::from_secs(2), lock.lock()).await;
+        for _ in 0..2 {
+            tried.notified().await;
+            let held = tokio::time::timeout(Duration::from_millis(200), lock.lock()).await;
             assert!(held.is_ok(), "the share lock waited on a busy room");
             drop(held);
-            tokio::time::sleep(Duration::from_millis(15)).await;
         }
         stop.store(true, Ordering::SeqCst);
         assert_eq!(task.await.unwrap(), Ok(()));
 
         // A session that ended has nothing left to change.
-        apply_room_control_in(Weak::new(), &lock, || false).await;
+        assert_eq!(
+            apply_room_control_in(Weak::new(), &lock, || false).await,
+            Ok(())
+        );
     }
 
     /// "Let the room control my player" reaches a share as it starts, and a change reaches every
@@ -3026,7 +3047,10 @@ mod tests {
             counts.lock().unwrap().push(probe.strong_count());
             false
         };
-        apply_room_control_on(session.clone(), &lock, off).await;
+        assert_eq!(
+            apply_room_control_on(session.clone(), &lock, off).await,
+            Ok(())
+        );
         let counts = counts.into_inner().unwrap();
         assert!(
             !counts.is_empty() && counts.iter().all(|&c| c <= held),
@@ -3034,7 +3058,10 @@ mod tests {
         );
         assert_eq!(room.remote(source).map(|r| r.guests), Some(false));
         assert!(host_says(false).await, "the host lists {:?}", at_host());
-        apply_room_control_in(Arc::downgrade(&session), &lock, || true).await;
+        assert_eq!(
+            apply_room_control_in(Arc::downgrade(&session), &lock, || true).await,
+            Ok(())
+        );
         assert!(host_says(true).await, "the host lists {:?}", at_host());
         close_room(&state).await;
         host.end().await;
@@ -3076,6 +3103,48 @@ mod tests {
         host.end().await;
     }
 
+    /// The room drops a stopped share by its member's peer id, whatever the member's index. After
+    /// I join again under a new index, a new share that took the id keeps its reading, though the
+    /// newcomer at my old index lists no such source.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_share_is_looked_for_under_its_members_new_index() {
+        use mosh_core::ids::{PeerAddr, PeerId};
+        use mosh_core::room::{Intent, apply, away, join, tick};
+        let me = PeerId([1; 32]);
+        let id = SourceId(3);
+        let info = || SourceInfo {
+            label: "Spotify".into(),
+            kind: SourceKind::Apps,
+            remote: Default::default(),
+        };
+        let mut s = RoomState::default();
+        join(&mut s, PeerId([0; 32]), "host".into(), PeerAddr::default()).unwrap();
+        join(&mut s, me, "me".into(), PeerAddr::default()).unwrap();
+        let old = MemberIdx(1);
+        apply(&mut s, old, Intent::Publish(id, info()), 0).unwrap();
+        let (tx, rx) = watch::channel(s);
+        let announce: mosh_engine::playing::Announce = Arc::new(|_, _| Ok(()));
+        let watcher = Arc::new(Watcher::new(Arc::new(Spotify), announce));
+        watcher.track(id, spotify_target(), true);
+        let lock = Arc::new(Mutex::new(()));
+        let untrack = spawn(untrack_stopped(rx, me, id, watcher.clone(), lock));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The host dropped me and a newcomer took my index. I joined again, and a new share took
+        // the id.
+        tx.send_modify(|s| {
+            away(s, old, 0);
+            tick(s, 1);
+            let newcomer = join(s, PeerId([9; 32]), "new".into(), PeerAddr::default()).unwrap();
+            assert_eq!(newcomer, old);
+            let moved = join(s, me, "me".into(), PeerAddr::default()).unwrap();
+            apply(s, moved, Intent::Publish(id, info()), 0).unwrap();
+        });
+        drop(tx);
+        untrack.await.unwrap();
+        assert_eq!(watcher.show(id), Some(true), "the new share's reading");
+        watcher.close();
+    }
+
     /// A share whose capture stopped is no longer read once the room drops it, unless a new share
     /// took its id first.
     #[tokio::test(flavor = "multi_thread")]
@@ -3104,7 +3173,7 @@ mod tests {
         watcher.track(SourceId(1), spotify_target(), true);
         let untrack = spawn(untrack_stopped(
             session.room().state(),
-            me,
+            session.room().peer(),
             SourceId(1),
             watcher.clone(),
             lock.clone(),
@@ -3119,7 +3188,7 @@ mod tests {
         let held = lock.lock().await;
         let untrack = spawn(untrack_stopped(
             session.room().state(),
-            me,
+            session.room().peer(),
             SourceId(2),
             watcher.clone(),
             lock.clone(),
