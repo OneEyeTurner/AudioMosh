@@ -27,7 +27,7 @@ use mosh_audio::control::{
     ResumeResult, Target,
 };
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
-use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use mosh_core::ids::{PeerId, SourceId, StreamKey};
 use mosh_core::remote::MediaResult;
 use mosh_core::room::RoomState;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -303,12 +303,11 @@ impl Handoff {
                 ctl_rx.clone(),
             ));
         }
-        let member = index_of(&self.state.borrow(), self.me.peer).unwrap_or_default();
         let mut shares = self.lock();
         let generation = shares.next_generation;
         shares.next_generation += 1;
         let task = tokio::spawn(run(Run {
-            key: StreamKey { member, source },
+            source,
             me: self.me.clone(),
             support: self.control.support(&target),
             target: target.clone(),
@@ -421,12 +420,24 @@ fn may_run(room: &Room, p: &Press) -> Result<(), MediaResult> {
 }
 
 /// The index of the member with key `peer` in `state`.
-fn index_of(state: &RoomState, peer: PeerId) -> Option<MemberIdx> {
+/// The stream of my share `source` in `state`. A member that joins a host as a new member has
+/// another index, so the key follows the member's peer id. `None` while the room does not list me.
+fn key_in(state: &RoomState, peer: PeerId, source: SourceId) -> Option<StreamKey> {
     state
         .members
         .iter()
         .find(|(_, m)| m.peer == peer)
-        .map(|(&i, _)| i)
+        .map(|(&member, _)| StreamKey { member, source })
+}
+
+/// The stage for my share's stream `key`. A room that does not list me holds no stream of mine, so
+/// the share is off stage, and whatever holds the stage is another member's.
+fn stage_of(stage: Option<StreamKey>, key: Option<StreamKey>) -> Stage {
+    match key {
+        Some(k) => Stage::of(stage, k),
+        None if stage.is_some() => Stage::Other,
+        None => Stage::Empty,
+    }
 }
 
 async fn finish(shares: Vec<Share>) {
@@ -447,8 +458,8 @@ async fn join_all(tasks: Vec<JoinHandle<()>>) {
 }
 
 struct Run {
-    /// The share's stream, under the index its member has now.
-    key: StreamKey,
+    /// The share's source. Its member's index is read from each state: see `key_in`.
+    source: SourceId,
     me: Me,
     support: Support,
     target: Target,
@@ -492,21 +503,11 @@ async fn run(mut r: Run) {
         h.set_policy(ctl.policy);
         if room_open {
             let state = r.state.borrow_and_update();
-            h.stage(Stage::of(state.stage, r.key), t);
-            listed = state
-                .members
-                .get(&r.key.member)
-                .is_some_and(|m| m.sources.contains_key(&r.key.source));
-            // A member that joins a host as a new member has another index: read the state again
-            // under it.
-            if let Some(me) = index_of(&state, r.me.peer)
-                && me != r.key.member
-            {
-                r.key.member = me;
-                continue;
-            }
+            let key = key_in(&state, r.me.peer, r.source);
+            h.stage(stage_of(state.stage, key), t);
+            listed = key.is_some_and(|k| state.is_published(k));
         }
-        let gone = !listed && !(r.me.publishes)(r.key.source);
+        let gone = !listed && !(r.me.publishes)(r.source);
         if ctl.ended || !room_open || !ctl_open || gone {
             h.end();
             let at = *ended_at.get_or_insert_with(Instant::now);
@@ -568,8 +569,8 @@ async fn run(mut r: Run) {
         }
     }
     let mut shares = r.shares();
-    if shares.get(r.key.source, r.generation).is_some() {
-        shares.running.remove(&r.key.source);
+    if shares.get(r.source, r.generation).is_some() {
+        shares.running.remove(&r.source);
     }
 }
 
@@ -587,10 +588,10 @@ fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
         *held = h.held();
         // Untracked or replaced, the task no longer speaks for the source: the UI let go of it,
         // or a later share holds it now.
-        if let Some(s) = r.shares().get(r.key.source, r.generation) {
+        if let Some(s) = r.shares().get(r.source, r.generation) {
             s.held = *held;
             let _ = r.events.send(HandoffEvent {
-                source: r.key.source,
+                source: r.source,
                 held: *held,
             });
         }

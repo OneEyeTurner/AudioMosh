@@ -4,7 +4,7 @@
 use super::*;
 use mosh_audio::capture::AppMatch;
 use mosh_audio::control::PlayerRef;
-use mosh_core::ids::{PeerAddr, PeerId};
+use mosh_core::ids::{MemberIdx, PeerAddr, PeerId};
 use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, away, join, tick};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -751,5 +751,28 @@ async fn a_share_follows_its_member_to_a_new_index() {
     tokio::time::sleep(Duration::from_millis(1_300)).await;
     assert_eq!(fake.calls(), ["next", "next"], "never paused on stage");
     assert!(events.try_recv().is_err(), "the hand-off holds nothing");
+    h.close().await;
+}
+
+/// A host that does not list me holds no stream of mine, so my share is off stage. Host 0's share
+/// of the same id holds the stage, and index 0 is what an index read from nothing would be.
+#[tokio::test]
+async fn a_share_whose_member_is_not_listed_is_off_stage() {
+    let (tx, state) = watch::channel(room());
+    take_stage(&tx, 0);
+    tx.send_modify(|s| {
+        away(s, ME, 0);
+        tick(s, 1);
+        assert!(!s.members.contains_key(&ME), "the host dropped me");
+    });
+    let fake = Fake::new(BOTH);
+    let (h, _events) = Handoff::start(me(), state, fake.clone(), Journal::in_memory());
+    h.track(MINE, spotify(), Policy::Pause);
+    assert_eq!(
+        h.press(MINE, MediaAction::Next).await,
+        MediaResult::NotOnStage,
+        "host 0's share holds the stage"
+    );
+    assert!(!fake.calls().contains(&"next"), "{:?}", fake.calls());
     h.close().await;
 }
