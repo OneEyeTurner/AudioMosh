@@ -374,7 +374,9 @@ impl Sink {
 
 /// Renders 10 ms blocks on a monotonic clock from `start`, so the file has real time in it,
 /// silence included. Each block gets the commands that arrived by its time, so a thread that fell
-/// behind renders the blocks it missed as an on-time thread would have, up to `WAV_MAX_LAG`.
+/// behind renders the blocks it missed as an on-time thread would have, up to `WAV_MAX_LAG`. A
+/// thread that is behind when it stops still renders every block already due, so the file ends
+/// when the session stopped: a sleep can wake tens of ms late (macOS CI, 2026-12-09).
 fn wav_loop(
     mut mixer: Mixer,
     rx: Receiver<Arrived>,
@@ -391,9 +393,17 @@ fn wav_loop(
             eprintln!("mosh: writing the WAV failed: {e}");
         }
     };
-    while !stop.load(Ordering::Relaxed) {
+    let mut stopped = None;
+    loop {
         let due = start + MIX_BLOCK * n;
-        thread::sleep(due.saturating_duration_since(Instant::now()));
+        if stopped.is_none() && stop.load(Ordering::Relaxed) {
+            stopped = Some(Instant::now());
+        }
+        match stopped {
+            None => thread::sleep(due.saturating_duration_since(Instant::now())),
+            Some(end) if due > end => break,
+            Some(_) => {}
+        }
         waiting.extend(rx.try_iter());
         let cutoff = Instant::now()
             .checked_sub(WAV_MAX_LAG)
@@ -1568,6 +1578,31 @@ mod tests {
         assert_eq!(
             onset, None,
             "the writer held back a burst older than WAV_MAX_LAG until {onset:?} ms"
+        );
+    }
+
+    #[test]
+    fn a_wav_thread_that_stops_behind_its_clock_renders_the_blocks_already_due() {
+        let path = std::env::temp_dir().join(format!("mosh-tail-{}.wav", std::process::id()));
+        // A thread that woke late: its clock started 1 s ago, and it is stopped at once.
+        let start = Instant::now() - Duration::from_secs(1);
+        let (_tx, rx) = mpsc::channel();
+        let (wav, mixer) = (
+            WavWriter::create(&path).unwrap(),
+            Mixer::new(SAMPLE_RATE).unwrap(),
+        );
+        let worker = Worker::spawn("test-wav", move |stop| {
+            wav_loop(mixer, rx, wav, &SharedStats::default(), stop, start)
+        })
+        .unwrap();
+        drop(worker);
+        let secs = (std::fs::metadata(&path).unwrap().len() - 44) as f64
+            / f64::from(SAMPLE_RATE)
+            / (2 * CHANNELS) as f64;
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            secs >= 1.0,
+            "the WAV ends at {secs:.3} s of the 1 s already due"
         );
     }
 
