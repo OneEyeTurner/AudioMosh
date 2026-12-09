@@ -20,3 +20,72 @@ async function refuseDuringDiscordShare() {
   await report("EXIT 3");
   return true;
 }
+// Picks the stage card's look as a member does, with the card's button. The button steps through
+// the looks in a fixed order and wraps, so press it until the card shows `look`: a bar style (bars,
+// mirror, peaks, wave) or a visual (haloRibbons, ribbons, halo, moons, sparks, aurora, river). A new
+// install shows haloRibbons, so a journey that reads the bars asks for them first. Each press saves
+// the setting, so wait for the card to show the next look before the next press.
+async function pickLook(look) {
+  const shown = () => q("stage-card")?.dataset.look;
+  for (let i = 0; i < 12 && shown() !== look; i++) {
+    const was = shown();
+    await click("stage-bars-style");
+    for (let j = 0; j < 50 && shown() === was; j++) await sleep(100);
+  }
+  if (shown() !== look) throw new Error("the stage card shows the look " + shown() + ", not " + look);
+  await sleep(300);
+}
+// What the stage visual's two canvases hold now, read from a 64 x 48 copy of both laid over each
+// other, or null with no visual on the card. `drawn` is the share of the copy with any ink,
+// `energy` the ink's mean opacity over all of it, `chroma` how colored the ink is (0 gray, 255 a pure
+// color) and `sum` a checksum, so two frames are the same picture when their sums are.
+const inkCopy = document.createElement("canvas");
+inkCopy.width = 64;
+inkCopy.height = 48;
+function ink() {
+  const back = q("stage-visual-back"), front = q("stage-visual-front");
+  if (!back || !front || !back.width) return null;
+  const x = inkCopy.getContext("2d", { willReadFrequently: true });
+  x.clearRect(0, 0, 64, 48);
+  x.drawImage(back, 0, 0, 64, 48);
+  x.drawImage(front, 0, 0, 64, 48);
+  const d = x.getImageData(0, 0, 64, 48).data;
+  let drawn = 0, alpha = 0, chroma = 0, sum = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    sum = (sum * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7 + d[i + 3] * 13) >>> 0;
+    alpha += d[i + 3];
+    if (d[i + 3] > 8) { drawn++; chroma += Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]); }
+  }
+  return { drawn: drawn / 3072, energy: alpha / 255 / 3072, chroma: drawn ? chroma / drawn : 0, sum };
+}
+// The canvas pixels the stage visual must keep clear. `below` counts the back canvas's pixels with
+// ink under the line where the card's row ends, plus its bottom margin and the card's gap (the
+// stage bar's progress line starts there), and `outside` those of the front canvas that are not
+// inside the cover's box. The device pixels are read at full size.
+function spill() {
+  const card = q("stage-card"), back = q("stage-visual-back"), front = q("stage-visual-front");
+  if (!card || !back || !front || !back.width) return null;
+  const row = card.querySelector(".row").getBoundingClientRect(), box = card.getBoundingClientRect();
+  const dpr = back.width / (box.width - 2 * card.clientLeft);
+  const top = box.top + card.clientTop;
+  const left = box.left + card.clientLeft;
+  const limit = row.bottom - top + (parseFloat(getComputedStyle(card.querySelector(".row")).marginBottom) || 0) + (parseFloat(getComputedStyle(card).rowGap) || 0);
+  const inkIn = (c, y0, y1, skip) => {
+    const w = c.width, h = Math.max(0, Math.min(c.height, Math.round(y1)) - Math.max(0, Math.round(y0)));
+    if (!h) return 0;
+    const d = c.getContext("2d", { willReadFrequently: true }).getImageData(0, Math.max(0, Math.round(y0)), w, h).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) {
+      if (d[i] === 0) continue;
+      const px = ((i - 3) / 4) % w, py = Math.floor((i - 3) / 4 / w) + Math.max(0, Math.round(y0));
+      if (!skip || !(px >= skip[0] && px <= skip[2] && py >= skip[1] && py <= skip[3])) n++;
+    }
+    return n;
+  };
+  const art = (q("stage-art") ?? q("stage-art-none"))?.parentElement?.getBoundingClientRect();
+  // The cover's box in device pixels, 3 CSS pixels wider on every side: the Moons clip the front
+  // canvas to the box plus 2, and a pixel more is for anti-aliasing.
+  const pad = 3 * dpr;
+  const cover = art ? [(art.left - left) * dpr - pad, (art.top - top) * dpr - pad, (art.right - left) * dpr + pad, (art.bottom - top) * dpr + pad] : null;
+  return { below: inkIn(back, (limit + 1) * dpr, back.height), outside: inkIn(front, 0, front.height, cover) };
+}

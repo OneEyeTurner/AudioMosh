@@ -138,8 +138,8 @@ has_line() { grep -q "^E2E $2" "$1" 2>/dev/null; } # has_line <log> <prefix>
 has_file() { [ -s "$1" ]; }
 maker_done() { has_line "$1" ALIENS || has_line "$1" MAKER_FAIL; } # maker_done <log>: A's alien steps ended
 
-crop_card() { # crop_card <name> <log>: cut a screenshot down to the stage card the BARS line places, in device pixels
-  local r; r=$(grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' "$2" | head -n1 | cut -d= -f2)
+crop_card() { # crop_card <name> <log> [<line>]: cut a screenshot down to the card the first E2E line (starting with <line>) places, in device pixels
+  local r; r=$(grep "^E2E ${3:-}" "$2" | grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' | head -n1 | cut -d= -f2)
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
   convert "$OUT/$1.png" -crop "$((w + 16))x$((h + 16))+$((x > 8 ? x - 8 : 0))+$((y > 8 ? y - 8 : 0))" +repage "$OUT/$1.png"
@@ -164,11 +164,12 @@ rec_stop() {
   [ -n "$REC_PID" ] || return 0
   kill -INT "$REC_PID" 2>/dev/null; wait "$REC_PID" 2>/dev/null; REC_PID=
 }
-# rec_card <name> <log> <secs>: CI only, record just the stage card a CARD line places, at 20 frames
-# a second, for the gallery's close-up GIF. It stops by itself after <secs>.
+# rec_card <name> <log> <secs> [<line>]: CI only, record just the stage card the first E2E line
+# starting with <line> (default: any) places, at 20 frames a second, for the gallery's close-up GIF.
+# It stops by itself after <secs>.
 rec_card() {
   [ -n "$CI_MODE" ] || return 0
-  local r; r=$(grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' "$2" | head -n1 | cut -d= -f2)
+  local r; r=$(grep "^E2E ${4:-}" "$2" | grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' | head -n1 | cut -d= -f2)
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
   x=$((x > 8 ? x - 8 : 0)); y=$((y > 8 ? y - 8 : 0)); w=$(((w + 16) / 2 * 2)); h=$(((h + 16) / 2 * 2))
@@ -389,7 +390,8 @@ PY
   launch_app "wav:$OUT/b-app.wav" "$SECRET/b-script.js" "$SECRET/b-app.key" "$OUT/b-app.fifo" "$OUT/b-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot b-lobby
-  wait_for 90 has_line "$log" BARS && shot b-bars && crop_card b-bars "$log"
+  wait_for 90 has_line "$log" LOOK && shot b-visual && crop_card b-visual "$log" LOOK
+  wait_for 90 has_line "$log" BARS && shot b-bars && crop_card b-bars "$log" BARS
   wait_for 90 has_line "$log" READY && shot b-room
   wait "$app"; local rc=$?
   rec_stop
@@ -407,6 +409,8 @@ PY
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
   check "B app received packets, no underruns, one stream" $? "$st"
   grep -q '^E2E UI .*stage=playing' "$log"; check "B stage shows playing" $?
+  grep -q '^E2E LOOK default=haloRibbons canvases=2 bars=false drawn=true card=' "$log"
+  check "B a new install's stage card shows Halo + Ribbons: two canvases with ink on them and no bars" $? "$(grep '^E2E LOOK ' "$log")"
   # 440 Hz sits in the fourth of the seven bands, near its lower edge, so the third may rise too.
   local bars; bars=$(grep '^E2E BARS' "$log")
   python3 -c 'import re, sys
@@ -729,10 +733,11 @@ run_app_shows_playing() {
   check "D white on --accent-strong is at least 4.5:1 for both covers" $? "$c1 and $c2"
   local held resumed
   held=$(grep '^E2E PAUSED' "$log"); resumed=$(grep '^E2E RESUMED' "$log")
-  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=true row=Second Wind · Mosh Test rowPaused=true minePaused=true bars=idle' <<<"$held"
-  check "D a paused song stays on the stage card, dimmed, and on the share row and in Your audio, all marked Paused, with the stage bars at rest" $? "$held"
-  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false' <<<"$resumed"
-  check "D playing again shows the same song live" $? "$resumed"
+  grep -q 'state=Paused title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=true row=Second Wind · Mosh Test rowPaused=true minePaused=true look=haloRibbons drawn=true frames=1$' <<<"$held"
+  check "D a paused song stays on the stage card, dimmed, and on the share row and in Your audio, all marked Paused, with the stage visual at rest on one picture" $? "$held"
+  grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false look=haloRibbons drawn=true frames=[0-9]*' <<<"$resumed" &&
+    [ "$(sed -nE 's/.* frames=([0-9]+)$/\1/p' <<<"$resumed")" -ge 5 ]
+  check "D playing again shows the same song live, and the stage visual moves again" $? "$resumed"
   grep -q '^E2E CLEARED art=false mine=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
   grep -q '^E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=' "$log"
   check "D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points" $? "$(grep '^E2E HINT ' "$log")"
@@ -1125,29 +1130,46 @@ run_app_closes_reminder() {
 
 # Run G: `mosh host --mode queue` plays a beat from its queue, and the app joins and records what it
 # hears. The page samples its stage bars for 10 s, and beat.py lines them up with the recording:
-# each bar must rise and fall with its band of the input, which a canned animation cannot.
+# each bar must rise and fall with its band of the input, which a canned animation cannot. Then the
+# page steps the stage card's look through the other three bar styles and the seven canvas visuals,
+# and once more through all eleven looks with reduced motion. Each look gets 2.5 s with nothing
+# reading it, and cpu.py reads what the app and its helpers use in it.
 run_app_follows_beat() {
-  say "--- G: mosh hosts a beat from its queue, the app joins and its stage bars follow it"
+  say "--- G: mosh hosts a beat from its queue, the app joins and its stage bars and visuals follow it"
   local log=$OUT/g-app.log beat=$OUT/g-beat.wav; : >"$log"
   python3 "$HERE/beat.py" make "$beat"; check "G beat fixture" $?
   [ -s "$beat" ] || return
   launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
-    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 120
+    host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 150
   local host=$LAUNCHED
   wait_for 30 has_file "$SECRET/g.ticket"; check "G mosh host ready (ticket issued)" $?
   [ -s "$SECRET/g.ticket" ] || return
   local t js; t=$(<"$SECRET/g.ticket"); js=$(cat "$E2E/lib.js" "$E2E/beat.js")
   printf '%s' "${js//__TICKET__/$t}" >"$SECRET/g-script.js"; t=
   rec_start g
-  launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
+  APP_TIMEOUT=170 launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
   local app=$LAUNCHED
-  wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 && shot g-room
-  # The page presses the style button through the other three styles, 4 s each: a close-up of each.
+  # The CPU of the app and its helpers, in percent of one core, while the card shows each look and the
+  # page reads nothing: the bars first, as the baseline, then the visuals, then reduced motion.
+  local -A cpu=()
+  wait_for 120 has_line "$log" "LOOK_START bars " && cpu[bars]=$(python3 "$HERE/cpu.py" "$app" 2)
+  wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 CARD && shot g-room
+  # The page presses the look button through the other three styles, 4 s each: a close-up of each.
   # Peaks starts a second before a rest of the beat, so its close-up shows the caps landing.
-  local st
+  local st v name
   for st in mirror peaks wave; do
     wait_for 90 has_line "$log" "STYLE_START $st" && rec_card "g-$st" "$log" 3.5
   done
+  # Then the visuals, each close-up 5 s: the 2.5 s of quiet and the start of the page's readings.
+  local visuals=(haloRibbons ribbons halo moons sparks aurora river)
+  for v in "${visuals[@]}"; do
+    name=g-$(sed 's/[A-Z]/-\L&/g' <<<"$v")
+    if wait_for 60 has_line "$log" "LOOK_START $v "; then
+      rec_card "$name" "$log" 5 "LOOK_START $v "
+      cpu[$v]=$(python3 "$HERE/cpu.py" "$app" 2)
+    fi
+  done
+  wait_for 90 has_line "$log" "REDUCED_START " && cpu[reduced]=$(python3 "$HERE/cpu.py" "$app" 2)
   wait "$app"; local rc=$?
   rec_stop
   kill "$host" 2>/dev/null; wait "$host" 2>/dev/null
@@ -1160,11 +1182,50 @@ run_app_follows_beat() {
   local r; r=$(python3 "$HERE/beat.py" check "$OUT/g-app.wav" "$log" "$OUT/g-chart.png" 2>&1)
   check "G the bass and treble bars follow their bands of the beat, r >= 0.8" $? "$r"
   for st in mirror peaks wave; do
-    grep -q "^E2E STYLE_START $st label=Bar style: ${st^}\$" "$log"; check "G the style button names $st after a press" $? "$(grep "^E2E STYLE_START $st" "$log")"
+    grep -q "^E2E STYLE_START $st label=Stage visual: ${st^}\$" "$log"; check "G the look button names $st after a press" $? "$(grep "^E2E STYLE_START $st" "$log")"
     grep -q "^E2E STYLE $st rendered=true .*moved=true" "$log"; check "G the $st style drew itself and moved with the beat" $? "$(grep "^E2E STYLE $st " "$log")"
   done
   grep -q '^E2E STYLE peaks .*capsAbove=true' "$log"; check "G the peaks caps ride at or above their bars" $? "$(grep '^E2E STYLE peaks ' "$log")"
   grep -q '^E2E STYLE peaks .* landed=true' "$log"; check "G the peaks caps land on their bars in a rest of the beat" $? "$(grep -o 'rest=.*' <<<"$(grep '^E2E STYLE peaks ' "$log")")"
+  # The visuals: each one has ink, changes picture and swells and falls with the music; keeps the
+  # row's bottom margin clear (the Aurora lights the whole card) and draws in front of the cover only
+  # inside its box; and only the two with a Halo bump the cover, which means the engine's beat
+  # counter reached the painter.
+  for v in "${visuals[@]}"; do
+    grep -q "^E2E LOOK $v rendered=true moved=true follows=true " "$log"
+    check "G the $v visual drew itself, changed picture and followed the beat" $? "$(grep "^E2E LOOK $v " "$log")"
+    if [ "$v" = aurora ]; then
+      grep -q "^E2E LOOK $v .* outside=0\$" "$log"
+      check "G the $v visual draws in front of the cover only inside its box" $? "$(grep -o 'below=.*' <<<"$(grep "^E2E LOOK $v " "$log")")"
+    else
+      grep -q "^E2E LOOK $v .* below=0 outside=0\$" "$log"
+      check "G the $v visual draws nothing below the row's bottom margin, and in front of the cover only inside its box" $? "$(grep -o 'below=.*' <<<"$(grep "^E2E LOOK $v " "$log")")"
+    fi
+    case $v in
+      halo | haloRibbons)
+        grep -q "^E2E LOOK $v .* thump=true " "$log"
+        check "G the $v visual bumps the cover on a beat" $? "$(grep -o 'bump=.*' <<<"$(grep "^E2E LOOK $v " "$log")" | cut -d' ' -f1,2)" ;;
+      *)
+        grep -q "^E2E LOOK $v .* thump=false " "$log"
+        check "G the $v visual leaves the cover still" $? "$(grep -o 'bump=.*' <<<"$(grep "^E2E LOOK $v " "$log")" | cut -d' ' -f1,2)" ;;
+    esac
+  done
+  local still_bad=() l
+  for l in bars mirror peaks wave "${visuals[@]}"; do
+    grep -q "^E2E STILL $l held=true drawn=true frames=1\$" "$log" || still_bad+=("$l")
+  done
+  [ "${#still_bad[@]}" = 0 ]; check "G with reduced motion every look holds one still picture" $? "${still_bad[*]:+did not hold: ${still_bad[*]}}"
+  # CPU: nothing here is a budget the visuals were tuned to; the ceiling only catches a loop that
+  # runs away, and every look's number is in the detail for the PR to quote.
+  local max=${MOSH_VERIFY_CPU_MAX:-100} c
+  for v in "${visuals[@]}"; do
+    c=${cpu[$v]:-}
+    [ -n "$c" ] && awk -v c="$c" -v m="$max" 'BEGIN { exit !(c + 0 <= m) }'
+    check "G the $v visual uses at most $max% of a core" $? "${c:-no reading}% (the bars ${cpu[bars]:-no reading}%)"
+  done
+  c=${cpu[reduced]:-}
+  [ -n "$c" ] && [ -n "${cpu[river]:-}" ] && awk -v a="$c" -v b="${cpu[river]}" 'BEGIN { exit !(a <= b + 5) }'
+  check "G a still picture under reduced motion costs no more than the river flowing" $? "reduced ${c:-no reading}%, the river ${cpu[river]:-no reading}%"
   grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
 }
 
