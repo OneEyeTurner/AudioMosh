@@ -4,13 +4,33 @@
 
 import { SAVED_LOOK_COUNT, plausibleText, type SavedLook, type SavedLooks } from "./settings.ts";
 
-/** The longest name a saved look takes, in characters. */
+/** The longest name a saved look takes. `mosh-core`'s `look_name` counts code points, so a name
+ * is at most this many characters as a reader counts them (graphemes) and never more code points. */
 export const MAX_SAVED_NAME = 24;
 
-/** `raw` as a name: trimmed, cut to 24 characters, or null when nothing readable is left or it
- * holds a control or text direction character. */
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** `raw` cut to the last whole character that fits: at most 24 graphemes and 24 code points. A
+ * family emoji of seven code points or a flag of two is kept whole or dropped whole, never split.
+ * Spaces stay, so a name can be typed word by word. */
+export function limitName(raw: string): string {
+  let out = "";
+  let chars = 0;
+  let points = 0;
+  for (const { segment } of segmenter.segment(raw)) {
+    const n = [...segment].length;
+    if (chars + 1 > MAX_SAVED_NAME || points + n > MAX_SAVED_NAME) break;
+    out += segment;
+    chars += 1;
+    points += n;
+  }
+  return out;
+}
+
+/** `raw` as a name: trimmed, cut to a whole 24 characters, or null when nothing readable is left or
+ * it holds a control or text direction character. */
 export function cleanName(raw: string): string | null {
-  const name = [...raw.trim()].slice(0, MAX_SAVED_NAME).join("").trim();
+  const name = limitName(raw.trim()).trim();
   return plausibleText(name, MAX_SAVED_NAME) ? name : null;
 }
 

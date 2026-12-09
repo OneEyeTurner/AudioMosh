@@ -6,7 +6,7 @@
   import { DEFAULT_AVATAR } from "./avatar";
   import Avatar from "./Avatar.svelte";
   import { decode, encode, nearestOld } from "./look";
-  import { MAX_SAVED_NAME, cleanName, defaultName, emptyLabel, isWorn, keep, keepLabel, moreLabel, remove, rename, wearLabel } from "./savedLooks";
+  import { cleanName, defaultName, emptyLabel, isWorn, keep, keepLabel, limitName, moreLabel, remove, rename, wearLabel } from "./savedLooks";
   import { SAVED_LOOK_COUNT, type SavedLook } from "./settings";
   import { store } from "./store.svelte";
 
@@ -141,8 +141,14 @@
               <div class="menu" role="dialog" aria-label="Rename saved look {i + 1}">
                 <label for="saved-look-name" class="label">Name</label>
                 <input
-                  id="saved-look-name" class="field" data-testid="saved-look-rename-input" maxlength={MAX_SAVED_NAME} autocomplete="off"
-                  bind:value={draft}
+                  id="saved-look-name" class="field" data-testid="saved-look-rename-input" autocomplete="off"
+                  value={draft}
+                  oninput={(e) => {
+                    // No `maxlength`: it counts UTF-16 units, so it would stop at 12 emoji.
+                    const cut = limitName(e.currentTarget.value);
+                    if (cut !== e.currentTarget.value) e.currentTarget.value = cut;
+                    draft = cut;
+                  }}
                   onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitRename(i); } }}
                 />
                 <div class="row">

@@ -1,7 +1,7 @@
 // Run with `npm test` (node --test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_SAVED_NAME, cleanName, defaultName, emptyLabel, isWorn, keep, keepLabel, moreLabel, remove, rename, sameBytes, wearLabel } from "./savedLooks.ts";
+import { MAX_SAVED_NAME, cleanName, defaultName, emptyLabel, isWorn, keep, keepLabel, limitName, moreLabel, remove, rename, sameBytes, wearLabel } from "./savedLooks.ts";
 import { DEFAULT_SETTINGS } from "./settings.ts";
 
 const A = DEFAULT_SETTINGS.look;
@@ -18,6 +18,35 @@ test("a name is trimmed, at most 24 characters, and readable", () => {
   assert.equal(cleanName("a‮b"), null, "a text direction override");
   assert.equal(cleanName("​ ​"), null, "nothing visible");
   assert.equal(cleanName("<b>Hi</b>"), "<b>Hi</b>", "markup is only text");
+});
+
+const FAMILY = "\u{1f469}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}";
+const FLAG = "\u{1f1fa}\u{1f1f8}";
+const points = (s) => [...s].length;
+
+test("a name cuts only between whole characters, and never past 24 code points", () => {
+  const note = "\u{1f3b5}";
+  assert.equal(note.length, 2, "an emoji is two UTF-16 units, which is why `maxlength` stopped at 12");
+  assert.equal(cleanName(note.repeat(13)), note.repeat(13), "13 emoji survive whole");
+  assert.equal(cleanName(note.repeat(24)), note.repeat(24), "24 emoji survive");
+  assert.equal(cleanName(note.repeat(25)), note.repeat(24), "25 emoji are cut to 24");
+  assert.equal(points(FAMILY), 7);
+  assert.equal(cleanName(FAMILY.repeat(3)), FAMILY.repeat(3), "three families are 21 code points");
+  assert.equal(cleanName(FAMILY.repeat(4)), FAMILY.repeat(3), "a fourth would be 28: it is dropped whole, not cut");
+  assert.equal(cleanName(FLAG.repeat(12)), FLAG.repeat(12), "12 flags are 24 code points");
+  assert.equal(cleanName(FLAG.repeat(13)), FLAG.repeat(12));
+  assert.equal(cleanName("a".repeat(23) + FLAG), "a".repeat(23), "a flag that does not fit is dropped, never half kept");
+  assert.equal(cleanName("e\u0301".repeat(13)), "e\u0301".repeat(12), "an accent stays on its letter: 24 code points of 12 characters");
+});
+
+test("the typed text is cut the same way and keeps its spaces", () => {
+  assert.equal(limitName("Party "), "Party ", "a trailing space survives while typing");
+  assert.equal(limitName(FAMILY.repeat(4)), FAMILY.repeat(3));
+  assert.equal(limitName("x".repeat(40)), "x".repeat(MAX_SAVED_NAME));
+  for (const raw of ["", FAMILY, FLAG.repeat(20), "e\u0301".repeat(30), "\u{1f3b5}".repeat(30)]) {
+    assert.ok(points(limitName(raw)) <= 24, raw);
+    assert.equal(raw.startsWith(limitName(raw)), true, "a cut keeps the start of what was typed");
+  }
 });
 
 test("keeping a look fills a place and leaves the others alone", () => {
