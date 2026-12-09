@@ -1540,10 +1540,11 @@ function simulate(what) {
     }
     S.votes = structuredClone(VOTES0); S.voteStep = 0; settle(); render();
   } else if (what === "qvote") {
-    // Three friends move their votes to Cy's queue, which then leads.
+    // Three friends other than you and Cy move their votes to Cy's queue, which then leads.
     const k = { m: 2, s: "queue" };
     if (!has(2)) return;
-    stageChange(() => { for (const v of [3, 6, 7].filter(has).slice(0, 3)) S.votes[v] = k; S.lastVoter = 3; S.lastVoteKey = k; }, (s) => `${describe(s)} won the vote and is on stage.`);
+    const voters = [3, 4, 5, 6, 7, 1].filter((v) => has(v) && v !== S.me).slice(0, 3);
+    stageChange(() => { for (const v of voters) S.votes[v] = k; S.lastVoter = voters[0]; S.lastVoteKey = k; }, (s) => `${describe(s)} won the vote and is on stage.`);
     plusOne(k);
   } else if (what === "qout") {
     // Cy's last song ends: the votes for the queue stay but count for nothing.
