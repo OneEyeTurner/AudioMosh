@@ -6,6 +6,8 @@
 // then through the seven canvas visuals, each with 2.5 s of quiet for verify.sh's CPU reading and
 // close-up and 3 s of its canvases read every 40 ms; then once more through all eleven looks with
 // reduced motion, each of which must hold one still frame. verify.sh records a close-up of each.
+// From the join on, a watcher reports each bubble the room shows
+// (`BUBBLE id=<n> from=<member> kind=<kind>`).
 // verify.sh replaces __TICKET__ in a private copy that it deletes after the run.
 (async () => {
   try {
@@ -21,6 +23,14 @@
     await click("join-button");
     await openIn("crew-button", "member-0", 30000);
     await report("JOINED");
+    const seen = new Set();
+    setInterval(() => {
+      for (const b of document.querySelectorAll('[data-testid^="bubble-"][data-id]')) {
+        if (seen.has(b.dataset.id)) continue;
+        seen.add(b.dataset.id);
+        void report("BUBBLE id=" + b.dataset.id + " from=" + b.dataset.testid.slice(7) + " kind=" + b.dataset.kind);
+      }
+    }, 100);
     // A late join: the host's queue has played the beat since the host started. On its first draw
     // the line stands where the host has reached, which verify.sh compares with when the host's
     // queue started. With the pointer at the line's start, the time on the right is the whole

@@ -279,6 +279,7 @@ jobs:
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
+          python3 -I .claude/skills/verify/scripts/test_beat.py
           python3 -I .claude/skills/verify/scripts/test_stages.py
           python3 -I .claude/skills/verify/scripts/test_timeline.py
           python3 -I .claude/skills/verify/scripts/test_cpu.py

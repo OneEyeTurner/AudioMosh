@@ -418,6 +418,89 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
 }
 
 #[tokio::test]
+async fn in_multi_an_alien_listening_alone_measures_only_the_first_seat() {
+    use mosh_audio::levels::BANDS;
+    use mosh_core::room::{Mode, ModeKind};
+    let bass = |l: &[f32; 7]| l[0] > 0.9 && l[BANDS - 1] < 0.05;
+    let treble = |l: &[f32; 7]| l[BANDS - 1] > 0.9 && l[0] < 0.05;
+    let silent = |l: &[f32; 7]| *l == [0.0; BANDS];
+    let (host_room, ticket) = host().await;
+    host_room.intent(Intent::SetMode(ModeKind::Multi));
+    wait_state(&host_room, |s| s.mode == Mode::Multi).await;
+    let host = Session::start(host_room, Output::None).await.unwrap();
+    let ann = Session::start(guest(&ticket, "ann").await, Output::None)
+        .await
+        .unwrap();
+    let ka = key(ann.room().me(), 1);
+    ann.publish(SourceId(1), label("bass"), SourceInput::Tone { hz: 60.0 })
+        .await
+        .unwrap();
+    wait_state(host.room(), |s| s.on_stage(ka)).await;
+    let bo = Session::start(guest(&ticket, "bo").await, Output::None)
+        .await
+        .unwrap();
+    let kb = key(bo.room().me(), 1);
+    bo.publish(
+        SourceId(1),
+        label("treble"),
+        SourceInput::Tone { hz: 5_000.0 },
+    )
+    .await
+    .unwrap();
+    wait_state(host.room(), |s| s.on_stage(kb)).await;
+    let listener_wav = wav_path("alien-seats-listener");
+    let listener = Session::start(
+        guest(&ticket, "lis").await,
+        Output::Wav(listener_wav.clone()),
+    )
+    .await
+    .unwrap();
+    for s in [&ann, &bo, &listener] {
+        s.hear_stage(true);
+    }
+    seats_reach(
+        &listener,
+        |s| matches!(s, [(a, first), (b, _)] if *a == ka && *b == kb && bass(first)),
+        "the listener's alien hears seat 0",
+    )
+    .await;
+    seats_reach(
+        &ann,
+        |s| matches!(s, [(_, first), _] if bass(first)),
+        "ann's tap measures her first seat for her alien",
+    )
+    .await;
+    tokio::time::sleep(SETTLE * 2).await;
+    for (who, s) in [("the listener's mixer", &listener), ("bo's tap", &bo)] {
+        let seats = s.seat_levels();
+        assert!(
+            matches!(seats.as_slice(), [_, (_, second)] if silent(second)),
+            "{who} measured seat 1 for an alien alone: {seats:?}"
+        );
+    }
+    for s in [&bo, &listener] {
+        s.measure_stage(true);
+    }
+    seats_reach(
+        &listener,
+        |s| matches!(s, [_, (_, second)] if treble(second)),
+        "the bars measure seat 1 in the listener's mixer",
+    )
+    .await;
+    seats_reach(
+        &bo,
+        |s| matches!(s, [_, (k, second)] if *k == kb && treble(second)),
+        "the bars measure bo's seat 1 from his tap",
+    )
+    .await;
+    for s in [ann, bo, listener] {
+        s.close().await;
+    }
+    host.close().await;
+    std::fs::remove_file(listener_wav).unwrap();
+}
+
+#[tokio::test]
 async fn output_none_subscribes_to_nothing() {
     let (host, guest, _) = tone_pair(Output::None).await;
     tokio::time::sleep(SETTLE * 3).await;
