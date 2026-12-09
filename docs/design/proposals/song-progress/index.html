@@ -527,7 +527,7 @@ function draw() {
   const s = song();
   root.style.setProperty("--mood-1", s.c ? s.c[0] : "var(--accent)");
   root.style.setProperty("--mood-2", s.c ? s.c[1] : "var(--cyan)");
-  for (const k of ["variant", "source", "viewer", "compare", "theme", "motion", "width", "quiet"]) seg(k);
+  for (const k of ["variant", "source", "viewer", "compare", "fx", "theme", "motion", "width", "quiet"]) seg(k);
   const variants = S.variant === "all" ? ["a", "b", "c"] : [S.variant];
   const names = { a: "A · Thin line", b: "B · Timeline row", c: "C · Divider fills, opens into a scrubber" };
   const who = S.viewer === "owner" ? "Ada, on stage" : "Bo, listening";
