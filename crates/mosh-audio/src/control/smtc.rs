@@ -467,7 +467,7 @@ mod tests {
                 let rows = states.iter().map(|s| (EDGE.into(), Some(*s), true));
                 Tabs(Rc::new(RefCell::new(rows.collect())), Cell::new(false))
             }
-            /// SMTC's listing fails, as a `GetSessions` that timed out does.
+            /// SMTC's listing fails, as a failed `GetSessions` or `Size` does.
             fn listing_fails(&self, fails: bool) {
                 self.1.set(fails);
             }

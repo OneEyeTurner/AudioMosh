@@ -600,8 +600,9 @@ const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 /// lock on the file, so another launch's [`sweep_stale_downloads`] spares it however long its
 /// queue entry waits.
 pub(crate) struct TempDownload {
-    /// None on a file system without locks. Declared first, so it unlocks before `path` deletes
-    /// the file.
+    /// None on a file system without locks, or when the file did not open (out of file
+    /// descriptors, say): another launch can then sweep it once it is a day old. Declared first,
+    /// so it unlocks before `path` deletes the file.
     lock: Option<std::fs::File>,
     path: tempfile::TempPath,
 }
@@ -708,7 +709,8 @@ fn open_to_lock(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-/// macOS refuses a soft limit on open files above `OPEN_MAX`, even when the hard one is unlimited.
+/// macOS's own ceiling on a soft limit on open files is `kern.maxfilesperproc`, even when the hard
+/// limit is unlimited, and its `setrlimit` man page asks for at most `OPEN_MAX`, this value.
 #[cfg(unix)]
 const OPEN_FILES: u64 = 10240;
 
@@ -816,12 +818,39 @@ mod tests {
         assert!(fifo.exists() && link.symlink_metadata().is_ok());
     }
 
+    /// The sweep checks a file's type before it opens it, and the file can be swapped meanwhile:
+    /// the open itself must neither wait on a FIFO nor follow a link.
+    #[cfg(unix)]
+    #[test]
+    fn opening_to_lock_neither_waits_on_a_fifo_nor_follows_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("audiomosh-fifo.part");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let (done, opened) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(open_to_lock(&fifo).is_ok());
+        });
+        let opened = opened.recv_timeout(Duration::from_secs(5));
+        assert_eq!(opened, Ok(true), "the open waited on a FIFO no one writes");
+        let file = dir.path().join("audiomosh-abc.part");
+        let link = dir.path().join("audiomosh-link.part");
+        std::fs::File::create(&file).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let err = open_to_lock(&link).expect_err("the open followed a link");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::LOOP.raw_os_error())
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_open_file_limit_only_rises() {
         use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
         let soft = || getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX);
-        let maximum = getrlimit(Resource::Nofile).maximum;
+        let start = getrlimit(Resource::Nofile);
+        let maximum = start.maximum;
         let target = maximum.map_or(OPEN_FILES, |hard| hard.min(OPEN_FILES));
         let before = soft();
         raise_open_file_limit();
@@ -834,6 +863,8 @@ mod tests {
         setrlimit(Resource::Nofile, low).unwrap();
         raise_open_file_limit();
         assert_eq!(soft(), target);
+        // The other tests in this process start from the limit it had.
+        setrlimit(Resource::Nofile, start).unwrap();
     }
 
     #[test]
