@@ -174,7 +174,9 @@ jobs:
     needs: build-app
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The OCR scan reads every distinct GIF frame and grows with each clip: on 2026-12-09 main's
+    # job took 24 of the 25 minutes it had then, 14 of them in the scan.
+    timeout-minutes: 40
     permissions:
       contents: write # the orphan branch `proof`, which holds the images
       pull-requests: write # the sticky comment
@@ -203,12 +205,14 @@ jobs:
       # The level check must fail a friend who hears the app's volume, a leaked mute and a volume that never changed.
       # The stage check must fail a live share that takes a freed stage at once, and a track cut short.
       # The timeline check must fail a missing quip, an early or second answer, crowded bubbles and a guest that saw others.
-      - name: Test the tone, level, stage and timeline checks
+      # The CPU reading must count the app's helpers and read nothing for a process that is gone.
+      - name: Test the tone, level, stage, timeline and CPU checks
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
           python3 -I .claude/skills/verify/scripts/test_stages.py
           python3 -I .claude/skills/verify/scripts/test_timeline.py
+          python3 -I .claude/skills/verify/scripts/test_cpu.py
       - name: Run the journeys
         id: run
         run: |
