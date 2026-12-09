@@ -192,14 +192,19 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 .tlabel:first-child { padding-left: 0; }
 
 /* ---------- The round robin sub-row inside the chip's menu ---------- */
-.rrsub { display: flex; flex-direction: column; gap: 7px; padding: 6px 8px 10px; margin: 0 2px 2px; border-left: 2px solid var(--accent); font-size: 12.5px; }
-.sqhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .sqkind { font-size: 11.5px; color: var(--accent-text); font-weight: 600; }
-.sqletters { font-size: 17px; font-weight: 800; letter-spacing: .06em; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.sqbtns { display: flex; gap: 6px; }
 .rrnote { font-size: 11.5px; color: var(--accent-text); }
-.rrsub .lane { padding-top: 4px; }
 :root[data-theme="light"] .lt { color: color-mix(in srgb, var(--c) 42%, var(--text)); }
+.rrline { flex: 1 0 100%; display: flex; align-items: flex-end; gap: 6px 14px; flex-wrap: wrap; padding: 6px 0 14px; }
+.rrline .strip { flex: 1 1 auto; padding: 0; }
+.scheme { display: inline-flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 6px 4px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; align-self: flex-end; margin-bottom: 4px; }
+.scheme .schl { font-size: 15px; font-weight: 800; letter-spacing: .06em; white-space: nowrap; }
+.scheme .schl small { font-size: 10.5px; font-weight: 700; letter-spacing: 0; opacity: .8; }
+.scheme .schedit { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+button.scheme { cursor: pointer; }
+button.scheme:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+button.scheme:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.scheme.ro { border-color: transparent; background: none; padding-left: 0; }
 
 /* ---------- The stage card ---------- */
 .stagecard { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -232,7 +237,7 @@ select.small { min-height: 28px; width: auto; font-size: 12.5px; }
 .rowhead { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; min-height: 30px; }
 .rowhead .rule { flex: 1 1 240px; font-size: 12.5px; color: var(--muted); }
 .rowhead .rule b { color: var(--text); font-weight: 600; }
-.strip { flex: 1 0 100%; padding: 6px 0 14px; align-items: flex-end; }
+.strip { align-items: flex-end; }
 .strip .sc.xs { opacity: .62; width: 12px; height: 20px; }
 .strip .tlabel { padding-bottom: 2px; }
 .rows { display: flex; flex-direction: column; gap: 6px; }
@@ -866,7 +871,7 @@ function rigHTML() {
 function chipSub() {
   const sq = S.rule.seq, L = S.rule;
   if (S.viewer === "old") return `· ${secLabel(Math.round(oldTurnMs() / 1000))}`;
-  if (!sq.follows) return "· Custom";
+  if (!sq.follows) { const l = lettersOf(seqSeq()); return l && l.length <= 14 ? `· ${l}` : "· Custom"; }
   return `· ${sq.follows === "snake" ? "ABBA" : sq.shuffle ? "Shuffle" : "ABAB"} · ${L.slot === "time" ? secLabel(eachNow(sq) * L.timeSec) : plural(eachNow(sq), "song")}`;
 }
 function ruleSentence() {
@@ -875,26 +880,16 @@ function ruleSentence() {
   const ord = sq.shuffle ? "in a new random order each round" : sq.follows === "snake" ? "in join order, then back again" : "in the same order every round";
   return `Each member plays ${L.slot === "song" ? plural(eachNow(sq), "song") : secLabel(eachNow(sq) * L.timeSec)} a turn, ${ord}.`;
 }
-/** The sub-row under Round robin: the letters, this round's lane, and the host's two buttons. */
-function subRow(host) {
-  const sq = S.rule.seq, bs = seqSeq(), T = S.turn;
-  return `<div class="rrsub" id="rrsub">
-    <div class="sqhead"><span class="clabel">Sequence</span><span class="sqkind">${kindOf(sq)}</span></div>
-    <p class="sqletters" role="img" aria-label="Sequence letters: ${esc(lettersOf(bs) || "empty")}">${letterSpans(bs)}</p>
-    <div class="ctl"><span class="clabel">This round · Round ${S.round}</span><ol class="lane xs" aria-label="This round">${cells(S.now, "xs", { live: 1 }).join("")}</ol></div>
-    ${S.pending ? `<p class="rrnote">Saved. It plays from the next round.</p>` : ""}
-    ${host ? `<div class="sqbtns"><button class="btn btn-sm" id="seqbtn" data-act="seq:open" aria-haspopup="dialog">${icon("seq", 14)}Sequence</button><button class="btn btn-sm" id="popass" data-act="ev:pass" aria-label="${T ? `Pass: ${esc(nm(T.m))}'s turn ends now` : "Pass"}" ${T ? "" : 'aria-disabled="true"'}>${icon("pass", 14)}Pass</button></div>` : ""}</div>`;
-}
 function modeControl() {
   const old = S.viewer === "old", host = S.viewer === "host", open = S.pop === "mode";
   const face = `${icon("repeat", 15, "mi")}<span class="sr-only">Room mode: </span>Round robin <span class="sub">${chipSub()}</span>`;
   if (!host) {
-    const body = old ? `<p>Every ${secLabel(Math.round(oldTurnMs() / 1000))} the stage moves to the next member down this list.</p>` : `<p>${esc(ruleSentence())}</p>${subRow(false)}`;
+    const body = old ? `<p>Every ${secLabel(Math.round(oldTurnMs() / 1000))} the stage moves to the next member down this list.</p>` : `<p>${esc(ruleSentence())}</p>`;
     return `<span class="modebox"><button id="chip" class="modechip ro" aria-expanded="${open}" aria-controls="modepop" data-act="pop:mode">${face}${icon("info", 14, "chev")}</button>${open ? `<div class="pop modepop ro" id="modepop" role="group" aria-label="Round robin rule">${body}<p class="help" style="margin-top:6px">The host sets the mode.</p></div>` : ""}</span>`;
   }
   const opts = MODES.map(([k, name, ic, rule]) => {
     const rr = k === "roundRobin";
-    return `<button class="mopt" data-act="${rr ? "noop" : "othermode"}" ${rr ? "" : 'aria-disabled="true"'} aria-pressed="${rr}" aria-describedby="mrule-${k}"><span class="mi">${icon(ic, 16)}</span><span class="mname">${name}${k === "multi" ? `<span class="tag" aria-hidden="true">#151</span>` : ""}</span>${icon("check", 14, "tick")}<span class="mrule" id="mrule-${k}">${rule}</span></button>${rr ? subRow(true) : ""}`;
+    return `<button class="mopt" data-act="${rr ? "noop" : "othermode"}" ${rr ? "" : 'aria-disabled="true"'} aria-pressed="${rr}" aria-describedby="mrule-${k}"><span class="mi">${icon(ic, 16)}</span><span class="mname">${name}${k === "multi" ? `<span class="tag" aria-hidden="true">#151</span>` : ""}</span>${icon("check", 14, "tick")}<span class="mrule" id="mrule-${k}">${rule}</span></button>`;
   }).join("");
   return `<span class="modebox"><button id="chip" class="modechip" aria-expanded="${open}" aria-controls="modepop" data-act="pop:mode">${face}${icon("chevron", 14, "chev")}</button>${open ? `<div class="pop modepop" id="modepop" role="group" aria-label="Room mode">${opts}</div>` : ""}</span>`;
 }
@@ -963,6 +958,15 @@ function rowHTML(c, nx) {
     <span class="c-song">${art}<span class="text"><span class="title trunc">${title}</span><span class="sub trunc">${sub}</span></span></span><span class="c-more">${more}</span>
     <span class="c-flair">${flair}</span><span class="c-state">${stateHTML(c, nx, on, first, turns)}</span></li>`;
 }
+/** The scheme: the sequence's letters. For the host it is the button that opens the sequencer. */
+function schemeHTML() {
+  const bs = seqSeq(), l = lettersOf(bs) || "empty", long = total(bs) > 16;
+  const face = long ? bs.filter((b) => b.m != null).map((b) => `<span class="lt" style="--c:${mixcol(b.m)}">${letter(b.m)}${b.n > 1 ? `<small>×${b.n}</small>` : ""}</span>`).join(" ") : letterSpans(bs);
+  const inner = `<span class="schl" aria-hidden="true">${face || "—"}</span>`;
+  return S.viewer === "host"
+    ? `<button class="scheme" id="seqbtn" data-act="seq:open" aria-haspopup="dialog" aria-label="Sequence ${esc(l)}. Edit the sequence" title="Edit the sequence">${inner}<span class="schedit">${icon("seq", 13)}Edit</span></button>`
+    : `<span class="scheme ro" role="img" aria-label="Sequence: ${esc(l)}">${inner}</span>`;
+}
 /** The turn strip: the last round, small and faded, then this round's slots. */
 function stripHTML() {
   const prev = S.hist[S.hist.length - 1];
@@ -971,10 +975,10 @@ function stripHTML() {
 function readyHTML() {
   const old = S.viewer === "old", rows = cardList(), T = S.turn, nx = nextM();
   const line = old ? `Every <b class="num">${secLabel(Math.round(oldTurnMs() / 1000))}</b> the stage moves to the next member down this list.`
-    : T ? `<b>Round ${S.round}</b> · ${esc(nm(T.m))}'s turn, <span data-txt="left">${turnLabel(T)}</span>${nx != null ? ` · Next: ${esc(nm(nx))}` : ""}`
+    : T ? `<b>Round ${S.round}</b> · ${esc(nm(T.m))}'s turn, <span data-txt="left">${turnLabel(T)}</span>${nx != null ? ` · Next: ${esc(nm(nx))}` : ""}${S.pending ? ` · <span class="rrnote">The saved sequence plays from the next round.</span>` : ""}`
     : `<b>Round ${S.round}</b> · The stage is empty. The first member in the sequence to share or queue starts a turn.`;
   return `<section class="card ready" aria-labelledby="ready-title">
-    <div class="rowhead"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${rows.length}</span><p class="rule"><span class="sr-only">Round robin mode. </span>${line}</p>${old ? "" : stripHTML()}</div>
+    <div class="rowhead"><h2 class="card-title" id="ready-title">Ready to play</h2><span class="chip num">${rows.length}</span><p class="rule"><span class="sr-only">Round robin mode. </span>${line}</p>${old ? "" : `<div class="rrline">${schemeHTML()}${stripHTML()}</div>`}</div>
     ${rows.length ? `<ul class="rows" aria-label="Sources">${rows.map((c) => rowHTML(c, nx)).join("")}</ul>` : `<p class="empty-sources">Nobody shares or queues yet.</p>`}</section>`;
 }
 

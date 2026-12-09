@@ -115,7 +115,7 @@ With time slots, each slot gets ✓ as its time passes, or ⏭ when a skip happe
 
 ## The sequencer
 
-The host opens it with **Sequence** in the mode chip's menu. It edits this room's sequence. A saved change plays from the next round, so the round on stage keeps its order and marks, and Pass ends a turn now when the host wants it sooner. The chip and its letters show the saved sequence at once, with "Saved. It plays from the next round."
+The host opens it from the **scheme** in the Ready to play header: the letters, with Edit. It edits this room's sequence. A saved change plays from the next round, so the round on stage keeps its order and marks, and Pass ends a turn now when the host wants it sooner. The chip and the scheme show the saved sequence at once, and the header adds "The saved sequence plays from the next round."
 
 From the top:
 
@@ -132,13 +132,15 @@ From the top:
 ## Where the host sets it
 
 - **Settings, Rooms, Hosting** (#148, layout A) holds the defaults for rooms the member hosts. The sequencer's Slots row sets the same things for one room. It holds the mode, and under Round robin: the preset a room starts with, its count, slots by song or by time, "Cut the song when time is up", the long-song limit, and the letters the preset gives 4 members. A Custom sequence belongs to one room, because it names that room's members, so Settings keeps only the preset.
-- **The room's mode chip** (#147) opens the mode menu, 300 px wide. In the sub-row under Round robin the host gets the letters, this round's lane with its marks, **Sequence**, which opens the sequencer, and Pass.
-- **Everyone else** gets the chip as a label and the same sub-row, read-only, without Sequence and Pass.
+- **The room's mode chip** (#147) opens the mode menu, which only picks a mode: Round robin is one row with its line and the check, like the others. The owner asked on 2026-12-09 that the menu stay clean.
+- **The Ready to play header** holds the rest. The host's scheme is a button that opens the sequencer. Pass stays on the stage card beside Skip, for the member on turn and the host, so the header does not repeat it.
+- **Everyone else** gets the chip as a label, whose popover says the rule in one sentence, and the same header with the scheme as plain letters.
 
 ## What everyone sees
 
-- **The mode chip:** "Round robin · ABAB · 1 song", "Round robin · ABBA · 2 songs", "Round robin · Shuffle · 1 song", "Round robin · ABAB · 30 s", or "Round robin · Custom" with the letters in its menu. The letters are the owner's, agreed with #147.
-- **Ready to play** (#147's list, one source per row): its header reads "Round 3 · Cy's turn, song 2 of 3 · Next: Eli", then the turn strip. Each row's mark column shows when the member plays this round, "Turn 3", or "Turns 2, 5" for a member with two blocks. The count skips the blocks of members who left. The rows stay in member order, and the marks show the pattern. Both rows of a member with a queue and a share carry the same turns. The state column says "song 2 of 3" on the row on stage, and "Next · after this song" or "Next · in 2 songs" on the row that plays first on the next turn: the queue if it has songs, else the first share. "Not in the sequence" marks a member who sits out.
+- **The mode chip:** "Round robin · ABAB · 1 song", "Round robin · ABBA · 2 songs", "Round robin · Shuffle · 1 song", "Round robin · ABAB · 30 s", or, for a Custom sequence, its letters while they fit 14 characters, "Round robin · AAA B CC A D", else "Round robin · Custom". The owner likes the scheme beside the mode. Clicking the chip opens the mode menu, never the sequencer, so the chip keeps one job.
+- **Ready to play** (#147's list, one source per row): its header reads "Round 3 · Cy's turn, song 2 of 3 · Next: Eli", then the scheme and the turn strip on one line. Each row's mark column shows when the member plays this round, "Turn 3", or "Turns 2, 5" for a member with two blocks. The count skips the blocks of members who left. The rows stay in member order, and the marks show the pattern. Both rows of a member with a queue and a share carry the same turns. The state column says "song 2 of 3" on the row on stage, and "Next · after this song" or "Next · in 2 songs" on the row that plays first on the next turn: the queue if it has songs, else the first share. "Not in the sequence" marks a member who sits out.
+- **The scheme** leads the strip's line: the sequence's letters in each member's colour, "AAA B CC A D". Past 16 slots it shortens each block to its letter and count, "A×9 B×9 C×9". For the host it is a button with Edit, named "Sequence AAA B CC A D. Edit the sequence".
 - **The turn strip** in the list's header: this round's slots in play order, one cell per slot with the member's avatar on the first cell of each block, the marks so far, and Now. The last round sits before it, smaller and faded, with its marks. It is an `ol` named "Turn order", and every mark has words for screen readers.
 - **The stage card:** "Cy's turn · song 2 of 3". With time slots, the time left in the turn, then "Next · after this song" once the time is up and the song finishes.
 - **A toast** to the member whose turn starts: "Your turn: your queue plays now." or "Your turn: Spotify is on stage."
@@ -219,7 +221,7 @@ A file without `rrSlot`, which every older build writes, gets song slots. So a h
 
 ## Coordination
 
-- **#147** keeps the list, the header and the mode chip. This design gives it the round robin parts: the sub-row under Round robin in the chip's menu, each row's turn marks, Next and "Not in the sequence", the list's header line and `TurnStrip.svelte`. The rule "a turn plays the member's queue" moved here from #147. The sequencer is a dialog of its own, opened from the sub-row.
+- **#147** keeps the list, the header and the mode chip. This design gives it the round robin parts: the scheme after the mode's name on the chip, each row's turn marks, Next and "Not in the sequence", the list's header line, the scheme and `TurnStrip.svelte`. Its mode menu gets nothing new. The rule "a turn plays the member's queue" moved here from #147. The sequencer is a dialog of its own, opened from the scheme.
 - **#144** adds `/21` and its handshake first, and its progress board is the song data `SongWatch` reads.
 - **#148** owns Settings' layout. The round robin defaults go in its Rooms category, in `HostSettings.svelte`.
 - **#151** may add Multi. Round robin's rules stay in `turns.rs`, apart from Multi's.
