@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use iroh::endpoint::{RecvStream, SendStream};
-use mosh_core::wire::{FrameDecoder, Message, Version, encode_frame_for};
+use mosh_core::wire::{FrameDecoder, Message, Peer, encode_frame_for};
 
 /// Next validated message, or `None` on a clean end of stream. Cancel-safe: bytes read are pushed
 /// into `dec` before any await point that could drop them.
@@ -24,14 +24,16 @@ pub(crate) async fn read_msg<T: Message>(
     }
 }
 
-/// Writes `msg` for a connection that speaks `version`. A message newer than that is not
-/// written: the peer could not read it.
+/// Writes `msg` as `to` reads it: a [`Version`](mosh_core::wire::Version) alone, or a [`Peer`] that
+/// names the member too. A message newer than the peer's version is not written: it could not
+/// read it. This and [`read_msg`] are where a connection's version becomes bytes: nothing else in
+/// the engine branches on one.
 pub(crate) async fn write_msg<T: Message>(
     send: &mut SendStream,
     msg: &T,
-    version: Version,
+    to: impl Into<Peer>,
 ) -> Result<()> {
-    let Some(frame) = encode_frame_for(msg, version) else {
+    let Some(frame) = encode_frame_for(msg, to) else {
         return Ok(());
     };
     send.write_all(&frame).await.map_err(|e| anyhow!(e))

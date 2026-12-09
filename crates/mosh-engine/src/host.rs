@@ -24,7 +24,7 @@ use mosh_core::room::{
     move_host, move_target, tick,
 };
 use mosh_core::wire::{
-    FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
+    FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Peer, Version,
     WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -2012,7 +2012,7 @@ fn progress_turn(
 /// makes the writer hold one song, not a board of copies.
 async fn write_turns(
     send: &mut SendStream,
-    version: Version,
+    peer: Peer,
     keys: Vec<StreamKey>,
     state_rx: &mut watch::Receiver<RoomState>,
     mut turn: impl FnMut(
@@ -2023,7 +2023,7 @@ async fn write_turns(
     for k in keys {
         let (state, msg) = turn(k, state_rx);
         for msg in state.iter().chain(&msg) {
-            if write_msg(send, msg, version).await.is_err() {
+            if write_msg(send, msg, peer).await.is_err() {
                 return false;
             }
         }
@@ -2056,11 +2056,13 @@ async fn control_writer(
         progress: mut progress_rx,
         bubbles: mut bubbles_rx,
     } = w;
+    // Whatever this guest's version, it reads the room as its own member.
+    let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
         you,
         state: state_rx.borrow_and_update().clone(),
     };
-    if write_msg(send, &welcome, version).await.is_err() {
+    if write_msg(send, &welcome, peer).await.is_err() {
         return;
     }
     // Every song that shows now follows the welcome, before anything the actor queued for this
@@ -2068,7 +2070,7 @@ async fn control_writer(
     let mut sent = Sent::new();
     let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
     let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-    if !write_turns(send, version, keys, &mut state_rx, songs).await {
+    if !write_turns(send, peer, keys, &mut state_rx, songs).await {
         return;
     }
     // Then how far each share has played, aged to now. `write_msg` drops it for a guest on
@@ -2076,7 +2078,7 @@ async fn control_writer(
     let mut told = Told::new();
     let keys = progress_to_send(&told, &progress_rx.borrow_and_update());
     let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-    if !write_turns(send, version, keys, &mut state_rx, turns).await {
+    if !write_turns(send, peer, keys, &mut state_rx, turns).await {
         return;
     }
     loop {
@@ -2112,14 +2114,14 @@ async fn control_writer(
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
                 let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-                if !write_turns(send, version, keys, &mut state_rx, songs).await {
+                if !write_turns(send, peer, keys, &mut state_rx, songs).await {
                     return;
                 }
                 continue;
             }
             Next::Progress(keys) => {
                 let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-                if !write_turns(send, version, keys, &mut state_rx, turns).await {
+                if !write_turns(send, peer, keys, &mut state_rx, turns).await {
                     return;
                 }
                 continue;
@@ -2130,7 +2132,7 @@ async fn control_writer(
             HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
             _ => None,
         };
-        if write_msg(send, &msg, version).await.is_err() {
+        if write_msg(send, &msg, peer).await.is_err() {
             return;
         }
         if let Some((code, reason)) = last {
