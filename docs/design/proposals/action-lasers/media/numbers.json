@@ -1,0 +1,20 @@
+{
+  "seeks": {
+    "applied": 10,
+    "shots": 1
+  },
+  "mash": {
+    "actions": 66,
+    "applied": 66,
+    "rejected": 0,
+    "sent": 22,
+    "merged": 2,
+    "dropped": 42,
+    "maxBeams": 6
+  },
+  "skips": {
+    "pressed": 16,
+    "applied": 1,
+    "shots": 1
+  }
+}

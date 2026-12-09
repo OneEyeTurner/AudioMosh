@@ -1,0 +1,1325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aliens shoot lasers at room changes: prototype</title>
+<!--
+  A hand-written prototype for docs/design/proposals/action-lasers. One file, no framework, no
+  outside requests, made-up names and songs. It draws a simplified AudioMosh room with each
+  member's alien in a saucer (the aliens and saucers are copied from #153's review page), runs a
+  stand-in host that applies each action, derives a shot only from a change it applied, and
+  coalesces and rate-limits the shots, then draws them. Throwaway: the build replaces all of it.
+-->
+<style>
+  :root {
+    --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #242a36;
+    --text: #e8eaf0; --muted: #8b93a7; --accent: #8b5cf6; --accent-text: #a78bfa;
+    --green: #22c55e; --green-text: #4ade80; --amber-text: #fbbf24; --red-text: #f87171;
+    --shadow: 0 8px 30px rgba(0, 0, 0, 0.45); --radius: 14px;
+    /* The laser: a white core in a violet glow. Never red, amber or green, so a shot never reads as a status. */
+    --laser-core: #faf5ff; --laser-glow: #c084fc; --laser-edge: #a855f7; --laser-case: rgba(10, 6, 24, 0.78);
+    /* Scorch marks: ash on dark panels, soot on light ones. */
+    --scorch: rgba(203, 213, 225, 0.62); --scorch-core: rgba(0, 0, 0, 0.92);
+    /* The tech effect is cyan, so a member at work in a menu never looks like a shot. */
+    --tech: #22d3ee;
+    color-scheme: dark;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f5f9; --surface: #ffffff; --surface-2: #eef0f6; --border: #d8dce6;
+    --text: #12151c; --muted: #586178; --accent: #7c3aed; --accent-text: #6d28d9;
+    --green: #16a34a; --green-text: #15753a; --amber-text: #92400e; --red-text: #b91c1c;
+    --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
+    --laser-core: #ffffff; --laser-glow: #9333ea; --laser-edge: #7e22ce; --laser-case: rgba(46, 16, 101, 0.85);
+    --scorch: rgba(30, 27, 46, 0.4); --scorch-core: rgba(30, 27, 46, 0.7);
+    --tech: #0891b2;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body { display: flex; flex-direction: column; }
+  button, input, select { font: inherit; color: inherit; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+  /* ---------- Review and simulation controls: not part of the proposal. ---------- */
+  .proto { position: relative; z-index: 60; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 7px 12px;
+    background: #1b1530; color: #e8eaf0; border-bottom: 1px solid #3b2f63; font-size: 12.5px; }
+  .proto h1 { margin: 0; font-size: 14px; font-weight: 650; }
+  .proto fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0; padding: 0; border: 0; }
+  .proto legend { float: left; margin-right: 4px; color: #a5adc2; }
+  .proto label.opt { position: relative; }
+  .proto label.opt input { position: absolute; opacity: 0; }
+  .proto label.opt span, .chip { display: inline-block; padding: 3px 9px; border: 1px solid #3b2f63; border-radius: 999px; background: #12151c; color: #e8eaf0; cursor: pointer; font-size: 12.5px; }
+  .proto label.opt input:checked + span, .chip[aria-pressed="true"] { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+  .proto label.opt input:focus-visible + span { outline: 2px solid #a78bfa; outline-offset: 2px; }
+  .chip:disabled { opacity: 0.45; cursor: default; }
+  .sim { position: relative; z-index: 59; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 12px;
+    background: #141026; color: #e8eaf0; border-bottom: 1px solid #3b2f63; font-size: 12.5px; }
+  .sim .grp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-right: 10px; border-right: 1px solid #2c2450; }
+  .sim .grp:last-child { border-right: 0; }
+  .sim .lbl { color: #a5adc2; }
+  .sim select { padding: 2px 4px; border: 1px solid #3b2f63; border-radius: 7px; background: #12151c; color: #e8eaf0; max-width: 240px; }
+  .sim .go { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+  .hostlog { flex-basis: 100%; display: flex; gap: 14px; margin: 0; min-height: 18px; color: #a5adc2; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow: hidden; white-space: nowrap; }
+  .hostlog .said { color: #e8eaf0; }
+  .hostlog b { color: #c4b5fd; font-weight: 600; }
+  .hostlog .hear { margin-left: auto; color: #67e8f9; overflow: hidden; text-overflow: ellipsis; }
+  details.pop > summary { cursor: pointer; color: #c4b5fd; list-style: none; }
+  details.pop > summary::-webkit-details-marker { display: none; }
+  details.pop > .panel { position: absolute; left: 12px; right: 12px; top: calc(100% + 6px); max-height: 74vh; overflow: auto; padding: 10px 14px;
+    background: #12151c; color: #e8eaf0; border: 1px solid #3b2f63; border-radius: 12px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5); }
+  .panel table { border-collapse: collapse; font-size: 12.5px; width: 100%; }
+  .panel caption { text-align: left; color: #a5adc2; padding-bottom: 6px; }
+  .panel th, .panel td { text-align: left; vertical-align: top; padding: 4px 12px 4px 0; border-bottom: 1px solid #242a36; }
+  .panel th { color: #a5adc2; font-weight: 600; }
+  .panel tr.grp th { color: #c4b5fd; padding-top: 10px; }
+  .panel code { color: #c4b5fd; }
+  .panel .yes { color: #e9d5ff; font-weight: 650; }
+  .panel .no { color: #8b93a7; }
+  .panel h3 { margin: 10px 0 4px; font-size: 13px; color: #c4b5fd; }
+  .panel p, .panel li { margin: 2px 0; max-width: 980px; }
+
+  /* ---------- The room, simplified: header, three columns of cards, status bar. ---------- */
+  .stagewrap { position: relative; flex: 1; min-height: 0; display: flex; justify-content: center; }
+  .app { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: clip; container-type: inline-size;
+    background: radial-gradient(70% 80% at 5% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%), var(--bg); }
+  .app.narrow { flex: none; width: 420px; border-inline: 1px solid var(--border); }
+  .hdr { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 14px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  .logo { font-weight: 750; font-size: 17px; letter-spacing: -0.01em; }
+  .tabs { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; }
+  .tabs button { padding: 3px 9px; border: 0; border-radius: 7px; background: none; color: var(--muted); cursor: pointer; }
+  .tabs button.on { background: var(--accent); color: #fff; }
+  .tabs button:disabled:not(.on) { cursor: default; }
+  .grow { flex: 1; }
+  .btn { padding: 5px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); cursor: pointer; white-space: nowrap; }
+  .btn.sm { padding: 2px 8px; font-size: 12.5px; border-radius: 8px; }
+  .btn.blue { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.red { color: var(--red-text); }
+  .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-text); }
+  .icon { width: 30px; padding: 4px 0; text-align: center; }
+  .body { position: relative; z-index: 1; flex: 1; min-height: 0; overflow: auto; padding: 14px; display: grid; grid-template-columns: 270px minmax(0, 1fr) 270px; gap: 14px; align-content: start; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+  .card h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .card h2 .grow { flex: 1; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .modeline { margin: 0 0 6px; color: var(--muted); font-size: 12.5px; }
+  .member { margin-top: 6px; padding: 6px 8px; border-radius: 10px; background: var(--surface-2); }
+  .member .top { display: flex; align-items: center; gap: 8px; }
+  .member .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .pill { padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11.5px; white-space: nowrap; }
+  .pill.host { color: var(--amber-text); border-color: color-mix(in srgb, var(--amber-text) 45%, transparent); }
+  .pill.you { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent-text) 45%, transparent); }
+  .pill.next { color: var(--muted); }
+  .pill.q { color: var(--muted); }
+  .src { display: flex; align-items: center; gap: 6px; margin: 5px 0 0 38px; padding: 3px 6px; border-radius: 8px; border: 1px solid var(--border); font-size: 12.5px; }
+  .src .lab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .src.on { border-color: color-mix(in srgb, var(--green) 55%, var(--border)); }
+  .src .tally { min-width: 16px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .knock { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 10px; font-size: 12.5px; }
+  .stage { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .now { display: flex; gap: 16px; align-items: center; }
+  .art { flex: none; width: 96px; height: 96px; border-radius: 10px; display: grid; place-items: center; font-size: 30px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, #7c3aed, #0891b2); }
+  .now h3 { margin: 0; font-size: 20px; }
+  .now p { margin: 2px 0 10px; color: var(--muted); }
+  .bars { display: flex; align-items: flex-end; gap: 4px; height: 26px; }
+  .bars i { width: 14px; border-radius: 2px; background: var(--accent); opacity: 0.85; }
+  .sbar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 12px; padding-top: 12px; color: var(--muted); }
+  .line { position: absolute; left: 0; right: 0; top: -3px; height: 6px; cursor: pointer; }
+  .line::before { content: ""; position: absolute; left: 0; right: 0; top: 2px; height: 2px; background: var(--border); }
+  .line i { position: absolute; left: 0; top: 2px; height: 2px; background: var(--accent); }
+  .line[aria-disabled="true"] { cursor: default; }
+  .badge { font-size: 12px; border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; }
+  .badge.live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); }
+  .time { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .vol { width: 80px; accent-color: var(--accent); }
+  .qlist { max-height: 250px; overflow: auto; margin: 0 -6px; padding: 0 6px; }
+  .qrow { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 9px; }
+  .qrow + .qrow { margin-top: 2px; }
+  .qrow.playing { background: var(--surface-2); }
+  .qrow .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qrow .o { color: var(--muted); font-size: 12px; }
+  .qrow .x { width: 24px; height: 24px; padding: 0; border: 1px solid transparent; border-radius: 7px; background: none; color: var(--muted); cursor: pointer; }
+  .qrow .x:hover { border-color: var(--border); }
+  .share { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px; background: var(--surface-2); margin-top: 6px; }
+  .muted { color: var(--muted); }
+  .status { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: 14px; padding: 6px 14px; background: var(--bg); border-top: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
+  .status b { color: var(--text); font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; }
+  @container (max-width: 980px) {
+    .body { grid-template-columns: 250px minmax(0, 1fr); }
+    .col.audio { grid-column: 2; }
+    .col.members { grid-row: span 2; }
+  }
+  @container (max-width: 700px) {
+    .body { grid-template-columns: minmax(0, 1fr); padding: 10px; }
+    .col.members, .col.audio { grid-column: auto; grid-row: auto; }
+    .col.main { order: 1; } .col.audio { order: 2; } .col.members { order: 3; }
+    .hdr .tabs button { padding: 3px 6px; font-size: 12.5px; }
+    .art { width: 64px; height: 64px; font-size: 22px; }
+    .now { gap: 12px; }
+    .hdr .hide-narrow { display: none; }
+  }
+
+  /* Your own takeover menu: a modal dialog in the app. Your saucer hovers at its edge. */
+  .sheet { position: absolute; z-index: 20; top: 104px; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 24px)); max-height: calc(100% - 90px); overflow: auto;
+    padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .sheet[hidden] { display: none; }
+  .sheet header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .sheet h2 { margin: 0; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .sheet .rows { display: grid; gap: 8px; margin-top: 12px; }
+  .sheet .rows div { height: 34px; border-radius: 9px; background: var(--surface-2); }
+  .scrim { position: absolute; inset: 0; z-index: 19; background: rgba(5, 6, 10, 0.45); backdrop-filter: blur(2px); }
+  :root[data-theme="light"] .scrim { background: rgba(240, 242, 248, 0.55); }
+  .scrim[hidden] { display: none; }
+
+  /* ---------- The sky: saucers over everything, click-through. ---------- */
+  .sky, .fx { position: absolute; inset: 0; pointer-events: none; }
+  .sky { z-index: 30; }
+  .fx { z-index: 31; overflow: visible; }
+  .app.modal .sky:not(.top), .app.modal .fx:not(.top) { z-index: 18; }
+  .sky.top { z-index: 32; } .fx.top { z-index: 33; }
+  .craft { position: absolute; left: 0; top: 0; width: 120px; height: 100px; transform-origin: 60px 78px; will-change: transform; }
+  .ship { position: absolute; inset: 0; width: 120px; height: 100px; overflow: visible; }
+  .tag { position: absolute; left: 60px; top: 92px; transform: translateX(-50%); display: flex; gap: 4px; white-space: nowrap;
+    padding: 0 7px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--surface) 84%, transparent); }
+  .tag.me { border-color: var(--accent); }
+  .tag .busy { color: var(--tech); font-weight: 600; }
+  .craft.working .tag { border-color: var(--tech); }
+  .light { animation: chase 1.2s steps(2, jump-none) infinite; }
+  .craft.firing .light { animation: none; fill: var(--laser-core); }
+  @keyframes chase { 50% { fill-opacity: 0.35; } }
+  :root[data-motion="reduce"] .light { animation: none; }
+</style>
+</head>
+<body>
+<header class="proto" aria-label="Review controls">
+  <h1>Aliens shoot lasers at room changes</h1>
+  <fieldset><legend>Beam</legend>
+    <label class="opt"><input type="radio" name="style" value="bolt" checked><span>A · Bolt + soot</span></label>
+    <label class="opt"><input type="radio" name="style" value="beam"><span>B · Beam + burn ring</span></label>
+    <label class="opt"><input type="radio" name="style" value="zap"><span>C · Zap + crackle</span></label>
+  </fieldset>
+  <fieldset><legend>Saucer</legend>
+    <label class="opt"><input type="radio" name="reach" value="swoop" checked><span>Swoops in, short beam</span></label>
+    <label class="opt"><input type="radio" name="reach" value="still"><span>Fires from where it is</span></label>
+  </fieldset>
+  <fieldset><legend>Members</legend>
+    <label class="opt"><input type="radio" name="n" value="6"><span>6</span></label>
+    <label class="opt"><input type="radio" name="n" value="10" checked><span>10</span></label>
+    <label class="opt"><input type="radio" name="n" value="16"><span>16</span></label>
+  </fieldset>
+  <button class="chip" id="light" aria-pressed="false">Light theme</button>
+  <button class="chip" id="motion" aria-pressed="false">Reduced motion</button>
+  <button class="chip" id="narrow" aria-pressed="false">Narrow window</button>
+  <button class="chip" id="own" aria-pressed="true">I see my own laser</button>
+  <details class="pop" id="table-pop"><summary>The action table</summary><div class="panel" id="table"></div></details>
+  <details class="pop"><summary>The picks</summary><div class="panel" id="picks"></div></details>
+</header>
+
+<div class="sim" aria-label="Simulation">
+  <div class="grp"><span class="lbl">Who</span><select id="who"></select>
+    <span class="lbl">does</span><select id="act"></select><button class="chip go" id="fire">Fire</button><button class="chip" id="rand">Any member, any action</button></div>
+  <div class="grp"><span class="lbl">Bursts</span>
+    <button class="chip" id="b-seek">10 quick seeks</button>
+    <button class="chip" id="b-lib">Queue 6 from the Library</button>
+    <button class="chip" id="b-skip">Everyone presses Skip</button>
+    <button class="chip" id="b-mash">Everyone mashes, 4 s</button></div>
+  <div class="grp"><span class="lbl">No shot</span>
+    <button class="chip" id="b-reject">A guest switches the mode</button>
+    <button class="chip" id="b-local">You change your volume</button></div>
+  <div class="grp"><span class="lbl">Hidden</span>
+    <button class="chip" id="b-hidden">A row scrolled away</button>
+    <button class="chip" id="b-open">A queue in Open mode</button>
+    <button class="chip" id="b-off">Off the window</button></div>
+  <div class="grp"><span class="lbl">Menus</span><select id="mwho"></select><select id="menu"></select>
+    <button class="chip" id="m-open">Open</button><button class="chip" id="m-close">Close</button>
+    <button class="chip" id="m-all">Five open menus</button><button class="chip" id="m-crash">Crash with one open</button><button class="chip" id="m-jump">Jump 30 s</button></div>
+  <div class="grp"><span class="lbl">Scene</span>
+    <button class="chip" id="s-queue">Queue mode</button><button class="chip" id="s-live">Open, live share on stage</button><button class="chip" id="s-elected">Elected</button></div>
+  <p class="hostlog" aria-live="off"><span id="log"></span><span class="hear" id="hear"></span></p>
+</div>
+
+<div class="stagewrap">
+<div class="app" id="app">
+  <header class="hdr">
+    <span class="logo">AudioMosh</span>
+    <div class="tabs" id="mode" data-aim="mode" role="group" aria-label="Room mode"></div>
+    <span class="grow"></span>
+    <button class="btn hide-narrow" id="invite" data-aim="invite">Copy invite link</button>
+    <button class="btn icon" id="gear" aria-label="Settings" title="Settings">⚙</button>
+    <button class="btn red hide-narrow">Leave</button>
+  </header>
+  <main class="body" id="body">
+    <div class="col members"><section class="card" data-aim="members" aria-labelledby="members-h"><h2 id="members-h">In the room <span id="count"></span></h2><div id="knock"></div><p class="modeline" id="modeline"></p><div id="members"></div></section></div>
+    <div class="col main">
+      <section class="card stage" data-aim="stage" aria-labelledby="stage-h"><h2 id="stage-h">Stage</h2><div id="now"></div></section>
+      <section class="card" data-aim="queue" aria-labelledby="queue-h"><h2 id="queue-h">Queue <span class="muted" id="qcount"></span><span class="grow"></span>
+        <button class="btn sm" id="library">Library</button></h2><div class="qlist" id="qlist"></div></section>
+    </div>
+    <div class="col audio"><section class="card" aria-labelledby="audio-h"><h2 id="audio-h">Your audio<span class="grow"></span><button class="btn sm" id="sharebtn">Share</button></h2><div id="shares"></div></section></div>
+  </main>
+  <footer class="status"><span><span class="dot"></span>Hosting</span><span>Out <b>50</b> pkt/s</span><span class="grow"></span><span id="roomsize"></span></footer>
+  <div class="scrim" id="scrim" hidden></div>
+  <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-h" hidden>
+    <header><h2 id="sheet-h">Library</h2><button class="btn" id="sheet-close" aria-label="Close">✕</button></header>
+    <p class="muted" id="sheet-p"></p><div class="rows"><div></div><div></div><div></div><div></div></div>
+  </section>
+  <div class="sky" id="sky" aria-hidden="true"></div>
+  <svg class="fx" id="fx" aria-hidden="true"></svg>
+  <!-- A modal dialog sits in the top layer, over the sky. Only your own saucer draws inside it, at its edge. -->
+  <div class="sky top" id="topsky" aria-hidden="true"></div>
+  <svg class="fx top" id="topfx" aria-hidden="true"></svg>
+</div>
+</div>
+<p class="sr-only" aria-live="polite" id="sr"></p>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const SVGNS = "http://www.w3.org/2000/svg";
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = (x) => { x = clamp(x, 0, 1); return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2; };
+
+/* =============================================================================================
+ * The alien and its saucer, copied from #153's review page (avatar.ts's choices, Avatar.svelte's
+ * shapes), with the saucer's move props left out.
+ * =========================================================================================== */
+const INK = "#1e1433";
+const SKIN = { lime: "#a3e635", mint: "#6ee7b7", aqua: "#5eead4", sky: "#7dd3fc", periwinkle: "#a5b4fc", lilac: "#c4b5fd",
+  orchid: "#e879f9", bubblegum: "#f9a8d4", coral: "#ff8a65", tangerine: "#fb923c", lemon: "#fde047", silver: "#cbd5e1" };
+const BACKDROP = { night: "#1e1b4b", nebula: "#4c1d95", deep: "#0c4a6e", forest: "#14532d", plum: "#701a75",
+  cream: "#fef3c7", dawn: "#fed7aa", rose: "#fecdd3", ice: "#e0f2fe", sand: "#f1e4c3" };
+const HEADS = {
+  round: "M50 24 A32 32 0 1 1 49.99 24 Z",
+  egg: "M50 22 C70 22 80 48 80 62 C80 80 66 90 50 90 C34 90 20 80 20 62 C20 48 30 22 50 22 Z",
+  bean: "M50 34 C74 30 88 44 86 62 C84 80 68 88 50 86 C32 88 16 80 14 62 C12 44 26 30 50 34 Z",
+  bulb: "M50 18 C76 18 88 34 86 50 C84 62 72 66 68 74 C64 84 58 90 50 90 C42 90 36 84 32 74 C28 66 16 62 14 50 C12 34 24 18 50 18 Z",
+  blob: "M50 24 C62 20 76 28 80 40 C86 50 84 60 82 68 C80 80 70 90 56 88 C48 92 36 90 28 84 C18 76 14 64 18 54 C16 42 24 30 34 28 C40 24 44 26 50 24 Z",
+  square: "M30 26 H70 Q82 26 82 38 V76 Q82 88 70 88 H30 Q18 88 18 76 V38 Q18 26 30 26 Z",
+};
+const EYE_SPOTS = {
+  one: [{ x: 50, y: 50, r: 13 }],
+  two: [{ x: 38, y: 50, r: 9.5 }, { x: 62, y: 50, r: 9.5 }],
+  three: [{ x: 32, y: 53, r: 7.5 }, { x: 50, y: 45, r: 8 }, { x: 68, y: 53, r: 7.5 }],
+  four: [{ x: 28, y: 54, r: 6 }, { x: 42, y: 47, r: 6.5 }, { x: 58, y: 47, r: 6.5 }, { x: 72, y: 54, r: 6 }],
+};
+let uidCount = 0;
+const uid = () => `u${++uidCount}`;
+function star(cx, cy, r) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 ? r * 0.45 : r, t = (Math.PI / 5) * i - Math.PI / 2;
+    pts.push(`${(cx + rr * Math.cos(t)).toFixed(2)},${(cy + rr * Math.sin(t)).toFixed(2)}`);
+  }
+  return pts.join(" ");
+}
+function spiral(cx, cy, r) {
+  const pts = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = (i / 40) * Math.PI * 6, rr = (i / 40) * r;
+    pts.push(`${(cx + rr * Math.cos(t)).toFixed(2)} ${(cy + rr * Math.sin(t)).toFixed(2)}`);
+  }
+  return `M${pts.join(" L")}`;
+}
+function alienBody(a) {
+  const skin = SKIN[a.skin], head = HEADS[a.head], clip = uid();
+  const top = {
+    antennae: `<path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke-width="6"/><path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="30" cy="11" r="5.5"/><circle cx="70" cy="11" r="5.5"/>`,
+    antenna: `<path d="M50 42 L50 9" fill="none" stroke-width="6"/><path d="M50 42 L50 9" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="50" cy="9" r="6"/>`,
+    pointyEars: `<path d="M32 58 L3 24 L42 38 Z M68 58 L97 24 L58 38 Z"/>`,
+    roundEars: `<circle cx="14" cy="46" r="12"/><circle cx="86" cy="46" r="12"/>`,
+    fins: `<path d="M34 44 Q35 14 50 2 Q65 14 66 44 Z"/>`,
+    bare: "",
+  }[a.top];
+  const extra = {
+    spots: `<g fill="${INK}" fill-opacity="0.16"><circle cx="27" cy="62" r="5"/><circle cx="74" cy="66" r="4"/><circle cx="62" cy="32" r="3.5"/></g>`,
+    freckles: `<g fill="${INK}" fill-opacity="0.55"><circle cx="27" cy="61" r="1.4"/><circle cx="31" cy="64" r="1.4"/><circle cx="73" cy="61" r="1.4"/><circle cx="69" cy="64" r="1.4"/></g>`,
+    blush: `<g fill="#f43f5e" fill-opacity="0.45"><ellipse cx="26" cy="64" rx="6.5" ry="3.5"/><ellipse cx="74" cy="64" rx="6.5" ry="3.5"/></g>`,
+  }[a.extra] ?? "";
+  const horn = a.extra === "horn" ? `<path d="M43 41 Q47 24 50 10 Q53 24 57 41 Z" fill="#fff7ed" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round"/>` : "";
+  const eyes = EYE_SPOTS[a.eyes].map((e) => {
+    if (a.look === "dot") return `<circle cx="${e.x}" cy="${e.y}" r="${e.r * 0.6}" fill="${INK}"/><circle cx="${e.x + e.r * 0.2}" cy="${e.y - e.r * 0.2}" r="${e.r * 0.18}" fill="#fff"/>`;
+    const white = `<circle cx="${e.x}" cy="${e.y}" r="${e.r}" fill="#fff" stroke="${INK}" stroke-width="2"/>`;
+    const inner = {
+      googly: `<circle cx="${e.x + e.r * 0.25}" cy="${e.y + e.r * 0.2}" r="${e.r * 0.5}" fill="${INK}"/>`,
+      sleepy: `<circle cx="${e.x}" cy="${e.y + e.r * 0.3}" r="${e.r * 0.45}" fill="${INK}"/><path d="M${e.x - e.r} ${e.y} A${e.r} ${e.r} 0 0 1 ${e.x + e.r} ${e.y} Z" fill="${skin}" stroke="${INK}" stroke-width="2"/>`,
+      starry: `<polygon points="${star(e.x, e.y, e.r * 0.78)}" fill="#facc15" stroke="${INK}" stroke-width="1.2"/>`,
+      spiral: `<path d="${spiral(e.x, e.y, e.r * 0.8)}" fill="none" stroke="${INK}" stroke-width="1.6"/>`,
+    }[a.look];
+    return white + inner;
+  }).join("");
+  const mouth = {
+    smile: `<path d="M38 69 Q50 81 62 69" fill="none"/>`,
+    grin: `<path d="M34 67 Q50 87 66 67 Z" fill="#fff" stroke-width="2.5"/>`,
+    ooh: `<ellipse cx="50" cy="73" rx="5" ry="6.5" fill="${INK}" stroke="none"/>`,
+    fangs: `<path d="M42 73.4 L44.5 80.5 L47 74.8 Z M58 73.4 L55.5 80.5 L53 74.8 Z" fill="#fff" stroke-width="1.5"/><path d="M36 70 Q50 80 64 70" fill="none"/>`,
+    tongue: `<path d="M37 67 Q50 85 63 67 Z" fill="${INK}" stroke-width="2.5"/><path d="M44 74.5 Q50 87 56 74.5 Q50 77 44 74.5 Z" fill="#fb7185" stroke="none"/>`,
+    zigzag: `<path d="M35 71 L41 66 L47 72 L53 66 L59 72 L65 66" fill="none" stroke-width="2.5"/>`,
+  }[a.mouth];
+  return `<defs><clipPath id="${clip}"><path d="${head}"/></clipPath></defs>
+    <g fill="${skin}" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">${top}</g>
+    <path d="${head}" fill="${skin}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>
+    <g clip-path="url(#${clip})">${extra}</g>${horn}<g>${eyes}</g>
+    <g stroke="${INK}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${mouth}</g>`;
+}
+function alienDisc(a, size) {
+  const clip = uid();
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true" style="flex:none"><defs><clipPath id="${clip}"><circle cx="50" cy="50" r="50"/></clipPath></defs>
+    <g clip-path="url(#${clip})"><circle cx="50" cy="50" r="50" fill="${BACKDROP[a.backdrop]}"/>${alienBody(a)}</g></svg>`;
+}
+const PAINT = { silver: "#cbd5e1", steel: "#94a3b8", cobalt: "#60a5fa", mint: "#6ee7b7", lilac: "#c4b5fd", peach: "#fdba74", cherry: "#fb7185", gold: "#facc15", sea: "#2dd4bf", snow: "#f1f5f9" };
+const LIGHT = { lemon: "#fde047", cyan: "#67e8f9", pink: "#f9a8d4", lime: "#bef264", white: "#ffffff" };
+const RAINBOW = ["#f87171", "#fb923c", "#fde047", "#4ade80", "#60a5fa", "#c084fc"];
+const DOME = { clear: "#e0f2fe", mint: "#a7f3d0", rose: "#fecdd3", amber: "#fde68a", violet: "#ddd6fe" };
+const RIM = { classic: { cy: 70, rx: 54, ry: 11 }, flat: { cy: 71, rx: 58, ry: 8 }, ringed: { cy: 72, rx: 36, ry: 13 }, pod: { cy: 72, rx: 40, ry: 12 } };
+function saucerSvg(a, s, seed) {
+  const id = uid(), paint = PAINT[s.paint], skin = SKIN[a.skin], dome = s.dome === "open" ? null : DOME[s.dome];
+  const light = (i) => (s.lights === "rainbow" ? RAINBOW[i % RAINBOW.length] : LIGHT[s.lights]);
+  const glow = s.lights === "rainbow" ? "#c084fc" : LIGHT[s.lights];
+  const rim = RIM[s.hull], riderTop = dome ? 8 : 14;
+  const hull = {
+    classic: `<ellipse cx="60" cy="78" rx="30" ry="9" fill="${paint}" stroke-width="2.5"/><ellipse cx="60" cy="70" rx="54" ry="11" fill="${paint}" stroke-width="3"/>`,
+    flat: `<ellipse cx="60" cy="76" rx="18" ry="5" fill="${paint}" stroke-width="2.5"/><ellipse cx="60" cy="71" rx="58" ry="8" fill="${paint}" stroke-width="3"/>`,
+    ringed: `<ellipse cx="60" cy="72" rx="36" ry="13" fill="${paint}" stroke-width="3"/>`,
+    pod: `<path d="M18 70 L6 82 L24 78 Z M102 70 L114 82 L96 78 Z" fill="${paint}" stroke-width="2.5"/><rect x="20" y="60" width="80" height="24" rx="12" fill="${paint}" stroke-width="3"/>`,
+  }[s.hull];
+  const trim = {
+    plain: "",
+    stripe: `<rect x="0" y="${rim.cy - 2.5}" width="120" height="5" fill="${INK}" fill-opacity="0.75"/>`,
+    checks: Array.from({ length: 14 }, (_, i) => `<rect x="${4 + i * 8}" y="${rim.cy + (i % 2 ? 0 : -4)}" width="4" height="4" fill="${INK}" fill-opacity="0.8"/>`).join(""),
+    flames: `<path d="M8 ${rim.cy + 4} q8 -12 14 -4 q4 -10 10 -2 q4 -8 10 0 q-10 10 -34 6 Z" fill="#f97316" stroke="${INK}" stroke-width="1.2"/>`,
+    stars: [[22, -3], [40, 3], [80, 3], [98, -3]].map(([x, y]) => `<circle cx="${x}" cy="${rim.cy + y}" r="2" fill="#fff" stroke="${INK}" stroke-width="0.8"/>`).join(""),
+  }[s.trim];
+  const arms = [44, 76].map((x, i) => `<g transform="translate(${x} 66) rotate(${i ? -20 : 20})">
+      <path d="M0 0 L0 19" stroke="${INK}" stroke-width="7.5" stroke-linecap="round"/><path d="M0 0 L0 19" stroke="${skin}" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="0" cy="21" r="4" fill="${skin}" stroke="${INK}" stroke-width="2"/></g>`).join("");
+  const lights = Array.from({ length: 7 }, (_, i) => {
+    const t = (Math.PI * (i + 1)) / 8;
+    const x = 60 - Math.cos(t) * rim.rx * 0.82, y = rim.cy + Math.sin(t) * rim.ry * 0.45;
+    return `<circle class="light" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.8" fill="${light(i)}" stroke="${INK}" stroke-width="1" style="animation-delay:${((i * 0.14 + seed * 0.37) % 1.2).toFixed(2)}s"/>`;
+  }).join("");
+  return `<svg class="ship" viewBox="0 0 120 100" aria-hidden="true">
+    <defs><radialGradient id="g${id}"><stop offset="0" stop-color="${glow}"/><stop offset="1" stop-color="${glow}" stop-opacity="0"/></radialGradient>
+      <clipPath id="r${id}"><ellipse cx="60" cy="${rim.cy}" rx="${rim.rx}" ry="${rim.ry}"/></clipPath></defs>
+    <ellipse cx="60" cy="91" rx="38" ry="14" fill="url(#g${id})" opacity="0.35"/>
+    ${dome ? `<ellipse cx="60" cy="54" rx="31" ry="40" fill="${dome}" fill-opacity="0.22"/>` : ""}
+    ${s.hull === "ringed" ? `<ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke="${INK}" stroke-width="7"/><ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke="${paint}" stroke-width="3.5"/>` : ""}
+    <g transform="translate(31 ${riderTop}) scale(0.58)">${alienBody(a)}</g>${arms}
+    ${dome ? `<path d="M29 66 A31 40 0 0 1 91 66" fill="none" stroke="${INK}" stroke-width="2.5"/><path d="M40 34 A24 30 0 0 1 58 21" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="3" stroke-linecap="round"/>` : ""}
+    <g stroke="${INK}" stroke-linejoin="round">${hull}</g>
+    <g clip-path="url(#r${id})">${trim}</g>
+    ${lights}
+  </svg>`;
+}
+
+/* =============================================================================================
+ * The room: made-up members and songs.
+ * =========================================================================================== */
+const alien = (a) => ({ head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night", ...a });
+const SEATS = [
+  { name: "ada", avatar: alien({ head: "egg", look: "starry", mouth: "grin", top: "antenna", skin: "lilac", backdrop: "nebula" }), saucer: { hull: "classic", paint: "cobalt", lights: "rainbow", dome: "clear", trim: "stars" } },
+  { name: "bo", avatar: alien({ head: "bean", eyes: "three", mouth: "tongue", top: "pointyEars", extra: "freckles", skin: "tangerine", backdrop: "deep" }), saucer: { hull: "flat", paint: "silver", lights: "cyan", dome: "mint", trim: "flames" } },
+  { name: "cy", avatar: alien({ head: "bulb", eyes: "one", mouth: "ooh", top: "fins", extra: "spots", skin: "aqua", backdrop: "plum" }), saucer: { hull: "ringed", paint: "gold", lights: "pink", dome: "violet", trim: "plain" } },
+  { name: "dee", avatar: alien({ head: "square", eyes: "four", look: "dot", mouth: "zigzag", top: "roundEars", extra: "blush", skin: "bubblegum", backdrop: "cream" }), saucer: { hull: "pod", paint: "mint", lights: "lemon", dome: "open", trim: "checks" } },
+  { name: "eli", avatar: alien({ head: "blob", look: "sleepy", mouth: "fangs", top: "bare", extra: "horn", skin: "mint", backdrop: "forest" }), saucer: { hull: "classic", paint: "peach", lights: "white", dome: "mint", trim: "plain" } },
+  { name: "fen", avatar: alien({ look: "spiral", skin: "coral", backdrop: "ice" }), saucer: { hull: "classic", paint: "cherry", lights: "white", dome: "rose", trim: "stripe" } },
+  { name: "gus", avatar: alien({ head: "egg", eyes: "three", look: "dot", mouth: "grin", top: "antenna", extra: "spots", skin: "lemon", backdrop: "rose" }), saucer: { hull: "flat", paint: "lilac", lights: "lime", dome: "amber", trim: "stars" } },
+  { name: "hana", avatar: alien({ head: "bean", eyes: "one", look: "starry", mouth: "tongue", top: "fins", extra: "blush", skin: "sky", backdrop: "sand" }), saucer: { hull: "ringed", paint: "sea", lights: "rainbow", dome: "clear", trim: "plain" } },
+  { name: "io", avatar: alien({ eyes: "four", top: "roundEars", skin: "periwinkle" }), saucer: { hull: "pod", paint: "peach", lights: "cyan", dome: "violet", trim: "flames" } },
+  { name: "jo", avatar: alien({ head: "blob", look: "starry", mouth: "grin", top: "fins", skin: "orchid", backdrop: "forest" }), saucer: { hull: "classic", paint: "snow", lights: "pink", dome: "mint", trim: "checks" } },
+  { name: "kai", avatar: alien({ head: "bulb", eyes: "three", look: "spiral", mouth: "zigzag", skin: "lime", backdrop: "deep" }), saucer: { hull: "flat", paint: "steel", lights: "lemon", dome: "clear", trim: "stripe" } },
+  { name: "lu", avatar: alien({ head: "egg", eyes: "one", look: "dot", mouth: "fangs", top: "antenna", extra: "horn", skin: "coral" }), saucer: { hull: "ringed", paint: "cherry", lights: "white", dome: "rose", trim: "stars" } },
+  { name: "mo", avatar: alien({ head: "square", look: "sleepy", mouth: "tongue", top: "bare", skin: "lemon", backdrop: "plum" }), saucer: { hull: "pod", paint: "cobalt", lights: "lime", dome: "open", trim: "plain" } },
+  { name: "nia", avatar: alien({ eyes: "three", top: "pointyEars", extra: "blush", skin: "bubblegum", backdrop: "ice" }), saucer: { hull: "classic", paint: "gold", lights: "rainbow", dome: "amber", trim: "flames" } },
+  { name: "oz", avatar: alien({ head: "bean", eyes: "four", look: "starry", mouth: "ooh", top: "roundEars", extra: "spots", skin: "aqua", backdrop: "sand" }), saucer: { hull: "flat", paint: "mint", lights: "cyan", dome: "violet", trim: "checks" } },
+  { name: "Maximilian the Magnificent", avatar: alien({ head: "square", mouth: "ooh", top: "pointyEars", extra: "freckles", skin: "silver", backdrop: "dawn" }), saucer: { hull: "pod", paint: "steel", lights: "white", dome: "clear", trim: "plain" } },
+];
+const KNOCKER = { name: "pip", avatar: alien({ head: "blob", eyes: "two", look: "googly", mouth: "smile", top: "antenna", skin: "mint", backdrop: "night" }), saucer: { hull: "classic", paint: "sea", lights: "cyan", dome: "clear", trim: "plain" } };
+const SONGS = ["Neon Gravy", "Crater Funk", "Slow Orbit", "Gloop Theory", "Static Picnic", "Wobble Station", "Cosmic Tofu", "Low Gravity Waltz",
+  "Saturn Mall", "Asteroid Lullaby", "Disco Probe", "Moon Bounce", "Plasma Picnic", "Hover Hum", "Comet Soup", "Glow Worm Polka", "Orbit Lag", "Space Jello"];
+const SHARE_LABELS = ["Spotify", "Turntable", "Cider", "Synth", "Browser", "Everything"];
+const QUEUE_SRC = 255;
+const MODES = [["open", "Open"], ["elected", "Elected"], ["roundRobin", "Round robin"], ["queue", "Queue"]];
+const MODE_NAME = Object.fromEntries(MODES);
+const ME = 0;
+
+/* =============================================================================================
+ * The stand-in host: a room state, a reducer that applies or rejects each action, the shot each
+ * applied change fires, and the volley that settles, merges and rate-limits shots.
+ * In the build these are mosh-core's room::apply, aim::of_intent and aim::Volley.
+ * =========================================================================================== */
+let R;          // the room state
+let songN = 0;  // the next made-up song
+const hostClock = { skew: 0 };
+const nowMs = () => performance.now() + hostClock.skew;
+
+function freshRoom(n, scene) {
+  songN = 0;
+  const members = SEATS.slice(0, n).map((s, idx) => ({ idx, ...s, sources: [], vote: null }));
+  const add = (m, label, guests = false) => members[m]?.sources.push({ id: members[m].sources.length + 1, label, guests });
+  add(1, "Spotify", true); add(2, "Turntable"); add(5, "Cider");
+  const room = { mode: scene === "elected" ? "elected" : scene === "live" ? "open" : "queue", host: ME, heir: 3, epoch: 1,
+    members, stage: null, queue: [], nextId: 1, knock: true, played: { id: null, at0: 0, len: 1 }, paused: false };
+  const owners = [0, 3, 4, 7, 0, 3, 6, 1, 4, 0, 7, 3];
+  for (const o of owners) if (o < n) room.queue.push({ id: room.nextId++, owner: o, title: SONGS[songN++ % SONGS.length], len: 150000 + ((songN * 37) % 120) * 1000, repeat: "off", fx: null });
+  if (scene === "live") room.stage = { m: 1, s: 1 };
+  if (scene === "elected") { members[3].vote = { m: 1, s: 1 }; members[4].vote = { m: 1, s: 1 }; if (n > 6) members[6].vote = { m: 2, s: 1 }; }
+  restage(room);
+  return room;
+}
+const key = (k) => (k ? `${k.m}/${k.s}` : "");
+const member = (room, m) => room.members.find((x) => x.idx === m);
+/** The track that plays: the head in Queue mode, the stage owner's first entry when their queue holds the stage. */
+function current(room) {
+  if (!room.stage) return null;
+  if (room.stage.s !== QUEUE_SRC) return null;
+  return room.mode === "queue" ? room.queue[0] ?? null : room.queue.find((q) => q.owner === room.stage.m) ?? null;
+}
+function restage(room) {
+  if (room.mode === "queue") room.stage = room.queue.length ? { m: room.queue[0].owner, s: QUEUE_SRC } : firstLive(room);
+  else if (room.mode === "elected") {
+    const tally = new Map();
+    for (const m of room.members) if (m.vote) tally.set(key(m.vote), (tally.get(key(m.vote)) ?? 0) + 1);
+    let best = null, bestN = 0;
+    for (const [k, c] of tally) if (c > bestN) { best = k; bestN = c; }
+    room.stage = best ? { m: +best.split("/")[0], s: +best.split("/")[1] } : room.stage && published(room, room.stage) ? room.stage : null;
+  } else if (room.stage && !published(room, room.stage) && !(room.stage.s === QUEUE_SRC && room.queue.some((q) => q.owner === room.stage.m))) room.stage = firstLive(room);
+  else if (!room.stage) room.stage = room.queue.length ? { m: room.queue[0].owner, s: QUEUE_SRC } : firstLive(room);
+  const cur = current(room);
+  if (cur && room.played.id !== cur.id) room.played = { id: cur.id, at0: nowMs() - cur.len * 0.18, len: cur.len };
+}
+const published = (room, k) => member(room, k.m)?.sources.some((s) => s.id === k.s);
+function firstLive(room) {
+  for (const m of room.members) if (m.sources.length) return { m: m.idx, s: m.sources[0].id };
+  return null;
+}
+const liveOnStage = (room) => room.stage && room.stage.s !== QUEUE_SRC ? member(room, room.stage.m)?.sources.find((s) => s.id === room.stage.s) : null;
+const songAt = (room) => clamp((nowMs() - room.played.at0) / room.played.len, 0, 1);
+
+/** Applies one action from `from` the way mosh-core's reducer would. Returns the reject, or null. */
+function apply(room, from, a) {
+  const me = member(room, from), isHost = from === room.host, cur = current(room);
+  switch (a.k) {
+    case "mode": if (!isHost) return "NotHost"; if (room.mode === a.mode) return "no change"; room.mode = a.mode; if (a.mode !== "elected") room.members.forEach((m) => (m.vote = null)); room.stage = null; break;
+    case "take": if (room.mode !== "open") return "WrongMode"; if (key(room.stage) === key(a.key)) return "no change"; room.stage = a.key; break;
+    case "vote": if (room.mode !== "elected") return "WrongMode"; if (key(me.vote) === key(a.key)) return "no change"; me.vote = a.key; break;
+    case "skip": if (!cur || cur.id !== a.id) return "no change: that song already ended"; room.queue = room.queue.filter((q) => q.id !== a.id); room.played.id = null; break;
+    case "loop": { const q = room.queue.find((x) => x.id === a.id); if (!q) return "UnknownEntry"; if (q.owner !== from && !isHost) return "NotYours"; q.repeat = q.repeat === "loop" ? "off" : "loop"; break; }
+    case "fx": { const q = room.queue.find((x) => x.id === a.id); if (!q) return "UnknownEntry"; if (q.owner !== from && !isHost) return "NotYours"; if (q.fx === a.fx) return "no change"; q.fx = a.fx; break; }
+    case "seek": { if (!cur || cur.owner !== from) return "not the owner"; room.played.at0 = nowMs() - a.at * room.played.len; break; }
+    case "enqueue": room.queue.push({ id: room.nextId++, owner: from, title: SONGS[songN++ % SONGS.length], len: 140000 + (songN * 53 % 140) * 1000, repeat: "off", fx: null }); break;
+    case "remove": { const q = room.queue.find((x) => x.id === a.id); if (!q) return "no change"; if (q.owner !== from && !isHost) return "NotYours"; room.queue = room.queue.filter((x) => x.id !== a.id); if (cur?.id === a.id) room.played.id = null; break; }
+    case "press": { const live = liveOnStage(room); if (!live) return "NotOnStage"; if (!(room.stage.m === from || isHost || live.guests)) return "NotAllowed"; if (a.action === "play-pause") room.paused = !room.paused; break; }
+    case "share": if (me.sources.length >= 2) return "no free slot"; me.sources.push({ id: (me.sources.at(-1)?.id ?? 0) + 1, label: SHARE_LABELS[(from + me.sources.length) % SHARE_LABELS.length], guests: false }); break;
+    case "stop": { if (!me.sources.some((s) => s.id === a.id)) return "no change"; me.sources = me.sources.filter((s) => s.id !== a.id); room.members.forEach((m) => { if (key(m.vote) === `${from}/${a.id}`) m.vote = null; }); break; }
+    case "heir": if (!isHost) return "NotHost"; if (room.heir === a.m || a.m === room.host) return "no change"; room.heir = a.m; break;
+    case "kick": if (!isHost) return "NotHost"; if (a.m === room.host) return "no change"; room.members = room.members.filter((m) => m.idx !== a.m); room.queue = room.queue.filter((q) => q.owner !== a.m); room.members.forEach((m) => { if (m.vote?.m === a.m) m.vote = null; }); if (room.heir === a.m) room.heir = null; break;
+    case "admit": { if (!isHost) return "NotHost"; if (!room.knock) return "no knock"; room.knock = false; const idx = Math.max(...room.members.map((m) => m.idx)) + 1; room.members.push({ idx, ...KNOCKER, sources: [], vote: null }); a.m = idx; break; }
+    default: return "unknown";
+  }
+  room.epoch++;
+  restage(room);
+  return null;
+}
+
+/** The shot a change the host applied fires: a target id and its feel. Mirrors aim::of_intent. */
+function shotOf(before, a, from) {
+  switch (a.k) {
+    case "mode": return ["mode", "tap"];
+    case "take": return ["stage", "tap"];
+    case "vote": return [`source:${key(a.key ?? before.vote)}`, "tap"];
+    case "skip": return ["skip", "tap"];
+    case "loop": return [`repeat:${a.id}`, "tap"];
+    case "fx": return [`effects:${a.id}`, "drag"];
+    case "seek": return [`seek:${Math.round(a.at * 1000)}`, "drag"];
+    case "enqueue": return [`queue-row:${a.newId}`, "drag"];
+    case "remove": return [`queue-row:${a.id}`, "tap"];
+    case "press": return [`key:${a.action}`, "tap"];
+    case "share": return [`source:${from}/${a.newId}`, "tap"];
+    case "stop": return [`source:${from}/${a.id}`, "tap"];
+    case "heir": case "kick": case "admit": return [`member:${a.m}`, "tap"];
+  }
+  return null;
+}
+/** The class of target a drag merges by: ten seeks are one seek, a library burst is one queue add. */
+function mergeKey(from, id, feel) {
+  const kind = id.split(":")[0];
+  return feel === "drag" && kind !== "effects" && kind !== "repeat" ? `${from}|${kind}` : `${from}|${id}`;
+}
+
+/** The host's shots. Taps fire at once, drags wait until they settle. Every shot then passes a
+ *  per-member bucket and a room bucket, or is dropped: a late shot is worse than none. */
+const VOLLEY = { REPEAT_MS: 1000, SETTLE_MS: 250, HOLD_MAX_MS: 1000, MEMBER_BURST: 3, MEMBER_EVERY_MS: 700, ROOM_BURST: 6, ROOM_PER_S: 4 };
+class Volley {
+  constructor() { this.held = new Map(); this.lastTap = new Map(); this.members = new Map(); this.room = { tokens: VOLLEY.ROOM_BURST, at: 0 }; }
+  fire(from, id, feel, now) {
+    if (feel === "drag") {
+      const k = mergeKey(from, id, feel), h = this.held.get(k);
+      if (h) { h.id = id; h.last = now; h.merged++; return "merged"; }
+      this.held.set(k, { from, id, first: now, last: now, merged: 1 });
+      return "held";
+    }
+    const k = mergeKey(from, id, feel), t = this.lastTap.get(k);
+    this.lastTap.set(k, now);
+    if (t !== undefined && now - t < VOLLEY.REPEAT_MS) return "dropped: same target within 1 s";
+    return this.#pass(from, id, now);
+  }
+  due(now) {
+    const out = [];
+    for (const [k, h] of this.held) {
+      if (now - h.last >= VOLLEY.SETTLE_MS || now - h.first >= VOLLEY.HOLD_MAX_MS) {
+        this.held.delete(k);
+        const fate = this.#pass(h.from, h.id, now, h.merged);
+        if (fate.startsWith("dropped")) stats.dropped++;
+        out.push({ ...h, fate });
+      }
+    }
+    return out;
+  }
+  #pass(from, id, now, merged = 1) {
+    const b = this.members.get(from) ?? { tokens: VOLLEY.MEMBER_BURST, at: now };
+    b.tokens = Math.min(VOLLEY.MEMBER_BURST, b.tokens + (now - b.at) / VOLLEY.MEMBER_EVERY_MS); b.at = now;
+    this.members.set(from, b);
+    if (b.tokens < 1) return "dropped: member limit";
+    const r = this.room;
+    r.tokens = Math.min(VOLLEY.ROOM_BURST, r.tokens + ((now - r.at) / 1000) * VOLLEY.ROOM_PER_S); r.at = now;
+    if (r.tokens < 1) return "dropped: room limit";
+    b.tokens -= 1; r.tokens -= 1; stats.sent++;
+    send({ from, id, merged });
+    return "sent";
+  }
+}
+let volley = new Volley();
+/** What the stand-in host and this window did, for the review's numbers. */
+const stats = { actions: 0, applied: 0, rejected: 0, sent: 0, merged: 0, dropped: 0, maxBeams: 0 };
+
+/** The host's table of open menus. Each app restates its menu every 20 s while it stays open;
+ *  the host forgets an entry 30 s after its last word, and when the member leaves. */
+const MENUS = { settings: "Settings", library: "Library", share: "Share", invite: "Invite links", sequencer: "Sequencer", temperament: "Temperament" };
+const BUSY = { RESTATE_MS: 20000, FORGET_MS: 30000 };
+const busy = new Map();   // member -> { menu, said, crashed }
+function setBusy(m, menu) {
+  if (menu) busy.set(m, { menu, said: nowMs(), crashed: false });
+  else busy.delete(m);
+  sayLog(menu ? `<b>${nameOf(m)}</b> opened ${MENUS[menu]}: host table now ${busy.size}` : `<b>${nameOf(m)}</b> closed the menu`);
+}
+function tickBusy(now) {
+  for (const [m, b] of busy) {
+    if (!b.crashed && now - b.said >= BUSY.RESTATE_MS) b.said = now;   // its app restates
+    if (now - b.said >= BUSY.FORGET_MS || !member(R, m)) { busy.delete(m); sayLog(`host forgot <b>${nameOf(m)}</b>'s ${MENUS[b.menu]}: no word for 30 s`); }
+  }
+}
+
+/* =============================================================================================
+ * One member's action, end to end: apply, derive, volley, then each window draws.
+ * =========================================================================================== */
+function act(from, a, quiet = false) {
+  const before = structuredClone(member(R, from) ?? {});
+  ghostsNow();
+  if (a.k === "enqueue") a.newId = R.nextId;
+  if (a.k === "share") a.newId = (member(R, from)?.sources.at(-1)?.id ?? 0) + 1;
+  const reject = apply(R, from, a);
+  const label = describe(a, from);
+  stats.actions++; if (reject) stats.rejected++; else stats.applied++;
+  if (reject) { if (!quiet) sayLog(`<b>${nameOf(from)}</b> ${label}: <span class="said">${reject}, no shot</span>`); return; }
+  render();
+  const s = shotOf(before, a, from);
+  if (!s) return;
+  noteChange(from, a, label);
+  const fate = volley.fire(from, s[0], s[1], nowMs());
+  if (fate === "merged") stats.merged++; else if (fate.startsWith("dropped")) stats.dropped++;
+  if (!quiet || fate !== "sent") sayLog(`<b>${nameOf(from)}</b> ${label}: <span class="said">${fate === "sent" ? `shot ${s[0]}` : fate === "held" ? "applied, shot waits to settle" : fate === "merged" ? "merged into the waiting shot" : fate}</span>`);
+}
+function describe(a, from) {
+  const t = (id) => R.queue.find((q) => q.id === id)?.title ?? lastTitles.get(id) ?? "a song";
+  switch (a.k) {
+    case "mode": return `switched to ${MODE_NAME[a.mode]} mode`;
+    case "take": return `put ${a.key.s === QUEUE_SRC ? `${nameOf(a.key.m)}'s queue` : `${nameOf(a.key.m)}'s ${labelOf(a.key)}`} on stage`;
+    case "vote": return a.key ? `voted for ${nameOf(a.key.m)}'s ${labelOf(a.key)}` : "took back a vote";
+    case "skip": return `skipped ${t(a.id)}`;
+    case "loop": return `turned loop ${R.queue.find((q) => q.id === a.id)?.repeat === "loop" ? "on" : "off"} for ${t(a.id)}`;
+    case "fx": return `set ${a.fx ?? "no effects"} on ${t(a.id)}`;
+    case "seek": return `moved ${t(current(R)?.id)} to ${clock(a.at * R.played.len)}`;
+    case "enqueue": return "queued a song";
+    case "remove": return `removed ${t(a.id)} from the queue`;
+    case "press": return `pressed ${{ next: "Next", previous: "Previous", "play-pause": "Play/Pause" }[a.action]} on ${nameOf(R.stage?.m)}'s player`;
+    case "share": return "started sharing";
+    case "stop": return "stopped sharing";
+    case "heir": return `picked ${nameOf(a.m)} to host next`;
+    case "kick": return `removed ${nameOf(a.m)} from the room`;
+    case "admit": return "let pip in";
+  }
+  return a.k;
+}
+const lastTitles = new Map();
+const nameOf = (m) => member(R, m)?.name ?? (m === undefined ? "" : gone.get(m) ?? "someone");
+const gone = new Map();
+const labelOf = (k) => member(R, k.m)?.sources.find((s) => s.id === k.s)?.label ?? "share";
+const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+
+/** The shot reaches every window after the host's round trip. Only this window is drawn here. */
+function send(shot) {
+  if (shot.from === ME && !opts.own) return;
+  setTimeout(() => land(shot), 60);
+}
+
+/* =============================================================================================
+ * Each window: find the target in its own layout, then draw the shot from the shooter's saucer.
+ * =========================================================================================== */
+const app = $("#app"), body = $("#body"), sky = $("#sky"), fx = $("#fx");
+const opts = { style: "bolt", swoop: true, own: true, reduce: matchMedia("(prefers-reduced-motion: reduce)").matches, light: false, narrow: false, n: 10 };
+
+/* Ghosts: a target that just went away (a removed row, a kicked member) keeps its last box for 2 s,
+ * so the shot lands where it was. */
+const ghosts = new Map();
+function ghostsNow() {
+  const now = performance.now();
+  for (const el of app.querySelectorAll("[data-aim]")) ghosts.set(el.dataset.aim, { box: el.getBoundingClientRect(), at: now, scroller: el.closest(".qlist") });
+  for (const q of R.queue) lastTitles.set(q.id, q.title);
+  for (const m of R.members) gone.set(m.idx, m.name);
+}
+/** Where a target id falls back when it is not in this layout: its nearest container that is. */
+function chain(id) {
+  const [kind, arg] = id.split(":");
+  switch (kind) {
+    case "skip": case "key": case "seek": return [id, "stage-bar", "stage"];
+    case "repeat": case "effects": { const q = R.queue.find((x) => x.id === +arg); return [id, `queue-row:${arg}`, ...(q ? [`member:${q.owner}`] : []), "queue"]; }
+    case "queue-row": { const q = R.queue.find((x) => x.id === +arg); return [id, ...(q ? [`member:${q.owner}`] : []), "queue"]; }
+    case "source": return [id, `member:${arg.split("/")[0]}`, "members"];
+    case "member": return [id, "members"];
+    case "mode": return ["mode", "stage"];
+    default: return [id];
+  }
+}
+const findAim = (id) => app.querySelector(`[data-aim="${CSS.escape(id.startsWith("seek:") ? "seek" : id)}"]`);
+function visibleBox(el, box) {
+  let r = { l: box.left, t: box.top, r: box.right, b: box.bottom };
+  for (let p = el?.parentElement; p && p !== app.parentElement; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    if (p === app || /(auto|scroll|hidden|clip)/.test(cs.overflowY + cs.overflowX)) {
+      const q = p.getBoundingClientRect();
+      r = { l: Math.max(r.l, q.left), t: Math.max(r.t, q.top), r: Math.min(r.r, q.right), b: Math.min(r.b, q.bottom) };
+    }
+  }
+  return r.r - r.l > 2 && r.b - r.t > 2 ? r : null;
+}
+/** Resolves a target id to a point in this window, and says how it got there. */
+function resolve(id) {
+  const ab = app.getBoundingClientRect();
+  for (const [i, cid] of chain(id).entries()) {
+    const el = findAim(cid);
+    const g = !el ? ghosts.get(cid) : null;
+    if (!el && !(g && performance.now() - g.at < 2000)) continue;
+    const box = el ? el.getBoundingClientRect() : g.box;
+    let x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+    if (cid.startsWith("seek:") || (id.startsWith("seek:") && cid === id)) x = box.left + (+id.split(":")[1] / 1000) * box.width;
+    const vis = visibleBox(el ?? g.scroller ?? app, box);
+    if (vis && x >= vis.l && x <= vis.r && y >= vis.t && y <= vis.b) return { x: x - ab.left, y: y - ab.top, box: vis, how: i ? "fallback" : el ? "found" : "ghost", ab };
+    // Clipped: clamp the point into the nearest visible container, so the shot still says which way.
+    for (let p = (el ?? g.scroller)?.parentElement ?? app; p; p = p.parentElement) {
+      if (p === app.parentElement) break;
+      const cs = getComputedStyle(p);
+      if (p !== app && !/(auto|scroll|hidden|clip)/.test(cs.overflowY)) continue;
+      const pv = visibleBox(p, p.getBoundingClientRect());
+      if (!pv) continue;
+      const cx = clamp(x, pv.l + 10, pv.r - 10), cy = clamp(y, pv.t + 10, pv.b - 10);
+      return { x: cx - ab.left, y: cy - ab.top, box: { l: cx - 14, r: cx + 14, t: cy - 6, b: cy + 6 }, how: p === app || p === body ? "off the window: beam to its edge, no scorch" : "clamped to its container", edge: p === app || p === body, ab };
+    }
+  }
+  return null;
+}
+
+/* Shots on screen. At most 6 beams fly at once and 12 scorches show; a new one cuts the oldest. */
+const MAX_BEAMS = 6, MAX_SCORCH = 12, SCORCH_MS = 1600;
+const shots = [];
+const scorches = [];
+const outlines = [];
+function land(shot) {
+  const shooter = crafts.get(shot.from);
+  const t = resolve(shot.id);
+  if (!t || !shooter) { sayLog(`window: shot ${shot.id} has no target here, skipped`); return; }
+  if (t.how !== "found") sayLog(`window: <b>${shot.id}</b> → ${t.how}`);
+  announce(shot);
+  const now = performance.now();
+  if (opts.reduce) { addOutline(shot, t, now); return; }
+  const live = shots.filter((s) => !s.done);
+  if (live.length >= MAX_BEAMS) endShot(live[0]);
+  const o = hull(shooter);
+  const to = { x: t.x, y: t.y };
+  const d = Math.hypot(to.x - o.x, to.y - o.y), REACH = 190;
+  let firing = o;
+  if (opts.swoop && d > REACH) firing = { x: to.x + ((o.x - to.x) / d) * REACH, y: clamp(to.y + ((o.y - to.y) / d) * REACH, 64, t.ab.height - 30) };
+  const swoopMs = opts.swoop ? clamp(Math.hypot(firing.x - o.x, firing.y - o.y) / 2.2, 0, 280) : 0;
+  const len = Math.hypot(to.x - firing.x, to.y - firing.y);
+  const travel = { bolt: clamp(len / 1.6, 140, 260), beam: 90, zap: 30 }[opts.style];
+  const s = { shot, from: shot.from, to, edge: t.edge, t0: now, swoopMs, fireAt: now + swoopMs, hitAt: now + swoopMs + travel, style: opts.style, el: null, done: false, firing, start: o };
+  if (shooter.task?.kind === "shoot") shooter.task.cut = true;
+  shooter.task = { kind: "shoot", s, from: o, to: firing, t0: now, back: null };
+  s.el = document.createElementNS(SVGNS, "g"); fx.appendChild(s.el);
+  shots.push(s);
+  stats.maxBeams = Math.max(stats.maxBeams, shots.filter((x) => !x.done).length);
+}
+function endShot(s) { s.done = true; s.el?.remove(); }
+function hull(c) { return { x: c.x, y: c.y }; }   // a craft's position is its hull's underside
+
+function drawShot(s, now) {
+  const el = s.el, f = s.firing, to = s.to;
+  if (now < s.fireAt) { el.innerHTML = ""; return; }
+  const k = now - s.fireAt, hit = now >= s.hitAt;
+  const ux = to.x - f.x, uy = to.y - f.y, L = Math.hypot(ux, uy) || 1;
+  let html = "";
+  if (s.style === "bolt") {
+    const p = clamp(k / (s.hitAt - s.fireAt), 0, 1), head = { x: f.x + ux * p, y: f.y + uy * p }, tl = Math.min(58, L * p);
+    const tail = { x: head.x - (ux / L) * tl, y: head.y - (uy / L) * tl };
+    if (!hit) html += `<line x1="${tail.x}" y1="${tail.y}" x2="${head.x}" y2="${head.y}" stroke="var(--laser-glow)" stroke-width="8" stroke-linecap="round" opacity="0.35"/>
+      <line x1="${lerp(tail.x, head.x, 0.3)}" y1="${lerp(tail.y, head.y, 0.3)}" x2="${head.x}" y2="${head.y}" stroke="var(--laser-case)" stroke-width="5.6" stroke-linecap="round"/>
+      <circle cx="${head.x}" cy="${head.y}" r="4.8" fill="var(--laser-case)"/>
+      <line x1="${lerp(tail.x, head.x, 0.3)}" y1="${lerp(tail.y, head.y, 0.3)}" x2="${head.x}" y2="${head.y}" stroke="var(--laser-core)" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="${head.x}" cy="${head.y}" r="3.2" fill="var(--laser-core)"/>`;
+    if (k < 120) html += `<circle cx="${f.x}" cy="${f.y}" r="${4 + k / 20}" fill="var(--laser-glow)" opacity="${0.6 * (1 - k / 120)}"/>`;
+  } else if (s.style === "beam") {
+    const grow = clamp(k / 90, 0, 1), hold = k - 90, fade = clamp((k - 250) / 180, 0, 1);
+    const ex = f.x + ux * grow, ey = f.y + uy * grow, flick = 0.85 + 0.15 * Math.sin(k / 9);
+    if (fade < 1) html += `<line x1="${f.x}" y1="${f.y}" x2="${ex}" y2="${ey}" stroke="var(--laser-glow)" stroke-width="${10 * (1 - fade)}" stroke-linecap="round" opacity="${0.3 * (1 - fade)}"/>
+      <line x1="${f.x}" y1="${f.y}" x2="${ex}" y2="${ey}" stroke="var(--laser-case)" stroke-width="${3 * (1 - fade) + 3.4}" stroke-linecap="round" opacity="${1 - fade}"/>
+      <line x1="${f.x}" y1="${f.y}" x2="${ex}" y2="${ey}" stroke="var(--laser-core)" stroke-width="${3 * (1 - fade) + 0.4}" stroke-linecap="round" opacity="${flick * (1 - fade)}"/>
+      <circle cx="${f.x}" cy="${f.y}" r="5" fill="var(--laser-glow)" opacity="${0.5 * (1 - fade)}"/>${hold > 0 ? `<circle cx="${to.x}" cy="${to.y}" r="${5 + 2 * Math.sin(k / 15)}" fill="var(--laser-core)" opacity="${1 - fade}"/>` : ""}`;
+    if (fade >= 1) s.beamDone = true;
+  } else {
+    const n = Math.floor(k / 55);
+    if (k < 170) {
+      let pts = `${f.x},${f.y}`;
+      const nx = -uy / L, ny = ux / L;
+      for (let i = 1; i < 7; i++) { const t = i / 7, j = (((i * 7919 + n * 104729) % 23) / 23 - 0.5) * 22; pts += ` ${f.x + ux * t + nx * j},${f.y + uy * t + ny * j}`; }
+      pts += ` ${to.x},${to.y}`;
+      html += `<polyline points="${pts}" fill="none" stroke="var(--laser-glow)" stroke-width="7" stroke-linejoin="round" opacity="0.35"/><polyline points="${pts}" fill="none" stroke="var(--laser-case)" stroke-width="5" stroke-linejoin="round"/><polyline points="${pts}" fill="none" stroke="var(--laser-core)" stroke-width="2" stroke-linejoin="round" opacity="${n % 2 ? 0.7 : 1}"/>`;
+    }
+  }
+  if (hit) {
+    const h = now - s.hitAt;
+    if (!s.scorched && !s.edge) { s.scorched = true; addScorch(s.to, s.style, s.hitAt); }
+    if (h < 260) {
+      const r = 4 + (h / 260) * 16;
+      html += `<circle cx="${to.x}" cy="${to.y}" r="${r}" fill="none" stroke="var(--laser-core)" stroke-width="2" opacity="${1 - h / 260}"/>`;
+      if (s.style !== "beam") for (let i = 0; i < 5; i++) {
+        const a = i * 1.257 + s.t0, r0 = 5 + h / 30, r1 = r0 + 7;
+        html += `<line x1="${to.x + Math.cos(a) * r0}" y1="${to.y + Math.sin(a) * r0}" x2="${to.x + Math.cos(a) * r1}" y2="${to.y + Math.sin(a) * r1}" stroke="var(--laser-glow)" stroke-width="1.6" stroke-linecap="round" opacity="${1 - h / 260}"/>`;
+      }
+    } else if (s.style !== "beam" || s.beamDone) { endShot(s); return; }
+  }
+  el.innerHTML = html;
+}
+
+function addScorch(p, style, at) {
+  while (scorches.length >= MAX_SCORCH) scorches.shift().el.remove();
+  const g = document.createElementNS(SVGNS, "g");
+  const seed = Math.floor(at) % 97;
+  let html = "";
+  if (style === "bolt") {
+    html = `<circle r="14" fill="url(#soot)"/><circle r="9" fill="none" stroke="var(--scorch)" stroke-width="2" stroke-dasharray="5 3"/>
+      ${[0, 1, 2, 3, 4, 5, 6].map((i) => { const a = i * 0.9 + seed, r = 13 + (i * 37 + seed) % 6; return `<circle cx="${Math.cos(a) * r}" cy="${Math.sin(a) * r}" r="${1.2 + (i % 2) * 0.7}" fill="var(--scorch)"/>`; }).join("")}
+      <circle data-hot r="9" fill="var(--laser-glow)" fill-opacity="0.35" stroke="var(--laser-core)" stroke-width="2"/>`;
+  } else if (style === "beam") {
+    html = `<circle r="8" fill="url(#soot)"/><circle data-ring r="11" fill="none" stroke="var(--scorch)" stroke-width="3.2"/><circle data-hot r="11" fill="none" stroke="var(--laser-core)" stroke-width="3.6"/><circle data-hot2 r="15" fill="none" stroke="var(--laser-glow)" stroke-width="5" opacity="0.4"/>`;
+  } else {
+    html = `<circle r="6" fill="url(#soot)"/>${[0, 1, 2, 3, 4, 5].map((i) => {
+      const a = i * 1.047 + seed * 0.1, r1 = 5, r2 = 11 + (i % 3) * 2, r3 = 16 + ((i * 7 + seed) % 5), b = a + ((i % 2 ? 1 : -1) * 0.35);
+      return `<path d="M${Math.cos(a) * r1} ${Math.sin(a) * r1} L${Math.cos(a) * r2} ${Math.sin(a) * r2} L${Math.cos(b) * r3} ${Math.sin(b) * r3}" fill="none" stroke="var(--scorch)" stroke-width="2" stroke-linecap="round"/>`;
+    }).join("")}<circle data-hot r="6" fill="var(--laser-core)" stroke="var(--laser-glow)" stroke-width="3"/>`;
+  }
+  g.innerHTML = html;
+  g.setAttribute("transform", `translate(${p.x} ${p.y})`);
+  fx.insertBefore(g, fx.firstChild.nextSibling);
+  scorches.push({ el: g, at, hot: g.querySelector("[data-hot]"), hot2: g.querySelector("[data-hot2]") });
+}
+function drawScorches(now) {
+  for (let i = scorches.length - 1; i >= 0; i--) {
+    const s = scorches[i], k = now - s.at;
+    if (k > SCORCH_MS) { s.el.remove(); scorches.splice(i, 1); continue; }
+    s.el.setAttribute("opacity", k < 350 ? 1 : (1 - (k - 350) / (SCORCH_MS - 350)).toFixed(3));
+    if (s.hot) s.hot.setAttribute("opacity", Math.max(0, 1 - k / 500).toFixed(3));   // the glow cools first
+    if (s.hot2) s.hot2.setAttribute("opacity", Math.max(0, 0.45 - k / 900).toFixed(3));
+  }
+}
+
+/* Reduced motion: no beam and no flight. The target gets a brief outline with the shooter's alien. */
+function addOutline(shot, t, now) {
+  while (outlines.length >= MAX_BEAMS) outlines.shift().el.remove();
+  const ab = t.ab, b = t.box, m = member(R, shot.from) ?? { avatar: KNOCKER.avatar, name: "?" };
+  const x = b.l - ab.left - 4, y = b.t - ab.top - 4, w = b.r - b.l + 8, h = b.b - b.t + 8;
+  const g = document.createElementNS(SVGNS, "g");
+  const nm = m.name.length > 12 ? `${m.name.slice(0, 11)}…` : m.name;
+  g.innerHTML = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="none" stroke="var(--laser-edge)" stroke-width="2.5" stroke-dasharray="7 4"/>
+    <g transform="translate(${x - 9} ${y - 12})"><rect x="0" y="0" width="${30 + nm.length * 6.6}" height="22" rx="11" fill="var(--surface)" stroke="var(--laser-edge)" stroke-width="1.5"/>
+    <g transform="translate(3 3)">${alienDisc(m.avatar, 16).replace("<svg", '<svg x="0" y="0"')}</g><text x="23" y="15" font-size="11.5" font-weight="650" fill="var(--text)">${nm}</text></g>`;
+  fx.appendChild(g);
+  outlines.push({ el: g, at: now });
+}
+function drawOutlines(now) {
+  for (let i = outlines.length - 1; i >= 0; i--) {
+    const o = outlines[i], k = now - o.at;
+    if (k > 1500) { o.el.remove(); outlines.splice(i, 1); continue; }
+    o.el.setAttribute("opacity", k < 120 ? k / 120 : k > 1200 ? (1500 - k) / 300 : 1);
+  }
+}
+
+/* Screen readers: one polite line every 3 s at most; what waits is folded into "and N more". Your
+ * own changes are not read: you know what you did. */
+const SAY_MS = 3000;
+const sr = { last: -1e9, wait: [], timer: 0 };
+const changes = new Map();
+function noteChange(from, a, label) { changes.set(from, `${nameOf(from)} ${label}`); }
+function announce(shot) {
+  if (shot.from === ME) return;
+  let line = changes.get(shot.from) ?? `${nameOf(shot.from)} changed the room`;
+  if (shot.merged > 1 && shot.id.startsWith("queue-row")) line = `${nameOf(shot.from)} queued ${shot.merged} songs`;
+  sr.wait.push(line);
+  const now = performance.now();
+  if (now - sr.last >= SAY_MS) flushSr();
+  else if (!sr.timer) sr.timer = setTimeout(flushSr, SAY_MS - (now - sr.last));
+}
+function flushSr() {
+  sr.timer = 0;
+  if (!sr.wait.length) return;
+  const [first, ...rest] = sr.wait.slice(-1).concat(sr.wait.slice(0, -1));
+  const text = rest.length ? `${first}, and ${rest.length} more ${rest.length === 1 ? "change" : "changes"}` : first;
+  sr.wait = []; sr.last = performance.now();
+  $("#sr").textContent = text;
+  $("#hear").textContent = `Screen reader: “${text}”`;
+}
+
+/* =============================================================================================
+ * The sky: each saucer wanders; a shot swoops it in; an open menu parks it at work.
+ * =========================================================================================== */
+const crafts = new Map();
+function buildSky() {
+  sky.innerHTML = ""; crafts.clear();
+  for (const g of techEls.values()) g.remove();
+  techEls.clear();
+  for (const m of R.members) addCraft(m);
+}
+function syncSky() {
+  for (const [idx, c] of crafts) if (!member(R, idx)) { c.el.remove(); techEls.get(idx)?.remove(); techEls.delete(idx); crafts.delete(idx); }
+  for (const m of R.members) if (!crafts.has(m.idx)) addCraft(m);
+}
+function addCraft(m) {
+  const el = document.createElement("div");
+  el.className = "craft";
+  el.innerHTML = `${saucerSvg(m.avatar, m.saucer, m.idx)}<span class="tag${m.idx === ME ? " me" : ""}"><span class="nm">${m.name.length > 14 ? `${m.name.slice(0, 13)}…` : m.name}</span><span class="busy"></span></span>`;
+  sky.appendChild(el);
+  crafts.set(m.idx, { el, idx: m.idx, x: 0, y: 0, task: null, busyEl: el.querySelector(".busy"), phase: m.idx * 1.7 });
+}
+const scale = () => (R.members.length <= 6 ? 0.8 : R.members.length <= 10 ? 0.68 : 0.58);
+function wander(c, now, w, h) {
+  const n = R.members.length, i = [...crafts.keys()].indexOf(c.idx), t = now / 1000;
+  if (opts.reduce) {   // parked in a row along the bottom of the room's body
+    const step = Math.min(90, (w - 60) / n);
+    return { x: 40 + i * step, y: h - 58 };
+  }
+  const cols = Math.ceil(Math.sqrt(n * (w / h))), rows = Math.ceil(n / cols);
+  const cx = ((i % cols) + 0.5) / cols, cy = (Math.floor(i / cols) + 0.5) / rows;
+  return { x: w * (0.08 + 0.84 * cx) + Math.sin(t * 0.37 + c.phase) * 46 + Math.sin(t * 0.13 + c.phase * 2) * 30,
+    y: 70 + (h - 150) * cy + Math.cos(t * 0.29 + c.phase) * 26 };
+}
+/** Where a member at work in a menu hovers: by your own menu's edge, else over the part of the room the menu changes. */
+function hoverPlace(m, menu) {
+  const ab = app.getBoundingClientRect();
+  let el;
+  if (m === ME && !$("#sheet").hidden) el = $("#sheet");
+  else el = { library: findAim("queue"), invite: findAim("members"), sequencer: findAim("mode") }[menu] ?? findAim(`member:${m}`) ?? findAim("members");
+  if (!el) return null;
+  const v = visibleBox(el, el.getBoundingClientRect());
+  if (!v) return null;
+  const others = [...busy.entries()].filter(([k, b]) => k !== m && placeKey(k, b.menu) === placeKey(m, menu) && k < m).length;
+  const ex = clamp(v.r - 70 - others * 96, v.l + 50, v.r - 30);
+  if (v.t - ab.top < 90) return { x: ex - ab.left, y: v.b - ab.top + 62, below: true, edge: { x1: ex - ab.left - 55, x2: ex - ab.left + 55, y: v.b - ab.top - 1 } };
+  return { x: ex - ab.left, y: v.t - ab.top - 30, edge: { x1: ex - ab.left - 55, x2: ex - ab.left + 55, y: v.t - ab.top + 1 } };
+}
+const placeKey = (m, menu) => ({ library: "queue", invite: "members", sequencer: "mode" }[menu] ?? `member:${m}`);
+
+const techEls = new Map();
+function stepSky(now) {
+  const ab = app.getBoundingClientRect(), w = ab.width, h = ab.height, sc = scale();
+  for (const c of crafts.values()) {
+    let p = wander(c, now, w, h), rot = Math.sin(now / 700 + c.phase) * 3;
+    const b = busy.get(c.idx), place = b ? hoverPlace(c.idx, b.menu) : null;
+    if (place) {
+      const bob = opts.reduce ? 0 : Math.sin(now / 420 + c.phase) * 3;
+      if (c.hoverAt === undefined) c.hoverAt = now - (c.hoverK ?? 0) * 700;
+      c.leaveAt = undefined; c.lastPlace = place;
+      c.hoverK = opts.reduce ? 1 : clamp((now - c.hoverAt) / 700, 0, 1);
+      p = { x: lerp(p.x, place.x, ease(c.hoverK)), y: lerp(p.y, place.y + bob, ease(c.hoverK)) };
+      rot = 0;
+    } else if (c.hoverK) {
+      if (c.leaveAt === undefined) { c.leaveAt = now; c.leftK = c.hoverK; }
+      c.hoverAt = undefined;
+      c.hoverK = opts.reduce ? 0 : clamp(c.leftK - (now - c.leaveAt) / 600, 0, 1);
+      p = { x: lerp(p.x, c.lastPlace.x, ease(c.hoverK)), y: lerp(p.y, c.lastPlace.y, ease(c.hoverK)) };
+    }
+    const t = c.task;
+    if (t?.kind === "shoot" && !opts.reduce) {
+      const s = t.s, k = now - t.t0, back = Math.max(s.hitAt, s.fireAt + 430) + 250;
+      const fire = s.swoopMs ? ease(k / s.swoopMs) : 1;
+      if (now < back) { p = { x: lerp(t.from.x, t.to.x, fire), y: lerp(t.from.y, t.to.y, fire) }; s.firing = s.swoopMs ? { x: p.x, y: p.y + 4 } : s.firing; }
+      else {
+        const r = ease((now - back) / 650);
+        p = { x: lerp(t.to.x, p.x, r), y: lerp(t.to.y, p.y, r) };
+        if (r >= 1) c.task = null;
+      }
+      const dx = s.to.x - p.x;
+      if (now >= s.fireAt - 60 && now < back) rot = clamp(dx / 18, -14, 14);
+      c.el.classList.toggle("firing", now >= s.fireAt && now < s.hitAt + 120);
+    } else c.el.classList.remove("firing");
+    c.x = p.x; c.y = p.y;
+    const layer = c.idx === ME && app.classList.contains("modal") ? $("#topsky") : sky;
+    if (c.el.parentElement !== layer) layer.appendChild(c.el);
+    c.el.style.transform = `translate(${(p.x - 60).toFixed(1)}px, ${(p.y - 82).toFixed(1)}px) scale(${place ? sc * 1.12 : sc}) rotate(${rot.toFixed(1)}deg)`;
+    c.el.classList.toggle("working", !!place);
+    const label = place ? ` · ${MENUS[b.menu]}` : "";
+    if (c.busyEl.textContent !== label) c.busyEl.textContent = label;
+    drawTech(c, place, now);
+  }
+}
+/** The tech effect: a scan cone from the hull to the edge it works on, a sweeping scan line,
+ *  circuit traces carrying data along the edge, and a few glyphs rising to the saucer. */
+function drawTech(c, place, now) {
+  let g = techEls.get(c.idx);
+  if (!place || (c.hoverK ?? 0) < 0.6) { if (g) { g.remove(); techEls.delete(c.idx); } return; }
+  if (!g) { g = document.createElementNS(SVGNS, "g"); techEls.set(c.idx, g); }
+  const layer = c.idx === ME && app.classList.contains("modal") ? $("#topfx") : fx;
+  if (g.parentNode !== layer) layer.appendChild(g);
+  const e = place.edge, hx = c.x, hy = place.below ? c.y - 62 * scale() : c.y + 2, k = now / 1000 + c.phase;
+  const sweep = opts.reduce ? 0.55 : (Math.sin(k * 4.2) + 1) / 2;
+  const sl = { x1: lerp(hx - 8, e.x1, sweep), x2: lerp(hx + 8, e.x2, sweep), y: lerp(hy, e.y, sweep) };
+  const flow = opts.reduce ? 0 : -(now / 25) % 16;
+  const traces = [[-1, 0.55], [1, 0.35], [1, 0.8]].map(([dir, f], i) => {
+    const sx = lerp(e.x1, e.x2, f), len = 26 + i * 10;
+    const dy = place.below ? -1 : 1;
+    return `<path d="M${sx} ${e.y} V${e.y + dy * (7 + i * 3)} H${sx + dir * len} V${e.y + dy * (14 + i * 4)}" fill="none" stroke="var(--tech)" stroke-width="1.8" stroke-dasharray="5 4" stroke-dashoffset="${flow}"/>
+      <circle cx="${sx}" cy="${e.y}" r="2.4" fill="var(--tech)"/><circle cx="${sx + dir * len}" cy="${e.y + dy * (14 + i * 4)}" r="2.6" fill="none" stroke="var(--tech)" stroke-width="1.5"/>`;
+  }).join("");
+  const glyphs = opts.reduce ? "" : [0, 1, 2, 3].map((i) => {
+    const u = ((now / 1300 + i / 4 + c.phase) % 1), gx = lerp(lerp(e.x1, e.x2, (i * 0.27 + 0.15) % 1), hx, u), gy = lerp(e.y - 4, hy + 6, u);
+    return `<text x="${gx}" y="${gy}" font-size="11" font-weight="700" font-family="ui-monospace, monospace" fill="var(--tech)" opacity="${(1 - u) * 0.9}">${"01⌁▚"[i]}</text>`;
+  }).join("");
+  const glowX = opts.reduce ? (e.x1 + e.x2) / 2 : lerp(e.x1, e.x2, (Math.sin(k * 2.3) + 1) / 2);
+  g.innerHTML = `<polygon points="${hx - 9},${hy} ${hx + 9},${hy} ${e.x2},${e.y} ${e.x1},${e.y}" fill="url(#${place.below ? "cone-up" : "cone"})"/>
+    <line x1="${sl.x1}" y1="${sl.y}" x2="${sl.x2}" y2="${sl.y}" stroke="var(--tech)" stroke-width="2" opacity="0.9"/>
+    <line x1="${e.x1}" y1="${e.y}" x2="${e.x2}" y2="${e.y}" stroke="var(--tech)" stroke-width="6" opacity="0.25" stroke-linecap="round"/>
+    <line x1="${e.x1}" y1="${e.y}" x2="${e.x2}" y2="${e.y}" stroke="var(--tech)" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="${glowX}" cy="${e.y}" r="3.5" fill="var(--laser-core)" stroke="var(--tech)" stroke-width="2"/>${traces}${glyphs}`;
+}
+
+function frame(now) {
+  if (opts.paused) return requestAnimationFrame(frame);
+  for (const d of volley.due(nowMs())) sayLog(d.merged > 1 ? `host: ${d.merged} actions by <b>${nameOf(d.from)}</b> settled into one shot, <b>${d.id}</b>: ${d.fate}` : `host: <b>${nameOf(d.from)}</b>'s shot <b>${d.id}</b> settled: ${d.fate}`);
+  tickBusy(nowMs());
+  stepSky(now);
+  for (let i = shots.length - 1; i >= 0; i--) { if (shots[i].done) shots.splice(i, 1); else drawShot(shots[i], now); }
+  drawScorches(now);
+  drawOutlines(now);
+  const cur = current(R), line = $("#line i");
+  if (line && cur) line.style.width = `${(songAt(R) * 100).toFixed(2)}%`;
+  requestAnimationFrame(frame);
+}
+
+/* =============================================================================================
+ * Rendering the room from the state.
+ * =========================================================================================== */
+function render() {
+  const n = R.members.length, isHost = R.host === ME, cur = current(R), live = liveOnStage(R);
+  $("#mode").innerHTML = MODES.map(([k, label]) => `<button class="${R.mode === k ? "on" : ""}" data-mode="${k}" ${isHost ? "" : "disabled"}>${label}</button>`).join("");
+  $("#count").textContent = n;
+  $("#roomsize").textContent = `${n} in the room`;
+  $("#modeline").textContent = { open: "Press ▶ on any source to take the stage.", elected: "Vote with ✓, one vote each.", roundRobin: "The stage passes from share to share.", queue: "The stage plays the queue in turns." }[R.mode];
+  $("#knock").innerHTML = R.knock && isHost ? `<div class="knock">${alienDisc(KNOCKER.avatar, 22)}<span class="grow"><b>pip</b> is knocking</span><button class="btn sm" data-admit>Admit</button></div>` : "";
+  const tally = new Map();
+  for (const m of R.members) if (m.vote) tally.set(key(m.vote), (tally.get(key(m.vote)) ?? 0) + 1);
+  $("#members").innerHTML = R.members.map((m) => {
+    const mine = R.queue.filter((q) => q.owner === m.idx);
+    const srcs = m.sources.map((s) => {
+      const k = `${m.idx}/${s.id}`, on = key(R.stage) === k;
+      const btn = R.mode === "elected" ? `<span class="tally">${tally.get(k) ?? ""}</span><button class="btn sm" data-vote="${k}" aria-pressed="${key(member(R, ME)?.vote) === k}">✓</button>`
+        : R.mode === "open" ? `<button class="btn sm" data-take="${k}" ${on ? "disabled" : ""} aria-label="Put on stage">▶</button>` : "";
+      return `<div class="src${on ? " on" : ""}" data-aim="source:${k}"><span class="lab">${s.label}</span>${on ? '<span class="badge live">On stage</span>' : ""}${btn}</div>`;
+    }).join("");
+    const qline = R.mode === "open" && mine.length && m.idx !== ME ? `<span class="pill q">${mine.length} queued</span>` : "";
+    return `<div class="member" data-aim="member:${m.idx}"><div class="top">${alienDisc(m.avatar, 28)}<span class="name">${m.name}</span>${qline}
+      ${m.idx === R.host ? '<span class="pill host">♛ Host</span>' : ""}${m.idx === R.heir ? '<span class="pill next">Next host</span>' : ""}${m.idx === ME ? '<span class="pill you">You</span>' : ""}
+      ${isHost && m.idx !== ME ? `<button class="btn sm" data-heir="${m.idx}" title="Make ${m.name} the next host" aria-label="Make ${m.name} the next host">♛</button>` : ""}</div>${srcs}</div>`;
+  }).join("");
+  const np = cur ? { title: cur.title, owner: cur.owner, queued: true } : live ? { title: live.label, owner: R.stage.m, queued: false } : null;
+  $("#now").innerHTML = np ? `<div class="now"><div class="art">${np.title.split(" ").map((w) => w[0]).join("").slice(0, 2)}</div><div style="min-width:0"><h3>${np.title}</h3><p>${np.queued ? "Queued" : "Live"} · ${nameOf(np.owner)}${np.owner === ME ? " (you)" : ""}</p>
+      <div class="bars" aria-hidden="true">${[10, 18, 24, 20, 13, 8, 6].map((h) => `<i style="height:${h}px"></i>`).join("")}</div></div></div>
+    <div class="sbar" data-aim="stage-bar">
+      ${np.queued ? `<div class="line" id="line" data-aim="seek" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(songAt(R) * 100)}" aria-disabled="${cur.owner !== ME}"><i></i></div>` : ""}
+      <span class="badge${np.queued ? "" : " live"}">${np.queued ? "Queued" : "● Live"}</span>
+      ${np.queued ? `<button class="btn sm" data-aim="repeat:${cur.id}" data-loop="${cur.id}" aria-pressed="${cur.repeat === "loop"}">⟳ Loop</button>
+        <button class="btn sm" data-aim="effects:${cur.id}" data-fx="${cur.id}">${cur.fx ?? "Effects"}</button>` : ""}
+      ${!np.queued ? `<button class="btn sm" data-aim="key:previous" data-press="previous" aria-label="Previous">⏮</button><button class="btn sm" data-aim="key:play-pause" data-press="play-pause" aria-label="Play or pause">${R.paused ? "▶" : "⏸"}</button><button class="btn sm" data-aim="key:next" data-press="next" aria-label="Next">⏭</button>` : ""}
+      ${np.queued ? `<button class="btn sm" data-aim="skip" data-skip="${cur.id}">Skip</button>` : ""}
+      <input class="vol" type="range" aria-label="Your volume for the stage" data-volume>
+      <span class="time">${np.queued ? clock(cur.len) : ""}</span></div>`
+    : `<p class="muted">Nothing on stage.</p>`;
+  const shown = R.mode === "queue" ? R.queue : R.queue.filter((q) => q.owner === ME);
+  $("#qcount").textContent = shown.length || "";
+  $("#qlist").innerHTML = shown.length ? shown.map((q) => `<div class="qrow${cur?.id === q.id ? " playing" : ""}" data-aim="queue-row:${q.id}">${alienDisc(member(R, q.owner)?.avatar ?? KNOCKER.avatar, 20)}
+      <span class="t">${q.title}</span>${q.repeat === "loop" ? '<span class="pill">⟳</span>' : ""}${q.fx ? `<span class="pill">${q.fx}</span>` : ""}<span class="o">${nameOf(q.owner)}</span>
+      ${q.owner === ME || isHost ? `<button class="x" data-remove="${q.id}" aria-label="Remove ${q.title}">✕</button>` : ""}</div>`).join("")
+    : `<p class="muted">${R.mode === "queue" ? "Queue songs to play them in turns." : "Your queue is empty."}</p>`;
+  const me = member(R, ME);
+  syncSky();
+  fillWho();
+  $("#shares").innerHTML = (me?.sources ?? []).map((s) => `<div class="share"><span class="grow">${s.label}</span><button class="btn sm" data-stop="${s.id}">Stop</button></div>`).join("") || `<p class="muted">You share nothing.</p>`;
+}
+
+/* Your own clicks in the room go through the same host. */
+app.addEventListener("click", (e) => {
+  const b = e.target.closest("button, .line");
+  if (!b || !app.contains(b)) return;
+  const d = b.dataset;
+  const k = (s) => ({ m: +s.split("/")[0], s: +s.split("/")[1] });
+  if (d.mode) act(ME, { k: "mode", mode: d.mode });
+  else if (d.take) act(ME, { k: "take", key: k(d.take) });
+  else if (d.vote) act(ME, { k: "vote", key: key(member(R, ME).vote) === d.vote ? null : k(d.vote) });
+  else if (d.skip) act(ME, { k: "skip", id: +d.skip });
+  else if (d.loop) act(ME, { k: "loop", id: +d.loop });
+  else if (d.fx) act(ME, { k: "fx", id: +d.fx, fx: nextFx(+d.fx) });
+  else if (d.press) act(ME, { k: "press", action: d.press });
+  else if (d.remove) act(ME, { k: "remove", id: +d.remove });
+  else if (d.stop) act(ME, { k: "stop", id: +d.stop });
+  else if (d.heir) act(ME, { k: "heir", m: +d.heir });
+  else if ("admit" in d) act(ME, { k: "admit" });
+  else if (b.id === "line" && b.getAttribute("aria-disabled") !== "true") { const r = b.getBoundingClientRect(); act(ME, { k: "seek", at: clamp((e.clientX - r.left) / r.width, 0, 1) }); }
+  else if (b.id === "library") openSheet("library");
+  else if (b.id === "gear") openSheet("settings");
+  else if (b.id === "sharebtn") openSheet("share");
+  else if (b.id === "invite") openSheet("invite");
+  else if (b.id === "sheet-close") closeSheet();
+});
+app.addEventListener("input", (e) => { if (e.target.matches("[data-volume]")) sayLog("<b>ada</b> changed her own volume: <span class=\"said\">local, nothing goes to the host, no shot</span>"); });
+const FX = [null, "Nightcore", "Slowed + reverb", "Bass boost"];
+const nextFx = (id) => FX[(FX.indexOf(R.queue.find((q) => q.id === id)?.fx ?? null) + 1) % FX.length];
+
+const SHEET_TEXT = { library: "Your songs. Queue one and it lands in the room's queue.", settings: "Profile, appearance, audio, sharing.", share: "Pick an app, everything, a device or a test tone.", invite: "Links, expiry, who gets in.",
+  sequencer: "Order the turns.", temperament: "How your alien talks." };
+function openSheet(menu) {
+  $("#sheet-h").textContent = MENUS[menu]; $("#sheet-p").textContent = SHEET_TEXT[menu];
+  $("#sheet").hidden = false; $("#scrim").hidden = false; app.classList.add("modal");
+  $("#sheet-close").focus();
+  setBusy(ME, menu);
+}
+function closeSheet() { const was = !$("#sheet").hidden; $("#sheet").hidden = true; $("#scrim").hidden = true; app.classList.remove("modal"); if (was) setBusy(ME, null); }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
+
+/* =============================================================================================
+ * The simulation bar.
+ * =========================================================================================== */
+const ACTIONS = [
+  ["mode", "switches the mode"], ["take", "puts a source on stage"], ["vote", "votes"], ["skip", "presses Skip"], ["loop", "toggles Loop"],
+  ["fx", "changes the effects"], ["seek", "seeks"], ["enqueue", "queues a song"], ["remove", "removes a queued song"], ["next", "presses Next"],
+  ["play", "presses Play/Pause"], ["share", "starts sharing"], ["stop", "stops sharing"], ["heir", "picks the next host"], ["kick", "kicks someone"], ["admit", "admits pip"],
+];
+const pick = (xs) => xs[Math.floor(Math.random() * xs.length)];
+/** The action a member would send now, or why they cannot. */
+function plan(from, k) {
+  const cur = current(R), me = member(R, from), host = from === R.host, others = R.members.filter((m) => m.idx !== from && m.idx !== R.host);
+  const streams = R.members.flatMap((m) => m.sources.map((s) => ({ m: m.idx, s: s.id })));
+  switch (k) {
+    case "mode": return host ? { k, mode: pick(MODES.map((m) => m[0]).filter((m) => m !== R.mode && m !== "roundRobin")) } : "host only";
+    case "take": { if (R.mode !== "open") return "Open mode only"; const c = streams.filter((s) => key(s) !== key(R.stage)); if (R.queue.some((q) => q.owner === from)) c.push({ m: from, s: QUEUE_SRC }); return c.length ? { k, key: pick(c) } : "nothing to take"; }
+    case "vote": { if (R.mode !== "elected") return "Elected mode only"; const c = streams.filter((s) => key(s) !== key(me.vote)); return c.length ? { k, key: pick(c) } : "nothing to vote for"; }
+    case "skip": return cur ? { k, id: cur.id } : "no queued song plays";
+    case "loop": return cur && (cur.owner === from || host) ? { k, id: cur.id } : cur ? "its owner or the host" : "no queued song plays";
+    case "fx": return cur && (cur.owner === from || host) ? { k, id: cur.id, fx: nextFx(cur.id) } : cur ? "its owner or the host" : "no queued song plays";
+    case "seek": return cur?.owner === from ? { k, at: Math.random() * 0.9 + 0.05 } : cur ? `only ${nameOf(cur.owner)}, its owner` : "no queued song plays";
+    case "enqueue": return { k };
+    case "remove": { const c = R.queue.filter((q) => q.owner === from || host); return c.length ? { k, id: pick(c).id } : "owner or host only"; }
+    case "next": case "play": { const live = liveOnStage(R); if (!live) return "needs a live share on stage"; return R.stage.m === from || host || live.guests ? { k: "press", action: k === "next" ? "next" : "play-pause" } : "the sharer did not let the room press"; }
+    case "share": return me.sources.length < 2 ? { k } : "shares two already";
+    case "stop": return me.sources.length ? { k, id: pick(me.sources).id } : "shares nothing";
+    case "heir": return host ? (others.length ? { k, m: pick(others.filter((m) => m.idx !== R.heir)).idx } : "no one") : "host only";
+    case "kick": return host ? (others.length > 2 ? { k, m: pick(others).idx } : "keep a few") : "host only";
+    case "admit": return host ? (R.knock ? { k } : "no one knocks") : "host only";
+  }
+}
+function fillWho() {
+  const opts2 = R.members.map((m) => `<option value="${m.idx}">${m.name}${m.idx === ME ? " (you, host)" : ""}</option>`).join("");
+  const keepWho = $("#who").value, keepM = $("#mwho").value;
+  $("#who").innerHTML = opts2; $("#mwho").innerHTML = opts2;
+  $("#who").value = keepWho !== "" && member(R, +keepWho) ? keepWho : R.members[1]?.idx ?? 0;
+  $("#mwho").value = keepM !== "" && member(R, +keepM) ? keepM : R.members[2]?.idx ?? 0;
+  fillAct();
+}
+function fillAct() {
+  const from = +$("#who").value, keep = $("#act").value;
+  $("#act").innerHTML = ACTIONS.map(([k, label]) => { const p = plan(from, k); return `<option value="${k}" ${typeof p === "string" ? "disabled" : ""}>${label}${typeof p === "string" ? ` (${p})` : ""}</option>`; }).join("");
+  const ok = [...$("#act").options].filter((o) => !o.disabled);
+  $("#act").value = ok.some((o) => o.value === keep) ? keep : ok[0]?.value ?? "";
+}
+$("#menu").innerHTML = Object.entries(MENUS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+$("#who").addEventListener("change", fillAct);
+function fireOne(from, k) { const p = plan(from, k); if (typeof p !== "string") act(from, p); }
+$("#fire").addEventListener("click", () => fireOne(+$("#who").value, $("#act").value));
+$("#rand").addEventListener("click", () => {
+  for (let tries = 0; tries < 40; tries++) {
+    const m = pick(R.members.filter((x) => x.idx !== ME)).idx, k = pick(ACTIONS)[0], p = plan(m, k);
+    if (typeof p !== "string" && k !== "kick") { act(m, p); return; }
+  }
+});
+$("#b-seek").addEventListener("click", () => {
+  let cur = current(R);
+  if (!cur) { sayLog("no queued song plays: pick the Queue mode scene"); return; }
+  const who = cur.owner;
+  for (let i = 0; i < 10; i++) setTimeout(() => { const at = 0.2 + i * 0.06 + Math.random() * 0.02; act(who, { k: "seek", at }, true); }, i * 85);
+});
+$("#b-lib").addEventListener("click", () => { const who = R.members[Math.min(4, R.members.length - 1)].idx; for (let i = 0; i < 6; i++) setTimeout(() => act(who, { k: "enqueue" }, true), i * 70); });
+$("#b-skip").addEventListener("click", () => {
+  const cur = current(R);
+  if (!cur) { sayLog("no queued song plays: pick the Queue mode scene"); return; }
+  const n = R.members.length; let ok = 0;
+  R.members.slice(1).concat(R.members[0]).forEach((m, i) => setTimeout(() => { const before = R.epoch; act(m.idx, { k: "skip", id: cur.id }, true); if (R.epoch !== before) ok++; if (i === n - 1) sayLog(`${n} members pressed Skip on the same song: ${ok} applied, ${n - ok} no-ops fired nothing`); }, 20 + i * 18));
+});
+$("#b-mash").addEventListener("click", () => {
+  const end = performance.now() + 4000; let n = 0;
+  const tick = () => {
+    if (performance.now() > end) { sayLog(`mash over: ${n} actions from ${R.members.length} members in 4 s`); return; }
+    for (let j = 0; j < 3; j++) {
+      const m = pick(R.members).idx, k = pick(["skip", "loop", "fx", "enqueue", "remove", "take", "vote", "next", "play", "share", "stop", "seek"]), p = plan(m, k);
+      if (typeof p !== "string") { act(m, p, true); n++; }
+    }
+    setTimeout(tick, 60);
+  };
+  tick();
+});
+$("#b-reject").addEventListener("click", () => act(R.members[2].idx, { k: "mode", mode: R.mode === "queue" ? "open" : "queue" }));
+$("#b-local").addEventListener("click", () => sayLog("<b>ada</b> changed her own volume: <span class=\"said\">local, nothing goes to the host, no shot</span>"));
+$("#b-hidden").addEventListener("click", () => {
+  if (R.mode !== "queue") scene("queue");
+  while (R.queue.length < 12) apply(R, R.members[(R.queue.length % 4) + 1].idx, { k: "enqueue" });
+  render();
+  const ql = $("#qlist"); ql.scrollTop = 0;
+  const last = R.queue.at(-1);
+  setTimeout(() => act(R.host, { k: "loop", id: last.id }), 250);
+});
+$("#b-open").addEventListener("click", () => {
+  if (R.mode !== "open") scene("live");
+  const who = R.members[3].idx;
+  sayLog(`Open mode: the queue panel shows only your own songs, so <b>${nameOf(who)}</b>'s new row is not here`);
+  setTimeout(() => act(who, { k: "enqueue" }), 200);
+});
+$("#b-off").addEventListener("click", () => {
+  if (!opts.narrow) setNarrow(true);
+  body.scrollTop = 0;
+  const victim = R.members.at(-1);
+  setTimeout(() => act(R.host, { k: "heir", m: victim.idx === R.heir ? R.members.at(-2).idx : victim.idx }), 300);
+});
+$("#m-open").addEventListener("click", () => { const m = +$("#mwho").value; if (m === ME) openSheet($("#menu").value); else setBusy(m, $("#menu").value); });
+$("#m-close").addEventListener("click", () => { const m = +$("#mwho").value; if (m === ME) closeSheet(); else setBusy(m, null); });
+$("#m-all").addEventListener("click", () => {
+  const ks = Object.keys(MENUS).filter((k) => k !== "invite");
+  R.members.slice(1, 6).forEach((m, i) => setBusy(m.idx, ks[i % ks.length]));
+});
+$("#m-crash").addEventListener("click", () => {
+  const m = R.members[Math.min(7, R.members.length - 1)].idx;
+  setBusy(m, "library"); busy.get(m).crashed = true;
+  sayLog(`<b>${nameOf(m)}</b>'s app froze with the Library open: it stops restating; the host forgets it 30 s after its last word`);
+});
+$("#m-jump").addEventListener("click", () => { hostClock.skew += 30000; sayLog("host clock +30 s"); });
+function scene(s) {
+  R = freshRoom(opts.n, s); volley = new Volley(); busy.clear(); closeSheet(); hostClock.skew = 0;
+  buildSky(); render(); fillWho();
+  sayLog(`scene: ${{ queue: "Queue mode, a queued song on stage", live: "Open mode, bo's Spotify live on stage", elected: "Elected mode" }[s]}. Setup sends no shot.`);
+}
+$("#s-queue").addEventListener("click", () => scene("queue"));
+$("#s-live").addEventListener("click", () => scene("live"));
+$("#s-elected").addEventListener("click", () => scene("elected"));
+
+function sayLog(html) {
+  $("#log").innerHTML = `<span>${(performance.now() / 1000).toFixed(1)} s · ${html}</span>`;
+  console.debug(html.replace(/<[^>]+>/g, ""));
+}
+
+/* Review controls. */
+for (const r of document.querySelectorAll('input[name="style"]')) r.addEventListener("change", () => (opts.style = r.value));
+for (const r of document.querySelectorAll('input[name="reach"]')) r.addEventListener("change", () => (opts.swoop = r.value === "swoop"));
+for (const r of document.querySelectorAll('input[name="n"]')) r.addEventListener("change", () => { opts.n = +r.value; scene(R.mode === "elected" ? "elected" : liveOnStage(R) ? "live" : "queue"); });
+const toggle = (id, f) => $(id).addEventListener("click", () => { const on = $(id).getAttribute("aria-pressed") !== "true"; $(id).setAttribute("aria-pressed", on); f(on); });
+toggle("#light", (on) => { document.documentElement.dataset.theme = on ? "light" : ""; });
+toggle("#motion", (on) => { opts.reduce = on; document.documentElement.dataset.motion = on ? "reduce" : ""; for (const s of shots) endShot(s); for (const c of crafts.values()) c.task = null; });
+toggle("#own", (on) => (opts.own = on));
+function setNarrow(on) { opts.narrow = on; app.classList.toggle("narrow", on); $("#narrow").setAttribute("aria-pressed", on); }
+$("#narrow").addEventListener("click", () => setNarrow(!opts.narrow));
+if (opts.reduce) { $("#motion").setAttribute("aria-pressed", "true"); document.documentElement.dataset.motion = "reduce"; }
+
+/* =============================================================================================
+ * The action table and the picks, as in the proposal's README.
+ * =========================================================================================== */
+const TABLE = [
+  ["Shot: a click that changes shared state"],
+  ["Switch the mode, or change Round robin's turn length", "Header mode switch (host)", "Mode", "shot", "mode", "tap; turn length drags"],
+  ["Put a source or your queue on stage, or Take the stage from the spotlight toast", "Source row ▶, queue header, toast", "Stage", "shot", "stage", "tap"],
+  ["Vote, or take a vote back", "Source row ✓ (Elected)", "Votes, stage", "shot", "source:&lt;member&gt;/&lt;source&gt;", "tap"],
+  ["Skip", "Stage bar, queue header", "Queue, stage", "shot", "skip", "tap"],
+  ["Loop on stage", "Stage bar (owner, host)", "Entry repeat", "shot", "repeat:&lt;entry&gt;", "tap"],
+  ["Play again − / + / Loop on a row", "Queue row (owner, host)", "Entry repeat", "shot", "repeat:&lt;entry&gt;", "drag"],
+  ["Effects: a preset, a slider, the pitch box", "Effects panel (owner, host)", "Entry effects", "shot", "effects:&lt;entry&gt;", "drag"],
+  ["Remove from the queue", "Queue row ✕ (owner, host)", "Queue", "shot", "queue-row:&lt;entry&gt;", "tap"],
+  ["Add files, drop files, add a link, Queue in the Library", "Queue card, window, Library", "Queue", "shot at the last row added", "queue-row:&lt;entry&gt;", "drag"],
+  ["Previous, Play/Pause, Next", "Stage bar keys", "The sharer's player", "shot once the player answers Done", "key:previous, key:play-pause, key:next", "tap"],
+  ["Seek (#144)", "The song line (the track's owner)", "Song position", "shot", "seek:&lt;permille&gt;", "drag"],
+  ["Share", "Share sheet's Share", "A new source", "shot", "source:&lt;member&gt;/&lt;source&gt;", "tap"],
+  ["Stop sharing", "Your audio", "A source goes", "shot where it was", "source:&lt;member&gt;/&lt;source&gt;", "tap"],
+  ["Make next host", "Member card ♛ (host)", "Heir", "shot", "member:&lt;idx&gt;", "tap"],
+  ["Kick, confirmed", "Member card (host)", "A member goes", "shot where they were", "member:&lt;idx&gt;", "tap"],
+  ["Admit a knock", "Knock card (host)", "A member joins", "shot", "member:&lt;idx&gt;", "tap"],
+  ["Make host now (#155)", "Host menu (host)", "Host", "shot", "member:&lt;idx&gt;", "tap"],
+  ["Join, Swap in, Leave a seat, take someone off (#151)", "Seat tile, source row (Multi)", "Seats", "shot", "seat:&lt;n&gt;", "tap"],
+  ["Seat level (#151)", "Seat tile slider", "Seat level", "shot", "seat:&lt;n&gt;", "drag"],
+  ["Save the sequence, Pass (#154)", "Sequencer, Ready to play", "Turns", "shot", "turns", "tap"],
+  ["No shot: shared, but it shows on the shooter or in a message"],
+  ["Change your alien, Randomize, Reset settings", "Settings", "Your alien", "no shot: the change shows on the alien itself", "", ""],
+  ["Temperament (#160), on-stage mark (#157)", "Sheet, Settings", "Your alien", "no shot: as above", "", ""],
+  ["Love the song", "Stage card heart", "Your loves_current", "no shot: your alien dances, the owner gets a toast", "", ""],
+  ["Say, React, a feeling", "Chat box, picker", "Bubbles", "no shot: the bubble comes out of your saucer", "", ""],
+  ["Show what's playing; Let the room control my player", "Your audio, Settings", "Your share's song, its keys", "no shot: a setting about your own share", "", ""],
+  ["Leave, End for everyone, Update and restart", "Header, banner", "Membership", "no shot: the saucer flies off", "", ""],
+  ["No shot: local"],
+  ["Volume (a source, the stage, your level in Multi)", "Rows, stage bar", "Local gain", "no shot", "", ""],
+  ["Listen Stage, Solo, Mix", "Stage card, rows", "Your subscription", "no shot", "", ""],
+  ["Copy invite link, New link, every Invite panel control", "Header, Invite panel", "Your links", "no shot", "", ""],
+  ["Deny a knock, turn off a link", "Knock card", "Nobody else saw the knock", "no shot", "", ""],
+  ["Theme, accent, motion, text size, bars style, everything else in Settings", "Settings, stage card", "Local", "no shot", "", ""],
+  ["Library search, sort, add, delete, keep a download", "Library", "Your library", "no shot", "", ""],
+  ["Output device", "Header", "Local", "no shot", "", ""],
+  ["Open or close Settings, Library, Share sheet, Invite panel, Sequencer, Temperament", "Their buttons", "Menu presence", "no shot: the alien goes to work", "", ""],
+  ["Open the effects panel, the reaction picker, a menu; scroll; dismiss a toast", "Anywhere", "Local", "no shot", "", ""],
+];
+$("#table").innerHTML = `<table><caption>Every action in the room, from main and the open PRs (#144, #151, #154, #155, #157, #160). A drag settles: a burst of the same kind from one member is one shot, at the last value.</caption>
+  <thead><tr><th>Action</th><th>Where</th><th>Changes</th><th>Shot</th><th>Target id</th><th>Feel</th></tr></thead><tbody>${TABLE.map((r) => r.length === 1
+    ? `<tr class="grp"><th colspan="6">${r[0]}</th></tr>` : `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td class="${r[3].startsWith("shot") ? "yes" : "no"}">${r[3]}</td><td>${r[4] ? `<code>${r[4]}</code>` : ""}</td><td>${r[5]}</td></tr>`).join("")}</tbody></table>`;
+$("#picks").innerHTML = `
+  <h3>Where shots come from</h3><p>The host derives each shot from a change it applied, with the sender it stamps from the connection. A rejected or no-op action changes no epoch and fires nothing. Peers never send a shot. Taps fire at once; the same member hitting the same target again within 1 s fires nothing more. Drags (seek, effects, repeat steps, queue adds) wait 250 ms for quiet, 1 s at most, and fire once at the last value. Each member gets 3 shots at once, then one every 0.7 s; the room 6 at once, then 4 a second. Over a limit a shot is dropped, never queued.</p>
+  <h3>Hidden targets: the nearest visible container</h3><p>Picked over skipping, because the shot's job is to say who changed what, and a change you cannot see is the one you most need told. A row scrolled away lands on its list's edge on the side where it is; a row not in this layout (Open mode shows only your own queue) lands on its owner's card; a removed row or kicked member keeps its last box for 2 s; a card below the window sends the beam to the window's edge with no scorch.</p>
+  <h3>Your own laser: you see it</h3><p>It comes back from the host like everyone's, so it confirms the room took the change. The switch above turns it off for comparison.</p>
+  <h3>Menus: which one, with a setting</h3><p>Peers see which takeover menu: Settings, Library, Share, Invite links, Sequencer or Temperament, one byte, nothing inside it. A setting, "Show the room when I'm in a menu", on by default, stops it. Each app restates its menu every 20 s; the host forgets it 30 s after the last word, and at once when the member leaves or drops.</p>
+  <h3>Screen readers</h3><p>One polite line every 3 s at most, newest first, the rest folded into "and N more changes". Your own changes are not read. Nothing the room already announces is read again.</p>
+  <h3>Reduced motion</h3><p>No beam, no swoop, no scan sweep: the target gets a dashed outline with the shooter's alien and name for 1.5 s, and a member at work shows a still scan.</p>`;
+
+/* Shared gradients for the effects layer. */
+fx.innerHTML = `<defs><radialGradient id="soot"><stop offset="0" stop-color="var(--scorch-core)"/><stop offset="0.6" stop-color="var(--scorch-core)" stop-opacity="0.5"/><stop offset="1" stop-color="var(--scorch-core)" stop-opacity="0"/></radialGradient>
+  <linearGradient id="cone" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--tech)" stop-opacity="0.12"/><stop offset="1" stop-color="var(--tech)" stop-opacity="0.45"/></linearGradient>
+  <linearGradient id="cone-up" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="var(--tech)" stop-opacity="0.12"/><stop offset="1" stop-color="var(--tech)" stop-opacity="0.45"/></linearGradient></defs>`;
+
+R = freshRoom(opts.n, "queue");
+buildSky(); render(); fillWho();
+sayLog("ready: fire an action, or click Skip, Loop, the song line or a mode in the room as ada (the host)");
+requestAnimationFrame(frame);
+window.__proto = { act, plan, scene, setBusy, openSheet, closeSheet, land, opts, get R() { return R; }, crafts, busy, hostClock, setNarrow, shots, outlines, scorches, stats, resolve };
+</script>
+</body>
+</html>
