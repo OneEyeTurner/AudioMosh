@@ -90,9 +90,9 @@ impl Mode20 {
 
 impl RoomState20 {
     /// How 0.4.0 sees `state` when `receiver` reads it. The one stage is the receiver's own seat,
-    /// else the first, so a 0.4.0 member's own share is the one it hears and controls. Seat levels
-    /// are left out. `claimable` and `fallback` are what Open shows: an Open room claims only
-    /// with no seat, and a Multi room never does.
+    /// else the first, so a 0.4.0 member's own share is the one its keys and hand-off follow.
+    /// Seat levels are left out. `claimable` and `fallback` are what Open shows: an Open room
+    /// claims only with no seat, and a Multi room never does.
     pub fn of(state: &RoomState, receiver: Option<MemberIdx>) -> RoomState20 {
         let stage = receiver
             .and_then(|m| state.seat_of(m))
