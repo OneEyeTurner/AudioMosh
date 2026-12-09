@@ -2,11 +2,15 @@
 
 The owner asked on 2026-12-08: "I think that the listening mode should be a host only privilege and exist as a toast to the selected mode for non clients. Solo doesn't really make sense anymore. Mix could be handy but maybe we rename it to 'multi' and let anyone join the stage."
 
-This is the design for sign-off. Nothing is built yet.
+The owner signed off on 2026-12-09: "I like this with multi as a 5th mode." Four seats, a new share takes a free seat, and members see the mode as a chip, as proposed. The owner added two layers of volume:
+
+> "Can we make it so that the stage in multi mode has a double layer volume container. People in the stage get a volume control. That volume is for the mix ON the stage this is shared for everyone. The stage itself has its own level that is for the group of players together that way we can mix what is all together and then set a general level for our listening on device."
+
+[Volume](#volume-the-seat-level-and-your-level) has the design. Nothing is built yet.
 
 The layout follows the owner's call of 2026-12-08, which #147 designs: the room mode becomes one compact control in the header, "Your audio" becomes a compact bar in the header, the member list becomes a header popover, and Ready to play lists the sources under the stage, one per row. This proposal puts Multi inside that mode control, puts Join on those rows, and draws the stage card for a full-width page. #147 drew its side at `230e58f` on its branch, and agreed every text below. The prototype copies #147's stills for those parts, marks them with a dashed amber tag, and draws them only far enough to show where Multi goes.
 
-`index.html` beside it is the prototype: one page with no external requests. Its top bar, which is not part of the app, switches the design (A or B), who you are (Ada the host, Bo a member, or Cy on 0.4.0), how many are on stage, motion, theme and width. Its buttons make Eve start a share, make a friend leave the stage, and, when you are not the host, make the host switch modes or take you off the stage. `index.html?tour=1` plays the tour in `shots/tour.webp`. Covers are drawn from numbers and every song is made up.
+`index.html` beside it is the prototype: one page with no external requests. Its top bar, which is not part of the app, switches who you are (Ada the host, Bo a member, or Cy on 0.4.0), how many are on stage, motion, theme and width. Its buttons make Eve start a share, make a friend leave the stage or set their seat level, and, when you are not the host, make the host switch modes, set your seat level or take you off the stage. `index.html?tour=1` plays the tour in `shots/tour.webp`. Covers are drawn from numbers and every song is made up.
 
 ## The pick
 
@@ -24,7 +28,7 @@ Multi is a fifth room mode. The host picks it in the header's mode chip, in a gr
 | Queue | Not combined. Queues are personal in Multi, as in Open | The queue's head takes one seat, live shares join the other three |
 | Settings' start mode | Needs a new field, because `hostMode` must not gain a value 0.4.0 cannot read | Same |
 
-A wins. Elected and Round robin each pick one stream, so with four seats they mostly let everyone play, and the rules read as noise for rooms of two to eight. Queue plus Multi is the one combination with a use, a playlist with friends layered over it, and a member gets the same in A by joining with a queue next to the live shares. B doubles the rules and the tests for that one case.
+A wins, and the owner picked it on 2026-12-09. Elected and Round robin each pick one stream, so with four seats they mostly let everyone play, and the rules read as noise for rooms of two to eight. Queue plus Multi is the one combination with a use, a playlist with friends layered over it, and a member gets the same in A by joining with a queue next to the live shares. B doubles the rules and the tests for that one case.
 
 ## The host's mode control and the toast
 
@@ -53,7 +57,28 @@ A wins. Elected and Round robin each pick one stream, so with four seats they mo
 
 ## What everyone hears
 
-Every member hears every seat, except its own live share. A member's own queue is the one exception, as today (`StreamKey::audible_to`). The subscription set is the stage, so nothing changes on the wire for it, and the host still forwards what each member subscribes to. Per-stream volume stays local. Each seat on the stage card has its own volume, and 0 mutes it for that member only.
+Every member hears every seat, except its own live share. A member's own queue is the one exception, as today (`StreamKey::audible_to`). The subscription set is the stage, so nothing changes on the wire for it, and the host still forwards what each member subscribes to.
+
+## Volume: the seat level and your level
+
+In Multi the stage card is a container with two layers. Inside it, the **Stage mix** holds the seats, and each seat has a **seat level** that everyone shares. On the card around it sits **Your level**, which turns the whole mix up or down on your device only.
+
+| | Seat level | Your level |
+|---|---|---|
+| How many | One per seat | One per listener |
+| Who hears it | Everyone: it sets the mix | Only you |
+| Who sets it | The seat's member, and the host | You |
+| Range | 0 to 100%, starting at 100% | 0 to 200%, starting at the Starting volume setting, as today |
+| Where it lives | `RoomState`, relayed by the host | The listener's session, never on the wire |
+| Label | "Seat level · everyone hears this" (on your own share: "everyone else hears this") | "Your level · Only you, on this device" |
+
+- **Who may set a seat level.** The owner said "People in the stage get a volume control", so a seat's member sets its own. The host may set any seat's level, as it may take any seat off. Others see the slider disabled, with "Name or the host sets this level" as its tooltip. When the host sets someone's level, the seat shows "Set by Ada" until its member sets it again.
+- **What a seat keeps.** Swap in keeps the seat, its number and its level. Leaving drops the level, and a new seat starts at 100%. Out of Multi, the seat that stays goes back to 100%, and the stage plays at each listener's own volume as today.
+- **Why seat levels only cut.** Four seats at 100% already sum past full scale, and a seat set above its source would clip sooner. So a seat level runs 0 to 100%, and the listener's mix goes through a peak limiter. To bring a quiet seat forward, turn the others down and raise your level.
+- **What a listener plays.** Each seat it hears, times the seat's level, times its own level, summed, then the limiter. A gain change ramps over 20 ms. A member's own live share is not played back to it, but its level still sets what everyone else hears.
+- **Dragging.** The app sends a seat level at most every 100 ms while the slider moves, then once on release. The host runs each through the reducer and sends the new state, so every member's slider follows.
+- **No private volume per seat.** Today's per-stream volume does not apply in Multi. A second, private slider beside each shared one would make it unclear which one moves the mix, and the owner asked for one shared mix. Your level covers "too loud for me". A listener who wants one seat quieter asks its member or the host. Outside Multi, the stage keeps today's per-stream volume.
+- **0.4.0.** Seat levels do not reach a 0.4.0 member. It plays each source at its own volume, as today.
 
 ## The stage card
 
@@ -63,8 +88,8 @@ The stage card spans the page above the row of source cards. It keeps its height
 - **Two seats.** Two columns, each a tile with an 84 px cover.
 - **Three or four seats.** One row of three or four tiles with a 60 px cover when the card is at least 860 px wide, else a 2 by 2 grid.
 - **Under 520 px of card width,** the tiles stack as rows.
-- **Each tile** has its cover, or its owner's alien when there is no cover, the title, the owner, a Live or Queued badge, its own bars, its own volume (not on a member's own live share), the heart, the media keys and Skip where `can` allows them, and **Leave** for its owner and the host. #144's progress line goes under a tile's title.
-- **The heading** reads "Stage" with a chip, "Multi · 2 of 4".
+- **Each tile** has its cover, or its owner's alien when there is no cover, the title, the owner, a Live or Queued badge, its own bars, its seat level, the heart, the media keys and Skip where `can` allows them, and **Leave** for its owner and the host. #144's progress line goes under a tile's title.
+- **The heading** reads "Stage" with a chip, "Multi · 2 of 4", and Your level sits at its right. Under it, the cyan Stage mix box holds the seats and the free-seat strip. Under 520 px Your level takes its own row.
 - **Empty.** "Nothing on stage" and "Multi: up to 4 play at once. Join with your audio."
 - **Motion.** A tile that joins grows in over 180 ms and one that leaves shrinks out. With reduced motion the tiles appear and go at once, and the new tile gets an outline for 1.5 s.
 
@@ -93,12 +118,14 @@ pub enum Mode { Open, Elected, RoundRobin { turn_ms: u64, next_at_ms: u64 }, Que
 pub enum ModeKind { Open, Elected, RoundRobin { turn_ms: u64 }, Queue, Multi }
 pub struct RoomState {
 	// ...
-	pub stage: Vec<StreamKey>,   // was Option<StreamKey>: the seats in join order, at most one outside Multi
+	pub stage: Vec<Seat>,   // was Option<StreamKey>: the seats in join order, at most one outside Multi
 	// ...
 }
-pub enum Intent { /* ... */ LeaveStage(StreamKey) }   // appended
-pub enum Reject { /* ... */ StageFull }   // appended
+pub struct Seat { pub key: StreamKey, pub level: u8 }   // level in percent, 0..=100
+pub enum Intent { /* ... */ LeaveStage(StreamKey), SetSeatLevel(StreamKey, u8) }   // appended
+pub enum Reject { /* ... */ StageFull, NotSeated }   // appended
 pub const MAX_STAGE: usize = 4;
+pub const MAX_SEAT_LEVEL: u8 = 100;
 impl RoomState {
 	pub fn first_seat(&self) -> Option<StreamKey>;
 	pub fn on_stage(&self, key: StreamKey) -> bool;
@@ -106,7 +133,8 @@ impl RoomState {
 }
 ```
 
-- `validate_state` adds: at most one seat outside Multi and at most four in Multi, no two seats of one member, and each seat published, or a queue with a track in Open or Multi.
+- `validate_state` adds: at most one seat outside Multi and at most four in Multi, no two seats of one member, each seat published, or a queue with a track in Open or Multi, and each level at most 100, and 100 outside Multi.
+- `SetSeatLevel(key, level)` clamps the level to 100. It answers `WrongMode` outside Multi, `NotSeated` for a stream with no seat, and `NotYours` unless the sender is the seat's member or the host. The host stamps the sender from the connection, never from the message. `NotYours` keeps its variant and widens its text to "only its owner or the host may change that".
 - `repair` in Multi drops the seats whose stream is gone and fills none.
 - `controls::stage_controls` returns one `StageControls` per seat and gains `leave`. `love`, `remote::may_press`, `handoff::Stage::of` and the presence text read "a seat" where they read "the stage".
 - `session::subscription_set` for `Listen::Stage` is every seat audible to the member. The app drops `set_listen`, `ListenControl` and `ListenNote`. The `mosh` CLI keeps `--listen solo` and `--listen mix` as test levers.
@@ -122,7 +150,7 @@ Three open designs change the wire: song progress (#144, `Progress` messages), s
 
 On a `/20` connection the host sends 0.4.0's shapes. Every old variant keeps its bytes, so a `/20` guest's messages decode as they are. The host changes three things it sends to that guest:
 
-- `RoomState` goes out in 0.4.0's layout. Multi shows as Open. The one stage is the guest's own seat if it has one, else the first seat.
+- `RoomState` goes out in 0.4.0's layout. Multi shows as Open. The one stage is the guest's own seat if it has one, else the first seat. Seat levels are left out. A `/20` guest cannot send `SetSeatLevel`.
 - `Reject::StageFull` goes out as `WrongMode`.
 - #144's `Progress` is not sent.
 
@@ -131,7 +159,7 @@ A new build that joins a 0.4.0 host reads 0.4.0's state as a stage of at most on
 ### What a 0.4.0 member sees in a Multi room
 
 - The header says Open, and the stage card shows one source: its own seat, so its own hand-off keeps its player playing, else the first seat.
-- With its Listen on Stage it hears that one source. Picking Mix hears every seat.
+- With its Listen on Stage it hears that one source. Picking Mix hears every seat. It plays each at its own volume, since seat levels do not reach it.
 - A share it starts joins when a seat is free. Its Put on stage button joins with its own share, and gets "not allowed in the current mode" on anyone else's. It cannot leave the stage except by stopping its share.
 - If it becomes the host, the room becomes Open with one stage for everyone, because its own reducer runs.
 
@@ -140,17 +168,18 @@ A new build that joins a 0.4.0 host reads 0.4.0's state as a stage of at most on
 After sign-off, this PR becomes `feat(room): ...` and adds:
 
 - `crates/mosh-core`: `room.rs` (the mode, the seats, the rules), `wire.rs` (`/21`, the `/20` shapes, the limits), `controls.rs`, `handoff.rs`, `love.rs`, `remote.rs`.
-- `crates/mosh-engine`: `net.rs`, `host.rs` and `guest.rs` for the handshake and the `/20` shapes if #144 has not landed them, `session.rs` and `session/queue.rs` for subscriptions and seated queues, and `handoff/`.
-- `crates/mosh-audio`: an analyzer per seat for the bars.
-- `crates/mosh-cli`: `--mode multi`, joining and leaving the stage.
+- `crates/mosh-engine`: `net.rs`, `host.rs` and `guest.rs` for the handshake and the `/20` shapes if #144 has not landed them, `session.rs` and `session/queue.rs` for subscriptions, seated queues, the seat levels from each state and `Session::set_stage_gain`, and `handoff/`.
+- `crates/mosh-audio`: an analyzer per seat for the bars, and the Multi mix: each seat times its level times the listener's level, ramped, then the peak limiter from `effects.rs`.
+- `crates/mosh-cli`: `--mode multi`, joining and leaving the stage, and setting a seat level.
 - `app/src-tauri/src`: `view.rs`, `commands.rs`, `levels.rs`, and the presence text.
-- `app/src/lib`: `StageCard.svelte` (the seats), #147's mode chip (the Multi group and its rule), `store.svelte.ts` and `spotlight.ts` (the toasts), and the removal of `ListenControl.svelte`, `ListenNote.svelte` and the solo buttons. Join, Swap in, Leave and Stage full land in #147's row cards and Your audio bar, agreed with that session.
+- `app/src/lib`: `StageCard.svelte` (the seats, the Stage mix box, the seat levels and Your level), `VolumeSlider.svelte` (a shared and a local look), #147's mode chip (the Multi group and its rule), `store.svelte.ts` and `spotlight.ts` (the toasts), and the removal of `ListenControl.svelte`, `ListenNote.svelte` and the solo buttons. Join, Swap in, Leave and Stage full land in #147's row cards and Your audio bar, agreed with that session.
 - `ARCHITECTURE.md`, and `docs/design/multi-stage.md` in place of this folder.
-- Tests: the `/21` and `/20` parse limits for the seats, a property test that every room keeps its seat rules through the reducer, an engine test with a `/20` guest in a Multi room, a run of the 0.4.0 `mosh` CLI from the `v0.4.0` tag against the new host, and verify journeys with one, two and four seats.
+- Tests: the reducer's seat-level rules (the clamp, who may set one, `NotSeated`, `WrongMode`, a swap that keeps the level, a leave that drops it, a switch out of Multi that resets it), an engine test where a guest sets another member's level and gets `NotYours` whatever its `member` byte says, a mixer test that four seats at full level stay under the limiter's ceiling, the `/21` and `/20` parse limits for the seats and their levels, a property test that every room keeps its seat rules through the reducer, an engine test with a `/20` guest in a Multi room, a run of the 0.4.0 `mosh` CLI from the `v0.4.0` tag against the new host, and verify journeys with one, two and four seats.
 
-## For the owner to decide
+## Decided on 2026-12-09
 
-1. A, Multi as a fifth mode, or B, a Listening choice beside the modes.
-2. Four seats, or three.
-3. Whether a new share joins on its own when a seat is free, or only with **Join**.
-4. Whether members who are not the host see the mode as a chip with no menu.
+1. A: Multi is a fifth mode.
+2. Four seats.
+3. A new share takes a free seat on its own.
+4. Members who are not the host see the mode as a chip with no menu.
+5. Two layers of volume: a shared seat level, and your own level for the whole stage.
