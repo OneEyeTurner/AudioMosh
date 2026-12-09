@@ -220,8 +220,14 @@ fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 impl Favorites {
-    /// `now_secs` names the backup of a file that does not read in full.
-    pub fn load(path: Option<PathBuf>, covers: Option<PathBuf>, now_secs: u64) -> Self {
+    /// `now_secs` names the backup of a file that does not read in full. `sweep` lets the load
+    /// delete covers no favorite names, as [`crate::files::owns_app_folders`] allows.
+    pub fn load(
+        path: Option<PathBuf>,
+        covers: Option<PathBuf>,
+        now_secs: u64,
+        sweep: bool,
+    ) -> Self {
         let read = match path {
             None => Loaded {
                 path: None,
@@ -242,6 +248,7 @@ impl Favorites {
             _ => None,
         };
         if let (Some(dir), Some(file)) = (covers.as_deref(), &read.path)
+            && sweep
             && read.may_sweep
             && let Some(backed_up) = backup_covers_if_readable(file)
         {
@@ -1210,7 +1217,7 @@ mod tests {
     fn the_last_stable_release_reads_the_favorites_this_build_writes() {
         let d = dir("downgrade");
         let path = d.0.join(FILE);
-        let store = Favorites::load(Some(path.clone()), None, 1);
+        let store = Favorites::load(Some(path.clone()), None, 1, true);
         let now = 1_800_000_000_000;
         store
             .add(fav("Night Drive", "Mosh Test", None, now - 60_000), None)
@@ -1236,7 +1243,7 @@ mod tests {
     fn a_missing_file_is_written_on_the_first_favorite_and_reads_back() {
         let d = dir("missing");
         let path = d.0.join("favorites.json");
-        let store = Favorites::load(Some(path.clone()), None, 1);
+        let store = Favorites::load(Some(path.clone()), None, 1, true);
         assert_eq!(store.take_notice(), None);
         assert!(store.list().is_empty() && !path.exists());
         store
@@ -1245,7 +1252,7 @@ mod tests {
         store
             .add(fav("audio", "", Some("https://a.test/audio.mp3"), 2), None)
             .unwrap();
-        let back = Favorites::load(Some(path), None, 2);
+        let back = Favorites::load(Some(path), None, 2, true);
         assert_eq!(back.take_notice(), None);
         assert_eq!(
             back.list(),
@@ -1265,7 +1272,7 @@ mod tests {
     fn adding_the_same_song_twice_keeps_one_and_removing_takes_it_out() {
         let d = dir("twice");
         let path = d.0.join("favorites.json");
-        let store = Favorites::load(Some(path.clone()), None, 1);
+        let store = Favorites::load(Some(path.clone()), None, 1, true);
         store.add(fav("Night Drive", "Ann", None, 1), None).unwrap();
         let list = store.add(fav("night drive", "ANN", None, 2), None).unwrap();
         assert_eq!(list, vec![fav("Night Drive", "Ann", None, 1)]);
@@ -1279,12 +1286,12 @@ mod tests {
         assert_eq!(list.len(), 1);
         let key = list[0].key();
         assert!(store.remove(&[key]).unwrap().is_empty());
-        assert!(Favorites::load(Some(path), None, 2).list().is_empty());
+        assert!(Favorites::load(Some(path), None, 2, true).list().is_empty());
     }
 
     #[test]
     fn a_full_list_refuses_one_more() {
-        let store = Favorites::load(None, None, 1);
+        let store = Favorites::load(None, None, 1, true);
         for i in 0..MAX_FAVORITES {
             store.add(fav(&format!("t{i}"), "", None, 0), None).unwrap();
         }
@@ -1298,7 +1305,7 @@ mod tests {
         let d = dir("corrupt");
         let path = d.0.join("favorites.json");
         std::fs::write(&path, "{ not json").unwrap();
-        let store = Favorites::load(Some(path.clone()), None, 1700000000);
+        let store = Favorites::load(Some(path.clone()), None, 1700000000, true);
         assert!(store.list().is_empty());
         let backup = d.0.join("favorites.bad-1700000000.json");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "{ not json");
@@ -1307,7 +1314,7 @@ mod tests {
         assert!(!notice.contains(&*d.0.to_string_lossy()), "no full path");
         assert_eq!(store.take_notice(), None);
         store.add(fav("t", "", None, 1), None).unwrap();
-        assert_eq!(Favorites::load(Some(path), None, 2).list().len(), 1);
+        assert_eq!(Favorites::load(Some(path), None, 2, true).list().len(), 1);
         assert!(backup.exists());
     }
 
@@ -1317,7 +1324,7 @@ mod tests {
         let path = d.0.join("favorites.json");
         let text = r#"{"favorites":[{"title":"Good","atMs":1},{"title":""}]}"#;
         std::fs::write(&path, text).unwrap();
-        let store = Favorites::load(Some(path.clone()), None, 9);
+        let store = Favorites::load(Some(path.clone()), None, 9, true);
         assert_eq!(store.list(), vec![fav("Good", "", None, 1)]);
         assert!(
             store
@@ -1330,7 +1337,7 @@ mod tests {
             text
         );
         // The file holds what read, so the next launch reads it whole and copies nothing.
-        let again = Favorites::load(Some(path.clone()), None, 10);
+        let again = Favorites::load(Some(path.clone()), None, 10, true);
         assert_eq!(again.list(), store.list());
         assert_eq!(again.take_notice(), None);
         assert!(!d.0.join("favorites.bad-10.json").exists());
@@ -1347,7 +1354,7 @@ mod tests {
         let text = r#"{"favorites":[{"title":"Good","atMs":1,"url":"https://a.test/t.mp3?token=x"},{"title":""}]}"#;
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        Favorites::load(Some(path.clone()), None, 9);
+        Favorites::load(Some(path.clone()), None, 9, true);
         let backup = d.0.join("favorites.bad-9.json");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), text);
         let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
@@ -1365,7 +1372,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = dir("mode");
         let path = d.0.join("favorites.json");
-        let store = Favorites::load(Some(path.clone()), None, 1);
+        let store = Favorites::load(Some(path.clone()), None, 1, true);
         store
             .add(fav("t", "", Some("https://a.test/t.mp3?token=x"), 1), None)
             .unwrap();
@@ -1378,11 +1385,11 @@ mod tests {
         let d = dir("big");
         let path = d.0.join("favorites.json");
         std::fs::write(&path, vec![b' '; MAX_FILE as usize + 1]).unwrap();
-        let store = Favorites::load(Some(path.clone()), None, 3);
+        let store = Favorites::load(Some(path.clone()), None, 3, true);
         assert!(store.list().is_empty() && store.take_notice().is_some());
         assert!(d.0.join("favorites.bad-3.json").exists() && !path.exists());
         std::fs::write(&path, [0xff, 0xfe, b'{']).unwrap();
-        Favorites::load(Some(path), None, 4);
+        Favorites::load(Some(path), None, 4, true);
         assert!(d.0.join("favorites.bad-4.json").exists());
     }
 
@@ -1391,13 +1398,13 @@ mod tests {
         let d = dir("identity");
         let path = d.0.join("alt.favorites.json");
         std::fs::write(&path, "[]").unwrap();
-        Favorites::load(Some(path), None, 5);
+        Favorites::load(Some(path), None, 5, true);
         assert!(d.0.join("alt.favorites.bad-5.json").exists());
     }
 
     #[test]
     fn without_a_folder_favorites_live_in_memory() {
-        let store = Favorites::load(None, None, 1);
+        let store = Favorites::load(None, None, 1, true);
         assert!(store.take_notice().is_some());
         store.add(fav("t", "", None, 1), None).unwrap();
         assert!(store.list()[0].matches("T", "", None));
@@ -1592,7 +1599,7 @@ mod tests {
 
     fn with_covers(d: &Dir) -> (Favorites, PathBuf) {
         let covers = d.0.join(COVERS);
-        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1, true);
         (store, covers)
     }
 
@@ -1654,7 +1661,7 @@ mod tests {
         store.remove(&[a.key()]).unwrap();
         assert_eq!(names(&covers), [cover_name(&b.key())]);
         assert_eq!(
-            Favorites::load(Some(d.0.join(FILE)), Some(covers), 2).list(),
+            Favorites::load(Some(d.0.join(FILE)), Some(covers), 2, true).list(),
             vec![b]
         );
     }
@@ -1676,7 +1683,7 @@ mod tests {
         let back = store.undo_remove().unwrap();
         assert_eq!(back, vec![c.clone(), b.clone(), a.clone()], "newest first");
         assert_eq!(
-            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 2).list(),
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 2, true).list(),
             back,
             "saved"
         );
@@ -1705,7 +1712,7 @@ mod tests {
 
     #[test]
     fn forgetting_the_removal_leaves_nothing_to_undo() {
-        let store = Favorites::load(None, None, 1);
+        let store = Favorites::load(None, None, 1, true);
         let a = fav("a", "", None, 1);
         store.add(a.clone(), None).unwrap();
         store.remove(&[a.key()]).unwrap();
@@ -1796,7 +1803,7 @@ mod tests {
             std::os::unix::fs::symlink(outside.join("secret.jpg"), name(5)).unwrap();
             std::os::unix::fs::symlink(&outside, covers.join("dirlink")).unwrap();
         }
-        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1, true);
         assert_eq!(store.take_notice(), None);
         let base = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
         let mut left = vec![cover_name(&list[0].key()), "folder".into(), base(name(4))];
@@ -1852,7 +1859,7 @@ mod tests {
         let before = tree(&out);
         let covers = d.0.join(COVERS);
         std::os::unix::fs::symlink(&out, &covers).unwrap();
-        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1, true);
         assert_eq!(
             tree(&out),
             before,
@@ -1895,7 +1902,7 @@ mod tests {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut loads = 0;
         while std::time::Instant::now() < end {
-            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), loads);
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), loads, true);
             loads += 1;
         }
         stop.store(true, Ordering::Relaxed);
@@ -1918,7 +1925,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
-        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1, true);
         assert_eq!(tree(&out), before, "the sweep never reaches through it");
         let a = fav("a", "", None, 1);
         store.add(a.clone(), Some(cover(2))).unwrap();
@@ -1944,7 +1951,7 @@ mod tests {
         let d = dir("covers-elsewhere");
         let out = sweep_bait(&d);
         let before = tree(&out);
-        let store = Favorites::load(Some(d.0.join("app").join(FILE)), Some(out.clone()), 1);
+        let store = Favorites::load(Some(d.0.join("app").join(FILE)), Some(out.clone()), 1, true);
         assert_eq!(tree(&out), before);
         store.add(fav("a", "", None, 1), Some(cover(2))).unwrap();
         assert_eq!(tree(&out), before);
@@ -1954,10 +1961,21 @@ mod tests {
     fn the_sweep_runs_when_the_file_is_missing() {
         let d = dir("sweep-missing");
         let covers = cover_dir(&d, &[&fav("a", "", None, 1)]);
-        Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1, true);
         assert_eq!(names(&covers), Vec::<String>::new());
         std::fs::remove_dir_all(&covers).unwrap();
-        Favorites::load(Some(d.0.join(FILE)), Some(covers), 2);
+        Favorites::load(Some(d.0.join(FILE)), Some(covers), 2, true);
+    }
+
+    #[test]
+    fn a_load_that_may_not_sweep_keeps_a_cover_no_favorite_names() {
+        let d = dir("sweep-off");
+        let covers = cover_dir(&d, &[&fav("a", "", None, 1)]);
+        let before = names(&covers);
+        assert_eq!(before.len(), 1);
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1, false);
+        assert!(store.list().is_empty());
+        assert_eq!(names(&covers), before);
     }
 
     #[test]
@@ -1970,7 +1988,7 @@ mod tests {
             let d = dir("sweep-skipped");
             let covers = cover_dir(&d, &[&a]);
             std::fs::write(d.0.join(FILE), text).unwrap();
-            let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 7);
+            let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 7, true);
             assert!(
                 store
                     .take_notice()
@@ -1998,7 +2016,7 @@ mod tests {
         .unwrap();
         std::fs::write(d.0.join(FILE), file).unwrap();
         for launch in 1..=2 {
-            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch);
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch, true);
             let mut want = vec![cover_name(&a.key()), cover_name(&b.key())];
             want.sort();
             assert_eq!(names(&covers), want, "launch {launch}");
@@ -2013,7 +2031,7 @@ mod tests {
         std::fs::write(covers.join("0123456789abcdef.jpg"), cover(1)).unwrap();
         std::fs::write(d.0.join(FILE), "{ not json").unwrap();
         for launch in 1..=3 {
-            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch);
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), launch, true);
             assert_eq!(names(&covers).len(), 2, "launch {launch}");
         }
         assert!(d.0.join("favorites.bad-1.json").exists() && !d.0.join(FILE).exists());
@@ -2023,7 +2041,7 @@ mod tests {
     fn a_file_that_cannot_be_saved_has_no_covers() {
         let d = dir("sweep-nosave");
         let covers = cover_dir(&d, &[&fav("a", "", None, 1)]);
-        let store = Favorites::load(None, Some(covers.clone()), 1);
+        let store = Favorites::load(None, Some(covers.clone()), 1, true);
         store.add(fav("b", "", None, 2), Some(cover(1))).unwrap();
         assert_eq!(names(&covers).len(), 1, "nothing swept, nothing written");
         assert!(store.covers().is_empty());

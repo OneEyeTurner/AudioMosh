@@ -22,7 +22,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::{MAX_PATH_CHARS, Res, file_name, local_file};
-use crate::files::{beside_identity, identity_override, write_private};
+use crate::files::{beside_identity, owns_app_folders, write_private};
 
 /// More songs than anyone keeps, and few enough that a listing stays quick.
 pub const MAX_ENTRIES: usize = 5000;
@@ -1205,9 +1205,7 @@ pub fn paths(app: &AppHandle) -> (Option<PathBuf>, Option<PathBuf>) {
 
 pub fn setup(app: &AppHandle) {
     let (index, dir) = paths(app);
-    // A debug build without `MOSH_IDENTITY` shares the release app's data folder but not its
-    // single-instance lock, so a file the other instance just kept may not be in this index.
-    let sweep = !cfg!(debug_assertions) || identity_override().is_some();
+    let sweep = owns_app_folders();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
