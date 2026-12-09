@@ -9,9 +9,13 @@
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
   import JoinButton from "./JoinButton.svelte";
+  import TagDot from "./TagDot.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
   import { AIM } from "./lasers";
+  import { pop } from "./popovers.svelte";
+  import { Reorder } from "./reorder.svelte";
+  import { MOVE_SINCE, pinned, targets as moveTargets } from "./reorder";
 
   let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
 
@@ -31,7 +35,7 @@
   const songs = $derived(
     row.tracks.flatMap((t) => {
       const entry = view.queue.find((e) => e.id === t.id);
-      return entry ? [{ ...t, entry, ms: entry.durationMs === null ? null : playMs(entry.durationMs, entry.effects) }] : [];
+      return entry ? [{ ...t, owner: entry.owner, entry, ms: entry.durationMs === null ? null : playMs(entry.durationMs, entry.effects) }] : [];
     }),
   );
   const lengths = $derived(songs.map((s) => s.ms));
@@ -43,9 +47,24 @@
 
   let open = $state(false);
   let fxFor = $state<number | null>(null);
+  const queueListOpen = $derived(pop.open === "queue");
   $effect(() => {
-    if (!foldable) open = false;
+    if (!foldable || queueListOpen) open = false;
   });
+
+  const pinnedIds = $derived(pinned(view));
+  const canMove = $derived(view.hostSpeaks >= MOVE_SINCE && (mine || (view.me === view.host && view.mode.kind === "queue")));
+  const reorder = new Reorder(() => ({
+    list: songs,
+    queue: view.queue,
+    targets: (id) => moveTargets(songs, id, view.me, view.host, pinnedIds),
+    refusals: store.refusals,
+    title: (id) => view.queue.find((e) => e.id === id)?.title ?? "that song",
+    send: (id, to) => void store.intent({ kind: "moveQueued", id, to }),
+  }));
+  const shown = $derived(reorder.order(songs));
+  const helpId = $derived(`fold-help-${row.member}-${row.source}`);
+  let listEl = $state<HTMLOListElement>();
   $effect(() => {
     if (fxFor !== null && !songs.some((s) => s.id === fxFor)) fxFor = null;
   });
@@ -59,7 +78,7 @@
     if (stays && neighbour) rowEl.querySelector<HTMLElement>(`[data-testid="fold-remove-${neighbour.id}"]`)?.focus();
     else {
       await tick();
-      (rowEl.querySelector<HTMLElement>(".acts button:not(:disabled)") ?? heading)?.focus();
+      (rowEl.querySelector<HTMLElement>(".play button:not(:disabled)") ?? heading)?.focus();
     }
   }
 </script>
@@ -77,7 +96,7 @@
   <div class="who" data-aim={first ? AIM.member(row.member) : undefined}>
     {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar look={decode(member.look, member.avatar)} size={26} seed={member.idx} />{/if}
     <span class="lines">
-      <span class="name trunc"><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
+      <span class="name trunc"><TagDot look={member.look} avatar={member.avatar} /><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
       <span class="via trunc">
         <Icon name={row.queue ? "file" : kind} size={12} />
         {#if row.queue}{mine ? "Your queue" : "Queue"}{:else}<bdi>{label}</bdi>{/if}
@@ -168,12 +187,32 @@
 
   {#if open}
     <div class="foot songs">
-      <ol id={`songs-${row.member}-${row.source}`} aria-label={`${what[0].toUpperCase()}${what.slice(1)}, ${songs.length} songs`}>
-        {#each songs as s, i (s.id)}
+      {#if canMove}
+        <span class="sr-only" id={helpId}>Space picks it up, the arrow keys move it, Space puts it down, Escape puts it back</span>
+        <div class="sr-only" aria-live="assertive" aria-atomic="true" data-testid={`fold-said-${row.member}-${row.source}`}>{reorder.said}</div>
+      {/if}
+      <ol id={`songs-${row.member}-${row.source}`} aria-label={`${what[0].toUpperCase()}${what.slice(1)}, ${songs.length} songs`} bind:this={listEl}>
+        {#each shown as s, i (s.id)}
           {@const playing = i === 0 && onStage}
           {@const fx = effectsLabel(s.entry.effects)}
-          <li class="fsong" class:current={playing} data-aim={AIM.row(s.id)}>
-            <span class="pos num">{place(s.place)}</span>
+          {@const grip = canMove && moveTargets(songs, s.id, view.me, view.host, pinnedIds).length > 1}
+          <li class="fsong" class:current={playing} class:lifted={reorder.lifted === s.id} data-entry={s.id} data-aim={AIM.row(s.id)}>
+            {#if grip}
+              <button
+                class="icon-btn grip"
+                data-testid={`fold-grip-${s.id}`}
+                aria-label={`Move ${s.entry.title}`}
+                aria-pressed={reorder.lifted === s.id}
+                aria-describedby={helpId}
+                title="Move"
+                onkeydown={(e) => reorder.keydown(e, s.id)}
+                onpointerdown={(e) => reorder.pointerdown(e, s.id, () => [...(listEl?.querySelectorAll<HTMLElement>("[data-entry]") ?? [])])}
+                onblur={(e) => reorder.blur(e.currentTarget, s.id)}
+              ><Icon name="grip" size={14} /></button>
+            {:else if canMove}
+              <span class="grip gap" aria-hidden="true"></span>
+            {/if}
+            <span class="pos num">{place(songs[i].place)}</span>
             <span class="t trunc"><bdi>{s.entry.title}</bdi></span>
             {#if i === 0}<span class="tag">{playing ? "playing" : "up first"}</span>{/if}
             {#if fx}<span class="chip fxchip" aria-hidden="true"><Icon name="sliders" size={11} /><span class="trunc">{fx}</span></span>{/if}
@@ -268,6 +307,10 @@
   .dur { font-size: 12px; color: var(--muted); flex: none; }
   .tools { display: inline-flex; flex: none; }
   .tools .icon-btn { width: 26px; height: 26px; }
+  .grip { width: 26px; height: 26px; flex: none; cursor: grab; touch-action: none; user-select: none; }
+  .grip.gap { display: inline-block; cursor: default; }
+  .grip[aria-pressed="true"] { cursor: grabbing; }
+  .fsong.lifted { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--live-soft); }
 
   @media (max-width: 999px) {
     .source { --acts: 134px; column-gap: 10px; grid-template-columns: 128px minmax(0, 1.4fr) minmax(0, 0.8fr) 104px 112px var(--acts); }

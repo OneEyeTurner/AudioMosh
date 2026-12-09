@@ -2,7 +2,8 @@
   // "When you're on stage" in Settings, Profile: one radio group of the 15 marks in four groups,
   // each a card with a live preview of your own alien wearing it. Tab reaches the checked card and
   // the arrow keys move and pick, as in any radio group. A pick saves at once through the settings,
-  // which also tells the room, and is said once.
+  // which also tells the room, and is said once. Above the group, your pick at the sizes friends
+  // see it: on your row in Ready to play, on the turn line and on the stage card's owner line.
   import { store } from "./store.svelte";
   import { decode } from "./look";
   import { DEFAULT_MARK, GROUPS, KIND_LABEL, MARK, MARKS, markOf, type MarkId } from "./marks";
@@ -13,12 +14,24 @@
   const alien = $derived(decode(store.settings.look, store.settings.avatar));
   const mine = $derived(markOf(store.settings.stageMark));
   let said = $state("");
+  // The alien's size in each place: `SourceRow`, `TurnStatus`, and `StageCard` and `SeatTile`.
+  const SEEN = [
+    { where: "Ready to play", size: 26 },
+    { where: "Turn line", size: 20 },
+    { where: "Owner line", size: 16 },
+  ];
 
   async function pick(id: MarkId) {
     if ((await store.saveSettings({ stageMark: id })) === null) said = `Saved: ${MARK[id].name}.`;
   }
 </script>
 
+<div class="seen" aria-hidden="true" data-testid="mark-seen" data-mark={mine}>
+  <span class="seen-name"><b>{MARK[mine].name}</b> as friends see it</span>
+  {#each SEEN as at (at.size)}
+    <figure data-size={at.size}><span class="at"><StageMark look={alien} size={at.size} mark={mine} ground="var(--surface-2)" /></span><figcaption>{at.where}</figcaption></figure>
+  {/each}
+</div>
 <div class="picker" role="radiogroup" aria-labelledby={labelledby} data-testid="mark-picker">
   {#each GROUPS as g (g.id)}
     <h5 class="group-name" id="mark-group-{g.id}">{g.name} <small>{g.line}</small></h5>
@@ -49,6 +62,14 @@
 <p class="sr-only" aria-live="polite" data-testid="mark-said">{said}</p>
 
 <style>
+  .seen {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 22px; margin-bottom: 14px; padding: 8px 14px 10px;
+    border-radius: var(--radius-sm); background: var(--surface-2); color: var(--muted); font-size: 12.5px;
+  }
+  .seen-name { align-self: center; flex: 1 1 100%; color: var(--text); }
+  .seen figure { margin: 0; display: grid; justify-items: center; gap: 2px; font-size: 11.5px; white-space: nowrap; }
+  /* Room for the mark, which reaches 0.6 of the alien's size past each side of it. */
+  .seen .at { display: grid; place-items: center; width: 60px; height: 58px; }
   .picker { display: flex; flex-direction: column; font-size: 13px; }
   .group-name { margin: 14px 0 8px; font-size: 13px; font-weight: 650; display: flex; gap: 8px; align-items: baseline; }
   .group-name:first-child { margin-top: 0; }

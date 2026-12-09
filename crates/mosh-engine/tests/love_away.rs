@@ -15,7 +15,10 @@ use mosh_core::love::{Play, told};
 use mosh_core::playing::{Playing, Shown};
 use mosh_core::room::{Intent, Mode, ModeKind, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{GuestMsg, HostMsg};
-use mosh_engine::{Room, RoomEvent, RoomTicket};
+use mosh_engine::{Room, RoomTicket};
+
+/// The host's idle timeout and a reconnect, with time to spare.
+const REJOIN: Duration = Duration::from_secs(30);
 
 #[tokio::test]
 async fn a_love_sent_while_the_owner_is_away_reaches_it_once_it_is_back() {
@@ -332,6 +335,28 @@ async fn an_owner_back_hears_again_each_love_kept_for_its_play_unless_it_runs_0_
     }
 }
 
+/// A member back on this build hears again only the loves for its own plays: cy owns no play on
+/// stage, so it hears none of the loves the host keeps for own's track.
+#[tokio::test]
+async fn a_member_back_hears_no_love_for_a_play_it_does_not_own() {
+    let (host, ticket) = host().await;
+    let bo = guest(&ticket, "bo").await;
+    let mut own = RawGuest::join(&ticket, "own").await;
+    let ep = endpoint().await;
+    let cy = RawGuest::join_on(ep.clone(), &ticket, "cy").await;
+    let play = own_track_on_stage(&mut own, &host, &bo).await;
+    bo.love(play);
+    assert_eq!(next_love(&mut own, WAIT).await, Some((bo.me(), play)));
+
+    let who = cy.me;
+    cy.conn.close(0u32.into(), b"wifi");
+    drop(cy);
+    wait_state(&host, |s| s.members.get(&who).is_some_and(|m| m.is_away())).await;
+    let mut cy = RawGuest::join_on(ep, &ticket, "cy").await;
+    assert_eq!(cy.me, who);
+    assert_eq!(next_love(&mut cy, Duration::from_secs(3)).await, None);
+}
+
 /// Ann's app goes silent, and bo loves her song before the host notices, so the host sends the
 /// love on the link that went quiet. When ann's app reconnects, the host says every love it keeps
 /// for her song again, and ann shows bo's love once and not cy's from before the drop again. A
@@ -367,9 +392,12 @@ async fn an_owner_back_from_a_silent_drop_shows_each_love_once() {
     let current = |s: &RoomState| s.members.get(&who).is_some_and(|m| !m.is_away());
     assert!(current(&host.state().borrow()), "the host has not noticed");
     bo.love(play);
-    wait_long(&host, |s| s.members.get(&who).is_some_and(|m| m.is_away())).await;
+    wait_within(&host, REJOIN, |s| {
+        s.members.get(&who).is_some_and(|m| m.is_away())
+    })
+    .await;
     frozen.thaw();
-    wait_long(&host, current).await;
+    wait_within(&host, REJOIN, current).await;
     let mut toasts = Vec::new();
     while let Some(t) = loved(&ann, Duration::from_secs(3)).await {
         toasts.push(t);
@@ -379,29 +407,4 @@ async fn an_owner_back_from_a_silent_drop_shows_each_love_once() {
 
 fn toast(name: &str) -> Option<(String, String)> {
     Some((name.into(), "Night".into()))
-}
-
-/// The next love toast `room` shows within `wait`, skipping other events.
-async fn loved(room: &Room, wait: Duration) -> Option<(String, String)> {
-    tokio::time::timeout(wait, async {
-        loop {
-            match room.next_event().await {
-                Some(RoomEvent::Loved { name, title }) => return Some((name, title)),
-                Some(_) => continue,
-                None => return None,
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
-/// Waits for a state `pred` accepts, through the host's idle timeout and a reconnect.
-async fn wait_long(room: &Room, mut pred: impl FnMut(&RoomState) -> bool) {
-    let mut rx = room.state();
-    tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| pred(s)))
-        .await
-        .expect("state never matched")
-        .unwrap();
 }

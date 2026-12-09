@@ -452,6 +452,24 @@ export function speak(h: Herald, now: number): { herald: Herald; text: string } 
   return { herald: { lastAt: now, waiting: [] }, text };
 }
 
+/** A place a member's alien shows on this screen: at work in a menu, its saucer in the sky, on a card
+ * (its avatar in Everyone here, its first row in Ready to play), or the button that holds every alien.
+ * `shows` is that some of it is in view; `laidOut`, that the layout gives it a box at all. */
+export interface Spot {
+  kind: "work" | "saucer" | "card" | "crew";
+  laidOut: boolean;
+  shows: boolean;
+}
+
+/** Where a member's laser starts, of its spots in page order: the alien at work while there is one
+ * (unless `home`), else its saucer when that shows, else the first card or saucer that shows, else the
+ * first laid out, so a row scrolled out of its list still says which way, else the crew button. */
+export function originOf<S extends Spot>(spots: readonly S[], home = false): S | undefined {
+  const first = (xs: S[]) => xs.find((s) => s.shows) ?? xs.find((s) => s.laidOut);
+  const of = (...kinds: Spot["kind"][]) => spots.filter((s) => kinds.includes(s.kind));
+  return (home ? undefined : first(of("work"))) ?? of("saucer").find((s) => s.shows) ?? first(of("card", "saucer")) ?? first(of("crew"));
+}
+
 /** What a window knows besides the room when it words a shot. */
 export interface Witness {
   /** Names and titles as last seen, so a kicked member or a removed song still has one. */
@@ -463,6 +481,9 @@ export interface Witness {
   newSeats: ReadonlySet<string>;
   /** The song that left the stage a moment ago, which a skip names. */
   skipped: string | null;
+  /** Queue rows that came in a moment ago and no line has told of yet. The state reaches a window
+   * before the shot that made it, so a shot at any other row still in the queue moved it. */
+  newRows: ReadonlySet<number>;
   /** The newest queue row this window already told of for the shooter: a row's line counts the
    * shooter's rows after it, since rows dropped in together settle into one shot at the last. */
   toldRow: number;
@@ -511,6 +532,7 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
     case "queue-row": {
       // The member's engine removes a track it cannot play, so a removal names no one.
       if (!entry(a.id)) return `${title(a.id)} left the queue`;
+      if (!w.newRows.has(a.id)) return `${who} moved ${title(a.id)}`;
       const n = view.queue.filter((e) => e.owner === from && e.id > w.toldRow && e.id <= a.id).length;
       return n > 1 ? `${who} queued ${n} songs` : `${who} queued ${title(a.id)}`;
     }

@@ -40,6 +40,42 @@
     let queue = await queueNow();
     for (let i = 0; i < 100 && !queue.some((e) => e.owner === 1); i++) { await sleep(100); queue = await queueNow(); }
     await report("ORDER " + queue.map((e) => e.owner).join(","));
+    {
+      const [head, next, guest, last] = queue;
+      const ownersNow = async () => (await queueNow()).map((e) => e.owner).join(",");
+      const idsNow = async () => (await queueNow()).map((e) => e.id).join(",");
+      const want = (ids) => ids.map((e) => e.id).join(",");
+      const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      await openIn("queue-toggle", "queue-panel");
+      const headGrip = !!q("queue-grip-" + head.id);
+      const grip = await wait("queue-grip-" + guest.id);
+      grip.focus();
+      key(grip, " ");
+      await sleep(150);
+      const pressed = grip.getAttribute("aria-pressed");
+      key(grip, "ArrowUp");
+      await sleep(150);
+      const said = q("queue-said")?.textContent.trim();
+      key(grip, " ");
+      for (let i = 0; i < 50 && (await ownersNow()) !== "0,1,0,0"; i++) await sleep(100);
+      await report("MOVE head_grip=" + headGrip + " pressed=" + pressed + " said=" + said + " order=" + (await ownersNow()) +
+        " ids=" + ((await idsNow()) === want([head, guest, next, last])));
+      await invoke("room_intent", { intent: { kind: "moveQueued", id: head.id, to: last.id } });
+      const refusal = () => [...document.querySelectorAll('[data-testid="toast"]')].find((x) => x.textContent.includes("stays where it is"));
+      for (let i = 0; i < 50 && !refusal(); i++) await sleep(100);
+      await report("MOVE_REFUSED toast=" + refusal()?.querySelector(".text")?.textContent.trim() + " order=" + (await ownersNow()));
+      await report("MOVE_SHOWN");
+      await holdForShot("c-move");
+      const again = q("queue-grip-" + guest.id);
+      again.focus();
+      key(again, " ");
+      await sleep(150);
+      key(again, "ArrowDown");
+      await sleep(150);
+      key(again, " ");
+      for (let i = 0; i < 50 && (await idsNow()) !== want(queue); i++) await sleep(100);
+      await report("MOVE_BACK order=" + (await ownersNow()) + " ids=" + ((await idsNow()) === want(queue)));
+    }
     // The host may remove anyone's entry.
     const theirs = queue.find((e) => e.owner === 1);
     const removeTheirs = theirs && (await openIn("queue-toggle", "queue-remove-" + theirs.id));
@@ -419,6 +455,15 @@
         return JSON.stringify(q("laser-said")?.textContent.trim() ?? "");
       };
       const shotShown = async () => { for (let i = 0; i < 60 && !q("lasers")?.querySelector(".shot"); i++) await sleep(50); return !!q("lasers")?.querySelector(".shot"); };
+      // Where the newest beam started, and whether that is on the member's saucer. A saucer drifts while
+      // it flies, so its box grows by 30 px for the time between the launch and this read.
+      const fromSaucer = (idx) => {
+        const at = /^(-?\d+),(-?\d+)$/.exec([...(q("lasers")?.querySelectorAll(".shot") ?? [])].pop()?.dataset.from ?? "");
+        const r = document.querySelector('[data-saucer][data-alien="' + idx + '"]')?.getBoundingClientRect();
+        const p = at && { x: Number(at[1]), y: Number(at[2]) };
+        const on = !!p && !!r && inside(p, { left: r.left - 30, right: r.right + 30, top: r.top - 30, bottom: r.bottom + 30 });
+        return "saucer=" + on + " at=" + (p ? p.x + "," + p.y : "none");
+      };
       for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
       const boIdx = (await invoke("current_room")).room.members.find((m) => m.name === "bo")?.idx;
       const seatAim = tiles()[0]?.dataset.aim;
@@ -435,6 +480,7 @@
       for (let i = 0; i < 100 && tiles().length < 1; i++) await sleep(50);
       const shown = await shotShown();
       await report("SEAT_SHOWN shot=" + shown);
+      await report("SEAT_FROM " + fromSaucer(boIdx));
       box = tiles()[0].getBoundingClientRect();
       const takenAt = await scorch(before);
       await report("SEAT_TAKEN aim=" + tiles()[0]?.dataset.aim + " landed=" + inside(takenAt, box) + " said=" + (await heard("on stage")));
@@ -460,6 +506,7 @@
       await sleep(800);
       await click("transfer-go-" + boIdx);
       await report("HOST_SHOWN shot=" + (await shotShown()));
+      await report("HOST_FROM " + fromSaucer((await invoke("current_room")).room.me));
       const hostAt = await scorch(before);
       let host = null;
       for (let i = 0; i < 100 && host !== boIdx; i++) { host = (await invoke("current_room")).room.host; await sleep(100); }

@@ -2,7 +2,7 @@
 
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PressResult,
-    ResumeResult, Support, Target,
+    ResumeResult, Support, Target, Unmuted,
 };
 
 pub fn support(_: &Target) -> Support {
@@ -33,7 +33,7 @@ pub fn check_muted(_: &mut Muted) -> Result<bool, ControlError> {
     Err(ControlError::Unsupported)
 }
 
-pub fn unmute(_: &Muted) -> Result<usize, ControlError> {
+pub fn unmute(_: &Muted) -> Result<Unmuted, ControlError> {
     Err(ControlError::Unsupported)
 }
 

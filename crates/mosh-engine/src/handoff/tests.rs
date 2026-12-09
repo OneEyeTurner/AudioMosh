@@ -8,7 +8,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, PeerId};
 use mosh_core::room::{Intent, SourceInfo, SourceKind, apply, away, join, tick};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-/// Records every call. The counters and `unmute_seen` steer the answers.
+/// Records every call. The counters and `unmuted` steer the answers.
 struct Fake {
     calls: Mutex<Vec<&'static str>>,
     support: Support,
@@ -18,7 +18,7 @@ struct Fake {
     resume_fails: Mutex<u32>,
     resume_refused: Mutex<u32>,
     unmute_fails: Mutex<u32>,
-    unmute_seen: Mutex<usize>,
+    unmuted: Mutex<Unmuted>,
     /// What the player says it can do. `None`: this system cannot press keys.
     can: Mutex<Option<Can>>,
     /// How long a resume takes.
@@ -35,7 +35,7 @@ impl Fake {
             resume_fails: Mutex::new(0),
             resume_refused: Mutex::new(0),
             unmute_fails: Mutex::new(0),
-            unmute_seen: Mutex::new(1),
+            unmuted: Mutex::new(Unmuted::Whole(1)),
             can: Mutex::new(Some(Can {
                 next: true,
                 previous: true,
@@ -129,7 +129,7 @@ impl Control for Fake {
         self.log("check");
         Ok(*self.muted.lock().unwrap())
     }
-    fn unmute(&self, _: &Muted) -> Result<usize, ControlError> {
+    fn unmute(&self, _: &Muted) -> Result<Unmuted, ControlError> {
         self.log("unmute");
         let mut fails = self.unmute_fails.lock().unwrap();
         if *fails > 0 {
@@ -137,7 +137,7 @@ impl Control for Fake {
             return Err(ControlError::Backend("busy".into()));
         }
         *self.muted.lock().unwrap() = false;
-        Ok(*self.unmute_seen.lock().unwrap())
+        Ok(self.unmuted.lock().unwrap().clone())
     }
     fn can(&self, _: &Target) -> Result<Can, ControlError> {
         self.can.lock().unwrap().ok_or(ControlError::Unsupported)
@@ -340,7 +340,7 @@ async fn a_player_the_user_resumed_is_not_resumed_or_paused_again() {
 async fn an_unmute_with_no_stream_to_see_is_left_to_repair() {
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    *fake.unmute_seen.lock().unwrap() = 0;
+    *fake.unmuted.lock().unwrap() = Unmuted::Whole(0);
     let journal = Journal::in_memory();
     let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal.clone());
     h.track(MINE, spotify(), Policy::Mute);
@@ -353,7 +353,7 @@ async fn an_unmute_with_no_stream_to_see_is_left_to_repair() {
     assert_eq!(left[0].1.ours, [7]);
 
     // The app plays again: repair unmutes it and forgets the entry.
-    *fake.unmute_seen.lock().unwrap() = 1;
+    *fake.unmuted.lock().unwrap() = Unmuted::Whole(1);
     let control: Arc<dyn Control> = fake.clone();
     let repairing = tokio::spawn(repair(journal.clone(), control));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -383,6 +383,53 @@ async fn a_failed_unmute_is_retried_until_it_works() {
         fake.calls()
     );
     assert!(journal.leftovers().is_empty());
+    h.close().await;
+}
+
+/// Windows with an output device that cannot be read: the unmute reaches the other devices and
+/// the share lets go, since the app plays there. Repair takes what is left, keeps the streams
+/// each try read as the user's, and forgets it once a try reads every device.
+#[tokio::test]
+async fn an_unmute_that_reads_part_lets_the_share_go_and_leaves_the_rest_to_repair() {
+    let (tx, state) = watch::channel(room());
+    let fake = Fake::new(BOTH);
+    let left = |ours: Vec<u32>, theirs: Vec<u32>| Muted {
+        apps: vec![AppMatch::Name("Spotify".into())],
+        ours,
+        theirs,
+    };
+    *fake.unmuted.lock().unwrap() = Unmuted::Part(left(vec![7], vec![8]));
+    let journal = Journal::in_memory();
+    let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal.clone());
+    h.track(MINE, spotify(), Policy::Mute);
+    take_stage(&tx, 0);
+    assert_eq!(next_event(&mut events).await.held, Held::Muted);
+    take_stage(&tx, 1);
+    assert_eq!(next_event(&mut events).await.held, Held::Nothing);
+    assert_eq!(h.status()[0].3, Held::Nothing);
+    assert_eq!(fake.calls(), ["mute", "unmute"]);
+    let kept = journal.leftovers();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1, left(vec![7], vec![8]));
+
+    *fake.unmuted.lock().unwrap() = Unmuted::Part(left(vec![], vec![8, 7]));
+    let control: Arc<dyn Control> = fake.clone();
+    let repairing = tokio::spawn(repair(journal.clone(), control));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while journal.leftovers().first().map(|(_, m)| m) != Some(&left(vec![], vec![8, 7])) {
+        assert!(
+            Instant::now() < deadline,
+            "repair kept {:?}",
+            journal.leftovers()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    *fake.unmuted.lock().unwrap() = Unmuted::Whole(2);
+    while !journal.leftovers().is_empty() {
+        assert!(Instant::now() < deadline, "repair never read every device");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    repairing.abort();
     h.close().await;
 }
 
@@ -468,7 +515,7 @@ async fn repair_leaves_a_live_mute_of_the_same_app_alone() {
     journal.orphan(old);
     let (tx, state) = watch::channel(room());
     let fake = Fake::new(BOTH);
-    *fake.unmute_seen.lock().unwrap() = 0;
+    *fake.unmuted.lock().unwrap() = Unmuted::Whole(0);
     let control: Arc<dyn Control> = fake.clone();
     let (h, mut events) = Handoff::start(me(), state, fake.clone(), journal.clone());
     h.track(MINE, spotify(), Policy::Mute);
@@ -478,7 +525,7 @@ async fn repair_leaves_a_live_mute_of_the_same_app_alone() {
     assert_eq!(unmutes(), 0);
 
     // The app has a stream now. Repair must wait for the share.
-    *fake.unmute_seen.lock().unwrap() = 1;
+    *fake.unmuted.lock().unwrap() = Unmuted::Whole(1);
     let repairing = tokio::spawn(repair(journal.clone(), control));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(unmutes(), 0, "{:?}", fake.calls());

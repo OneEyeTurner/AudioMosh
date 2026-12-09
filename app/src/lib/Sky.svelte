@@ -4,9 +4,11 @@
   import { beat } from "./beat.svelte";
   import { Flight, sky, type Handle, type Refs } from "./flying.svelte";
   import { kindOf } from "./reactions";
-  import { safeSaucer } from "./saucer";
+  import { decode as decodeSaucer, fromOld, safeSaucer } from "./saucer";
   import { safe } from "./avatar";
   import { decode, palette } from "./look";
+  import { skinTag } from "./legibility";
+  import { theme } from "./theme.svelte";
   import { DEFAULT_TINT } from "./feelings";
   import { markShows } from "./marks";
   import Saucer from "./Saucer.svelte";
@@ -54,6 +56,12 @@
     untrack(() => f?.run(reduce, visible));
   });
 
+  /** The saucer `m` flies: its look over its #153 saucer. While `mosh-e2e:old-saucers` is on, its #153 saucer alone, as a build before the saucer look draws it. */
+  const saucerOf = (m: (typeof members)[number]) => {
+    const base = safeSaucer(m.saucer, safe(m.avatar));
+    return sky.old ? fromOld(base) : decodeSaucer(m.saucerLook, base);
+  };
+
   const stageMark = (m: (typeof members)[number]) => {
     const mark = store.stageMarkOf(m);
     return mark && markShows(mark, sky.plays(m.idx)) ? mark : null;
@@ -70,6 +78,7 @@
   data-paused={beat.visible ? undefined : "true"}
 >
   {#each members as m (m.idx)}
+    {@const look = decode(m.look, m.avatar)}
     <div
       bind:this={craft[m.idx]}
       class="craft"
@@ -77,9 +86,11 @@
       data-testid="saucer"
       data-member={m.idx}
       data-alien={m.idx}
+      data-saucer
     >
-      <Saucer bind:this={ship[m.idx]} look={decode(m.look, m.avatar)} saucer={safeSaucer(m.saucer, safe(m.avatar))} seed={m.idx} mark={stageMark(m)} out={!!store.away[m.idx]} />
-      <span bind:this={tag[m.idx]} class="tag" class:me={m.idx === me}>
+      <Saucer bind:this={ship[m.idx]} {look} saucer={saucerOf(m)} seed={m.idx} mark={stageMark(m)} out={!!store.away[m.idx]} />
+      <span bind:this={tag[m.idx]} class="tag" class:me={m.idx === me} style:--tag={skinTag(look, theme.name)}>
+        <span class="dot"></span>
         <span class="nm"><bdi>{m.name}</bdi></span>
         {#if m.idx === host}<span class="host"><Icon name="crown" size={10} /></span>{/if}
         {#if m.idx === me}<span class="you">You</span>{/if}
@@ -128,9 +139,11 @@
   .tag {
     position: absolute; left: 60px; transform: translateX(-50%); max-width: 120px; display: flex; gap: 3px; white-space: nowrap;
     padding: 1px 8px; font-size: 11.5px; font-weight: 600; color: var(--text);
-    border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--surface) 82%, transparent);
+    border: 1px solid var(--tag, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--surface) 82%, transparent);
   }
   .tag.me { border-color: var(--accent); }
+  /* The skin's hue, moved until it reads on the room: see `tagColor`. The name stays in the text color. */
+  .dot { flex: none; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--tag, var(--muted)); }
   .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .host { display: inline-flex; align-items: center; color: var(--amber-text); }
   .you { color: var(--accent-text); font-size: 10px; align-self: center; }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
+  import TagDot from "./TagDot.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import { AIM, MENU_LABEL } from "./lasers";
   import { findMember } from "./util";
@@ -95,7 +96,7 @@
       <li class="member" data-testid={`member-${m.idx}`} data-aim={AIM.member(m.idx)}>
         <div class="head">
           <TalkingAlien member={m} />
-          <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
+          <span class="name trunc"><TagDot look={m.look} avatar={m.avatar} /><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if holdsStage(v, m.idx)}<span class="chip chip-stage" role="img" aria-label="On stage" title="On stage" data-testid={`on-stage-${m.idx}`}><span class="chip-eq" aria-hidden="true"><i></i><i></i><i></i></span></span>{/if}

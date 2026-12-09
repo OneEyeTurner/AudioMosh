@@ -107,6 +107,19 @@ pub struct Muted {
     pub theirs: Vec<u32>,
 }
 
+/// How far an unmute got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unmuted {
+    /// Every stream was read. How many the apps have now: with none, the audio server may still
+    /// hold the mute for the app's next stream.
+    Whole(usize),
+    /// A part of the audio server could not be read, such as one output device on Windows, and
+    /// the apps' streams that were read are unmuted. What that part may still hold: the same
+    /// mute, with the streams read moved to `theirs`, since a mute on one of them from now on is
+    /// the user's. Never when no stream of the apps was read: that is an error.
+    Part(Muted),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeResult {
     /// Each player left to resume plays again.
@@ -193,11 +206,9 @@ pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
     sys::check_muted(muted)
 }
 
-/// Unmutes what `muted` muted, and any new stream of the app that came up muted. Returns how many
-/// streams the app has now: with none, the audio server may still hold the mute for the app's
-/// next stream. On macOS the stream is the share's tap and the mute ends with it, so this is never
-/// 0 there.
-pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
+/// Unmutes what `muted` muted, and any new stream of the app that came up muted. On macOS the
+/// stream is the share's tap and the mute ends with it, so this is never `Whole(0)` there.
+pub fn unmute(muted: &Muted) -> Result<Unmuted, ControlError> {
     sys::unmute(muted)
 }
 

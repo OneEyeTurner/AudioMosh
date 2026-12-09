@@ -39,7 +39,7 @@ use super::mixer::{self, Listing, Mixer};
 use super::smtc::{self, Call};
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
-    ResumeResult, Support, Target,
+    ResumeResult, Support, Target, Unmuted,
 };
 use crate::capture::{self, AppInfo, AppMatch, CaptureTarget, loopback, selected};
 use crate::playing::aumid::Ident;
@@ -386,7 +386,7 @@ pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
     mixer::check(&Audio::default(), muted, std::process::id())
 }
 
-pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
+pub fn unmute(muted: &Muted) -> Result<Unmuted, ControlError> {
     let _com = apartment()?;
     mixer::unmute(&Audio::default(), muted, std::process::id())
 }
@@ -575,7 +575,7 @@ mod tests {
             let mut held = muted.clone();
             assert!(check_muted(&mut held).unwrap(), "no one unmuted it");
             assert!(
-                unmute(&muted).unwrap() >= 1,
+                matches!(unmute(&muted).unwrap(), Unmuted::Whole(n) if n >= 1),
                 "the app still has its session"
             );
             assert!(

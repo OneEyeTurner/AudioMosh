@@ -12,7 +12,7 @@ use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
 };
-use mosh_core::saucer::Saucer;
+use mosh_core::saucer::{Saucer, SaucerLook};
 use mosh_core::temper::{Temperament, Tint};
 use mosh_core::wire::Version;
 use mosh_engine::LooksTable;
@@ -92,6 +92,9 @@ pub struct MemberView {
     /// The saucer the member's alien flies, always whole: its looks' parts, and its alien's own
     /// for each part the looks leave out, or all of them for a member the table does not list.
     pub saucer: Saucer,
+    /// The same saucer with every part, 13 numbers: the looks' saucer look over the #153 saucer
+    /// above, or `SaucerLook::from_old` of it for a member the table does not list.
+    pub saucer_look: SaucerLook,
     /// How the member's laser looks, the default for one that set none. A byte past the app's
     /// options draws as the first.
     pub laser: Laser,
@@ -471,6 +474,10 @@ pub fn room_view(
                     .get(idx)
                     .map(|l| l.saucer(&m.avatar))
                     .unwrap_or_else(|| Saucer::from_alien(&m.avatar)),
+                saucer_look: looks.get(idx).map_or_else(
+                    || SaucerLook::from_old(Saucer::from_alien(&m.avatar)),
+                    |l| l.saucer_look(&m.avatar),
+                ),
                 laser: looks.get(idx).map(Looks::laser).unwrap_or_default(),
             })
             .collect(),
@@ -714,6 +721,51 @@ mod tests {
             );
         }
         assert_ne!(saucer(2), saucer(3));
+    }
+
+    /// The saucer look is the looks' own, read over the #153 saucer, or that saucer's `from_old`
+    /// for a member with no looks or no saucer look.
+    #[test]
+    fn each_member_flies_its_saucer_look_or_its_saucers() {
+        let mut s = RoomState::default();
+        let ids: Vec<MemberIdx> = (0..3u8)
+            .map(|i| {
+                join(
+                    &mut s,
+                    PeerId([i; 32]),
+                    format!("m{i}").as_str().into(),
+                    PeerAddr::default(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let sent = SaucerLook::strict(&[9, 5, 3, 4, 6, 5, 6, 100, 204, 195, 150, 200, 33]).unwrap();
+        let plain = Looks::new(
+            StageMark::Ring,
+            None,
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
+        let looks: LooksTable = [
+            (ids[0], plain.clone().with_saucer_look(&sent)),
+            (ids[1], plain),
+        ]
+        .into();
+        let v = serde_json::to_value(room_view(&s, ids[0], &looks, Version::NEWEST)).unwrap();
+        assert_eq!(
+            v["members"][0]["saucerLook"],
+            serde_json::json!([9, 5, 3, 4, 6, 5, 6, 100, 204, 195, 150, 200, 33])
+        );
+        for i in [1, 2] {
+            let avatar = s.members[&ids[i]].avatar;
+            assert_eq!(
+                v["members"][i]["saucerLook"],
+                serde_json::to_value(SaucerLook::from_old(Saucer::from_alien(&avatar))).unwrap(),
+                "member {i}"
+            );
+            assert_eq!(v["members"][i]["saucerLook"].as_array().unwrap().len(), 13);
+        }
     }
 
     #[test]
@@ -1134,6 +1186,10 @@ mod tests {
             "Not allowed in the current mode."
         );
         assert!(!reject_text(&Reject::UnknownQueueEntry(4)).contains('4'));
+        assert_eq!(
+            reject_text(&Reject::EntryPlaying(4)),
+            "The song that plays stays where it is."
+        );
     }
 
     #[test]

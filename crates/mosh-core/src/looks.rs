@@ -9,7 +9,7 @@
 //! | 0 | stage mark |
 //! | 1-5 | saucer |
 //! | 6-24 | alien parts: a [`Look`] |
-//! | 25-37 | saucer extras |
+//! | 25-37 | saucer look: a [`SaucerLook`] |
 //! | 38-42 | temperament: chatty, excitable, easy, party, sass |
 //! | 43-44 | bubble tint: finish, color |
 //! | 45-46 | laser: type, impact |
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::avatar::Avatar;
 use crate::look::{LOOK_BYTES, Look};
 use crate::mark::StageMark;
-use crate::saucer::Saucer;
+use crate::saucer::{SAUCER_LOOK_BYTES, Saucer, SaucerLook};
 use crate::temper::{Finish, Step, Temperament, Tint, TintColor};
 
 /// The longest looks a peer may send.
@@ -37,6 +37,8 @@ pub const STAGE_MARK_AT: usize = 0;
 pub const SAUCER_AT: usize = 1;
 /// Where the alien's [`LOOK_BYTES`] start.
 pub const ALIEN_AT: usize = 6;
+/// Where the saucer look's [`SAUCER_LOOK_BYTES`] start.
+pub const SAUCER_LOOK_AT: usize = ALIEN_AT + LOOK_BYTES;
 /// Where the temperament's five bytes start.
 pub const TEMPERAMENT_AT: usize = 38;
 /// Where the bubble tint's two bytes start.
@@ -110,6 +112,17 @@ impl Looks {
         self
     }
 
+    /// These looks flying `look`: its bytes in the saucer look's place, which [`Looks::new`]
+    /// leaves `UNSET`.
+    pub fn with_saucer_look(mut self, look: &SaucerLook) -> Looks {
+        let end = SAUCER_LOOK_AT + SAUCER_LOOK_BYTES;
+        if self.0.len() < end {
+            self.0.resize(end, UNSET);
+        }
+        self.0[SAUCER_LOOK_AT..end].copy_from_slice(&look.bytes());
+        self
+    }
+
     /// `None` for more than [`MAX_LOOKS`] bytes.
     pub fn from_bytes(bytes: Vec<u8>) -> Option<Looks> {
         (bytes.len() <= MAX_LOOKS).then_some(Looks(bytes))
@@ -151,6 +164,17 @@ impl Looks {
             *b = self.byte(SAUCER_AT + i);
         }
         Saucer::from_bytes_or(bytes, Saucer::from_alien(avatar))
+    }
+
+    /// The saucer this member flies, with every part: the bytes of the saucer look over
+    /// [`SaucerLook::from_old`] of [`Looks::saucer`], so a part whose byte is missing, `UNSET` or
+    /// unknown is the #153 saucer's. A member on an older build, or one that sends no saucer look,
+    /// flies its #153 saucer.
+    pub fn saucer_look(&self, avatar: &Avatar) -> SaucerLook {
+        let base = SaucerLook::from_old(self.saucer(avatar));
+        let end = self.0.len().min(SAUCER_LOOK_AT + SAUCER_LOOK_BYTES);
+        let bytes = self.0.get(SAUCER_LOOK_AT..end).unwrap_or_default();
+        SaucerLook::parse(bytes, base).unwrap_or(base)
     }
 
     /// The five traits, each in the middle when its byte is missing, `UNSET` or past the last step.
@@ -477,6 +501,97 @@ mod tests {
             let mut want = fallback;
             want[..part].copy_from_slice(&sent[..part]);
             assert_eq!(got, want, "ends after {part} parts");
+        }
+    }
+
+    #[test]
+    fn a_saucer_look_takes_bytes_25_to_37_and_nothing_else() {
+        let (t, tint) = some();
+        let plain = Looks::new(StageMark::Moon, Some(flown()), t, tint, LASER);
+        let look = SaucerLook::from_old(Saucer::from_alien(&Avatar::random([9; 8])));
+        let worn = plain.clone().with_saucer_look(&look);
+        let (bytes, before) = (worn.as_bytes(), plain.as_bytes());
+        assert_eq!(SAUCER_LOOK_AT, 25);
+        assert_eq!(bytes.len(), before.len());
+        assert_eq!(
+            &bytes[SAUCER_LOOK_AT..SAUCER_LOOK_AT + SAUCER_LOOK_BYTES],
+            &look.bytes()
+        );
+        assert_eq!(&bytes[..SAUCER_LOOK_AT], &before[..SAUCER_LOOK_AT]);
+        assert_eq!(&bytes[TEMPERAMENT_AT..], &before[TEMPERAMENT_AT..]);
+        assert_eq!(worn.saucer_look(&Avatar::default()), look);
+        let short = Looks::default().with_saucer_look(&look);
+        assert_eq!(short.as_bytes().len(), SAUCER_LOOK_AT + SAUCER_LOOK_BYTES);
+        assert!(
+            short.as_bytes()[..SAUCER_LOOK_AT]
+                .iter()
+                .all(|&b| b == UNSET)
+        );
+    }
+
+    /// An older build's looks hold no saucer look, `UNSET` or nothing at all, and fly the #153
+    /// saucer they carry, or the alien's.
+    #[test]
+    fn looks_with_no_saucer_look_fly_the_old_saucer() {
+        let alien = Avatar::default();
+        let (t, tint) = some();
+        let mut cases = vec![
+            Looks::new(StageMark::Moon, Some(flown()), t, tint, LASER),
+            Looks::new(StageMark::Moon, None, t, tint, LASER),
+            Looks::default(),
+        ];
+        let mut cut = Looks::new(StageMark::Moon, Some(flown()), t, tint, LASER).0;
+        cut.truncate(SAUCER_LOOK_AT);
+        cases.push(Looks(cut.clone()));
+        cut.truncate(SAUCER_LOOK_AT - 10);
+        cases.push(Looks(cut));
+        for looks in cases {
+            assert_eq!(
+                looks.saucer_look(&alien),
+                SaucerLook::from_old(looks.saucer(&alien)),
+                "{looks:?}"
+            );
+        }
+        let with = Looks::new(StageMark::Moon, Some(flown()), t, tint, LASER);
+        assert_eq!(
+            with.saucer_look(&alien),
+            SaucerLook::from_old(flown()),
+            "the saucer from bytes 1 to 5"
+        );
+    }
+
+    /// A saucer look is read over the #153 saucer, a part at a time.
+    #[test]
+    fn a_saucer_look_falls_back_part_by_part() {
+        let alien = Avatar::default();
+        let base = SaucerLook::from_old(flown()).bytes();
+        let sent = SaucerLook::from_old(Saucer::from_alien(&Avatar::random([9; 8]))).bytes();
+        let all = || {
+            let mut bytes = vec![UNSET; SAUCER_LOOK_AT];
+            bytes[SAUCER_AT..SAUCER_AT + Saucer::BYTES].copy_from_slice(&flown().to_bytes());
+            bytes.extend_from_slice(&sent);
+            bytes
+        };
+        assert_eq!(Looks(all()).saucer_look(&alien).bytes(), sent);
+        for part in 0..SAUCER_LOOK_BYTES {
+            for bad in [UNSET, 240] {
+                let mut bytes = all();
+                bytes[SAUCER_LOOK_AT + part] = bad;
+                let mut want = sent;
+                want[part] = base[part];
+                let got = Looks(bytes).saucer_look(&alien).bytes();
+                assert_eq!(got, want, "part {part} byte {bad}");
+            }
+            // Looks that end inside the saucer look.
+            let mut bytes = all();
+            bytes.truncate(SAUCER_LOOK_AT + part);
+            let mut want = base;
+            want[..part].copy_from_slice(&sent[..part]);
+            assert_eq!(
+                Looks(bytes).saucer_look(&alien).bytes(),
+                want,
+                "ends at {part}"
+            );
         }
     }
 

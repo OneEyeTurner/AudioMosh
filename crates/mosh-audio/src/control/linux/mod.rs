@@ -17,7 +17,7 @@ use super::mixer;
 use super::players::{self, PlayerInfo, Procs};
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
-    ResumeResult, Support, Target,
+    ResumeResult, Support, Target, Unmuted,
 };
 use mpris::{Bus, ZBus};
 use mute::Pw;
@@ -176,7 +176,7 @@ pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
     mixer::check(&Pw, muted, std::process::id())
 }
 
-pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
+pub fn unmute(muted: &Muted) -> Result<Unmuted, ControlError> {
     mixer::unmute(&Pw, muted, std::process::id())
 }
 

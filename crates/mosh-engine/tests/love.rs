@@ -13,7 +13,7 @@ use mosh_core::love::{Play, song_digest};
 use mosh_core::playing::Playing;
 use mosh_core::room::{Intent, Mode, ModeKind, SourceInfo, SourceKind};
 use mosh_core::wire::GuestMsg;
-use mosh_engine::{Room, RoomEvent};
+use mosh_engine::Room;
 
 /// A song change waits at most 2 s, plus a host tick and the loopback.
 const LANDS: Duration = Duration::from_secs(4);
@@ -27,22 +27,6 @@ fn song(title: &str) -> Playing {
         art: None,
         paused: false,
     }
-}
-
-/// The next love toast this room shows, skipping other events, or None within `wait`.
-async fn loved(room: &Room, wait: Duration) -> Option<(String, String)> {
-    tokio::time::timeout(wait, async {
-        loop {
-            match room.next_event().await {
-                Some(RoomEvent::Loved { name, title }) => return Some((name, title)),
-                Some(_) => continue,
-                None => return None,
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 fn toast(name: &str, title: &str) -> Option<(String, String)> {
@@ -340,4 +324,52 @@ async fn a_new_host_sets_each_flag_again_from_the_members_word() {
     // A word taken back after the hand-off clears the flag.
     assert!(bo.love_current(None));
     wait_state(&ann, move |s| !fan(s, b) && fan(s, a)).await;
+}
+
+/// In Open mode a member's queue takes the stage before its owner publishes the queue source. A
+/// flag for its track waits for the publish, comes on then from the member's word alone, and
+/// clears when the queue runs out and the stage falls free.
+#[tokio::test]
+async fn a_flag_for_a_personal_queue_waits_for_its_publish_and_clears_when_it_runs_out() {
+    let (host, ticket) = host().await;
+    let ann = guest(&ticket, "ann").await;
+    let bo = guest(&ticket, "bo").await;
+    let (a, b) = (ann.me(), bo.me());
+    // A bare room has no queue task, so nothing publishes the queue source until the test does.
+    ann.intent(Intent::Enqueue {
+        title: "Queued Song".into(),
+        duration_ms: Some(60_000),
+    });
+    let s = wait_state(&bo, |s| s.has_queued(a)).await;
+    let entry = s.queue.iter().find(|e| e.owner == a).unwrap();
+    let (id, played) = (entry.id, entry.played);
+    let queue = key(a, SourceId::QUEUE.0);
+    ann.intent(Intent::TakeStage(queue));
+    wait_state(&host, |s| s.first_seat() == Some(queue)).await;
+    wait_state(&bo, |s| s.first_seat() == Some(queue)).await;
+
+    assert!(bo.love_current(Some(Play::Queued { entry: id })));
+    tokio::time::sleep(QUIET).await;
+    assert!(
+        !fan(&host.state().borrow(), b),
+        "no flag before the publish"
+    );
+    ann.intent(Intent::Publish(
+        SourceId::QUEUE,
+        SourceInfo {
+            label: "queue".into(),
+            kind: SourceKind::File,
+            remote: Default::default(),
+        },
+    ));
+    for room in [&host, &ann, &bo] {
+        wait_state(room, |s| fan(s, b)).await;
+    }
+    ann.intent(Intent::TrackEnded { id, play: played });
+    for room in [&host, &ann, &bo] {
+        wait_state(room, |s| {
+            s.queue.is_empty() && s.first_seat().is_none() && !fan(s, b)
+        })
+        .await;
+    }
 }

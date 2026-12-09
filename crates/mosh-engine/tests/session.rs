@@ -622,10 +622,6 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
     hold(&mut heard, Instant::now()).await;
-    // The WAV's writer renders each block once its time has passed, and stops without catching up.
-    // A sleep that wakes late leaves it behind by as much (on macOS CI, 2026-12-09, the recording
-    // ended tens of ms before the last window did), so the session records on past that window.
-    tokio::time::sleep(SETTLE).await;
     guest.close().await;
     host.close().await;
     let closed = Instant::now();

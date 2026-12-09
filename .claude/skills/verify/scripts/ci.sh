@@ -96,7 +96,7 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L, M, N, P, R and S run the app and are recorded, but their moments are their
+# GIF in CLIPS. H, K, L, M, N, P, R, S and U run the app and are recorded, but their moments are their
 # SHOTS, so they have no room screenshot (-) either. M's WAV is the app's recording cut at the
 # hand-over.
 JOURNEYS=(
@@ -107,19 +107,20 @@ JOURNEYS=(
   "E 0 - - mosh shares a tone app while its own volume goes 1.0, 0.5, 0.1, muted and back, mosh join records it"
   "F 0 - - mosh shares mpv and lets the room press, mosh join presses Next and mpv moves to its second track"
   "G 0 - - mosh hosts a beat from its queue, the app joins and its stage bars follow it"
-  "H 0 - - in Open mode the app puts mosh join's queue of two tones on stage, then takes the free stage from the spotlight toast"
+  "H 0 - - in Open mode the app moves its own queued songs by keyboard and by drag, then puts mosh join's queue of two tones on stage and takes the free stage from the spotlight toast"
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
   "M 330 m-heard.wav - the app hands the room to a mosh peer from its host menu and stays in it as a guest, and the 330 Hz it hears after the hand-over is the peer's tone"
-  "N 0 - - the app picks Party hat as its on-stage mark, draws a mosh guest's moon while its share is on stage, holds it still under reduced motion, and draws the ring on a 0.4.0 guest"
+  "N 0 - - the app picks Party hat as its on-stage mark and sees it at three sizes, draws a mosh guest's moon while its share is on stage and on the turn line, holds it still under reduced motion, and draws the ring on a 0.4.0 guest"
   "O 0 - o-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
   "P 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
   "Q 0 - q-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
   "R 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, Your level at 50% changes only what the app hears, cy's seat leaves, dee's queue and the app's queue join with a heart and bars on each seat, and Everyone here badges the stage"
   "S 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
-  "T 0 - t-swarm the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
+  "T 0 - t-swarm the app picks its saucer, then 16 different saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion, the room as 0.4.1-dev.124 draws it and a 0.4.0 guest"
+  "U 0 - u-room the app makes a saucer on the maker's Saucer tab, keeps a part on Randomize, saves the look and wears it back, and a guest sees it fly"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -147,6 +148,7 @@ SHOTS=(
   "B b-rule a guest's mode chip, opened: the room's rule in one sentence, and that the host sets the mode"
   "B b-visual the stage card of a new install while mosh host plays 440 Hz: Halo + Ribbons, the default look"
   "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
+  "C c-move the queue dropdown after the host moved the guest's song above its own next one, with the grip on every song but the one that plays, and the refusal of a move of that song"
   "C c-progress the stage card at rest: the line above the stage bar shows how far the queued track has played, and the time left"
   "C c-laser the Loop press: the app's alien fires its laser at the loop button, and the soot it leaves fades"
   "C c-seat Multi: bo takes its seat again, and bo's laser hits that seat, not the whole stage"
@@ -185,6 +187,7 @@ SHOTS=(
   "G g-quiet the beat hushed: an alien says Quiet in a bubble over its saucer"
   "G g-loud the beat back at full volume: a second alien says Loud"
   "G g-chart each bar's height against its band of the input the app recorded, with Pearson r"
+  "H h-move the app's own fold of three songs, the third picked up by its grip and moved to the top with the arrow keys: the list shows the new order, outlined, before the song is put down"
   "H h-pick Open mode: the guest's queue row has a stage button, Put guest's queue on stage, which the app presses next"
   "H h-turn the app put the guest's queue on stage and the guest's app started it: its track on the guest's card, and the app's queue panel lists only its own tracks"
   "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
@@ -209,10 +212,13 @@ SHOTS=(
   "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
   "M m-after the app as a guest after the hand-over: Everyone here names the guest as host and the app Next host, no Copy invite link, the mode chip only shows the mode, and the toast says so"
   "N n-picker Settings, Profile: When you're on stage, 15 marks in four groups on your own alien, Party hat picked"
+  "N n-seen Settings, Profile: above the cards, Party hat at the three sizes friends see it: Ready to play, the turn line and the owner line"
   "N n-room the guest's tone on stage, every popover closed: its alien wears its Little moon in Ready to play and on the stage card's owner line"
-  "N n-crew the same with Everyone here open: the guest's card wears the moon too, the app's own alien nothing"
-  "N n-still the same with Motion set to Reduced: the moon holds its still pose"
-  "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring"
+  "N n-crew the same with Everyone here open: the guest's card wears the moon too, the app's own alien nothing (sky and bubbles hidden for the shot)"
+  "N n-turn round robin, the guest's turn on stage: the turn line's Now pill wears its Little moon too (sky and bubbles hidden for the shot)"
+  "N n-turn-line the turn line close up: the Now pill's alien wears the guest's Little moon, the Next pill's alien none (sky and bubbles hidden for the shot)"
+  "N n-still the same with Motion set to Reduced: the moon holds its still pose on the row, the turn line and the owner line (sky and bubbles hidden for the shot)"
+  "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring (sky and bubbles hidden for the shot)"
   "O o-settings Settings, Profile: your alien's temperament, with Tweak temperament"
   "O o-sheet the temperament sheet over Settings after the Hype preset"
   "O o-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
@@ -238,16 +244,23 @@ SHOTS=(
   "S s-reset cy left mid-song, emptying the saved sequence of cy alone as the round rolled: the chip reads ABAB, and the host's toast says why"
   "S s-share bo's queue is empty, so its share plays its turn: the stage card says a share with no song counts one every 4 min"
   "S s-away bo's connection dropped: its row says Away, and the stage card says the first member in the sequence to share or queue starts a turn"
-  "T t-maker Settings, Profile: Your saucer, a ringed cherry saucer with rainbow lights picked"
+  "T t-maker Settings, Profile, the Saucer tab: a ringed hull, the cherry paint and the rainbow lights picked"
+  "T t-room-16 sixteen different saucers over the room in the wave, each with its name tag: every hull, dome, rim, light style, trail, pattern and decal worn at least once"
+  "T t-marked dj, on stage, wears its party hat on its rider in a jelly saucer with the cage dome, spikes, a pattern, a decal and a bolts trail, enlarged"
+  "T t-old-view the same room as 0.4.1-dev.124 draws it, from bytes 1 to 5: no trails, and only the four hulls of the first saucers"
   "T t-react rex, the 16th member, pops a headbang: its alien bangs its head in its saucer, horns up"
   "T t-mosh the swarm forced to the mosh pit: saucers rush each other with speed lines and bounce off"
   "T t-move dj, on stage in its party hat, plays Cow Lift: its saucer beams up a cow, and the hat, a head mark, stays on"
-  "T t-still Motion set to Reduced: all 16 saucers parked apart, still, each alien in its dome"
+  "T t-still Motion set to Reduced: all 16 saucers parked apart, still, each alien in its dome and each trail with its saucer"
   "T t-still-focus Motion set to Reduced: a test button focused under a parked saucer's name tag, clear of its middle, and the saucer dims to 0.12"
   "T t-seat-flight dj's alien pinned in flight, its hull tilted: a magenta dot at the alien's centre, a green square around its seat"
   "T t-seat-out dj's rider put out as at work in a menu: the dome is empty, and neither its alien nor the party hat shows"
   "T t-seat-move dj's alien pinned during Cow Lift: a magenta dot at the alien's centre, a green square around its seat"
   "T t-seat-rest dj's alien pinned with its saucer parked: a magenta dot at the alien's centre, a green square around its seat"
+  "U u-saucer-tab Settings, Profile, the maker's Saucer tab: the saucer in the preview and in the sky, the saved looks and the hull's tiles"
+  "U u-parts the wall of parts: the tiles and colors of the hull, dome, rim, lights, trail, pattern and decal, each part's panel side by side"
+  "U u-marked dj, on stage, wears its moon on its rider in the same kind of saucer, enlarged"
+  "U u-saved-look saved look 1 worn, named with 13 emoji: its saucer, a teacup with a comet trail, in the maker's preview"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -282,6 +295,25 @@ CLIPS=(
 add() { [ -s "$P/$1" ] && files=$(jq -c --arg f "$1" --arg c "$2" '. + [[$f, $c]]' <<<"$files"); }
 # num <key>: a number from tone.py's line, such as freq=523.00.
 num() { sed -nE "s/.*(^| )$1=([0-9.]+).*/\2/p" <<<"$tone"; }
+
+. "$HERE/journeys.sh"
+# folders: adds each folder journey (journeys/README.md) to JOURNEYS, SHOTS and CLIPS, in the formats above.
+folders() {
+  local name what hz wav kind a b c
+  while IFS= read -r name; do
+    what= hz=0 wav=-
+    while IFS=$'\t' read -r kind a b c; do
+      case $kind in
+        what) what=$a ;;
+        tone) hz=$a wav=$b ;;
+        shot) SHOTS+=("$name $a $b") ;;
+        clip) CLIPS+=("$name $a $b $c") ;;
+      esac
+    done < <(gallery_lines "$name" 2>/dev/null)
+    [ -z "$what" ] || JOURNEYS+=("$name $hz $wav - $what")
+  done < <(journey_names 2>/dev/null)
+}
+folders
 
 gallery() {
   rm -r -f -- "$P"; mkdir -p "$P"
@@ -335,6 +367,10 @@ gallery() {
     # A journey passes when it ran and none of its checks failed.
     pass=false
     grep -q "^--- $id:" "$OUT/report.txt" && ! grep -qE "^FAIL ($id |screenshot $j-)" "$OUT/report.txt" && pass=true
+    if in_folder "$id"; then
+      pass=false
+      grep -qx "$id"$'\t'0 "$OUT/journeys.tsv" 2>/dev/null && pass=true
+    fi
     jq -nc --arg id "$id" --arg what "$what" --argjson pass "$pass" --argjson hz "$hz" \
       --arg freq "$(num freq)" --arg rms "$(num min_rms_1s)" --arg purity "$(num purity)" --argjson files "$files" \
       '{id: $id, what: $what, pass: $pass, hz: $hz,

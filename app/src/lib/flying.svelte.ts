@@ -27,6 +27,8 @@ class SkyState {
   /** The performer and crew of the showpiece playing now. */
   showing = $state<ReadonlySet<number>>(new Set());
   pattern = $state(PATTERNS[0].id);
+  /** The end-to-end script's view of a build before the saucer look: every saucer draws from bytes 1 to 5 alone (`mosh-e2e:old-saucers`). */
+  old = $state(false);
   plays = (member: number): boolean => this.showing.has(member);
 }
 export const sky = new SkyState();
@@ -167,11 +169,16 @@ export class Flight {
         const d = (e as CustomEvent<{ member: number; move: string }>).detail;
         if (d && typeof d.member === "number" && typeof d.move === "string") this.playNow(d.member, d.move);
       };
+      const old = (e: Event) => {
+        sky.old = (e as CustomEvent<unknown>).detail === true;
+      };
       window.addEventListener("mosh-e2e:swarm", swarm);
       window.addEventListener("mosh-e2e:move", play);
+      window.addEventListener("mosh-e2e:old-saucers", old);
       this.#off.push(() => {
         window.removeEventListener("mosh-e2e:swarm", swarm);
         window.removeEventListener("mosh-e2e:move", play);
+        window.removeEventListener("mosh-e2e:old-saucers", old);
       });
     }
   }
@@ -182,6 +189,7 @@ export class Flight {
     this.#off = [];
     for (const idx of this.#rigs.keys()) boxes.delete(idx);
     sky.showing = new Set();
+    sky.old = false;
   }
 
   #room(): HTMLElement | null {

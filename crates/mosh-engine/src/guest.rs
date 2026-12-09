@@ -27,6 +27,7 @@ use crate::host::{
     CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
     CLOSE_UNKNOWN_INVITE,
 };
+use crate::looks;
 use crate::room::{Press, Shared};
 use crate::{
     AtWork, AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, turns_clock_ms,
@@ -340,6 +341,9 @@ impl Task<'_> {
             version,
             ..
         } = c;
+        // The looks carried over from the last host, by key, and this host's last table.
+        let mut carried = looks::carry(&state_tx.borrow(), &looks_tx.borrow());
+        let mut hosted = LooksTable::new();
         // The host forgets a menu nobody restates. The first restate comes a period after the
         // one the driver queued with the link.
         let every = Duration::from_millis(RESTATE_MS);
@@ -410,6 +414,10 @@ impl Task<'_> {
                             shown.retain(|k, _| s.is_published(*k));
                             shown.len() != before
                         });
+                        // A carried entry goes with its member, which no table of this host says.
+                        if !carried.is_empty() {
+                            show_looks(looks_tx, looks::shown(&s, &hosted, &mut carried));
+                        }
                         if let Some((from, old_host)) = moved {
                             // Closing tells the old host that the hand-off was read.
                             conn.close(0u32.into(), b"moved");
@@ -435,14 +443,12 @@ impl Task<'_> {
                         let said = Said { id, from, say: Say::Typed(words) };
                         let _ = bubbles_tx.send(Bubble { said, feeling });
                     }
-                    // The whole table: what the host shows replaces what this member showed.
+                    // The whole table: what the host shows replaces what this member showed, but for
+                    // the looks carried over for a member it does not list yet.
                     Ok(Some(HostMsg::Looks(table))) => {
-                        let table: LooksTable = table.into_iter().collect();
-                        looks_tx.send_if_modified(|shown| {
-                            let changed = *shown != table;
-                            *shown = table;
-                            changed
-                        });
+                        hosted = table.into_iter().collect();
+                        let table = looks::shown(&state_tx.borrow(), &hosted, &mut carried);
+                        show_looks(looks_tx, table);
                     }
                     // A target this build does not know is a newer host's: skipped.
                     Ok(Some(HostMsg::Shot { from, aim })) => {
@@ -533,6 +539,15 @@ fn show_progress(
         }
         Some(_) => false,
         None => m.remove(&key).is_some(),
+    });
+}
+
+/// Shows `table` when it differs from the table shown.
+pub(crate) fn show_looks(shown: &watch::Sender<LooksTable>, table: LooksTable) {
+    shown.send_if_modified(|shown| {
+        let changed = *shown != table;
+        *shown = table;
+        changed
     });
 }
 
