@@ -1,6 +1,6 @@
 # Source cards: the layout and the rule changes behind the owner's calls
 
-`index.html` is the prototype. This file writes up the layout the owner asked for on 2026-12-08 and the one room rule it needs, moving a song, so the build can follow. The rule changes `mosh-core` and rides one protocol step, `audiomosh/21`, which #144 claimed and shares with #151.
+`index.html` is the prototype. This file writes up the layout the owner asked for on 2026-12-08 and the two room rules it needs, so the build can follow. Playing a friend's queue in Open mode is built in this PR and changes no wire format. Moving a song changes `mosh-core` and rides one protocol step, `audiomosh/21`, which #144 claimed and shares with #151.
 
 ## The layout
 
@@ -14,7 +14,9 @@ The owner's edits of 2026-12-08, as the prototype draws them:
   - a queue's song count and total length, and its next two songs inline;
   - the mode's mark: the voters and their bar, the turn number, the place in the queue, or the seat;
   - the state: On stage, Next, Live or Paused;
-  - the buttons, pinned right: take, vote or join, and a queue's chevron.
+  - the buttons, in two fixed columns: play (take, vote or join), then a queue's chevron.
+
+  Round 4, the owner: "I don't like this order for it looks a bit awkward in sequence." So the play button always sits in its own column and the chevron in the next, and a row with no chevron keeps that column empty. Every play button, every chevron and every state chip lines up down the list, at every width. Multi's labels need a wider play column (120 px) for "Stage full", and Elected's needs 94 px below 720 px for the count beside the button.
 
   A row needs no fold for its basics. Round 3, the owner: "its not showing the 4 tracks below the fold. There is no fold for my own queue". So every queue with two or more songs has a chevron, your own included, and the open fold lists every song in order: its place, title and length, with the first marked "up first" or "playing". Closed, the row keeps its inline "Then …" preview. The place is the song's turn in the room's queue in Queue mode, and its place in its owner's queue otherwise.
 
@@ -40,6 +42,18 @@ The owner asked for turns that end with the song, for swap patterns such as ABAB
 - #154 owns the whole sub-row under Round robin in the open mode chip: the order (ABAB, ABBA, Shuffle), "Turn ends after" Songs or Time, a letter preview, "Applies from the next turn", and Pass for the host. The collapsed chip names the order and the turn: "Round robin · ABBA · 2 songs", or "Round robin · ABAB · 30 s" for Time turns. The sub-row is 272 px tall, so the open menu ends at 661 px in an 800 px window; below that height the menu scrolls inside its own `max-height`. Below 1000 px it drops the turn length, and below 720 px it shows the mode's name only; screen readers always hear the whole text.
 
 The prototype fakes one order to show where these sit.
+
+## Playing a friend's queue
+
+Round 4, the owner: "why are the other playlists not able to be played on open?" Before this PR, `TakeStage` of another member's queue got `NotYours`. Now every queue row in Open mode has a play button, named "Put Cy's queue on stage" on a friend's and "Take the stage with your queue" on your own.
+
+- **The rule.** In Open mode any member may `TakeStage` any member's queue while it has songs and its owner is here. An empty queue, or one whose owner is away, gets `UnknownStream`. The button is off for an away owner, titled "Cy is away".
+- **Who starts it.** The owner's app, as when the owner takes the stage with their own queue: its queue task plays the owner's first song whenever the stage is the owner's queue, whoever put it there. 0.4.0 does the same, so a 0.4.0 owner's queue starts too. The row and the stage say "Starting…" until the owner's app publishes the queue source.
+- **When it does not start.** The host gives the owner's app 5 s (`START_WAIT_MS`). The host keeps the wait beside the room state, on its own clock, and never sends it. When it runs out, the stage goes back to what held it before the pick while that is still live, and a stage that was free to claim stays free. The member who picked gets the toast "That queue could not start." (`Rejected(UnknownStream)` for the queue). Going back beats moving to the lowest live share: the room hears what it heard before the pick.
+- **No wire change.** The room state keeps its shape and no message changes, so 0.4.0 peers stay in the room. A 0.4.0 host still answers `NotYours`, which the picker sees as a toast.
+- **Elected and round robin are separate.** Elected's open question below, and #154's rules for turns, do not change.
+
+The prototype shows it: pick Cy's or Fen's queue in Open mode. `?nostart=2&startwait=1` makes Cy's app miss the start, and `?away=2` marks Cy away.
 
 ## Moving a song
 
@@ -78,4 +92,4 @@ The wire gains a new `Intent` variant and a new `Reject` variant. Both are parse
 
 ## Open for the owner
 
-Queues in Elected: may a queue with songs win the vote and play its owner's songs, as in Open? The owner has not said. The prototype's "Can win" shows it. It would be a third rule change, under the same step if it lands in time.
+Queues in Elected: may a queue with songs win the vote and play its owner's songs, as in Open? The owner has not said. The prototype's "Can win" shows it. It would be a third rule change, under the `/21` step if it lands in time.

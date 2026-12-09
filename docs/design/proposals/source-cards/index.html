@@ -10,7 +10,8 @@
   made up. The tokens and base styles are copied from app/src/app.css on main (0.4.0).
   URL parameters set the state, for screenshots: ?mode=elected&n=8&me=0&fill=1&motion=full
   &theme=dark&w=1100&notes=0&rig=0&free=1&qopen=1&qcand=1&rrstage=2:queue&overtime=1
-  &rrleft=24&strip=1&unfold=2:queue&modepop=1&aupop=1&crew=1&share=0&explain=1
+  &rrleft=24&strip=1&unfold=2:queue&modepop=1&aupop=1&crew=1&share=0&explain=1&away=2&nostart=2
+  &startwait=5
 -->
 <style>
 @property --mood-1 { syntax: "<color>"; inherits: true; initial-value: #8b5cf6; }
@@ -238,7 +239,10 @@ body.shot .frame { border: 0; border-radius: 0; }
 /* One source per row. The columns are fixed, so the rows line up like a table. */
 .rows { display: flex; flex-direction: column; gap: 6px; }
 .src { position: relative; display: grid; align-items: center; column-gap: 14px; row-gap: 6px; padding: 8px 10px 8px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid transparent; min-width: 0;
-  grid-template-columns: 150px minmax(0, 1.3fr) minmax(0, 1fr) 132px 124px 104px; grid-template-areas: "who song more flair state acts"; }
+  grid-template-columns: 150px minmax(0, 1.3fr) minmax(0, 1fr) 132px 136px var(--acts); grid-template-areas: "who song more flair state acts"; }
+/* The action column: the play button's column, then the chevron's. Multi's labels need more. */
+.rows { --acts: 104px; }
+.rows[data-mode="multi"] { --acts: 120px; }
 .src > * { min-width: 0; }
 .c-who { grid-area: who; display: flex; align-items: center; gap: 9px; }
 .c-who > .alien { flex: none; }
@@ -254,15 +258,23 @@ body.shot .frame { border: 0; border-radius: 0; }
 .c-flair .place { font-size: 16px; font-weight: 700; color: var(--text); }
 .on-stage .c-flair .fl, .next .c-flair .fl { color: var(--accent-text); font-weight: 600; }
 .c-state { grid-area: state; }
-.c-acts { grid-area: acts; display: inline-flex; align-items: center; justify-content: flex-end; gap: 2px; }
+/* The play button and the chevron each keep a column of their own, empty or not, so every row's
+   buttons line up. */
+.c-acts { grid-area: acts; display: grid; grid-template-columns: minmax(0, 1fr) 34px; column-gap: 2px; align-items: center; }
+.a-play { display: inline-flex; align-items: center; justify-content: flex-end; gap: 2px; min-width: 0; }
+.a-fold { display: inline-grid; width: 34px; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 8px 30px rgba(0,0,0,.35); font-size: 13px; }
 .c-foot { grid-column: 1 / -1; }
 @container room (max-width: 999px) {
-  .src { column-gap: 10px; grid-template-columns: 128px minmax(0, 1.4fr) minmax(0, .8fr) 104px 112px 100px; }
-  .c-more .then { display: none; }
+  .src { column-gap: 10px; grid-template-columns: 128px minmax(0, 1.4fr) minmax(0, .8fr) 104px 112px var(--acts); }
+  .rows { --acts: 100px; }
+  .c-more .then, .chip .later { display: none; }
 }
 /* Narrow: two lines, the buttons on the right of both. */
 @container room (max-width: 719px) {
-  .src { grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) auto auto; grid-template-areas: "who flair state acts" "song more more acts"; padding: 8px 10px; }
+  .src { grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) 82px var(--acts); grid-template-areas: "who flair state acts" "song more more acts"; padding: 8px 10px; }
+  .rows { --acts: 70px; }
+  .rows[data-mode="elected"] { --acts: 94px; }
   .c-who { gap: 7px; } .c-who > .alien { width: 20px; height: 20px; }
   .c-who .lines { flex-direction: row; align-items: baseline; gap: 6px; }
   .c-who .name { flex: none; max-width: 60%; }
@@ -472,6 +484,7 @@ body.shot .frame { border: 0; border-radius: 0; }
   <aside class="notes" id="notes" aria-label="Design notes"></aside>
 </div>
 <p class="sr-only" aria-live="polite" id="announce"></p>
+<div id="toasts"></div>
 <script>
 "use strict";
 // ---------- Icons (app/src/lib/Icon.svelte) ----------
@@ -597,6 +610,8 @@ const LIVE = {
   7: { label: "mpv", kind: "apps", song: { title: "Low Tide", artist: "Marrow & Moth", seed: 4, paused: true } },
 };
 const AWAY = new Set([6]);
+// How long the host waits for a queue's owner to start it, as START_WAIT_MS in mosh-core.
+const START_WAIT = 5000;
 const QUEUE0 = [
   { id: 1, owner: 2, title: "Velvet Comet", dur: 221000 },
   { id: 2, owner: 0, title: "Tidepool Radio", dur: 192000 },
@@ -657,7 +672,13 @@ const S = {
   pop: q.get("modepop") === "1" ? "mode" : q.get("aupop") === "1" ? "audio" : q.get("crew") === "1" ? "crew" : null,
   explain: q.get("explain") === "1", explained: false,
   handoff: "pause", showPlaying: true,
+  // A friend's queue someone put on stage, until its owner's app starts it.
+  starting: null, toast: null,
 };
+for (const m of (q.get("away") || "").split(",").filter(Boolean)) AWAY.add(+m);
+// Members whose app does not start its queue, so the host's wait runs out.
+const NOSTART = new Set((q.get("nostart") || "").split(",").filter(Boolean).map(Number));
+const startWait = +(q.get("startwait") || START_WAIT / 1000) * 1000;
 if (q.get("share") === "0") delete LIVE[S.me];
 const has = (m) => m >= 0 && m < S.n;
 const keq = (a, b) => !!a && !!b && a.m === b.m && a.s === b.s;
@@ -802,7 +823,7 @@ function render() {
   document.getElementById("frame").style.setProperty("--w", S.w + "px");
   document.getElementById("rig").hidden = !S.rig;
   document.getElementById("notes").hidden = !S.notes;
-  renderRig(); renderHeader(); renderStage(); renderQueue(); renderReady(); renderNotes();
+  renderRig(); renderHeader(); renderStage(); renderQueue(); renderReady(); renderNotes(); renderToasts();
   document.getElementById("announce").textContent = S.announce;
   if (focusK) document.querySelector(`[data-k="${CSS.escape(focusK)}"]`)?.focus();
   tickRR();
@@ -931,7 +952,7 @@ function renderStage() {
     body = `<div class="row"><div class="sart" id="stage-art">${art}</div><div class="swho"><p class="stitle trunc" id="stage-title-text"><bdi>${esc(song?.title ?? L.label)}</bdi></p><p class="sowner muted">${icon(L.kind, 14)}<span class="trunc">${song ? `<bdi>${esc(song.artist)}</bdi> · ` : ""}${alien(M[k.m].av, 16)} <bdi>${esc(nameOf(k.m))}</bdi>${k.m === S.me ? " (you)" : ""}</span></p><div class="sbars" aria-hidden="true">${"<i></i>".repeat(14)}</div></div><span class="state">${song?.paused ? `<span class="chip chip-paused">Paused</span>` : `<i class="dot live"></i>Playing`}</span></div>`;
   } else {
     const e = S.mode === "queue" ? S.queue[0] : queueOf(k.m)[0];
-    body = `<div class="row"><div class="sart" id="stage-art">${qtile(k.m, 112)}</div><div class="swho"><p class="stitle trunc" id="stage-title-text"><bdi>${esc(e.title)}</bdi></p><p class="sowner muted">${icon("file", 14)}${alien(M[k.m].av, 16)} <bdi>${esc(nameOf(k.m))}</bdi>${k.m === S.me ? " (you)" : ""}</p><div class="sbars" aria-hidden="true">${"<i></i>".repeat(14)}</div></div><span class="state"><i class="dot live"></i>Playing</span></div>`;
+    body = `<div class="row"><div class="sart" id="stage-art">${qtile(k.m, 112)}</div><div class="swho"><p class="stitle trunc" id="stage-title-text"><bdi>${esc(e.title)}</bdi></p><p class="sowner muted">${icon("file", 14)}${alien(M[k.m].av, 16)} <bdi>${esc(nameOf(k.m))}</bdi>${k.m === S.me ? " (you)" : ""}</p><div class="sbars" aria-hidden="true">${"<i></i>".repeat(14)}</div></div><span class="state">${keq(S.starting?.k, k) ? `<span class="muted">Starting…</span>` : `<i class="dot live"></i>Playing`}</span></div>`;
   }
   const seats = S.mode === "multi" ? `<span class="chip">Multi · ${S.seats.length} of 4</span>` : "";
   const more = S.mode === "multi" && S.seats.length > 1 ? `<p class="note">Also on stage: ${listNames(S.seats.slice(1).map(describe))}.</p>` : "";
@@ -1031,9 +1052,12 @@ const what = (k) => k.s === "queue" ? (k.m === S.me ? "your queue" : `${nameOf(k
 /** The mode's one button on a card or a puck: take, vote, or join. */
 function actionFor(k, sfx = "") {
   const mine = k.m === S.me, on = onStage(k), isQ = k.s === "queue";
-  if (S.mode === "open" && (!isQ || mine)) {
-    const name = isQ ? "Take the stage with your queue" : `Put ${LIVE[k.m].label} on stage`;
-    return `<button class="take" data-k="take:${kid(k)}${sfx}" data-act="take:${kid(k)}" aria-label="${esc(on ? `${isQ ? "Your queue" : LIVE[k.m].label} is on stage` : name)}" title="${on ? "On stage" : "Put on stage"}" ${on ? "disabled" : ""}>${icon("stage", sfx === ":p" ? 13 : 15)}</button>`;
+  if (S.mode === "open") {
+    // Anyone puts any queue with songs on stage, while its owner is here to start it.
+    const away = isQ && AWAY.has(k.m);
+    const what = !isQ ? LIVE[k.m].label : mine ? "Your queue" : `${nameOf(k.m)}'s queue`;
+    const name = on ? `${what} is on stage` : isQ && mine ? "Take the stage with your queue" : `Put ${!isQ ? what : `${nameOf(k.m)}'s queue`} on stage`;
+    return `<button class="take" data-k="take:${kid(k)}${sfx}" data-act="take:${kid(k)}" aria-label="${esc(name)}" title="${away ? `${esc(nameOf(k.m))} is away` : on ? "On stage" : "Put on stage"}" ${on || away ? "disabled" : ""}>${icon("stage", sfx === ":p" ? 13 : 15)}</button>`;
   }
   if (S.mode === "elected" && (!isQ || S.qcand)) {
     const c = voteCount(k), voted = keq(S.votes[S.me], k);
@@ -1049,8 +1073,9 @@ function actionFor(k, sfx = "") {
 }
 function stateChip(k, next) {
   const on = onStage(k), isNext = keq(k, next), song = k.s === "live" ? LIVE[k.m].song : null;
+  if (on && keq(S.starting?.k, k)) return `<span class="chip chip-next" title="Waiting for ${esc(nameOf(k.m))}'s app to start it">Starting…</span>`;
   if (on) return `<span class="chip chip-stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>`;
-  if (isNext && S.mode === "roundRobin") return S.rr.overtime ? `<span class="chip chip-next">Next · after this song</span>` : `<span class="chip chip-next" title="Takes the stage when this turn ends">Next · <span class="num" data-rr-left>${fmt(rrLeft())}</span></span>`;
+  if (isNext && S.mode === "roundRobin") return S.rr.overtime ? `<span class="chip chip-next">Next<span class="later"> · after this song</span></span>` : `<span class="chip chip-next" title="Takes the stage when this turn ends">Next · <span class="num" data-rr-left>${fmt(rrLeft())}</span></span>`;
   if (isNext) return `<span class="chip chip-next">Next</span>`;
   if (song?.paused) return `<span class="chip chip-paused">Paused</span>`;
   if (k.s === "live") return `<span class="chip chip-live"><i class="dot live"></i>Live</span>`;
@@ -1106,7 +1131,7 @@ function renderCard(k, next) {
     foot += `<div class="c-foot fold-body">${help}<ol class="songs" id="songs-${k.m}" aria-label="${esc(what(k)[0].toUpperCase() + what(k).slice(1))}, ${entries.length} songs">${entries.map((e, i) => foldSong(e, i, on)).join("")}</ol></div>`;
   }
   return `<li class="src ${on ? "on-stage" : ""} ${keq(k, next) ? "next" : ""} ${mine ? "mine" : ""}" data-card="${kid(k)}">
-    ${who}<span class="c-song">${art}<span class="text"><span class="title trunc">${title}</span><span class="sub trunc">${sub}</span></span></span><span class="c-more">${more}</span><span class="c-flair">${flair}</span><span class="c-state">${stateChip(k, next)}</span><span class="c-acts">${actionFor(k)}${unfold}</span>${foot}
+    ${who}<span class="c-song">${art}<span class="text"><span class="title trunc">${title}</span><span class="sub trunc">${sub}</span></span></span><span class="c-more">${more}</span><span class="c-flair">${flair}</span><span class="c-state">${stateChip(k, next)}</span><span class="c-acts"><span class="a-play">${actionFor(k)}</span><span class="a-fold">${unfold}</span></span>${foot}
   </li>`;
 }
 
@@ -1147,7 +1172,7 @@ function renderPuck(k, next) {
 
 function rule() {
   switch (S.mode) {
-    case "open": return S.claimable ? `<b>The spotlight's free.</b> Press ${icon("stage", 11)}<span class="sr-only">Put on stage</span> on any card to take it.` : `Anyone can put a share on stage. A queue goes on stage only with its owner.`;
+    case "open": return S.claimable ? `<b>The spotlight's free.</b> Press ${icon("stage", 11)}<span class="sr-only">Put on stage</span> on any card to take it.` : `Anyone can put a share or a queue on stage.`;
     case "elected": return S.qcand ? `One vote each, for a share or a queue. The most voted holds the stage.` : `One vote each. The most voted share holds the stage.`;
     case "roundRobin": return `The stage moves to the next member in the turn order. The numbers give the order.`;
     case "queue": return `The stage plays the queue, each friend's songs in turn. <b>#</b> is a song's place.`;
@@ -1167,7 +1192,7 @@ function renderReady() {
     body = `<ul class="strip" id="ready-body" aria-label="Sources">${act.map((k) => renderPuck(k, next)).join("")}${waiting}</ul>`;
   } else {
     const waiting = fold.length ? `<li class="src waiting"><h3>${foldTitle}</h3><ul>${fold.slice(0, 4).map((k) => `<li class="fold" data-card="${kid(k)}">${alien(M[k.m].av, 16)}<span class="name"><bdi>${esc(nameOf(k.m))}</bdi>${k.m === S.me ? " (you)" : ""}</span>${icon(k.s === "queue" ? "file" : LIVE[k.m].kind, 12, "k")}<span class="trunc">${k.s === "queue" ? `${queueOf(k.m).length === 1 ? "1 song" : `${queueOf(k.m).length} songs`}` : `<bdi>${esc(LIVE[k.m].label)}</bdi>`}</span></li>`).join("")}${fold.length > 4 ? `<li class="fold">+${fold.length - 4} more</li>` : ""}</ul></li>` : "";
-    body = `<ul class="rows" id="ready-body" aria-label="Sources">${act.map((k) => renderCard(k, next)).join("")}${waiting}</ul>`;
+    body = `<ul class="rows" id="ready-body" data-mode="${S.mode}" aria-label="Sources">${act.map((k) => renderCard(k, next)).join("")}${waiting}</ul>`;
   }
   document.getElementById("ready").innerHTML =
     `<section class="card ready ${S.mode === "open" && S.claimable ? "free" : ""}" aria-labelledby="ready-title">
@@ -1178,7 +1203,7 @@ function renderReady() {
 
 function renderNotes() {
   const modeNotes = {
-    open: `<p>Every live share has a round ${icon("stage", 11)} button, and so does your own queue. A friend's queue shows its first song and its count, with its next songs behind the chevron, but no button: only its owner puts a queue on stage, where it plays as their table.</p><p>Try <b>The spotlight frees up</b>: the stage empties and every ${icon("stage", 11)} button breathes until someone claims it.</p>`,
+    open: `<p>Every live share and every queue with songs has a round ${icon("stage", 11)} button, in one column down the list, with a queue's chevron in the next. A friend's queue plays as their table: their app starts it, and the row says <b>Starting…</b> until it does. If it has not started in 5 s, the stage goes back to what held it and you get a toast.</p><p>Try <b>The spotlight frees up</b>: the stage empties and every ${icon("stage", 11)} button breathes until someone claims it.</p>`,
     elected: `<p>The pill holds the count and the vote. The voters' aliens sit beside a bar for the card's share of the votes. When a vote lands, the count pops <b>+1</b> and the voter's alien drops in. "One more vote takes the stage" marks the runner-up; a tie keeps the stage. Press <b>A friend votes</b> twice to watch Fen's share win and fly up to the stage.</p>${S.qcand ? `<p class="gap">Shown: a queue with songs can win the vote and plays its owner's songs, as in Open. A rule change, open for the owner.</p>` : `<p>Queues wait in the dashed card at the end: today's Elected plays no queue. Whether a queue may win is open for the owner; the rig's <b>Can win</b> shows it.</p>`}`,
     roundRobin: `<p>Numbers give the turn order. The card on stage drains over its turn, and the next card counts down; at zero it flies to the stage.</p>
       <p>The turn rules belong to the "Round robin turns that follow the song" session: turns that end with the song, patterns such as ABAB, ABBA and AAABBB, and whether a queue plays on its member's turn. Its view sends the order, who is next and the songs left in the turn, and these cards show them. The order here is a stand-in. Its pattern control goes in the mode chip, under Round robin.</p>`,
@@ -1249,6 +1274,26 @@ function plusOne(k) {
 }
 
 // ---------- Actions ----------
+/** The owner's app starts its queue within a second, or the host's wait runs out: the stage goes
+ * back to what held it before, and the member who picked the queue gets a toast. */
+function awaitStart(k) {
+  const late = NOSTART.has(k.m);
+  setTimeout(() => {
+    if (!keq(S.starting?.k, k) || !keq(S.stage, k)) return;
+    const { before } = S.starting;
+    S.starting = null;
+    if (late) { S.stage = before; S.claimable = !before; settle(); toast("That queue could not start."); }
+    render();
+  }, late ? startWait : 700);
+}
+function toast(text) {
+  S.toast = text;
+  announce(text);
+  render();
+}
+function renderToasts() {
+  document.getElementById("toasts").innerHTML = S.toast ? `<div class="toast" data-k="toast"><span class="text">${esc(S.toast)}</span><button class="btn btn-sm" data-k="toast:x" data-act="toast:x">Dismiss</button></div>` : "";
+}
 function stageChange(fn, why) {
   const before = S.mode === "multi" ? S.seats.slice() : [S.stage];
   fn(); settle(); render();
@@ -1308,7 +1353,17 @@ document.addEventListener("click", (ev) => {
     }
     case "pop": S.pop = S.pop === arg ? null : arg; S.confirming = null; render(); return;
     case "setmode": setMode(arg); render(); return;
-    case "take": { const k = parseKey(arg); stageChange(() => { S.stage = k; S.claimable = false; }, (s) => `${describe(s)} is on stage.`); return; }
+    case "toast": S.toast = null; render(); document.getElementById("stage-h")?.focus(); return;
+    case "take": {
+      const k = parseKey(arg);
+      // A friend's queue waits for its owner's app, which starts it as it follows the stage.
+      const theirs = k.s === "queue" && k.m !== S.me;
+      const before = S.stage;
+      if (keq(before, k)) return;
+      stageChange(() => { S.stage = k; S.claimable = false; S.starting = theirs ? { k, before } : null; }, (s) => `${describe(s)} is on stage.`);
+      if (theirs) awaitStart(k);
+      return;
+    }
     case "join": {
       const k = parseKey(arg);
       const seated = S.seats.some((x) => keq(x, k));
