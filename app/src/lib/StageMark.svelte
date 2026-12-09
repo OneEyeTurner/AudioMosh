@@ -21,8 +21,10 @@
     mark: MarkId | null;
     /** The color under the alien. A mark that crosses the alien is cut out of it in this color. */
     ground?: string;
+    /** The alien without its backdrop disc, as a saucer's rider (see `Avatar.svelte`). */
+    bare?: boolean;
   }
-  let { avatar, size = 32, seed = 0, mood = "idle", sway = 1, mark, ground = "var(--surface)" }: Props = $props();
+  let { avatar, size = 32, seed = 0, mood = "idle", sway = 1, mark, ground = "var(--surface)", bare = false }: Props = $props();
 
   const uid = $props.id();
   const art = $derived(mark ? drawMark(mark, { a: safe(avatar), size, id: uid }) : null);
@@ -52,11 +54,11 @@
     data-still={beat.still ? "" : undefined}
   >
     {#if art.back}<svg class="layer" viewBox="-60 -60 220 220" aria-hidden="true" focusable="false">{@html art.back}</svg>{/if}
-    <span class="alien"><Avatar {avatar} {size} {seed} {mood} {sway} /></span>
+    <span class="alien"><Avatar {avatar} {size} {seed} {mood} {sway} {bare} /></span>
     {#if art.front}<svg class="layer" viewBox="-60 -60 220 220" aria-hidden="true" focusable="false">{@html art.front}</svg>{/if}
   </span>
 {:else}
-  <Avatar {avatar} {size} {seed} {mood} {sway} />
+  <Avatar {avatar} {size} {seed} {mood} {sway} {bare} />
 {/if}
 
 <style>

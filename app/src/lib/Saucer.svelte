@@ -207,7 +207,7 @@
         <g transform="translate(31 {riderTop})">
           {#if mark}
             <!-- The mark's layers reach past the alien's box, so the box lets them show. -->
-            <foreignObject width="58" height="58" overflow="visible"><StageMark avatar={a} size={58} {seed} {mark} ground="var(--surface)" /></foreignObject>
+            <foreignObject width="58" height="58" overflow="visible"><StageMark avatar={a} size={58} {seed} {mark} ground="var(--surface)" bare /></foreignObject>
           {:else}
             <Avatar avatar={a} size={58} {seed} bare />
           {/if}
