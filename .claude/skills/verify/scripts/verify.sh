@@ -1924,7 +1924,7 @@ PY
 }
 
 # T: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
-# of 16: dj puts a beat on stage from its queue, eleven more and old, the last stable release's
+# of 16: dj, in a party hat, puts a beat on stage from its queue, eleven more and old, the last stable release's
 # `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
 # pit and a showpiece through its debug-only e2e events, then parks the saucers under Motion: Reduced.
 run_app_flies_saucers() {
@@ -1949,7 +1949,7 @@ run_app_flies_saucers() {
   [ -s "$SECRET/t.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
   local guests=() g
   launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-dj.err" \
-    join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --queue "$beat" --play-queue
+    join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --mark partyHat --queue "$beat" --play-queue
   guests+=("$LAUNCHED")
   for g in bo cy di ed fe gu hu io ju ko lu; do
     launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-$g.err" \
