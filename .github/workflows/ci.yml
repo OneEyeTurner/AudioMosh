@@ -28,11 +28,13 @@ env:
 jobs:
   # A PR that changes only docs/design/ has nothing for the jobs below to build or test, and each
   # job it starts makes every other PR wait longer for a runner (docs/releasing.md, When CI waits
-  # for a runner). `code` is `false` for such a PR. The jobs below run on any other value, so they
-  # run when this job fails, and on a push or a manual run, where it is skipped.
+  # for a runner). `code` is `false` for such a PR. The jobs that build and test run on any other
+  # value, so they run when this job fails, and where it is skipped: a push, a manual run, and a PR
+  # into another PR's branch. Such a PR keeps its checks when its base changes to main, so a skip
+  # judged against the other PR's branch would let that branch's code into main untested.
   changes:
     name: changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch
     # A runner label of its own, so this job does not wait behind the jobs on ubuntu-latest.
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -47,6 +49,8 @@ jobs:
       - name: List what the PR changes
         id: diff
         run: |
+          # The rule is the PR's own copy. A PR that breaks it fails here, and then every job runs.
+          node --test .github/scripts/test/changes.test.cjs
           # A rename lists its old path too, so moving a file into docs/design/ still runs every job.
           git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
           node .github/scripts/changes.cjs "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
