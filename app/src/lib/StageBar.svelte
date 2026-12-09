@@ -7,12 +7,14 @@
   import { effectsLabel, effectsTip, effectsWords, playMs } from "./effects";
   import { heardAt, keyTo, leftMs } from "./progress";
   import EffectsPanel from "./EffectsPanel.svelte";
+  import KeepButton from "./KeepButton.svelte";
+  import { library } from "./library.svelte";
   import { LABELS, keyId, pressStatus, type MediaKey } from "./presses";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
-  // Draws only what `np.can` allows. Later controls arrive as new flags in `can`, and a control
-  // here for each.
+  // Draws only the room controls `np.can` allows, plus Keep, which only touches my own library.
+  // Later controls arrive as new flags in `can`, and a control here for each.
   // `song` is what a live share's player plays, if its owner shows it.
   let { np, song, ownerName }: { np: NowPlayingView; song?: SongView; ownerName: string } = $props();
   /** What the controls name: the song, else the queue entry's title or the share's label. */
@@ -32,6 +34,10 @@
   function loop() {
     if (np.entry !== null) void store.intent({ kind: "setRepeat", id: np.entry, repeat: toggleLoop(np.repeat) });
   }
+  // The song on stage is a queue row, and only my own download's row has a key, so Keep shows
+  // here exactly when it shows on that row, and both share one state.
+  const keepKey = $derived(np.entry === null ? null : (store.view?.queue.find((q) => q.id === np.entry)?.keepKey ?? null));
+  const keep = $derived(np.entry === null ? null : library.keepFor(np.entry, keepKey));
   // The line: how far the song on stage has played, in heard time, as the room shows it. With no
   // progress (a host on AudioMosh 0.4.0, a player with no timeline) the bar keeps its plain
   // divider, and a queued track shows its length at its speed.
@@ -242,6 +248,9 @@
         <Icon name="repeat" size={14} />Loop<span class="sr-only"> <bdi>{np.title}</bdi></span>
       </button>
     {/if}
+    {#if np.entry !== null}
+      <KeepButton entry={np.entry} title={np.title} {keepKey} testid="stage-keep" errorId="stage-keep-error" />
+    {/if}
     {#if np.can.skip}
       <button class="btn btn-sm" data-testid="stage-skip" onclick={() => np.entry !== null && void store.intent({ kind: "skip", id: np.entry })}>
         <Icon name="skip" size={14} />Skip<span class="sr-only"> <bdi>{np.title}</bdi></span>
@@ -255,6 +264,9 @@
       </span>
     {/if}
   </span>
+  {#if keep?.kind === "failed"}
+    <p class="keep-error" id="stage-keep-error" data-testid="stage-keep-error">Could not keep <bdi>{np.title}</bdi>: {keep.reason}</p>
+  {/if}
   {#if fxOpen && np.can.effects && np.entry !== null}
     <!-- A new track on stage gets a fresh panel, so nothing meant for the last one reaches it. -->
     {#key np.entry}
@@ -273,6 +285,7 @@
   .loop[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
   .kind.live { color: var(--green-text); border-color: var(--green); }
   .kind .dot { width: 6px; height: 6px; }
+  .keep-error { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
   .song { flex: 1 1 160px; min-width: 0; font-size: 12px; }
   .time { font-size: 12px; }
   .end { display: flex; align-items: center; gap: 12px; margin-left: auto; min-width: 0; }
