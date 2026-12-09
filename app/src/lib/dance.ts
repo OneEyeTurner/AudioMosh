@@ -33,6 +33,32 @@ export const sectionAt = (posMs: number): number => Math.max(0, Math.floor(posMs
 /** The beat key of a song position: it names the same beat on every screen, for rolls. */
 export const beatKey = (posMs: number): number => Math.max(0, Math.floor(posMs / KEY_MS));
 
+/**
+ * This app's beat position, which only grows. The groove counts the kicks it hears and knows no
+ * beat before the first, so until then the clock runs at the beat period, and it joins the
+ * groove's count a whole number of beats ahead, so the phase stays the groove's and the position
+ * never goes back. A groove that starts over, when the page stops hearing the stage, is joined the same way.
+ */
+export class BeatClock {
+  #bt = 0;
+  #at: number | null = null;
+  #offset: number | null = null;
+
+  /** The beat position at `now`, given the groove's `beats(now)` (null before its first kick) and its period in ms. */
+  at(now: number, grooveBeats: number | null, periodMs: number): number {
+    const dt = this.#at === null ? 0 : Math.max(0, now - this.#at);
+    this.#at = now;
+    if (grooveBeats === null) {
+      this.#offset = null;
+      this.#bt += dt / periodMs;
+      return this.#bt;
+    }
+    this.#offset ??= Math.max(0, Math.ceil(this.#bt - grooveBeats));
+    this.#bt = Math.max(this.#bt, grooveBeats + this.#offset);
+    return this.#bt;
+  }
+}
+
 /*
  * The mood. Each app measures it from the stage levels it hears, so a bar right on a threshold may
  * read loud on one screen and quiet on another: only an inspired dance, a cry, a rush or that

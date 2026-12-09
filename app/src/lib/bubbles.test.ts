@@ -4,8 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
-  PICKER_ORDER, REACTION_MS, REACTIONS, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, announces,
+  ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, LOG_MAX, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
+  PICKER_ORDER, REACTION_MS, REACTIONS, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, addLine, announces, lineOf,
   clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk,
 } from "./bubbles.ts";
@@ -144,4 +144,16 @@ test("a screen reader hears typed words always and the rest a little at a time",
   assert.notEqual(twice, once);
   assert.notEqual(relive(twice, "ann says: hi"), twice);
   assert.equal(twice.trim(), "ann says: hi");
+});
+
+test("the chat history keeps the last 50 lines, a reaction as its emoji and name", () => {
+  const w = lineOf(words(1, 2, "hello"), "ann", 1000);
+  assert.deepEqual(w, { id: w.id, from: 2, name: "ann", text: "hello", at: 1000, auto: false });
+  assert.equal(lineOf(react(1, 2, "headbang"), "ann", 5).text, "\u{1F918} Headbang");
+  assert.equal(lineOf(quip(1, 2, "New song!"), "ann", 5).auto, true);
+  let log = [];
+  for (let i = 0; i < LOG_MAX + 20; i++) log = addLine(log, lineOf(words(i, 2, `line ${i}`), "ann", i));
+  assert.equal(log.length, LOG_MAX);
+  assert.equal(log[0].text, "line 20");
+  assert.equal(log.at(-1).text, `line ${LOG_MAX + 19}`);
 });

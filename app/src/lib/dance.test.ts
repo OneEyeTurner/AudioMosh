@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  BONK, CRIES, CROWD_CRIES, DANCES, DROP_BEATS, INSPIRED, OOF, PERFORMER_COOL_S, SECTION_MS, SLOT_MS, Schedule, armsFor, beatKey, crashCries,
+  BONK, BeatClock, CRIES, CROWD_CRIES, DANCES, DROP_BEATS, INSPIRED, OOF, PERFORMER_COOL_S, SECTION_MS, SLOT_MS, Schedule, armsFor, beatKey, crashCries,
   crowdCry, cryFor, dance, patternFor, patternOdds, pickSlot, planFor, playSeed, roomSeed, scheduleKey, sectionAt, seedFor, slotAt, songMood,
   timed,
 } from "./dance.ts";
@@ -280,4 +280,28 @@ test("a play is named by its entry and which play of it, or by a live share and 
   assert.notEqual(playSeed(live), playSeed({ ...live, song: "Other" }));
   assert.notEqual(playSeed(live), playSeed({ ...live, member: 3 }));
   assert.equal(seedFor("abab", q), `abab|${playSeed(q)}`);
+});
+
+test("the beat clock runs at the period until the groove hears a kick, then keeps the groove's phase and never goes back", () => {
+  const clock = new BeatClock();
+  assert.equal(clock.at(0, null, 500), 0);
+  near(clock.at(1000, null, 500), 2, 1e-9, "two beats in a second at 120 BPM");
+  near(clock.at(1250, null, 500), 2.5, 1e-9, "and a half");
+  // The groove hears its first kick: its count starts at 1 and its phase is 0.3.
+  const joined = clock.at(1300, 1.3, 500);
+  assert.ok(joined >= 2.6, "never back");
+  near(joined % 1, 0.3, 1e-9, "the groove's phase");
+  let last = joined;
+  for (let t = 1400; t < 4000; t += 100) {
+    const bt = clock.at(t, 1.3 + (t - 1300) / 500, 500);
+    assert.ok(bt >= last, `the clock goes back at ${t}`);
+    last = bt;
+  }
+  near(last - Math.floor(last), (1.3 + (3900 - 1300) / 500) % 1, 1e-9, "the phase holds");
+  // The groove starts over: the clock runs on, then joins the new count the same way.
+  const before = last;
+  assert.ok(clock.at(4100, null, 500) > before);
+  const again = clock.at(4200, 1.1, 500);
+  assert.ok(again > before);
+  near(again % 1, 0.1, 1e-9);
 });

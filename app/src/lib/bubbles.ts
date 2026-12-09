@@ -228,3 +228,27 @@ export function relive(shown: string, text: string): string {
 export function announces(v: BubbleView, lastAt: number | null, now: number): boolean {
   return v.kind === "words" || lastAt === null || now - lastAt >= ANNOUNCE_GAP_MS;
 }
+
+/** The chat history keeps this many lines. */
+export const LOG_MAX = 50;
+
+/** One line of the chat history: who said it or reacted, and what. A reaction is its emoji and name. */
+export interface ChatLine {
+  id: number;
+  from: number;
+  name: string;
+  text: string;
+  /** Wall-clock ms, for the time beside the line. */
+  at: number;
+  /** An alien's own quip or answer, not typed by anyone. */
+  auto: boolean;
+}
+
+/** The history line for `v`, said by `name` at wall-clock `at`. */
+export function lineOf(v: BubbleView, name: string, at: number): ChatLine {
+  const text = v.kind === "react" ? `${reactionInfo(v.reaction).emoji} ${reactionInfo(v.reaction).label}` : v.text;
+  return { id: v.id, from: v.from, name, text, at, auto: v.auto };
+}
+
+/** `log` with `line` last, keeping the newest `LOG_MAX`. */
+export const addLine = (log: readonly ChatLine[], line: ChatLine): ChatLine[] => [...log, line].slice(-LOG_MAX);
