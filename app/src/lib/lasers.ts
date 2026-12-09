@@ -463,6 +463,9 @@ export interface Witness {
   newSeats: ReadonlySet<string>;
   /** The song that left the stage a moment ago, which a skip names. */
   skipped: string | null;
+  /** Queue rows that came in a moment ago and no line has told of yet. The state reaches a window
+   * before the shot that made it, so a shot at any other row still in the queue moved it. */
+  newRows: ReadonlySet<number>;
   /** The newest queue row this window already told of for the shooter: a row's line counts the
    * shooter's rows after it, since rows dropped in together settle into one shot at the last. */
   toldRow: number;
@@ -511,6 +514,7 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
     case "queue-row": {
       // The member's engine removes a track it cannot play, so a removal names no one.
       if (!entry(a.id)) return `${title(a.id)} left the queue`;
+      if (!w.newRows.has(a.id)) return `${who} moved ${title(a.id)}`;
       const n = view.queue.filter((e) => e.owner === from && e.id > w.toldRow && e.id <= a.id).length;
       return n > 1 ? `${who} queued ${n} songs` : `${who} queued ${title(a.id)}`;
     }

@@ -143,6 +143,7 @@
   const names = new Map<number, string>();
   const titles = new Map<number, string>();
   const joined = new Map<number, number>();
+  const queuedAt = new Map<number, number>();
   let seats = new Set<string>();
   const seated = new Map<string, number>();
   let playing = new Map<number, string>();
@@ -158,7 +159,10 @@
       if (seenRoom && !names.has(m.idx)) joined.set(m.idx, t);
       names.set(m.idx, m.name);
     }
-    for (const q of v.queue) titles.set(q.id, q.title);
+    for (const q of v.queue) {
+      if (seenRoom && !titles.has(q.id)) queuedAt.set(q.id, t);
+      titles.set(q.id, q.title);
+    }
     const shown = new Set(v.seats.map((s) => keyOf(s.key.member, s.key.source)));
     for (const k of shown) if (seenRoom && !seats.has(k)) seated.set(k, t);
     seats = shown;
@@ -178,11 +182,13 @@
     const np = seekedPlay(v, w.from);
     const prog = np ? store.progress[keyOf(np.key.member, np.key.source)] : undefined;
     const t = performance.now();
+    const newRows = new Set([...queuedAt].filter(([, at]) => t - at < 5000).map(([id]) => id));
     const line = shotLine(w.from, w.aim, v, {
       names,
       titles,
       newcomers: new Set([...joined].filter(([, at]) => t - at < 5000).map(([m]) => m)),
       newSeats: new Set([...seated].filter(([, at]) => t - at < 5000).map(([k]) => k)),
+      newRows,
       skipped: offStage && t - offStage.at < 5000 ? offStage.title : null,
       toldRow: toldRows.get(w.from) ?? firstRow,
       spotlight: store.toasts.some((x) => x.kind === "spotlight"),
@@ -190,7 +196,10 @@
     });
     const a = w.aim;
     const told = toldRows.get(w.from) ?? firstRow;
-    if (a.kind === "queue-row" && v.queue.some((e) => e.id === a.id)) toldRows.set(w.from, Math.max(told, a.id));
+    if (a.kind === "queue-row" && newRows.has(a.id) && v.queue.some((e) => e.id === a.id)) {
+      toldRows.set(w.from, Math.max(told, a.id));
+      for (const e of v.queue) if (e.owner === w.from && e.id > told && e.id <= a.id) queuedAt.delete(e.id);
+    }
     const seat = toldSeat(w.from, a);
     if (seat) seated.delete(seat);
     if (!line) return;
