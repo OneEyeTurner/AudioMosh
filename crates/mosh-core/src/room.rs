@@ -763,12 +763,7 @@ pub fn apply(
                     .is_some_and(|e| e.id == id && e.owner == from && e.played == play)
                     && let Some(at) = s.queue.iter().position(|e| e.id == id)
                 {
-                    let mut ended = s.queue.remove(at);
-                    if let Some(left) = ended.repeat.after_play() {
-                        ended.repeat = left;
-                        ended.played = ended.played.wrapping_add(1);
-                        play_again(&mut s.queue, ended);
-                    }
+                    played_out(&mut s.queue, at);
                     step(s, Event::SongOver(Over::Ended));
                 }
             }
@@ -866,6 +861,17 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
 /// one slot of the owner's along, so it takes the owner's first slot, the new head included when
 /// that is the owner's. Every slot keeps its owner, as after an `Enqueue`, so a loop gives friends
 /// their turns, and alone it plays again at once.
+/// The entry at `at` has played: it leaves the queue, and goes back in as its own next play when
+/// it repeats.
+fn played_out(queue: &mut Vec<QueueEntry>, at: usize) {
+    let mut ended = queue.remove(at);
+    if let Some(left) = ended.repeat.after_play() {
+        ended.repeat = left;
+        ended.played = ended.played.wrapping_add(1);
+        play_again(queue, ended);
+    }
+}
+
 fn play_again(queue: &mut Vec<QueueEntry>, entry: QueueEntry) {
     let owner = entry.owner;
     queue.insert(fair_slot(queue, owner), entry);
@@ -927,7 +933,8 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// The host's engine says the song on stage is over: `key` is a live share whose song watch saw
 /// it end, change or run past the long-song limit. It acts only when `key` is the stage in round
 /// robin, and returns whether anything changed. A queue's songs end through the room's own
-/// intents (`TrackEnded`, `Skip`, `RemoveQueued`), so for a queue only the limit counts here.
+/// intents (`TrackEnded`, `Skip`, `RemoveQueued`), so for a queue only the limit counts here, and
+/// it plays the song out as `TrackEnded` does.
 pub fn song_over(state: &mut RoomState, key: StreamKey, how: Over, now_ms: u64) -> bool {
     if key.source == SourceId::QUEUE && how != Over::Limit {
         return false;
@@ -946,6 +953,15 @@ fn on_stage(state: &mut RoomState, key: StreamKey, event: Event, now_ms: u64) ->
     let _ = transact(state, |s| {
         s.clock = Clock(now_ms);
         if s.turns.is_some() && s.stage == Some(key) {
+            // A queued song that reached the long-song limit counts as played, as when it ends:
+            // the queue moves on, and a repeat plays again in the next turn.
+            if key.source == SourceId::QUEUE
+                && event == Event::SongOver(Over::Limit)
+                && let Some(id) = s.current_track().map(|e| e.id)
+                && let Some(at) = s.queue.iter().position(|e| e.id == id)
+            {
+                played_out(&mut s.queue, at);
+            }
             step(s, event);
             repair(s);
         }
@@ -4059,6 +4075,39 @@ mod tests {
             assert_eq!(marks(&s)[0], [Limit, Limit]);
             assert_eq!(s.stage, Some(queue_of(1)));
             assert_eq!(title_on_stage(&s).as_deref(), Some("b1"));
+        }
+
+        #[test]
+        fn a_queued_song_that_reaches_the_limit_counts_as_played() {
+            let mut s = room(2);
+            let a = enqueue(&mut s, 0, "a1");
+            enqueue(&mut s, 0, "a2");
+            enqueue(&mut s, 1, "b1");
+            set_repeat(&mut s, 0, a, Repeat::Times(1)).unwrap();
+            play(&mut s, row(&[(0, 1), (1, 1)]));
+            assert_eq!(title_on_stage(&s).as_deref(), Some("a1"));
+            assert!(song_over(&mut s, queue_of(0), Over::Limit, 600_000));
+            // The song counted as played, and its repeat is the next play.
+            assert_eq!(s.stage, Some(queue_of(1)));
+            let a_queue: Vec<_> = s
+                .queue
+                .iter()
+                .filter(|e| e.owner == MemberIdx(0))
+                .map(|e| (e.title.as_str(), e.played))
+                .collect();
+            assert_eq!(a_queue, [("a1", 1), ("a2", 0)]);
+            // Its last play is gone for good, so A's turn after plays what follows.
+            end_song(&mut s);
+            assert_eq!(title_on_stage(&s).as_deref(), Some("a1"));
+            assert!(song_over(&mut s, queue_of(0), Over::Limit, 1_200_000));
+            assert_eq!(
+                s.queue
+                    .iter()
+                    .filter(|e| e.owner == MemberIdx(0))
+                    .map(|e| e.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["a2"]
+            );
         }
 
         #[test]
