@@ -2,6 +2,7 @@
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
+  import { AIM, MENU_LABEL } from "./lasers";
   import { tick } from "svelte";
   import { hostMenuItems, transferConfirmLines } from "./transfer";
 
@@ -12,6 +13,7 @@
   /** The confirm's go button waits for the host's answer. The confirm closes when this member stops hosting. */
   let handingOver = $state(false);
   const hosting = $derived(v.me === v.host);
+  const busy = $derived(new Map(store.busy.filter((b) => b.member !== v.me).map((b) => [b.member, b.menu])));
 
   const find = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
   const focusTo = async (testid: string) => { await tick(); find(testid)?.focus(); };
@@ -88,10 +90,10 @@
   <div class="poph"><h2 class="card-title" id="crew-title" tabindex="-1">Everyone here</h2><span class="chip num">{v.members.length}</span></div>
   <ul class="members">
     {#each v.members as m (m.idx)}
-      <li class="member" data-testid={`member-${m.idx}`}>
+      <li class="member" data-testid={`member-${m.idx}`} data-aim={AIM.member(m.idx)}>
         <div class="head">
           <TalkingAlien member={m} />
-          <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}</span>
+          <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}

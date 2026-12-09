@@ -7,6 +7,7 @@
   import ShareSheet from "./ShareSheet.svelte";
   import HeldNote from "./HeldNote.svelte";
   import YourAudio from "./YourAudio.svelte";
+  import { AIM } from "./lasers";
 
   const live = $derived(store.shares.filter((s) => s.state === "live").sort((a, b) => a.id - b.id));
   const share = $derived(live[0]);
@@ -31,7 +32,7 @@
 {#if share}
   <div class="myaudio" use:pop.box={"audio"} data-testid="audio-bar">
     <div class="aubar" class:onstage={onStage}>
-      <button class="aumain" data-pop data-testid="audio-toggle" aria-expanded={open} aria-controls="audio-pop" onclick={() => pop.toggle("audio")}>
+      <button class="aumain" data-pop data-testid="audio-toggle" data-opens="share" aria-expanded={open} aria-controls="audio-pop" onclick={() => pop.toggle("audio")}>
         <span class="k">
           {#if song?.art}<img class="cover" class:art-paused={song.paused} src={song.art} alt="" width="30" height="30" />{:else}<Icon name={share.kind} />{/if}
           <i class="dot live" aria-hidden="true"></i>
@@ -57,7 +58,7 @@
   <div class="myaudio">
     <div class="aubar idle">
       <span class="t">{stopped ? `Stopped: ${stopped.reason || "ended"}` : "You're not sharing"}</span>
-      <button class="btn btn-sm btn-primary" data-testid="share-button" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
+      <button class="btn btn-sm btn-primary" data-testid="share-button" data-opens="share" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
     </div>
   </div>
 {/if}

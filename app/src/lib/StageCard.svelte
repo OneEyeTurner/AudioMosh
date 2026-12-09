@@ -16,6 +16,7 @@
   import { queueNote } from "./notice";
   import { EMPTY_MULTI, freeSeatsText, levelOnOwnRow, seatLayout, stageChip } from "./seats";
   import { joinOffer } from "./join";
+  import { AIM } from "./lasers";
 
   const v = $derived(store.view!);
   const multi = $derived(v.mode.kind === "multi");
@@ -71,6 +72,7 @@
   class="pane stage"
   data-testid="stage-card"
   data-mode={v.mode.kind}
+  data-aim={AIM.stage}
   data-state={stage}
   data-look={look}
   data-visual={visual ? "" : null}

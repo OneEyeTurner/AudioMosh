@@ -22,6 +22,7 @@ use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
 use mosh_core::remote::{MediaAction, Remote};
 use mosh_core::room::{Intent, Mode, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::shot::Shot;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
@@ -402,6 +403,9 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     let mut progress = session.room().progress();
+    let mut shots = session.room().shots();
+    let mut at_work = session.room().at_work();
+    session.room().set_busy(c.menu);
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
@@ -423,6 +427,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
         room.set_looks(Looks::new(
             Temperament::from_chatter(c.chatter),
             Tint::default(),
+            c.laser,
         ));
         let roll = c.chatter_roll.map_or_else(
             || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
@@ -536,6 +541,21 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                         eprintln!("{line}");
                     }
                     told = now;
+                }
+                shot = shots.recv() => match shot {
+                    Ok(shot) => {
+                        let line = describe_shot(&state.borrow(), &shot);
+                        eprintln!("{line}");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        eprintln!("missed {n} shots");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                r = at_work.changed() => {
+                    if r.is_err() { break }
+                    let line = describe_at_work(&state.borrow(), &at_work.borrow_and_update());
+                    eprintln!("{line}");
                 }
             }
         }
@@ -677,6 +697,27 @@ fn describe_bubble(s: &RoomState, bubble: &mosh_engine::Bubble) -> String {
         Say::React(r) => format!("react {}", r.name()),
     };
     format!("bubble {} from {name:?}: {what}", said.id)
+}
+
+/// One laser: who shot, and the `data-aim` name of what it hit.
+fn describe_shot(s: &RoomState, shot: &Shot) -> String {
+    let name = s.members.get(&shot.from).map_or("?", |m| m.name.as_str());
+    format!("shot from {name:?}: {}", shot.target)
+}
+
+/// Who works in which menu, on one line.
+fn describe_at_work(s: &RoomState, at_work: &mosh_engine::AtWork) -> String {
+    if at_work.is_empty() {
+        return "at work: nobody".into();
+    }
+    let each: Vec<String> = at_work
+        .iter()
+        .map(|(m, menu)| {
+            let name = s.members.get(m).map_or("?", |m| m.name.as_str());
+            format!("{name:?} in {}", menu.name())
+        })
+        .collect();
+    format!("at work: {}", each.join(", "))
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.

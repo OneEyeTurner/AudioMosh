@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use iroh::Endpoint;
 use iroh::endpoint::{Accepting, Connection, RecvStream, SendStream};
 use mosh_core::avatar::{Avatar, Pace};
+use mosh_core::busy::{self, Menu};
 use mosh_core::chatter::{Feeling, Floor, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::{
@@ -24,6 +25,7 @@ use mosh_core::room::{
     Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
     forget_former, join, leave, move_host, move_target, tick, transfer,
 };
+use mosh_core::shot::{self, Feel, Shot, Target, Volley};
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Peer, Version,
     WireError, parse_datagram,
@@ -37,7 +39,9 @@ use crate::looks::Table;
 use crate::net::SILENT_MS;
 use crate::room::{ON_KEY, Press, Shared, TransferError};
 use crate::router::{Bucket, Out, Router, Sink};
-use crate::{Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since};
+use crate::{
+    AtWork, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since,
+};
 
 /// A new connection must deliver its `Hello` or `Probe` within this time.
 pub(crate) const HELLO_DEADLINE: Duration = Duration::from_secs(4);
@@ -236,6 +240,12 @@ pub(crate) enum HostCmd {
         session: u64,
         play: Option<Play>,
     },
+    /// The menu a member works in, or none. See [`mosh_core::busy`].
+    Busy {
+        who: MemberIdx,
+        session: u64,
+        menu: Option<Menu>,
+    },
     Leave {
         who: MemberIdx,
         session: u64,
@@ -383,6 +393,14 @@ pub(crate) struct Actor {
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
     pub start_wait: Option<StartWait>,
+    /// The lasers on their way out. See [`mosh_core::shot`].
+    pub volley: Volley,
+    /// Who works in which menu. See [`mosh_core::busy`].
+    pub at_work: busy::Board,
+    /// For each owner whose queue plays, the play of its track (entry id and play count) that
+    /// the owner's last progress was for, so a seek is told from the next track or the next play.
+    /// Multi plays one queue per seat at once.
+    pub seen_tracks: HashMap<MemberIdx, (u32, u32)>,
 }
 
 type TransferReply = oneshot::Sender<Result<(), TransferError>>;
@@ -438,9 +456,13 @@ impl Actor {
         let ending = loop {
             let before = self.state.first_seat();
             let mut handing = None;
+            // A drag that settles or a board that may go: shots and menus leave on time.
+            let wake = self.lasers_due();
+            let wake_at = self.started + Duration::from_millis(wake.unwrap_or(0));
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
                 _ = &mut *stop => break Ending::Stopped,
+                _ = tokio::time::sleep_until(wake_at.into()), if wake.is_some() => {}
                 _ = ticker.tick() => {
                     let now_ms = now_ms_since(self.started);
                     self.tick(now_ms);
@@ -495,6 +517,8 @@ impl Actor {
             self.publish_playing();
             self.publish_progress();
             self.publish_looks();
+            // After the state, so a writer that sends a shot can send the state it hit first.
+            self.publish_lasers(now_ms_since(self.started));
             self.publish_gate();
         };
         probed_rx.close();
@@ -582,6 +606,52 @@ impl Actor {
         }
         self.release_avatars(now_ms);
         self.looks.release(&self.state, now_ms);
+        // This member's own menu needs no restate: the board reads it from the handle.
+        self.at_work.set(self.me, self.shared.busy(), now_ms);
+    }
+
+    /// When a drag settles or the board may go next, as `now_ms` since `started`.
+    fn lasers_due(&self) -> Option<u64> {
+        let (shots, menus) = (self.volley.next_due(), self.at_work.next_due());
+        shots.into_iter().chain(menus).min()
+    }
+
+    /// Sends each shot the volley releases now, and the board when it may go.
+    fn publish_lasers(&mut self, now_ms: u64) {
+        for shot in self.volley.due(now_ms) {
+            // Nobody may be listening, which is fine: a shot is of the moment.
+            let _ = self.router.shots.send(shot);
+        }
+        if let Some(at_work) = self.at_work.take(now_ms) {
+            self.router.at_work.send_replace(at_work);
+        }
+    }
+
+    /// Fires a laser from `from`: the member the host stamped from the connection, or itself.
+    fn shoot(&mut self, from: MemberIdx, target: Target, feel: Feel, now_ms: u64) {
+        if let Some(peer) = self.state.members.get(&from).map(|m| m.peer) {
+            self.volley.fire(from, peer, target, feel, now_ms);
+        }
+    }
+
+    /// Fires a seek when the owner of the queued track that plays says where it stands, and that
+    /// is more than the drift from where its last word on the same play says it should be.
+    fn watch_seek(&mut self, key: StreamKey, progress: Option<Progress>, now_ms: u64) {
+        let Some(track) = self
+            .state
+            .playing_track(key.member)
+            .filter(|_| key.source == SourceId::QUEUE)
+            .map(|e| (e.id, e.played))
+        else {
+            return;
+        };
+        let same_play = self.seen_tracks.insert(key.member, track) == Some(track);
+        let before = self.progress.shown().get(&key).map(|s| s.aged(now_ms));
+        if let (true, Some(before), Some(after)) = (same_play, before, progress)
+            && shot::is_seek(&before, &after)
+        {
+            self.shoot(key.member, Target::seek_to(&after), Feel::Drag, now_ms);
+        }
     }
 
     fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
@@ -1068,7 +1138,7 @@ impl Actor {
                 self.gate.set_approval(id, approval, &members);
                 self.gate_dirty = true;
             }
-            HostCmd::Admit(id) => self.admit(id),
+            HostCmd::Admit(id) => self.admit(id, now_ms),
             HostCmd::Deny(id) => {
                 if let Some(k) = self.gate.deny(id, (self.clock)()) {
                     self.answer_knock(k.id, Answer::Rejected(Reject::NotAdmitted));
@@ -1143,10 +1213,19 @@ impl Actor {
                 {
                     return self.reject(who, Reject::UnknownStream(k));
                 }
-                let before = self.state.first_seat();
-                match apply(&mut self.state, who, intent, now_ms) {
+                let before = self.state.clone();
+                match apply(&mut self.state, who, intent.clone(), now_ms) {
                     Err(reject) => self.reject(who, reject),
-                    Ok(()) => self.watch_start(Some(who), before, now_ms),
+                    Ok(()) => {
+                        // Only a change shoots: a no-op, such as a stale Skip, fires nothing.
+                        if self.state.epoch != before.epoch
+                            && let Some((target, feel)) =
+                                shot::of_intent(&before, &self.state, who, &intent)
+                        {
+                            self.shoot(who, target, feel, now_ms);
+                        }
+                        self.watch_start(Some(who), before.first_seat(), now_ms);
+                    }
                 }
             }
             HostCmd::Subscribe { who, session, keys } => {
@@ -1186,6 +1265,7 @@ impl Actor {
                 };
                 // Only the share's owner, for a share the room lists, the queue source included.
                 if self.is_current(who, session) && self.state.is_published(key) {
+                    self.watch_seek(key, progress, now_ms);
                     let wait = self.board.holds(key);
                     self.progress.offer(key, progress, now_ms, wait);
                 }
@@ -1239,6 +1319,10 @@ impl Actor {
                 if self.is_current(who, session)
                     && let Some(a) = self.desk.answer(&self.state, who, id, result)
                 {
+                    // The sharer's player did it: the key the member pressed shoots.
+                    if a.result == MediaResult::Done {
+                        self.shoot(a.to, Target::Key(a.action), Feel::Tap, now_ms);
+                    }
                     self.tell_presser(a);
                 }
             }
@@ -1252,6 +1336,16 @@ impl Actor {
                 }
                 let now = self.stage_plays();
                 self.fans.set(&mut self.state, &now, who, play);
+            }
+            HostCmd::Busy { who, session, menu } => {
+                if !self.is_current(who, session) {
+                    return;
+                }
+                if who != self.me && !self.take_intent_token(who) {
+                    self.router.count_intent_limited();
+                    return;
+                }
+                self.at_work.set(who, menu, now_ms);
             }
             HostCmd::Leave { who, session, why } => {
                 if self.is_current(who, session) {
@@ -1291,6 +1385,8 @@ impl Actor {
                 if let Some(ctrl) = ctrl {
                     let _ = ctrl.try_send(HostMsg::Kicked);
                 }
+                // At the card the member had: the app keeps its box for a moment.
+                self.shoot(self.me, Target::Member(who), Feel::Tap, now_ms);
                 self.remove(who, CLOSE_KICKED, b"kicked");
             }
         }
@@ -1346,6 +1442,8 @@ impl Actor {
     fn lose(&mut self, who: MemberIdx, now_ms: u64) {
         let until = now_ms.saturating_add(AWAY_GRACE.as_millis() as u64);
         away(&mut self.state, who, until);
+        self.volley.leave(who);
+        self.at_work.leave(who);
         let sink = self.router.sinks.write().unwrap().remove(&who);
         self.router.forget_member(who);
         if let Some(Sink {
@@ -1370,6 +1468,8 @@ impl Actor {
     /// writer is stuck behind flow control, and the close ends every task that serves it.
     fn remove(&mut self, who: MemberIdx, code: u32, reason: &'static [u8]) {
         leave(&mut self.state, who);
+        self.volley.leave(who);
+        self.at_work.leave(who);
         let sink = self.router.sinks.write().unwrap().remove(&who);
         self.router.forget_member(who);
         if let Some(Sink {
@@ -1503,7 +1603,7 @@ impl Actor {
         }
     }
 
-    fn admit(&mut self, id: KnockId) {
+    fn admit(&mut self, id: KnockId, now_ms: u64) {
         // A knock whose guest has gone is dropped, not admitted.
         if self.waiting.get(&id).is_none_or(|w| w.reply.is_closed()) {
             self.gate.cancel(id);
@@ -1523,11 +1623,15 @@ impl Actor {
             w.ctrl,
             Some(knock.invite),
         );
-        if let Answer::Rejected(reason) = &answer {
-            let _ = self.events.try_send(RoomEvent::AdmitFailed {
-                name: knock.name,
-                reason: reason.clone(),
-            });
+        match &answer {
+            Answer::Rejected(reason) => {
+                let _ = self.events.try_send(RoomEvent::AdmitFailed {
+                    name: knock.name,
+                    reason: reason.clone(),
+                });
+            }
+            Answer::Joined(idx, _) => self.shoot(self.me, Target::Member(*idx), Feel::Tap, now_ms),
+            _ => {}
         }
         // The guest may have left in this moment: then its handshake task sends a `Leave` if
         // it saw the answer, and the member is removed here if it did not.
@@ -1802,6 +1906,8 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         progress: ctx.router.progress.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
         looks: ctx.router.looks.subscribe(),
+        shots: ctx.router.shots.subscribe(),
+        at_work: ctx.router.at_work.subscribe(),
     };
     control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
 }
@@ -1992,6 +2098,11 @@ async fn control_reader(
                 result,
             },
             Ok(Some(GuestMsg::LovesCurrent(play))) => HostCmd::LovesCurrent { who, session, play },
+            Ok(Some(GuestMsg::Busy(menu))) => HostCmd::Busy {
+                who,
+                session,
+                menu: menu.map(Menu::from_byte),
+            },
             Ok(Some(GuestMsg::Bye)) => break leave(Why::Left),
             // A broken protocol ends the session too: a repeated Hello, a Probe, a bad frame.
             Ok(Some(_)) => break leave(Why::Broke),
@@ -2148,6 +2259,18 @@ struct Watches {
     progress: watch::Receiver<Progresses>,
     bubbles: broadcast::Receiver<Bubble>,
     looks: watch::Receiver<LooksTable>,
+    shots: broadcast::Receiver<Shot>,
+    at_work: watch::Receiver<AtWork>,
+}
+
+/// The board as a guest reads it: each menu as its byte.
+fn at_work_msg(at_work: &AtWork) -> HostMsg {
+    HostMsg::Busy(
+        at_work
+            .iter()
+            .map(|(m, menu)| (*m, menu.to_byte()))
+            .collect(),
+    )
 }
 
 /// The songs a guest was sent, by allocation. A `Weak` keeps the allocation's address, so no new
@@ -2298,12 +2421,17 @@ enum Next {
     Msg(HostMsg),
     Songs(Vec<StreamKey>),
     Progress(Vec<StreamKey>),
+    /// A shot or the board, which name members and queue rows, so the state that lists them
+    /// goes first.
+    AfterState(HostMsg),
 }
 
 /// Writes the welcome, then the latest snapshot after each change, and what each share plays
-/// and, to a guest that speaks [`Version::V21`], how far it has played, whenever that changes. A
-/// slow guest skips snapshots, songs and progress instead of queueing them. A guest never hears
-/// of a song or a progress before the state that lists its share.
+/// and, to a guest that speaks [`Version::V21`], how far it has played, whenever that changes. To
+/// a guest that speaks [`Version::V25`] it also writes each shot and who works in which menu. A
+/// slow guest skips snapshots, songs, progress and shots instead of queueing them. A guest never
+/// hears of a song or a progress before the state that lists its share, nor of a shot or a menu
+/// before the state that shows what it hit or who works in it.
 async fn control_writer(
     conn: Connection,
     send: &mut SendStream,
@@ -2318,6 +2446,8 @@ async fn control_writer(
         progress: mut progress_rx,
         bubbles: mut bubbles_rx,
         looks: mut looks_rx,
+        shots: mut shots_rx,
+        at_work: mut at_work_rx,
     } = w;
     let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
@@ -2347,6 +2477,15 @@ async fn control_writer(
     // A table with nothing in it has nothing to say to a guest that starts with none.
     let table = looks_rx.borrow_and_update().clone();
     if !table.is_empty() && write_msg(send, &looks_msg(table), version).await.is_err() {
+        return;
+    }
+    // Then who works in which menu, when anyone does. `write_msg` drops it below `/25`.
+    let at_work = at_work_rx.borrow_and_update().clone();
+    if !at_work.is_empty()
+        && write_msg(send, &at_work_msg(&at_work), version)
+            .await
+            .is_err()
+    {
         return;
     }
     loop {
@@ -2380,6 +2519,19 @@ async fn control_writer(
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            // Likewise for shots: a late laser would point at something that changed again.
+            shot = shots_rx.recv() => match shot {
+                Ok(shot) => Next::AfterState(HostMsg::Shot {
+                    from: shot.from,
+                    aim: shot.target.aim(),
+                }),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            changed = at_work_rx.changed() => {
+                if changed.is_err() { break }
+                Next::AfterState(at_work_msg(&at_work_rx.borrow_and_update()))
+            }
             _ = conn.closed() => return,
         };
         let msg = match next {
@@ -2397,6 +2549,17 @@ async fn control_writer(
                     return;
                 }
                 continue;
+            }
+            Next::AfterState(_) if version < Version::V25 => continue,
+            Next::AfterState(msg) => {
+                // Such as the new queue row a shot hit, or the member who just joined.
+                if state_rx.has_changed().unwrap_or(false) {
+                    let state = HostMsg::State(state_rx.borrow_and_update().clone());
+                    if write_msg(send, &state, version).await.is_err() {
+                        return;
+                    }
+                }
+                msg
             }
         };
         let last = match msg {
@@ -2434,6 +2597,8 @@ mod tests {
             watch::channel(Progresses::new()).0,
             broadcast::channel(4).0,
             watch::channel(LooksTable::new()).0,
+            broadcast::channel(4).0,
+            watch::channel(AtWork::new()).0,
         ))
     }
 
@@ -2931,6 +3096,8 @@ mod tests {
                 watch::channel(Progresses::new()).0,
                 broadcast::channel(4).0,
                 watch::channel(LooksTable::new()).0,
+                broadcast::channel(4).0,
+                watch::channel(AtWork::new()).0,
             )),
             host,
             me,
@@ -2965,6 +3132,9 @@ mod tests {
             loved_mine: Loves::default(),
             fans: Fans::default(),
             start_wait: None,
+            volley: Volley::default(),
+            at_work: busy::Board::default(),
+            seen_tracks: HashMap::new(),
         }
     }
 

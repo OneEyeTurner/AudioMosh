@@ -23,6 +23,7 @@ import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } f
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
+import { parseBusy, type Busy } from "./lasers";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -141,6 +142,12 @@ class RoomStore {
   bubbleSaid = $state("");
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
+  /** Members at work in a menu that covers their room, as the host last said. Which menu, never
+   * what is in it. */
+  busy = $state<Busy[]>([]);
+  /** Members whose alien flew from its card to the control of their menu on this screen.
+   * `MenuPresence` keeps it, so each card's alien fades while it is away. */
+  away = $state<Record<number, true>>({});
 
   /** The temperament sheet is open. `App` shows it, over Settings when that is open. */
   temperOpen = $state(false);
@@ -256,6 +263,8 @@ class RoomStore {
         // So do bubbles: the new host's floor counts ids from 0 and keeps fresh limits.
         this.board = EMPTY_BOARD;
         this.#limits = FRESH_LIMITS;
+        // The new host's board starts empty; each member tells it their menu again.
+        this.busy = [];
       },
       reconnecting: (on) => {
         if (this.phase === "room") this.reconnecting = on;
@@ -319,6 +328,8 @@ class RoomStore {
         else if (this.lobbyError === INVALID_LINK) this.lobbyError = "";
       },
     });
+    // Like the songs, a room may send its board before the join returns. Leaving clears it.
+    const offBusy = await api.onBusy((raw) => (this.busy = parseBusy(raw)));
     // A link that launched the app arrived before this page listened.
     void this.#loadInbox();
     // A drag only counts in a room or the library, and only when it carries files: text dragged
@@ -363,6 +374,7 @@ class RoomStore {
     }, this.#fail);
     return () => {
       off();
+      offBusy();
       offDrop();
     };
   }
@@ -793,6 +805,8 @@ class RoomStore {
     clearTimeout(this.#boardTimer);
     this.board = EMPTY_BOARD;
     this.bubbleSaid = this.sayError = "";
+    this.busy = [];
+    this.away = {};
     this.#heardAt = null;
     this.#limits = FRESH_LIMITS;
   }

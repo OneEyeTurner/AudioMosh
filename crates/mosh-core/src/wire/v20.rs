@@ -137,7 +137,7 @@ impl RoomState20 {
     }
 }
 
-/// The body of `msg` for a peer before `/27`, when `receiver` is the member it goes to: the room in
+/// The body of `msg` for a peer before `/26`, when `receiver` is the member it goes to: the room in
 /// 0.4.0's layout, a `Reject` 0.4.0 lacks as `WrongMode`, and any other message as it is. A
 /// `Welcome` names its receiver itself.
 pub fn body_of(msg: &HostMsg, receiver: Option<MemberIdx>) -> Vec<u8> {
@@ -154,7 +154,7 @@ pub fn body_of(msg: &HostMsg, receiver: Option<MemberIdx>) -> Vec<u8> {
     }
 }
 
-/// The message in `body` from a host before `/27`. postcard writes an enum's variant index first,
+/// The message in `body` from a host before `/26`. postcard writes an enum's variant index first,
 /// so a body that starts with 0 or 1 is a `Welcome` or a `State` in 0.4.0's layout.
 pub fn read(body: &[u8]) -> Result<HostMsg, WireError> {
     match body.first() {

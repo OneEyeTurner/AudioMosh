@@ -4,6 +4,7 @@
   import { findMember, keyOf } from "./util";
   import { iso } from "./notice";
   import { seatLevelNote, seatLevelWhy, setByText } from "./seats";
+  import { AIM } from "./lasers";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import StageBar from "./StageBar.svelte";
@@ -37,7 +38,7 @@
 {/snippet}
 
 {#if owner}
-  <div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh"]} data-testid={`seat-${id}`} data-seat={number}>
+  <div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh"]} data-testid={`seat-${id}`} data-seat={number} data-aim={AIM.seat(seat.key.member, seat.key.source)}>
     <span class="seatno num" aria-hidden="true">{number}</span>
     <div class="row">
       {#if song?.art}

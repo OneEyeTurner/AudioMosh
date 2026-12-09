@@ -66,6 +66,16 @@
   --t-lemon: #fde047; --t-cyan: #67e8f9; --t-pink: #f9a8d4; --t-lime: #bef264; --t-white: #f8fafc;
   --t-rainbow: #f87171, #fb923c, #fde047, #4ade80, #60a5fa, #c084fc, #f87171; --t-rainbow-mid: #c084fc;
   --sheen-a: 0.22; --sheen-tint: 50%;
+  /* Action lasers: a white core in a violet glow over a dark casing, in every accent, so a beam shows
+     over violet controls too. Never red, amber or green, which mean status. Impact marks cool from
+     violet to ash. An alien at work in a menu scans in cyan, so it never reads as a shot. */
+  --laser-core: #faf5ff;
+  --laser-glow: #c084fc;
+  --laser-edge: #a855f7;
+  --laser-case: rgba(10, 6, 24, 0.78);
+  --scorch: rgba(203, 213, 225, 0.62);
+  --scorch-core: rgba(0, 0, 0, 0.92);
+  --tech: #22d3ee;
   --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -117,6 +127,13 @@
   --t-lemon: #ca8a04; --t-cyan: #0891b2; --t-pink: #db2777; --t-lime: #65a30d; --t-white: #94a3b8;
   --t-rainbow: #dc2626, #ea580c, #ca8a04, #16a34a, #2563eb, #9333ea, #dc2626; --t-rainbow-mid: #9333ea;
   --sheen-a: 0.3; --sheen-tint: 80%;
+  --laser-core: #ffffff;
+  --laser-glow: #9333ea;
+  --laser-edge: #7e22ce;
+  --laser-case: rgba(46, 16, 101, 0.85);
+  --scorch: rgba(30, 27, 46, 0.4);
+  --scorch-core: rgba(30, 27, 46, 0.7);
+  --tech: #0891b2;
 }
 :root[data-theme="light"][data-accent="blue"] {
   --accent: #2563eb; --accent-strong: #1d4ed8; --accent-deep: #1e40af; --accent-text: #1d4ed8; --focus: #1d4ed8;

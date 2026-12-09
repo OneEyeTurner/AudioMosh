@@ -8,7 +8,9 @@ use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, SecretKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, Mode, ModeKind, Reject, RoomState};
-use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, GuestMsg, HostMsg, MAX_STAGE};
+use mosh_core::wire::{
+    ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, GuestMsg, HostMsg, MAX_STAGE,
+};
 use mosh_engine::{Room, RoomTicket};
 
 async fn multi_host() -> (Room, RoomTicket) {
@@ -87,7 +89,7 @@ async fn a_guest_that_sets_another_members_seat_level_gets_not_yours() {
     assert_eq!(s.seat(kb).unwrap().set_by, Some(host.me()));
 }
 
-const OLDER: [&[u8]; 5] = [ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24];
+const OLDER: [&[u8]; 6] = [ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25];
 
 #[tokio::test]
 async fn an_older_guest_in_a_multi_room_sees_open_with_its_own_seat() {

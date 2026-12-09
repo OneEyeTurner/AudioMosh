@@ -13,6 +13,7 @@
   import { pop } from "./popovers.svelte";
   import KeepButton from "./KeepButton.svelte";
   import { library } from "./library.svelte";
+  import { AIM } from "./lasers";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
@@ -56,7 +57,7 @@
   }
 </script>
 
-<section class="qwrap" aria-label={label} use:pop.box={"queue"} onfocusout={pop.onfocusout}>
+<section class="qwrap" data-aim={AIM.queue} aria-label={label} use:pop.box={"queue"} onfocusout={pop.onfocusout}>
   <div class="qbar">
     <LinkBox />
     <button class="btn qadd" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
@@ -76,7 +77,7 @@
             <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
           {/if}
           {#if multi && tracks.length}<JoinButton member={v.me} source={QUEUE_SOURCE} label="your queue" testid="queue-join" />{/if}
-          <button class="btn btn-sm" data-testid="queue-skip" disabled={playingHere === null} onclick={() => { if (playingHere !== null) void store.intent({ kind: "skip", id: playingHere }); }}><Icon name="skip" size={14} />Skip</button>
+          <button class="btn btn-sm" data-testid="queue-skip" data-aim={AIM.skip} disabled={playingHere === null} onclick={() => { if (playingHere !== null) void store.intent({ kind: "skip", id: playingHere }); }}><Icon name="skip" size={14} />Skip</button>
         </div>
       </div>
       {#if note}
@@ -88,23 +89,23 @@
             {@const owner = findMember(v, q.owner)}
             {@const current = q.id === playingHere}
             {@const keep = library.keepFor(q.id, q.keepKey)}
-            <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
+            <li class:current data-testid={`queue-entry-${q.id}`} data-aim={AIM.row(q.id)} aria-current={current ? "true" : undefined}>
               <span class="n num" aria-hidden="true">{i + 1}</span>
               <span class="text">
                 <span class="title trunc"><bdi>{q.title}</bdi>{#if q.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(q.repeat)}</span>{/if}{#if effectsLabel(q.effects)}<span class="sr-only">, {effectsWords(q.effects)}</span>{/if}</span>
                 <span class="owner muted trunc"><bdi>{owner?.name ?? "A member who left"}</bdi>{#if q.owner === v.me}{" (you)"}{/if}</span>
               </span>
               {#if current}<span class="chip chip-you" data-testid="queue-current">On stage</span>{/if}
-              {#if q.repeat.kind !== "off"}<span class="chip rep" data-testid={`queue-repeat-${q.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(q.repeat)}</span>{/if}
-              {#if effectsLabel(q.effects)}<span class="chip rep fxchip" data-testid={`queue-effects-${q.id}`} aria-hidden="true" title={effectsLabel(q.effects)}><Icon name="sliders" size={11} /><span class="trunc">{effectsLabel(q.effects)}</span></span>{/if}
+              {#if q.repeat.kind !== "off"}<span class="chip rep" data-testid={`queue-repeat-${q.id}`} data-aim={AIM.repeat(q.id)} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(q.repeat)}</span>{/if}
+              {#if effectsLabel(q.effects)}<span class="chip rep fxchip" data-testid={`queue-effects-${q.id}`} data-aim={AIM.effects(q.id)} aria-hidden="true" title={effectsLabel(q.effects)}><Icon name="sliders" size={11} /><span class="trunc">{effectsLabel(q.effects)}</span></span>{/if}
               <span class="num muted dur">{fmtDuration(q.durationMs === null ? null : playMs(q.durationMs, q.effects))}</span>
               {#if q.owner === v.me || v.me === v.host}
                 <!-- The count buttons stay put and only say when they are unavailable, so a press or a
                      play that runs the count out never drops keyboard focus. -->
                 <span class="tools" role="group" aria-label={`Change ${q.title}`}>
                   <button class="icon-btn" data-testid={`queue-fewer-${q.id}`} aria-label={`Play ${q.title} one time fewer`} title="One play fewer" aria-disabled={!canDropPlay(q.repeat)} onclick={() => press(q, canDropPlay, oneFewer)}><Icon name="minus" /></button>
-                  <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
-                  <button class="icon-btn" data-testid={`queue-fx-${q.id}`} aria-label={`Effects for ${q.title}`} aria-expanded={fxFor === q.id} aria-controls={`queue-fx-panel-${q.id}`} title="Effects" onclick={() => (fxFor = fxFor === q.id ? null : q.id)}><Icon name="sliders" /></button>
+                  <button class="icon-btn" data-testid={`queue-again-${q.id}`} data-aim={AIM.repeat(q.id)} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
+                  <button class="icon-btn" data-testid={`queue-fx-${q.id}`} data-aim={AIM.effects(q.id)} aria-label={`Effects for ${q.title}`} aria-expanded={fxFor === q.id} aria-controls={`queue-fx-panel-${q.id}`} title="Effects" onclick={() => (fxFor = fxFor === q.id ? null : q.id)}><Icon name="sliders" /></button>
                   <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => press(q, () => true, toggleLoop)}><Icon name="repeat" /></button>
                   <KeepButton entry={q.id} title={q.title} keepKey={q.keepKey} testid={`queue-keep-${q.id}`} errorId={`queue-keep-error-${q.id}`} />
                   <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>

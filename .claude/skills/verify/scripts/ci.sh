@@ -136,6 +136,7 @@ SHOTS=(
   "B b-visual the stage card of a new install while mosh host plays 440 Hz: Halo + Ribbons, the default look"
   "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
   "C c-progress the stage card at rest: the line above the stage bar shows how far the queued track has played, and the time left"
+  "C c-laser the Loop press: the app's alien fires its laser at the loop button, and the soot it leaves fades"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-scrub the line opened by the keyboard on its slider, the pointer at 61%: the bubble names 0:24, and the time left counts from there"
@@ -209,6 +210,7 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
+  "C c-laser 10,8,6 the Loop press: the laser traces from the app's alien to the loop button, then the soot cools and fades"
   "C c-scrub 20,15,10 the stage card as the pointer aims across the line, the bubble naming the time under it, then a click seeks back to 30%"
   "D d-dance 8,6,4,3,2 the app hearts Night Drive: its alien cheers, then dances, beside the guest's, which loves it too"
   "D d-theme 10,8,6,4,3 the window as mpv moves to its second track: the accent and the drifting ground fade from one cover's colors to the other's"

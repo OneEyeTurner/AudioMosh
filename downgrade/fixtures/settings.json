@@ -46,5 +46,8 @@
   "bubbles": false,
   "roomControl": true,
   "discordShareReminder": false,
+  "menuPresence": false,
+  "laserType": 3,
+  "laserImpact": 5,
   "stageLevel": 150
 }

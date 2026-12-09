@@ -13,6 +13,7 @@
   import Icon from "./Icon.svelte";
   import KindChip from "./KindChip.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
+  import { AIM } from "./lasers";
 
   // Draws only the room controls `np.can` allows, plus Keep, which only touches my own library.
   // Later controls arrive as new flags in `can`, and a control here for each.
@@ -22,6 +23,8 @@
   const named = $derived(song?.title ?? np.title);
 
   const live = $derived(np.kind === "live");
+  const repeatAim = $derived(np.entry === null ? undefined : AIM.repeat(np.entry));
+  const effectsAim = $derived(np.entry === null ? undefined : AIM.effects(np.entry));
   // "Your audio" already names your own live share and what it plays.
   const own = $derived(live && np.role === "owner");
   const hearing = $derived(np.can.volume && store.view?.mode.kind !== "multi");
@@ -125,7 +128,7 @@
   const status = $derived(pressStatus(store.press, np.key));
 </script>
 
-<div class="bar" class:lined={!!prog} class:compact role="group" aria-label="Stage controls" data-testid="stage-bar">
+<div class="bar" class:lined={!!prog} class:compact role="group" aria-label="Stage controls" data-testid="stage-bar" data-aim={AIM.stageBar}>
   {#if prog && length}
     <!-- The divider is the line. Pointer over it, or the keyboard on its slider, opens it into a
          scrubber inside the space around the divider, so nothing below moves. -->
@@ -140,7 +143,7 @@
       onpointerleave={() => held === null && (aim = null)}
     >
       <span class="left num" data-testid="stage-left"><span class="sr-only">{"Time left "}</span>{leftLabel(aim === null ? (at ?? 0) : aim * length)}</span>
-      <div class="rail" bind:this={rail}>
+      <div class="rail" bind:this={rail} data-aim={AIM.seek}>
         <div class="track" aria-hidden="true">
           <span class="fill" use:vars={{ "--f": String((at ?? 0) / length) }}></span>
           <span class="aim" use:vars={{ "--p": String(aim ?? 0) }}></span>
@@ -175,7 +178,7 @@
   {/if}
   {#if !compact}<KindChip {live} {ownerName} />{/if}
   {#if repeatChip}
-    <span class="chip repeat" data-testid="stage-repeat"><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
+    <span class="chip repeat" data-testid="stage-repeat" data-aim={repeatAim}><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
   {/if}
   {#if fxLabel}
     <span class="fxwrap" role="presentation" class:open={tipOpen} class:hush={tipHush} onpointerleave={() => (tipHush = false)}>
@@ -183,6 +186,7 @@
         type="button"
         class="chip effects"
         data-testid="stage-effects"
+        data-aim={effectsAim}
         aria-describedby={`stage-fx-tip-${uid}`}
         onclick={() => (tipOpen = !tipOpen)}
         onkeydown={(e) => {
@@ -222,6 +226,7 @@
             class="icon-btn key"
             class:done={mine?.state === "done" && mine.action === k.action}
             data-testid={`stage-${k.action}`}
+            data-aim={AIM.key(k.action)}
             aria-label={`${f.label}, ${named}`}
             title={f.label}
             aria-disabled={waiting}
@@ -235,12 +240,12 @@
       </span>
     {/if}
     {#if np.can.effects}
-      <button class="btn btn-sm" data-testid="stage-effects-open" aria-expanded={fxOpen} aria-controls={`stage-effects-panel-${uid}`} title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
+      <button class="btn btn-sm" data-testid="stage-effects-open" data-aim={effectsAim} aria-expanded={fxOpen} aria-controls={`stage-effects-panel-${uid}`} title="Speed, bass boost and reverb for everyone" onclick={() => (fxOpen = !fxOpen)}>
         <Icon name="sliders" size={14} />Effects<span class="sr-only"> for <bdi>{np.title}</bdi></span>
       </button>
     {/if}
     {#if np.can.repeat}
-      <button class="btn btn-sm loop" data-testid="stage-loop" aria-pressed={looping} title={looping ? "Stop looping" : "Play this track again until you turn Loop off"} onclick={loop}>
+      <button class="btn btn-sm loop" data-testid="stage-loop" data-aim={repeatAim} aria-pressed={looping} title={looping ? "Stop looping" : "Play this track again until you turn Loop off"} onclick={loop}>
         <Icon name="repeat" size={14} />Loop<span class="sr-only"> <bdi>{np.title}</bdi></span>
       </button>
     {/if}
@@ -248,7 +253,7 @@
       <KeepButton entry={np.entry} title={np.title} {keepKey} testid="stage-keep" errorId="stage-keep-error" />
     {/if}
     {#if np.can.skip}
-      <button class="btn btn-sm" data-testid="stage-skip" onclick={() => np.entry !== null && void store.intent({ kind: "skip", id: np.entry })}>
+      <button class="btn btn-sm" data-testid="stage-skip" data-aim={AIM.skip} onclick={() => np.entry !== null && void store.intent({ kind: "skip", id: np.entry })}>
         <Icon name="skip" size={14} />Skip<span class="sr-only"> <bdi>{np.title}</bdi></span>
       </button>
     {/if}
