@@ -1,0 +1,28 @@
+// How the backdrop's four fields move, as pure functions of time. Each field follows a slow
+// Lissajous path: its x and y swing with different periods, and its size breathes with a third, all
+// primes between 47 and 101 seconds, so the four never line up and the window never repeats
+// itself in a way the eye catches. `Backdrop.svelte` paints the result.
+
+/** How often the backdrop repaints. Slow paths on a soft ground need no more. */
+export const UPDATES_PER_SECOND = 12;
+
+/** Per field: x and y swing as a fraction of the window, the periods of x, y and size in seconds,
+ * the size swing as a fraction, and the phase. */
+const PATHS = [
+  { ax: 0.09, ay: 0.07, px: 61, py: 47, sc: 0.1, ps: 83, phase: 0 },
+  { ax: 0.1, ay: 0.08, px: 73, py: 53, sc: 0.12, ps: 97, phase: 1.7 },
+  { ax: 0.08, ay: 0.09, px: 89, py: 59, sc: 0.1, ps: 71, phase: 3.1 },
+  { ax: 0.11, ay: 0.06, px: 67, py: 79, sc: 0.14, ps: 101, phase: 4.4 },
+] as const;
+
+const TAU = 2 * Math.PI;
+
+/** Where each field sits at `t` seconds, as the offset from its anchor in fractions of the window's
+ * width and height, and the factor on its size. Time 0 is the still frame reduced motion shows. */
+export function drift(t: number): { dx: number; dy: number; scale: number }[] {
+  return PATHS.map((p) => ({
+    dx: p.ax * Math.sin((TAU * t) / p.px + p.phase),
+    dy: p.ay * Math.sin((TAU * t) / p.py + p.phase * 1.3),
+    scale: 1 + p.sc * Math.sin((TAU * t) / p.ps + p.phase),
+  }));
+}
