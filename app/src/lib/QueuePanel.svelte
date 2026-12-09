@@ -74,6 +74,7 @@
       {#each tracks as q, i (q.id)}
         {@const owner = findMember(v, q.owner)}
         {@const current = q.id === playingHere}
+        {@const keep = library.keepFor(q.id, q.keepKey)}
         <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
           <span class="n num" aria-hidden="true">{i + 1}</span>
           <span class="text">
@@ -98,8 +99,8 @@
           {:else}
             <span class="icon-btn spacer" aria-hidden="true"></span>
           {/if}
-          {#if library.keepFailed[q.id] !== undefined && q.keepKey !== null}
-            <p class="keep-error" id={`queue-keep-error-${q.id}`} data-testid={`queue-keep-error-${q.id}`}>Could not keep <bdi>{q.title}</bdi>: {library.keepFailed[q.id]}</p>
+          {#if keep?.kind === "failed"}
+            <p class="keep-error" id={`queue-keep-error-${q.id}`} data-testid={`queue-keep-error-${q.id}`}>Could not keep <bdi>{q.title}</bdi>: {keep.reason}</p>
           {/if}
           {#if fxFor === q.id}
             <EffectsPanel id={q.id} effects={q.effects} title={q.title} panelId={`queue-fx-panel-${q.id}`} testid={`queue-fx-panel-${q.id}`} />

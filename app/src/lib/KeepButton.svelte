@@ -1,6 +1,6 @@
 <script lang="ts">
   import { library } from "./library.svelte";
-  import { keepOf, keepWords } from "./library";
+  import { keepWords } from "./library";
   import Icon from "./Icon.svelte";
 
   // Keeps the song of a queue entry in the library. `keepKey` is null for a song with no link,
@@ -8,7 +8,7 @@
   // Kept says so with `aria-disabled`, Saving with `aria-busy`, and a press on Kept does nothing.
   let { entry, title, keepKey, testid }: { entry: number; title: string; keepKey: string | null; testid: string } = $props();
 
-  const k = $derived(keepOf(keepKey, library.view, !!library.keeping[entry], library.keepFailed[entry] ?? null));
+  const k = $derived(library.keepFor(entry, keepKey));
   const words = $derived(k && keepWords(k, title));
 </script>
 

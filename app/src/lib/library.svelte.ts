@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
-import { EMPTY_LIBRARY, capBytes, replaces, type LibraryEntry, type LibraryView } from "./library";
+import { EMPTY_LIBRARY, capBytes, keepOf, replaces, type Keep, type LibraryEntry, type LibraryView } from "./library";
 import { store } from "./store.svelte";
 import { AUDIO_EXTENSIONS } from "./util";
 
@@ -150,6 +150,11 @@ class Library {
       if (failed.length) report(failed, "songs could not be queued");
       else store.toast(`Queued ${e.title}.`, "info");
     });
+  }
+
+  /** The Keep button of queue entry `entry`, or null for none. */
+  keepFor(entry: number, keepKey: string | null): Keep | null {
+    return keepOf(keepKey, this.view, !!this.keeping[entry], this.keepFailed[entry] ?? null);
   }
 
   /** Keeps a copy of my queued download. A press while it saves only says so. */
