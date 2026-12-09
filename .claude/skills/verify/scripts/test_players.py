@@ -135,7 +135,7 @@ wait "$LAUNCHED"
 
 
 class LoudPlayer(Shell):
-    """loud_player's guard: a share stops a loud mpv, and a guard that ends turns mpv down."""
+    """loud_player's guard: a share stops a loud mpv, and the guard ends with mpv."""
 
     # A share is live while $T/share exists. mpv answers over IPC unless $T/deaf exists.
     STANDINS = """
@@ -169,6 +169,14 @@ loud_player "$m" "$T/ipc" "$T/why" || echo refused
         self.assertIn("refused", out)
         self.assertNotIn('["set_property", "volume", 100]', ipc)
         self.assertIn("mpv stays at volume 0", why)
+
+    def test_the_guard_ends_once_mpv_has_exited(self):
+        out, _, _ = self.loud("""
+loud_player "$m" "$T/ipc" "$T/why"
+kill "$m"
+gone "$LOUD_GUARD" && echo "guard ended"
+""")
+        self.assertIn("guard ended", out)
 
     def test_a_guard_killed_from_outside_turns_mpv_down(self):
         out, ipc, _ = self.loud("""
