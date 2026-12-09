@@ -71,6 +71,7 @@ macro_rules! handler {
             commands::room_intent,
             commands::press,
             commands::kick,
+            commands::transfer_host,
             commands::stats,
             commands::enqueue_files,
             update::update_info,

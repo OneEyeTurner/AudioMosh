@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "room_intent",
     "press",
     "kick",
+    "transfer_host",
     "stats",
     "enqueue_files",
     "say",

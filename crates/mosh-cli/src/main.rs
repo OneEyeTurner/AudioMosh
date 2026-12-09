@@ -25,7 +25,7 @@ use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
 use mosh_engine::{
-    Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
+    Handover, Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
 };
 
 /// AppKit sees players start only on the main run loop, so on macOS the CLI runs beside it.
@@ -427,11 +427,12 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 () = &mut says => {}
                 ev = session.room().next_event() => match ev {
                     Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
-                    Some(RoomEvent::HostChanged { from, lost }) => {
+                    Some(RoomEvent::HostChanged { from, how }) => {
                         let host = host_name(&state.borrow());
-                        match (from, lost) {
-                            (Some(from), false) => eprintln!("{from:?} left. {host:?} is hosting now."),
-                            (Some(from), true) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                        match (from, how) {
+                            (Some(from), Handover::Left) => eprintln!("{from:?} left. {host:?} is hosting now."),
+                            (Some(from), Handover::Lost) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                            (Some(from), Handover::Stayed) => eprintln!("{from:?} handed the room to {host:?}."),
                             (None, _) => eprintln!("{host:?} is hosting now."),
                         }
                         // The old host's invites ended with it, so a new host makes one, as the app does.

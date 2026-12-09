@@ -227,7 +227,9 @@ class RoomStore {
       hostChanged: (e) => {
         if (this.phase !== "room") return;
         this.reconnecting = false;
-        this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
+        const text = hostChangedText(e);
+        if (e.toMe && e.how === "stayed") this.toast(text, "info", { label: "Copy invite link", aria: () => "Copy invite link", run: () => void this.copyInvite() });
+        else this.toast(e.toMe ? `${text} Copy an invite link to bring someone in.` : text, "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
         // The last host's answer to a press in flight never comes.
@@ -1020,6 +1022,16 @@ class RoomStore {
     if (c.kind === "share") void this.takeStage(v.me, c.source);
     else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
     else this.shareSheet = true;
+  }
+  /** Host only: gives the room to `member` and stays in it. Resolves false, after a toast, when the host refused or the call failed. */
+  async transferHost(member: number): Promise<boolean> {
+    try {
+      await api.transferHost(member);
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
   }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */
   setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });

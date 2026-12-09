@@ -46,6 +46,7 @@
     "allow-room-intent",
     "allow-press",
     "allow-kick",
+    "allow-transfer-host",
     "allow-stats",
     "allow-enqueue-files",
     "allow-say",
