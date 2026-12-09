@@ -79,7 +79,7 @@ test("Round robin with no turns (a 0.4.0 host): a turn for each member with a li
   assert.deepEqual(shares.map((r) => r.mark), [{ kind: "turn", n: 1, turns: [1] }, { kind: "turn", n: 2, turns: [2] }, null], "the lowest share takes a member's turn");
   assert.deepEqual(shares.map((r) => r.state), ["stage", "next", "live"]);
   assert.ok(rows.every((r) => r.play === null), "no buttons in Round robin");
-  assert.ok(rows.filter((r) => r.queue).every((r) => r.mark === null && r.state === null), "a queue takes no turn here");
+  assert.ok(rows.every((r) => !r.queue), "a 0.4.0 host's round robin plays no queue, so it lists none");
   rows = readyRows(view({ mode: rr, stage: { member: 2, source: 0 } }));
   assert.deepEqual(rows.filter((r) => !r.queue).map((r) => r.state), ["next", "stage", "live"], "after the last member the turn wraps to the first");
 });

@@ -117,8 +117,9 @@ function turnNote(t: TurnsView, onStage: boolean, isNext: boolean): string | nul
 export function readyRows(v: ReadyView): Row[] {
   const mode = v.mode.kind;
   const turns = v.turns;
-  // A 0.4.0 host sends no turns: its rotation is the old display.
-  const legacy = mode === "roundRobin" && !turns ? rotation(v) : [];
+  // A 0.4.0 host sends no turns: its rotation is the old display, and its round robin plays no queue.
+  const oldRoundRobin = mode === "roundRobin" && !turns;
+  const legacy = oldRoundRobin ? rotation(v) : [];
   const next = nextKey(v);
   const rows: Row[] = [];
   for (const m of v.members) {
@@ -126,7 +127,7 @@ export function readyRows(v: ReadyView): Row[] {
     const published = (id: number) => m.sources.some((s) => s.id === id);
     const sources = m.sources.filter((s) => s.id !== QUEUE_SOURCE).map((s) => ({ id: s.id, label: s.label }));
     const owned = v.queue.filter((e) => e.owner === m.idx);
-    const entries = [...sources.map((s) => ({ ...s, queue: false })), ...(owned.length > 0 ? [{ id: QUEUE_SOURCE, label: "", queue: true }] : [])];
+    const entries = [...sources.map((s) => ({ ...s, queue: false })), ...(owned.length > 0 && !oldRoundRobin ? [{ id: QUEUE_SOURCE, label: "", queue: true }] : [])];
     for (const s of entries) {
       const queue = s.queue;
       const onStage = sameKey(v.stage, m.idx, s.id);
