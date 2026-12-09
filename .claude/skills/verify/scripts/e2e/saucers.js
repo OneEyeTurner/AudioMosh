@@ -45,6 +45,7 @@
       await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
       const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
       if (!a || !g) return report(`SEATSHOT phase=${phase} found=false`);
+      const bank = bankOf(el); // as the pose was when pinned: it eases on while the shot is taken
       const rect = (parent, attrs) => {
         const r = parent.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "rect"));
         for (const [k, v] of Object.entries(attrs)) r.setAttribute(k, String(v));
@@ -58,7 +59,7 @@
       if (talk) talk.style.visibility = "hidden";
       await sleep(300);
       const b = art(el), pad = 80;
-      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} bank=${bankOf(el).toFixed(0)}` +
+      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} bank=${bank.toFixed(0)}` +
         ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
       await sleep(2500);
       dot.remove();
