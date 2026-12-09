@@ -14,6 +14,8 @@
   import KeepButton from "./KeepButton.svelte";
   import { library } from "./library.svelte";
   import { AIM } from "./lasers";
+  import { Reorder } from "./reorder.svelte";
+  import { MOVE_SINCE, targets as moveTargets } from "./reorder";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
@@ -27,6 +29,16 @@
   const myTurn = $derived(myQueueOnStage(v));
   const label = $derived(live ? "Queue" : "Your queue");
   const open = $derived(pop.open === "queue");
+  const hostTakesMove = $derived(v.hostSpeaks >= MOVE_SINCE);
+  const reorder = new Reorder(() => ({
+    list: tracks,
+    queue: v.queue,
+    targets: (id) => moveTargets(tracks, id, v.me, v.host, playing),
+    title: (id) => v.queue.find((e) => e.id === id)?.title ?? "that song",
+    send: (id, to) => void store.intent({ kind: "moveQueued", id, to }),
+  }));
+  const shown = $derived(reorder.order(tracks));
+  let listEl = $state<HTMLOListElement>();
   let title = $state<HTMLHeadingElement>();
 
   // A press builds on an earlier press the room has not shown yet (see `pressBase`).
@@ -84,12 +96,32 @@
         <p class="muted" data-testid="queue-note">{note}</p>
       {/if}
       {#if tracks.length}
-        <ol class="queue" aria-label="Queued tracks">
-          {#each tracks as q, i (q.id)}
+        {#if hostTakesMove}
+          <span class="sr-only" id="queue-help">Space picks it up, the arrow keys move it, Space puts it down, Escape puts it back</span>
+          <div class="sr-only" aria-live="assertive" aria-atomic="true" data-testid="queue-said">{reorder.said}</div>
+        {/if}
+        <ol class="queue" aria-label="Queued tracks" bind:this={listEl}>
+          {#each shown as q, i (q.id)}
             {@const owner = findMember(v, q.owner)}
             {@const current = q.id === playingHere}
             {@const keep = library.keepFor(q.id, q.keepKey)}
-            <li class:current data-testid={`queue-entry-${q.id}`} data-aim={AIM.row(q.id)} aria-current={current ? "true" : undefined}>
+            {@const grip = hostTakesMove && !current && moveTargets(tracks, q.id, v.me, v.host, playing).length > 1}
+            <li class:current class:lifted={reorder.lifted === q.id} data-entry={q.id} data-testid={`queue-entry-${q.id}`} data-aim={AIM.row(q.id)} aria-current={current ? "true" : undefined}>
+              {#if grip}
+                <button
+                  class="icon-btn grip"
+                  data-testid={`queue-grip-${q.id}`}
+                  aria-label={`Move ${q.title}`}
+                  aria-pressed={reorder.lifted === q.id}
+                  aria-describedby="queue-help"
+                  title="Move"
+                  onkeydown={(e) => reorder.keydown(e, q.id)}
+                  onpointerdown={(e) => reorder.pointerdown(e, q.id, () => [...(listEl?.querySelectorAll<HTMLElement>("[data-entry]") ?? [])])}
+                  onblur={(e) => reorder.blur(e.currentTarget, q.id)}
+                ><Icon name="grip" size={14} /></button>
+              {:else if hostTakesMove}
+                <span class="grip gap" aria-hidden="true"></span>
+              {/if}
               <span class="n num" aria-hidden="true">{i + 1}</span>
               <span class="text">
                 <span class="title trunc"><bdi>{q.title}</bdi>{#if q.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(q.repeat)}</span>{/if}{#if effectsLabel(q.effects)}<span class="sr-only">, {effectsWords(q.effects)}</span>{/if}</span>
@@ -155,6 +187,10 @@
   .fxchip { max-width: 22ch; min-width: 0; }
   .queue li.current { background: var(--live-soft); }
   .queue li.current::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--live); }
+  .grip { width: 26px; height: 26px; flex: none; cursor: grab; touch-action: none; user-select: none; }
+  .grip.gap { display: inline-block; cursor: default; }
+  .grip[aria-pressed="true"] { cursor: grabbing; }
+  .queue li.lifted { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--live-soft); }
   .n { color: var(--muted); width: 2ch; text-align: right; flex: none; }
   /* A narrow row keeps 12 characters of its title and wraps its buttons under it, right-aligned. */
   .text { flex: 1; min-width: min(12ch, 100%); display: flex; flex-direction: column; }
