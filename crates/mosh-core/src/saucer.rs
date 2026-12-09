@@ -45,6 +45,13 @@ macro_rules! part {
             pub fn from_byte(b: u8) -> Option<$name> {
                 Self::ALL.get(usize::from(b)).copied()
             }
+
+            /// The option a name in the settings file's camelCase spelling names, such as
+            /// `"pod"`: what `mosh join --saucer=` takes.
+            pub fn from_name(name: &str) -> Option<$name> {
+                use serde::de::value::{Error, StrDeserializer};
+                $name::deserialize(StrDeserializer::<Error>::new(name)).ok()
+            }
         }
     };
 }
@@ -273,6 +280,19 @@ mod tests {
         check!(Dome);
         check!(Trim);
         assert_eq!(Dome::from_byte(crate::looks::UNSET), None);
+    }
+
+    #[test]
+    fn a_part_is_found_by_its_json_name() {
+        assert_eq!(Hull::from_name("pod"), Some(Hull::Pod));
+        assert_eq!(Dome::from_name("open"), Some(Dome::Open));
+        for name in ["Pod", "", "pod ", "lasers", "\"pod\""] {
+            assert_eq!(Hull::from_name(name), None, "{name:?}");
+        }
+        for &h in Hull::ALL {
+            let name = serde_json::to_value(h).unwrap();
+            assert_eq!(Hull::from_name(name.as_str().unwrap()), Some(h));
+        }
     }
 
     #[test]

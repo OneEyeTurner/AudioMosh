@@ -16,6 +16,7 @@ use mosh_core::looks::Laser;
 use mosh_core::mark::StageMark;
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
+use mosh_core::saucer::{Dome, Hull, Lights, Paint, Saucer, SaucerLook, Trim};
 use mosh_core::turns::{
     MAX_BLOCK_SLOTS, MAX_LONG_SONG_MS, MIN_LONG_SONG_MS, Preset, Slot, TurnRule,
 };
@@ -169,6 +170,16 @@ pub struct Common {
     /// the default alien.
     #[arg(long, value_name = "BYTES", require_equals = true, value_parser = parse_look)]
     pub look: Option<Look>,
+    /// The #153 saucer this member flies, by its option names: `--saucer=pod,cherry,cyan,amber,flames`
+    /// is hull, paint, lights, dome and trim, in bytes 1 to 5. Builds before the saucer look fly
+    /// it. Without it, the room flies the saucer of the member's alien.
+    #[arg(long, value_name = "NAMES", require_equals = true, value_parser = parse_saucer)]
+    pub saucer: Option<Saucer>,
+    /// The saucer with every part, as its look's 13 bytes: `--saucer-look=9,5,3,4,6,5,6,100,204,…`
+    /// (see `mosh_core::saucer`), in bytes 25 to 37. Refused unless every byte names an option.
+    /// Without it, the room flies `--saucer`, or the saucer of the member's alien.
+    #[arg(long, value_name = "BYTES", require_equals = true, value_parser = parse_saucer_look)]
+    pub saucer_look: Option<SaucerLook>,
     /// The feeling every `--say` goes out in: plain, excited, chill, smug, confused, wholesome or
     /// weird. As `--feel=confused`, with the `=`, so a missing name never swallows the next
     /// argument, which clap would echo. Checked by `parse_feel`, which names this flag and never
@@ -289,6 +300,29 @@ pub fn parse_look(s: &str) -> Result<Look> {
         .collect::<Result<_, _>>()
         .context("expected 19 numbers from 0 to 255, split by commas")?;
     Look::strict(&bytes).context("expected 19 numbers, each an option of its part")
+}
+
+pub fn parse_saucer(s: &str) -> Result<Saucer> {
+    let names: Vec<&str> = s.split(',').map(str::trim).collect();
+    let [hull, paint, lights, dome, trim] = names[..] else {
+        bail!("expected 5 names: hull,paint,lights,dome,trim");
+    };
+    Ok(Saucer {
+        hull: Hull::from_name(hull).context("hull is not one of the saucer's options")?,
+        paint: Paint::from_name(paint).context("paint is not one of the saucer's options")?,
+        lights: Lights::from_name(lights).context("lights is not one of the saucer's options")?,
+        dome: Dome::from_name(dome).context("dome is not one of the saucer's options")?,
+        trim: Trim::from_name(trim).context("trim is not one of the saucer's options")?,
+    })
+}
+
+pub fn parse_saucer_look(s: &str) -> Result<SaucerLook> {
+    let bytes: Vec<u8> = s
+        .split(',')
+        .map(|n| n.trim().parse())
+        .collect::<Result<_, _>>()
+        .context("expected 13 numbers from 0 to 255, split by commas")?;
+    SaucerLook::strict(&bytes).context("expected 13 numbers, each an option of its part")
 }
 
 pub fn parse_words(s: &str) -> Result<Words> {
@@ -689,6 +723,83 @@ mod tests {
         };
         assert_eq!(common.menu, Some(Menu::Settings));
         assert_eq!(common.laser, Laser::default());
+    }
+
+    #[test]
+    fn a_saucer_by_its_names_and_a_saucer_look_by_its_bytes() {
+        let want = Saucer {
+            hull: Hull::Pod,
+            paint: Paint::Cherry,
+            lights: Lights::Cyan,
+            dome: Dome::Amber,
+            trim: Trim::Flames,
+        };
+        assert_eq!(parse_saucer("pod,cherry,cyan,amber,flames").unwrap(), want);
+        assert_eq!(
+            parse_saucer(" pod , cherry,cyan,amber, flames").unwrap(),
+            want
+        );
+        for bad in [
+            "",
+            "pod",
+            "pod,cherry,cyan,amber",
+            "pod,cherry,cyan,amber,flames,x",
+            "Pod,cherry,cyan,amber,flames",
+            "pod,cherry,cyan,amber,lasers",
+            "cherry,pod,cyan,amber,flames",
+            "0,0,0,0,0",
+        ] {
+            assert!(parse_saucer(bad).is_err(), "{bad:?}");
+        }
+        let worn = "9,5,3,4,6,5,6,100,204,195,150,200,33";
+        assert_eq!(
+            parse_saucer_look(worn)
+                .unwrap()
+                .bytes()
+                .map(|b| b.to_string())
+                .join(","),
+            worn
+        );
+        for bad in [
+            "",
+            "1,2,3",
+            "a",
+            "10,5,3,4,6,5,6,100,204,195,150,200,33",
+            "9,5,3,4,6,5,6,100,206,195,150,200,33",
+            "9,5,3,4,6,5,6,100,204,195,150,200,33,0",
+            "9,5,3,4,6,5,6,100,204,195,150,200,255",
+        ] {
+            assert!(parse_saucer_look(bad).is_err(), "{bad:?}");
+        }
+        let cli = Cli::try_parse_from([
+            "mosh",
+            "join",
+            "-",
+            "--saucer=pod,cherry,cyan,amber,flames",
+            &format!("--saucer-look={worn}"),
+        ]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.saucer, Some(want));
+        assert_eq!(common.saucer_look, Some(parse_saucer_look(worn).unwrap()));
+        // Like `--look=`, the value follows an `=`, and none is given by default.
+        assert!(
+            Cli::try_parse_from([
+                "mosh",
+                "join",
+                "-",
+                "--saucer",
+                "pod,cherry,cyan,amber,flames"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["mosh", "join", "-", "--saucer-look=1,2"]).is_err());
+        let Cmd::Join { common, .. } = Cli::try_parse_from(["mosh", "join", "-"]).unwrap().cmd
+        else {
+            panic!("not a join")
+        };
+        assert_eq!((common.saucer, common.saucer_look), (None, None));
     }
 
     #[test]

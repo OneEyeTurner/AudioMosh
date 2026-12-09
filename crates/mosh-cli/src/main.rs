@@ -22,6 +22,7 @@ use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
 use mosh_core::remote::{MediaAction, Remote};
 use mosh_core::room::{Intent, Mode, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::saucer::{Saucer, SaucerLook};
 use mosh_core::shot::Shot;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
@@ -145,17 +146,22 @@ fn me(c: &Common) -> Profile {
 }
 
 /// What this member tells the room: the stage mark `--mark` names, the temperament `--chatter`
-/// sets, no tint, the laser `--laser` gives, and the alien `--look=` gives over the default avatar.
+/// sets, no tint, the laser `--laser` gives, the saucer `--saucer=` and `--saucer-look=` give, and
+/// the alien `--look=` gives over the default avatar.
 fn looks_of(c: &Common) -> Looks {
     let mine = Looks::new(
         c.mark.unwrap_or_default(),
-        None,
+        c.saucer,
         Temperament::from_chatter(c.chatter),
         Tint::default(),
         c.laser,
     );
-    match &c.look {
+    let mine = match &c.look {
         Some(look) => mine.with_alien(look),
+        None => mine,
+    };
+    match &c.saucer_look {
+        Some(look) => mine.with_saucer_look(look),
         None => mine,
     }
 }
@@ -293,6 +299,23 @@ fn describe_looks(s: &RoomState, table: &mosh_engine::LooksTable) -> String {
         })
         .collect();
     format!("looks: {}", looks.join(" "))
+}
+
+/// Each member's saucer with every part, as its look's 13 bytes: `saucers: "ada"=0,0,0,…`.
+fn describe_saucers(s: &RoomState, table: &mosh_engine::LooksTable) -> String {
+    let saucers: Vec<String> = s
+        .members
+        .iter()
+        .map(|(idx, m)| {
+            let look = table.get(idx).map_or_else(
+                || SaucerLook::from_old(Saucer::from_alien(&m.avatar)),
+                |l| l.saucer_look(&m.avatar),
+            );
+            let bytes: Vec<String> = look.bytes().iter().map(u8::to_string).collect();
+            format!("\"{}\"={}", m.name.escape_debug(), bytes.join(","))
+        })
+        .collect();
+    format!("saucers: {}", saucers.join(" "))
 }
 
 /// The members who love the song on stage: `fans: "ada" "guest"`, or `fans: none`.
@@ -459,7 +482,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let (line, mut aliens, mut fans, mut looks, mut marks) = {
+    let (line, mut aliens, mut fans, mut looks, mut saucers, mut marks) = {
         let s = state.borrow_and_update();
         let t = table.borrow_and_update();
         (
@@ -467,6 +490,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
             describe_aliens(&s),
             describe_fans(&s),
             describe_looks(&s, &t),
+            describe_saucers(&s, &t),
             describe_marks(&s, &t),
         )
     };
@@ -474,6 +498,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     eprintln!("{aliens}");
     eprintln!("{fans}");
     eprintln!("{looks}");
+    eprintln!("{saucers}");
     eprintln!("{marks}");
     let mut loved = None;
     if c.love {
@@ -558,10 +583,10 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 },
                 r = state.changed() => {
                     if r.is_err() { break }
-                    let (line, now, now_fans, now_looks, now_marks) = {
+                    let (line, now, now_fans, now_looks, now_saucers, now_marks) = {
                         let s = state.borrow_and_update();
                         let t = table.borrow();
-                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_looks(&s, &t), describe_marks(&s, &t))
+                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_looks(&s, &t), describe_saucers(&s, &t), describe_marks(&s, &t))
                     };
                     eprintln!("{line}");
                     // Only when an alien changed, joined or left, so the log stays readable.
@@ -572,6 +597,10 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     if now_looks != looks {
                         eprintln!("{now_looks}");
                         looks = now_looks;
+                    }
+                    if now_saucers != saucers {
+                        eprintln!("{now_saucers}");
+                        saucers = now_saucers;
                     }
                     // Likewise only when someone starts or stops loving the song on stage.
                     if now_fans != fans {
@@ -588,13 +617,17 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 Some(line) = lines.recv() => command(&session, &line),
                 r = table.changed() => {
                     if r.is_err() { break }
-                    let (now_looks, now_marks) = {
+                    let (now_looks, now_saucers, now_marks) = {
                         let (s, t) = (state.borrow(), table.borrow_and_update());
-                        (describe_looks(&s, &t), describe_marks(&s, &t))
+                        (describe_looks(&s, &t), describe_saucers(&s, &t), describe_marks(&s, &t))
                     };
                     if now_looks != looks {
                         eprintln!("{now_looks}");
                         looks = now_looks;
+                    }
+                    if now_saucers != saucers {
+                        eprintln!("{now_saucers}");
+                        saucers = now_saucers;
                     }
                     if now_marks != marks {
                         eprintln!("{now_marks}");
@@ -920,6 +953,79 @@ mod tests {
         assert_eq!(
             mosh_core::looks::alien(Some(&looks_of(&plain)), avatar),
             mosh_core::look::Look::from_old(avatar)
+        );
+    }
+
+    #[test]
+    fn join_tells_the_room_its_saucer_and_saucer_look() {
+        let common = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Join { common, .. } => common,
+            _ => panic!("not a join"),
+        };
+        let avatar = Avatar::default();
+        let worn = common(&[
+            "mosh",
+            "join",
+            "-",
+            "--saucer=pod,cherry,cyan,amber,flames",
+            "--saucer-look=9,5,3,4,6,5,6,100,204,195,150,200,33",
+        ]);
+        let sent = looks_of(&worn);
+        assert_eq!(&sent.as_bytes()[1..6], &[3, 6, 1, 3, 3]);
+        assert_eq!(sent.saucer(&avatar), worn.saucer.unwrap());
+        assert_eq!(sent.saucer_look(&avatar), worn.saucer_look.unwrap());
+        // A #153 saucer alone is flown as its `from_old`, and says nothing in bytes 25 to 37.
+        let old = common(&["mosh", "join", "-", "--saucer=pod,cherry,cyan,amber,flames"]);
+        let sent = looks_of(&old);
+        assert_eq!(
+            sent.saucer_look(&avatar),
+            SaucerLook::from_old(old.saucer.unwrap())
+        );
+        assert!(sent.as_bytes()[25..].iter().take(13).all(|&b| b == 255));
+        // Neither: the saucer of the alien, as before.
+        let plain = looks_of(&common(&["mosh", "join", "-"]));
+        assert_eq!(plain.saucer(&avatar), Saucer::from_alien(&avatar));
+        assert_eq!(
+            plain.saucer_look(&avatar),
+            SaucerLook::from_old(Saucer::from_alien(&avatar))
+        );
+        assert!(plain.as_bytes()[1..6].iter().all(|&b| b == 255));
+    }
+
+    #[test]
+    fn saucers_line_lists_each_members_thirteen_bytes() {
+        let s = RoomState {
+            members: [(
+                MemberIdx(0),
+                Member {
+                    peer: PeerId([0; 32]),
+                    name: "a\x1b]0;x\x07".into(),
+                    sources: Default::default(),
+                    vote: None,
+                    joined: 0,
+                    addr: Default::default(),
+                    away_until: None,
+                    avatar: Default::default(),
+                    loves_current: false,
+                    legacy_queue: false,
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let none = describe_saucers(&s, &Default::default());
+        assert!(!none.contains(['\x1b', '\x07']), "{none:?}");
+        assert!(none.starts_with("saucers: \""), "{none:?}");
+        assert!(
+            none.ends_with("=0,0,0,0,0,0,0,203,201,200,200,200,200"),
+            "{none:?}"
+        );
+        let worn = SaucerLook::strict(&[9, 5, 3, 4, 6, 5, 6, 100, 204, 195, 150, 200, 33]).unwrap();
+        let table = [(MemberIdx(0), Looks::default().with_saucer_look(&worn))].into();
+        let line = describe_saucers(&s, &table);
+        assert!(
+            line.ends_with("=9,5,3,4,6,5,6,100,204,195,150,200,33"),
+            "{line:?}"
         );
     }
 
