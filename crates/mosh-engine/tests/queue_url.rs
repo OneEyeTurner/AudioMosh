@@ -273,12 +273,16 @@ async fn a_temporary_download_lives_through_its_repeats_and_goes_after_the_last(
         id,
         repeat: Repeat::Times(2),
     });
-    wait_state(s.room(), |st| {
-        st.queue
-            .first()
-            .is_some_and(|e| e.id == id && e.played == 2)
-    })
-    .await;
+    // One wait for each play's end, as in queue.rs's
+    // `a_track_set_to_repeat_plays_that_many_more_times`.
+    for play in 1..=2 {
+        wait_state(s.room(), |st| {
+            st.queue
+                .first()
+                .is_some_and(|e| e.id == id && e.played == play)
+        })
+        .await;
+    }
     assert!(file.exists(), "the file is still there for the last play");
     let st = wait_state(s.room(), |st| st.queue.is_empty()).await;
     assert_eq!(st.next_queue_id, 1, "the repeats were one entry");

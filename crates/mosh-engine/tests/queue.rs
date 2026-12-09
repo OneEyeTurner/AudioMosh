@@ -86,6 +86,9 @@ async fn entries_play_in_order_on_one_source_that_never_leaves_the_stage() {
     s.enqueue(dir.tone("second song.wav", 660.0, 0.5))
         .await
         .unwrap();
+    // One wait for each track's end, so each covers one track and its round trip, as in
+    // `a_track_set_to_repeat_plays_that_many_more_times`.
+    wait_state(s.room(), |st| st.queue.first().is_some_and(|e| e.id != 0)).await;
     wait_state(s.room(), |st| st.queue.is_empty() && st.next_queue_id == 2).await;
     wait_state(s.room(), |st| !st.members[&me].sources.contains_key(&QUEUE)).await;
     let n = sent(&s).await;
@@ -467,10 +470,13 @@ async fn a_looping_track_plays_until_it_is_turned_off() {
         id,
         repeat: Repeat::Loop,
     });
-    wait_state(s.room(), |st| {
-        st.queue.first().is_some_and(|e| e.played >= 2)
-    })
-    .await;
+    // One wait for each play's end, as in `a_track_set_to_repeat_plays_that_many_more_times`.
+    for play in 1..=2 {
+        wait_state(s.room(), |st| {
+            st.queue.first().is_some_and(|e| e.played >= play)
+        })
+        .await;
+    }
     s.room().intent(Intent::SetRepeat {
         id,
         repeat: Repeat::Off,
@@ -1208,14 +1214,26 @@ async fn the_owner_seeks_their_track_and_every_member_follows() {
         bo.seek_queue(20_000).is_err(),
         "only the owner seeks: the file is theirs"
     );
-    let sought = Instant::now();
     s.seek_queue(20_000).unwrap();
-    // The host's board may hold the news up to its gap, and then shows where it stands by then.
-    let p = queue_progress(bo.room(), k, |p| p.is_some_and(|p| p.at_ms >= 20_000))
-        .await
-        .unwrap();
-    let want = 20_000 + sought.elapsed().as_millis() as u32;
-    assert!(p.at_ms.abs_diff(want) < 300, "{p:?}, not {want}");
+    // bo follows the seek: a member that never hears it times out here.
+    queue_progress(bo.room(), k, |p| p.is_some_and(|p| p.at_ms >= 20_000)).await;
+    // The room shows the track where it was sought, within a 20 ms frame, from when the host
+    // heard the owner say so.
+    let heard = s.room().progress().borrow()[&k];
+    assert!(
+        (20_000..20_020).contains(&heard.progress.at_ms),
+        "{heard:?}"
+    );
+    // And bo shows the room's progress, aged by no more than the time it took to reach bo. Both
+    // stamps are on this process's clock, so a runner that stalls a thread anywhere from the seek
+    // to bo cannot fail this, as it could a bound on the wall clock since the seek.
+    let shown = bo.room().progress().borrow()[&k];
+    let trip = shown.at.duration_since(heard.at).as_millis() as u32;
+    let aged = shown.progress.at_ms.checked_sub(heard.progress.at_ms);
+    assert!(
+        aged.is_some_and(|aged| aged <= trip),
+        "{shown:?} is not {heard:?} aged by at most its {trip} ms trip"
+    );
     // It plays on from there: the track ends some 10 s later, not 29. A loaded runner paces
     // slower than real time, so the bound sits halfway between the two.
     let sent_before = sent(&s).await;
