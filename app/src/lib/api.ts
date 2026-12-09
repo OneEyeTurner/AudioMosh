@@ -80,6 +80,8 @@ export interface RoomView {
   nowPlaying: NowPlayingView | null;
   /** The link id of my own queued download on stage, never the link. */
   stageLink: string | null;
+  /** The protocol my link to the host speaks, as its ALPN's number: 28 for `audiomosh/28`. */
+  hostSpeaks: number;
 }
 
 /** "When someone else takes the stage", for one share. */

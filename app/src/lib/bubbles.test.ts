@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, LOG_MAX, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
-  PICKER_ORDER, REACTION_MS, REACTIONS, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, addLine, announces, lineOf,
+  PICKER_ORDER, REACTION_MS, REACTIONS, hostCantShow, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, addLine, announces, lineOf,
   clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk,
 } from "./bubbles.ts";
@@ -37,6 +37,24 @@ test("the picker lists every reaction once, the emoji ones first and the scenes 
   assert.deepEqual(PICKER_ORDER.slice(-2), ["tractorBeam", "flyby"]);
   assert.deepEqual(PICKER_ORDER.slice(8, 11), ["headbang", "dizzy", "hype"]);
   assert.equal(reactionInfo("dizzy").emoji, "😵\u200D💫");
+});
+
+test("each reaction came with mosh-core's protocol for it", () => {
+  const body = RUST.match(/pub fn since\(self\) -> Version \{\s*match self \{([\s\S]*?)\n {8}\}/)[1];
+  const since = {};
+  for (const arm of body.split(/,\s*\n/)) {
+    const v = /Version::V(\d+)/.exec(arm);
+    for (const m of arm.matchAll(/Reaction::([A-Za-z]+)/g)) since[m[1][0].toLowerCase() + m[1].slice(1)] = Number(v[1]);
+  }
+  assert.deepEqual(Object.fromEntries(REACTIONS.map((r) => [r.name, r.since])), since);
+});
+
+test("a guest of a host on audiomosh/23 has headbang, dizzy and hype dimmed, each saying why", () => {
+  const dimmed = PICKER_ORDER.filter((name) => hostCantShow(name, 23));
+  assert.deepEqual(dimmed, ["headbang", "dizzy", "hype"]);
+  assert.equal(hostCantShow("hype", 23), "Your host's AudioMosh is older, so it can't show Hype.");
+  assert.deepEqual(PICKER_ORDER.filter((name) => hostCantShow(name, 20)), dimmed);
+  assert.deepEqual(PICKER_ORDER.filter((name) => hostCantShow(name, 28)), []);
 });
 
 test("a reaction nobody knows shows as the first one, and a screen reader hears the new ones by name", () => {

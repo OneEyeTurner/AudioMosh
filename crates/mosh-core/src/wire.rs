@@ -68,6 +68,17 @@ impl Version {
             _ => None,
         }
     }
+
+    /// The number its ALPN ends in: 28 for `audiomosh/28`.
+    pub fn number(self) -> u16 {
+        match self {
+            Version::V20 => 20,
+            Version::V21 => 21,
+            Version::V22 => 22,
+            Version::V23 => 23,
+            Version::V28 => 28,
+        }
+    }
 }
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
@@ -1623,6 +1634,13 @@ mod tests {
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
         assert!(Version::V20 < Version::V21 && Version::V21 < Version::V22);
         assert!(Version::V22 < Version::V23 && Version::V23 < Version::V28);
+        for alpn in ALPNS {
+            let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
+            assert_eq!(
+                Version::from_alpn(alpn).unwrap().number().to_string(),
+                number
+            );
+        }
         for other in [
             &b"audiomosh/19"[..],
             b"audiomosh/24",

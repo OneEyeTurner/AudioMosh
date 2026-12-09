@@ -20,7 +20,7 @@ use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::Intent;
 use mosh_core::temper::Temperament;
-use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, GuestMsg, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, GuestMsg, HostMsg, Version};
 use mosh_engine::{Bubble, Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
@@ -521,6 +521,7 @@ async fn reactions_sent(g: &mut RawGuest) -> Vec<Reaction> {
 async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
     let (h, ticket) = host().await;
     let a = guest(&ticket, "ann").await;
+    assert_eq!(a.host_speaks(), Version::V28);
     let mut new = RawGuest::join(&ticket, "v28").await;
     let mut older = [
         RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,
@@ -553,13 +554,16 @@ async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
 /// A guest sends a new reaction only to a host on `/28`: an older host is never sent one, which
 /// would end the guest's session.
 #[tokio::test]
-async fn a_guest_of_an_older_host_sends_only_the_reactions_it_knows() {
+async fn a_guest_of_an_older_host_knows_it_and_sends_only_the_reactions_it_knows() {
     for alpn in [ALPN_20, ALPN_21, ALPN_22, ALPN_23] {
         let h = Room::host(endpoint_speaking(alpn).await, "host".into())
             .await
             .unwrap();
         let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
         let g = guest(&ticket, "ann").await;
+        // What the page reads to dim the reactions the host cannot show.
+        assert_eq!(Some(g.host_speaks()), Version::from_alpn(alpn));
+        assert_eq!(h.host_speaks(), Version::NEWEST);
         let mut rx = h.bubbles();
         for r in [Reaction::Headbang, Reaction::Dizzy, Reaction::Hype] {
             g.say(Say::React(r), Feeling::Plain);

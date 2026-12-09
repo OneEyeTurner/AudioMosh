@@ -11,7 +11,7 @@ import { hostChangedText, iso, lovedText } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { heard, type Heard } from "./progress";
 import {
-  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, addLine, announces, expire, lineOf, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
+  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, addLine, announces, expire, hostCantShow, lineOf, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
@@ -866,8 +866,14 @@ class RoomStore {
     }
   }
 
-  /** Pops `reaction` over your alien. False, with the reason in `sayError`, when it cannot yet. */
+  /** Pops `reaction` over your alien. False, with the reason in `sayError`, when it cannot yet, or
+   * when the host speaks a protocol too old to show it: that one uses up no reaction. */
   async react(reaction: ReactionName): Promise<boolean> {
+    const cant = this.view && hostCantShow(reaction, this.view.hostSpeaks);
+    if (cant) {
+      this.sayError = cant;
+      return false;
+    }
     const now = performance.now();
     const next = reacted(this.#limits, now);
     if (!next) {

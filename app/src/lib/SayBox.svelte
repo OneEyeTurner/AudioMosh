@@ -125,7 +125,7 @@
       data-testid="react-open"
       onclick={() => (picking ? close() : (picking = true))}
     ><span aria-hidden="true">👽</span></button>
-    {#if picking}<ReactionPicker id={PICKER_ID} onpick={pick} onclose={close} />{/if}
+    {#if picking && store.view}<ReactionPicker id={PICKER_ID} hostSpeaks={store.view.hostSpeaks} onpick={pick} onclose={close} />{/if}
   </span>
   <!-- The feeling, after React; in a narrow bar only its glyph shows. -->
   <div class="feel-line">

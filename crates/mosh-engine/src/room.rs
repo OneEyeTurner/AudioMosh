@@ -27,7 +27,7 @@ use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
-use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
+use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, Version, encode_datagram};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -667,6 +667,16 @@ impl Room {
 
     pub fn me(&self) -> MemberIdx {
         self.shared.me()
+    }
+
+    /// The protocol this member's link to the host speaks, which bounds what it can send: a host
+    /// on an older version never sees a newer reaction. A host, or a room between hosts, speaks
+    /// the newest.
+    pub fn host_speaks(&self) -> Version {
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Guest { conn, .. } => crate::net::version(conn),
+            Link::Host { .. } | Link::Down => Version::NEWEST,
+        }
     }
 
     /// This member's key, which stays the same when its index changes.
@@ -1369,6 +1379,9 @@ impl Driver {
                     cmd,
                     conn: c.conn.clone(),
                 });
+                // A view of the state made before the link was up read the newest protocol for
+                // `Room::host_speaks`, so the state shows again with the new host's.
+                self.state_tx.send_modify(|_| ());
                 Ready::Guest(Box::new(c), cmd_rx)
             }
             Next::Done => Ready::Done,

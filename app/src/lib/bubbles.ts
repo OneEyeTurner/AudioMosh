@@ -26,25 +26,27 @@ export interface ReactionInfo {
   label: string;
   /** A scene the saucer plays with its own beam or trail, not a motion of the alien with its emoji as a badge. */
   scene: boolean;
+  /** The protocol it came with (`mosh_core::chatter::Reaction::since`): a host that speaks an older one drops it. */
+  since: number;
 }
 
 /** `mosh_core::chatter::Reaction::ALL`, in wire order: the three that came with `audiomosh/28` go
  * after the first ten, so every byte an older build knows keeps its place. The picker shows them
  * in `PICKER_ORDER`. */
 export const REACTIONS: readonly ReactionInfo[] = [
-  { name: "alien", emoji: "👽", label: "Alien", scene: false },
-  { name: "ufo", emoji: "🛸", label: "UFO", scene: false },
-  { name: "planet", emoji: "🪐", label: "Planet", scene: false },
-  { name: "comet", emoji: "☄\uFE0F", label: "Comet", scene: false },
-  { name: "galaxy", emoji: "🌌", label: "Galaxy", scene: false },
-  { name: "invader", emoji: "👾", label: "Space invader", scene: false },
-  { name: "telescope", emoji: "🔭", label: "Telescope", scene: false },
-  { name: "potion", emoji: "🧪", label: "Potion", scene: false },
-  { name: "tractorBeam", emoji: "🛸", label: "Tractor beam", scene: true },
-  { name: "flyby", emoji: "🛸", label: "Saucer flyby", scene: true },
-  { name: "headbang", emoji: "🤘", label: "Headbang", scene: false },
-  { name: "dizzy", emoji: "😵\u200D💫", label: "Dizzy", scene: false },
-  { name: "hype", emoji: "🙌", label: "Hype", scene: false },
+  { name: "alien", emoji: "👽", label: "Alien", scene: false, since: 20 },
+  { name: "ufo", emoji: "🛸", label: "UFO", scene: false, since: 20 },
+  { name: "planet", emoji: "🪐", label: "Planet", scene: false, since: 20 },
+  { name: "comet", emoji: "☄\uFE0F", label: "Comet", scene: false, since: 20 },
+  { name: "galaxy", emoji: "🌌", label: "Galaxy", scene: false, since: 20 },
+  { name: "invader", emoji: "👾", label: "Space invader", scene: false, since: 20 },
+  { name: "telescope", emoji: "🔭", label: "Telescope", scene: false, since: 20 },
+  { name: "potion", emoji: "🧪", label: "Potion", scene: false, since: 20 },
+  { name: "tractorBeam", emoji: "🛸", label: "Tractor beam", scene: true, since: 20 },
+  { name: "flyby", emoji: "🛸", label: "Saucer flyby", scene: true, since: 20 },
+  { name: "headbang", emoji: "🤘", label: "Headbang", scene: false, since: 28 },
+  { name: "dizzy", emoji: "😵\u200D💫", label: "Dizzy", scene: false, since: 28 },
+  { name: "hype", emoji: "🙌", label: "Hype", scene: false, since: 28 },
 ];
 
 export const PICKER_ORDER: readonly ReactionName[] = [
@@ -52,6 +54,13 @@ export const PICKER_ORDER: readonly ReactionName[] = [
 ];
 
 export const reactionInfo = (name: ReactionName): ReactionInfo => REACTIONS.find((r) => r.name === name) ?? REACTIONS[0];
+
+/** Why the host cannot show `name`, when `hostSpeaks` (`RoomView.hostSpeaks`) is older than the
+ * reaction; null when it can. */
+export function hostCantShow(name: ReactionName, hostSpeaks: number): string | null {
+  const r = reactionInfo(name);
+  return r.since > hostSpeaks ? `Your host's AudioMosh is older, so it can't show ${r.label}.` : null;
+}
 
 /** As the `room://bubble` event carries it. Text is plain: show it isolated, never as markup. */
 export type BubbleView = { id: number; from: number; auto: boolean; /** The feeling it shows: `plain` for a reaction and for an older peer's words. */ feeling: FeelingName } & (
