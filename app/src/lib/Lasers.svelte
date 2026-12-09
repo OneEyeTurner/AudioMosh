@@ -15,8 +15,8 @@
   import { onShot } from "./api";
   import { motion } from "./motion.svelte";
   import {
-    AIM, GHOST_MS, MARK_MS, MAX_BEAMS, MAX_MARKS, OUTLINE_MS, QUIET, WAIT_MS, FADE_MS, aimId, chain, flightMs, hear, laserLookOf,
-    parseShot, shotLine, speak, speakAt, type Aim, type LaserLook, type Pt,
+    AIM, GHOST_MS, MARK_MS, MAX_BEAMS, MAX_MARKS, OUTLINE_MS, QUIET, WAIT_MS, FADE_MS, aimId, chain, flightMs, hear, innermost,
+    laserLookOf, parseShot, seekedPlay, shotLine, speak, speakAt, type Aim, type LaserLook, type Pt,
   } from "./lasers";
   import { aimed, alienAt, center, firstShown, pointOn, visibleBox, type Box } from "./screen";
   import Avatar from "./Avatar.svelte";
@@ -61,7 +61,7 @@
   /** Where `id` is on this screen: the point, the visible box, and whether it is off the window. */
   function place(id: string, a: Aim, t: number): { point: Pt; box: Box; edge: boolean } | null {
     const el = firstShown(aimed(id));
-    const at = (b: Box) => (a.kind === "seek" && id === AIM.seek ? { x: b.l + (a.permille / 1000) * (b.r - b.l), y: (b.t + b.b) / 2 } : center(b));
+    const at = (b: Box) => (a.kind === "seek" && innermost(id) === AIM.seek ? { x: b.l + (a.permille / 1000) * (b.r - b.l), y: (b.t + b.b) / 2 } : center(b));
     if (el) return pointOn(el, at);
     const g = ghosts.get(id);
     return g && t - g.at <= GHOST_MS ? { point: center(g.box), box: g.box, edge: false } : null;
@@ -71,7 +71,7 @@
   function target(w: Waiting, t: number) {
     const v = store.view!;
     const late = t - w.at >= WAIT_MS;
-    for (const [i, id] of chain(w.aim, v).entries()) {
+    for (const [i, id] of chain(w.aim, w.from, v).entries()) {
       if (i === 1 && !late) return null;
       const hit = place(id, w.aim, t);
       if (hit) return hit;
@@ -164,7 +164,7 @@
   let sayTimer: ReturnType<typeof setTimeout> | undefined;
   function announce(w: Waiting) {
     const v = store.view!;
-    const np = v.nowPlaying;
+    const np = seekedPlay(v, w.from);
     const prog = np ? store.progress[keyOf(np.key.member, np.key.source)] : undefined;
     const t = performance.now();
     const line = shotLine(w.from, w.aim, v, {
