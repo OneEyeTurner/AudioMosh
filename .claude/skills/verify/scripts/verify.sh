@@ -2227,10 +2227,11 @@ run_app_flies_saucers() {
   check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
   grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"
   check "T dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
-  grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 crowded=0\.0% errors=0$' "$log"
-  check "T with Motion set to Reduced all 16 saucers park apart, hold still and run no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -qE '^E2E STILL motion=reduce still=true saucers=16 steady=1[2-6] held=true running=0 crowded=0\.0% errors=0$' "$log"
+  check "T with Motion set to Reduced all 16 saucers park apart and run no animation, and at least 12 with no showpiece or reaction hold still" $? "$(grep '^E2E STILL' "$log")"
   # The page pinned dj's alien and its seat in each shot (e2e/saucers.js); seat.py finds both. Out
-  # at work in a menu, the rider's alien hides with its mark, and no dot shows in the whole window.
+  # at work in a menu, the rider's alien hides with its mark: no dot shows in the whole window, and
+  # the blue square drawn over the seat outside the rider shows the dome is in the shot.
   local p pinned px seated=0 says=()
   for p in flight out move rest; do
     pinned=$(grep -m1 "^E2E SEATSHOT phase=$p " "$log")
@@ -2239,11 +2240,12 @@ run_app_flies_saucers() {
     says+=("$p: $(grep -o 'marked=.* rider=[0-9.]*' <<<"$pinned") $px")
     grep -q 'marked=true' <<<"$pinned" || seated=1
     case $p in
-      out) grep -q ' rider=0 ' <<<"$pinned" && grep -q '^alien=none ' <<<"$px" || seated=1 ;;
+      out) grep -q ' rider=0 ' <<<"$pinned" && grep -qE '^alien=none seat=none ref=[0-9.]+,[0-9.]+ ' <<<"$px" || seated=1 ;;
       *) grep -q ' rider=1 ' <<<"$pinned" && grep -qE ' off=[0-2]\.[0-9]$' <<<"$px" || seated=1 ;;
     esac
     case $p in
-      flight) grep -qE 'move=- tilt=([6-9]|[1-9][0-9]+) ' <<<"$pinned" || seated=1 ;;
+      flight) grep -qE 'move=- react=- tilt=([6-9]|[1-9][0-9]+) ' <<<"$pinned" || seated=1 ;;
+      out | rest) grep -q 'move=- react=- ' <<<"$pinned" || seated=1 ;;
       move) grep -q 'move=cow ' <<<"$pinned" || seated=1 ;;
     esac
   done

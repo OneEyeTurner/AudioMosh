@@ -8,6 +8,7 @@
   import { safe } from "./avatar";
   import { decode, palette } from "./look";
   import { DEFAULT_TINT } from "./feelings";
+  import { markShows } from "./marks";
   import Saucer from "./Saucer.svelte";
   import FeelBubble from "./FeelBubble.svelte";
   import ReactionPop from "./ReactionPop.svelte";
@@ -55,7 +56,7 @@
 
   const stageMark = (m: (typeof members)[number]) => {
     const mark = store.stageMarkOf(m);
-    return mark && sky.markShows(mark, m.idx) ? mark : null;
+    return mark && markShows(mark, sky.plays(m.idx)) ? mark : null;
   };
 </script>
 
