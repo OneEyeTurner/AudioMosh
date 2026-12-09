@@ -1,7 +1,7 @@
 //! When the song on stage is over, or its player stalled, from what the stage shows: its song and
 //! its progress. Round robin turns follow the song, and the host asks [`SongWatch`] every tick
 //! what happened, then tells [`crate::turns`] with `Event::SongOver` or `Event::Stalled`. See
-//! `docs/design/proposals/round-robin-turns/README.md`, "When a song is over".
+//! `docs/design/round-robin-turns.md`, "When a song is over".
 //!
 //! The watch keeps what it saw of the stage alone: the stage's key, the song, when it began, and
 //! how long the player has been paused. A new stage, or no stage, starts it afresh (a new turn on

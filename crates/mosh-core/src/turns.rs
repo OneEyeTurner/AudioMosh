@@ -1,6 +1,6 @@
 //! Round robin turns that follow the song: the host builds a sequence of member blocks, each block
 //! plays a number of slots (songs, or stretches of time), and each slot gets a mark as it plays.
-//! See `docs/design/proposals/round-robin-turns/README.md`.
+//! See `docs/design/round-robin-turns.md`.
 //!
 //! [`Turns`] is a small state machine. The room feeds it [`Event`]s through [`Turns::step`], with
 //! the members in the room and who is ready ([`Roster`]), and reads who is on stage and when the
