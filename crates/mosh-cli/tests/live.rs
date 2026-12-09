@@ -237,3 +237,97 @@ fn queued_files_play_in_order() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Lines a child writes to stderr, as they come.
+fn lines_of(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let err = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The first line after now that holds `needle`.
+fn wait_for(rx: &std::sync::mpsc::Receiver<String>, needle: &str) -> String {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen = Vec::new();
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(line) if line.contains(needle) => return line,
+            Ok(line) => seen.push(line),
+            Err(_) => break,
+        }
+    }
+    panic!("no line with {needle:?} in 10 s. Saw:\n{}", seen.join("\n"));
+}
+
+/// A host that runs Multi and a guest that joins, leaves and retakes a seat and sets levels, all
+/// through `mosh`'s own commands. Nothing is audible: both output to `none`.
+#[test]
+#[ignore = "6 s, spawns two processes"]
+fn a_multi_room_takes_seats_and_levels_from_the_command_line() {
+    let dir = std::env::temp_dir().join(format!("mosh-multi-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut host = start_host(
+        &dir,
+        "disabled",
+        &["--mode", "multi", "--publish", "tone:440"],
+    );
+    let host_log = lines_of(&mut host.proc.0);
+    wait_for(&host_log, "mode Multi, stage host:0@100%");
+    let mut guest = KillOnDrop(
+        mosh(&dir)
+            .args(["join", "-", "--name", "guest", "--output", "none"])
+            .args(["--relays", "disabled", "--duration", "20"])
+            .args(["--publish", "tone:660", "--keys-from-stdin"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let log = lines_of(&mut guest.0);
+    let mut stdin = guest.0.stdin.take().unwrap();
+    writeln!(stdin, "{}", host.ticket).unwrap();
+    let joined = wait_for(&log, "joined as member ");
+    let me: u8 = joined
+        .trim_start_matches("joined as member ")
+        .split(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // Its share took a free seat on its own. Both seats are at full level.
+    let both = "stage host:0@100%,guest:0@100%".to_owned();
+    if !joined.contains(&both) {
+        wait_for(&log, &both);
+    }
+    let mut say = |line: String| writeln!(stdin, "{line}").unwrap();
+    // It sets its own seat, and the host's is not its to set.
+    say(format!("seat-level {me} 0 40"));
+    wait_for(&log, "guest:0@40%");
+    say("seat-level 0 0 10".into());
+    wait_for(
+        &log,
+        "host refused: only its owner or the host may change that",
+    );
+    // It leaves, and the seat is free; it retakes it, and starts again at full.
+    say("leave-stage".into());
+    wait_for(&log, "mode Multi, stage host:0@100%");
+    say("join-stage".into());
+    wait_for(&log, &both);
+    // Its own level for the stage is its own business.
+    say("stage-level 150".into());
+    wait_for(&log, "stage level 150%");
+    say("seat-level 99 0 5".into());
+    wait_for(&log, "host refused: that stream has no seat on stage");
+    drop(stdin);
+    drop(guest);
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}

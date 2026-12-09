@@ -12,7 +12,7 @@ use mosh_core::chatter::{Chatter, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
-use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
+use mosh_core::wire::{MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
 use mosh_engine::fetch::MediaUrl;
 use mosh_engine::{Listen, Output, Relays};
 
@@ -88,9 +88,14 @@ pub struct Common {
     /// `everything` share. The host and this member always can. Off by default.
     #[arg(long)]
     pub let_room_press: bool,
-    /// Read keys from stdin, one per line: next, previous or play-pause. Each presses that key on
-    /// the share on stage, and the room's answer goes to stderr. With `join -`, the ticket's line
-    /// comes first.
+    /// Read commands from stdin, one per line. `next`, `previous` and `play-pause` press that key
+    /// on the share on stage, and the room's answer goes to stderr. In a Multi room:
+    /// `join-stage [<source>|queue]` takes a seat with this member's own share or queue (by
+    /// default its first share, else its queue), `leave-stage [<source>|queue]` frees it
+    /// (by default this member's own seat), `seat-level <member> <source> <0-100>` sets a seat's
+    /// level for the whole room (its member or the host only), and `stage-level <0-200>` sets
+    /// this member's own level for the stage, which no one else hears. With `join -`, the
+    /// ticket's line comes first.
     #[arg(long)]
     pub keys_from_stdin: bool,
     /// Favorite each song that goes on stage, once, so the host tells its owner, and say so to the
@@ -258,6 +263,7 @@ pub fn parse_mode(s: &str) -> Result<ModeKind> {
         None if s == "open" => ModeKind::Open,
         None if s == "elected" => ModeKind::Elected,
         None if s == "queue" => ModeKind::Queue,
+        None if s == "multi" => ModeKind::Multi,
         Some(("rr", secs)) => {
             let secs: u64 = secs.parse().context("rr:<secs> needs whole seconds")?;
             let ms = secs.saturating_mul(1000);
@@ -270,7 +276,7 @@ pub fn parse_mode(s: &str) -> Result<ModeKind> {
             }
             ModeKind::RoundRobin { turn_ms: ms }
         }
-        _ => bail!("mode is open, elected, queue or rr:<secs>"),
+        _ => bail!("mode is open, elected, queue, multi or rr:<secs>"),
     })
 }
 
@@ -337,6 +343,75 @@ pub fn parse_key(s: &str) -> Result<MediaAction> {
     })
 }
 
+/// One line of `--keys-from-stdin`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Press a key on the share on stage.
+    Press(MediaAction),
+    /// Take a seat with this member's own share, or its queue. `None`: its first share, else its
+    /// queue.
+    JoinStage(Option<SourceId>),
+    /// Free a seat of this member's own. `None`: whichever it holds.
+    LeaveStage(Option<SourceId>),
+    SeatLevel {
+        key: StreamKey,
+        level: u8,
+    },
+    /// This member's own level for the Multi stage, as a multiplier: 0 to 2.
+    StageLevel(f32),
+}
+
+/// A source number, or `queue`.
+fn parse_source(s: &str) -> Result<SourceId> {
+    if s == "queue" {
+        return Ok(SourceId::QUEUE);
+    }
+    Ok(SourceId(
+        s.parse()
+            .context("a source is a number 0 to 255 or queue")?,
+    ))
+}
+
+/// A percent between 0 and `max`.
+fn parse_percent(s: &str, max: u8) -> Result<u8> {
+    let n: u8 = s
+        .strip_suffix('%')
+        .unwrap_or(s)
+        .parse()
+        .ok()
+        .filter(|n| *n <= max)
+        .with_context(|| format!("a level is a whole number 0 to {max}"))?;
+    Ok(n)
+}
+
+pub fn parse_command(line: &str) -> Result<Command> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    Ok(match words[..] {
+        ["join-stage"] => Command::JoinStage(None),
+        ["join-stage", source] => Command::JoinStage(Some(parse_source(source)?)),
+        ["leave-stage"] => Command::LeaveStage(None),
+        ["leave-stage", source] => Command::LeaveStage(Some(parse_source(source)?)),
+        ["seat-level", member, source, level] => Command::SeatLevel {
+            key: StreamKey {
+                member: MemberIdx(member.parse().context("a member is a number 0 to 255")?),
+                source: parse_source(source)?,
+            },
+            level: parse_percent(level, MAX_SEAT_LEVEL)?,
+        },
+        ["stage-level", level] => {
+            Command::StageLevel(f32::from(parse_percent(level, 200)?) / 100.0)
+        }
+        _ => match parse_key(line) {
+            Ok(key) => Command::Press(key),
+            Err(_) => bail!(
+                "a command is next, previous, play-pause, join-stage [<source>|queue], \
+                 leave-stage [<source>|queue], seat-level <member> <source> <0-100> or \
+                 stage-level <0-200>"
+            ),
+        },
+    })
+}
+
 pub fn parse_output(s: &str) -> Result<OutputSpec> {
     Ok(match s.split_once(':') {
         None if s == "device" => OutputSpec::Device(None),
@@ -374,6 +449,58 @@ mod tests {
         for bad in ["", "Next", "stop", "next next"] {
             assert!(parse_key(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn stage_commands() {
+        let at = |m, s| StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(s),
+        };
+        for (line, want) in [
+            ("next", Command::Press(MediaAction::Next)),
+            ("join-stage", Command::JoinStage(None)),
+            ("join-stage 2", Command::JoinStage(Some(SourceId(2)))),
+            (
+                "join-stage queue",
+                Command::JoinStage(Some(SourceId::QUEUE)),
+            ),
+            ("leave-stage", Command::LeaveStage(None)),
+            ("leave-stage 0", Command::LeaveStage(Some(SourceId(0)))),
+            (
+                "seat-level 3 1 40",
+                Command::SeatLevel {
+                    key: at(3, 1),
+                    level: 40,
+                },
+            ),
+            (
+                " seat-level 0 queue 100% ",
+                Command::SeatLevel {
+                    key: at(0, 255),
+                    level: 100,
+                },
+            ),
+            ("stage-level 150", Command::StageLevel(1.5)),
+            ("stage-level 0", Command::StageLevel(0.0)),
+        ] {
+            assert_eq!(parse_command(line).unwrap(), want, "{line}");
+        }
+        for bad in [
+            "",
+            "join-stage a",
+            "join-stage 1 2",
+            "seat-level 3 1",
+            "seat-level 3 1 101",
+            "seat-level 300 1 5",
+            "seat-level 3 1 -5",
+            "stage-level 201",
+            "stage-level",
+            "leave",
+        ] {
+            assert!(parse_command(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_mode("multi").unwrap(), ModeKind::Multi);
     }
 
     #[test]

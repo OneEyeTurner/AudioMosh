@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use args::{Cli, Cmd, Common, QueueItem, parse_key};
+use args::{Cli, Cmd, Command, Common, QueueItem, parse_command};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
@@ -19,8 +19,8 @@ use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
-use mosh_core::remote::Remote;
-use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::remote::{MediaAction, Remote};
+use mosh_core::room::{Intent, Mode, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
@@ -194,7 +194,23 @@ fn describe(s: &RoomState) -> String {
         format!("{}:{}", name.escape_debug(), k.source.0)
     };
     let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
-    let seats: Vec<String> = s.stage.iter().map(|seat| who(seat.key)).collect();
+    // A seat's level counts only in Multi, and says who set it when the host did.
+    let seats: Vec<String> = s
+        .stage
+        .iter()
+        .map(|seat| {
+            let by = seat
+                .set_by
+                .and_then(|h| s.members.get(&h))
+                .map_or_else(String::new, |m| {
+                    format!(" by {:?}", m.name.as_str().escape_debug().to_string())
+                });
+            match s.mode {
+                Mode::Multi => format!("{}@{}%{by}", who(seat.key), seat.level),
+                _ => who(seat.key),
+            }
+        })
+        .collect();
     let stage = if seats.is_empty() {
         "none".into()
     } else {
@@ -480,7 +496,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     }
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
-                Some(line) = lines.recv() => press(session.room(), &line),
+                Some(line) = lines.recv() => command(&session, &line),
                 r = songs.changed() => {
                     if r.is_err() { break }
                     let lines = describe_songs(&songs.borrow_and_update());
@@ -533,13 +549,71 @@ fn love_new_play(room: &Room, last: &mut Option<Play>) {
     }
 }
 
-/// Presses the key on `line` on the share on stage. The answer comes back as
-/// [`RoomEvent::Pressed`].
-fn press(room: &Room, line: &str) {
-    let action = match parse_key(line) {
-        Ok(a) => a,
+/// Runs one line of `--keys-from-stdin`. The room's answer to a press, or its refusal of a seat,
+/// comes back as a [`RoomEvent`].
+fn command(session: &Session, line: &str) {
+    let command = match parse_command(line) {
+        Ok(c) => c,
         Err(e) => return eprintln!("{e}"),
     };
+    let room = session.room();
+    let me = room.me();
+    let own = |source| StreamKey { member: me, source };
+    match command {
+        Command::Press(action) => press(room, action),
+        Command::JoinStage(source) => {
+            let source = source.or_else(|| first_share(&room.state().borrow(), me));
+            let key = own(source.unwrap_or(SourceId::QUEUE));
+            room.intent(Intent::TakeStage(key));
+            eprintln!("asked for a seat with {}", source_name(key.source));
+        }
+        Command::LeaveStage(source) => {
+            let key = match source {
+                Some(source) => Some(own(source)),
+                None => room.state().borrow().seat_of(me).map(|s| s.key),
+            };
+            match key {
+                Some(key) => {
+                    room.intent(Intent::LeaveStage(key));
+                    eprintln!("asked to leave the stage with {}", source_name(key.source));
+                }
+                None => eprintln!("no seat of your own to leave"),
+            }
+        }
+        Command::SeatLevel { key, level } => {
+            room.intent(Intent::SetSeatLevel { key, level });
+            eprintln!(
+                "asked for seat {}:{} at {level}%",
+                key.member.0, key.source.0
+            );
+        }
+        Command::StageLevel(gain) => {
+            session.set_stage_gain(gain);
+            eprintln!("stage level {}%", (session.stage_gain() * 100.0).round());
+        }
+    }
+}
+
+/// `member`'s lowest published share, which is not the queue.
+fn first_share(s: &RoomState, member: mosh_core::ids::MemberIdx) -> Option<SourceId> {
+    s.members
+        .get(&member)?
+        .sources
+        .keys()
+        .copied()
+        .find(|id| *id != SourceId::QUEUE)
+}
+
+fn source_name(source: SourceId) -> String {
+    if source == SourceId::QUEUE {
+        "its queue".into()
+    } else {
+        format!("share {}", source.0)
+    }
+}
+
+/// Presses the key on the share on stage.
+fn press(room: &Room, action: MediaAction) {
     let stage = room.state().borrow().first_seat();
     let Some(key) = stage else {
         return eprintln!("nothing is on stage to press {action:?} on");
@@ -717,6 +791,44 @@ mod tests {
             "{fans:?}"
         );
         assert!(!fans.contains(['\x1b', '\x07']), "{fans:?}");
+    }
+
+    #[test]
+    fn multi_prints_each_seat_with_its_level_and_who_set_it() {
+        let mut s = RoomState::default();
+        for (i, name) in ["ada", "bo"].into_iter().enumerate() {
+            mosh_core::room::join(
+                &mut s,
+                PeerId([i as u8 + 1; 32]),
+                name.into(),
+                Default::default(),
+            )
+            .unwrap();
+        }
+        let key = |m| StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(0),
+        };
+        s.stage = vec![
+            Seat::new(key(0)),
+            Seat {
+                key: key(1),
+                level: 35,
+                set_by: Some(MemberIdx(0)),
+            },
+        ];
+        // Outside Multi a level means nothing, so none is shown.
+        assert!(
+            describe(&s).ends_with("stage ada:0,bo:0"),
+            "{}",
+            describe(&s)
+        );
+        s.mode = Mode::Multi;
+        assert!(
+            describe(&s).ends_with(r#"mode Multi, stage ada:0@100%,bo:0@35% by "ada""#),
+            "{}",
+            describe(&s)
+        );
     }
 
     #[test]
