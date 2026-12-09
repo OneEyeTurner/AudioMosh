@@ -2,13 +2,15 @@
 """Tests for how verify.sh starts, turns up and ends its players: run `python3 -I test_players.py`.
 
 Each test cuts the functions it needs out of verify.sh and runs them in bash. Stand-ins replace
-everything that would touch PipeWire. A `pactl` or `mpv` comes first on PATH, and a
+everything that would touch PipeWire. A `pactl`, `mpv` or `pw-play` comes first on PATH, and a
 `sleep` plays mpv. `null_sink`, `discord_live` and `mpv_ipc` are redefined after the cut. No sound plays.
 """
 import os
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -198,6 +200,56 @@ gone "$LOUD_GUARD" && echo "guard ended"
 """)
         self.assertIn("mpv stopped", out)
         self.assertIn("guard ended", out)
+
+
+class LaunchTone(Shell):
+    """launch_tone's pw-play is a player cleanup can kill, and it stops after 40 s."""
+
+    def tearDown(self):
+        pid = self.read("tone.pid")  # a stand-in that ignores SIGTERM outlives a failed test
+        if pid:
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        super().tearDown()
+
+    def launch(self, pw_play, body):
+        self.stub("pw-play", pw_play)
+        self.stub("pactl", PACTL)
+        return self.bash(["launch_tone"] + CLEANUP, """
+null_sink() { return 0; }; discord_live() { return 1; }; now() { echo 0; }
+""" + body)
+
+    def test_cleanup_kills_a_tone_that_ignores_sigterm_before_it_unloads(self):
+        r = self.launch('trap "" TERM\necho $$ >"$T/tone.pid"\nexec sleep 30\n', """
+launch_tone mosh-verify-null "$T/tone.wav" "$T/tone.log"
+for _ in $(seq 50); do [ -s "$T/tone.pid" ] && break; sleep 0.1; done
+export WATCH=$(cat "$T/tone.pid")
+NULL_MODULE=42 MEDIA_SINK=mosh-verify-null
+cleanup
+""")
+        self.assertEqual(self.read("pactl.log"), "unload-module 42 player=gone\n", r.stderr)
+
+    def test_stops_the_tone_after_40_ticks(self):
+        start = time.monotonic()
+        r = self.launch('echo $$ >"$T/tone.pid"\nexec sleep 30\n', """
+sleep() { command sleep 0.01; }
+launch_tone mosh-verify-null "$T/tone.wav" "$T/tone.log"
+wait "$LAUNCHED"; echo "rc=$?"
+""")
+        self.assertIn(f"rc={128 + signal.SIGTERM}", r.stdout)
+        self.assertLess(time.monotonic() - start, 15)
+
+    def test_the_40_s_limit_ends_once_the_tone_has_exited(self):
+        r = self.launch("exit 0\n", """
+launch_tone mosh-verify-null "$T/tone.wav" "$T/tone.log"
+limit=${PIDS[-1]}
+wait "$LAUNCHED"
+for _ in $(seq 30); do kill -0 "$limit" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$limit" 2>/dev/null && echo "limit waits" || echo "limit ended"
+""")
+        self.assertIn("limit ended", r.stdout)
 
 
 if __name__ == "__main__":

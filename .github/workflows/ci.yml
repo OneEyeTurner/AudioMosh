@@ -285,7 +285,7 @@ jobs:
       # The Discord check must stop a run on a discord_capture node in any array pw-dump prints, and on
       # an empty, cut or removals-only dump.
       # The player checks must fail a null sink unloaded while a player lives, an mpv stream that may
-      # move to another sink, a loud mpv a share does not stop, and a guard that outlives mpv.
+      # move to another sink, a loud mpv a share does not stop, and a guard or limit that outlives its player.
       - name: Test the tone, level, stage, timeline, CPU, Multi, Discord and player checks
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py

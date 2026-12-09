@@ -352,19 +352,27 @@ quiet_player() {
 }
 
 # The only way to start E's tone app. pw-play plays the WAV into the null sink $1 only, as the app
-# mosh-level-tone, never moves to another sink, and stops after 40 s. WirePlumber saves a stream's
-# volume under its media.role first, and pw-play's default role is Music, which the owner's own
-# players share. So the tone has a role of its own, and its volume steps touch no other app's.
+# mosh-level-tone, never moves to another sink, and stops after 40 s. It runs as the script's own
+# child, not under timeout, so PLAYERS holds its pid and cleanup's SIGKILL reaches it. WirePlumber
+# saves a stream's volume under its media.role first, and pw-play's default role is Music, which the
+# owner's own players share. So the tone has a role of its own, and its volume steps touch no other
+# app's.
 # launch_tone <null sink> <wav> <log>; sets LAUNCHED to the pid and LAUNCHED_AT to the start time
 launch_tone() {
   local sink=$1 wav=$2 log=$3
   null_sink "$sink" || { echo "refusing to play: $sink is not a null sink" >&2; exit 1; }
   if discord_live; then echo "refusing to play: a Discord share with audio is live, or PipeWire is unreadable" >&2; exit 1; fi
   LAUNCHED_AT=$(now)
-  timeout 40 pw-play --target "$sink" \
+  pw-play --target "$sink" \
     -P '{ application.name = "mosh-level-tone" media.role = "mosh-level-tone" node.dont-reconnect = true node.dont-fallback = true }' \
     "$wav" </dev/null >"$log" 2>&1 &
   LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
+  local tone=$LAUNCHED
+  (
+    for ((i = 0; i < 40; i++)); do sleep 1; kill -0 "$tone" 2>/dev/null || exit; done
+    kill "$tone" 2>/dev/null
+  ) &
+  PIDS+=("$!")
 }
 # The PipeWire node of E's tone app, once it plays.
 tone_node() {
