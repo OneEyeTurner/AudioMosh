@@ -26,8 +26,36 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A PR that changes only docs/design/ has nothing for the jobs below to build or test, and each
+  # job it starts makes every other PR wait longer for a runner (docs/releasing.md, When CI waits
+  # for a runner). `code` is `false` for such a PR. The jobs below run on any other value, so they
+  # run when this job fails, and on a push or a manual run, where it is skipped.
+  changes:
+    name: changes
+    if: github.event_name == 'pull_request'
+    # A runner label of its own, so this job does not wait behind the jobs on ubuntu-latest.
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      # The merge commit and its two parents: the base branch and the PR's head.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: List what the PR changes
+        id: diff
+        run: |
+          # A rename lists its old path too, so moving a file into docs/design/ still runs every job.
+          git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
+          node .github/scripts/changes.cjs "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   rust:
     name: rust (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -70,7 +98,7 @@ jobs:
         run: |
           node --test .github/scripts/test/show-and-tell.test.cjs .github/scripts/test/proof-keep.test.cjs \
             .github/scripts/test/proof-publish.test.cjs .github/scripts/test/pr-title.test.cjs \
-            .claude/skills/inflight/test/inflight.test.cjs
+            .github/scripts/test/changes.test.cjs .claude/skills/inflight/test/inflight.test.cjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -98,10 +126,26 @@ jobs:
         if: runner.os == 'Linux' && !cancelled()
         run: cargo check --release -p audiomosh-app
 
+  # A skipped matrix job reports one check under its unexpanded name, so the three required rust
+  # checks would never arrive for a PR that skips the rust job. This job reports them instead.
+  rust-skipped:
+    name: rust (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'false'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - run: echo "This PR changes only docs/design/, which no build or test reads."
+
   # A dev build can go back to the last stable release, so that release's own loaders must read
   # every file this build writes. See downgrade/check.sh and ARCHITECTURE.md, Persisted files.
   downgrade:
     name: last stable reads our files
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +172,8 @@ jobs:
   # The rust job checks the release profile, and each push to main builds release bundles in dev.yml.
   build-app:
     name: build app (ubuntu-latest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     env:
       # Panics keep file and line, and the binaries the proof job downloads stay small.
@@ -172,7 +218,9 @@ jobs:
   proof:
     name: proof gallery
     needs: build-app
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    # Without a status function here, GitHub skips this job whenever `changes` did not succeed,
+    # which is every push to main. So the condition names the result it needs.
+    if: ${{ !cancelled() && needs.build-app.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
