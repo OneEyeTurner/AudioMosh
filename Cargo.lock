@@ -436,6 +436,7 @@ dependencies = [
  "mosh-core",
  "mosh-engine",
  "rand",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

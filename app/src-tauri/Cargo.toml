@@ -36,6 +36,10 @@ base64 = "0.22"
 
 # Hands a link clicked while the app runs to the running app. Not on macOS, where Launch Services
 # already keeps one instance and the plugin would listen on a socket in /tmp.
+# The covers sweep lists and deletes relative to one folder descriptor.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "~2.5"
 

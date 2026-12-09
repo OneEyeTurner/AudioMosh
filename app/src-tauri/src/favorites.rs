@@ -537,27 +537,164 @@ fn read_cover_file(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn sweep_covers(dir: &Path, wanted: &HashSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Some(folder) = held::Folder::open(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_str().unwrap_or_default();
-        let bytes = (meta.len() <= MAX_COVER_BYTES as u64)
-            .then(|| read_cover_file(&path))
+    for file in folder.files() {
+        let bytes = (file.len <= MAX_COVER_BYTES as u64)
+            .then(|| folder.read(&file))
             .flatten();
-        if keeps_cover(name, meta.len(), bytes.as_deref(), wanted) {
+        if keeps_cover(file.name(), file.len, bytes.as_deref(), wanted) {
             continue;
         }
-        if let Err(e) = std::fs::remove_file(&path) {
+        if let Err(e) = folder.remove(&file) {
             eprintln!("mosh: could not remove a stray file from the covers folder: {e}");
+        }
+    }
+}
+
+/// The covers folder as one sweep holds it: opened once, never through a link, so a link swapped
+/// in for the folder after the check is never followed.
+#[cfg(unix)]
+mod held {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::path::Path;
+
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
+
+    use super::MAX_COVER_BYTES;
+
+    pub struct Folder(OwnedFd);
+
+    pub struct File {
+        name: CString,
+        pub len: u64,
+    }
+
+    impl File {
+        pub fn name(&self) -> &str {
+            self.name.to_str().unwrap_or_default()
+        }
+    }
+
+    impl Folder {
+        pub fn open(dir: &Path) -> Option<Self> {
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            rustix::fs::open(dir, flags, Mode::empty()).ok().map(Self)
+        }
+
+        pub fn files(&self) -> Vec<File> {
+            let Ok(dir) = Dir::read_from(&self.0) else {
+                return Vec::new();
+            };
+            dir.filter_map(Result::ok)
+                .filter_map(|e| {
+                    let st = rustix::fs::statat(&self.0, e.file_name(), AtFlags::SYMLINK_NOFOLLOW)
+                        .ok()?;
+                    (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile).then(|| File {
+                        name: e.file_name().to_owned(),
+                        len: u64::try_from(st.st_size).unwrap_or(u64::MAX),
+                    })
+                })
+                .collect()
+        }
+
+        pub fn read(&self, file: &File) -> Option<Vec<u8>> {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let opened = std::fs::File::from(
+                rustix::fs::openat(&self.0, file.name.as_c_str(), flags, Mode::empty()).ok()?,
+            );
+            if !opened.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            opened
+                .take(MAX_COVER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() <= MAX_COVER_BYTES).then_some(bytes)
+        }
+
+        pub fn remove(&self, file: &File) -> std::io::Result<()> {
+            Ok(rustix::fs::unlinkat(
+                &self.0,
+                file.name.as_c_str(),
+                AtFlags::empty(),
+            )?)
+        }
+    }
+}
+
+/// The covers folder as one sweep holds it: open without sharing delete, so nothing can rename
+/// it or put a junction in its place until the sweep ends, and refused if it is a link itself.
+#[cfg(windows)]
+mod held {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    pub struct Folder {
+        dir: PathBuf,
+        _held: std::fs::File,
+    }
+
+    pub struct File {
+        path: PathBuf,
+        pub len: u64,
+    }
+
+    impl File {
+        pub fn name(&self) -> &str {
+            self.path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+        }
+    }
+
+    impl Folder {
+        pub fn open(dir: &Path) -> Option<Self> {
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(dir)
+                .ok()?;
+            held.metadata().ok()?.is_dir().then(|| Self {
+                dir: dir.to_owned(),
+                _held: held,
+            })
+        }
+
+        pub fn files(&self) -> Vec<File> {
+            let Ok(entries) = std::fs::read_dir(&self.dir) else {
+                return Vec::new();
+            };
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    let meta = std::fs::symlink_metadata(&path).ok()?;
+                    meta.is_file().then_some(File {
+                        path,
+                        len: meta.len(),
+                    })
+                })
+                .collect()
+        }
+
+        pub fn read(&self, file: &File) -> Option<Vec<u8>> {
+            super::read_cover_file(&file.path)
+        }
+
+        pub fn remove(&self, file: &File) -> std::io::Result<()> {
+            std::fs::remove_file(&file.path)
         }
     }
 }
@@ -1669,6 +1806,79 @@ mod tests {
         assert!(store.covers().is_empty());
         store.remove(&[a.key()]).unwrap();
         assert_eq!(tree(&out), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_for_the_folder_during_load_is_never_followed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = dir("covers-race");
+        let out = sweep_bait(&d);
+        let before = tree(&out);
+        let covers = d.0.join(COVERS);
+        std::fs::create_dir(&covers).unwrap();
+        std::fs::write(d.0.join(FILE), r#"{"favorites":[]}"#).unwrap();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let (covers, aside, out) = (covers.clone(), d.0.join("aside"), out.clone());
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut swaps = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    std::fs::rename(&covers, &aside).unwrap();
+                    std::os::unix::fs::symlink(&out, &covers).unwrap();
+                    std::fs::remove_file(&covers).unwrap();
+                    std::fs::rename(&aside, &covers).unwrap();
+                    swaps += 1;
+                }
+                swaps
+            })
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut loads = 0;
+        while std::time::Instant::now() < end {
+            Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), loads);
+            loads += 1;
+        }
+        stop.store(true, Ordering::Relaxed);
+        let swaps = swapper.join().unwrap();
+        assert!(loads > 100 && swaps > 100, "{loads} loads, {swaps} swaps");
+        assert_eq!(tree(&out), before, "{loads} loads during {swaps} swaps");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_covers_folder_that_is_a_junction_is_refused_and_nothing_outside_is_removed() {
+        let d = dir("covers-junction");
+        let out = sweep_bait(&d);
+        let before = tree(&out);
+        let covers = d.0.join(COVERS);
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&covers)
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let store = Favorites::load(Some(d.0.join(FILE)), Some(covers.clone()), 1);
+        assert_eq!(tree(&out), before, "the sweep never reaches through it");
+        let a = fav("a", "", None, 1);
+        store.add(a.clone(), Some(cover(2))).unwrap();
+        assert_eq!(tree(&out), before, "no cover is written through it");
+        assert!(store.covers().is_empty());
+        assert!(held::Folder::open(&covers).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_covers_folder_the_sweep_holds_cannot_be_moved_aside() {
+        let d = dir("covers-held");
+        let covers = d.0.join(COVERS);
+        std::fs::create_dir(&covers).unwrap();
+        let folder = held::Folder::open(&covers).unwrap();
+        assert!(std::fs::rename(&covers, d.0.join("aside")).is_err());
+        drop(folder);
+        std::fs::rename(&covers, d.0.join("aside")).unwrap();
     }
 
     #[test]
