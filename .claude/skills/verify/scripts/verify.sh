@@ -1932,8 +1932,8 @@ PY
 }
 
 # T: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
-# of 16: dj, in a party hat, puts a beat on stage from its queue, eleven more and old, the last stable release's
-# `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
+# of 16: dj, in a party hat, puts a beat on stage from its queue, eleven more and old, the last
+# stable release's `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
 # pit and a showpiece through its debug-only e2e events, then parks the saucers under Motion: Reduced.
 run_app_flies_saucers() {
   say "--- T: the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"

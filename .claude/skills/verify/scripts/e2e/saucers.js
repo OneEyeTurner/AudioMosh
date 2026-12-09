@@ -125,8 +125,7 @@
       " pattern=" + sky()?.dataset.pattern + " hidden=" + (sky()?.getAttribute("aria-hidden") === "true") +
       " pointer=" + getComputedStyle(sky()).pointerEvents +
       " mine=" + !!mine + " errors=" + thrown());
-    // dj, on stage, wears its party hat in its saucer while it dances: verify.sh records t-dance.
-    const dj = await idxOf("dj");
+    await sleep(5000); // verify.sh records t-dance
     // mo works in Settings: its alien hovers by the Settings button and its saucer flies on empty.
     const mo = saucers().find((el) => el.querySelector(".nm")?.textContent === "mo");
     const rider = mo?.querySelector(".rider");
@@ -175,6 +174,7 @@
     await report("MOSH pattern=" + sky()?.dataset.pattern + " rushed=" + rushed.size + " crashed=" + crashed.size + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots t-mosh
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
+    const dj = await idxOf("dj");
     await pin(dj, "flight", (el) => bankOf(el) >= 6 && !el.dataset.move);
 
     // 5. dj, on stage, plays a showpiece. Its party hat, a head mark, stays on while it plays.
