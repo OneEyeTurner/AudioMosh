@@ -199,10 +199,23 @@
     // Reduced motion: the page asks for no levels, and every look holds one still frame. A visual's
     // is its canvases; a bar style's is its bars, caps and curve. 2.5 s of the river's, with nothing
     // reading it, is verify.sh's CPU reading.
+    // Picked in Settings as a member picks it: each look saved afterwards writes the root's
+    // `data-motion` again from the setting, so one set by hand would last only until the first.
+    const setMotion = async (value) => {
+      const checked = () => document.querySelector("input[name='settings-motion']:checked")?.value;
+      await click("settings-button");
+      await click("settings-tab-appearance");
+      const radio = await wait("settings-motion-" + value, 5000);
+      const was = checked();
+      radio.click();
+      for (let i = 0; i < 50 && checked() !== value; i++) await sleep(100);
+      await click("settings-close");
+      return was;
+    };
     const root = document.documentElement;
-    const motion = root.dataset.motion;
-    root.dataset.motion = "reduce";
+    const motion = await setMotion("reduce");
     await sleep(800);
+    await report("REDUCED motion=" + root.dataset.motion);
     await report("REDUCED_START card=" + rect());
     await sleep(2500);
     const picture = () => {
@@ -218,10 +231,9 @@
         pictures.add(picture());
         drawn = Math.max(drawn, ink()?.drawn ?? (q("stage-eq") ? 1 : 0));
       }
-      await report("STILL " + look + " held=" + (pictures.size === 1) + " drawn=" + (drawn >= 0.01) + " frames=" + pictures.size);
+      await report("STILL " + look + " held=" + (pictures.size === 1 && root.dataset.motion === "reduce") + " drawn=" + (drawn >= 0.01) + " frames=" + pictures.size);
     }
-    if (motion === undefined) delete root.dataset.motion;
-    else root.dataset.motion = motion;
+    await setMotion(motion || "system");
     await sleep(500);
 
     await click("leave-button");
