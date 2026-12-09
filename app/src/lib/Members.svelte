@@ -53,7 +53,6 @@
     menuFor = null;
     confirming = null;
     transferFor = idx;
-    handingOver = false;
     void focusTo(`transfer-go-${idx}`);
   }
   function pickNext(idx: number) {
