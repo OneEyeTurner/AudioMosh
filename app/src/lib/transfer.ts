@@ -1,0 +1,31 @@
+// What the crown menu offers for a member, and what its confirm says, as plain functions so
+// `node --test` runs `transfer.test.ts`.
+import { iso } from "./notice.ts";
+
+export type HostMenuItem =
+  | { kind: "now"; disabled: false }
+  /** An away member cannot take the room: the item stays focusable and says why. */
+  | { kind: "now"; disabled: true; why: string }
+  | { kind: "next" };
+
+/** The items of the crown menu on another member's row while I host. The current heir has no
+ * "Make next host": it already is. */
+export function hostMenuItems(m: { idx: number; name: string; away: boolean }, heir: number | null): HostMenuItem[] {
+  const now: HostMenuItem = m.away
+    ? { kind: "now", disabled: true, why: `Reconnecting. Wait until ${iso(m.name)} is back.` }
+    : { kind: "now", disabled: false };
+  return m.idx === heir ? [now] : [now, { kind: "next" }];
+}
+
+/** The confirm's lines, in order. A line for a knock or Discord appears only when it holds. */
+export function transferConfirmLines(to: string, waiting: string[], askToJoin: boolean): string[] {
+  const lines = [
+    `${iso(to)} gets the host's controls: the mode, Kick, invite links and the next host.`,
+    `Your invite links stop working. ${iso(to)} makes new ones.`,
+  ];
+  if (waiting.length === 1) lines.push(`${iso(waiting[0])} is waiting to be let in. ${iso(waiting[0])} will need a new link from ${iso(to)}.`);
+  else if (waiting.length > 1) lines.push(`${waiting.length} people are waiting to be let in. They will need a new link from ${iso(to)}.`);
+  if (askToJoin) lines.push("Ask to Join leaves your Discord profile.");
+  lines.push("You stay in the room with your shares and songs.");
+  return lines;
+}

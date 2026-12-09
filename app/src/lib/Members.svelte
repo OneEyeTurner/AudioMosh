@@ -6,14 +6,80 @@
   import SayBox from "./SayBox.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import SourceRow from "./SourceRow.svelte";
+  import { tick } from "svelte";
+  import { hostMenuItems, transferConfirmLines } from "./transfer";
 
   const v = $derived(store.view!);
   const mode = $derived(v.mode);
   let confirming = $state<number | null>(null);
+  /** The member whose crown menu is open, and whose hand-over the confirm under the row asks about. */
+  let menuFor = $state<number | null>(null);
+  let transferFor = $state<number | null>(null);
+  const hosting = $derived(v.me === v.host);
+
+  const find = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
+  const focusTo = async (testid: string) => { await tick(); find(testid)?.focus(); };
+  const items = (idx: number) => [...document.querySelectorAll<HTMLElement>(`[data-menu="${idx}"] [role="menuitem"]`)];
+
+  async function openMenu(idx: number, last = false) {
+    menuFor = idx;
+    await tick();
+    const list = items(idx);
+    (last ? list[list.length - 1] : list[0])?.focus();
+  }
+  function closeMenu(refocus: boolean) {
+    const idx = menuFor;
+    menuFor = null;
+    if (refocus && idx !== null) void focusTo(`host-menu-${idx}`);
+  }
+  function crownKey(e: KeyboardEvent, idx: number) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      void openMenu(idx, e.key === "ArrowUp");
+    }
+  }
+  function menuKey(e: KeyboardEvent, idx: number) {
+    const list = items(idx);
+    const at = list.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); list[(at + 1) % list.length]?.focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); list[(at - 1 + list.length) % list.length]?.focus(); }
+    else if (e.key === "Home") { e.preventDefault(); list[0]?.focus(); }
+    else if (e.key === "End") { e.preventDefault(); list[list.length - 1]?.focus(); }
+    else if (e.key === "Tab") closeMenu(false);
+  }
+  function pickNow(idx: number) {
+    menuFor = null;
+    confirming = null;
+    transferFor = idx;
+    void focusTo(`transfer-go-${idx}`);
+  }
+  function pickNext(idx: number) {
+    closeMenu(true);
+    void store.setHeir(idx);
+  }
+  function cancelTransfer(idx: number) {
+    transferFor = null;
+    void focusTo(`host-menu-${idx}`);
+  }
+  // A room that moved took the host's controls away, and the confirm with them.
+  $effect(() => { if (!hosting) { transferFor = null; menuFor = null; } });
+  // Whoever hosts now, the focus goes to this list's heading when the page lost it.
+  let moved = store.roomMoved;
+  $effect(() => {
+    if (store.roomMoved === moved) return;
+    moved = store.roomMoved;
+    void tick().then(() => {
+      const held = document.activeElement;
+      if (!held || held === document.body || !held.isConnected) document.getElementById("members-title")?.focus({ preventScroll: true });
+    });
+  });
 </script>
 
+<svelte:window onclick={(e) => { if (menuFor !== null && !(e.target as Element).closest("[data-menu]")) menuFor = null; }} />
+
 <section class="card list">
-  <h2 class="card-title">In the room <span class="num">{v.members.length}</span></h2>
+  <h2 class="card-title" id="members-title" tabindex="-1">In the room <span class="num">{v.members.length}</span></h2>
   <!-- What the mode means for the buttons on the sources below. The header's switch shows the mode. -->
   <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
     <span class="sr-only">{MODE_LABEL[mode.kind]} mode.</span>
@@ -33,11 +99,30 @@
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}
           {#if m.idx === v.nextHost && v.me === v.host}<span class="chip" data-testid={`next-host-${m.idx}`} title="Hosts the room when you leave">Next host</span>{/if}
-          {#if v.me === v.host && m.idx !== v.me && m.idx !== v.nextHost}
-            <button class="icon-btn" data-testid={`make-next-host-${m.idx}`} aria-label={`Make ${m.name} the next host`} title="Make next host" onclick={() => void store.setHeir(m.idx)}><Icon name="crown" /></button>
-          {/if}
-          {#if v.me === v.host && m.idx !== v.me}
-            <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => (confirming = m.idx)}><Icon name="kick" /></button>
+          {#if hosting && m.idx !== v.me}
+            {@const menu = hostMenuItems(m, v.nextHost)}
+            <span class="crown" data-menu={m.idx}>
+              <button class="icon-btn" data-testid={`host-menu-${m.idx}`} aria-haspopup="menu" aria-expanded={menuFor === m.idx} aria-label={`Host options for ${m.name}`} title="Host options" onclick={() => (menuFor === m.idx ? closeMenu(false) : void openMenu(m.idx))} onkeydown={(e) => crownKey(e, m.idx)}><Icon name="crown" /></button>
+              {#if menuFor === m.idx}
+                <!-- svelte-ignore a11y_interactive_supports_focus -->
+                <div class="menu card" role="menu" aria-label={`Host options for ${m.name}`} tabindex="-1" onkeydown={(e) => menuKey(e, m.idx)}>
+                  {#each menu as item (item.kind)}
+                    {#if item.kind === "now"}
+                      <button role="menuitem" tabindex="-1" class="item" data-testid={`make-host-${m.idx}`} aria-disabled={item.disabled ? "true" : undefined} onclick={() => { if (!item.disabled) pickNow(m.idx); }}>
+                        <span class="label">Make host now</span>
+                        <span class="sub">{#if item.disabled}Reconnecting. Wait until <bdi>{m.name}</bdi> is back.{:else}<bdi>{m.name}</bdi> hosts. You stay in the room.{/if}</span>
+                      </button>
+                    {:else}
+                      <button role="menuitem" tabindex="-1" class="item" data-testid={`make-next-host-${m.idx}`} onclick={() => pickNext(m.idx)}>
+                        <span class="label">Make next host</span>
+                        <span class="sub">Hosts the room when you leave.</span>
+                      </button>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
+            </span>
+            <button class="icon-btn" data-testid={`kick-${m.idx}`} aria-label={`Kick ${m.name}`} title="Kick" onclick={() => { transferFor = null; confirming = m.idx; }}><Icon name="kick" /></button>
           {/if}
         </div>
         {#if m.idx === v.me}<SayBox />{/if}
@@ -46,6 +131,21 @@
             <span>Remove <bdi>{m.name}</bdi>?</span>
             <button class="btn btn-sm btn-danger solid" data-testid={`kick-confirm-${m.idx}`} onclick={() => { confirming = null; void store.kick(m.idx); }}>Kick</button>
             <button class="btn btn-sm" onclick={() => (confirming = null)}>Cancel</button>
+          </div>
+        {/if}
+        {#if transferFor === m.idx && hosting}
+          {@const busy = store.transferring === m.idx}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div class="confirm transfer" role="group" aria-label={`Confirm handing the room to ${m.name}`} data-testid={`transfer-confirm-${m.idx}`} tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.stopPropagation(); cancelTransfer(m.idx); } }}>
+            <ul class="lines">
+              {#each transferConfirmLines(m.name, store.gate.knocks.map((k) => k.name), store.settings.discordPresence && store.settings.discordJoin) as line}
+                <li>{line}</li>
+              {/each}
+            </ul>
+            <div class="buttons">
+              <button class="btn btn-sm btn-primary" data-testid={`transfer-go-${m.idx}`} disabled={busy} aria-busy={busy} onclick={() => void store.transferHost(m.idx)}>{#if busy}Handing over…{:else}Make <bdi>{m.name}</bdi> host{/if}</button>
+              <button class="btn btn-sm" disabled={busy} onclick={() => cancelTransfer(m.idx)}>Cancel</button>
+            </div>
           </div>
         {/if}
         {#if m.sources.length || queue}
@@ -74,6 +174,16 @@
   .name { font-weight: 600; flex: 1; }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }
   .confirm span { flex: 1; min-width: 100px; }
+  .crown { position: relative; display: inline-flex; }
+  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 230px; padding: 4px; display: flex; flex-direction: column; background: var(--surface); box-shadow: var(--shadow); }
+  .item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+  .item:hover, .item:focus-visible { background: var(--surface-2); }
+  .item[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
+  .item .label { font-weight: 600; }
+  .item .sub { font-size: 12px; color: var(--muted); }
+  .transfer { flex-direction: column; align-items: stretch; }
+  .transfer .lines { display: flex; flex-direction: column; gap: 3px; padding-left: 18px; list-style: disc; }
+  .transfer .buttons { display: flex; gap: 8px; }
   .sources { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
   .empty { padding: 4px 0 0 40px; font-size: 13px; }
 </style>
