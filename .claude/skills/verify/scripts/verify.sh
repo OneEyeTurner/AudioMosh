@@ -662,17 +662,21 @@ run_effects_charts() {
   done
 }
 
-# media_fixture <dir>: two tagged tracks for mpv, each in its own folder with its cover, where
-# mpv-mpris looks for art. The tones are long, so a track never ends during the journey.
+# media_fixture <dir>: tagged tracks for mpv, each in its own folder with its cover, where
+# mpv-mpris looks for art.
 media_fixture() {
   local d=$1
-  rm -r -f -- "$d" && mkdir -p "$d/1" "$d/2" || return 1
+  rm -r -f -- "$d" && mkdir -p "$d/1" "$d/2" "$d/3" || return 1
   ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=330:duration=300 \
     -metadata title="Night Drive" -metadata artist="Mosh Test" -c:a flac "$d/1/track.flac" &&
     ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=392:duration=300 \
       -metadata title="Second Wind" -metadata artist="Mosh Test" -c:a flac "$d/2/track.flac" &&
     convert -size 300x300 gradient:'#ff6a3d-#4b3dff' "$d/1/cover.jpg" &&
-    convert -size 300x300 gradient:'#2bd4a4-#122a5c' "$d/2/cover.jpg"
+    convert -size 300x300 gradient:'#2bd4a4-#122a5c' "$d/2/cover.jpg" &&
+    python3 "$HERE/beat.py" make "$d/3/beat.wav" &&
+    ffmpeg -nostdin -loglevel error -i "$d/3/beat.wav" -metadata title="Low End" -metadata artist="Mosh Test" \
+      -c:a flac "$d/3/track.flac" && rm -f -- "$d/3/beat.wav" &&
+    convert -size 300x300 gradient:'#ff2d95-#ffb02e' "$d/3/cover.jpg"
 }
 
 # media_sink <journey>: sets MEDIA_SINK to the null sink mpv may play into, and MPV_DIR to the folder
@@ -711,22 +715,23 @@ run_app_shows_playing() {
   local sink=$MEDIA_SINK
   say "--- D: app shares mpv with Show what's playing on, mosh joins and hears the songs"
   local log=$OUT/d-app.log; : >"$log"
+  local -A glow_cpu=()
   media_fixture "$OUT/d-media"; check "D media fixture" $?
   wait_for 10 null_sink "$sink"; check "D $sink is a null sink" $?
-  [ -s "$OUT/d-media/2/cover.jpg" ] && null_sink "$sink" || return
+  [ -s "$OUT/d-media/3/cover.jpg" ] && null_sink "$sink" || return
   local ipc=$MPV_DIR/ipc
-  launch_player "$sink" "$ipc" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
+  launch_player "$sink" "$ipc" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac" "$OUT/d-media/3/track.flac"
   local player=$LAUNCHED
   local js; js=$(cat "$E2E/lib.js" "$E2E/playing.js")
   printf '%s' "${js//__TRACK__/$OUT/d-media/2/track.flac}" >"$OUT/d-script.js"
   rec_start d
-  launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
+  APP_TIMEOUT=180 launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot d-lobby
   wait_for 60 has_file "$SECRET/d.ticket"; check "D app hosted (ticket issued)" $?
   [ -s "$SECRET/d.ticket" ] || { kill "$app" "$player" 2>/dev/null; return; }
   launch_mosh none "$SECRET/d.ticket" /dev/null "$OUT/d-join.err" \
-    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 120 --love
+    join - --name guest --identity "$SECRET/d-guest.key" --listen stage --relays disabled --duration 180 --love
   local peer=$LAUNCHED
   wait_for 30 has_line "$log" APPS && shot d-share
   # From just before the app hearts Night Drive: its alien cheers, then dances. In the background,
@@ -752,6 +757,24 @@ run_app_shows_playing() {
         mpv_ipc "$ipc" '["set_property", "pause", false]'
         check "D mpv plays again" $?
       fi
+    fi
+    if wait_for 60 has_line "$log" GLOW_READY; then
+      mpv_ipc "$ipc" '["set_property", "volume", 100]' && mpv_ipc "$ipc" '["playlist-next"]'
+      check "D mpv moved to the beat at full volume" $?
+      local side secs rec xpid xjob; xpid=$(pgrep -o -x Xvfb)
+      for side in on off; do
+        wait_for 90 has_line "$log" "GLOW_START $side " || continue
+        secs=10 rec=10; [ "$side" = off ] && secs=6 rec=8
+        rec_card "d-glow-$side" "$log" "$rec" "GLOW_START $side "
+        xjob=; [ -n "$xpid" ] && { python3 "$HERE/cpu.py" "$xpid" "$secs" >"$OUT/d-xcpu-$side" & xjob=$!; }
+        glow_cpu[$side]=$(python3 "$HERE/cpu.py" "$app" "$secs")
+        [ -n "$xjob" ] && wait "$xjob"
+        glow_cpu[$side]="app ${glow_cpu[$side]:-?}%, X ${xjob:+$(cat "$OUT/d-xcpu-$side" 2>/dev/null)}%"
+        if [ "$side" = on ]; then
+          wait_for 30 has_line "$log" GLOW_PAUSE && mpv_ipc "$ipc" '["set_property", "pause", true]'
+          wait_for 30 has_line "$log" "GLOW paused " && mpv_ipc "$ipc" '["set_property", "pause", false]'
+        fi
+      done
     fi
     wait_for 40 has_line "$log" FAVMGR && shot d-favorites
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
@@ -808,6 +831,15 @@ run_app_shows_playing() {
   grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false look=haloRibbons drawn=true frames=[0-9]*' <<<"$resumed" &&
     [ "$(sed -nE 's/.* frames=([0-9]+)$/\1/p' <<<"$resumed")" -ge 5 ]
   check "D playing again shows the same song live, and the stage visual moves again" $? "$resumed"
+  local glow; glow=$(grep '^E2E GLOW on ' "$log")
+  grep -q ' drift=running$' <<<"$glow" && awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } }
+    END { exit !(v["max"] >= 0.5 && v["min"] <= 0.1 && v["changes"] >= 2 && v["changes"] <= 7) }' <<<"$glow"
+  check "D with Background reacts to the music on, as a new install has it, a glow rises and falls with the beat at the backdrop's 6 updates a second" $? "$glow; CPU ${glow_cpu[on]:-no reading}"
+  grep -q '^E2E GLOW paused max=0.00 ' "$log"; check "D the glow falls back once the song pauses" $? "$(grep '^E2E GLOW paused' "$log")"
+  grep -q '^E2E GLOW off max=0.00 .* was=little$' "$log"
+  check "D with the setting at No the glow rests" $? "$(grep '^E2E GLOW off' "$log"); CPU ${glow_cpu[off]:-no reading}, with it on ${glow_cpu[on]:-no reading}"
+  grep -q '^E2E GLOW still max=0.00 .* drift=still$' "$log"
+  check "D under reduced motion the glow rests and the backdrop holds still" $? "$(grep '^E2E GLOW still' "$log")"
   grep -q '^E2E CLEARED art=false mine=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
   grep -q '^E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=' "$log"
   check "D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points" $? "$(grep '^E2E HINT ' "$log")"
