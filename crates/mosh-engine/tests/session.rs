@@ -170,7 +170,7 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
         .unwrap();
     // An output that plays, because `Output::None` subscribes to nothing.
     let path = wav_path("full-queue");
-    let g = Session::start(room, Output::Wav(path.clone()))
+    let g = Session::start(room, Output::Wav(path.to_path_buf()))
         .await
         .unwrap();
     // A session starts on the stage. Listen to nothing first, so the first stage subscribe meets
@@ -189,7 +189,6 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
         .expect("the stage subscription never reached the host")
         .unwrap();
     g.close().await;
-    std::fs::remove_file(path).unwrap();
 }
 
 async fn tone_pair(output: Output) -> (Session, Session, StreamKey) {
@@ -205,8 +204,8 @@ async fn tone_pair(output: Output) -> (Session, Session, StreamKey) {
     (host, guest, stream)
 }
 
-fn wav_path(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("mosh-{name}-{}.wav", std::process::id()))
+fn wav_path(name: &str) -> wavcheck::TempWav {
+    wavcheck::TempWav::new(name)
 }
 
 fn secs_to_samples(d: Duration) -> usize {
@@ -263,7 +262,7 @@ async fn the_stage_levels_follow_the_stage_each_member_hears() {
     host.publish(SourceId(1), label("bass"), SourceInput::Tone { hz: 60.0 })
         .await
         .unwrap();
-    let guest = Session::start(guest(&ticket, "g").await, Output::Wav(path.clone()))
+    let guest = Session::start(guest(&ticket, "g").await, Output::Wav(path.to_path_buf()))
         .await
         .unwrap();
     // Nothing is measured until someone shows the bars.
@@ -313,7 +312,6 @@ async fn the_stage_levels_follow_the_stage_each_member_hears() {
     .await;
     guest.close().await;
     host.close().await;
-    std::fs::remove_file(path).unwrap();
 }
 
 async fn seats_reach(session: &Session, ok: impl Fn(&[(StreamKey, [f32; 7])]) -> bool, what: &str) {
@@ -337,9 +335,12 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
     wait_state(&host_room, |s| s.mode == Mode::Multi).await;
     let host = Session::start(host_room, Output::None).await.unwrap();
     let (ann_wav, listener_wav) = (wav_path("seats-ann"), wav_path("seats-listener"));
-    let ann = Session::start(guest(&ticket, "ann").await, Output::Wav(ann_wav.clone()))
-        .await
-        .unwrap();
+    let ann = Session::start(
+        guest(&ticket, "ann").await,
+        Output::Wav(ann_wav.to_path_buf()),
+    )
+    .await
+    .unwrap();
     let ka = key(ann.room().me(), 1);
     ann.publish(SourceId(1), label("bass"), SourceInput::Tone { hz: 60.0 })
         .await
@@ -359,7 +360,7 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
     wait_state(host.room(), |s| s.on_stage(kb)).await;
     let listener = Session::start(
         guest(&ticket, "lis").await,
-        Output::Wav(listener_wav.clone()),
+        Output::Wav(listener_wav.to_path_buf()),
     )
     .await
     .unwrap();
@@ -413,8 +414,6 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
         s.close().await;
     }
     host.close().await;
-    std::fs::remove_file(ann_wav).unwrap();
-    std::fs::remove_file(listener_wav).unwrap();
 }
 
 #[tokio::test]
@@ -451,7 +450,7 @@ async fn in_multi_an_alien_listening_alone_measures_only_the_first_seat() {
     let listener_wav = wav_path("alien-seats-listener");
     let listener = Session::start(
         guest(&ticket, "lis").await,
-        Output::Wav(listener_wav.clone()),
+        Output::Wav(listener_wav.to_path_buf()),
     )
     .await
     .unwrap();
@@ -497,7 +496,6 @@ async fn in_multi_an_alien_listening_alone_measures_only_the_first_seat() {
         s.close().await;
     }
     host.close().await;
-    std::fs::remove_file(listener_wav).unwrap();
 }
 
 #[tokio::test]
@@ -513,7 +511,7 @@ async fn output_none_subscribes_to_nothing() {
 #[tokio::test]
 async fn gain_scales_a_stream_and_survives_resubscribing() {
     let path = wav_path("gain");
-    let (host, guest, stream) = tone_pair(Output::Wav(path.clone())).await;
+    let (host, guest, stream) = tone_pair(Output::Wav(path.to_path_buf())).await;
     guest.set_gain(stream, 0.0);
     // Mix subscribes the stream again, and a new subscription starts at gain 1.
     guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
@@ -532,7 +530,6 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
         w.amplitude_at(440.0)
     };
     let loud = tone_amplitude(&path, SETTLE * 7);
-    std::fs::remove_file(&path).unwrap();
     assert!(muted < 0.01, "gain 0 still played: {muted}");
     assert!(loud > 0.2, "gain 1 is silent: {loud}");
 }
@@ -598,7 +595,7 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     let room = guest(&ticket, "g").await;
     // The WAV's clock starts with the session: each block lands at the time it played, from here.
     let opened = Instant::now();
-    let guest = Session::start(room, Output::Wav(path.clone()))
+    let guest = Session::start(room, Output::Wav(path.to_path_buf()))
         .await
         .unwrap();
     let mut heard = Vec::new();
@@ -630,7 +627,6 @@ async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     host.close().await;
     let closed = Instant::now();
     let w = wavcheck::read(&path);
-    std::fs::remove_file(&path).unwrap();
     let at = |t: Instant| ((t - opened).as_secs_f64() * wavcheck::RATE) as usize * 2;
     let mut levels = Vec::new();
     for (step, &(from, to)) in (1..).zip(&heard) {
@@ -732,7 +728,7 @@ async fn the_stage_gain_is_local_and_stays_in_range() {
 #[tokio::test]
 async fn the_default_gain_sets_streams_without_their_own() {
     let path = wav_path("default-gain");
-    let (host, guest, stream) = tone_pair(Output::Wav(path.clone())).await;
+    let (host, guest, stream) = tone_pair(Output::Wav(path.to_path_buf())).await;
     guest.set_default_gain(0.0);
     // A new subscription takes the default.
     guest.listen(Listen::Solo(key(MemberIdx(9), 9)));
@@ -755,7 +751,6 @@ async fn the_default_gain_sets_streams_without_their_own() {
         w.amplitude_at(440.0)
     };
     let (muted, raised, own) = (window(2), window(6), window(10));
-    std::fs::remove_file(&path).unwrap();
     assert!(muted < 0.01, "default 0 still played: {muted}");
     assert!(raised > 0.2, "default 1 did not reach the stream: {raised}");
     assert!(
@@ -771,7 +766,10 @@ async fn the_output_switches_while_the_session_runs() {
     tokio::time::sleep(SETTLE).await;
     assert_eq!(guest.stats().packets_received, 0);
 
-    guest.set_output(Output::Wav(first.clone())).await.unwrap();
+    guest
+        .set_output(Output::Wav(first.to_path_buf()))
+        .await
+        .unwrap();
     tokio::time::sleep(SETTLE * 4).await;
     assert!(
         guest.stats().packets_received > 0,
@@ -781,7 +779,10 @@ async fn the_output_switches_while_the_session_runs() {
     // An output that cannot open fails the switch.
     let bad = std::path::PathBuf::from("/nonexistent-dir/x.wav");
     assert!(guest.set_output(Output::Wav(bad)).await.is_err());
-    guest.set_output(Output::Wav(second.clone())).await.unwrap();
+    guest
+        .set_output(Output::Wav(second.to_path_buf()))
+        .await
+        .unwrap();
     tokio::time::sleep(SETTLE * 4).await;
 
     guest.set_output(Output::None).await.unwrap();
@@ -797,7 +798,6 @@ async fn the_output_switches_while_the_session_runs() {
     host.close().await;
     for (path, name) in [(&first, "first"), (&second, "second")] {
         let amp = tone_amplitude(path, SETTLE * 2);
-        std::fs::remove_file(path).unwrap();
         assert!(amp > 0.2, "the {name} output holds no tone: {amp}");
     }
 }

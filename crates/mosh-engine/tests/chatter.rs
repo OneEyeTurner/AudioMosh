@@ -301,9 +301,9 @@ async fn a_queue_taking_the_stage_in_open_mode_gets_a_song_quip() {
         .await
         .unwrap();
     let me = g.room().me();
-    let wav = std::env::temp_dir().join(format!("mosh-chatter-queue-{}.wav", std::process::id()));
+    let wav = common::wavcheck::TempWav::new("chatter-queue");
     common::wavcheck::write_tone(&wav, 440.0, 2.0);
-    g.enqueue(&wav).await.unwrap();
+    g.enqueue(wav.to_path_buf()).await.unwrap();
     wait_state(&h, |s| s.has_queued(me)).await;
     // The host's alien starts with the share on stage, then the guest's queue takes it. The queue
     // holds the stage before its owner's queue task publishes it: that is a new song, not an empty
@@ -313,7 +313,6 @@ async fn a_queue_taking_the_stage_in_open_mode_gets_a_song_quip() {
     g.room()
         .intent(Intent::TakeStage(key(me, SourceId::QUEUE.0)));
     let quip = shown(&mut hs, WAIT).await;
-    let _ = std::fs::remove_file(&wav);
     let Say::Quip(q) = quip.say else {
         panic!("not a quip: {quip:?}")
     };
