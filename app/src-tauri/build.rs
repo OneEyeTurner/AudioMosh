@@ -48,6 +48,7 @@ const COMMANDS: &[&str] = &[
     "set_show_playing",
     "seek_queue",
     "set_stage_levels",
+    "set_menu",
     "enqueue_url",
     "cancel_url",
     "library_list",

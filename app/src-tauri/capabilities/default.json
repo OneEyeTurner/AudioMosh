@@ -57,6 +57,7 @@
     "allow-set-show-playing",
     "allow-seek-queue",
     "allow-set-stage-levels",
+    "allow-set-menu",
     "allow-enqueue-url",
     "allow-cancel-url",
     "allow-library-list",

@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, TransportErrorCode};
 use iroh::{Endpoint, EndpointAddr};
+use mosh_core::busy::{Menu, RESTATE_MS};
 use mosh_core::chatter::{Feeling, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
@@ -13,6 +14,7 @@ use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::Progress;
 use mosh_core::room::{Profile, Reject, RoomState};
+use mosh_core::shot::{Shot, Target};
 use mosh_core::wire::{
     DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version, parse_datagram,
 };
@@ -24,8 +26,8 @@ use crate::host::{
     CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
     CLOSE_UNKNOWN_INVITE,
 };
-use crate::room::Press;
-use crate::{AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed};
+use crate::room::{Press, Shared};
+use crate::{AtWork, AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -293,6 +295,10 @@ pub(crate) struct Task<'a> {
     pub progress_tx: &'a watch::Sender<Progresses>,
     pub bubbles_tx: &'a broadcast::Sender<Bubble>,
     pub looks_tx: &'a watch::Sender<LooksTable>,
+    pub shots_tx: &'a broadcast::Sender<Shot>,
+    pub at_work_tx: &'a watch::Sender<AtWork>,
+    /// For the menu this member works in, which the task says again every `RESTATE_MS`.
+    pub shared: &'a Shared,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
     pub presses: &'a mpsc::Sender<Press>,
@@ -308,6 +314,9 @@ impl Task<'_> {
             progress_tx,
             bubbles_tx,
             looks_tx,
+            shots_tx,
+            at_work_tx,
+            shared,
             mut cmd_rx,
             events,
             presses,
@@ -323,6 +332,10 @@ impl Task<'_> {
         } = c;
         // Who loved my play on stage, so a host cannot show one love twice.
         let mut heard = Loves::default();
+        // The host forgets a menu nobody restates. The first restate comes a period after the
+        // one the driver queued with the link.
+        let every = Duration::from_millis(RESTATE_MS);
+        let mut restate = tokio::time::interval_at(Instant::now() + every, every);
         let end = loop {
             tokio::select! {
                 // Writes stay bounded by `stop`, so a host that withholds stream credit cannot
@@ -337,6 +350,16 @@ impl Task<'_> {
                 }
                 cmd = cmd_rx.recv() => {
                     let Some(msg) = cmd else { break None };
+                    tokio::select! {
+                        written = write_msg(&mut send, &msg, version) => if let Err(e) = written {
+                            break Some(lost(&conn, state_tx, e));
+                        },
+                        _ = &mut *stop => break None,
+                    }
+                }
+                _ = restate.tick() => {
+                    let Some(menu) = shared.busy() else { continue };
+                    let msg = GuestMsg::Busy(Some(menu.to_byte()));
                     tokio::select! {
                         written = write_msg(&mut send, &msg, version) => if let Err(e) = written {
                             break Some(lost(&conn, state_tx, e));
@@ -400,6 +423,15 @@ impl Task<'_> {
                             *shown = table;
                             changed
                         });
+                    }
+                    // A target this build does not know is a newer host's: skipped.
+                    Ok(Some(HostMsg::Shot { from, aim })) => {
+                        if let Some(target) = Target::parse(aim) {
+                            let _ = shots_tx.send(Shot { from, target });
+                        }
+                    }
+                    Ok(Some(HostMsg::Busy(at_work))) => {
+                        show_at_work(at_work_tx, &state_tx.borrow(), at_work);
                     }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
@@ -478,6 +510,20 @@ fn show_progress(
         }
         Some(_) => false,
         None => m.remove(&key).is_some(),
+    });
+}
+
+/// Records who the host says works in which menu: only members the state lists.
+fn show_at_work(shown: &watch::Sender<AtWork>, state: &RoomState, at_work: Vec<(MemberIdx, u8)>) {
+    let now: AtWork = at_work
+        .into_iter()
+        .filter(|(m, _)| state.members.contains_key(m))
+        .map(|(m, b)| (m, Menu::from_byte(b)))
+        .collect();
+    shown.send_if_modified(|a| {
+        let changed = *a != now;
+        *a = now;
+        changed
     });
 }
 

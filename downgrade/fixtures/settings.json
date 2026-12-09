@@ -44,5 +44,8 @@
   },
   "bubbles": false,
   "roomControl": true,
-  "discordShareReminder": false
+  "discordShareReminder": false,
+  "menuPresence": false,
+  "laserType": 3,
+  "laserImpact": 5
 }

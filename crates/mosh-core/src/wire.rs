@@ -19,9 +19,13 @@ use crate::playing::{self, Playing};
 use crate::progress::{self, Progress};
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
+use crate::shot::Aim;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/23";
+pub const ALPN: &[u8] = b"audiomosh/24";
+/// The protocol of the builds with felt words and looks, which this build still speaks: it
+/// differs only in the messages it lacks (see [`Message::since`]).
+pub const ALPN_23: &[u8] = b"audiomosh/23";
 /// The protocol of the builds with the aliens' new lines, which this build still speaks: it
 /// differs only in the messages it lacks (see [`Message::since`]).
 pub const ALPN_22: &[u8] = b"audiomosh/22";
@@ -32,7 +36,7 @@ pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// messages it lacks (see [`Message::since`]).
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 4] = [ALPN, ALPN_22, ALPN_21, ALPN_20];
+pub const ALPNS: [&[u8]; 5] = [ALPN, ALPN_23, ALPN_22, ALPN_21, ALPN_20];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
 /// never carries a message newer than that.
@@ -46,15 +50,18 @@ pub enum Version {
     V22,
     /// `audiomosh/23`: felt words and looks (see [`GuestMsg::SayFelt`], [`GuestMsg::Looks`]).
     V23,
+    /// `audiomosh/24`: action lasers and menu presence (see [`HostMsg::Shot`], [`GuestMsg::Busy`]).
+    V24,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V23;
+    pub const NEWEST: Version = Version::V24;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V23),
+            ALPN => Some(Version::V24),
+            ALPN_23 => Some(Version::V23),
             ALPN_22 => Some(Version::V22),
             ALPN_21 => Some(Version::V21),
             ALPN_20 => Some(Version::V20),
@@ -169,6 +176,10 @@ pub enum GuestMsg {
     /// The host keeps the newest of each member and sends them all on (`HostMsg::Looks`).
     /// Since [`Version::V23`]; an older host is sent nothing.
     Looks(Looks),
+    /// The byte of the menu the sender works in, or `None` for none. Said again every
+    /// `busy::RESTATE_MS` while a menu is open; the host keeps the latest. A byte the host does
+    /// not know reads as `Menu::Other`. See [`crate::busy`]. Since [`Version::V24`].
+    Busy(Option<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +243,17 @@ pub enum HostMsg {
     /// has no entry. Since [`Version::V23`]; an older
     /// member is sent nothing.
     Looks(Vec<(MemberIdx, Looks)>),
+    /// Member `from` changed what `aim` names: its alien shoots it. Sent to every member, the
+    /// shooter included. A receiver parses `aim` with `Target::parse` and ignores one it cannot.
+    /// See [`crate::shot`]. Since [`Version::V24`].
+    Shot {
+        from: MemberIdx,
+        aim: Aim,
+    },
+    /// Every member at work in a menu, with the menu's byte, at most [`MAX_MEMBERS`]. After
+    /// `Welcome`, once when anyone is at work, then whenever it changes. See [`crate::busy`].
+    /// Since [`Version::V24`].
+    Busy(Vec<(MemberIdx, u8)>),
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -272,6 +294,8 @@ impl Message for GuestMsg {
             // Decoding cleaned the words, and a feeling byte no build knows reads as plain.
             GuestMsg::SayFelt(..) => Ok(()),
             GuestMsg::Looks(l) => check_looks(l),
+            // Every byte names a menu: an unknown one reads as `Menu::Other`.
+            GuestMsg::Busy(_) => Ok(()),
         }
     }
 
@@ -305,6 +329,7 @@ impl Message for GuestMsg {
             ) => Version::V20,
             GuestMsg::Progress(..) => Version::V21,
             GuestMsg::SayFelt(..) | GuestMsg::Looks(_) => Version::V23,
+            GuestMsg::Busy(_) => Version::V24,
         }
     }
 
@@ -340,6 +365,12 @@ impl Message for HostMsg {
             }
             HostMsg::SaidFelt { .. } => Ok(()),
             HostMsg::Looks(table) => check_looks_table(table),
+            // A receiver parses the aim: a kind it does not know is a newer host's, not an error.
+            HostMsg::Shot { .. } => Ok(()),
+            HostMsg::Busy(at_work) if at_work.len() > MAX_MEMBERS => {
+                Err(WireError::Limit("too many members at work"))
+            }
+            HostMsg::Busy(_) => Ok(()),
         }
     }
 
@@ -360,6 +391,7 @@ impl Message for HostMsg {
             HostMsg::Said(said) => said.say.since(),
             HostMsg::Progress(..) => Version::V21,
             HostMsg::SaidFelt { .. } | HostMsg::Looks(_) => Version::V23,
+            HostMsg::Shot { .. } | HostMsg::Busy(_) => Version::V24,
         }
     }
 
@@ -964,6 +996,9 @@ mod tests {
                 }),
             ),
             GuestMsg::Progress(SourceId(1), None),
+            GuestMsg::Busy(Some(1)),
+            GuestMsg::Busy(Some(u8::MAX)),
+            GuestMsg::Busy(None),
         ]
     }
 
@@ -1026,6 +1061,26 @@ mod tests {
             },
             HostMsg::Progress(key(1, 0), Some(progress())),
             HostMsg::Progress(key(1, 255), None),
+            HostMsg::Shot {
+                from: MemberIdx(2),
+                aim: Aim {
+                    kind: 6,
+                    arg: u32::MAX,
+                },
+            },
+            HostMsg::Shot {
+                from: MemberIdx(0),
+                aim: Aim {
+                    kind: u8::MAX,
+                    arg: 0,
+                },
+            },
+            HostMsg::Busy(vec![]),
+            HostMsg::Busy(
+                (0..MAX_MEMBERS as u8)
+                    .map(|m| (MemberIdx(m), u8::MAX - m))
+                    .collect(),
+            ),
         ]
     }
 
@@ -1590,22 +1645,83 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/23".as_slice(),
+            b"audiomosh/24".as_slice(),
+            b"audiomosh/23",
             b"audiomosh/22",
             b"audiomosh/21",
             b"audiomosh/20",
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V23));
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V24));
+        assert_eq!(Version::from_alpn(ALPN_23), Some(Version::V23));
         assert_eq!(Version::from_alpn(ALPN_22), Some(Version::V22));
         assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
         assert!(Version::V20 < Version::V21 && Version::V21 < Version::V22);
-        assert!(Version::V22 < Version::V23);
-        for other in [&b"audiomosh/19"[..], b"audiomosh/24", b"audiomosh/2", b""] {
+        assert!(Version::V22 < Version::V23 && Version::V23 < Version::V24);
+        for other in [&b"audiomosh/19"[..], b"audiomosh/25", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
+    }
+
+    /// The messages `audiomosh/24` adds come after `Progress` in each enum, and these are their
+    /// bytes. A connection on `/21` or `/20` never carries one.
+    #[test]
+    fn the_lasers_messages_keep_their_bytes_and_skip_older_connections() {
+        let guest = [
+            (GuestMsg::Busy(Some(1)), "0c0101"),
+            (GuestMsg::Busy(None), "0c00"),
+        ];
+        let host = [
+            (
+                HostMsg::Shot {
+                    from: MemberIdx(2),
+                    aim: Aim { kind: 6, arg: 42 },
+                },
+                "0d02062a",
+            ),
+            (
+                HostMsg::Shot {
+                    from: MemberIdx(1),
+                    aim: Aim {
+                        kind: 7,
+                        arg: 0x03ff,
+                    },
+                },
+                "0d0107ff07",
+            ),
+            (
+                HostMsg::Busy(vec![(MemberIdx(1), 1), (MemberIdx(3), 2)]),
+                "0e0201010302",
+            ),
+        ];
+        fn check<T: Message + std::fmt::Debug>(m: &T, want: &str) {
+            assert_eq!(hex(&postcard::to_stdvec(m).unwrap()), want, "{m:?}");
+            assert_eq!(m.since(), Version::V24, "{m:?}");
+            for old in [Version::V20, Version::V21] {
+                assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
+            }
+            assert_eq!(encode_frame_for(m, Version::V24), Some(encode_frame(m)));
+        }
+        for (m, want) in &guest {
+            check(m, want);
+            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V21);
+            d.push(&encode_frame(m));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+        }
+        for (m, want) in &host {
+            check(m, want);
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V21);
+            d.push(&encode_frame(m));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_board_of_more_members_than_a_room_holds_is_refused() {
+        let at_work = (0..=MAX_MEMBERS as u8).map(|m| (MemberIdx(m), 1)).collect();
+        rejected(&HostMsg::Busy(at_work));
     }
 
     /// A connection on `audiomosh/20` never sends a message 0.4.0 does not know, and a peer that
@@ -1634,7 +1750,8 @@ mod tests {
         for m in guest_msgs() {
             let want = (m.since() == Version::V20).then(|| encode_frame(&m));
             assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
+            let want = (m.since() <= Version::V21).then(|| encode_frame(&m));
+            assert_eq!(encode_frame_for(&m, Version::V21), want, "{m:?}");
         }
         for m in host_msgs() {
             let want = (m.since() == Version::V20).then(|| encode_frame(&m));

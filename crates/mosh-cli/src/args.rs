@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
+use mosh_core::busy::Menu;
 use mosh_core::chatter::{Chatter, Feeling, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::remote::MediaAction;
@@ -151,6 +152,10 @@ pub struct Common {
     /// galaxy, invader, telescope, potion, tractorBeam or flyby. Repeatable.
     #[arg(long, value_name = "NAME", value_parser = parse_reaction)]
     pub react: Vec<Reaction>,
+    /// Tell the room this member works in a menu once joined, as the app does while one is
+    /// open: other, settings, library, share, invite, sequencer or temperament.
+    #[arg(long, value_name = "NAME", value_parser = parse_menu)]
+    pub menu: Option<Menu>,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -267,6 +272,13 @@ pub fn parse_feel(feel: Option<&str>) -> Result<Feeling> {
 pub fn parse_reaction(s: &str) -> Result<Reaction> {
     Reaction::named(s).with_context(|| {
         let names: Vec<&str> = Reaction::ALL.iter().map(|r| r.name()).collect();
+        format!("expected one of {}", names.join(", "))
+    })
+}
+
+pub fn parse_menu(s: &str) -> Result<Menu> {
+    Menu::from_name(s).with_context(|| {
+        let names: Vec<&str> = Menu::ALL.iter().map(|m| m.name()).collect();
         format!("expected one of {}", names.join(", "))
     })
 }
@@ -392,6 +404,18 @@ mod tests {
         for bad in ["", "Next", "stop", "next next"] {
             assert!(parse_key(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_menu_by_its_name() {
+        assert_eq!(parse_menu("library").unwrap(), Menu::Library);
+        let e = parse_menu("Library").unwrap_err().to_string();
+        assert!(e.contains("settings, library"), "{e}");
+        let cli = Cli::try_parse_from(["mosh", "join", "-", "--menu", "settings"]).unwrap();
+        let Cmd::Join { common, .. } = cli.cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.menu, Some(Menu::Settings));
     }
 
     #[test]

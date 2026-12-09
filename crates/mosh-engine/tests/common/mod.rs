@@ -13,7 +13,8 @@ use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
-    ALPN, ALPN_20, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
+    ALPN, ALPN_20, ALPN_21, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram,
+    encode_frame,
 };
 use mosh_engine::{Relays, Room, RoomTicket, bind};
 
@@ -133,6 +134,13 @@ impl RawGuest {
     pub async fn join_speaking(ticket: &RoomTicket, name: &str, alpn: &[u8]) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
         RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, alpn).await
+    }
+
+    /// Joins as a build that speaks `audiomosh/21` at most: song progress, but no lasers. It
+    /// decodes every message this build knows, like [`RawGuest::join_old`].
+    pub async fn join_v21(ticket: &RoomTicket, name: &str) -> RawGuest {
+        let (addr, avatar) = (PeerAddr::default(), Default::default());
+        RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, ALPN_21).await
     }
 
     async fn join_offering(
