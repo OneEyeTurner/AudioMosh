@@ -191,7 +191,7 @@
             aria-valuetext={rest.name} style:--track={trackOf(Array.from({ length: HUE_COUNT }, (_, i) => tone(ladder, i, t)))} style:--thumb={rest.hex}
             oninput={(e) => slide(role, "hue", +e.currentTarget.value)}
           />
-          <output>{HUES[h][1]}</output>
+          <span class="word" aria-hidden="true">{HUES[h][1]}</span>
         </div>
         <div class="slider">
           <label for="{uid}-tone">Tone</label>
@@ -200,7 +200,7 @@
             aria-valuetext={rest.name} style:--track={trackOf(Array.from({ length: TONE_COUNT }, (_, i) => tone(ladder, h, i)))} style:--thumb={rest.hex}
             oninput={(e) => slide(role, "tone", +e.currentTarget.value)}
           />
-          <output>{toneWord(ladder, t)}</output>
+          <span class="word" aria-hidden="true">{toneWord(ladder, t)}</span>
         </div>
         {#snippet swatches(legendText: string, bytes: number[])}
           <fieldset class="sw-row" role="radiogroup" aria-label={legendText}>
@@ -282,7 +282,7 @@
   .chip { width: 22px; height: 22px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px var(--border), inset 0 0 0 1px rgba(0, 0, 0, 0.15); }
   .slider { display: grid; grid-template-columns: 42px minmax(0, 1fr) 76px; gap: 8px; align-items: center; font-size: 12px; }
   .slider label { font-weight: 600; }
-  .slider output { font-size: 11.5px; color: var(--muted); }
+  .slider .word { font-size: 11.5px; color: var(--muted); }
   input[type="range"] {
     -webkit-appearance: none; appearance: none; width: 100%; height: 16px; margin: 0; border-radius: 999px;
     background: var(--track); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
