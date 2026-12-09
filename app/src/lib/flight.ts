@@ -457,18 +457,20 @@ export function crashes(crafts: readonly Craft[], now: number): [Craft, Craft][]
 }
 
 /** What `parking` reads of the room. */
-export type ParkWorld = Pick<World, "body" | "bounds" | "foot" | "gx" | "gy" | "sky">;
+export type ParkWorld = Pick<World, "body" | "bounds" | "foot" | "gx" | "gy" | "sky" | "panels">;
 
 /** Where saucers wait with reduced motion: open sky, lowest first, then a grid over the room's body. No two footprints overlap while there is room. */
 export function parking(feet: readonly Foot[], w: ParkWorld): Pt[] {
   const b = w.body, grid: Pt[] = [], out: Pt[] = [];
   for (let y = b.y + b.h - w.foot.bottom; y >= b.y - w.foot.top; y -= w.gy / 4)
     for (let x = b.x + w.gx / 2; x <= b.x + b.w - w.gx / 2; x += w.gx / 4) grid.push({ x, y });
-  const spots = [...[...w.sky].sort((p, q) => q.y - p.y || p.x - q.x), ...grid];
+  const sky = [...w.sky].sort((p, q) => q.y - p.y || p.x - q.x);
   feet.forEach((f, i) => {
     const free = (p: Pt) => p.x - f.hw + PAD >= w.bounds.x && p.x + f.hw - PAD <= w.bounds.x + w.bounds.w &&
       out.every((q, j) => Math.abs(q.x - p.x) >= f.hw + feet[j].hw || Math.abs(q.y - p.y) >= f.hh + feet[j].hh);
-    out.push(spots.find(free) ?? grid[i % grid.length]);
+    // Open sky has no panel under the art or the name tag; the grid is the fallback and may.
+    const clear = (p: Pt) => !w.panels.some((q) => p.x + f.hw > q.x && p.x - f.hw < q.x + q.w && p.y + f.bottom > q.y && p.y + f.top < q.y + q.h);
+    out.push(sky.find((p) => free(p) && clear(p)) ?? grid.find(free) ?? grid[i % grid.length]);
   });
   return out;
 }

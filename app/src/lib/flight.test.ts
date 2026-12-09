@@ -244,13 +244,18 @@ test("reduced-motion parking never overlaps while there is room", () => {
   }
 });
 
-test("parking puts saucers in open sky first, lowest first", () => {
+test("parking puts saucers in open sky first, lowest first, and keeps the art and the name tag off every panel", () => {
   const { world, crafts } = room({ n: 3, w: 1920, h: 1080 });
   assert.ok(world.sky.length > 0);
-  const spots = parking(crafts.map((c) => c.foot), world);
-  const lowest = Math.max(...world.sky.map((p) => p.y));
+  const feet = crafts.map((c) => c.foot);
+  const spots = parking(feet, world);
+  const over = (s, f) => world.panels.some((q) => s.x + f.hw > q.x && s.x - f.hw < q.x + q.w && s.y + f.bottom > q.y && s.y + f.top < q.y + q.h);
+  const lowest = Math.max(...world.sky.filter((p) => !over(p, feet[0])).map((p) => p.y));
   assert.equal(spots[0].y, lowest);
   assert.ok(spots.every((s) => world.sky.some((p) => p.x === s.x && p.y === s.y)), "all three found a place in the open");
+  assert.ok(spots.every((s, i) => !over(s, feet[i])), "no tag rests on the status bar or a card");
+  // The lowest open-sky point is close enough to the status bar that a saucer there would put its tag on it.
+  assert.ok(world.sky.some((p) => over(p, feet[0])), "the rule leaves something out");
 });
 
 test("open sky is the room's grid minus what the panels cover", () => {
