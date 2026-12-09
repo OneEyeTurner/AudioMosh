@@ -60,7 +60,8 @@
 
   /* `markArt.ts` draws with these classes; `markArt.test.ts` checks each one is here. Whatever
      moves reads the beat values on the root, by transform and opacity only. */
-  .mark :global(.acc) { stroke: var(--accent); }
+  /* The accent as text reads it: a named accent on a row of the default ground is under 3:1. */
+  .mark :global(.acc) { stroke: var(--accent-text); }
   .mark :global(.cut) { fill: var(--ground); stroke: var(--ground); stroke-linejoin: round; }
   .mark :global(.fb) { transform-box: fill-box; transform-origin: center; }
   .mark :global(.eqb) { transform-box: fill-box; transform-origin: 50% 100%; transform: scaleY(calc(0.22 + var(--v) * 0.78)); }

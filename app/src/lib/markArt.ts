@@ -60,7 +60,7 @@ const STACHE = "M50 60 C45 56 38 56 33 60 C30 62.5 26.5 63 24.5 60.5 C23 58.5 24
 
 /** Each mark's drawing. */
 export const ART = {
-  /* ---- Practical: clear at 16 to 24 px, 3:1 on the cards in both themes ---- */
+  /* ---- Practical: clear at 16 to 24 px, 3:1 on every ground in both themes ---- */
   ring(c) {
     const w = Math.max(px(c, 2.5), 2.2);
     return { back: around(50 + px(c, 2) + w / 2, `fill="none" class="acc" stroke-width="${f1(w)}"`) };
@@ -72,7 +72,7 @@ export const ART = {
     };
   },
   eq(c) {
-    // The badge is the strong accent, which white reads on, edged in the accent, which reads on the card.
+    // The badge is the strong accent, which white reads on, edged in the accent text color, which reads on every ground.
     const H = Math.max(26, px(c, 10));
     const W = H * 1.3;
     const x = 100 - W * 0.58;

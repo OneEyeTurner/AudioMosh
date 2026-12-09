@@ -80,13 +80,13 @@ export function contrastFails(at: string, t: Tokens, extra: Record<string, RGB> 
   for (const k of ["--accent-strong", "--accent-deep", "--red-strong"]) need(`white on ${k}`, [255, 255, 255], c(k), 4.5);
   for (const k of ["--surface", "--bg"]) need(`--amber-text on --amber-bg over ${k}`, c("--amber-text"), rgb(t["--amber-bg"], c(k)), 4.5);
   need("--accent border on --surface", c("--accent"), c("--surface"), 3);
-  // The on-stage marks that say who is on stage must read at 16 to 24 px on the cards they sit on,
-  // the stage card and a member's row: the ring and the Mini EQ's edge in the accent, the EQ's
-  // white bars on its strong accent, and the star in gold outlined in ink, whichever reads more.
-  for (const k of ["--surface", "--surface-2"]) {
-    need(`mark ring --accent on ${k}`, c("--accent"), c(k), 3);
-    const star = [rgb(GOLD), rgb(INK)].reduce((a, b) => (contrast(a, c(k)) >= contrast(b, c(k)) ? a : b));
-    need(`mark star on ${k}`, star, c(k), 3);
+  // The on-stage marks that say who is on stage must read at 16 to 24 px where they sit, on the
+  // stage and on a member's row. The ring and the Mini EQ's edge are `--accent-text`, which the
+  // text rules above hold on every ground. The EQ's white bars sit on its strong accent, and the
+  // star is gold outlined in ink, whichever reads more.
+  for (const [name, bg] of Object.entries(grounds)) {
+    const star = [rgb(GOLD), rgb(INK)].reduce((a, b) => (contrast(a, bg) >= contrast(b, bg) ? a : b));
+    need(`mark star on ${name}`, star, bg, 3);
   }
   need("mark Mini EQ bars white on --accent-strong", [255, 255, 255], c("--accent-strong"), 3);
   return fails;
