@@ -119,7 +119,7 @@ A host that stays in the room can give the host role to a member it picks, and s
 
 ### Flow
 
-1. The host opens **Everyone here**, picks a member who is connected and not away, and confirms. `Room::transfer(to)` asks the host's actor, which applies `room::transfer(state, to)` and answers. `to` is the host, absent or away: `Reject::BadHeir`, and nothing changes. `Reject` is on the wire, so the rule has no variant of its own.
+1. In **In the room**, the host opens the crown menu of a member who is connected and not away, picks **Make host now**, and confirms. `Room::transfer(to)` asks the host's actor, which applies `room::transfer(state, to)` and answers. `to` is the host, absent or away: `Reject::BadHeir`, and nothing changes. `Reject` is on the wire, so the rule has no variant of its own.
 2. `room::transfer` sets `host = to`, raises the term by one, and clears an heir equal to `to`, as `move_host` does. Unlike `move_host`, the old host stays a member at its index, with its shares, queue entries, vote and join order. Nothing goes to `former`, because nobody leaves.
 3. The old host sends that state to every guest as an ordinary `HostMsg::State` and stops hosting. A guest that reads a state naming another host closes its connection, as in a hand-off.
 4. The old host waits up to 2 s (`MOVE_WAIT`) for the new host's own connection to close, then returns from `Actor::run` with the state. A task it leaves behind holds the other guests' connections, gives them the rest of `MOVE_WAIT` to close, and closes any still open with `CLOSE_MOVED` and the new host's index. A close from the old host before then could discard a state a guest has not read yet. So the old host dials the new host one hop after the new host reads the state, not after the slowest guest.
@@ -405,4 +405,4 @@ Each PR adds its failing tests first: reducer and property tests for the line, t
 - Kill the host process (Task Manager, `kill -9`, Force Quit). Within about 15 s the guests show the new host and audio resumes.
 - Turn off one guest's Wi-Fi for 10 s. It shows "Reconnecting…", then rejoins under the same host with its share. The others see it as reconnecting meanwhile.
 - Put the host's laptop to sleep for a minute after the others moved on. On wake it joins the new room as a guest.
-- Three app instances. The host shares a tone and queues a file, picks a guest in **Everyone here**, **Make host now**, and confirms. The guest becomes the host, the old host stays in the list at its place with its share and song, audio goes on, and the old host's invite link no longer admits anyone.
+- Three app instances. The host shares a tone and queues a file, opens a guest's crown menu in **In the room**, picks **Make host now**, and confirms. The guest becomes the host, the old host stays in the list at its place with its share and song, audio goes on, and the old host's invite link no longer admits anyone.
