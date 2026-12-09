@@ -11,7 +11,7 @@
   let heading = $state<HTMLElement>();
 </script>
 
-<section class="card ready" data-testid="ready-list" aria-labelledby="ready-title">
+<section class="pane ready" data-testid="ready-list" aria-labelledby="ready-title">
   <div class="head">
     <h2 class="card-title" id="ready-title" tabindex="-1" bind:this={heading}>Ready to play</h2>
     <span class="chip num" aria-label={`${rows.length} ${rows.length === 1 ? "source" : "sources"}`}>{rows.length}</span>
