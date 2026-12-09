@@ -309,6 +309,9 @@ pub(crate) struct Task<'a> {
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
     pub presses: &'a mpsc::Sender<Press>,
+    /// Who loved my plays, so a host cannot show one love twice: the driver's, so that a love a
+    /// host says again after a reconnect or a host change shows nothing a second time.
+    pub heard: &'a mut Loves,
 }
 
 impl Task<'_> {
@@ -327,6 +330,7 @@ impl Task<'_> {
             mut cmd_rx,
             events,
             presses,
+            heard,
         } = self;
         let Connected {
             conn,
@@ -337,8 +341,6 @@ impl Task<'_> {
             version,
             ..
         } = c;
-        // Who loved my play on stage, so a host cannot show one love twice.
-        let mut heard = Loves::default();
         // The looks carried over from the last host, by key, and this host's last table.
         let mut carried = looks::carry(&state_tx.borrow(), &looks_tx.borrow());
         let mut hosted = LooksTable::new();

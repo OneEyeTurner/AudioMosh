@@ -1,106 +1,22 @@
 //! Fail-over on real loopback endpoints: the host vanishes and the room carries on.
 //!
-//! A member that must vanish runs on its own runtime thread. Freezing that thread stops every
-//! task of the member at once, its endpoint included, so it sends and answers nothing, like a
-//! crashed or sleeping machine. Thawing it lets it carry on where it stopped.
+//! A member that must vanish runs on its own runtime thread, which a test freezes and thaws
+//! (`common::freeze`).
 
 mod common;
 
-use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
+use common::freeze::Peer;
 use common::*;
 use mosh_core::ids::{MemberIdx, SourceId};
-use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{ALPN, FrameDecoder, GuestMsg, HostMsg, encode_frame};
-use mosh_engine::{Handover, Output, Room, RoomEvent, RoomTicket, Session, SourceInput};
-use tokio::sync::{mpsc, oneshot};
+use mosh_engine::{Handover, Output, Room, RoomEvent, Session, SourceInput};
 
 /// The design's 13 to 15 s bound for a killed host, plus a second for a loaded runner.
 const FAIL_OVER: Duration = Duration::from_secs(16);
 const LONG: Duration = Duration::from_secs(40);
-
-/// A member on its own runtime thread.
-struct Peer {
-    room: Room,
-    freeze: mpsc::UnboundedSender<std_mpsc::Receiver<()>>,
-}
-
-/// Holds a frozen peer. `thaw` lets it go on; dropping this ends it for good.
-struct Frozen(std_mpsc::Sender<()>);
-
-impl Frozen {
-    fn thaw(self) {
-        let _ = self.0.send(());
-    }
-}
-
-impl Peer {
-    async fn start<F, Fut>(make: F) -> (Peer, Option<RoomTicket>)
-    where
-        F: FnOnce() -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = (Room, Option<RoomTicket>)>,
-    {
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let (freeze, mut freeze_rx) = mpsc::unbounded_channel::<std_mpsc::Receiver<()>>();
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            rt.block_on(async move {
-                let _ = ready_tx.send(make().await);
-                while let Some(thaw) = freeze_rx.recv().await {
-                    // Blocks the only thread of this runtime: every task of the member stops.
-                    if thaw.recv().is_err() {
-                        return;
-                    }
-                }
-            });
-            // Dropping the runtime drops its tasks without running them again, so a member that
-            // was ended never sends another packet.
-            rt.shutdown_background();
-        });
-        let (room, ticket) = ready_rx.await.unwrap();
-        (Peer { room, freeze }, ticket)
-    }
-
-    async fn host(name: &'static str) -> (Peer, RoomTicket) {
-        let (p, t) = Peer::start(move || async move {
-            let room = Room::host(endpoint().await, name.into()).await.unwrap();
-            let (_, ticket) = room.invite(InvitePolicy::OPEN, None).await.unwrap();
-            (room, Some(ticket))
-        })
-        .await;
-        (p, t.unwrap())
-    }
-
-    async fn join(ticket: &RoomTicket, name: &'static str) -> Peer {
-        let ticket = ticket.clone();
-        let (p, _) = Peer::start(move || async move {
-            let room = Room::join(endpoint().await, &ticket, name.into())
-                .await
-                .unwrap();
-            (room, None)
-        })
-        .await;
-        p
-    }
-
-    fn freeze(&self) -> Frozen {
-        let (tx, rx) = std_mpsc::channel();
-        self.freeze.send(rx).unwrap();
-        Frozen(tx)
-    }
-}
-
-impl std::ops::Deref for Peer {
-    type Target = Room;
-    fn deref(&self) -> &Room {
-        &self.room
-    }
-}
 
 async fn wait_within(
     room: &Room,

@@ -93,6 +93,7 @@ test("the defaults match the Rust defaults", () => {
     theme: "system",
     accent: "violet",
     albumAccent: true,
+    backgroundReacts: true,
     motion: "system",
     textSize: "normal",
     stageBars: "bars",

@@ -1695,7 +1695,8 @@ impl Actor {
     ) -> Answer {
         // A member before `/27` runs a reducer whose round robin plays no queue, so its queue
         // task never publishes there and its queue is no turn.
-        let legacy_queue = crate::net::version(&conn) < Version::V27;
+        let version = crate::net::version(&conn);
+        let legacy_queue = version < Version::V27;
         let idx = match join_as(&mut self.state, peer, me, addr, legacy_queue) {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),
@@ -1744,9 +1745,22 @@ impl Actor {
         // before the writer starts.
         let now = self.stage_plays();
         let mut loved = Vec::new();
+        // An owner on `/28` keeps the loves it showed across its connections, so it gets every
+        // love kept for its plays on stage, held ones included: one that went out on a link that
+        // died before this host noticed reaches it now, and one it showed shows nothing again.
+        // An older owner shows each love its connection has not seen, so it gets the held ones.
+        let restate = version >= Version::V28;
         for (by, play) in self.loves.back(&self.state, idx) {
-            if self.loves.take(&self.state, &now, by, play).is_some() {
+            if self.loves.take(&self.state, &now, by, play).is_some() && !restate {
                 loved.push(HostMsg::Loved { by, play });
+            }
+        }
+        if restate {
+            for &play in &now {
+                if love::owner(&self.state, play) == Some(idx) {
+                    let senders = self.loves.senders(&self.state, play);
+                    loved.extend(senders.into_iter().map(|by| HostMsg::Loved { by, play }));
+                }
             }
         }
         if !loved.is_empty() {

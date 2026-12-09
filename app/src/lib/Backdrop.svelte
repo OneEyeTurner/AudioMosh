@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { UPDATES_PER_SECOND, drift } from "./drift";
+  import { GLOW, UPDATES_PER_SECOND, bassOf, breathe, drift, glowColor } from "./drift";
+  import { stageLevels } from "./levels.svelte";
   import { GRAIN, type Ground } from "./theme";
   import type { RGB } from "./appearance";
 
   // Paints the room's ground behind the whole window and nothing else: `App.svelte` owns the
   // colors and hands them over. Four soft fields drift over the base color on a small canvas that
   // the window stretches, so one cheap layer stays smooth when scaled.
-  let { ground, motion }: { ground: Ground; motion: "full" | "reduce" } = $props();
+  let { ground, motion, reacts }: { ground: Ground; motion: "full" | "reduce"; reacts: boolean } = $props();
 
   /** The canvas is this many pixels wide, and as tall as the window's shape needs. */
   const WIDTH = 64;
@@ -16,6 +17,7 @@
   const color = ([r, g, b]: RGB, a: number) => `rgba(${r}, ${g}, ${b}, ${a})`;
 
   let canvas: HTMLCanvasElement;
+  let box: HTMLDivElement;
   let grain = $state("");
   let hidden = $state(document.hidden);
   // `running` while the loop paints, `still` under reduced motion, `paused` while the window is hidden.
@@ -24,6 +26,10 @@
   let shown: Ground | null = null;
   let from: Ground | null = null;
   let fadeStart = 0;
+  const listening = $derived(reacts && motion === "full" && !hidden);
+  let glow = 0;
+  let peakBass = 0;
+  let latestBass = 0;
 
   function drawGround(ctx: CanvasRenderingContext2D, g: Ground, t: number, alpha: number) {
     const { width: w, height: h } = canvas;
@@ -41,7 +47,25 @@
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     });
+    if (glow > 0) {
+      const [x, y] = [GLOW.x * w, GLOW.y * h];
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, GLOW.radius * vmax);
+      const c = glowColor(g);
+      grad.addColorStop(0, color(c, 1));
+      grad.addColorStop(1, color(c, 0));
+      ctx.globalAlpha = alpha * GLOW.alpha * glow;
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
     ctx.globalAlpha = 1;
+  }
+
+  function ease(dt: number) {
+    if (glow === 0 && peakBass === 0) return;
+    glow = breathe(glow, peakBass, dt);
+    if (glow < 0.005 && peakBass === 0) glow = 0;
+    peakBass = latestBass;
+    box.dataset.glow = glow.toFixed(2);
   }
 
   /** Paints the fields as they sit at `t` seconds. `now` is the clock the fade runs on. */
@@ -73,14 +97,28 @@
     shown = next;
   });
 
-  // One loop at a few updates a second, which writes only the canvas, and at every frame while a
-  // new ground fades in. It stops while the window is hidden, and reduced motion ends any fade,
-  // draws the frame at time 0 and starts none.
+  $effect(() => {
+    if (!listening) return;
+    const release = stageLevels.read();
+    return () => {
+      release();
+      peakBass = latestBass = 0;
+    };
+  });
+  $effect(() => {
+    if (!listening) return;
+    const frame = stageLevels.frame;
+    latestBass = frame ? bassOf(frame.bands) : 0;
+    peakBass = Math.max(peakBass, latestBass);
+  });
+
   $effect(() => {
     void ground;
     if (motion === "reduce") {
       phase = "still";
       from = null;
+      glow = 0;
+      box.dataset.glow = "0.00";
       paint(0, performance.now());
       return;
     }
@@ -94,6 +132,7 @@
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       if (!from && now - last < 1000 / UPDATES_PER_SECOND - 4) return;
+      ease((now - last) / 1000);
       last = now;
       paint(now / 1000, now);
     };
@@ -120,7 +159,7 @@
 <svelte:document onvisibilitychange={() => (hidden = document.hidden)} />
 <svelte:window onresize={() => { if (motion === "reduce") paint(0, performance.now()); }} />
 
-<div class="backdrop" data-testid="backdrop" data-drift={phase} aria-hidden="true">
+<div class="backdrop" bind:this={box} data-testid="backdrop" data-drift={phase} data-glow="0.00" aria-hidden="true">
   <canvas bind:this={canvas} width={WIDTH} height="40"></canvas>
   <div class="grain" style:background-image={grain}></div>
 </div>

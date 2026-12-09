@@ -202,6 +202,13 @@ test("the grace keeps only the newest gallery's declared files, within the caps,
     ["pr-187/aaaaaaa/a-room.png", "pr-187/bbbbbbb/b-bars.png", "pr-187/bbbbbbb/c.gif", "pr-187/bbbbbbb/proof.json"]);
 });
 
+test("a file both linked and declared counts once against the caps", () => {
+  const dir = tree([...gallery("pr-187/aaaaaaa"), ...gallery("main/1111111"), ["main/HISTORY", "1111111\n"]]);
+  const body = `${img("pr-187/aaaaaaa/b-bars.png")}\n\n${show("b-bars", "c.gif")}`;
+  prune({ tree: dir, dest: "main/1111111", repo: REPO, open: {}, closed: { 187: shut(body, HOUR) }, now: NOW, maxFiles: 2 });
+  assert.deepEqual(files(dir).filter((p) => p.startsWith("pr-187/")), ["pr-187/aaaaaaa/b-bars.png", "pr-187/aaaaaaa/c.gif", "pr-187/aaaaaaa/proof.json"]);
+});
+
 test("the images an author links within the grace outlive it", () => {
   const dir = tree([...gallery("pr-187/ccccccc", `${RAW}/main/2222222/`), ...gallery("main/1111111"), ...gallery("main/2222222"),
     ["main/HISTORY", "1111111\n"], ["main/LATEST", "1111111\n"]]);

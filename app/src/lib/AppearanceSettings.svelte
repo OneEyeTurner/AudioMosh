@@ -19,6 +19,10 @@
     { value: "teal", label: "Teal" },
     { value: "rose", label: "Rose" },
   ];
+  const REACTS: Choice<"no" | "little">[] = [
+    { value: "no", label: "No" },
+    { value: "little", label: "A little" },
+  ];
   const MOTIONS: Choice<Motion>[] = [
     { value: "system", label: "System" },
     { value: "reduce", label: "Reduced" },
@@ -35,10 +39,11 @@
     { value: "ring", label: "Just the ring" },
   ];
 
-  type Key = "theme" | "accent" | "motion" | "look" | "textSize" | "othersMarks";
+  type Key = "theme" | "accent" | "react" | "motion" | "look" | "textSize" | "othersMarks";
   const GROUPS: { key: Key; legend: string; help?: string; choices: Choice<string>[] }[] = [
     { key: "theme", legend: "Theme", help: "System follows your computer's light or dark setting.", choices: THEMES },
     { key: "accent", legend: "Accent color", help: "Album art takes the color from the cover of the song on stage. With no cover, or a gray one, it shows violet.", choices: ACCENTS },
+    { key: "react", legend: "Background reacts to the music", help: "With Album art, a glow rises in the background with the bass of the song on stage. Reduced motion holds it still.", choices: REACTS },
     { key: "motion", legend: "Motion", help: "Reduced stops animations. System follows your computer's setting.", choices: MOTIONS },
     { key: "look", legend: "Stage visual", help: "What plays along with the song on the stage card, on this device only. Reduced motion holds a still picture.", choices: LOOK_CHOICES },
     { key: "textSize", legend: "Text size", help: "Large scales the whole window up.", choices: SIZES },
@@ -47,9 +52,22 @@
 
   // Album art is a field of its own beside the color, and a visual beside the bar style, so older
   // builds still read the color and the style.
-  const current = (key: Key): string => (key === "accent" ? accentChoice(store.settings) : key === "look" ? lookOf(store.settings) : store.settings[key]);
-  const patch = (key: Key, value: string): Partial<Settings> =>
-    key === "accent" ? accentPatch(value as AccentChoice) : key === "look" ? lookPatch(value as Look) : ({ [key]: value } as Partial<Settings>);
+  function current(key: Key): string {
+    switch (key) {
+      case "accent": return accentChoice(store.settings);
+      case "look": return lookOf(store.settings);
+      case "react": return store.settings.backgroundReacts ? "little" : "no";
+      default: return store.settings[key];
+    }
+  }
+  function patch(key: Key, value: string): Partial<Settings> {
+    switch (key) {
+      case "accent": return accentPatch(value as AccentChoice);
+      case "look": return lookPatch(value as Look);
+      case "react": return { backgroundReacts: value === "little" };
+      default: return { [key]: value } as Partial<Settings>;
+    }
+  }
   const pick = (key: Key, value: string) => void store.saveSettings(patch(key, value));
 </script>
 

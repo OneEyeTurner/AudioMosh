@@ -176,6 +176,19 @@ impl Loves {
         out
     }
 
+    /// The host: the members whose love for `play` it keeps, oldest first, by their index now.
+    /// It leaves out a sender the room no longer lists.
+    pub fn senders(&self, state: &RoomState, play: Play) -> Vec<MemberIdx> {
+        self.order
+            .iter()
+            .filter(|(_, p)| *p == play)
+            .filter_map(|(peer, _)| {
+                let (idx, _) = state.members.iter().find(|(_, m)| m.peer == *peer)?;
+                Some(*idx)
+            })
+            .collect()
+    }
+
     /// The owner `me`: the host says `by` loved `play`. Returns [`told`]'s toast the first time
     /// `by` loves this play, and None after. A love that does not hold up is dropped without being
     /// kept, so it cannot use up a later one.
@@ -462,6 +475,29 @@ mod tests {
             [],
             "the play is the newcomer's now"
         );
+    }
+
+    /// What the host says again to an owner who rejoins: the senders of the loves it keeps for a
+    /// play, oldest first, each by the index it has now, and not the member who took a sender's
+    /// old index.
+    #[test]
+    fn the_senders_of_a_play_are_listed_oldest_first_by_their_index_now() {
+        let mut s = live();
+        let three = join(&mut s, PeerId([3; 32]), "m3".into(), PeerAddr::default()).unwrap();
+        let now = current_play(&s, Some(&song("One")));
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        for who in [three, m(2), m(0)] {
+            assert_eq!(loves.take(&s, &plays(now), who, play), Some(m(1)));
+        }
+        assert_eq!(loves.senders(&s, play), [three, m(2), m(0)]);
+        leave(&mut s, m(2));
+        assert_eq!(loves.senders(&s, play), [three, m(0)], "one who left");
+        let newcomer = join(&mut s, PeerId([8; 32]), "m8".into(), PeerAddr::default()).unwrap();
+        assert_eq!(newcomer, m(2), "the lowest free index");
+        let back = join(&mut s, PeerId([2; 32]), "m2".into(), PeerAddr::default()).unwrap();
+        assert_eq!(loves.senders(&s, play), [three, back, m(0)]);
+        assert_eq!(loves.senders(&s, Play::Queued { entry: 9 }), []);
     }
 
     #[test]

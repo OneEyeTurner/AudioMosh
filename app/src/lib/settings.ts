@@ -59,6 +59,9 @@ export interface Settings {
   /** Album art: the accent follows the cover of the song on stage, and shows violet while the
    * stage has none. On by default. `accent` keeps the color older builds show. */
   albumAccent: boolean;
+  /** "Background reacts to the music": with Album art on, a glow rises in the backdrop with the
+   * stage's bass. On by default. */
+  backgroundReacts: boolean;
   motion: Motion;
   textSize: TextSize;
   /** How the stage card draws its bars on this device, when `stageVisual` is `bars`. */
@@ -138,6 +141,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   accent: "violet",
   albumAccent: true,
+  backgroundReacts: true,
   motion: "system",
   textSize: "normal",
   stageBars: "bars",
