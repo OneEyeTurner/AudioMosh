@@ -7,8 +7,8 @@
 # The branch is always one parentless commit, force-pushed, so old galleries leave no history behind.
 # It keeps the newest gallery of each open PR, main's last 3 and those open PRs compare against, and
 # of every other gallery only the files a PR body links, so images pasted into a PR body outlive later
-# pushes and the merge. A PR closed less than 48 hours ago counts as open. proof-keep.cjs does that
-# pruning.
+# pushes and the merge. For 48 hours after a PR closes, it also keeps the shots its show block names,
+# so its author can still paste them. proof-keep.cjs does that pruning.
 # Env: PROOF_REPO (owner/name), PROOF_SHA (the PR's head commit, or main's), PROOF_PR (empty on main),
 #      PROOF_RUN (the run's URL).
 set -euo pipefail
@@ -125,8 +125,8 @@ open_prs() {
 }
 
 # recent_closed <file>: writes {"<number>": {body, closed_at}} for each PR closed and updated in the
-# last 48 hours, from the list of closed PRs, the most recently updated first. Each such PR keeps its
-# folder whole, and its body is read at every publish, so they are read 100 to a call.
+# last 48 hours, from the list of closed PRs, the most recently updated first. Each such PR keeps the
+# shots its show block names, and its body is read at every publish, so they are read 100 to a call.
 recent_closed() {
   local page=1 dir
   dir=$(dirname "$1")/closed
@@ -144,7 +144,7 @@ recent_closed() {
 }
 
 # closed_bodies <tree> <open.json> <closed.json> <failed>: the body and close time of each closed PR
-# that still has a folder without KEPT, so proof-keep.cjs can keep its folder whole while it closed
+# that still has a folder without KEPT, so proof-keep.cjs can keep its declared shots while it closed
 # recently, and then record its links. One closed earlier, or missing from the list, is asked for on
 # its own. A PR that is not closed after all (it opened after open.json was read) or whose body cannot
 # be read goes to <failed>, and then this publish prunes nothing.
@@ -214,7 +214,8 @@ Written by the \`proof\` job of \`.github/workflows/ci.yml\`; see \`docs/releasi
 Each push replaces this branch with one commit. \`pr-<N>/<sha>/\` holds the newest gallery of each open PR,
 \`main/<sha>/\` the last $KEEP_MAIN of main and those open PRs compare against, and \`main/LATEST\` names main's newest. Each such folder has \`proof.json\`.
 Every other folder keeps only the images a PR body links, so they outlive later pushes and the merge.
-A PR closed less than 48 hours ago counts as open. \`pr-<N>/KEPT\` lists what a closed PR's body links.
+For 48 hours after a PR closes, its folder also keeps the shots its show block names.
+\`pr-<N>/KEPT\` lists what a closed PR's body links.
 EOF
     )
     # The newest galleries stay whole, and of the rest only the files a PR body links.

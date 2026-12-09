@@ -19,6 +19,8 @@ const HOUR = 60 * MIN;
 const iso = (ms) => new Date(ms).toISOString().replace(/\.[0-9]{3}Z$/, "Z");
 // shut(body, ago): a closed.json entry for a PR closed `ago` ms before NOW, a year ago by default.
 const shut = (body, ago = 365 * 24 * HOUR) => ({ body, closed_at: iso(NOW - ago) });
+// show(...names): a body whose show block declares those gallery files.
+const show = (...names) => `## Show and tell\n\nWhat changes.\n\n\`\`\`show\n${names.map((f) => `${f}: the shot of ${f}`).join("\n")}\n\`\`\`\n`;
 
 // add(dir, files): writes files into a checkout. Each entry is a path, or [path, content].
 function add(dir, files) {
@@ -158,41 +160,58 @@ test("the CLI reads its files as proof.sh writes them", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /pr-81: keeps 1 linked files/);
   assert.match(r.stdout, /pr-70: keeps 1 linked files/);
-  // The CLI reads the clock: #71 closed 6 minutes ago.
-  assert.match(r.stdout, /pr-71: closed less than 48 h ago, kept whole/);
+  // The CLI reads the clock: #71 closed 6 minutes ago, and declares nothing yet.
+  assert.match(r.stdout, /pr-71: keeps 0 linked or declared files, closed less than 48 h ago/);
   assert.ok(!r.stdout.includes("<img"), "the report holds no body text");
   const left = files(dir);
   assert.deepEqual(left.filter((p) => p.startsWith("pr-70/")), ["pr-70/KEPT", "pr-70/ccccccc/a-room.png"]);
   assert.deepEqual(left.filter((p) => p.startsWith("pr-81/aaaaaaa")), ["pr-81/aaaaaaa/d-stages.svg"]);
-  assert.equal(left.filter((p) => p.startsWith("pr-71/")).length, GALLERY.length);
+  assert.deepEqual(left.filter((p) => p.startsWith("pr-71/")), ["pr-71/ddddddd/proof.json"]);
   assert.equal(spawnSync(process.execPath, [SCRIPT], { encoding: "utf8" }).status, 2);
 });
 
-test("a PR closed 6 minutes ago keeps its folder whole while it links nothing yet", () => {
-  // #187 merged at 19:16 and its gallery published at 19:22; the next publish came at 19:42.
-  const dir = tree([...gallery("pr-187/aaaaaaa"), ...gallery("main/1111111"), ["main/HISTORY", "1111111\n"], ["main/LATEST", "1111111\n"]]);
-  const n = files(dir).length;
-  const report = prune({ tree: dir, dest: "main/1111111", repo: REPO, open: {}, closed: { 187: shut("", 6 * MIN) }, now: NOW });
-  assert.equal(files(dir).length, n);
-  assert.ok(!files(dir).includes("pr-187/KEPT"), "no KEPT yet, so the next publish reads the body again");
-  assert.deepEqual(report, ["pr-187: closed less than 48 h ago, kept whole"]);
+test("a PR closed 6 minutes ago keeps the shots its show block names, before it links any", () => {
+  // #187 merged at 19:16 and its gallery published at 19:22; the next publish came at 19:42. Its gallery
+  // compares against main/1111111, which main no longer keeps whole.
+  const dir = tree([...gallery("pr-187/aaaaaaa", `${RAW}/main/1111111/`), ...gallery("main/1111111"), ...gallery("main/2222222"),
+    ["main/HISTORY", "2222222\n"], ["main/LATEST", "2222222\n"]]);
+  const body = show("a-room", "c.gif");
+  const report = prune({ tree: dir, dest: "main/2222222", repo: REPO, open: {}, closed: { 187: shut(body, 6 * MIN) }, now: NOW });
+  const want = ["main/1111111/a-room.png", "main/1111111/c.gif", "pr-187/aaaaaaa/a-room.png", "pr-187/aaaaaaa/c.gif", "pr-187/aaaaaaa/proof.json"];
+  const mine = () => files(dir).filter((p) => p.startsWith("pr-187/") || p.startsWith("main/1111111/"));
+  assert.deepEqual(mine(), want);
+  assert.deepEqual(report, ["pr-187: keeps 4 linked or declared files, closed less than 48 h ago"]);
+  // No KEPT yet, so the next publish reads the body again, and finds the gallery by its proof.json.
+  prune({ tree: dir, dest: "main/2222222", repo: REPO, open: {}, closed: { 187: shut(body, 2 * HOUR) }, now: NOW });
+  assert.deepEqual(mine(), want);
 });
 
 test("a PR closed long ago that links nothing loses its folder", () => {
   const dir = tree([...gallery("pr-187/aaaaaaa"), ...gallery("main/1111111"), ["main/HISTORY", "1111111\n"]]);
-  prune({ tree: dir, dest: "main/1111111", repo: REPO, open: {}, closed: { 187: shut("", 48 * HOUR + MIN) }, now: NOW });
+  prune({ tree: dir, dest: "main/1111111", repo: REPO, open: {}, closed: { 187: shut(show("a-room"), 48 * HOUR + MIN) }, now: NOW });
   assert.ok(!files(dir).some((p) => p.startsWith("pr-187")));
 });
 
+test("the grace keeps only the newest gallery's declared files, within the caps, after what the body links", () => {
+  // aaaaaaa is an older gallery, already down to what the body linked; bbbbbbb is the newest, with its proof.json.
+  const dir = tree([["pr-187/aaaaaaa/a-room.png", "x"], ["pr-187/aaaaaaa/b-bars.png", "x"], ...gallery("pr-187/bbbbbbb"),
+    ...gallery("main/1111111"), ["main/HISTORY", "1111111\n"]]);
+  const body = `${img("pr-187/aaaaaaa/a-room.png")}\n\n${show("b-bars", "c.gif", "c.webm", "e.webp", "z-missing")}`;
+  prune({ tree: dir, dest: "main/1111111", repo: REPO, open: {}, closed: { 187: shut(body, HOUR) }, now: NOW, maxFiles: 3 });
+  assert.deepEqual(files(dir).filter((p) => p.startsWith("pr-187/")),
+    ["pr-187/aaaaaaa/a-room.png", "pr-187/bbbbbbb/b-bars.png", "pr-187/bbbbbbb/c.gif", "pr-187/bbbbbbb/proof.json"]);
+});
+
 test("the images an author links within the grace outlive it", () => {
-  const dir = tree([...gallery("pr-187/aaaaaaa"), ...gallery("pr-187/bbbbbbb"), ...gallery("main/1111111"), ...gallery("main/2222222"),
-    ...gallery("pr-187/ccccccc", `${RAW}/main/2222222/`), ["main/HISTORY", "1111111\n"], ["main/LATEST", "1111111\n"]]);
-  const linked = img("pr-187/ccccccc/b-bars.png") + img("main/2222222/a-room.png");
-  // 47 hours after the close, with the images linked: every gallery stays whole, and so does the main
-  // gallery it compares against.
-  const whole = files(dir).length;
+  const dir = tree([...gallery("pr-187/ccccccc", `${RAW}/main/2222222/`), ...gallery("main/1111111"), ...gallery("main/2222222"),
+    ["main/HISTORY", "1111111\n"], ["main/LATEST", "1111111\n"]]);
+  const linked = show("b-bars", "e.webp") + img("pr-187/ccccccc/b-bars.png") + img("main/2222222/a-room.png");
+  // 47 hours after the close: the declared and the linked files.
   prune({ tree: dir, dest: "main/1111111", repo: REPO, open: {}, closed: { 187: shut(linked, 47 * HOUR) }, now: NOW });
-  assert.equal(files(dir).length, whole);
+  assert.deepEqual(files(dir).filter((p) => p.startsWith("pr-187/")),
+    ["pr-187/ccccccc/b-bars.png", "pr-187/ccccccc/e.webp", "pr-187/ccccccc/proof.json"]);
+  assert.deepEqual(files(dir).filter((p) => p.startsWith("main/2222222/")),
+    ["main/2222222/a-room.png", "main/2222222/b-bars.png", "main/2222222/e.webp"]);
   // 48 hours after: its body is read into KEPT, and only the linked files stay.
   prune({ tree: dir, dest: "main/1111111", repo: REPO, open: {}, closed: { 187: shut(linked, 48 * HOUR) }, now: NOW });
   assert.deepEqual(files(dir).filter((p) => p.startsWith("pr-187/")), ["pr-187/KEPT", "pr-187/ccccccc/b-bars.png"]);
