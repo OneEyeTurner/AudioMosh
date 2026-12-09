@@ -1071,8 +1071,8 @@ function edRow() {
     const M = mem(b.m), picked = S.ed.pick?.id === b.id, pos = `grid-column:${col} / span ${span};--c:${M.col}`;
     if (cont) return `<div class="bk cont" data-bid="${b.id}" style="${pos}" aria-hidden="true"><span class="lt">${letter(b.m)}</span></div>`;
     return `<div class="bk ${picked ? "picked" : ""}" role="listitem" data-drag="block" data-bid="${b.id}" style="${pos}"><button class="bk-main" data-fk="b:${b.id}" data-bid="${b.id}" tabindex="${b === cur ? 0 : -1}" aria-pressed="${picked}" aria-label="${esc(M.name)}, ${eu(b.n)}, ${place(b)}"><span class="grip" aria-hidden="true"></span>${alien(M.av, 26)}<b class="lt" aria-hidden="true">${letter(b.m)}</b></button>
-      <span class="cnt"><button class="mini" tabindex="-1" data-act="ed:dec:${b.id}" aria-label="${esc(M.name)}, one fewer" ${b.n <= 1 ? 'aria-disabled="true"' : ""}>${icon("minus", 11)}</button><output class="num">×${b.n}</output><button class="mini" tabindex="-1" data-act="ed:inc:${b.id}" aria-label="${esc(M.name)}, one more" ${b.n >= MAXB || tot >= MAXS ? 'aria-disabled="true"' : ""}>${icon("plus", 11)}</button></span>
-      <button class="mini rm" tabindex="-1" data-act="ed:rm:${b.id}" aria-label="Remove ${esc(M.name)} from the sequence">${icon("close", 10)}</button></div>`;
+      <span class="cnt"><button class="mini" tabindex="-1" data-act="ed:dec:${b.id}" data-fk="m-:${b.id}" aria-label="${esc(M.name)}, one fewer" ${b.n <= 1 ? 'aria-disabled="true"' : ""}>${icon("minus", 11)}</button><output class="num">×${b.n}</output><button class="mini" tabindex="-1" data-act="ed:inc:${b.id}" data-fk="m+:${b.id}" aria-label="${esc(M.name)}, one more" ${b.n >= MAXB || tot >= MAXS ? 'aria-disabled="true"' : ""}>${icon("plus", 11)}</button></span>
+      <button class="mini rm" tabindex="-1" data-act="ed:rm:${b.id}" data-fk="mx:${b.id}" aria-label="Remove ${esc(M.name)} from the sequence">${icon("close", 10)}</button></div>`;
   }).join("")}</div>`).join("") + `<i class="dropline" id="dropline" hidden></i>`;
 }
 function edFoot() {
@@ -1103,7 +1103,7 @@ function edCount(id, d) {
   const b = dpl().blocks.find((x) => x.id === id); if (!b) return;
   if (d > 0 && (b.n >= MAXB || edTotal() >= MAXS)) return edSay(b.n >= MAXB ? `${edName(b)} is at ${eu(MAXB)}, the most a block holds.` : `No room: ${MAXS} of ${MAXS} slots.`);
   if (d < 0 && b.n <= 1) return edSay(`${edName(b)} is at 1, the least a block holds. Delete removes it.`);
-  b.n += d; touch(); edSay(`${edName(b)}, ${eu(b.n)}.`); edRender();
+  b.n += d; S.ed.cur = id; touch(); edSay(`${edName(b)}, ${eu(b.n)}.`); edRender();
 }
 function edRemove(id) {
   const D = dpl(), i = D.blocks.findIndex((x) => x.id === id); if (i < 0) return; const b = D.blocks[i];
