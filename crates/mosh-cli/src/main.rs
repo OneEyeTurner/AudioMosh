@@ -489,7 +489,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
         );
         let mut chat = std::pin::pin!(mosh_engine::chatter::run(
             room,
-            &*session,
+            &session,
             || Temperament::from_chatter(c.chatter),
             roll,
             |bubble| {
