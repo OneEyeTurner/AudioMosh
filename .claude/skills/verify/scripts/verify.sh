@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to D, G, H, J and L against a `mosh` peer, E and F between
+#   run     doctor, build, then journeys A to D, G, H, J, L and P against a `mosh` peer, E and F between
 #           two `mosh` peers, I between the app and two `mosh` peers, K with the app alone, and M as the app
 #           hands the room to a `mosh` peer. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
@@ -46,6 +46,11 @@ FAILS=0
 say() { printf '%s\n' "$*" | tee -a "$REPORT"; }
 check() { # check <name> <0|1 pass> [detail]
   if [ "$2" = 0 ]; then say "PASS $1${3:+: $3}"; else say "FAIL $1${3:+: $3}"; FAILS=$((FAILS + 1)); fi
+}
+
+app_errors_to_job_log() { # app_errors_to_job_log <rc> <app stderr>
+  [ "$1" = 0 ] && return 0
+  grep -E 'panicked|ERROR|WARN' "$2" 2>/dev/null | tail -n 20 | sed 's/^/  app: /' >&2
 }
 
 cleanup() {
@@ -201,12 +206,10 @@ rec_window_stop() {
   kill -INT "$CLIP_PID" 2>/dev/null; wait "$CLIP_PID" 2>/dev/null; CLIP_PID=
 }
 
-# CI only: a few seconds of the member list, the window's top left, for the proof gallery, which
-# makes it a GIF. A no-op locally. clip <name> <seconds>
 clip() {
   [ -n "$CI_MODE" ] || return 0
   ffmpeg -nostdin -loglevel error -f x11grab -draw_mouse 0 -framerate 15 -video_size "$REC_SIZE" -i "$DISP" \
-    -t "$2" -vf "crop=320:350:0:100" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
+    -t "$2" -c:v libx264 -preset ultrafast -qp 0 -y "$OUT/$1.mkv" 2>"$OUT/$1.rec.err"
 }
 
 tone() { # tone <name> <wav> <hz>
@@ -334,7 +337,7 @@ PY
   check "A mosh join exit 0" "$prc" "exit $prc"
   grep -q '^E2E SETTINGS_OPEN tab=settings-tab-profile focus=settings-tab-profile$' "$log"; check "A Settings opens on Profile, with the focus on its tab" $? "$(grep '^E2E SETTINGS_OPEN' "$log")"
   grep -q '^E2E SETTINGS_KEYS tab=settings-tab-about focus=settings-tab-about$' "$log"; check "A End on the focused tab reaches About" $? "$(grep '^E2E SETTINGS_KEYS' "$log")"
-  grep -q '^E2E SETTINGS_NARROW orient=horizontal tab=settings-tab-profile$' "$log"; check "A at the 1-column width Settings lists its categories as a row of tabs" $? "$(grep '^E2E SETTINGS_NARROW' "$log")"
+  grep -q '^E2E SETTINGS_NARROW orient=horizontal tab=settings-tab-profile$' "$log"; check "A at 640 px Settings lists its categories as a row of tabs" $? "$(grep '^E2E SETTINGS_NARROW' "$log")"
   grep -q '^E2E UPDATES_OFF dev=false disabled=false saved=stable' "$log"; check "A Get dev builds starts off, on the stable channel" $? "$(grep '^E2E UPDATES_OFF' "$log")"
   grep -q '^E2E UPDATES_ON dev=true saved=dev help=".*go back to the latest stable release' "$log"; check "A ticking Get dev builds saves the dev channel and says how to go back" $? "$(grep '^E2E UPDATES_ON' "$log")"
   grep -q '^E2E UPDATES_RESET dev=false saved=stable' "$log"; check "A unticking it saves the stable channel again" $? "$(grep '^E2E UPDATES_RESET' "$log")"
@@ -346,7 +349,7 @@ PY
   grep -q '^E2E ALIENS 8 focus=lobby-alien' "$log"; check "A eight Randomize presses, and closing Settings returns focus to the lobby's alien" $? "$(grep '^E2E ALIENS' "$log")"
   # The CLI guest has the default alien: lime skin on the night background.
   grep -q '^E2E ROOM_ALIENS mine=true guest=#a3e635/#1e1b4b' "$log"
-  check "A the member list draws the app's alien as saved and the guest's default alien" $? "$(grep '^E2E ROOM_ALIENS' "$log")"
+  check "A the Everyone here list draws the app's alien as saved and the guest's default alien" $? "$(grep '^E2E ROOM_ALIENS' "$log")"
   local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
   [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's alien" $? "$alien"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
@@ -355,16 +358,16 @@ PY
   [ "${w:-0}" -ge 1000 ] && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
   check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO(_[12]COL)? ' "$log" | tr '\n' ' ')"
   grep -q '^E2E SOLO_2COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true room=open$' "$log"
-  check "A the narrow shots reach Your audio, which marks the share On stage, and In the room, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
+  check "A the narrow shots draw the audio popover whole, whose Your audio marks the share On stage, and Ready to play, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
   grep -q '^E2E SOLO width=[0-9]* note=You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\.$' "$log"
   check "A the stage card says Solo plays only the guest's tone" $? "$(grep '^E2E SOLO ' "$log")"
-  grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in In the room, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
-  grep -q "^E2E QUEUE_CARD row=Queue, 1 track next=Next: a-track stage=false panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
-  check "A in Open mode the guest's queued track waits on its card, with no stage button, and not in the app's queue" $? "$(grep '^E2E QUEUE_CARD' "$log")"
+  grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in Ready to play, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
+  grep -q "^E2E QUEUE_CARD row=Queue next=a-track stage=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
+  check "A in Open mode the guest's queued track waits on its row, with a stage button, and not in the app's queue" $? "$(grep '^E2E QUEUE_CARD' "$log")"
   grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none ' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
-  check "A in Elected the host's vote moves the stage, and In the room names the mode" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
-  grep -q "^E2E ELECTED_OTHER .* row=none next=none stage=false panel=0 note=Queue mode plays friends' songs in turn\. Add files now and they wait for it\.$" "$log"
-  check "A Elected plays no queue: the guest's card shows none, and the app's queue lists only its own tracks" $? "$(grep '^E2E ELECTED_OTHER' "$log")"
+  check "A in Elected the host's vote moves the stage, and Ready to play names the mode" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
+  grep -q "^E2E ELECTED_OTHER .* row=Queue next=a-track stage=false panel=0 note=Queue songs, and they play when your queue wins the vote\. vote=Vote for guest's queue tally=0 votes$" "$log"
+  check "A in Elected the guest's queued track waits on its row with a vote button, Vote for guest's queue, and the app's queue lists only its own tracks" $? "$(grep '^E2E ELECTED_OTHER' "$log")"
   grep -q '^E2E ELECTED_ME .* bar=true barSong=none mine=On stage note=Not played back to you$' "$log"
   check "A Your audio marks the app's share On stage, and the stage bar leaves its label and song to Your audio" $? "$(grep '^E2E ELECTED_ME' "$log")"
   grep -q '^E2E QUEUE_OTHER owner=guest room=queue$' "$log"; check "A in Queue the guest's track takes the stage" $? "$(grep '^E2E QUEUE_OTHER' "$log")"
@@ -406,8 +409,8 @@ PY
   grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
   grep -q '^E2E MODE_REFUSED toasts=.*Only the host can do that\..* mode=open$' "$log"
   check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
-  grep -q '^E2E MY_QUEUE failed=0 mine=Your queue, 1 track|Next: b-my-track host=Queue, 1 track|Next: b-host-track panel=b-my-track$' "$log"
-  check "B in Open mode the app's queue lists only its own track, and the host's waits on the host's card" $? "$(grep '^E2E MY_QUEUE' "$log")"
+  grep -q '^E2E MY_QUEUE failed=0 mine=Your queue|b-my-track host=Queue|b-host-track panel=b-my-track$' "$log"
+  check "B in Open mode the app's queue lists only its own track, and the host's waits on the host's row" $? "$(grep '^E2E MY_QUEUE' "$log")"
   local st; st=$(grep '^E2E STATS' "$log")
   grep -q '"rx":[1-9]' <<<"$st" && grep -q '"underruns":0' <<<"$st" && grep -q '"streams":1[,}]' <<<"$st"
   check "B app received packets, no underruns, one stream" $? "$st"
@@ -575,13 +578,13 @@ PY
   grep -q '^E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"
   check "C with nothing shared, the empty stage says what starts it" $? "$(grep '^E2E SHARE_STOPPED' "$log")"
   grep -q '^E2E YT_OFFER notice=true commands=true open=false$' "$log"
-  check "C the queue panel offers Enable YouTube links, the notice and closed install commands" $? "$(grep '^E2E YT_OFFER ' "$log")"
+  check "C the queue bar offers Enable YouTube links, the notice and closed install commands, while its link box is in use" $? "$(grep '^E2E YT_OFFER ' "$log")"
   grep -q '^E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input$' "$log"
   check "C one click installs yt-dlp and Deno, and focus goes to the paste box" $? "$(grep '^E2E YT_ON' "$log")"
   grep -q '^E2E YT_SETTINGS ytdlp=2026.12.06 deno=2.9.8$' "$log"; check "C Settings shows the installed versions" $? "$(grep '^E2E YT_SETTINGS' "$log")"
   grep -q '^E2E YT_UPDATE yt-dlp 2026.12.06 and Deno 2.9.8 are the latest.$' "$log"; check "C Update now finds both current" $? "$(grep '^E2E YT_UPDATE' "$log")"
   grep -q '^E2E YT_REMOVED installed=false left=null$' "$log"; check "C Remove deletes AudioMosh's copies" $? "$(grep '^E2E YT_REMOVED' "$log")"
-  grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
+  grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue bar offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   grep -q '^E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep$' "$log"; check "C Library's Change in Settings link opens Settings on Library, at Save every download" $? "$(grep '^E2E LIB_KEEP_OPEN' "$log")"
   grep -q '^E2E STAGE_KEEP first=keep state=kept pressed=true disabled=true ' "$log"
@@ -899,7 +902,7 @@ run_app_volume() {
 }
 
 run_personal_queue() {
-  say "--- H: in Open mode mosh join plays its own queue on stage, then the app claims the free stage"
+  say "--- H: in Open mode the app puts mosh join's queue on stage, then claims the free stage"
   local log=$OUT/h-app.log; : >"$log"
   python3 -I "$HERE/stages.py" fixture "$OUT"; check "H two test tracks, 440 and 660 Hz" $?
   local js; js=$(cat "$E2E/lib.js" "$E2E/spotlight.js")
@@ -910,9 +913,10 @@ run_personal_queue() {
   wait_for 60 has_file "$SECRET/h.ticket"; check "H app hosted (ticket issued)" $?
   [ -s "$SECRET/h.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/h-join.wav" "$SECRET/h.ticket" /dev/null "$OUT/h-join.err" \
-    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 20 \
-    --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --play-queue
+    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 23 \
+    --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav"
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" PICK && shot h-pick
   wait_for 60 has_line "$log" TURN && shot h-turn
   wait_for 30 has_line "$log" SPOTLIGHT && shot h-spotlight
   wait_for 30 has_line "$log" CLAIMED && shot h-claimed
@@ -921,9 +925,12 @@ run_personal_queue() {
   wait "$peer"; local prc=$?
   sleep 0.5
   check "H app exit 0" "$rc" "exit $rc"
+  app_errors_to_job_log "$rc" "$OUT/h-app.err"
   check "H mosh join exit 0" "$prc" "exit $prc"
+  grep -q "^E2E PICK label=Put guest's queue on stage disabled=false$" "$log"
+  check "H the guest's queue row has a stage button named for the guest" $? "$(grep '^E2E PICK' "$log")"
   grep -q "^E2E TURN stage=1:255 state=playing card=h-one on=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
-  check "H the guest's own queue holds the stage and plays in the app, its track on the guest's card, not in the app's queue" $? "$(grep '^E2E TURN' "$log")"
+  check "H the app put the guest's queue on stage, and the guest's engine started it: it plays in the app, its track on the guest's row, not in the app's queue" $? "$(grep '^E2E TURN' "$log")"
   grep -q "^E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with .* focus=false count=1$" "$log"
   check "H the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
   grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
@@ -938,6 +945,53 @@ run_personal_queue() {
     sox "$OUT/h-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
       -t "H: what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz" -o "$OUT/h-heard.png"
   fi
+}
+
+run_elected_queue() {
+  say "--- P: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted"
+  local log=$OUT/p-app.log; : >"$log"
+  python3 -I "$HERE/stages.py" fixture "$OUT"; check "P two test tracks, 440 and 660 Hz" $?
+  local js; js=$(cat "$E2E/lib.js" "$E2E/elected.js")
+  printf '%s' "$js" >"$OUT/p-script.js"
+  rec_start p
+  launch_app "wav:$OUT/p-app.wav" "$OUT/p-script.js" "$SECRET/p-app.key" "$OUT/p-app.fifo" "$OUT/p-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_file "$SECRET/p.ticket"; check "P app hosted (ticket issued)" $?
+  [ -s "$SECRET/p.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/p-join.wav" "$SECRET/p.ticket" /dev/null "$OUT/p-join.err" \
+    join - --name guest --identity "$SECRET/p-guest.key" --listen stage --relays disabled --duration 30 \
+    --publish tone:392 --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --vote queue
+  local peer=$LAUNCHED
+  wait_for 30 grep -q '^joined as member 1' "$OUT/p-join.err"
+  wait_for 60 has_line "$log" TIE && shot p-tie
+  launch_mosh none "$SECRET/p.ticket" /dev/null "$OUT/p-bo.err" \
+    join - --name bo --identity "$SECRET/p-bo.key" --listen stage --relays disabled --duration 30 \
+    --publish tone:330 --vote 0:0
+  local bo=$LAUNCHED
+  wait_for 60 has_line "$log" WON && shot p-won
+  wait_for 60 has_line "$log" FELL && shot p-fell
+  wait "$app"; local rc=$?
+  rec_stop
+  wait "$peer"; local prc=$?
+  wait "$bo"; local brc=$?
+  sleep 0.5
+  check "P app exit 0" "$rc" "exit $rc"
+  app_errors_to_job_log "$rc" "$OUT/p-app.err"
+  check "P mosh join guest exit 0" "$prc" "exit $prc"
+  check "P mosh join bo exit 0" "$brc" "exit $brc"
+  grep -q '^E2E ELECTED mode=elected stage=0:0 rule=elected$' "$log"
+  check "P the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
+  grep -q "^E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=3$" "$log"
+  check "P one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
+  grep -q '^E2E WON stage=1:255 state=playing queue=2 pressed=true tally=2 votes$' "$log"
+  check "P the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
+  grep -q '^E2E FELL stage=0:0 myvote=1:255 queued=0 row=false share=1 vote$' "$log"
+  check "P the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed" $? "$(grep '^E2E FELL' "$log")"
+  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/p-timeline.json"
+  local r
+  r=$(python3 -I "$HERE/stages.py" elected "$OUT/p-timeline.json" "$OUT/p-join.wav" "$OUT/p-stages.png" 2>&1)
+  grep -q '^ok=1$' <<<"$r"
+  check "P the stage went ada, the guest's queue, ada, and the guest heard both tracks in full, then ada" $? "$(head -n1 <<<"$r")"
 }
 
 # Run F: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
@@ -1223,17 +1277,17 @@ run_app_hands_over() {
   sleep 0.5
   check "M app exit 0" "$rc" "exit $rc"
   check "M mosh join exit 0" "$prc" "exit $prc"
-  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modesDisabled=0/4 why=none hostMenu=true solo="You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\."$' "$log"
-  check "M before the hand-over the app hosts: Copy invite link, the mode buttons and the guest's host menu, solo on the guest's tone" $? "$(grep '^E2E BEFORE' "$log")"
+  grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true solo="You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\."$' "$log"
+  check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, solo on the guest's tone" $? "$(grep '^E2E BEFORE' "$log")"
   grep -q '^E2E MENU expanded=true label="Make host now" sub="guest hosts\. You stay in the room\." disabled=false next=false$' "$log"
   check "M the guest's host menu offers Make host now, and no Make next host, since the only guest is the next host already" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E CONFIRM lines=\[.*"guest gets the host.s controls.*You stay in the room with your shares and songs\."\] go="Make guest host" focus=transfer-go-1$' "$log"
   check "M Make host now opens the confirm, and the focus moves to Make guest host" $? "$(grep '^E2E CONFIRM' "$log")"
   grep -q '^"ada" handed the room to "guest"\.$' "$peer_err"; check "M the guest prints that ada handed the room to it" $? "$(grep 'handed the room' "$peer_err")"
   [ -s "$SECRET/m-new.ticket" ]; check "M the new host makes an invite of its own" $?
-  local want='host=guest me=0:ada share=live copyInvite=false modesDisabled=4/4 why="The host sets the mode" hostMenu=false'
+  local want='host=guest me=0:ada share=live copyInvite=false modeChip=false why="The host sets the mode" hostMenu=false'
   [ "$(sed -n 's/^E2E HANDED \(.*\) solo=.*/\1/p' "$log")" = "$want" ] && [ "$(sed -n 's/^E2E STILL \(.*\) solo=.*/\1/p' "$log")" = "$want" ]
-  check "M the app's view names the guest as host, itself at index 0, its 523 Hz share live, with no Copy invite link, no host menus and the mode buttons disabled" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
+  check "M the app's view names the guest as host, itself at index 0, its 523 Hz share live, with no Copy invite link, no host menus, and a mode chip that only shows the mode" $? "$(grep -E '^E2E (HANDED|STILL)' "$log" | cut -c1-200)"
   grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
   check "M the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
   grep -q '^E2E STILL .* rx=true tx=true$' "$log"; check "M the app still sent and received packets" $? "$(grep '^E2E STILL' "$log" | sed 's/.* rx=/rx=/')"
@@ -1372,7 +1426,7 @@ run_app_follows_beat() {
 # Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 400 for each
 # choice, so each one wants to quip at every new song and to answer every quip, and keeps quiet on
 # other cues: only the host's floor and each alien's own gaps keep the room quiet. The app queues a 5 s tone 16 times in Queue mode, so the song changes
-# every 5 s. Its script logs each song change and each bubble and reaction the member list shows,
+# every 5 s. Its script logs each song change and each bubble and reaction the room shows,
 # with its time. timeline.py checks them against the floor's limits and draws i-timeline.png.
 run_app_chatters() {
   say "--- I: app hosts two mosh guests, and their aliens quip, answer, talk and react"
@@ -1626,7 +1680,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join o-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join o-app p-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1645,6 +1699,7 @@ strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
 strip "$SECRET/m.ticket" "$OUT/m-app.log" <"$OUT/m-app.fifo" & PIDS+=($!)
 strip "$SECRET/m-new.ticket" "$OUT/m-join.log" <"$OUT/m-join.fifo" & PIDS+=($!)
 strip "$SECRET/o.ticket" "$OUT/o-app.log" <"$OUT/o-app.fifo" & PIDS+=($!)
+strip "$SECRET/p.ticket" "$OUT/p-app.log" <"$OUT/p-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1660,6 +1715,7 @@ run_app_closes_reminder
 run_app_shows_friend_progress
 run_app_hands_over
 run_app_tempers
+run_elected_queue
 rec_stop
 
 cleanup

@@ -1538,6 +1538,7 @@ impl Driver {
             loves: Default::default(),
             loved_mine: Default::default(),
             fans: Default::default(),
+            start_wait: None,
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.clear_boards();

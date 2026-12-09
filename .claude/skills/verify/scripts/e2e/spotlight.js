@@ -1,8 +1,3 @@
-// H: Open mode's personal queue. The app hosts and shares a 523 Hz tone, which takes the empty
-// stage, and only then makes the invite. A `mosh join` peer queues two short tones and puts its
-// own queue on stage (--play-queue). Both play, the stage is left free for anyone, the spotlight
-// toast shows here, and its button takes the stage with the tone. The app samples the stage for
-// the timeline chart.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
@@ -15,7 +10,7 @@
     await click("share-tab-tone");
     await type("tone-hz", "523");
     await click("share-submit");
-    await wait("my-share-0", 10000);
+    await openIn("audio-toggle", "my-share-0", 10000);
     const stageOf = async () => {
       const r = (await invoke("current_room")).room;
       return r.stage ? r.stage.member + ":" + r.stage.source : "none";
@@ -37,15 +32,21 @@
       } while (!(await Promise.race([stopped, sleep(50).then(() => false)])));
     })();
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
-    await wait("member-1", 60000);
+    await openIn("crew-button", "member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
+    const pick = await wait("stage-1-255", 30000);
+    await report("PICK label=" + pick.getAttribute("aria-label") + " disabled=" + pick.disabled);
+    await holdForShot();
+    pick.click();
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
     const card = () => q("source-1-255");
     for (let i = 0; i < 50 && !card()?.classList.contains("stage"); i++) await sleep(100);
     // The app records the stage, so its card plays once the guest's first packets arrive.
     for (let i = 0; i < 30 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
-    await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " card=" + card()?.querySelector(".label")?.textContent.trim() +
+    await openIn("queue-toggle", "queue-panel");
+    await report("TURN stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " card=" + q("source-next-1-255")?.textContent.trim() +
       " on=" + !!card()?.classList.contains("stage") + " panel=" + document.querySelectorAll('[data-testid^="queue-entry-"]').length + " note=" + q("queue-note")?.textContent.trim());
+    await closeIn("queue-toggle");
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots h-turn
     const SPOT = '[data-testid="toast"][data-kind="spotlight"]';
@@ -73,7 +74,7 @@
     timeline.push([Math.round(performance.now() - t0), "end"]);
     await report("TIMELINE " + JSON.stringify(timeline));
     // stay until the peer's recording ends, so the app is still sending while it records
-    for (let i = 0; i < 300 && q("member-1"); i++) await sleep(100);
+    for (let i = 0; i < 300 && crewCount() > 1; i++) await sleep(100);
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

@@ -32,6 +32,12 @@ export function fmtTurn(ms: number): string {
 
 export const KIND_LABEL = { apps: "Apps", system: "Everything", device: "Device", file: "File" } as const;
 export const MODE_LABEL = { open: "Open", elected: "Elected", roundRobin: "Round robin", queue: "Queue" } as const;
+export const MODE_RULE = {
+  open: "Anyone puts a share on stage",
+  elected: "The most votes hold the stage",
+  roundRobin: "Each member plays in turn",
+  queue: "Queued songs play in turn, one each",
+} as const;
 
 export function findMember(v: RoomView | null, idx: number) {
   return v?.members.find((m) => m.idx === idx);

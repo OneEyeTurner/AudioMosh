@@ -9,18 +9,21 @@
   import Icon from "./Icon.svelte";
   import LinkBox from "./LinkBox.svelte";
   import LibraryButton from "./LibraryButton.svelte";
+  import { pop } from "./popovers.svelte";
   import KeepButton from "./KeepButton.svelte";
   import { library } from "./library.svelte";
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
   // In Open mode each member's queue is their own and plays while it holds the stage.
-  const open = $derived(v.mode.kind === "open");
+  const openMode = $derived(v.mode.kind === "open");
   const tracks = $derived(panelTracks(v));
   const note = $derived(panelNote(v));
   const playingHere = $derived(tracks.find((q) => q.id === currentTrack(v))?.id ?? null);
   const myTurn = $derived(myQueueOnStage(v));
-  let title: HTMLHeadingElement;
+  const label = $derived(live ? "Queue" : "Your queue");
+  const open = $derived(pop.open === "queue");
+  let title = $state<HTMLHeadingElement>();
 
   // A press builds on an earlier press the room has not shown yet (see `pressBase`).
   const pressed = new Map<number, Pressed>();
@@ -46,82 +49,101 @@
 
   function remove(id: number) {
     void store.intent({ kind: "removeQueued", id });
-    title.focus(); // the removed button is gone, and Add files is disabled while files are added
+    title?.focus(); // the removed button is gone, and Add files is disabled while files are added
   }
 </script>
 
-<section class="pane panel" data-testid="queue-panel" aria-labelledby="queue-title">
-  <div class="head">
-    <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>Queue{#if tracks.length}<span class="sr-only">, {tracks.length === 1 ? "1 track" : `${tracks.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{tracks.length}</span>{/if}</h2>
-    <div class="actions">
-      {#if open && tracks.length}
-        <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
-      {/if}
-      <LibraryButton />
-      <button class="btn btn-sm" data-testid="queue-skip" disabled={playingHere === null} onclick={() => { if (playingHere !== null) void store.intent({ kind: "skip", id: playingHere }); }}><Icon name="skip" size={14} />Skip</button>
-      <button class="btn btn-sm btn-primary" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
-        {#if store.adding}<span class="spinner"></span>Adding{:else}<Icon name="plus" size={14} />Add files{/if}
-      </button>
-    </div>
+<section class="qwrap" aria-label={label} use:pop.box={"queue"} onfocusout={pop.onfocusout}>
+  <div class="qbar">
+    <LinkBox />
+    <button class="btn qadd" data-testid="queue-add" disabled={store.adding} onclick={() => void store.addFiles()}>
+      {#if store.adding}<span class="spinner"></span><span class="lbl">Adding</span>{:else}<Icon name="plus" size={15} /><span class="lbl">Add files</span>{/if}
+    </button>
+    <span class="qlib"><LibraryButton icon /></span>
+    <button class="btn qtoggle" data-pop data-testid="queue-toggle" aria-expanded={open} aria-controls="queue-list" onclick={() => pop.toggle("queue")}>
+      {label}{#if tracks.length}<span class="sr-only">, {tracks.length === 1 ? "1 track" : `${tracks.length} tracks`}</span><span class="count num" data-testid="queue-count" aria-hidden="true">{tracks.length}</span>{/if}<span class="chev"><Icon name="chevron" size={14} /></span>
+    </button>
   </div>
-  <LinkBox />
-  {#if note}
-    <p class="muted" data-testid="queue-note">{note}</p>
-  {/if}
-  {#if tracks.length}
-    <ol class="queue" aria-label="Queued tracks">
-      {#each tracks as q, i (q.id)}
-        {@const owner = findMember(v, q.owner)}
-        {@const current = q.id === playingHere}
-        {@const keep = library.keepFor(q.id, q.keepKey)}
-        <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
-          <span class="n num" aria-hidden="true">{i + 1}</span>
-          <span class="text">
-            <span class="title trunc"><bdi>{q.title}</bdi>{#if q.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(q.repeat)}</span>{/if}{#if effectsLabel(q.effects)}<span class="sr-only">, {effectsWords(q.effects)}</span>{/if}</span>
-            <span class="owner muted trunc"><bdi>{owner?.name ?? "A member who left"}</bdi>{#if q.owner === v.me}{" (you)"}{/if}</span>
-          </span>
-          {#if current}<span class="chip chip-you" data-testid="queue-current">On stage</span>{/if}
-          {#if q.repeat.kind !== "off"}<span class="chip rep" data-testid={`queue-repeat-${q.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(q.repeat)}</span>{/if}
-          {#if effectsLabel(q.effects)}<span class="chip rep fxchip" data-testid={`queue-effects-${q.id}`} aria-hidden="true" title={effectsLabel(q.effects)}><Icon name="sliders" size={11} /><span class="trunc">{effectsLabel(q.effects)}</span></span>{/if}
-          <span class="num muted dur">{fmtDuration(q.durationMs === null ? null : playMs(q.durationMs, q.effects))}</span>
-          {#if q.owner === v.me || v.me === v.host}
-            <!-- The count buttons stay put and only say when they are unavailable, so a press or a
-                 play that runs the count out never drops keyboard focus. -->
-            <span class="tools" role="group" aria-label={`Change ${q.title}`}>
-              <button class="icon-btn" data-testid={`queue-fewer-${q.id}`} aria-label={`Play ${q.title} one time fewer`} title="One play fewer" aria-disabled={!canDropPlay(q.repeat)} onclick={() => press(q, canDropPlay, oneFewer)}><Icon name="minus" /></button>
-              <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
-              <button class="icon-btn" data-testid={`queue-fx-${q.id}`} aria-label={`Effects for ${q.title}`} aria-expanded={fxFor === q.id} aria-controls={`queue-fx-panel-${q.id}`} title="Effects" onclick={() => (fxFor = fxFor === q.id ? null : q.id)}><Icon name="sliders" /></button>
-              <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => press(q, () => true, toggleLoop)}><Icon name="repeat" /></button>
-              <KeepButton entry={q.id} title={q.title} keepKey={q.keepKey} testid={`queue-keep-${q.id}`} errorId={`queue-keep-error-${q.id}`} />
-              <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
-            </span>
-          {:else}
-            <span class="icon-btn spacer" aria-hidden="true"></span>
+  {#if open}
+    <div class="panel card" id="queue-list" data-testid="queue-panel" role="region" aria-labelledby="queue-title">
+      <div class="head">
+        <h2 class="card-title" id="queue-title" tabindex="-1" bind:this={title}>{label}</h2>
+        <div class="actions">
+          {#if openMode && tracks.length}
+            <button class="btn btn-sm" data-testid="queue-take-stage" aria-label={myTurn ? "Your queue is on stage" : "Take the stage with your queue"} disabled={myTurn} onclick={() => void store.takeStage(v.me, QUEUE_SOURCE)}><Icon name="stage" size={14} />{myTurn ? "On stage" : "Take the stage"}</button>
           {/if}
-          {#if keep?.kind === "failed"}
-            <p class="keep-error" id={`queue-keep-error-${q.id}`} data-testid={`queue-keep-error-${q.id}`}>Could not keep <bdi>{q.title}</bdi>: {keep.reason}</p>
-          {/if}
-          {#if fxFor === q.id}
-            <EffectsPanel id={q.id} effects={q.effects} title={q.title} panelId={`queue-fx-panel-${q.id}`} testid={`queue-fx-panel-${q.id}`} />
-          {/if}
-        </li>
-      {/each}
-    </ol>
-  {:else}
-    <div class="empty" data-testid="queue-empty">
-      <Icon name="file" size={22} />
-      <p>{live ? "The queue is empty." : "Your queue is empty."}</p>
-      <p class="muted">Press Add files, drop audio files anywhere on this window, or paste a link above. WAV, FLAC, MP3, Ogg Vorbis and AAC .m4a work.</p>
+          <button class="btn btn-sm" data-testid="queue-skip" disabled={playingHere === null} onclick={() => { if (playingHere !== null) void store.intent({ kind: "skip", id: playingHere }); }}><Icon name="skip" size={14} />Skip</button>
+        </div>
+      </div>
+      {#if note}
+        <p class="muted" data-testid="queue-note">{note}</p>
+      {/if}
+      {#if tracks.length}
+        <ol class="queue" aria-label="Queued tracks">
+          {#each tracks as q, i (q.id)}
+            {@const owner = findMember(v, q.owner)}
+            {@const current = q.id === playingHere}
+            {@const keep = library.keepFor(q.id, q.keepKey)}
+            <li class:current data-testid={`queue-entry-${q.id}`} aria-current={current ? "true" : undefined}>
+              <span class="n num" aria-hidden="true">{i + 1}</span>
+              <span class="text">
+                <span class="title trunc"><bdi>{q.title}</bdi>{#if q.repeat.kind !== "off"}<span class="sr-only">, {repeatWords(q.repeat)}</span>{/if}{#if effectsLabel(q.effects)}<span class="sr-only">, {effectsWords(q.effects)}</span>{/if}</span>
+                <span class="owner muted trunc"><bdi>{owner?.name ?? "A member who left"}</bdi>{#if q.owner === v.me}{" (you)"}{/if}</span>
+              </span>
+              {#if current}<span class="chip chip-you" data-testid="queue-current">On stage</span>{/if}
+              {#if q.repeat.kind !== "off"}<span class="chip rep" data-testid={`queue-repeat-${q.id}`} aria-hidden="true"><Icon name="repeat" size={11} />{repeatLabel(q.repeat)}</span>{/if}
+              {#if effectsLabel(q.effects)}<span class="chip rep fxchip" data-testid={`queue-effects-${q.id}`} aria-hidden="true" title={effectsLabel(q.effects)}><Icon name="sliders" size={11} /><span class="trunc">{effectsLabel(q.effects)}</span></span>{/if}
+              <span class="num muted dur">{fmtDuration(q.durationMs === null ? null : playMs(q.durationMs, q.effects))}</span>
+              {#if q.owner === v.me || v.me === v.host}
+                <!-- The count buttons stay put and only say when they are unavailable, so a press or a
+                     play that runs the count out never drops keyboard focus. -->
+                <span class="tools" role="group" aria-label={`Change ${q.title}`}>
+                  <button class="icon-btn" data-testid={`queue-fewer-${q.id}`} aria-label={`Play ${q.title} one time fewer`} title="One play fewer" aria-disabled={!canDropPlay(q.repeat)} onclick={() => press(q, canDropPlay, oneFewer)}><Icon name="minus" /></button>
+                  <button class="icon-btn" data-testid={`queue-again-${q.id}`} aria-label={`Play ${q.title} again`} title="Play again" aria-disabled={!canAddPlay(q.repeat)} onclick={() => press(q, canAddPlay, oneMore)}><Icon name="plus" /></button>
+                  <button class="icon-btn" data-testid={`queue-fx-${q.id}`} aria-label={`Effects for ${q.title}`} aria-expanded={fxFor === q.id} aria-controls={`queue-fx-panel-${q.id}`} title="Effects" onclick={() => (fxFor = fxFor === q.id ? null : q.id)}><Icon name="sliders" /></button>
+                  <button class="icon-btn" data-testid={`queue-loop-${q.id}`} aria-label={`Loop ${q.title}`} aria-pressed={q.repeat.kind === "loop"} title="Loop until turned off" onclick={() => press(q, () => true, toggleLoop)}><Icon name="repeat" /></button>
+                  <KeepButton entry={q.id} title={q.title} keepKey={q.keepKey} testid={`queue-keep-${q.id}`} errorId={`queue-keep-error-${q.id}`} />
+                  <button class="icon-btn" data-testid={`queue-remove-${q.id}`} aria-label={`Remove ${q.title} from the queue`} title="Remove" onclick={() => remove(q.id)}><Icon name="trash" /></button>
+                </span>
+              {:else}
+                <span class="icon-btn spacer" aria-hidden="true"></span>
+              {/if}
+              {#if keep?.kind === "failed"}
+                <p class="keep-error" id={`queue-keep-error-${q.id}`} data-testid={`queue-keep-error-${q.id}`}>Could not keep <bdi>{q.title}</bdi>: {keep.reason}</p>
+              {/if}
+              {#if fxFor === q.id}
+                <EffectsPanel id={q.id} effects={q.effects} title={q.title} panelId={`queue-fx-panel-${q.id}`} testid={`queue-fx-panel-${q.id}`} />
+              {/if}
+            </li>
+          {/each}
+        </ol>
+      {:else}
+        <div class="empty" data-testid="queue-empty">
+          <Icon name="file" size={22} />
+          <p>{live ? "The queue is empty." : "Your queue is empty."}</p>
+          <p class="muted">Press Add files, drop audio files anywhere on this window, or paste a link above. WAV, FLAC, MP3, Ogg Vorbis and AAC .m4a work.</p>
+        </div>
+      {/if}
     </div>
   {/if}
 </section>
 
 <style>
-  .panel { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .qwrap { position: relative; }
+  .qbar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding: 8px 12px; }
+  .qbar > :global(.link) { flex: 1 1 260px; min-width: 0; }
+  .qbar :global(.btn), .qbar :global(.icon-btn) { min-height: 32px; }
+  .qadd, .qtoggle { flex: none; }
+  .qlib { flex: none; display: inline-grid; }
+  .qtoggle { gap: 6px; }
+  .qtoggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .chev { display: inline-grid; transition: transform 0.12s; }
+  @media (max-width: 719px) { .qadd .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+  .panel { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: min(560px, 100%); padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 32px rgb(0 0 0 / 0.35); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   /* Four buttons outgrow a narrow column, so they wrap, right-aligned. */
   .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
-  .count { margin-left: 8px; padding: 0 6px; border-radius: 999px; background: transparent; border: 1px solid var(--hairline); letter-spacing: 0; }
+  .count { margin-left: 0; padding: 0 6px; border-radius: 999px; background: transparent; border: 1px solid var(--hairline); letter-spacing: 0; }
   .queue { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 460px); overflow: auto; }
   .queue li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
   /* A preset's name fits whole. A long custom label ends in an ellipsis; its title shows it all. */
@@ -138,7 +160,7 @@
   .tools { display: flex; align-items: center; gap: 2px; flex: none; margin-left: auto; }
   .keep-error { flex-basis: 100%; margin: -2px 0 0 calc(2ch + 10px); font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
   .rep { flex: none; color: var(--accent-text); border-color: var(--accent); background: none; }
-  .empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius-sm); }
+  .empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--hairline); border-radius: var(--radius-sm); }
   .empty p:first-of-type { color: var(--text); font-weight: 500; }
   .empty p { max-width: 46ch; }
 </style>

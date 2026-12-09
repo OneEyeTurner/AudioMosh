@@ -4,7 +4,7 @@
 
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
-use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
+use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use mosh_core::looks::Looks;
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
@@ -34,7 +34,7 @@ impl From<KeyView> for StreamKey {
     fn from(k: KeyView) -> Self {
         Self {
             member: MemberIdx(k.member),
-            source: mosh_core::ids::SourceId(k.source),
+            source: SourceId(k.source),
         }
     }
 }
@@ -446,6 +446,9 @@ impl ModeName {
 /// The host's refusal in words for the UI. Most of `Reject`'s own messages read well already.
 pub fn reject_text(r: &Reject) -> String {
     match r {
+        Reject::UnknownStream(k) if k.source == SourceId::QUEUE => {
+            "That queue could not start.".into()
+        }
         Reject::UnknownStream(_) => "That stream is no longer shared.".into(),
         Reject::UnknownQueueEntry(_) => "That queue entry is gone.".into(),
         r => {
@@ -500,7 +503,7 @@ mod tests {
             "That member did not take the room. You are still the host."
         );
     }
-    use mosh_core::ids::{PeerAddr, SourceId};
+    use mosh_core::ids::PeerAddr;
     use mosh_core::room::{Effects, Intent, Repeat, SourceInfo, apply, join};
 
     #[test]
@@ -889,10 +892,16 @@ mod tests {
     fn a_refusal_reads_as_a_sentence() {
         let key = StreamKey {
             member: MemberIdx(1),
-            source: mosh_core::ids::SourceId(0),
+            source: SourceId(0),
         };
         let gone = reject_text(&Reject::UnknownStream(key));
         assert_eq!(gone, "That stream is no longer shared.");
+        let queue = StreamKey {
+            source: SourceId::QUEUE,
+            ..key
+        };
+        let late = reject_text(&Reject::UnknownStream(queue));
+        assert_eq!(late, "That queue could not start.");
         assert_eq!(
             reject_text(&Reject::WrongMode),
             "Not allowed in the current mode."

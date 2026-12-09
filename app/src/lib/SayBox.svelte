@@ -1,7 +1,7 @@
 <script lang="ts">
-  // What you type for your alien to say, and the reactions it can pop. It sits under your own
-  // row in the member list. The store keeps the host's limits, so it never sends what the host
-  // would drop, and says how long to wait instead. Under the input, a chip shows the feeling the
+  // What you type for your alien to say, and the reactions it can pop. It sits in the status bar
+  // under the room. The store keeps the host's limits, so it never sends what the host
+  // would drop, and says how long to wait instead. Beside the input, a chip shows the feeling the
   // words will carry: a guess from what you type ("auto"), or the one you picked from its menu,
   // which holds until the words are sent.
   import { store } from "./store.svelte";
@@ -132,7 +132,7 @@
     ><span aria-hidden="true">👽</span></button>
     {#if picking}<ReactionPicker id={PICKER_ID} onpick={pick} onclose={close} />{/if}
   </span>
-  <!-- The feeling, on its own line under the words, so the input keeps the row's width. -->
+  <!-- The feeling, beside the words it goes with. -->
   <div class="feel-line">
     <button
       bind:this={chip}
@@ -192,12 +192,13 @@
 </form>
 
 <style>
-  .say { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  .say { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .react-wrap :global(.picker) { top: auto; bottom: calc(100% + 6px); }
   .feel-chip {
     display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 6px; flex: none;
     background: transparent; color: var(--text); border: 1px solid var(--hairline); border-radius: 999px; font-size: 12px;
   }
-  .feel-line { flex-basis: 100%; display: flex; }
+  .feel-line { display: flex; }
   .feel-chip:hover { background: var(--control); }
   .feel-chip[aria-expanded="true"] { border-color: var(--hue); }
   .g { display: inline-grid; width: 16px; height: 16px; place-items: center; color: var(--hue); }

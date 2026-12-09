@@ -2,12 +2,24 @@
 const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
 const report = (line) => invoke("e2e_report", { line });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const holdForShot = () => sleep(2500);
 const q = (id) => document.querySelector(`[data-testid="${id}"]`);
 async function wait(id, ms = 15000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { const e = q(id); if (e) return e; await sleep(100); }
   throw new Error("timeout waiting for " + id);
 }
+async function openIn(toggle, id, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (q(id)) return q(id);
+    if (q(toggle)?.getAttribute("aria-expanded") === "false") { q(toggle).click(); await sleep(250); } else await sleep(100);
+  }
+  throw new Error("timeout waiting for " + id + " in " + toggle);
+}
+async function clickIn(toggle, id) { const e = await openIn(toggle, id); await sleep(150); e.click(); await sleep(150); }
+async function closeIn(toggle) { if (q(toggle)?.getAttribute("aria-expanded") === "true") { q(toggle).click(); await sleep(250); } }
+const crewCount = () => Number(/(\d+) member/.exec(q("crew-button")?.getAttribute("aria-label") ?? "")?.[1] ?? 0);
 async function click(id) { const e = await wait(id); await sleep(150); e.click(); await sleep(150); }
 async function type(id, value) {
   const e = await wait(id);

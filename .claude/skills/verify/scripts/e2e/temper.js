@@ -4,7 +4,8 @@
 // feeling. The status bar's button opens the sheet again to tint the bubbles, and the
 // Everyone tab shows each member. The app's own words take the feeling the say box guesses, with
 // the tint around them. Then reduced motion: the next bubble holds a still look and runs no
-// animation. It never logs what a bubble says.
+// animation. A member with nothing to play shows its alien, and so its bubbles, only in Everyone
+// here, so the script opens that popover to read them. It never logs what a bubble says.
 (async () => {
   async function until(fn, ms) {
     const end = Date.now() + ms;
@@ -57,6 +58,7 @@
     await type("name-input", "ada");
     await click("host-button");
     await wait("copy-invite", 30000);
+    await openIn("crew-button", "member-0");
     // cy joins first, then bo, who says its words as it joins: watch for them from now.
     const theirs = until(() => q("bubble-2"), 60000).then((b) =>
       report("THEIRS feeling=" + b.dataset.feeling + " kind=" + b.dataset.kind));
@@ -89,7 +91,7 @@
     await sleep(300);
     await report("CHIP " + q("feel-chip").dataset.feeling + " auto=" + q("feel-chip").textContent.includes("auto"));
     await click("say-send");
-    const mine = await until(() => q("bubble-0"), 5000);
+    const mine = await openIn("crew-button", "bubble-0", 5000);
     await report("MINE feeling=" + mine.dataset.feeling + " finish=" + mine.dataset.finish + " tint=" + mine.dataset.tint);
     await sleep(2500);
     await until(() => !q("bubble-0"), 9000);
@@ -104,7 +106,7 @@
     await type("say-input", "huh?? which planet is this");
     await sleep(300);
     await click("say-send");
-    const still = await until(() => q("bubble-0"), 5000);
+    const still = await openIn("crew-button", "bubble-0", 5000);
     await sleep(300);
     const moving = document.getAnimations().filter((a) => a.effect?.target && q("member-0").contains(a.effect.target)).length;
     await report("STILL feeling=" + still.dataset.feeling + " motion=" + document.documentElement.dataset.motion + " animations=" + moving);
