@@ -149,7 +149,7 @@ Every PR and every push to `main` runs the `proof` job of `.github/workflows/ci.
 
 `.github/scripts/proof-scan.sh` must pass before anything leaves the runner. It greps every file, binaries included, for ticket text and local paths, and OCRs every PNG and every distinct GIF frame. It first OCRs 18 fixed canaries, three fake tickets that together hold every base32 character, at 12, 13 and 14 px in both dark on light and light on dark, and fails unless it reads every one, so a broken OCR fails the scan. The OCR is a backstop, not a guarantee: it splits about one random ticket rendering in five into words, which the ticket pattern does not match, and the canaries are strings it reads. The pictures cannot show a ticket in the first place: the app never renders a ticket or a link (the host copies links straight to the clipboard), and `join.js` and `beat.js` paste only into a masked password field and stop otherwise (`B the ticket field masks the pasted ticket`, `G the ticket field masks the pasted ticket`). Then `proof.sh publish` pushes the gallery to the orphan branch `proof` and edits the PR's sticky comment. `docs/releasing.md` (Proof galleries) covers the branch, the comment and their limits.
 
-`ci.sh gallery` rebuilds only the gallery from an existing `target/verify` and starts nothing. A new journey needs a line in `ci.sh`'s `JOURNEYS`, and `rec_start`/`rec_stop` around its app in `verify.sh`. A new screenshot past the lobby and the room needs a line in `SHOTS`, and a close-up recording a line in `CLIPS`.
+`ci.sh gallery` rebuilds only the gallery from an existing `target/verify` and starts nothing. A new journey goes in its own folder, with a `gallery` file for these lines (Adding a journey). For a lettered journey, a new screenshot past the lobby and the room needs a line in `SHOTS`, and a close-up recording a line in `CLIPS`.
 
 `proof.json`, about 2.5 KB, is what tools read instead of the images:
 
@@ -174,7 +174,7 @@ mermaid: how a knock reaches the host
 ```
 ````
 
-- `<file>: <caption>` names a file of this PR's gallery: the journey's letter, dashed words, then `.png`, `.gif`, `.webp`, `.webm` or `.svg`, with `.png` when left out. Today the gallery makes `.png` and `.gif`: the lobby and room shots, each `SHOTS` entry, each `CLIPS` GIF, `<j>.gif`, `<j>-spec.png` and `<j>-wave.png`. The proof comment lists them all, and so does `proof.json`.
+- `<file>: <caption>` names a file of this PR's gallery: the journey's letter or name, dashed words, then `.png`, `.gif`, `.webp`, `.webm` or `.svg`, with `.png` when left out. Today the gallery makes `.png` and `.gif`: the lobby and room shots, each `SHOTS` entry, each `CLIPS` GIF, `<j>.gif`, `<j>-spec.png` and `<j>-wave.png`. The proof comment lists them all, and so does `proof.json`.
 - `mermaid: <caption>` declares a ```` ```mermaid ```` block in the same section, which GitHub draws itself. No file needed.
 - `none: <reason>` alone, for a refactor, CI or docs that nobody sees or hears.
 - The caption says what to look at, and for a chart its measured number, such as `440 Hz heard, purity 1.0`. Up to 12 lines.
@@ -228,3 +228,15 @@ The script kills only the PIDs it started and deletes the secret directory on an
 ## Features
 
 See `features/README.md` for the maintained feature map and what this run does not cover.
+
+## Adding a journey
+
+A new journey goes in its own folder, `journeys/<name>/`, and registers from there. `run.sh` defines `run()`, `gallery` lists what the proof gallery shows, and `README.md` says what the journey proves. `verify.sh` runs each folder after the lettered journeys, and `ci.sh` reads each `gallery`. A PR that adds a journey changes no list in `verify.sh`, `ci.sh` or this file, so two such PRs merge without a conflict. `journeys/README.md` has the steps, the `gallery` lines, and the four steps that move an open PR's journey into a folder.
+
+- **The name** is a letter and then 1 to 23 of `a` to `z` and `0` to `9`, such as `transfer`. Every file the journey writes starts with it. Two PRs that pick one name get `CONFLICT (add/add)` in `journeys/<name>/run.sh` when the second merges.
+
+- **The scripts refuse** a `run.sh` that defines a helper of `verify.sh` again, a file under another journey's name, and a folder that lacks one of the three files. Each refusal is a failed check in the report.
+
+- **`pass` comes from `target/verify/journeys.tsv`**, where `verify.sh` writes how many checks each folder journey failed. A lettered journey's `pass` still comes from the names of its checks.
+
+- **Journeys A to T** stay in the lists of `verify.sh` and `ci.sh`. Add no journey there.
