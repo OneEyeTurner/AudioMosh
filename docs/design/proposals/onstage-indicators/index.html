@@ -106,9 +106,11 @@
   @keyframes glint { 0%, 70% { transform: translateX(-30px); } 100% { transform: translateX(80px); } }
   /* Reduced motion: no animation anywhere; each mark shows its still pose from the still values. */
   :root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after { animation: none !important; transition: none !important; }
-  :root[data-motion="reduce"] .mk .rip { opacity: 0.5; transform: scale(1.14); }
-  :root[data-motion="reduce"] .mk .sd { opacity: 1; transform: translateY(calc(var(--still) * -1px)); }
-  :root[data-motion="reduce"] .mk .glint { display: none; }
+  :root[data-motion="reduce"] .mk .rip, :root[data-silent] .mk .rip { opacity: 0.5; transform: scale(1.14); }
+  :root[data-motion="reduce"] .mk .sd, :root[data-silent] .mk .sd { opacity: 1; transform: translateY(calc(var(--still) * -1px)); }
+  :root[data-motion="reduce"] .mk .glint, :root[data-silent] .mk .glint { display: none; }
+  /* A silent or paused stage: every mark holds its still pose. */
+  :root[data-silent] .mk * { animation: none !important; }
 
   /* ---------- The room, simplified from #153 and #154 ---------- */
   .room { position: relative; border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
@@ -281,11 +283,11 @@
   <div class="spec">
     <section>
       <h3>Who shows a mark</h3>
-      <p>The member whose stream <code>RoomState::stage</code> names (<code>StreamKey::member</code>). That works in every mode with no new room state: Open, Elected, Round robin and Queue. In Multi (#151) every member on stage shows their own. A paused or silent stage keeps the mark, and a beat or energy mark rests at its still pose.</p>
+      <p>The member whose stream <code>RoomState::stage</code> names (<code>StreamKey::member</code>). That works in every mode with no new room state: Open, Elected, Round robin and Queue. In Multi (#151) every member on stage shows their own. A paused or silent stage keeps the mark and holds it at its still pose, the one reduced motion shows, with the Mini EQ’s bars at rest as the stage bars are. The test bar’s Music off is that stage.</p>
       <h3>The beat</h3>
       <p>Beat marks key off #150’s beat counter in <code>stage://levels</code>, and energy marks off #153’s <code>Groove</code> (<code>groove.ts</code>), fed each levels message with its own time step. This page normalizes the energy as <code>(energy − 0.06) / 0.2</code>, which puts #153’s loop at about 0.3 in its quiet bars and 0.8 in its loud ones. Nothing about the beat travels: every app hears the same stage, so marks pulse together within the playout gap, about 0.25 s, as #153’s dances do. Moon orbits once a bar. The drop (<code>Groove</code>’s <code>drop</code>) makes Stardust burst and the Party hat throw confetti.</p>
       <h3>Reduced motion</h3>
-      <p>Every mark has a still pose and runs no loop. The still poses use fixed beat values (a moon parked at the upper right, the EQ at a calm 55, 90 and 40%, all five stars lit, three sparkles). Under full motion the page runs one animation frame loop only while the window is visible. It writes about 25 numbers on the root per frame, and the marks move by transform and opacity only, with no filters.</p>
+      <p>Every mark has a still pose and runs no loop. The still poses use fixed beat values (a moon parked at the upper right, the EQ at a calm 55, 90 and 40%, all five stars lit, three sparkles). Under full motion the page runs one animation frame loop only while music plays and the window is visible. It writes about 25 numbers on the root per frame, and the marks move by transform and opacity only, with no filters.</p>
       <h3>Accessibility</h3>
       <p>The mark is hidden from screen readers. Who is on stage stays in words: the “On stage” chip in Ready to play and “Ada’s turn” on the stage card. The picker is one radio group: Tab reaches the checked card, the arrow keys move and pick, and each card’s name is the mark’s name with its line as the description. One polite announcement per change: “Saved: Party hat.”</p>
     </section>
@@ -855,62 +857,64 @@ class Groove {
   }
 }
 
-/** The values every mark reads, from the song position in beats and a wall clock in seconds. */
-function beat(bt, sec, energy, music, sp) {
+/** The values every mark reads while music plays, from the song position in beats. */
+function beat(bt, energy, sp) {
   const frac = bt - Math.floor(bt), n = Math.floor(bt);
-  const v = { k: music ? Math.exp(-frac * 6) : 0, e: clamp01((energy - 0.06) / 0.2), sp };
-  const lv = music ? levelsAt(bt) : [0, 0, 0, 0, 0, 0, 0];
+  const v = { k: Math.exp(-frac * 6), e: clamp01((energy - 0.06) / 0.2), sp };
+  const lv = levelsAt(bt);
   v.l0 = (lv[0] + lv[1]) / 510; v.l1 = (lv[2] + lv[3] + lv[4]) / 765; v.l2 = (lv[5] + lv[6]) / 510;
   lv.forEach((l, i) => (v[`b${i}`] = l / 255));
-  const th = music ? (bt / 4) * 2 * Math.PI : (sec / 8) * 2 * Math.PI;
+  const th = (bt / 4) * 2 * Math.PI;
   v.mc = Math.cos(th); v.ms = Math.sin(th); v.mf = v.ms > 0 ? 1 : 0;
-  // Transmission: the arcs light one after another after each beat; slower and dimmer without music.
-  const sf = music ? frac : (sec / 1.4) % 1, sd = music ? 1 : 0.5;
-  for (let i = 0; i < 3; i++) v[`f${i}`] = sf >= i * 0.18 ? Math.exp(-(sf - i * 0.18) * 4) * sd : 0;
+  // Transmission: the arcs light one after another after each beat.
+  for (let i = 0; i < 3; i++) v[`f${i}`] = frac >= i * 0.18 ? Math.exp(-(frac - i * 0.18) * 4) : 0;
   // Constellation: one star a beat, with a short tail.
-  const cn = music ? n : Math.floor(sec / 1.2), cf = music ? frac : (sec / 1.2) % 1, cd = music ? 1 : 0.7;
-  for (let j = 0; j < 5; j++) v[`c${j}`] = Math.exp(-((((cn - j) % 5) + 5) % 5 + cf) * 1.1) * cd;
+  for (let j = 0; j < 5; j++) v[`c${j}`] = Math.exp(-((((n - j) % 5) + 5) % 5 + frac) * 1.1);
   v.sw = v.k;
-  v.wave = music ? 26 * Math.sin(bt * Math.PI) : 6 * Math.sin(sec * 1.6) - 8;
+  v.wave = 26 * Math.sin(bt * Math.PI);
   return v;
 }
-/** The still pose for reduced motion: what each mark shows when nothing moves. */
+/** The still pose: what each mark shows when nothing moves, under reduced motion and on a silent stage. */
 const STILL = { k: 0, e: 0.6, sp: 12, l0: 0.55, l1: 0.9, l2: 0.4, mc: Math.cos(-0.75), ms: Math.sin(-0.75), mf: 1, f0: 1, f1: 0.75, f2: 0.5,
   c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, sw: 0, wave: -12, b0: 0.7, b1: 0.7, b2: 0.7, b3: 0.7, b4: 0.7, b5: 0.7, b6: 0.7 };
+/** A silent or paused stage: the still pose, with the Mini EQ's bars at rest as the stage bars are. */
+const SILENT = { ...STILL, l0: 0, l1: 0, l2: 0 };
 const root = document.documentElement;
 function write(v) { for (const [key, val] of Object.entries(v)) root.style.setProperty(`--${key}`, typeof val === "number" ? val.toFixed(3) : val); }
 
 /* ---------------------------------------------------------------------------------------------
- * The loop: only while motion is full, the window is visible and nothing is frozen.
+ * The loop: only while music plays, motion is full, the window is visible and nothing is frozen.
  * ------------------------------------------------------------------------------------------- */
 let raf = 0, lastNow = null, beats = 8, groove = new Groove(), heard = { energy: 0, drop: false }, sp = 0, dropTimer = 0, lastBeatN = -1;
 function frame(now) {
   const dt = lastNow == null ? 0 : Math.min(0.1, (now - lastNow) / 1000);
   lastNow = now;
-  if (S.music) beats += (dt * S.bpm) / 60;
-  heard = groove.feed(S.music ? levelsAt(beats) : [0, 0, 0, 0, 0, 0, 0], now);
+  beats += (dt * S.bpm) / 60;
+  heard = groove.feed(levelsAt(beats), now);
   sp = (sp + dt * (5 + clamp01((heard.energy - 0.06) / 0.2) * 28)) % 1000;
-  write(beat(beats, now / 1000, heard.energy, S.music, sp));
-  if (heard.drop && S.music) {
+  write(beat(beats, heard.energy, sp));
+  if (heard.drop) {
     root.removeAttribute("data-drop"); void root.offsetWidth; root.setAttribute("data-drop", "");
     clearTimeout(dropTimer); dropTimer = setTimeout(() => root.removeAttribute("data-drop"), 1300);
   }
   const bn = Math.floor(beats);
-  if (S.hear && S.music && bn !== lastBeatN) tick(bn);
+  if (S.hear && bn !== lastBeatN) tick(bn);
   lastBeatN = bn;
   raf = requestAnimationFrame(frame);
 }
 function run() {
   cancelAnimationFrame(raf); raf = 0; lastNow = null;
+  root.toggleAttribute("data-silent", !S.music);
+  if (S.reduce) { write(S.music ? STILL : SILENT); return; }
+  if (!S.music) { write(SILENT); return; }
   if (S.frozen != null) {
     // A frozen song position: settle the groove on the four seconds before it, then hold.
     const g = new Groove(), step = 1000 / 30, span = 4000;
     let h = { energy: 0 };
     for (let t = 0; t <= span; t += step) h = g.feed(levelsAt(S.frozen - ((span - t) / 1000) * (S.bpm / 60)), t);
-    write(S.reduce ? STILL : beat(S.frozen, S.frozen * 60 / S.bpm, S.music ? h.energy : 0, S.music, (S.frozen * 7) % 100));
+    write(beat(S.frozen, h.energy, (S.frozen * 7) % 100));
     return;
   }
-  if (S.reduce) { write(STILL); return; }
   if (!document.hidden) raf = requestAnimationFrame(frame);
 }
 document.addEventListener("visibilitychange", run);
@@ -956,7 +960,7 @@ $("#stage").addEventListener("change", (e) => {
 });
 $("#music").addEventListener("click", (e) => {
   S.music = !S.music; e.currentTarget.setAttribute("aria-pressed", String(S.music)); e.currentTarget.textContent = S.music ? "Music on" : "Music off";
-  renderRoom(); if (S.frozen != null || S.reduce) run();
+  renderRoom(); run();
 });
 $("#bpm").addEventListener("input", (e) => { S.bpm = Number(e.target.value); $("#bpmv").textContent = `${S.bpm} BPM`; if (S.frozen != null) run(); });
 $("#hear").addEventListener("click", (e) => {
