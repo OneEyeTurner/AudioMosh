@@ -389,3 +389,45 @@ async fn the_old_host_keeps_the_room_when_the_target_leaves_as_it_gets_it() {
     );
     wait_within(&h, HANDOVER, |s| !s.members.contains_key(&bi)).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_transfer_leaves_the_other_guests_where_they_are() {
+    let (h, ticket) = host().await;
+    let hi = h.me();
+    let b = guest(&ticket, "bo").await;
+    let bi = b.me();
+    let deaf = RawGuest::join(&ticket, "deaf").await;
+    h.intent(info());
+    h.intent(Intent::Enqueue {
+        title: "hosts song".into(),
+        duration_ms: None,
+    });
+    wait_state(&b, |s| {
+        s.members.len() == 3 && s.is_published(key(hi, 1)) && s.queue.len() == 1
+    })
+    .await;
+    b.subscribe(vec![key(hi, 1)]);
+    hears(&h, &b, SourceId(1), 0).await;
+    let before = h.state().borrow().clone();
+
+    let answer = h.transfer(deaf.me).await;
+    assert_eq!(
+        answer.expect_err("took the room").downcast_ref(),
+        Some(&TransferError::NotTaken)
+    );
+    kept_the_room(&h, &before).await;
+    let s = wait_within(&b, HANDOVER, |s| s.term > before.term + 1).await;
+    assert_eq!((s.host, b.me()), (hi, bi), "bo still follows the same host");
+    let seen = tokio::time::timeout(Duration::from_millis(500), b.next_event()).await;
+    assert!(
+        !matches!(
+            seen,
+            Ok(Some(
+                RoomEvent::HostChanged { .. } | RoomEvent::Reconnecting
+            ))
+        ),
+        "bo saw {seen:?}"
+    );
+    assert!(!b.is_host());
+    hears(&h, &b, SourceId(1), 1_000_000).await;
+}
