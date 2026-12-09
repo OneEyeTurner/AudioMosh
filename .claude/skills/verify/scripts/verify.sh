@@ -79,7 +79,7 @@ end_players() {
 cleanup() {
   local p s
   if [ -n "$MPV_DIR" ]; then
-    for s in "$MPV_DIR"/*; do [ -S "$s" ] && mpv_ipc "$s" '["set_property", "volume", 0]' 2>/dev/null; done
+    for s in "$MPV_DIR"/*; do [ -S "$s" ] && mpv_quiet "$s"; done
   fi
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
   if [ -n "$NULL_MODULE" ]; then
@@ -305,30 +305,37 @@ launch_player() {
   LAUNCHED=$!; PIDS+=("$LAUNCHED"); PLAYERS+=("$LAUNCHED")
 }
 
-# loud_player <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat, still into
-# the null sink launch_player checked. A Discord share that started after mpv launched would capture
-# it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and, on a share,
-# turns mpv back to 0. Either refusal writes its reason to the file. Returns 1 when it refuses.
+# mpv_quiet <ipc socket>: asks mpv for volume 0. Fails when mpv cannot be reached.
+mpv_quiet() { mpv_ipc "$1" '["set_property", "volume", 0]' 2>/dev/null; }
+
+# loud_player <mpv pid> <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat,
+# still into the null sink launch_player checked. A Discord share that started after mpv launched
+# would capture it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and
+# stops mpv on a share or an unreadable PipeWire. A loop that ends any other way turns mpv down as it
+# goes, or stops it when mpv cannot be reached. Either refusal writes its reason to the file.
+# Returns 1 when it refuses.
 loud_player() {
-  local ipc=$1 why=$2
+  local pid=$1 ipc=$2 why=$3
   if discord_live; then
     echo "a Discord share with audio is live, or PipeWire is unreadable, so mpv stays at volume 0" >"$why"
     return 1
   fi
   mpv_ipc "$ipc" '["set_property", "volume", 100]' || return 1
   (
+    trap 'mpv_quiet "$ipc" || kill "$pid" 2>/dev/null' EXIT
     while sleep 2; do
       discord_live || continue
-      mpv_ipc "$ipc" '["set_property", "volume", 0]'
-      echo "a Discord share with audio started while mpv played at 100, so it went back to volume 0" >"$why"
+      kill "$pid" 2>/dev/null
+      echo "a Discord share with audio started, or PipeWire became unreadable, while mpv played at 100, so mpv was stopped" >"$why"
       exit
     done
   ) &
   LOUD_GUARD=$!; PIDS+=("$LOUD_GUARD")
 }
-# quiet_player <ipc socket>: mpv back to volume 0, and loud_player's loop stops.
+# quiet_player <mpv pid> <ipc socket>: mpv back to volume 0, or stopped when it cannot be reached,
+# and loud_player's loop stops.
 quiet_player() {
-  mpv_ipc "$1" '["set_property", "volume", 0]'
+  mpv_quiet "$2" || kill "$1" 2>/dev/null
   [ -n "${LOUD_GUARD:-}" ] && kill "$LOUD_GUARD" 2>/dev/null
   LOUD_GUARD=
 }
@@ -865,7 +872,7 @@ run_app_shows_playing() {
     if wait_for 60 has_line "$log" GLOW_READY; then
       mpv_ipc "$ipc" '["playlist-next"]'
       check "D mpv moved to the beat" $?
-      loud_player "$ipc" "$loud"
+      loud_player "$player" "$ipc" "$loud"
       check "D mpv plays the beat at 100, into the null sink, only after a second Discord check" $? "$(cat "$loud" 2>/dev/null)"
       local side secs rec xpid xjob; xpid=$(pgrep -o -x Xvfb)
       for side in on off; do
@@ -882,7 +889,7 @@ run_app_shows_playing() {
         fi
       done
       wait_for 90 has_line "$log" "GLOW still "
-      quiet_player "$ipc"
+      quiet_player "$player" "$ipc"
     fi
     wait_for 40 has_line "$log" FAVMGR && shot d-favorites
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
