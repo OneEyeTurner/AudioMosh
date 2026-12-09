@@ -258,20 +258,24 @@ export interface Palette {
   hat: string | null;
   glasses: string;
   neck: string | null;
+  /** What a background style draws in: the backdrop a step lighter on a dark one, darker on a light one. */
+  sky: string;
 }
 
 export function palette(look: Look): Palette {
   const hexOf = (role: ColorSlot) => color(role, look[role]).hex;
   const skin = hexOf("skin") ?? "#a3e635";
+  const backdrop = hexOf("backdrop") ?? "#1e1b4b";
   return {
     skin,
-    backdrop: hexOf("backdrop") ?? "#1e1b4b",
+    backdrop,
     top: hexOf("topColor"),
     pattern: hexOf("patternColor") ?? skinShade(skin),
     eye: hexOf("eyeColor"),
     hat: hexOf("hatColor"),
     glasses: hexOf("glassesColor") ?? "#f1f5f9",
     neck: hexOf("neckColor"),
+    sky: shade(backdrop, hexToOklch(backdrop)[0] < 0.6 ? 0.12 : -0.08),
   };
 }
 

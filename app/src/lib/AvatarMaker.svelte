@@ -3,6 +3,7 @@
   // for each colour. Every change saves at once through the settings, which also tells the room.
   import { store } from "./store.svelte";
   import Avatar from "./Avatar.svelte";
+  import { fromOld } from "./look";
   import {
     BACKDROP_RGB, FEATURE_LABEL, LABELS, OPTIONS, SKIN_RGB,
     describe, inkOn, position, reroll, safe, step, type Avatar as Alien, type Feature, type Mood,
@@ -54,7 +55,7 @@
 <div class="maker" data-testid="avatar-maker">
   <div class="stage">
     <div class="preview" data-testid="avatar-preview">
-      <Avatar avatar={alien} size={112} {mood} label="Your alien" />
+      <Avatar look={fromOld(alien)} size={112} {mood} label="Your alien" />
     </div>
     <div class="actions">
       <button type="button" class="btn" data-testid="avatar-randomize" onclick={randomize}>Randomize</button>

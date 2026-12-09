@@ -9,6 +9,7 @@
   import Icon from "./Icon.svelte";
   import ReactionPop from "./ReactionPop.svelte";
   import { CHEER_MS, moodOf } from "./fans";
+  import { decode } from "./look";
 
   let { member, size = 32 }: { member: MemberView; size?: number } = $props();
 
@@ -30,7 +31,7 @@
 
 <span class="talker" style:--size={`${size}px`} data-testid={`alien-${member.idx}`} data-mood={mood}>
   <span class="avatar" class:beamed class:talking={!!bubble} title={member.peerShort}>
-    <Avatar avatar={member.avatar} {size} seed={member.idx} {mood} />
+    <Avatar look={decode(member.look, member.avatar)} {size} seed={member.idx} {mood} />
   </span>
   {#if member.lovesCurrent}
     <span class="badge" data-testid={`fan-${member.idx}`} aria-hidden="true"><Icon name="heart" size={10} /></span>
