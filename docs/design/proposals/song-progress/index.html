@@ -183,6 +183,21 @@ button { cursor: pointer; }
 .vpanel .range { flex: none; width: 120px; opacity: 0; transition: opacity 0.15s; }
 .vol2:hover .vpanel, .vol2:focus-within .vpanel, .vol2.open .vpanel { width: 170px; background: var(--surface-2); border-color: var(--border); color: var(--text); }
 .vol2:hover .range, .vol2:focus-within .range, .vol2.open .range { opacity: 1; }
+/* The effects chip: for every member, with a tip above it that lists what is on. */
+.fxwrap { position: relative; display: inline-flex; flex: none; }
+.chip.fx { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); font-family: inherit; cursor: default; }
+.chip.fx:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.fxtip { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 4; min-width: 168px; padding: 8px 10px; border-radius: 8px; background: var(--text); color: var(--bg); font-size: 12px; line-height: 1.35; white-space: nowrap; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); opacity: 0; pointer-events: none; transform: translateY(2px); transition: opacity 0.12s, transform 0.12s; }
+.fxtip::after { content: ""; position: absolute; left: 14px; top: 100%; border: 6px solid transparent; border-top-color: var(--text); }
+.fxtip b { display: block; font-weight: 700; margin-bottom: 4px; }
+.fxtip ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: auto auto; column-gap: 14px; row-gap: 2px; }
+.fxtip li { display: contents; }
+.fxtip li span:first-child { opacity: 0.72; }
+.fxtip li span:last-child { font-weight: 600; font-variant-numeric: tabular-nums; }
+.fxtip small { font-weight: 500; opacity: 0.72; }
+.fxwrap:hover .fxtip, .fxwrap:focus-within .fxtip, .fxwrap.open .fxtip { opacity: 1; transform: none; pointer-events: auto; }
+.fxwrap.hush .fxtip { opacity: 0; pointer-events: none; }
+[data-motion="reduce"] .fxtip { transition: none; transform: none; }
 .keys .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .pc-line { position: absolute; left: 0; right: 0; top: -1px; height: 1px; }
 .pc-line.quiet { background: repeating-linear-gradient(90deg, var(--muted) 0 6px, var(--surface) 6px 10px); opacity: 0.6; }
@@ -219,6 +234,10 @@ button { cursor: pointer; }
     <div class="row"><div class="seg" data-key="quiet">
       <button data-v="none">No bar (pick)</button><button data-v="line">Quiet live line</button>
     </div></div>
+    <span class="lab">Effects</span>
+    <div class="row"><div class="seg" data-key="fx">
+      <button data-v="none">None</button><button data-v="slowed">Slowed + reverb (85%)</button><button data-v="mix">85%, bass, reverb, Loop</button><button data-v="fast">105%, same pitch</button>
+    </div><span class="muted">On the queued track. Change it mid-song: the place holds, the times rescale.</span></div>
     <span class="lab">Seek</span>
     <div class="row muted">Only Ada, on stage, on her own queued track. Everyone else gets the preview. Hover the line, or Tab to it as Ada and use the arrow keys.</div>
     <span class="lab">Look</span>
@@ -254,6 +273,8 @@ button { cursor: pointer; }
     </ul>
     <h2>The stage bar</h2>
     <ul>
+      <li>A queued track's times are the times it takes at its speed: its own time over the speed. A 1:48 track shows 2:07 at 85% and 1:43 at 105%: the line, the time left, the bubble, the seek, the queue row and any queue total. A speed change keeps the place in the track, so the line holds still and the time left rescales. <code>Progress</code> carries these times, so no member needs the effects to draw the line. A live share plays at its own speed.</li>
+      <li>The effects chip shows a tip above it on hover or keyboard focus, for every member: each effect that is on, with its value, and nothing that is off. A screen reader reads the chip's name, "Effects: Slowed + reverb", then the tip. A tap pins it, and Escape hides it.</li>
       <li>The player keys are the ones the sharer's player offers now (<code>StageCan</code>), for every member the room lets press them, the sharer included. Main's proof shots show no Previous only because their mpv plays one file and offers none.</li>
       <li>Play and Pause are one button that shows what a press does: Pause while the song plays, Play while it is paused, and its name says the same. A press still sends <code>PlayPause</code>. A share that does not say what it plays tells the room nothing about pause, so its button keeps the combined glyph and the name "Play or pause".</li>
       <li>The volume is a speaker pinned to the right end of the bar. Hover or keyboard focus opens it leftwards into the full slider, over the bar, so nothing moves. The sharer of a live share hears none of it, so has none, as on main.</li>
@@ -320,20 +341,63 @@ for (const k of ["live", "none"]) for (const s of SONGS[k]) s.cover = cover(s.c[
 // ---------- state ----------
 const q = new URLSearchParams(location.search);
 const S = {
-  variant: q.get("variant") || "c", source: q.get("source") || "live", viewer: q.get("viewer") || "listener",
+  variant: q.get("variant") || "c", source: q.get("source") || "live", viewer: q.get("viewer") || "listener", fx: q.get("fx") || "slowed",
   compare: q.get("compare") || "off", theme: q.get("theme") || "dark",
   motion: q.get("motion") || "full", width: q.get("width") || "narrow", quiet: q.get("quiet") || "none",
 };
 const freeze = q.has("at") ? Number(q.get("at")) : null; // pins the clock, for screenshots
 const T = { index: 0, at: freeze ?? 72000, since: performance.now(), paused: q.get("paused") === "1", seenStart: q.get("seen") !== "0", dragging: null };
-const song = () => SONGS[S.source][T.index % SONGS[S.source].length];
+// The queued track's effects. A live share plays at its own speed.
+const FX = {
+  none: { speed: 100, pitch: null, bassDb: 0, reverb: 0, loop: false },
+  slowed: { speed: 85, pitch: null, bassDb: 0, reverb: 40, loop: false, preset: "Slowed + reverb" },
+  mix: { speed: 85, pitch: null, bassDb: 6, reverb: 30, loop: true },
+  fast: { speed: 105, pitch: 0, bassDb: 0, reverb: 0, loop: false },
+};
+const fx = () => (S.source === "queued" ? FX[S.fx] : FX.none);
+const speed = () => fx().speed;
+// Every time the room sees is the time the track takes at its speed: the track's own time over
+// the speed. T keeps the place in the track's own time, as the app's PlayMark does, so a speed
+// change keeps the place and rescales the rest.
+const song = () => {
+  const s = SONGS[S.source][T.index % SONGS[S.source].length];
+  return s.len === null || speed() === 100 ? s : { ...s, len: Math.floor((s.len * 100) / speed()) };
+};
+const toTrack = (heard) => Math.round((heard * speed()) / 100);
+function trackAt(now = performance.now()) {
+  return T.paused || freeze !== null ? T.at : T.at + ((now - T.since) * speed()) / 100;
+}
 function pos(now = performance.now()) {
   const s = song();
   if (s.len === null) return null;
-  const p = T.paused || freeze !== null ? T.at : T.at + (now - T.since);
-  return Math.min(p, s.len);
+  return Math.min((trackAt(now) * 100) / speed(), s.len);
 }
 const clock = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const pitchOfSpeed = (speed) => 12 * Math.log2(speed / 100);
+const semis = (v, digits = 0) => (v === 0 ? "0" : `${v > 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(digits)}`);
+// The chip's words, as the app's effectsLabel: a preset's name, else what is on.
+function fxLabel(e) {
+  if (e.preset) return e.preset;
+  const parts = [];
+  if (e.speed !== 100) parts.push(`${e.speed}%`);
+  if (e.pitch !== null && e.pitch !== 0) parts.push(`pitch ${semis(e.pitch)}`);
+  else if (e.pitch === 0 && e.speed !== 100) parts.push("same pitch");
+  if (e.bassDb > 0) parts.push(`+${e.bassDb} dB bass`);
+  if (e.reverb > 0) parts.push(`reverb ${e.reverb}%`);
+  return parts.join(" · ");
+}
+// The tip: every effect that is on, with its value. Nothing that is off.
+function fxRows(e) {
+  const rows = [];
+  if (e.speed !== 100) rows.push(["Speed", `${e.speed}%`]);
+  if (e.pitch === null && e.speed !== 100) rows.push(["Pitch", `${semis(pitchOfSpeed(e.speed), 1)} st <small>moves with speed</small>`]);
+  else if (e.pitch === 0 && e.speed !== 100) rows.push(["Pitch", "kept <small>apart from speed</small>"]);
+  else if (e.pitch) rows.push(["Pitch", `${semis(e.pitch)} st`]);
+  if (e.bassDb > 0) rows.push(["Bass boost", `+${e.bassDb} dB`]);
+  if (e.reverb > 0) rows.push(["Reverb", `${e.reverb}%`]);
+  if (e.loop) rows.push(["Loop", "on"]);
+  return rows;
+}
 const left = (ms, len) => "\u2212" + clock(Math.max(0, len - Math.floor(ms / 1000) * 1000));
 
 // ---------- the wire log ----------
@@ -357,7 +421,7 @@ function progressMsg(src, at, why) {
     wire("Ada", "host", `Progress(${key}, None)`, why);
     wire("host", "Bo", `Progress(ada/${key}, None)`, "no bar");
   } else {
-    const p = `${clock(at)} of ${clock(s.len)}${T.paused ? ", paused" : ""}`;
+    const p = `${clock((at * 100) / speed())} of ${clock(s.len)}${T.paused ? ", paused" : ""}`;
     wire("Ada", "host", `Progress(${key}, ${p})`, why);
     wire("host", "Bo", `Progress(ada/${key}, ${p})`, "aged by the time the host held it");
   }
@@ -426,6 +490,12 @@ function card(variant, viewer, old) {
   const kindChip = live
     ? `<span class="chip kind live"><i class="dot live" aria-hidden="true"></i>Live</span>`
     : `<span class="chip kind">${icon("file", 11)}Queued</span>`;
+  const e = fx();
+  const tipId = `fxtip-${variant}-${old ? "old" : "new"}`;
+  const fxChip = live || !fxLabel(e) ? "" : old
+    ? `<span class="chip fx">${icon("sliders", 11)}${fxLabel(e)}</span>`
+    : `<span class="fxwrap"><button type="button" class="chip fx" aria-describedby="${tipId}" data-fx>${icon("sliders", 11)}<span class="sr-only">Effects: </span>${fxLabel(e)}</button><span class="fxtip" role="tooltip" id="${tipId}">${e.preset ? `<b>${e.preset}</b>` : ""}<ul>${fxRows(e).map(([k, v]) => `<li><span>${k}</span><span>${v}</span></li>`).join("")}</ul></span></span>`;
+  const loopChip = !live && e.loop && !owner ? `<span class="chip">${icon("repeat", 11)}Loop</span>` : "";
   const songChip = live && !owner ? `<span class="song trunc muted">${s.len === null ? "Firefox" : "mpv"} · <bdi>${s.title}</bdi></span>` : "";
   // The keys the player offers, for every member the room lets press them, the sharer included.
   // Play and Pause are one button that shows what a press does.
@@ -445,7 +515,7 @@ function card(variant, viewer, old) {
       <div class="side">${paused ? `<span class="chip chip-paused">Paused</span>` : `<span class="state live num"><i class="dot live"></i>Playing</span>`}<button class="icon-btn" aria-label="Favorite">${icon("heart", 18)}</button></div>
     </div>
     ${b}
-    <div class="bar ${variant === "c" && has ? "pc" : ""}">${cLine}${kindChip}${oldTime}${songChip}<span class="end">${keys}${ownerBtns}${vol}</span></div>
+    <div class="bar ${variant === "c" && has ? "pc" : ""}">${cLine}${kindChip}${fxChip}${loopChip}${oldTime}${songChip}<span class="end">${keys}${ownerBtns}${vol}</span></div>
   </section>`;
 }
 
@@ -471,6 +541,13 @@ function draw() {
   if (focused) document.querySelector(".scrub [data-seek]")?.focus();
   document.querySelectorAll("[data-key-act]").forEach((b) => b.addEventListener("click", () => press(b.dataset.keyAct)));
   if (q.has("vol")) document.querySelectorAll(".vol2").forEach((x) => x.classList.add("open"));
+  document.querySelectorAll("[data-fx]").forEach((b) => {
+    const wrap = b.parentElement;
+    b.addEventListener("click", () => wrap.classList.toggle("open"));
+    b.addEventListener("keydown", (e) => { if (e.key === "Escape") { wrap.classList.add("hush"); wrap.classList.remove("open"); } });
+    b.addEventListener("blur", () => wrap.classList.remove("hush", "open"));
+    wrap.addEventListener("pointerleave", () => wrap.classList.remove("hush"));
+  });
   tick(true);
 }
 
@@ -504,7 +581,7 @@ function tick(force) {
 function loop() { tick(false); requestAnimationFrame(loop); }
 
 function seekTo(ms, why) {
-  T.at = Math.max(0, Math.min(ms, song().len - 1)); T.since = performance.now(); T.dragging = null;
+  T.at = toTrack(Math.max(0, Math.min(ms, song().len - 1))); T.since = performance.now(); T.dragging = null;
   progressMsg(S.source, T.at, why);
   draw();
 }
@@ -545,7 +622,7 @@ function bindSeek() {
     input.addEventListener("change", () => {
       box.classList.remove("dragging");
       T.dragging = null;
-      T.at = Number(input.value);
+      T.at = toTrack(Number(input.value));
       T.since = performance.now();
       progressMsg(S.source, T.at, "Ada dragged the bar");
       draw();
@@ -572,14 +649,14 @@ const actions = {
   pause() {
     if (S.source === "queued") { wire("—", "—", "A queued track has no pause key", "only Skip", true); return; }
     const p = pos();
-    T.at = p ?? 0; T.since = performance.now(); T.paused = !T.paused;
+    T.at = p === null ? 0 : trackAt(); T.since = performance.now(); T.paused = !T.paused;
     if (song().len === null) wire("Ada", "host", "Progress(src 1, None)", "no timeline, nothing to send", true);
     else progressMsg(S.source, T.at, T.paused ? "the player paused" : "the player plays again");
     draw();
   },
   seek() {
     if (song().len === null) return;
-    T.at = Math.min(150000, song().len - 1000); T.since = performance.now();
+    T.at = toTrack(Math.min(150000, song().len - 1000)); T.since = performance.now();
     progressMsg(S.source, T.at, S.source === "queued" ? "Ada dragged the bar (seek option)" : "a read 1.5 s off the prediction: a seek");
     draw();
   },
@@ -599,6 +676,15 @@ document.querySelectorAll(".seg[data-key]").forEach((g) => g.addEventListener("c
   if (!b) return;
   const key = g.dataset.key;
   if (key === "source" && S.source !== b.dataset.v) { T.index = 0; T.at = 0; T.since = performance.now(); T.paused = false; T.seenStart = true; S.source = b.dataset.v; progressMsg(S.source, 0, "a new share takes the stage"); }
+  if (key === "fx" && S.fx !== b.dataset.v) {
+    const now = performance.now();
+    T.at = trackAt(now); T.since = now;
+    S.fx = b.dataset.v;
+    if (S.source === "queued") {
+      wire(S.viewer === "owner" ? "Ada" : "host", "host", `Intent(SetEffects(queue entry, ${FX[S.fx].speed}%))`, "the effects panel");
+      progressMsg(S.source, T.at, "the speed changed: the same place in the track, new times");
+    }
+  }
   S[key] = b.dataset.v;
   draw();
 }));
