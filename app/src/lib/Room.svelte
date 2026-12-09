@@ -1,12 +1,10 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import Header from "./Header.svelte";
-  import Members from "./Members.svelte";
   import StageCard from "./StageCard.svelte";
   import QueuePanel from "./QueuePanel.svelte";
   import ReadyList from "./ReadyList.svelte";
   import DropTarget from "./DropTarget.svelte";
-  import YourAudio from "./YourAudio.svelte";
   import StatusBar from "./StatusBar.svelte";
   import Icon from "./Icon.svelte";
   import KnockCards from "./KnockCards.svelte";
@@ -49,10 +47,6 @@
         <QueuePanel />
         <ReadyList />
       </main>
-      <div class="under">
-        <aside class="members" aria-label="Members"><Members /></aside>
-        <aside class="audio" aria-label="Your audio"><YourAudio /></aside>
-      </div>
     </div>
   </div>
   <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). -->
@@ -73,9 +67,7 @@
   .body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
   .page { max-width: 1600px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
   .main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .under { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   @media (max-width: 719px) {
     .body { padding: 12px; }
-    .under { grid-template-columns: minmax(0, 1fr); }
   }
 </style>

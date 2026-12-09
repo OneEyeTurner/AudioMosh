@@ -7,8 +7,8 @@
   let confirming = $state<number | null>(null);
 </script>
 
-<section class="card list">
-  <h2 class="card-title">In the room <span class="num">{v.members.length}</span></h2>
+<section class="list" aria-labelledby="crew-title">
+  <div class="poph"><h2 class="card-title" id="crew-title">Everyone here</h2><span class="chip num">{v.members.length}</span></div>
   <ul class="members">
     {#each v.members as m (m.idx)}
       <li class="member" data-testid={`member-${m.idx}`}>
@@ -39,7 +39,8 @@
 </section>
 
 <style>
-  .list { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .list { display: flex; flex-direction: column; gap: 6px; }
+  .poph { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; }
   .members { display: flex; flex-direction: column; gap: 6px; }
   .member { padding: 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
   .head { display: flex; align-items: center; gap: 8px; }
