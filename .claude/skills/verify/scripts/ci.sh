@@ -232,7 +232,7 @@ SHOTS=(
   "O o-everyone the sheet's Everyone tab: each member's title and five traits"
   "O o-mine the app's words, excited as the say box guessed, inside its pink glow"
   "O o-still with reduced motion, a confused bubble holds its still look"
-  "P p-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage"
+  "P p-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage, so the queue is Next and one more vote takes it; each row shows its voters' aliens and its share of the votes"
   "P p-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
   "P p-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
   "P p-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
@@ -272,6 +272,7 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
+  "P p-win 10,8,6,4 bo's vote pops +1 on the app's share and drops its alien in; then the app's vote ties it no more: +1 on the guest's queue, its row flashes, its cover flies to the stage card and the card pulses"
   "C c-laser 10,8,6 the Loop press: the laser traces from the app's alien to the loop button, then the soot cools and fades"
   "C c-seat 10,8,6 Multi: bo takes its seat again, and its laser traces to that seat"
   "C c-host 10,8,6 Make host now: the app's laser traces to bo in Everyone here, then bo hosts"
