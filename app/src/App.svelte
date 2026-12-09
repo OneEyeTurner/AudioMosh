@@ -9,7 +9,9 @@
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
   import { beat } from "./lib/beat.svelte";
+  import { favorites } from "./lib/favorites.svelte";
   import Backdrop from "./lib/Backdrop.svelte";
+  import FavoritesPanel from "./lib/FavoritesPanel.svelte";
   import LibraryPanel from "./lib/LibraryPanel.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
@@ -85,9 +87,10 @@
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>
-<!-- A modal dialog makes the page behind it inert, so Settings and the library show the toasts
-     while one is open. The temperament sheet opens over Settings or the room and shows them itself. -->
-{#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else if !store.temperOpen}<Toasts />{/if}
+<!-- A modal dialog makes the page behind it inert, so Settings, the library and the favorites
+     show the toasts while one is open. The temperament sheet opens over Settings or the room and
+     shows them itself. -->
+{#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else if favorites.open}<FavoritesPanel />{:else if !store.temperOpen}<Toasts />{/if}
 {#if store.temperOpen}<TemperSheet />{/if}
 
 <style>

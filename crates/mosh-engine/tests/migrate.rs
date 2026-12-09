@@ -13,7 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, Member, RoomState};
 use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, encode_frame};
-use mosh_engine::{CLOSE_MOVED, Relays, Room, RoomEvent, RoomTicket, bind};
+use mosh_engine::{CLOSE_MOVED, Handover, Relays, Room, RoomEvent, RoomTicket, bind};
 use tokio::sync::oneshot;
 
 /// A graceful hand-off on loopback must be done within this, audio included.
@@ -59,7 +59,7 @@ async fn host_changed(room: &Room) -> String {
             match room.next_event().await {
                 Some(RoomEvent::HostChanged {
                     from: Some(from),
-                    lost: false,
+                    how: Handover::Left,
                 }) => return from,
                 Some(_) => continue,
                 None => panic!("room closed before the host changed"),

@@ -96,8 +96,8 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L and N run the app and are recorded, but their moments are their SHOTS, so they have
-# no room screenshot (-) either.
+# GIF in CLIPS. H, K, L, M and N run the app and are recorded, but their moments are their SHOTS, so
+# they have no room screenshot (-) either. M's WAV is the app's recording cut at the hand-over.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -111,8 +111,9 @@ JOURNEYS=(
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
-  "M 0 - m-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
+  "M 330 m-heard.wav - the app hands the room to a mosh peer from its host menu and stays in it as a guest, and the 330 Hz it hears after the hand-over is the peer's tone"
   "N 0 - - the app picks Party hat as its on-stage mark, draws a mosh guest's moon while its share is on stage, holds it still under reduced motion, and draws the ring on a 0.4.0 guest"
+  "O 0 - o-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -156,7 +157,7 @@ SHOTS=(
   "D d-fans-still with reduced motion, both aliens keep still and a heart badge says they love Night Drive"
   "D d-song2 the room after mpv moved to its second track: the second cover's accent and the ground of its colors behind the room"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
-  "D d-favorites Settings, Library: Favorites listing the favorited song"
+  "D d-favorites The favorites manager, opened from the stage card, with the favorited song and its 64 px cover"
   "D d-appearance Settings, Appearance: Album art is the accent a new install picks, and the window takes the cover's color"
   "D d-hint Your audio the first time the hand-off pauses mpv, for the app's own queued track: the note that explains it"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
@@ -184,16 +185,19 @@ SHOTS=(
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
   "L l-friend the stage card while a guest's mpv share plays: the line shows how far the song has played and the time left, with no slider"
-  "M m-settings Settings, Profile: your alien's temperament, with Tweak temperament"
-  "M m-sheet the temperament sheet over Settings after the Hype preset"
-  "M m-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
-  "M m-everyone the sheet's Everyone tab: each member's title and five traits"
-  "M m-mine the app's words, excited as the say box guessed, inside its pink glow"
-  "M m-still with reduced motion, a confused bubble holds its still look"
+  "M m-menu the guest's host menu: Make host now alone, since the guest is the next host already"
+  "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
+  "M m-after the app as a guest after the hand-over: the guest is the host, no Copy invite link, the mode buttons disabled, and the toast says so"
   "N n-picker Settings, Profile: When you're on stage, 15 marks in four groups on your own alien, Party hat picked"
   "N n-room the guest's tone on stage: its alien wears its Little moon in In the room and on the stage card's owner line"
   "N n-still the same with Motion set to Reduced: the moon holds its still pose"
   "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring"
+  "O o-settings Settings, Profile: your alien's temperament, with Tweak temperament"
+  "O o-sheet the temperament sheet over Settings after the Hype preset"
+  "O o-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
+  "O o-everyone the sheet's Everyone tab: each member's title and five traits"
+  "O o-mine the app's words, excited as the say box guessed, inside its pink glow"
+  "O o-still with reduced motion, a confused bubble holds its still look"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -226,7 +230,7 @@ gallery() {
     case $j in
       i) add "$room.png" "room as the first song change brings a quip" ;;
       j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
-      m) add "$room.png" "a guest's words in the feeling it picked: bo's confused bubble" ;;
+      o) add "$room.png" "a guest's words in the feeling it picked: bo's confused bubble" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
     for f in "${SHOTS[@]}"; do

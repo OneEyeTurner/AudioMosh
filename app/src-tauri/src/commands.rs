@@ -23,8 +23,8 @@ use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::playing::{Watcher, known_player};
 use mosh_engine::{
-    Contact, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session, SourceInput,
-    bind, load_or_create_identity, parse_invite,
+    Contact, Handover, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session,
+    SourceInput, TransferError, bind, load_or_create_identity, parse_invite,
 };
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
@@ -36,7 +36,7 @@ use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
 use crate::view::{
     ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView,
-    pressed_view, reject_text, room_view,
+    pressed_view, reject_text, room_view, transfer_text,
 };
 
 pub(crate) const MAX_TEXT: usize = 256;
@@ -1032,12 +1032,28 @@ struct Loved {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct HostChanged {
-    /// Who hosted before, or `None` when this member did and stepped down.
     from: Option<String>,
     to: String,
     to_me: bool,
-    /// The old host vanished instead of handing the room on.
-    lost: bool,
+    how: HowView,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum HowView {
+    Left,
+    Lost,
+    Stayed,
+}
+
+impl From<Handover> for HowView {
+    fn from(how: Handover) -> HowView {
+        match how {
+            Handover::Left => HowView::Left,
+            Handover::Lost => HowView::Lost,
+            Handover::Stayed => HowView::Stayed,
+        }
+    }
 }
 
 /// Names the link of my queued download on stage, for the heart, and the key of each of my
@@ -1073,7 +1089,12 @@ fn emit_room(app: &AppHandle, session: &Session) {
 
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
 /// over starts with none and makes its own from the header.
-async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
+async fn host_changed(
+    app: &AppHandle,
+    session: &Arc<Session>,
+    from: Option<String>,
+    how: Handover,
+) {
     let room = session.room();
     let visit = Visit::of(&room.state().borrow(), room.peer(), recent::now_ms());
     remember_while_in(app, session, visit).await;
@@ -1089,7 +1110,7 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<Stri
             from,
             to,
             to_me,
-            lost,
+            how: how.into(),
         },
     );
 }
@@ -1183,8 +1204,8 @@ fn forward(
                             },
                         );
                     }
-                    Some(RoomEvent::HostChanged { from, lost }) => {
-                        host_changed(&app, &session, from, lost).await;
+                    Some(RoomEvent::HostChanged { from, how }) => {
+                        host_changed(&app, &session, from, how).await;
                     }
                     Some(RoomEvent::Loved { name, title }) => {
                         let _ = app.emit("room://loved", Loved { name, title });
@@ -1622,7 +1643,19 @@ pub async fn enqueue_url(
     library: State<'_, Library>,
     url: String,
 ) -> Res<String> {
-    let page = MediaUrl::parse(&url).is_ok_and(|u| u.route() == Route::Site);
+    queue_link(&app, &state, &tools, &library, &url).await
+}
+
+/// What `enqueue_url` does, for a link the paste box or a favorite names: progress goes out as
+/// `queue://fetch`.
+pub(crate) async fn queue_link(
+    app: &AppHandle,
+    state: &AppState,
+    tools: &crate::tools::ManagedTools,
+    library: &Library,
+    url: &str,
+) -> Res<String> {
+    let page = MediaUrl::parse(url).is_ok_and(|u| u.route() == Route::Site);
     let emitter = app.clone();
     let report = move |p: FetchProgressView| {
         let _ = emitter.emit("queue://fetch", p);
@@ -1632,19 +1665,19 @@ pub async fn enqueue_url(
         .get()
         .keep_downloads;
     let links = Links {
-        library: Some(library.inner()),
+        library: Some(library),
         keep,
     };
-    let queued = enqueue_link(&state, &url, &tools.fetch_options(), links, report).await;
+    let queued = enqueue_link(state, url, &tools.fetch_options(), links, report).await;
     if queued.is_ok() {
         // The room view that listed the entry went out before the queue mapped it: send its key.
-        if let Ok(session) = current_session(&state).await {
-            emit_room(&app, &session);
+        if let Ok(session) = current_session(state).await {
+            emit_room(app, &session);
         }
     }
     // A link to a page used yt-dlp, maybe AudioMosh's: check for a newer one while nothing runs.
     if page {
-        tools.check_for_updates(&app);
+        tools.check_for_updates(app);
     }
     queued
 }
@@ -1875,6 +1908,27 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
 pub async fn kick(state: State<'_, AppState>, member: u8) -> Res<()> {
     let (session, _) = current(&state).await?;
     session.room().kick(MemberIdx(member)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn transfer_host(state: State<'_, AppState>, member: u8) -> Res<()> {
+    let (session, _) = current(&state).await?;
+    let (room, to) = (session.room(), MemberIdx(member));
+    let name = room
+        .state()
+        .borrow()
+        .members
+        .get(&to)
+        .map(|m| m.name.clone());
+    room.transfer(to)
+        .await
+        .map_err(|e| match e.downcast_ref::<TransferError>() {
+            Some(t) => {
+                let away = room.state().borrow().members.get(&to).map(|m| m.is_away());
+                transfer_text(t, name.as_deref(), away)
+            }
+            None => err(e),
+        })
 }
 
 #[derive(Serialize)]

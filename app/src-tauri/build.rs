@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "room_intent",
     "press",
     "kick",
+    "transfer_host",
     "stats",
     "enqueue_files",
     "say",
@@ -68,6 +69,12 @@ const COMMANDS: &[&str] = &[
     "add_favorite",
     "remove_favorites",
     "set_loves_current",
+    "favorite_covers",
+    "queue_favorite",
+    "open_favorite_link",
+    "copy_favorites",
+    "undo_remove_favorites",
+    "forget_removed_favorites",
     "open_page",
     // Only debug builds register it, but `capabilities/default.json` grants it in every build, and
     // Tauri rejects a capability that names an unknown permission.

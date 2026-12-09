@@ -13,6 +13,7 @@ use mosh_core::room::{
 };
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::LooksTable;
+use mosh_engine::TransferError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,9 +463,49 @@ pub fn reject_text(r: &Reject) -> String {
     }
 }
 
+/// Why the room did not go to a member, in words for the UI. `name` is the member's name before
+/// the call. `away` says, after the call, whether the member is away, or is `None` once it left.
+pub fn transfer_text(e: &TransferError, name: Option<&str>, away: Option<bool>) -> String {
+    let who = name.map_or_else(
+        || "That member".to_owned(),
+        |n| format!("\u{2068}{n}\u{2069}"),
+    );
+    match (e, away) {
+        (TransferError::Refused(Reject::BadHeir), None) => "That member has left the room.".into(),
+        (TransferError::Refused(Reject::BadHeir), Some(true)) => {
+            format!("{who} is not connected right now. Try again when they are back.")
+        }
+        (TransferError::Refused(r), _) => reject_text(r),
+        (TransferError::NotTaken, _) => {
+            format!("{who} did not take the room. You are still the host.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transfer_says_why_the_member_did_not_get_the_room() {
+        let bad = TransferError::Refused(Reject::BadHeir);
+        assert_eq!(
+            transfer_text(&bad, None, None),
+            "That member has left the room."
+        );
+        assert_eq!(
+            transfer_text(&bad, Some("Bo"), Some(true)),
+            "\u{2068}Bo\u{2069} is not connected right now. Try again when they are back."
+        );
+        assert_eq!(
+            transfer_text(&TransferError::NotTaken, Some("Bo"), None),
+            "\u{2068}Bo\u{2069} did not take the room. You are still the host."
+        );
+        assert_eq!(
+            transfer_text(&TransferError::NotTaken, None, Some(true)),
+            "That member did not take the room. You are still the host."
+        );
+    }
     use mosh_core::ids::{PeerAddr, SourceId};
     use mosh_core::room::{Effects, Intent, Repeat, SourceInfo, apply, join};
 
