@@ -20,7 +20,7 @@ use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::Intent;
 use mosh_core::temper::Temperament;
-use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, GuestMsg, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, GuestMsg, HostMsg};
 use mosh_engine::{Bubble, Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
@@ -497,6 +497,80 @@ async fn a_felt_bubble_reaches_a_new_guest_felt_and_an_older_one_plain() {
         assert_eq!(plain, [(a.me(), sent.clone()), (h.me(), sent.clone())]);
         assert!(g.conn.close_reason().is_none(), "an older guest stays");
         assert!(h.state().borrow().members.contains_key(&g.me));
+    }
+}
+
+/// The reactions a raw guest is sent, until it hears nothing for half a second.
+async fn reactions_sent(g: &mut RawGuest) -> Vec<Reaction> {
+    let quiet = Duration::from_millis(500);
+    let mut seen = Vec::new();
+    while let Ok(Some(msg)) = tokio::time::timeout(quiet, g.next_msg()).await {
+        if let HostMsg::Said(Said {
+            say: Say::React(r), ..
+        }) = msg
+        {
+            seen.push(r);
+        }
+    }
+    seen
+}
+
+/// The reactions past 0.4.0's reach a `/25` member and no one on an older version, who still see
+/// the reactions they know and stay.
+#[tokio::test]
+async fn a_new_reaction_reaches_a_25_member_and_no_older_one() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let mut new = RawGuest::join(&ticket, "v25").await;
+    let mut older = [
+        RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,
+        RawGuest::join_speaking(&ticket, "v22", ALPN_22).await,
+        RawGuest::join_speaking(&ticket, "v23", ALPN_23).await,
+    ];
+    wait_state(&a, |s| s.members.len() == 6).await;
+    let mut ha = a.bubbles();
+    h.say(Say::React(Reaction::Headbang), Feeling::Plain);
+    assert_eq!(
+        next_bubble(&mut ha).await.said.say,
+        Say::React(Reaction::Headbang)
+    );
+    h.say(Say::React(Reaction::Ufo), Feeling::Plain);
+    assert_eq!(
+        next_bubble(&mut ha).await.said.say,
+        Say::React(Reaction::Ufo)
+    );
+    assert_eq!(
+        reactions_sent(&mut new).await,
+        [Reaction::Headbang, Reaction::Ufo]
+    );
+    for g in &mut older {
+        assert_eq!(reactions_sent(g).await, [Reaction::Ufo]);
+        assert!(g.conn.close_reason().is_none(), "an older guest stays");
+        assert!(h.state().borrow().members.contains_key(&g.me));
+    }
+}
+
+/// A guest sends a new reaction only to a host on `/25`: an older host is never sent one, which
+/// would end the guest's session.
+#[tokio::test]
+async fn a_guest_of_an_older_host_sends_only_the_reactions_it_knows() {
+    for alpn in [ALPN_20, ALPN_21, ALPN_22, ALPN_23] {
+        let h = Room::host(endpoint_speaking(alpn).await, "host".into())
+            .await
+            .unwrap();
+        let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
+        let g = guest(&ticket, "ann").await;
+        let mut rx = h.bubbles();
+        for r in [Reaction::Headbang, Reaction::Dizzy, Reaction::Hype] {
+            g.say(Say::React(r), Feeling::Plain);
+        }
+        g.say(Say::React(Reaction::Ufo), Feeling::Plain);
+        assert_eq!(
+            next_bubble(&mut rx).await.said.say,
+            Say::React(Reaction::Ufo)
+        );
+        assert!(quiet_for(&mut rx, 300).await);
+        assert!(h.state().borrow().members.contains_key(&g.me()));
     }
 }
 
