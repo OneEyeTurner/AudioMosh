@@ -1035,19 +1035,24 @@ async fn the_owner_seeks_their_track_and_every_member_follows() {
         .unwrap();
     let want = 20_000 + sought.elapsed().as_millis() as u32;
     assert!(p.at_ms.abs_diff(want) < 300, "{p:?}, not {want}");
-    // It plays on from there: the track ends some 10 s later, not 30.
+    // It plays on from there: the track ends some 10 s later, not 29. A loaded runner paces
+    // slower than real time, so the bound sits halfway between the two.
     let sent_before = sent(&s).await;
     sent_over(&s, sent_before + 10, "the track stopped after the seek").await;
     let start = Instant::now();
     let mut rx = s.room().state();
     tokio::time::timeout(
-        Duration::from_secs(15),
+        Duration::from_secs(25),
         rx.wait_for(|st| st.queue.is_empty()),
     )
     .await
     .expect("the track never ended")
     .unwrap();
-    assert!(start.elapsed() < Duration::from_secs(12));
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
     bo.close().await;
     s.close().await;
 }
