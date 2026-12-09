@@ -1116,14 +1116,14 @@ impl Room {
     /// host measured and the own delay the guest said, which [`Delay::heard`] turns into how long
     /// after the host sends audio that guest hears it. The host is not in it, and a guest has no
     /// row until the host reads its round trip. Empty for a moment after a host change, and always
-    /// empty in a room whose host speaks no `audiomosh/30`. See [`mosh_core::latency`].
+    /// empty in a room whose host speaks no `audiomosh/29`. See [`mosh_core::latency`].
     pub fn delays(&self) -> watch::Receiver<Delays> {
         self.delays.clone()
     }
 
     /// Says how long this member's own buffer and output hold audio before its ears hear it, in
     /// ms. The engine says it again every 2 s, as the host keeps the latest. Nothing goes while
-    /// this member hosts, and a host that speaks no `audiomosh/30` hears nothing.
+    /// this member hosts, and a host that speaks no `audiomosh/29` hears nothing.
     pub fn set_own_delay(&self, ms: u16) {
         let ms = ms.min(latency::MAX_MS);
         if let Link::Guest { cmd, .. } =
