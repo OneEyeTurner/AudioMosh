@@ -252,6 +252,11 @@ mod tests {
 
     /// A host and two guests: the host shares nothing, guest 1 shares source 3, guest 2 nothing.
     fn turns_room(rule: TurnRule) -> (RoomState, MemberIdx, MemberIdx) {
+        turns_room_at(rule, mosh_engine::turns_clock_ms())
+    }
+
+    /// As [`turns_room`], with the host's last intent at `at_ms` on the turns clock.
+    fn turns_room_at(rule: TurnRule, at_ms: u64) -> (RoomState, MemberIdx, MemberIdx) {
         let mut s = RoomState::default();
         let host = join(&mut s, PeerId([0xab; 32]), "h".into(), PeerAddr::default()).unwrap();
         let a = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
@@ -261,7 +266,7 @@ mod tests {
             remote: Default::default(),
         };
         apply(&mut s, a, Intent::Publish(SourceId(3), info), 0).unwrap();
-        apply(&mut s, host, Intent::SetTurns { rule, seed: 7 }, 1_000).unwrap();
+        apply(&mut s, host, Intent::SetTurns { rule, seed: 7 }, at_ms).unwrap();
         (s, host, a)
     }
 
@@ -316,25 +321,31 @@ mod tests {
         assert_eq!(room_view(&s, a).turns, room_view(&s, host).turns);
     }
 
+    /// The view at `now_ms` on the turns clock.
+    fn view_at(s: &RoomState, now_ms: u64) -> TurnsView {
+        turns_view(s, s.turns.as_ref().unwrap(), now_ms)
+    }
+
     #[test]
     fn time_slots_give_the_turn_length_and_the_time_left() {
-        let (mut s, host, _) = turns_room(rule(Slot::Time {
+        let (mut s, _, _) = turns_room(rule(Slot::Time {
             ms: 30_000,
             cut: false,
         }));
-        let t = room_view(&s, host).turns.unwrap();
+        let since = s.turns.as_ref().unwrap().since_ms().unwrap();
+        let t = view_at(&s, since);
         assert_eq!(
             (t.turn_time_ms, t.time_left_ms),
             (Some(60_000), Some(60_000))
         );
-        mosh_core::room::tick(&mut s, 21_000);
-        let t = room_view(&s, host).turns.unwrap();
+        mosh_core::room::tick(&mut s, since + 21_000);
+        let t = view_at(&s, since + 21_000);
         assert_eq!(
             (t.turn_time_ms, t.time_left_ms, t.phase),
-            (Some(60_000), Some(40_000), PhaseView::Playing)
+            (Some(60_000), Some(39_000), PhaseView::Playing)
         );
-        mosh_core::room::tick(&mut s, 70_000);
-        let t = room_view(&s, host).turns.unwrap();
+        mosh_core::room::tick(&mut s, since + 70_000);
+        let t = view_at(&s, since + 70_000);
         assert_eq!(
             (t.phase, t.time_left_ms),
             (PhaseView::Finishing, Some(0)),
@@ -343,12 +354,28 @@ mod tests {
     }
 
     #[test]
+    fn a_view_built_later_counts_from_the_clock_at_that_time() {
+        // The host's state last changed 10 s ago, as when a page reloads or a link is queued.
+        let ago = mosh_engine::turns_clock_ms() - 10_000;
+        let (s, host, _) = turns_room_at(
+            rule(Slot::Time {
+                ms: 30_000,
+                cut: false,
+            }),
+            ago,
+        );
+        let left = room_view(&s, host).turns.unwrap().time_left_ms.unwrap();
+        assert!((49_000..=50_000).contains(&left), "{left}");
+    }
+
+    #[test]
     fn a_guest_counts_the_time_left_on_the_clock_the_turns_landed_on() {
         let (host_state, _, a) = turns_room(rule(Slot::Time {
             ms: 30_000,
             cut: false,
         }));
-        let sent = host_state.turns_at(11_000).unwrap();
+        let since = host_state.turns.as_ref().unwrap().since_ms().unwrap();
+        let sent = host_state.turns_at(since + 10_000).unwrap();
         assert_eq!(sent.ran_ms, 10_000);
         let mut guest = host_state.clone();
         guest.turns = None;

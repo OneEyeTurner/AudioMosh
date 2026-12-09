@@ -407,14 +407,10 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
             .collect(),
         now_playing: now_playing(s, me),
         stage_link: None,
-        turns: s.turns.as_ref().map(|t| {
-            let now_ms = if me == s.host {
-                s.clock.0
-            } else {
-                mosh_engine::turns_clock_ms()
-            };
-            turns_view(s, t, now_ms)
-        }),
+        turns: s
+            .turns
+            .as_ref()
+            .map(|t| turns_view(s, t, mosh_engine::turns_clock_ms())),
     }
 }
 
