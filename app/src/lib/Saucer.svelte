@@ -4,24 +4,23 @@
   // copies, exist only while the move plays: a `<use>` restyles with everything it copies.
   import Avatar from "./Avatar.svelte";
   import StageMark from "./StageMark.svelte";
-  import { INK, SKIN_RGB, safe, type Avatar as Alien } from "./avatar";
+  import { INK, palette, type Look } from "./look";
   import { clamp01, type Pose } from "./pose";
   import { DOME_RGB, LIGHT_RGB, PAINT_RGB, RAINBOW, RIM, type Saucer } from "./saucer";
   import type { MarkId } from "./marks";
 
   interface Props {
-    avatar: Alien;
+    look: Look;
     saucer: Saucer;
     /** Staggers the lights and the blink, so a row of saucers does not flash in step. */
     seed?: number;
     mark?: MarkId | null;
   }
-  let { avatar, saucer, seed = 0, mark = null }: Props = $props();
+  let { look, saucer, seed = 0, mark = null }: Props = $props();
 
   const uid = $props.id();
-  const a = $derived(safe(avatar));
   const paint = $derived(PAINT_RGB[saucer.paint]);
-  const skin = $derived(SKIN_RGB[a.skin]);
+  const skin = $derived(palette(look).skin);
   const dome = $derived(saucer.dome === "open" ? null : DOME_RGB[saucer.dome]);
   const rainbow = $derived(saucer.lights === "rainbow");
   const glowColor = $derived(saucer.lights === "rainbow" ? "#c084fc" : LIGHT_RGB[saucer.lights]);
@@ -198,9 +197,9 @@
       <g bind:this={rider}>
         <g transform="translate(31 {riderTop})">
           {#if mark}
-            <foreignObject width="58" height="58" overflow="visible"><StageMark avatar={a} size={58} {seed} {mark} ground="var(--surface)" bare /></foreignObject>
+            <foreignObject width="58" height="58" overflow="visible"><StageMark {look} size={58} {seed} {mark} ground="var(--surface)" bare /></foreignObject>
           {:else}
-            <Avatar avatar={a} size={58} {seed} bare />
+            <Avatar {look} size={58} {seed} bare />
           {/if}
         </g>
         {#each [44, 76] as x, i (x)}

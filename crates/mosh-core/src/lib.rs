@@ -2,11 +2,13 @@
 #![forbid(unsafe_code)]
 
 pub mod avatar;
+pub mod busy;
 pub mod chatter;
 pub mod controls;
 pub mod handoff;
 pub mod ids;
 pub mod invite;
+pub mod look;
 pub mod looks;
 pub mod love;
 pub mod mark;
@@ -17,5 +19,6 @@ pub mod progress;
 pub mod remote;
 pub mod room;
 pub mod saucer;
+pub mod shot;
 pub mod temper;
 pub mod wire;

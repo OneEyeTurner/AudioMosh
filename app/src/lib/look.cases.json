@@ -1,0 +1,79 @@
+{
+  "about": "The alien's look as bytes, one per slot in this order. mosh_core::look and look.ts must both pass every case. A shape byte is the option's index. A color byte is hue * 8 + tone (0 to 191), a grey (192 to 199), or a classic (200 plus its index). A byte that names no option keeps the base's byte; base is Look::from_old(avatar).",
+  "maxBytes": 64,
+  "slots": [
+    { "key": "head", "kind": "shape", "count": 14 },
+    { "key": "eyes", "kind": "shape", "count": 6 },
+    { "key": "look", "kind": "shape", "count": 12 },
+    { "key": "mouth", "kind": "shape", "count": 14 },
+    { "key": "top", "kind": "shape", "count": 14 },
+    { "key": "extra", "kind": "shape", "count": 10 },
+    { "key": "pattern", "kind": "shape", "count": 8 },
+    { "key": "hat", "kind": "shape", "count": 12 },
+    { "key": "glasses", "kind": "shape", "count": 9 },
+    { "key": "neck", "kind": "shape", "count": 6 },
+    { "key": "sky", "kind": "shape", "count": 5 },
+    { "key": "skin", "kind": "color", "classics": 12 },
+    { "key": "backdrop", "kind": "color", "classics": 10 },
+    { "key": "eyeColor", "kind": "color", "classics": 1 },
+    { "key": "topColor", "kind": "color", "classics": 1 },
+    { "key": "patternColor", "kind": "color", "classics": 1 },
+    { "key": "hatColor", "kind": "color", "classics": 1 },
+    { "key": "glassesColor", "kind": "color", "classics": 1 },
+    { "key": "neckColor", "kind": "color", "classics": 1 }
+  ],
+  "fromOld": [
+    {
+      "avatar": { "head": "round", "eyes": "two", "look": "googly", "mouth": "smile", "top": "antennae", "extra": "plain", "skin": "lime", "backdrop": "night" },
+      "want": [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200, 200, 200]
+    },
+    {
+      "avatar": { "head": "square", "eyes": "four", "look": "spiral", "mouth": "zigzag", "top": "fins", "extra": "blush", "skin": "silver", "backdrop": "sand" },
+      "want": [5, 3, 4, 5, 5, 4, 0, 0, 0, 0, 0, 211, 209, 200, 200, 200, 200, 200, 200]
+    }
+  ],
+  "parse": [
+    {
+      "why": "nothing sent: the member's own alien",
+      "avatar": { "head": "square", "eyes": "four", "look": "spiral", "mouth": "zigzag", "top": "fins", "extra": "blush", "skin": "silver", "backdrop": "sand" },
+      "bytes": [],
+      "want": [5, 3, 4, 5, 5, 4, 0, 0, 0, 0, 0, 211, 209, 200, 200, 200, 200, 200, 200]
+    },
+    {
+      "why": "every byte names an option",
+      "avatar": { "head": "round", "eyes": "two", "look": "googly", "mouth": "smile", "top": "antennae", "extra": "plain", "skin": "lime", "backdrop": "night" },
+      "bytes": [13, 5, 11, 13, 13, 9, 7, 11, 8, 5, 4, 191, 0, 192, 199, 104, 57, 3, 200],
+      "want": [13, 5, 11, 13, 13, 9, 7, 11, 8, 5, 4, 191, 0, 192, 199, 104, 57, 3, 200]
+    },
+    {
+      "why": "a shape past its options keeps the avatar's",
+      "avatar": { "head": "bulb", "eyes": "three", "look": "sleepy", "mouth": "ooh", "top": "antenna", "extra": "horn", "skin": "lemon", "backdrop": "rose" },
+      "bytes": [14, 6, 12, 14, 14, 10, 8, 12, 9, 6, 5],
+      "want": [3, 2, 2, 2, 2, 3, 0, 0, 0, 0, 0, 210, 207, 200, 200, 200, 200, 200, 200]
+    },
+    {
+      "why": "a classic past the part's own classics, or a byte past every kind, keeps the base",
+      "avatar": { "head": "round", "eyes": "two", "look": "googly", "mouth": "smile", "top": "antennae", "extra": "plain", "skin": "coral", "backdrop": "ice" },
+      "bytes": [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 212, 210, 201, 255, 232, 211, 200, 199],
+      "want": [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 208, 208, 200, 200, 200, 200, 200, 199]
+    },
+    {
+      "why": "a short look keeps the base for the rest",
+      "avatar": { "head": "egg", "eyes": "one", "look": "dot", "mouth": "grin", "top": "bare", "extra": "spots", "skin": "mint", "backdrop": "deep" },
+      "bytes": [9, 4],
+      "want": [9, 4, 0, 1, 0, 1, 0, 0, 0, 0, 0, 201, 202, 200, 200, 200, 200, 200, 200]
+    },
+    {
+      "why": "bytes past the 19 known slots are ignored",
+      "avatar": { "head": "round", "eyes": "two", "look": "googly", "mouth": "smile", "top": "antennae", "extra": "plain", "skin": "lime", "backdrop": "night" },
+      "bytes": [7, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200, 200, 200, 3, 3, 3, 255, 0],
+      "want": [7, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200, 200, 200]
+    },
+    {
+      "why": "more than maxBytes is refused",
+      "avatar": { "head": "round", "eyes": "two", "look": "googly", "mouth": "smile", "top": "antennae", "extra": "plain", "skin": "lime", "backdrop": "night" },
+      "bytes": [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200, 200, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "want": null
+    }
+  ]
+}

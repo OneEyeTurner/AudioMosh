@@ -1,19 +1,16 @@
 <script lang="ts">
-  import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
   import { liveInvites } from "./invites";
-  import { MODE_LABEL } from "./util";
+  import { pop } from "./popovers.svelte";
   import Wordmark from "./Wordmark.svelte";
   import Icon from "./Icon.svelte";
   import SettingsButton from "./SettingsButton.svelte";
+  import ModeControl from "./ModeControl.svelte";
+  import AudioBar from "./AudioBar.svelte";
+  import CrewButton from "./CrewButton.svelte";
 
-  const MODES = (Object.keys(MODE_LABEL) as ModeKind[]).map((kind) => ({ kind, label: MODE_LABEL[kind] }));
-  const mode = $derived(store.view?.mode.kind);
   const isHost = $derived(store.view?.me === store.view?.host);
   let confirmLeave = $state(false);
-  let menu = $state(false);
-  let menuBox = $state<HTMLElement>();
-  let menuButton = $state<HTMLButtonElement>();
   // An expiry passes without a gate event, so the warning looks at the clock too.
   let now = $state(Date.now());
   $effect(() => {
@@ -27,10 +24,14 @@
     void warns;
     store.cardsMoved();
   });
-  function closeMenu(focusButton: boolean) {
-    menu = false;
-    if (focusButton) menuButton?.focus();
-  }
+  // Below 720 px the audio bar takes a row of its own at the end, so Tab follows the eye.
+  const narrowQuery = matchMedia("(max-width: 719px)");
+  let narrow = $state(narrowQuery.matches);
+  $effect(() => {
+    const on = () => (narrow = narrowQuery.matches);
+    narrowQuery.addEventListener("change", on);
+    return () => narrowQuery.removeEventListener("change", on);
+  });
   // A host with someone to take over chooses between handing the room on and ending it.
   function leave() {
     if (store.continuesWith === null) void store.leave();
@@ -38,56 +39,28 @@
   }
 </script>
 
-<svelte:window
-  onclick={(e) => { if (menu && menuBox && !menuBox.contains(e.target as Node)) menu = false; }}
-  onkeydown={(e) => { if (menu && e.key === "Escape") closeMenu(true); }}
-/>
+<svelte:window onclick={pop.onclick} onkeydown={pop.onkeydown} />
 
-<header class="header">
-  <div class="group">
+<header class="header" onfocusout={pop.onfocusout}>
   <Wordmark />
-  <div class="seg" role="group" aria-label="Room mode" aria-describedby={isHost ? undefined : "mode-why"}>
-    {#each MODES as m (m.kind)}
-      <button data-testid={`mode-${m.kind}`} aria-pressed={mode === m.kind} disabled={!isHost} onclick={() => void store.setMode(m.kind)}>{m.label}</button>
-    {/each}
-  </div>
-  {#if !isHost}<span class="muted" id="mode-why" data-testid="mode-why">The host sets the mode</span>{/if}
+  <ModeControl />
   {#if store.reconnecting}<span class="chip" role="status" data-testid="reconnecting">Reconnecting…</span>{/if}
-  {#if mode === "roundRobin" && isHost}
-    <label class="turn">
-      <span class="muted">Turn</span>
-      <input
-        class="input num"
-        type="number"
-        min="10"
-        max="3600"
-        step="1"
-        data-testid="turn-input"
-        aria-label="Turn length in seconds"
-        bind:value={store.turnSec}
-        onfocus={() => (store.editingTurn = true)}
-        onblur={() => (store.editingTurn = false)}
-        onchange={(e) => store.commitTurn(e.currentTarget.valueAsNumber)}
-      />
-      <span class="muted">s</span>
-    </label>
-  {/if}
-  </div>
-  <div class="group right">
+  {#if !narrow}<AudioBar />{/if}
+  <CrewButton />
   {#if isHost}
-  <div class="invite" bind:this={menuBox}>
-    <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" />Copy invite link</button>
-    <button class="btn btn-icon" data-testid="invite-menu" aria-expanded={menu} aria-controls="invite-menu-list" aria-label="More invite options" bind:this={menuButton} onclick={() => (menu = !menu)}><Icon name="chevron" /></button>
-    {#if menu}
-      <div class="menu card" id="invite-menu-list" data-testid="invite-menu-list">
-        <button data-testid="invite-new" onclick={() => { closeMenu(true); void store.copyInvite(true); }}>New link</button>
-        <button data-testid="invite-panel-open" onclick={() => { closeMenu(false); store.invitePanel = true; }}>Invite links and settings</button>
-      </div>
-    {/if}
-    {#if openLinks > 0}<span class="chip warn" data-testid="open-links" title="Anyone with one of these links can join without asking">{openLinks === 1 ? "1 link lets anyone in" : `${openLinks} links let anyone in`}</span>{/if}
-  </div>
+    <div class="invite" use:pop.box={"invite"}>
+      <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" /><span class="wide">Copy invite link</span></button>
+      <button class="btn btn-icon" data-pop data-testid="invite-menu" data-opens="invite" aria-expanded={pop.open === "invite"} aria-controls="invite-menu-list" aria-label="More invite options" onclick={() => pop.toggle("invite")}><Icon name="chevron" /></button>
+      {#if pop.open === "invite"}
+        <div class="menu card" id="invite-menu-list" data-testid="invite-menu-list">
+          <button data-testid="invite-new" onclick={() => { pop.close(true); void store.copyInvite(true); }}>New link</button>
+          <button data-testid="invite-panel-open" onclick={() => { pop.close(); store.invitePanel = true; }}>Invite links and settings</button>
+        </div>
+      {/if}
+      {#if openLinks > 0}<span class="chip warn" data-testid="open-links" title="Anyone with one of these links can join without asking">{openLinks === 1 ? "1 link lets anyone in" : `${openLinks} links let anyone in`}</span>{/if}
+    </div>
   {/if}
-  <label class="out">
+  <label class="out" title={`Output device: ${store.output ?? "System default"}`}>
     <Icon name="speaker" />
     <span class="sr-only">Output device</span>
     <select class="input" data-testid="output-select" value={store.output ?? ""} onchange={(e) => void store.chooseOutput(e.currentTarget.value || null)}>
@@ -95,9 +68,9 @@
       {#each store.outputDevices as d (d)}<option value={d}>{d}</option>{/each}
     </select>
   </label>
-  <button class="btn btn-danger" data-testid="leave-button" aria-expanded={store.continuesWith === null ? undefined : confirmLeave} disabled={store.leaving} onclick={leave}><Icon name="leave" />{store.leaving ? "Leaving…" : "Leave"}</button>
+  <button class="btn btn-danger" data-testid="leave-button" aria-expanded={store.continuesWith === null ? undefined : confirmLeave} disabled={store.leaving} onclick={leave}><Icon name="leave" /><span class="wide">{store.leaving ? "Leaving…" : "Leave"}</span></button>
   <SettingsButton />
-  </div>
+  {#if narrow}<AudioBar />{/if}
   {#if confirmLeave && store.continuesWith !== null}
     <div class="confirm" role="group" aria-label="Leave the room" data-testid="leave-confirm">
       <span>The room continues with <bdi>{store.continuesWith}</bdi>.</span>
@@ -110,22 +83,23 @@
 
 <style>
   .header {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px;
+    position: relative; z-index: 40; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 14px;
     background: var(--bar); border-bottom: 1px solid transparent;
   }
-  .group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-  .right { margin-left: auto; }
-  .turn { display: inline-flex; align-items: center; gap: 6px; }
-  .turn input { width: 72px; min-height: 32px; }
-  .invite { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+  .invite { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none; }
   .menu {
-    position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: flex; flex-direction: column;
+    position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; display: flex; flex-direction: column;
     min-width: 220px; padding: 4px; box-shadow: var(--shadow);
   }
   .menu button { text-align: left; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); }
   .menu button:hover, .menu button:focus-visible { background: var(--surface-2); }
   .warn { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
-  .out { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-  .out select { width: 150px; min-height: 34px; }
+  .out { position: relative; display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; color: var(--muted); border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-2); }
+  .out:hover { border-color: var(--muted); }
+  .out:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .out select { position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
   .confirm { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; }
+  @media (max-width: 999px) {
+    .wide { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  }
 </style>

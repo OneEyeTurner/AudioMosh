@@ -1,10 +1,11 @@
 // N: on-stage marks. The app picks Party hat in Settings, Profile, the way the keyboard does: the
 // focus on the checked card, then each next card focused and checked in turn, which is what an
 // arrow key does in a radio group (a script cannot send a trusted key). Then it hosts. A
-// `mosh join --mark moon` guest shares a tone and the app puts it on stage: "In the room" and the
-// stage card's owner line draw the moon around the guest's alien, and the beat loop runs. With
-// Motion set to Reduced the mark holds its still pose and runs nothing. Last, a 0.4.0 guest, the
-// last stable release's `mosh`, joins and takes the stage: it stays and wears the ring.
+// `mosh join --mark moon` guest shares a tone and the app puts it on stage: its row in Ready to play
+// and the stage card's owner line draw the moon around the guest's alien, and the beat loop runs.
+// Everyone here, a popover that opens one at a time, draws it too, and nothing on the app's own
+// alien. With Motion set to Reduced the mark holds its still pose and runs nothing. Last, a 0.4.0
+// guest, the last stable release's `mosh`, joins and takes the stage: it stays and wears the ring.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   // Every error the page throws, from the start: an effect that loops without end throws here, and
@@ -24,7 +25,6 @@
       return r.stage ? r.stage.member + ":" + r.stage.source : "none";
     };
     const saved = async () => (await invoke("get_settings")).settings;
-    // The animations running inside an element, CSS ones included.
     const running = (el) => document.getAnimations().filter((a) => a.playState === "running" && el.contains(a.effect?.target)).length;
 
     // 1. Settings, Profile: from the checked card to Party hat, one card at a time.
@@ -45,8 +45,13 @@
     for (let i = 0; i < 30 && q("mark-said")?.textContent !== "Saved: Party hat."; i++) await sleep(100);
     const picked = radios.find((r) => r.checked);
     picked.closest("label").scrollIntoView({ block: "center" });
+    const dialog = q("settings");
+    const frame = dialog.getBoundingClientRect();
+    const inFrame = (el) => { const b = el.getBoundingClientRect(); return b.top >= frame.top && b.bottom <= frame.bottom && b.left >= frame.left && b.right <= frame.right; };
+    const framed = [q("settings-close"), document.getElementById("settings-title"), document.getElementById("settings-heading")].every(inFrame);
     await report("PICKER first=" + first.value + " cards=" + radios.length + " checked=" + picked.value + " focus=" + document.activeElement?.dataset.testid +
-      " said=" + q("mark-said")?.textContent + " saved=" + s.stageMark + " described=" + document.getElementById(picked.getAttribute("aria-describedby"))?.textContent.length + " errors=" + thrown());
+      " said=" + q("mark-said")?.textContent + " saved=" + s.stageMark + " described=" + document.getElementById(picked.getAttribute("aria-describedby"))?.textContent.length +
+      " framed=" + framed + " dialogScroll=" + dialog.scrollTop + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots n-picker
     await click("settings-close");
 
@@ -59,7 +64,10 @@
     await click("stage-1-0");
     for (let i = 0; i < 100 && (await stageOf()) !== "1:0"; i++) await sleep(100);
     for (let i = 0; i < 100 && q("stage-card")?.dataset.state !== "playing"; i++) await sleep(100);
-    const rowMark = (m) => q(`member-${m}`)?.querySelector('[data-testid="stage-mark"]');
+    // A member's first row in Ready to play, which shows with every popover closed, and its card in
+    // Everyone here, which shows only while that popover is open.
+    const rowMark = (m) => q(`source-${m}-0`)?.querySelector('[data-testid="stage-mark"]');
+    const cardMark = (m) => q(`member-${m}`)?.querySelector('[data-testid="stage-mark"]');
     const ownerMark = () => q("stage-owner")?.querySelector('[data-testid="stage-mark"]');
     // How far the moon sits from the alien's centre, in alien widths: about 0.5 on its orbit, 0 when
     // its place never reached the page and it covers the alien's face.
@@ -80,9 +88,19 @@
     await report("ROOM stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " row=" + moon?.dataset.mark + " owner=" + ownerMark()?.dataset.mark +
       " layers=" + moon?.querySelectorAll("svg.layer").length + " moons=" + moon?.querySelectorAll('svg.layer g[data-css*="--mk-mc"]').length + " orbit=" + orbit(moon) +
       " hidden=" + [...(moon?.querySelectorAll("svg.layer") ?? [])].every((l) => l.getAttribute("aria-hidden") === "true") +
-      " still=" + (moon?.dataset.still !== undefined) + " loop=" + (sp1 !== "" && sp1 !== sp2) + " me=" + (rowMark(0) ? rowMark(0).dataset.mark : "none"));
+      " still=" + (moon?.dataset.still !== undefined) + " loop=" + (sp1 !== "" && sp1 !== sp2) + " crew=" + q("crew-button")?.getAttribute("aria-expanded") +
+      " crewMarks=" + (q("crew-button")?.querySelectorAll('[data-testid="stage-mark"]').length ?? -1));
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots n-room
+
+    // Everyone here: the guest's card wears the moon, the app's own alien, off stage, nothing.
+    await openIn("crew-button", "member-1");
+    for (let i = 0; i < 50 && cardMark(1)?.dataset.mark !== "moon"; i++) await sleep(100);
+    const card = cardMark(1);
+    await report("CREW row=" + card?.dataset.mark + " orbit=" + orbit(card) + " still=" + (card?.dataset.still !== undefined) + " me=" + (cardMark(0) ? cardMark(0).dataset.mark : "none") +
+      " owner=" + ownerMark()?.dataset.mark);
+    await sleep(2500); // verify.sh screenshots n-crew
+    await closeIn("crew-button");
 
     // 3. Motion: Reduced. The mark holds its still pose and runs no animation.
     await click("settings-button");
@@ -113,7 +131,9 @@
     for (let i = 0; i < 100 && rowMark(2)?.dataset.mark !== "ring"; i++) await sleep(100);
     await sleep(3000);
     const ring = rowMark(2);
-    await report("OLD stage=" + (await stageOf()) + " here=" + !!q("member-2") + " row=" + ring?.dataset.mark + " owner=" + ownerMark()?.dataset.mark +
+    const here = !!(await openIn("crew-button", "member-2").catch(() => null));
+    await closeIn("crew-button");
+    await report("OLD stage=" + (await stageOf()) + " here=" + here + " row=" + ring?.dataset.mark + " owner=" + ownerMark()?.dataset.mark +
       " moon=" + (rowMark(1) ? rowMark(1).dataset.mark : "none") + " still=" + (ring?.dataset.still !== undefined) + " errors=" + thrown());
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
     await sleep(2500); // verify.sh screenshots n-old

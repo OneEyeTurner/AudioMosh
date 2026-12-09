@@ -9,7 +9,10 @@ import {
   clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk,
 } from "./bubbles.ts";
-import { DEFAULT_AVATAR as ALIEN } from "./avatar.ts";
+import { DEFAULT_AVATAR } from "./avatar.ts";
+import { fromOld } from "./look.ts";
+
+const ALIEN = fromOld(DEFAULT_AVATAR);
 
 const RUST = readFileSync(new URL("../../../crates/mosh-core/src/chatter.rs", import.meta.url), "utf8");
 const rustConst = (name) => Number(RUST.match(new RegExp(`pub const ${name}: \\w+ = ([0-9_]+);`))[1].replaceAll("_", ""));
@@ -166,7 +169,7 @@ test("a screen reader hears typed words always and the rest a little at a time",
 
 test("the chat history keeps the last 50 lines, a reaction as its emoji and name", () => {
   const w = lineOf(words(1, 2, "hello"), "ann", ALIEN, 1000);
-  assert.deepEqual(w, { from: 2, name: "ann", avatar: ALIEN, text: "hello", at: 1000, auto: false });
+  assert.deepEqual(w, { from: 2, name: "ann", look: ALIEN, text: "hello", at: 1000, auto: false });
   assert.equal(lineOf(react(1, 2, "headbang"), "ann", ALIEN, 5).text, "\u{1F918} Headbang");
   assert.equal(lineOf(quip(1, 2, "New song!"), "ann", ALIEN, 5).auto, true);
   let log = [];

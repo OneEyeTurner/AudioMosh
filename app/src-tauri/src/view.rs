@@ -3,9 +3,10 @@
 //! Every string here came from a peer. The UI draws each one isolated.
 
 use mosh_core::avatar::Avatar;
-use mosh_core::controls::{Role, StageKind, stage_controls};
-use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-use mosh_core::looks::Looks;
+use mosh_core::controls::{Role, StageControls, StageKind, stage_controls};
+use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
+use mosh_core::look::Look;
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::mark::StageMark;
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
@@ -15,6 +16,7 @@ use mosh_core::saucer::Saucer;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_core::wire::Version;
 use mosh_engine::LooksTable;
+use mosh_engine::TransferError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +38,7 @@ impl From<KeyView> for StreamKey {
     fn from(k: KeyView) -> Self {
         Self {
             member: MemberIdx(k.member),
-            source: mosh_core::ids::SourceId(k.source),
+            source: SourceId(k.source),
         }
     }
 }
@@ -70,6 +72,9 @@ pub struct MemberView {
     pub away: bool,
     /// The member's alien, as named options. The UI draws it from these alone.
     pub avatar: Avatar,
+    /// The member's look as its 19 bytes: its looks' alien over `avatar`, or `avatar`'s own look
+    /// from a member that sends none.
+    pub look: Look,
     /// The song on stage is one of this member's favorites.
     pub loves_current: bool,
     /// The member's five traits as it shares them, or `None` from a member that shares none (a
@@ -83,6 +88,9 @@ pub struct MemberView {
     /// The saucer the member's alien flies, always whole: its looks' parts, and its alien's own
     /// for each part the looks leave out, or all of them for a member the table does not list.
     pub saucer: Saucer,
+    /// How the member's laser looks, the default for one that set none. A byte past the app's
+    /// options draws as the first.
+    pub laser: Laser,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -96,6 +104,7 @@ pub enum ModeView {
     Elected,
     RoundRobin { turn_ms: u64 },
     Queue,
+    Multi,
 }
 
 /// Whether a queue entry plays again: `{"kind":"off"}`, `{"kind":"times","more":2}` or
@@ -296,6 +305,22 @@ pub struct NowPlayingView {
     pub can: CanView,
 }
 
+/// One seat on stage: its stream as the stage card draws it, and its shared level.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatView {
+    #[serde(flatten)]
+    pub playing: NowPlayingView,
+    /// The seat's level in percent, 0 to 100, as everyone hears it. Always 100 outside Multi.
+    pub level: u8,
+    /// The host, when it set the level of another member's seat.
+    pub set_by: Option<u8>,
+    /// The viewer may set the seat's level: its member or the host, in Multi.
+    pub can_level: bool,
+    /// The viewer may take the seat off stage: the same members.
+    pub can_leave: bool,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomView {
@@ -309,10 +334,14 @@ pub struct RoomView {
     pub term: u64,
     pub epoch: u64,
     pub mode: ModeView,
+    /// The first seat. Outside Multi it is the one stream on stage.
     pub stage: Option<KeyView>,
     pub members: Vec<MemberView>,
     pub queue: Vec<QueueView>,
+    /// The first seat's stream, for the parts of the page that show one stage.
     pub now_playing: Option<NowPlayingView>,
+    /// Every seat on stage, in the order they took them. Empty when nothing is on stage.
+    pub seats: Vec<SeatView>,
     /// When the stage plays my queued download: its link's id (`favorites::link_id`), so the
     /// stage card's heart tells two links with one title apart. Never the link itself.
     pub stage_link: Option<String>,
@@ -334,8 +363,7 @@ fn kind_view(k: SourceKind) -> KindView {
     }
 }
 
-fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
-    let c = stage_controls(s, me)?;
+fn playing_view(s: &RoomState, c: &StageControls) -> Option<NowPlayingView> {
     let source = s.members.get(&c.key.member)?.sources.get(&c.key.source)?;
     let entry = c.entry.and_then(|id| s.queue.iter().find(|e| e.id == id));
     Some(NowPlayingView {
@@ -369,14 +397,31 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
     })
 }
 
-/// The room as the UI shows it. `looks` is the host's table of each member's temperament, tint
-/// and stage mark, and `host_speaks` is `Room::host_speaks`.
+fn seats(s: &RoomState, me: MemberIdx) -> Vec<SeatView> {
+    stage_controls(s, me)
+        .iter()
+        .filter_map(|c| {
+            let seat = s.seat(c.key)?;
+            Some(SeatView {
+                playing: playing_view(s, c)?,
+                level: seat.level,
+                set_by: seat.set_by.map(|m| m.0),
+                can_level: c.leave,
+                can_leave: c.leave,
+            })
+        })
+        .collect()
+}
+
+/// The room as the UI shows it. `looks` is the host's table of each member's look, temperament,
+/// tint, laser and stage mark, and `host_speaks` is `Room::host_speaks`.
 pub fn room_view(
     s: &RoomState,
     me: MemberIdx,
     looks: &LooksTable,
     host_speaks: Version,
 ) -> RoomView {
+    let seats = seats(s, me);
     RoomView {
         me: me.0,
         host: s.host.0,
@@ -389,8 +434,9 @@ pub fn room_view(
             Mode::Elected => ModeView::Elected,
             Mode::RoundRobin { turn_ms, .. } => ModeView::RoundRobin { turn_ms },
             Mode::Queue => ModeView::Queue,
+            Mode::Multi => ModeView::Multi,
         },
-        stage: s.stage.map(Into::into),
+        stage: s.first_seat().map(Into::into),
         members: s
             .members
             .iter()
@@ -410,6 +456,7 @@ pub fn room_view(
                 vote: m.vote.map(Into::into),
                 away: m.is_away(),
                 avatar: m.avatar,
+                look: mosh_core::looks::alien(looks.get(idx), m.avatar),
                 loves_current: m.loves_current,
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
@@ -418,6 +465,7 @@ pub fn room_view(
                     .get(idx)
                     .map(|l| l.saucer(&m.avatar))
                     .unwrap_or_else(|| Saucer::from_alien(&m.avatar)),
+                laser: looks.get(idx).map(Looks::laser).unwrap_or_default(),
             })
             .collect(),
         queue: s
@@ -433,12 +481,16 @@ pub fn room_view(
                 keep_key: None,
             })
             .collect(),
-        now_playing: now_playing(s, me),
+        now_playing: seats.first().map(|seat| seat.playing.clone()),
+        seats,
         stage_link: None,
         host_speaks: host_speaks.number(),
     }
 }
 
+/// The mode a host starts its rooms in, as `settings.json` keeps it. Persisted formats only add
+/// fields, so it never gains Multi: a 0.4.0 build could not read that value. [`RoomMode`] names
+/// the modes a host can switch to.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ModeName {
@@ -448,13 +500,25 @@ pub enum ModeName {
     Queue,
 }
 
-impl ModeName {
+/// A mode the UI asks the host to switch to: `setMode`'s `mode`.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RoomMode {
+    Open,
+    Elected,
+    RoundRobin,
+    Queue,
+    Multi,
+}
+
+impl RoomMode {
     pub fn kind(self, turn_ms: Option<u64>) -> Result<ModeKind, String> {
         Ok(match self {
-            ModeName::Open => ModeKind::Open,
-            ModeName::Elected => ModeKind::Elected,
-            ModeName::Queue => ModeKind::Queue,
-            ModeName::RoundRobin => {
+            RoomMode::Open => ModeKind::Open,
+            RoomMode::Elected => ModeKind::Elected,
+            RoomMode::Queue => ModeKind::Queue,
+            RoomMode::Multi => ModeKind::Multi,
+            RoomMode::RoundRobin => {
                 let ms = turn_ms.ok_or("round robin needs a turn length")?;
                 let range = mosh_core::wire::MIN_TURN_MS..=mosh_core::wire::MAX_TURN_MS;
                 if !range.contains(&ms) {
@@ -469,6 +533,9 @@ impl ModeName {
 /// The host's refusal in words for the UI. Most of `Reject`'s own messages read well already.
 pub fn reject_text(r: &Reject) -> String {
     match r {
+        Reject::UnknownStream(k) if k.source == SourceId::QUEUE => {
+            "That queue could not start.".into()
+        }
         Reject::UnknownStream(_) => "That stream is no longer shared.".into(),
         Reject::UnknownQueueEntry(_) => "That queue entry is gone.".into(),
         r => {
@@ -480,10 +547,50 @@ pub fn reject_text(r: &Reject) -> String {
     }
 }
 
+/// Why the room did not go to a member, in words for the UI. `name` is the member's name before
+/// the call. `away` says, after the call, whether the member is away, or is `None` once it left.
+pub fn transfer_text(e: &TransferError, name: Option<&str>, away: Option<bool>) -> String {
+    let who = name.map_or_else(
+        || "That member".to_owned(),
+        |n| format!("\u{2068}{n}\u{2069}"),
+    );
+    match (e, away) {
+        (TransferError::Refused(Reject::BadHeir), None) => "That member has left the room.".into(),
+        (TransferError::Refused(Reject::BadHeir), Some(true)) => {
+            format!("{who} is not connected right now. Try again when they are back.")
+        }
+        (TransferError::Refused(r), _) => reject_text(r),
+        (TransferError::NotTaken, _) => {
+            format!("{who} did not take the room. You are still the host.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mosh_core::ids::{PeerAddr, SourceId};
+
+    #[test]
+    fn a_transfer_says_why_the_member_did_not_get_the_room() {
+        let bad = TransferError::Refused(Reject::BadHeir);
+        assert_eq!(
+            transfer_text(&bad, None, None),
+            "That member has left the room."
+        );
+        assert_eq!(
+            transfer_text(&bad, Some("Bo"), Some(true)),
+            "\u{2068}Bo\u{2069} is not connected right now. Try again when they are back."
+        );
+        assert_eq!(
+            transfer_text(&TransferError::NotTaken, Some("Bo"), None),
+            "\u{2068}Bo\u{2069} did not take the room. You are still the host."
+        );
+        assert_eq!(
+            transfer_text(&TransferError::NotTaken, None, Some(true)),
+            "That member did not take the room. You are still the host."
+        );
+    }
+    use mosh_core::ids::PeerAddr;
     use mosh_core::room::{Effects, Intent, Repeat, SourceInfo, apply, join};
 
     #[test]
@@ -505,6 +612,7 @@ mod tests {
             None,
             Temperament::default(),
             Tint::default(),
+            Laser::default(),
         );
         let looks: LooksTable = [
             (ids[0], hat),
@@ -563,12 +671,18 @@ mod tests {
         let looks: LooksTable = [
             (
                 ids[0],
-                Looks::new(StageMark::Ring, Some(picked), temper.0, temper.1),
+                Looks::new(
+                    StageMark::Ring,
+                    Some(picked),
+                    temper.0,
+                    temper.1,
+                    Laser::default(),
+                ),
             ),
             (ids[1], Looks::from_bytes(part).unwrap()),
             (
                 ids[2],
-                Looks::new(StageMark::Ring, None, temper.0, temper.1),
+                Looks::new(StageMark::Ring, None, temper.0, temper.1, Laser::default()),
             ),
         ]
         .into();
@@ -763,7 +877,7 @@ mod tests {
             member: guest,
             source: SourceId(0),
         });
-        assert_eq!((s.stage, s.fallback), (share, share));
+        assert_eq!((s.first_seat(), s.fallback), (share, share));
         let queued = Intent::Enqueue {
             title: "song".into(),
             duration_ms: Some(1_000),
@@ -776,7 +890,7 @@ mod tests {
         };
         let id = s.queue[0].id;
         apply(&mut s, host, Intent::SetEffects { id, effects }, 0).unwrap();
-        assert_eq!(s.stage, share, "the share keeps the stage");
+        assert_eq!(s.first_seat(), share, "the share keeps the stage");
         for me in [host, guest] {
             let np = room_view(&s, me, &LooksTable::new(), Version::NEWEST)
                 .now_playing
@@ -1000,10 +1114,16 @@ mod tests {
     fn a_refusal_reads_as_a_sentence() {
         let key = StreamKey {
             member: MemberIdx(1),
-            source: mosh_core::ids::SourceId(0),
+            source: SourceId(0),
         };
         let gone = reject_text(&Reject::UnknownStream(key));
         assert_eq!(gone, "That stream is no longer shared.");
+        let queue = StreamKey {
+            source: SourceId::QUEUE,
+            ..key
+        };
+        let late = reject_text(&Reject::UnknownStream(queue));
+        assert_eq!(late, "That queue could not start.");
         assert_eq!(
             reject_text(&Reject::WrongMode),
             "Not allowed in the current mode."
@@ -1024,14 +1144,132 @@ mod tests {
     }
 
     #[test]
+    fn each_member_wears_the_alien_its_looks_carry_or_else_its_avatar() {
+        use mosh_core::avatar::{Avatar, Skin};
+        use mosh_core::temper::{Temperament, Tint};
+        let mut s = RoomState::default();
+        let wears = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
+        let no_alien = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
+        let no_looks = join(&mut s, PeerId([3; 32]), "c".into(), PeerAddr::default()).unwrap();
+        for m in [no_alien, no_looks] {
+            s.members.get_mut(&m).unwrap().avatar.skin = Skin::Orchid;
+        }
+        let mut bytes = Look::from_old(Avatar::default()).bytes();
+        bytes[0] = 9;
+        bytes[11] = 109;
+        let worn = Look::strict(&bytes).unwrap();
+        let plain = Looks::new(
+            StageMark::default(),
+            None,
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
+        let table = LooksTable::from([(wears, plain.clone().with_alien(&worn)), (no_alien, plain)]);
+        let v = room_view(&s, wears, &table, Version::NEWEST);
+        let look = |i: MemberIdx| v.members.iter().find(|m| m.idx == i.0).unwrap().look;
+        assert_eq!(look(wears), worn);
+        for m in [no_alien, no_looks] {
+            assert_eq!(look(m), Look::from_old(s.members[&m].avatar));
+        }
+        assert_ne!(look(no_alien), Look::from_old(Avatar::default()));
+    }
+
+    #[test]
     fn a_round_robin_turn_is_checked() {
-        assert!(ModeName::RoundRobin.kind(None).is_err());
-        assert!(ModeName::RoundRobin.kind(Some(9_999)).is_err());
-        assert!(ModeName::RoundRobin.kind(Some(3_600_001)).is_err());
+        assert!(RoomMode::RoundRobin.kind(None).is_err());
+        assert!(RoomMode::RoundRobin.kind(Some(9_999)).is_err());
+        assert!(RoomMode::RoundRobin.kind(Some(3_600_001)).is_err());
         assert_eq!(
-            ModeName::RoundRobin.kind(Some(60_000)),
+            RoomMode::RoundRobin.kind(Some(60_000)),
             Ok(ModeKind::RoundRobin { turn_ms: 60_000 })
         );
-        assert_eq!(ModeName::Queue.kind(None), Ok(ModeKind::Queue));
+        assert_eq!(RoomMode::Queue.kind(None), Ok(ModeKind::Queue));
+    }
+
+    #[test]
+    fn multi_shows_a_seat_per_stream_with_its_level_and_who_may_set_it() {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([9; 32]), "host".into(), PeerAddr::default()).unwrap();
+        let ada = join(&mut s, PeerId([1; 32]), "ada".into(), PeerAddr::default()).unwrap();
+        let bo = join(&mut s, PeerId([2; 32]), "bo".into(), PeerAddr::default()).unwrap();
+        apply(&mut s, host, Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        let info = SourceInfo {
+            label: "tone".into(),
+            kind: SourceKind::Apps,
+            remote: Default::default(),
+        };
+        for who in [ada, bo] {
+            apply(&mut s, who, Intent::Publish(SourceId(0), info.clone()), 0).unwrap();
+        }
+        let key = |member| StreamKey {
+            member,
+            source: SourceId(0),
+        };
+        apply(
+            &mut s,
+            host,
+            Intent::SetSeatLevel {
+                key: key(bo),
+                level: 40,
+            },
+            0,
+        )
+        .unwrap();
+        let v = room_view(&s, ada, &LooksTable::new(), Version::NEWEST);
+        assert_eq!(v.mode, ModeView::Multi);
+        let seats: Vec<_> = v
+            .seats
+            .iter()
+            .map(|x| (x.playing.key, x.level, x.set_by, x.can_level, x.can_leave))
+            .collect();
+        assert_eq!(
+            seats,
+            vec![
+                (key(ada).into(), 100, None, true, true),
+                (key(bo).into(), 40, Some(host.0), false, false),
+            ]
+        );
+        assert_eq!(v.stage, Some(key(ada).into()), "the first seat");
+        assert_eq!(v.now_playing.as_ref(), Some(&v.seats[0].playing));
+        let host_sees = room_view(&s, host, &LooksTable::new(), Version::NEWEST);
+        assert!(host_sees.seats.iter().all(|x| x.can_level && x.can_leave));
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["seats"][1]["setBy"], host.0);
+        assert_eq!(json["seats"][1]["level"], 40);
+        assert_eq!(json["seats"][1]["canLevel"], false);
+        assert_eq!(
+            json["seats"][1]["kind"], "live",
+            "the stream's fields are flat"
+        );
+        assert!(
+            room_view(
+                &RoomState::default(),
+                host,
+                &LooksTable::new(),
+                Version::NEWEST
+            )
+            .seats
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn outside_multi_the_one_seat_is_full_and_has_no_seat_controls() {
+        let mut s = RoomState::default();
+        let host = join(&mut s, PeerId([9; 32]), "host".into(), PeerAddr::default()).unwrap();
+        let info = SourceInfo {
+            label: "tone".into(),
+            kind: SourceKind::Apps,
+            remote: Default::default(),
+        };
+        apply(&mut s, host, Intent::Publish(SourceId(0), info), 0).unwrap();
+        let v = room_view(&s, host, &LooksTable::new(), Version::NEWEST);
+        assert_eq!(v.seats.len(), 1);
+        let seat = &v.seats[0];
+        assert_eq!(
+            (seat.level, seat.set_by, seat.can_level, seat.can_leave),
+            (100, None, false, false)
+        );
     }
 }

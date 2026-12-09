@@ -29,13 +29,31 @@
     }
     throw new Error(`timeout waiting for a ${kind} toast`);
   }
+  const mineRead = async (read) => {
+    await openIn("audio-toggle", "my-share-0");
+    const seen = read();
+    await closeIn("audio-toggle");
+    return seen;
+  };
+  const crewOpen = () => openIn("crew-button", "alien-1");
+  // The stage visual of a new install, Halo + Ribbons, over `ms` ms: whether it has ink and how many
+  // different pictures it showed. A paused stage rests on one, a playing one never does.
+  async function inkLine(ms = 1000) {
+    const sums = new Set();
+    let drawn = 0;
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(40)) {
+      const i = ink();
+      if (i) { sums.add(i.sum); drawn = Math.max(drawn, i.drawn); }
+    }
+    return `look=${q("stage-card").dataset.look} drawn=${drawn >= 0.01} frames=${sums.size}`;
+  }
   const song = async () =>
-    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} barSong=${text("stage-song") || "none"} mine=${text("my-song-0")} ${text("my-stage-0")}`;
+    `title=${text("stage-label")} artist=${text("stage-artist")} art=${await art()} bar=${!!q("stage-bar")} barSong=${text("stage-song") || "none"} mine=${await mineRead(() => text("my-song-0") + " " + text("my-stage-0"))}`;
   // The stage card, the share's row in the room and "Your audio" while mpv holds its song paused.
   const held = async () =>
     `state=${text("stage-state")} ${await song()} dim=${q("stage-art").classList.contains("art-paused")}` +
     ` row=${q("source-song-0-0")?.querySelector(".song")?.textContent.trim() ?? ""} rowPaused=${!!q("source-paused-0-0")}` +
-    ` minePaused=${!!q("my-paused-0")} bars=${q("stage-eq").classList.contains("on") ? "on" : "idle"}`;
+    ` minePaused=${await mineRead(() => !!q("my-paused-0"))} ${await inkLine()}`;
   // The root's accent, in the page's own words: what `--accent` and the two mood colors compute to,
   // and the contrast of white text on `--accent-strong`, which must be at least 4.5.
   const root = document.documentElement;
@@ -90,9 +108,9 @@
     // Nothing may pause mpv while the journey reads it.
     await click("handoff-off");
     await click("share-submit");
-    const mine = await wait("my-share-0", 10000);
+    const mine = await openIn("audio-toggle", "my-share-0", 10000);
     await report("SHARED state=" + mine.dataset.state);
-    await wait("member-1", 30000);
+    await openIn("crew-button", "member-1", 30000);
     await report("GUEST_JOINED");
     await click("stage-0-0");
     await waitText("stage-label", "Night Drive", 20000);
@@ -115,22 +133,29 @@
       return false;
     })();
     heart.click();
+    await crewOpen();
     for (let i = 0; i < 50 && q("stage-favorite")?.dataset.state !== "on"; i++) await sleep(100);
     const saved = (await invoke("favorites")).favorites.map((f) => `${f.title} · ${f.artist}`).join(",");
     await report(`HEART before=${before} had=${had} after=${q("stage-favorite").dataset.state} pressed=${q("stage-favorite").getAttribute("aria-pressed")} saved=${saved}`);
     await report("CHEER me=" + ((await cheered) ? "cheer" : mood(0)));
     // mosh join loves the song, and the host tells this app, its owner. verify.sh shoots the toast.
     await report("LOVED " + (await waitToast("love", 20000)));
-    for (let i = 0; i < 150 && !(loving(mood(0)) && loving(mood(1))); i++) await sleep(100);
-    await report(`DANCE me=${mood(0)} guest=${mood(1)}`);
+    const both = async () => { await crewOpen(); return `me=${mood(0)} guest=${mood(1)}`; };
+    for (let i = 0; i < 150; i++) {
+      await crewOpen();
+      if (loving(mood(0)) && loving(mood(1))) break;
+      await sleep(100);
+    }
+    await report("DANCE " + (await both()));
     // Long enough for verify.sh's clip to end before the aliens keep still.
     await sleep(5000);
-    await report(`DANCING me=${mood(0)} guest=${mood(1)}`);
+    await report("DANCING " + (await both()));
     // With reduced motion the aliens keep still and a heart badge says it, for verify.sh's shot.
     const motion = root.dataset.motion;
     const badge = (i) => (q(`fan-${i}`) ? getComputedStyle(q(`fan-${i}`)).display : "absent");
     const still = () => getComputedStyle(q("alien-0").querySelector(".body")).animationName;
     root.dataset.motion = "reduce";
+    await crewOpen();
     await sleep(300);
     await report(`BADGE reduce=${badge(0)},${badge(1)} anim=${still()}`);
     // verify.sh shoots it within a second; the rest is margin.
@@ -145,24 +170,57 @@
     await report("SONG2 " + (await song()));
     // Second Wind is not a favorite, so its heart is empty.
     await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
-    // The new song cleared both flags. mosh join loves this one too, so its alien dances again.
-    for (let i = 0; i < 100 && !(mood(0) === "idle" && loving(mood(1))); i++) await sleep(100);
+    // The new song cleared both flags. mosh join loves this one too, so its alien dances again,
+    // and the app's alien, won over by the only other member at the middle Easy to win, bobs.
+    await crewOpen();
+    for (let i = 0; i < 100 && !(mood(0) === "bob" && loving(mood(1))); i++) await sleep(100);
     await report(`FANS2 me=${mood(0)} guest=${mood(1)}`);
     await report("THEME2 " + (await theme(t1.accent)).line);
     // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.
     await waitText("stage-state", "Paused", 30000);
+    // The visual comes to rest in a second or two, and then holds one picture: the card's rest frame.
+    await sleep(3000);
     await report("PAUSED " + (await held()));
     // verify.sh screenshots the paused song and plays mpv again: the same song goes live.
     await waitText("stage-state", "Playing", 30000);
-    await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0"));
-    // Settings lists the favorite, for verify.sh's screenshot.
+    await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0") + " " + (await inkLine()));
+    // The stage card's Favorites button opens the manager, with Night Drive and the cover saved
+    // from its art. verify.sh screenshots it, then the manager removes the song and undoes that.
+    const key = (k, mods = {}) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods }));
+    const rowLine = () => {
+      const rows = [...document.querySelectorAll("[data-testid='favorites-row']")];
+      const img = rows[0]?.querySelector("[data-testid='favorite-cover']");
+      return `rows=${rows.length} title=${rows[0]?.querySelector("bdi")?.textContent ?? "none"} cover=${img ? `${img.naturalWidth}x${img.naturalHeight}` : "none"} data=${!!img?.src.startsWith("data:image/jpeg;base64,")}`;
+    };
+    await click("favorites-button");
+    await wait("favorites", 5000);
+    for (let i = 0; i < 50 && !q("favorite-cover")?.naturalWidth; i++) await sleep(100);
+    await report(`FAVMGR ${rowLine()} focus=${document.activeElement?.dataset.testid ?? "none"} summary=${text("favorites-summary")}`);
+    await sleep(3000);
+    await type("favorites-search", "zzz");
+    await report(`FAVNONE ${!!q("favorites-no-match")}`);
+    await type("favorites-search", "night");
+    key("ArrowDown");
+    key("Delete");
+    for (let i = 0; i < 50 && q("favorites-row"); i++) await sleep(100);
+    const removed = `rows=${document.querySelectorAll("[data-testid='favorites-row']").length} toast=${q("toast-action")?.textContent.trim() ?? "none"}`;
+    q("toast-action")?.click();
+    for (let i = 0; i < 50 && !q("favorite-cover")?.naturalWidth; i++) await sleep(100);
+    await report(`FAVUNDO removed ${removed} back ${rowLine()}`);
+    // Esc clears the selection Undo made, then the search, then closes the manager, and focus
+    // goes back to the button.
+    let presses = 0;
+    for (; presses < 5 && q("favorites"); presses++) {
+      key("Escape");
+      await sleep(200);
+    }
+    await sleep(300);
+    await report(`FAVCLOSE presses=${presses} open=${!!q("favorites")} focus=${document.activeElement?.dataset.testid ?? "none"}`);
+    // Settings keeps the count, and a button to the manager.
     await click("settings-button");
     await click("settings-tab-library");
-    const list = await wait("favorites-list", 5000);
-    list.scrollIntoView({ block: "center" });
-    await sleep(300);
-    await report(`FAVLIST ${[...list.querySelectorAll("[data-testid='favorite']")].map((e) => e.textContent.replace(/\s+/g, " ").trim()).join(" | ")}`);
-    await sleep(3000);
+    await wait("favorites-open", 5000);
+    await report(`FAVCOUNT ${text("favorites-count")} open=${!!q("favorites-open")}`);
     // Appearance, with Album art picked as a new install has it, for verify.sh's screenshot.
     await click("settings-tab-appearance");
     const album = await wait("settings-accent-album", 5000);
@@ -171,7 +229,7 @@
     await report(`APPEARANCE accent=${document.querySelector("input[name='settings-accent']:checked")?.value} mood=${root.dataset.mood}`);
     await sleep(3000);
     await click("settings-close");
-    q("show-playing-0").click();
+    (await openIn("audio-toggle", "show-playing-0")).click();
     await waitText("stage-label", "mpv", 10000);
     await report("CLEARED art=" + !!q("stage-art") + " mine=" + !!q("my-song-0") + " switch=" + q("show-playing-0").checked);
     const policy = await wait("handoff-select-0");
@@ -179,7 +237,7 @@
     policy.dispatchEvent(new Event("change", { bubbles: true }));
     const unqueued = await invoke("enqueue_files", { paths: ["__TRACK__"] });
     await click("stage-0-255");
-    const hint = await wait("handoff-explain", 20000);
+    const hint = await openIn("audio-toggle", "handoff-explain", 20000);
     for (let i = 0; i < 50 && !q("handoff-note-0"); i++) await sleep(100);
     const card = q("share-button").closest("section").getBoundingClientRect();
     await report("HINT failed=" + unqueued.length + " role=" + hint.getAttribute("role") + " lead=" + (hint.querySelector("strong")?.textContent.trim() ?? "none") +

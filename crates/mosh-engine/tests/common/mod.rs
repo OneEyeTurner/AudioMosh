@@ -13,7 +13,8 @@ use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
-    ALPN, ALPN_20, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
+    ALPN, ALPN_20, AudioHeader, FrameDecoder, GuestMsg, HostMsg, Version, encode_datagram,
+    encode_frame,
 };
 use mosh_engine::{Relays, Room, RoomTicket, bind};
 
@@ -152,7 +153,8 @@ impl RawGuest {
             avatar,
         };
         send.write_all(&encode_frame(&hello)).await.unwrap();
-        let mut dec = FrameDecoder::<HostMsg>::new();
+        let version = Version::from_alpn(alpn).expect("a version this build speaks");
+        let mut dec = FrameDecoder::<HostMsg>::speaking(version);
         let mut buf = [0u8; 4096];
         loop {
             if let Some(msg) = dec.next_msg().unwrap() {

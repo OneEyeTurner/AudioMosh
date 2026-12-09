@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimFor, claimLabel, currentTrack, myQueueOnStage, panelNote, panelTracks, queueRow, spotlightFreed } from "./spotlight.ts";
+import { claimFor, claimLabel, myQueueOnStage, panelNote, panelTracks, playingTracks, spotlightFreed } from "./spotlight.ts";
 
 const Q = 255;
 // Me (1) and a friend (2). The friend shares a tone; the queue holds a track of each of us.
@@ -18,14 +18,26 @@ const view = (over = {}) => ({
   ...over,
 });
 
-test("in Open mode the track on stage is the first of the stage owner's queue", () => {
-  assert.equal(currentTrack(view({ stage: { member: 1, source: Q } })), 8);
-  assert.equal(currentTrack(view({ stage: { member: 2, source: 0 } })), null, "a live share");
-  assert.equal(currentTrack(view()), null, "nothing on stage");
-  assert.equal(currentTrack(view({ mode: { kind: "queue" } })), 7, "Queue mode plays the head");
-  assert.equal(currentTrack(view({ mode: { kind: "elected" }, stage: { member: 1, source: Q } })), null);
+test("in Open and Elected mode the track on stage is the first of the stage owner's queue", () => {
+  assert.deepEqual(playingTracks(view({ stage: { member: 1, source: Q } })), [8]);
+  assert.deepEqual(playingTracks(view({ stage: { member: 2, source: 0 } })), [], "a live share");
+  assert.deepEqual(playingTracks(view()), [], "nothing on stage");
+  assert.deepEqual(playingTracks(view({ mode: { kind: "queue" } })), [7], "Queue mode plays the head");
+  assert.deepEqual(playingTracks(view({ mode: { kind: "elected" }, stage: { member: 1, source: Q } })), [8], "a queue that won the vote");
+  assert.deepEqual(playingTracks(view({ mode: { kind: "roundRobin", turnMs: 60000 }, stage: { member: 1, source: Q } })), []);
   assert.equal(myQueueOnStage(view({ stage: { member: 1, source: Q } })), true);
   assert.equal(myQueueOnStage(view({ stage: { member: 2, source: Q } })), false);
+});
+
+test("in Multi every seated queue plays its owner's first track", () => {
+  const seats = [{ key: { member: 2, source: Q } }, { key: { member: 1, source: Q } }, { key: { member: 3, source: 0 } }];
+  const multi = view({ mode: { kind: "multi" }, stage: seats[0].key, seats });
+  assert.deepEqual(playingTracks(multi), [7, 8], "in seat order, one per queue, none for a live share");
+  assert.equal(myQueueOnStage(multi), true);
+  const live = view({ mode: { kind: "multi" }, seats: [{ key: { member: 1, source: 0 } }] });
+  assert.equal(myQueueOnStage(live), false);
+  assert.deepEqual(playingTracks(live), []);
+  assert.equal(panelNote(view({ mode: { kind: "multi" } })), "Your tracks play when you join the stage.");
 });
 
 test("the spotlight toast starts once, when an Open stage goes empty", () => {
@@ -73,25 +85,15 @@ test("outside Queue mode the queue panel lists only my tracks", () => {
   assert.deepEqual(ids(view({ mode: { kind: "queue" } })), [7, 8, 9], "Queue mode shares one queue with the room");
 });
 
-test("in Open mode each member's card shows their waiting queue: its count and next track", () => {
-  assert.deepEqual(queueRow(view(), 1), { label: "Your queue, 2 tracks", next: "Night Drive" });
-  assert.deepEqual(queueRow(view(), 2), { label: "Queue, 1 track", next: "That's So True" });
-  assert.equal(queueRow(view({ queue: [{ id: 7, owner: 2, title: "That's So True" }] }), 1), null, "my queue is empty");
-  const theirsLive = view({ members: [{ idx: 1, sources: [] }, { idx: 2, sources: [{ id: 0, label: "Tone" }, { id: Q, label: "That's So True" }] }] });
-  assert.equal(queueRow(theirsLive, 2), null, "a published queue is a source row already");
-  for (const kind of ["elected", "roundRobin", "queue"]) {
-    assert.equal(queueRow(view({ mode: { kind } }), 2), null, `${kind}: no personal queue takes the stage`);
-    assert.equal(queueRow(view({ mode: { kind } }), 1), null, `${kind}: nor mine`);
-  }
-});
-
 test("the queue panel's line says when my tracks play", () => {
   assert.equal(panelNote(view()), "Your tracks play when you take the stage.");
   assert.equal(panelNote(view({ queue: [{ id: 7, owner: 2, title: "That's So True" }] })), "Queue songs, then take the stage to play them.", "a friend's tracks show on their card");
   assert.equal(panelNote(view({ queue: [] })), "Queue songs, then take the stage to play them.");
-  for (const kind of ["elected", "roundRobin"]) {
-    assert.equal(panelNote(view({ mode: { kind } })), "This mode plays no queue. Your tracks wait for Queue or Open mode.");
-    assert.equal(panelNote(view({ mode: { kind }, queue: [{ id: 7, owner: 2, title: "That's So True" }] })), "Queue mode plays friends' songs in turn. Add files now and they wait for it.");
-  }
+  const theirs = [{ id: 7, owner: 2, title: "That's So True" }];
+  assert.equal(panelNote(view({ mode: { kind: "elected" } })), "Your tracks play when your queue wins the vote.");
+  assert.equal(panelNote(view({ mode: { kind: "elected" }, queue: theirs })), "Queue songs, and they play when your queue wins the vote.");
+  const rr = { kind: "roundRobin", turnMs: 60000 };
+  assert.equal(panelNote(view({ mode: rr })), "This mode plays no queue. Your tracks wait for Queue, Open, Elected or Multi mode.");
+  assert.equal(panelNote(view({ mode: rr, queue: theirs })), "Queue mode plays friends' songs in turn. Add files now and they wait for it.");
   assert.equal(panelNote(view({ mode: { kind: "queue" } })), null, "Queue mode keeps its copy");
 });

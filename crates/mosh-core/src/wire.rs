@@ -4,6 +4,7 @@
 //! limits below and an over-limit message is an error, never clamped. The one exception is the
 //! `Hello` name, which `room::join` checks, so a bad name gets a typed `BadName` reply.
 
+use std::borrow::Cow;
 use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -19,23 +20,39 @@ use crate::playing::{self, Playing};
 use crate::progress::{self, Progress};
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
+use crate::shot::Aim;
+
+pub mod v20;
 
 /// The newest protocol version, which this build offers first.
 pub const ALPN: &[u8] = b"audiomosh/28";
-/// The protocol of the builds with felt words and looks, which this build still speaks: it
-/// differs only in the messages and reactions it lacks (see [`Message::since`]).
+/// The protocol of the builds with Multi, which this build still speaks: it differs only in the
+/// messages and reactions it lacks (see [`Message::since`]).
+pub const ALPN_26: &[u8] = b"audiomosh/26";
+/// The protocol of the builds with action lasers and menu presence, which this build still speaks:
+/// it differs in the messages it lacks (see [`Message::since`]) and gets the room in 0.4.0's layout
+/// (see [`v20`]).
+pub const ALPN_25: &[u8] = b"audiomosh/25";
+/// The protocol of the builds with queue votes, which this build still speaks: it differs in the
+/// messages it lacks (see [`Message::since`]) and gets the room in 0.4.0's layout (see [`v20`]).
+pub const ALPN_24: &[u8] = b"audiomosh/24";
+/// The protocol of the builds with temperament, which this build still speaks: it gets the room
+/// state as 0.4.0 checks it (see [`state_for`]), in 0.4.0's layout (see [`v20`]).
 pub const ALPN_23: &[u8] = b"audiomosh/23";
 /// The protocol of the builds with the aliens' new lines, which this build still speaks: it
-/// differs only in the messages it lacks (see [`Message::since`]).
+/// differs only in the messages it lacks (see [`Message::since`]), and gets the room state as 0.4.0
+/// checks it (see [`state_for`]), in 0.4.0's layout (see [`v20`]).
 pub const ALPN_22: &[u8] = b"audiomosh/22";
-/// The protocol of the builds with song progress, which this build still speaks: it differs only
-/// in the messages it lacks (see [`Message::since`]).
+/// The protocol of the builds with song progress, which shipped in the dev builds from
+/// 0.4.1-dev.98: it differs only in the messages it lacks (see [`Message::since`]), and gets the
+/// room state as 0.4.0 checks it (see [`state_for`]), in 0.4.0's layout (see [`v20`]).
 pub const ALPN_21: &[u8] = b"audiomosh/21";
-/// The protocol of AudioMosh 0.4.0, which this build still speaks: it differs only in the
-/// messages it lacks (see [`Message::since`]).
+/// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 5] = [ALPN, ALPN_23, ALPN_22, ALPN_21, ALPN_20];
+pub const ALPNS: [&[u8]; 8] = [
+    ALPN, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
+];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
 /// never carries a message newer than that.
@@ -49,6 +66,12 @@ pub enum Version {
     V22,
     /// `audiomosh/23`: felt words and looks (see [`GuestMsg::SayFelt`], [`GuestMsg::Looks`]).
     V23,
+    /// `audiomosh/24`: a vote for, and an Elected stage on, a queue that has not started.
+    V24,
+    /// `audiomosh/25`: action lasers and menu presence (see [`HostMsg::Shot`], [`GuestMsg::Busy`]).
+    V25,
+    /// `audiomosh/26`: Multi, its seats and their levels.
+    V26,
     /// `audiomosh/28`: the reactions headbang, dizzy and hype (see
     /// [`crate::chatter::Reaction::since`]).
     V28,
@@ -61,6 +84,9 @@ impl Version {
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
             ALPN => Some(Version::V28),
+            ALPN_26 => Some(Version::V26),
+            ALPN_25 => Some(Version::V25),
+            ALPN_24 => Some(Version::V24),
             ALPN_23 => Some(Version::V23),
             ALPN_22 => Some(Version::V22),
             ALPN_21 => Some(Version::V21),
@@ -76,10 +102,48 @@ impl Version {
             Version::V21 => 21,
             Version::V22 => 22,
             Version::V23 => 23,
+            Version::V24 => 24,
+            Version::V25 => 25,
+            Version::V26 => 26,
             Version::V28 => 28,
         }
     }
 }
+
+/// The far end of a control connection, as the sender needs to know it: the version it speaks,
+/// and, when the host writes to a member, which member it is. The one place the engine says what
+/// a peer reads: [`encode_frame_for`] and [`FrameDecoder::speaking`] turn it into bytes and back,
+/// so no other code branches on a version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    pub version: Version,
+    /// The member a host writes to, once it has an index. A `Welcome` names its own receiver.
+    pub member: Option<MemberIdx>,
+}
+
+impl Peer {
+    /// A peer that is no member yet, or whose index does not matter.
+    pub fn new(version: Version) -> Peer {
+        Peer {
+            version,
+            member: None,
+        }
+    }
+
+    pub fn member(self, member: MemberIdx) -> Peer {
+        Peer {
+            member: Some(member),
+            ..self
+        }
+    }
+}
+
+impl From<Version> for Peer {
+    fn from(version: Version) -> Peer {
+        Peer::new(version)
+    }
+}
+
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;
@@ -94,6 +158,10 @@ pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_LABEL_CHARS: usize = 64;
 pub const MAX_TITLE_CHARS: usize = 128;
 pub const MAX_QUEUE: usize = 200;
+/// Seats on a Multi stage.
+pub const MAX_STAGE: usize = 4;
+/// A seat's level in percent. A seat only turns its stream down.
+pub const MAX_SEAT_LEVEL: u8 = 100;
 /// How many more times a queue entry may be set to play: 10 plays in all.
 pub const MAX_REPEAT: u8 = 9;
 /// Speeds a queued track may play at, in percent.
@@ -187,6 +255,10 @@ pub enum GuestMsg {
     /// The host keeps the newest of each member and sends them all on (`HostMsg::Looks`).
     /// Since [`Version::V23`]; an older host is sent nothing.
     Looks(Looks),
+    /// The byte of the menu the sender works in, or `None` for none. Said again every
+    /// `busy::RESTATE_MS` while a menu is open; the host keeps the latest. A byte the host does
+    /// not know reads as `Menu::Other`. See [`crate::busy`]. Since [`Version::V25`].
+    Busy(Option<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,18 +322,56 @@ pub enum HostMsg {
     /// has no entry. Since [`Version::V23`]; an older
     /// member is sent nothing.
     Looks(Vec<(MemberIdx, Looks)>),
+    /// Member `from` changed what `aim` names: its alien shoots it. Sent to every member, the
+    /// shooter included. A receiver parses `aim` with `Target::parse` and ignores one it cannot.
+    /// See [`crate::shot`]. Since [`Version::V25`].
+    Shot {
+        from: MemberIdx,
+        aim: Aim,
+    },
+    /// Every member at work in a menu, with the menu's byte, at most [`MAX_MEMBERS`]. After
+    /// `Welcome`, once when anyone is at work, then whenever it changes. See [`crate::busy`].
+    /// Since [`Version::V25`].
+    Busy(Vec<(MemberIdx, u8)>),
 }
 
 /// A control message that can be framed and that knows its own limits.
-pub trait Message: Serialize + DeserializeOwned {
+pub trait Message: Serialize + DeserializeOwned + Clone {
     fn validate(&self) -> Result<(), WireError>;
     /// The first version that knows this message. A variant added later goes last in its enum,
     /// so every older message keeps its bytes, and registers its version here.
     fn since(&self) -> Version;
+    /// This message as a peer that speaks `version`, and knows it, reads it. A message whose
+    /// meaning grew says here what an older peer gets instead.
+    fn for_version(&self, _version: Version) -> Cow<'_, Self> {
+        Cow::Borrowed(self)
+    }
     /// What a connection on an older version gets in this message's place, when there is
     /// something an older peer shows as much as it can. `None` sends such a peer nothing.
     fn older(&self) -> Option<Self> {
         None
+    }
+    /// The postcard body of this message in the shape `peer`'s version reads it, once
+    /// [`Message::for_version`] has said what that peer gets.
+    fn body_for(&self, _peer: Peer) -> Vec<u8> {
+        to_body(self)
+    }
+    /// The message a peer at `version` wrote in `body`, which must hold nothing else.
+    fn read_body(_version: Version, body: &[u8]) -> Result<Self, WireError> {
+        from_body(body)
+    }
+}
+
+fn to_body<T: Serialize>(msg: &T) -> Vec<u8> {
+    postcard::to_stdvec(msg).expect("postcard serializes these types infallibly")
+}
+
+fn from_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, WireError> {
+    let (msg, rest) = postcard::take_from_bytes::<T>(body)?;
+    if rest.is_empty() {
+        Ok(msg)
+    } else {
+        Err(WireError::Trailing)
     }
 }
 
@@ -290,6 +400,8 @@ impl Message for GuestMsg {
             // Decoding cleaned the words, and a feeling byte no build knows reads as plain.
             GuestMsg::SayFelt(..) => Ok(()),
             GuestMsg::Looks(l) => check_looks(l),
+            // Every byte names a menu: an unknown one reads as `Menu::Other`.
+            GuestMsg::Busy(_) => Ok(()),
         }
     }
 
@@ -309,7 +421,12 @@ impl Message for GuestMsg {
             GuestMsg::Intent(
                 Intent::Publish(..)
                 | Intent::Unpublish(_)
-                | Intent::SetMode(_)
+                | Intent::SetMode(
+                    ModeKind::Open
+                    | ModeKind::Elected
+                    | ModeKind::RoundRobin { .. }
+                    | ModeKind::Queue,
+                )
                 | Intent::TakeStage(_)
                 | Intent::Vote(_)
                 | Intent::Enqueue { .. }
@@ -323,6 +440,12 @@ impl Message for GuestMsg {
             ) => Version::V20,
             GuestMsg::Progress(..) => Version::V21,
             GuestMsg::SayFelt(..) | GuestMsg::Looks(_) => Version::V23,
+            GuestMsg::Busy(_) => Version::V25,
+            GuestMsg::Intent(
+                Intent::SetMode(ModeKind::Multi)
+                | Intent::LeaveStage(_)
+                | Intent::SetSeatLevel { .. },
+            ) => Version::V26,
         }
     }
 
@@ -358,6 +481,12 @@ impl Message for HostMsg {
             }
             HostMsg::SaidFelt { .. } => Ok(()),
             HostMsg::Looks(table) => check_looks_table(table),
+            // A receiver parses the aim: a kind it does not know is a newer host's, not an error.
+            HostMsg::Shot { .. } => Ok(()),
+            HostMsg::Busy(at_work) if at_work.len() > MAX_MEMBERS => {
+                Err(WireError::Limit("too many members at work"))
+            }
+            HostMsg::Busy(_) => Ok(()),
         }
     }
 
@@ -378,6 +507,7 @@ impl Message for HostMsg {
             HostMsg::Said(said) => said.say.since(),
             HostMsg::Progress(..) => Version::V21,
             HostMsg::SaidFelt { .. } | HostMsg::Looks(_) => Version::V23,
+            HostMsg::Shot { .. } | HostMsg::Busy(_) => Version::V25,
         }
     }
 
@@ -393,6 +523,58 @@ impl Message for HostMsg {
             _ => None,
         }
     }
+
+    fn for_version(&self, version: Version) -> Cow<'_, Self> {
+        let state = match self {
+            HostMsg::Welcome { state, .. } | HostMsg::State(state) => state,
+            _ => return Cow::Borrowed(self),
+        };
+        let Cow::Owned(state) = state_for(state, version) else {
+            return Cow::Borrowed(self);
+        };
+        Cow::Owned(match self {
+            HostMsg::Welcome { you, .. } => HostMsg::Welcome { you: *you, state },
+            _ => HostMsg::State(state),
+        })
+    }
+
+    fn body_for(&self, peer: Peer) -> Vec<u8> {
+        if peer.version < Version::V26 {
+            v20::body_of(self, peer.member)
+        } else {
+            to_body(self)
+        }
+    }
+
+    fn read_body(version: Version, body: &[u8]) -> Result<Self, WireError> {
+        if version < Version::V26 {
+            return v20::read(body);
+        }
+        from_body(body)
+    }
+}
+
+/// The room state as a peer that speaks `version` checks it. Before `audiomosh/24`, a peer refuses
+/// a vote for an unpublished stream, and an Elected stage on a queue its owner has not started. It
+/// gets no vote for such a queue, and an empty stage until the queue starts.
+pub fn state_for(state: &RoomState, version: Version) -> Cow<'_, RoomState> {
+    if version >= Version::V24 {
+        return Cow::Borrowed(state);
+    }
+    let unseen = |k: StreamKey| !state.is_published(k);
+    let unseen_stage =
+        state.mode == crate::room::Mode::Elected && state.first_seat().is_some_and(unseen);
+    if !unseen_stage && !state.members.values().any(|m| m.vote.is_some_and(unseen)) {
+        return Cow::Borrowed(state);
+    }
+    let mut seen = state.clone();
+    for m in seen.members.values_mut() {
+        m.vote = m.vote.filter(|k| !unseen(*k));
+    }
+    if unseen_stage {
+        seen.stage.clear();
+    }
+    Cow::Owned(seen)
 }
 
 /// True when `s` has between 1 and `max` chars (chars, not bytes) and none of them can break or
@@ -580,6 +762,7 @@ pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
         Intent::SetMode(ModeKind::RoundRobin { turn_ms }) => check_turn(*turn_ms),
         Intent::SetRepeat { repeat, .. } => check_repeat(*repeat),
         Intent::SetEffects { effects, .. } => check_effects(*effects),
+        Intent::SetSeatLevel { level, .. } => check_seat_level(*level),
         _ => Ok(()),
     }
 }
@@ -592,6 +775,14 @@ fn check_repeat(repeat: Repeat) -> Result<(), WireError> {
     }
 }
 
+fn check_seat_level(level: u8) -> Result<(), WireError> {
+    if level <= MAX_SEAT_LEVEL {
+        Ok(())
+    } else {
+        Err(WireError::Limit("seat level out of range"))
+    }
+}
+
 fn check_effects(effects: Effects) -> Result<(), WireError> {
     if effects.is_valid() {
         Ok(())
@@ -600,7 +791,7 @@ fn check_effects(effects: Effects) -> Result<(), WireError> {
     }
 }
 
-/// Checks every limit, plus that the host, the heir, the stage, the fallback, votes and queue
+/// Checks every limit, plus that the host, the heir, the seats, the fallback, votes and queue
 /// owners point at things that exist, and that only an empty Open stage is free to claim.
 pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     use crate::room::Mode;
@@ -644,7 +835,11 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
         for info in m.sources.values() {
             check_info(info)?;
         }
-        if m.vote.is_some_and(|v| !state.is_published(v)) {
+        let queue_vote =
+            |v: StreamKey| v.source == SourceId::QUEUE && state.members.contains_key(&v.member);
+        if m.vote
+            .is_some_and(|v| !state.is_published(v) && !queue_vote(v))
+        {
             return Err(WireError::Limit("vote for unpublished stream"));
         }
     }
@@ -656,22 +851,7 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
             return Err(WireError::Limit("queue entry without owner"));
         }
     }
-    // In Open mode a member's own queue holds the stage while it has a track, before its owner
-    // publishes the queue source.
-    let queue_turn = |k: StreamKey| {
-        state.mode == Mode::Open && k.source == SourceId::QUEUE && state.has_queued(k.member)
-    };
-    if state
-        .stage
-        .is_some_and(|k| !state.is_published(k) && !queue_turn(k))
-    {
-        return Err(WireError::Limit("stage on unpublished stream"));
-    }
-    if state.claimable && (state.mode != Mode::Open || state.stage.is_some()) {
-        return Err(WireError::Limit(
-            "only an empty Open stage is free to claim",
-        ));
-    }
+    check_seats(state)?;
     if state.fallback.is_some_and(|k| {
         state.mode != Mode::Queue || k.source == SourceId::QUEUE || !state.is_published(k)
     }) {
@@ -682,29 +862,72 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     Ok(())
 }
 
-/// The frame of `msg` for a connection that speaks `version`. A message newer than that goes as
+fn check_seats(state: &RoomState) -> Result<(), WireError> {
+    use crate::room::Mode;
+    let multi = state.mode == Mode::Multi;
+    if state.stage.len() > if multi { MAX_STAGE } else { 1 } {
+        return Err(WireError::Limit("too many seats"));
+    }
+    let mut seated = std::collections::BTreeSet::new();
+    for seat in &state.stage {
+        if !seated.insert(seat.key.member) {
+            return Err(WireError::Limit("a member holds two seats"));
+        }
+        // In Open, Elected and Multi a member's own queue holds a seat while it has a track,
+        // before its owner publishes the queue source.
+        let queue_turn = matches!(state.mode, Mode::Open | Mode::Elected | Mode::Multi)
+            && seat.key.source == SourceId::QUEUE
+            && state.has_queued(seat.key.member);
+        if !state.is_published(seat.key) && !queue_turn {
+            return Err(WireError::Limit("seat on unpublished stream"));
+        }
+        check_seat_level(seat.level)?;
+        if !multi && (seat.level != MAX_SEAT_LEVEL || seat.set_by.is_some()) {
+            return Err(WireError::Limit("seat level set outside Multi"));
+        }
+        if seat
+            .set_by
+            .is_some_and(|h| h == seat.key.member || !state.members.contains_key(&h))
+        {
+            return Err(WireError::Limit("seat level set by a stranger"));
+        }
+    }
+    if state.claimable && (state.mode != Mode::Open || !state.stage.is_empty()) {
+        return Err(WireError::Limit(
+            "only an empty Open stage is free to claim",
+        ));
+    }
+    Ok(())
+}
+
+/// The frame of `msg` for `peer`, as [`Message::for_version`] has it for the peer's version and in
+/// the shape [`Message::body_for`] writes for it. A message newer than that version goes as
 /// [`Message::older`] says, or not at all, so a peer never reads a message its version does not
 /// know.
-pub fn encode_frame_for<T: Message>(msg: &T, version: Version) -> Option<Vec<u8>> {
-    if msg.since() <= version {
-        return Some(encode_frame(msg));
-    }
-    msg.older()
-        .filter(|older| older.since() <= version)
-        .map(|older| encode_frame(&older))
+pub fn encode_frame_for<T: Message>(msg: &T, peer: impl Into<Peer>) -> Option<Vec<u8>> {
+    let peer = peer.into();
+    let msg = if msg.since() <= peer.version {
+        msg.for_version(peer.version)
+    } else {
+        Cow::Owned(msg.older().filter(|older| older.since() <= peer.version)?)
+    };
+    Some(frame(&msg.body_for(peer)))
 }
 
 /// `u32` little-endian length, then the postcard body. Checks no version: a connection sends
 /// with [`encode_frame_for`].
 pub fn encode_frame<T: Message>(msg: &T) -> Vec<u8> {
-    let body = postcard::to_stdvec(msg).expect("postcard serializes these types infallibly");
+    frame(&to_body(msg))
+}
+
+fn frame(body: &[u8]) -> Vec<u8> {
     debug_assert!(
         body.len() <= MAX_CONTROL_FRAME,
         "message over the frame cap"
     );
     let mut out = Vec::with_capacity(4 + body.len());
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     out
 }
 
@@ -770,10 +993,7 @@ impl<T: Message> FrameDecoder<T> {
         if self.buf.len() < 4 + len {
             return Ok(None);
         }
-        let (msg, rest) = postcard::take_from_bytes::<T>(&self.buf[4..4 + len])?;
-        if !rest.is_empty() {
-            return Err(WireError::Trailing);
-        }
+        let msg = T::read_body(self.version, &self.buf[4..4 + len])?;
         msg.validate()?;
         if msg.since() > self.version {
             return Err(WireError::TooNew);
@@ -828,9 +1048,9 @@ pub fn parse_datagram(datagram: &[u8]) -> Result<(AudioHeader, &[u8]), WireError
 mod tests {
     use super::*;
     use crate::ids::PeerId;
-    use crate::looks::{MAX_LOOKS, UNSET};
+    use crate::looks::{Laser, MAX_LOOKS, UNSET};
     use crate::mark::StageMark;
-    use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
+    use crate::room::{Member, Mode, QueueEntry, Seat, SourceKind, join};
     use crate::temper::{Temperament, Tint};
 
     #[test]
@@ -876,7 +1096,7 @@ mod tests {
         let m = s.members.get_mut(&MemberIdx(1)).unwrap();
         m.sources.insert(SourceId(0), info("music"));
         m.vote = Some(key(1, 0));
-        s.stage = Some(key(1, 0));
+        s.stage = vec![Seat::new(key(1, 0))];
         s.mode = Mode::Elected;
         s.queue.push(QueueEntry {
             id: 4,
@@ -983,6 +1203,9 @@ mod tests {
                 }),
             ),
             GuestMsg::Progress(SourceId(1), None),
+            GuestMsg::Busy(Some(1)),
+            GuestMsg::Busy(Some(u8::MAX)),
+            GuestMsg::Busy(None),
         ]
     }
 
@@ -1045,6 +1268,26 @@ mod tests {
             },
             HostMsg::Progress(key(1, 0), Some(progress())),
             HostMsg::Progress(key(1, 255), None),
+            HostMsg::Shot {
+                from: MemberIdx(2),
+                aim: Aim {
+                    kind: 6,
+                    arg: u32::MAX,
+                },
+            },
+            HostMsg::Shot {
+                from: MemberIdx(0),
+                aim: Aim {
+                    kind: u8::MAX,
+                    arg: 0,
+                },
+            },
+            HostMsg::Busy(vec![]),
+            HostMsg::Busy(
+                (0..MAX_MEMBERS as u8)
+                    .map(|m| (MemberIdx(m), u8::MAX - m))
+                    .collect(),
+            ),
         ]
     }
 
@@ -1058,6 +1301,7 @@ mod tests {
                 None,
                 Temperament::default(),
                 Tint::default(),
+                Laser::default(),
             )),
             GuestMsg::Looks(Looks::default()),
             GuestMsg::Looks(Looks::from_bytes(vec![UNSET; MAX_LOOKS]).unwrap()),
@@ -1070,6 +1314,7 @@ mod tests {
             None,
             Temperament::default(),
             Tint::default(),
+            Laser::default(),
         );
         vec![
             HostMsg::SaidFelt {
@@ -1620,6 +1865,9 @@ mod tests {
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
             b"audiomosh/28".as_slice(),
+            b"audiomosh/26",
+            b"audiomosh/25",
+            b"audiomosh/24",
             b"audiomosh/23",
             b"audiomosh/22",
             b"audiomosh/21",
@@ -1628,12 +1876,18 @@ mod tests {
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
         assert_eq!(Version::from_alpn(ALPN), Some(Version::V28));
+        assert_eq!(Version::from_alpn(ALPN_26), Some(Version::V26));
+        assert_eq!(Version::from_alpn(ALPN_25), Some(Version::V25));
+        assert_eq!(Version::from_alpn(ALPN_24), Some(Version::V24));
         assert_eq!(Version::from_alpn(ALPN_23), Some(Version::V23));
         assert_eq!(Version::from_alpn(ALPN_22), Some(Version::V22));
         assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
+        assert_eq!(Version::from_alpn(ALPN_22), Some(Version::V22));
         assert!(Version::V20 < Version::V21 && Version::V21 < Version::V22);
-        assert!(Version::V22 < Version::V23 && Version::V23 < Version::V28);
+        assert!(Version::V22 < Version::V23 && Version::V23 < Version::V24);
+        assert!(Version::V24 < Version::V25 && Version::V25 < Version::V26);
+        assert!(Version::V26 < Version::V28);
         for alpn in ALPNS {
             let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
             assert_eq!(
@@ -1643,8 +1897,6 @@ mod tests {
         }
         for other in [
             &b"audiomosh/19"[..],
-            b"audiomosh/24",
-            b"audiomosh/25",
             b"audiomosh/27",
             b"audiomosh/29",
             b"audiomosh/2",
@@ -1654,8 +1906,79 @@ mod tests {
         }
     }
 
-    /// A connection on `audiomosh/20` never sends a message 0.4.0 does not know, and a peer that
-    /// sends one on it broke the protocol.
+    /// The messages `audiomosh/25` adds come after `Looks` in each enum, and these are their
+    /// bytes. A connection on `/24` or older never carries one.
+    #[test]
+    fn the_lasers_messages_keep_their_bytes_and_skip_older_connections() {
+        let guest = [
+            (GuestMsg::Busy(Some(1)), "0e0101"),
+            (GuestMsg::Busy(None), "0e00"),
+        ];
+        let host = [
+            (
+                HostMsg::Shot {
+                    from: MemberIdx(2),
+                    aim: Aim { kind: 6, arg: 42 },
+                },
+                "0f02062a",
+            ),
+            (
+                HostMsg::Shot {
+                    from: MemberIdx(1),
+                    aim: Aim {
+                        kind: 7,
+                        arg: 0x03ff,
+                    },
+                },
+                "0f0107ff07",
+            ),
+            (
+                HostMsg::Busy(vec![(MemberIdx(1), 1), (MemberIdx(3), 2)]),
+                "100201010302",
+            ),
+        ];
+        fn check<T: Message + std::fmt::Debug>(m: &T, want: &str) {
+            assert_eq!(hex(&postcard::to_stdvec(m).unwrap()), want, "{m:?}");
+            assert_eq!(m.since(), Version::V25, "{m:?}");
+            for old in [
+                Version::V20,
+                Version::V21,
+                Version::V22,
+                Version::V23,
+                Version::V24,
+            ] {
+                assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
+            }
+            for new in [Version::V25, Version::V26] {
+                assert_eq!(
+                    encode_frame_for(m, new),
+                    Some(encode_frame(m)),
+                    "{m:?} on {new:?}"
+                );
+            }
+        }
+        for (m, want) in &guest {
+            check(m, want);
+            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V24);
+            d.push(&encode_frame(m));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+        }
+        for (m, want) in &host {
+            check(m, want);
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V24);
+            d.push(&encode_frame(m));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_board_of_more_members_than_a_room_holds_is_refused() {
+        let at_work = (0..=MAX_MEMBERS as u8).map(|m| (MemberIdx(m), 1)).collect();
+        rejected(&HostMsg::Busy(at_work));
+    }
+
+    /// A connection never sends a message newer than its version, and a peer that sends one on it
+    /// broke the protocol.
     #[test]
     fn a_message_newer_than_the_connection_is_never_sent_and_refused_when_read() {
         let newer = [
@@ -1677,14 +2000,26 @@ mod tests {
             encode_frame_for(&GuestMsg::Progress(SourceId(0), None), Version::V21),
             Some(newer[1].clone())
         );
-        for m in guest_msgs() {
-            let want = (m.since() == Version::V20).then(|| encode_frame(&m));
-            assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
-        }
-        for m in host_msgs() {
-            let want = (m.since() == Version::V20).then(|| encode_frame(&m));
-            assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
+        for v in [
+            Version::V20,
+            Version::V21,
+            Version::V22,
+            Version::V23,
+            Version::V24,
+            Version::V25,
+            Version::V26,
+        ] {
+            for m in guest_msgs() {
+                let want = (m.since() <= v).then(|| encode_frame(&m));
+                assert_eq!(encode_frame_for(&m, v), want, "{v:?} {m:?}");
+            }
+            for m in host_msgs() {
+                if matches!(m, HostMsg::Welcome { .. } | HostMsg::State(_)) {
+                    continue;
+                }
+                let want = (m.since() <= v).then(|| encode_frame(&m));
+                assert_eq!(encode_frame_for(&m, v), want, "{v:?} {m:?}");
+            }
         }
         // A /20 reader takes what 0.4.0 sends, then fails for good on a newer message.
         for frame in newer {
@@ -1703,6 +2038,82 @@ mod tests {
         let msg = HostMsg::Progress(key(0, 0), Some(progress()));
         d.push(&encode_frame(&msg));
         assert_eq!(d.next_msg(), Ok(Some(msg)));
+    }
+
+    #[test]
+    fn a_peer_before_24_gets_no_vote_or_elected_stage_for_a_queue_that_has_not_started() {
+        let mut s = RoomState::default();
+        for i in 0..3u8 {
+            join(
+                &mut s,
+                PeerId([i + 1; 32]),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
+        }
+        let go = |s: &mut RoomState, who: u8, i: Intent| {
+            crate::room::apply(s, MemberIdx(who), i, 0).unwrap();
+        };
+        let queue = key(1, SourceId::QUEUE.0);
+        go(&mut s, 0, Intent::Publish(SourceId(0), info("music")));
+        let song = Intent::Enqueue {
+            title: "a".into(),
+            duration_ms: None,
+        };
+        go(&mut s, 1, song);
+        go(&mut s, 0, Intent::SetMode(ModeKind::Elected));
+        for (voter, target) in [(0, queue), (1, queue), (2, key(0, 0))] {
+            go(&mut s, voter, Intent::Vote(Some(target)));
+        }
+        assert_eq!(s.first_seat(), Some(queue));
+        let read = |s: &RoomState, version| {
+            let mut d = FrameDecoder::<HostMsg>::speaking(version);
+            d.push(&encode_frame_for(&HostMsg::State(s.clone()), version).unwrap());
+            match d.next_msg() {
+                Ok(Some(HostMsg::State(state))) => state,
+                other => panic!("{other:?}"),
+            }
+        };
+        for v in [Version::V24, Version::V25, Version::V26, Version::V28] {
+            assert_eq!(read(&s, v), s, "a peer on {v:?} gets it all");
+        }
+
+        let old = read(&s, Version::V20);
+        for v in [Version::V21, Version::V22, Version::V23] {
+            assert_eq!(read(&s, v), old, "a dev build on {v:?} gets 0.4.0's view");
+        }
+        // Before /24, a reader refuses a vote for an unpublished stream, and an Elected stage on one.
+        assert!(
+            old.members
+                .values()
+                .all(|m| m.vote.is_none_or(|k| old.is_published(k)))
+        );
+        assert_eq!(
+            old.first_seat(),
+            None,
+            "an empty stage until the queue starts"
+        );
+        let vote = |s: &RoomState, m: u8| s.members[&MemberIdx(m)].vote;
+        assert_eq!((vote(&old, 0), vote(&old, 1)), (None, None));
+        assert_eq!(
+            vote(&old, 2),
+            Some(key(0, 0)),
+            "a vote for a live share stays"
+        );
+
+        go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info("queue")));
+        for v in [Version::V20, Version::V21, Version::V22, Version::V23] {
+            assert_eq!(read(&s, v), s);
+        }
+        let welcome = HostMsg::Welcome {
+            you: MemberIdx(2),
+            state: s.clone(),
+        };
+        assert!(matches!(
+            welcome.for_version(Version::V20),
+            Cow::Borrowed(_)
+        ));
     }
 
     /// Every quip and answer 0.4.0 knows keeps its bytes, though an answer's line is now a `u16`.
@@ -1775,7 +2186,15 @@ mod tests {
                 from,
                 say: say.clone(),
             });
-            for v in [Version::V20, Version::V21, Version::V22, Version::V23] {
+            for v in [
+                Version::V20,
+                Version::V21,
+                Version::V22,
+                Version::V23,
+                Version::V24,
+                Version::V25,
+                Version::V26,
+            ] {
                 assert_eq!(
                     encode_frame_for(&guest, v).is_some(),
                     !is_new,
@@ -1873,6 +2292,178 @@ mod tests {
         assert_eq!(d.next_msg(), Ok(Some(hello)));
     }
 
+    fn multi_state() -> RoomState {
+        let mut s = sample_state();
+        let member = |name: &str| Member {
+            peer: PeerId([name.len() as u8; 32]),
+            name: name.into(),
+            sources: [(SourceId(0), info("music"))].into(),
+            vote: None,
+            joined: 0,
+            addr: PeerAddr::default(),
+            away_until: None,
+            avatar: Avatar::default(),
+            loves_current: false,
+        };
+        for i in 2..=5 {
+            s.members
+                .insert(MemberIdx(i), member(&"m".repeat(i.into())));
+        }
+        s.members
+            .get_mut(&MemberIdx(0))
+            .unwrap()
+            .sources
+            .insert(SourceId(0), info("mine"));
+        s.mode = Mode::Multi;
+        s.stage = vec![Seat::new(key(1, 0)), Seat::new(key(0, 0))];
+        s.stage[0].level = 40;
+        s.stage[0].set_by = Some(MemberIdx(0));
+        s.stage[1].level = 0;
+        s
+    }
+
+    #[test]
+    fn broken_seats_are_rejected_and_good_ones_pass() {
+        let ok = |s: RoomState| {
+            let msg = HostMsg::State(s);
+            let mut d = FrameDecoder::<HostMsg>::new();
+            d.push(&encode_frame(&msg));
+            assert_eq!(d.next_msg(), Ok(Some(msg)));
+        };
+        let bad = |f: fn(&mut RoomState)| {
+            let mut s = multi_state();
+            f(&mut s);
+            assert!(validate_state(&s).is_err());
+            rejected(&HostMsg::State(s));
+        };
+        ok(multi_state());
+        let mut full = multi_state();
+        full.stage.extend((2..=3).map(|m| Seat::new(key(m, 0))));
+        assert_eq!(full.stage.len(), MAX_STAGE);
+        ok(full);
+        let mut queue = multi_state();
+        let m = queue.members.get_mut(&MemberIdx(2)).unwrap();
+        m.sources.clear();
+        queue.queue = sample_state().queue;
+        queue.queue[0].owner = MemberIdx(2);
+        queue.stage.push(Seat::new(key(2, 255)));
+        ok(queue.clone());
+        queue.queue.clear();
+        assert!(
+            validate_state(&queue).is_err(),
+            "a queue with no track holds no seat"
+        );
+        queue.mode = Mode::Elected;
+        queue.queue = sample_state().queue;
+        queue.queue[0].owner = MemberIdx(2);
+        queue.stage.truncate(1);
+        queue.stage.push(Seat::new(key(2, 255)));
+        assert!(
+            validate_state(&queue).is_err(),
+            "an unpublished queue holds a seat only in Open and Multi"
+        );
+
+        bad(|s| s.stage.extend((2..=4).map(|m| Seat::new(key(m, 0)))));
+        bad(|s| s.stage.push(Seat::new(key(1, 0))));
+        bad(|s| {
+            s.members
+                .get_mut(&MemberIdx(1))
+                .unwrap()
+                .sources
+                .insert(SourceId(1), info("again"));
+            s.stage.push(Seat::new(key(1, 1)));
+        });
+        bad(|s| s.stage.push(Seat::new(key(2, 9))));
+        bad(|s| s.stage[0].level = MAX_SEAT_LEVEL + 1);
+        bad(|s| s.stage[1].set_by = Some(MemberIdx(0)));
+        bad(|s| s.stage[0].set_by = Some(MemberIdx(9)));
+        bad(|s| s.mode = Mode::Open);
+        bad(|s| {
+            s.mode = Mode::Open;
+            s.stage.truncate(1);
+        });
+        bad(|s| {
+            s.mode = Mode::Elected;
+            s.stage.truncate(1);
+            s.stage[0].set_by = None;
+        });
+        bad(|s| {
+            s.mode = Mode::Open;
+            s.stage.truncate(1);
+            s.stage[0].level = MAX_SEAT_LEVEL;
+            s.stage[0].set_by = Some(MemberIdx(0));
+        });
+        bad(|s| s.claimable = true);
+        let mut open = multi_state();
+        open.mode = Mode::Open;
+        open.stage.truncate(1);
+        open.stage[0] = Seat::new(key(1, 0));
+        ok(open);
+    }
+
+    #[test]
+    fn a_seat_level_over_the_limit_is_rejected_at_the_boundary() {
+        let set = |level| Intent::SetSeatLevel {
+            key: key(1, 0),
+            level,
+        };
+        for level in [0, 50, MAX_SEAT_LEVEL] {
+            assert_eq!(GuestMsg::Intent(set(level)).validate(), Ok(()));
+        }
+        for level in [MAX_SEAT_LEVEL + 1, u8::MAX] {
+            rejected(&GuestMsg::Intent(set(level)));
+        }
+        assert!(matches!(
+            validate_intent(&set(MAX_SEAT_LEVEL + 1)),
+            Err(WireError::Limit(_))
+        ));
+    }
+
+    #[test]
+    fn multi_adds_variants_last_and_its_intents_need_v26() {
+        let tag = |m: &GuestMsg| postcard::to_stdvec(m).unwrap()[1];
+        let leave = GuestMsg::Intent(Intent::LeaveStage(key(1, 0)));
+        let level = GuestMsg::Intent(Intent::SetSeatLevel {
+            key: key(1, 0),
+            level: 5,
+        });
+        assert_eq!((tag(&leave), tag(&level)), (13, 14));
+        let multi = GuestMsg::Intent(Intent::SetMode(ModeKind::Multi));
+        for m in [&leave, &level, &multi] {
+            assert_eq!(m.since(), Version::V26, "{m:?}");
+            for old in [
+                Version::V20,
+                Version::V21,
+                Version::V22,
+                Version::V23,
+                Version::V24,
+                Version::V25,
+            ] {
+                assert_eq!(encode_frame_for(m, old), None, "{m:?} on {old:?}");
+            }
+            assert_eq!(encode_frame_for(m, Version::V26), Some(encode_frame(m)));
+        }
+        assert_eq!(
+            GuestMsg::Intent(Intent::SetMode(ModeKind::Queue)).since(),
+            Version::V20
+        );
+        assert_eq!(
+            GuestMsg::Intent(Intent::SetAvatar(Avatar::default())).since(),
+            Version::V20
+        );
+        let mode = |m| postcard::to_stdvec(&m).unwrap()[0];
+        assert_eq!(mode(crate::room::Mode::Queue), 3);
+        assert_eq!(mode(crate::room::Mode::Multi), 4);
+        let kind = |m| postcard::to_stdvec(&m).unwrap()[0];
+        assert_eq!((kind(ModeKind::Queue), kind(ModeKind::Multi)), (3, 4));
+        let reject = |r| postcard::to_stdvec(&r).unwrap()[0];
+        assert_eq!(reject(Reject::NotHosting), 24);
+        assert_eq!(
+            (reject(Reject::StageFull), reject(Reject::NotSeated)),
+            (25, 26)
+        );
+    }
+
     #[test]
     fn over_limit_room_states_are_rejected() {
         let member = |name: &str| Member {
@@ -1918,7 +2509,7 @@ mod tests {
         mutate(|s| s.queue[0].title = "x".repeat(129));
         mutate(|s| s.queue = vec![s.queue[0].clone(); MAX_QUEUE + 1]);
         mutate(|s| s.former = vec![PeerId([7; 32]); MAX_FORMER + 1]);
-        mutate(|s| s.stage = Some(key(5, 5)));
+        mutate(|s| s.stage = vec![Seat::new(key(5, 5))]);
         mutate(|s| s.fallback = Some(key(1, 0)));
         mutate(|s| {
             s.mode = Mode::Queue;
@@ -1930,11 +2521,15 @@ mod tests {
             m.sources.insert(SourceId::QUEUE, info("song"));
             s.fallback = Some(key(1, 255));
         });
-        // A queue holds the stage unpublished only in Open mode, and only with a track.
-        mutate(|s| s.stage = Some(key(0, 255)));
+        // A queue holds the stage unpublished only in Open, Elected and Multi mode, and only with a
+        // track.
+        mutate(|s| {
+            s.mode = Mode::Queue;
+            s.stage = vec![Seat::new(key(0, 255))];
+        });
         mutate(|s| {
             s.mode = Mode::Open;
-            s.stage = Some(key(1, 255));
+            s.stage = vec![Seat::new(key(1, 255))];
         });
         mutate(|s| s.claimable = true);
         mutate(|s| {
@@ -1943,10 +2538,11 @@ mod tests {
         });
         mutate(|s| {
             s.mode = Mode::Queue;
-            s.stage = None;
+            s.stage = Vec::new();
             s.claimable = true;
         });
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
+        mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 255)));
         mutate(|s| s.queue[0].owner = MemberIdx(9));
         mutate(|s| s.queue[0].repeat = Repeat::Times(0));
         mutate(|s| s.queue[0].repeat = Repeat::Times(MAX_REPEAT + 1));
@@ -1986,12 +2582,12 @@ mod tests {
         assert!(validate_state(&s).is_ok(), "a live share in Queue mode");
         let mut s = sample_state();
         s.mode = Mode::Open;
-        s.stage = Some(key(0, 255));
+        s.stage = vec![Seat::new(key(0, 255))];
         assert!(
             validate_state(&s).is_ok(),
             "an Open queue before its source is published"
         );
-        s.stage = None;
+        s.stage = Vec::new();
         s.claimable = true;
         assert!(
             validate_state(&s).is_ok(),
@@ -2090,7 +2686,7 @@ mod tests {
             };
             s.members.insert(MemberIdx(m), member);
         }
-        s.stage = Some(key(0, 200));
+        s.stage = vec![Seat::new(key(0, 200))];
         // No fallback: only Queue mode holds one, and its 3 bytes are less than round robin's.
         s.former = (0..MAX_FORMER as u8)
             .map(|i| PeerId([0xf0 + i; 32]))
@@ -2124,5 +2720,290 @@ mod tests {
         let mut dec = FrameDecoder::<HostMsg>::new();
         dec.push(&frame);
         assert_eq!(dec.next_msg(), Ok(Some(msg)));
+    }
+
+    use super::v20::{HostMsg20, RoomState20, validate_state_0_4_0};
+
+    fn multi_room(n: u8, seated: &[u8]) -> RoomState {
+        use crate::room::apply;
+        let mut s = RoomState::default();
+        for i in 0..n {
+            let name = format!("m{i}");
+            join(
+                &mut s,
+                PeerId([i + 1; 32]),
+                name.into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
+        }
+        apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        for i in 0..n {
+            let share = Intent::Publish(SourceId(0), info("x"));
+            apply(&mut s, MemberIdx(i), share, 0).unwrap();
+        }
+        for seat in s.stage.clone() {
+            let leave = Intent::LeaveStage(seat.key);
+            apply(&mut s, seat.key.member, leave, 0).unwrap();
+        }
+        for &i in seated {
+            apply(&mut s, MemberIdx(i), Intent::TakeStage(key(i, 0)), 0).unwrap();
+        }
+        s
+    }
+
+    fn v20_frame(msg: &HostMsg, receiver: Option<MemberIdx>) -> Vec<u8> {
+        let peer = Peer {
+            version: Version::V20,
+            member: receiver,
+        };
+        encode_frame_for(msg, peer).expect("0.4.0 knows this message")
+    }
+
+    fn read_as_0_4_0(frame: &[u8]) -> HostMsg20 {
+        postcard::from_bytes(&frame[4..]).expect("0.4.0 reads it")
+    }
+
+    /// The states the goldens were written from, by the `v0.4.0` tag's own code: the same
+    /// builder with `stage = Some(key)`, whose `postcard::to_stdvec` of `HostMsg::State` and
+    /// `Welcome { you: 1 }` is in `v20_golden.txt`.
+    fn golden_states() -> Vec<(&'static str, RoomState)> {
+        let elected = sample_state();
+        let mut open = sample_state();
+        open.mode = Mode::Open;
+        open.members.get_mut(&MemberIdx(1)).unwrap().vote = None;
+        let mut round_robin = open.clone();
+        round_robin.mode = Mode::RoundRobin {
+            turn_ms: 20_000,
+            next_at_ms: 5,
+        };
+        let mut claimable = open.clone();
+        claimable.stage = Vec::new();
+        claimable.claimable = true;
+        vec![
+            ("elected", elected),
+            ("open", open),
+            ("round_robin", round_robin),
+            ("claimable", claimable),
+        ]
+    }
+
+    #[test]
+    fn v20_goldens() {
+        let goldens: Vec<(&str, &str, &str)> = include_str!("wire/v20_golden.txt")
+            .lines()
+            .map(|l| {
+                let mut p = l.split(' ');
+                (p.next().unwrap(), p.next().unwrap(), p.next().unwrap())
+            })
+            .collect();
+        assert_eq!(goldens.len(), 2 * golden_states().len());
+        for (name, state) in golden_states() {
+            for (kind, msg) in [
+                (
+                    "welcome",
+                    HostMsg::Welcome {
+                        you: MemberIdx(1),
+                        state: state.clone(),
+                    },
+                ),
+                ("state", HostMsg::State(state.clone())),
+            ] {
+                let (_, _, want) = goldens
+                    .iter()
+                    .find(|g| (g.0, g.1) == (name, kind))
+                    .unwrap_or_else(|| panic!("no golden for {name} {kind}"));
+                let frame = v20_frame(&msg, Some(MemberIdx(1)));
+                assert_eq!(hex(&frame[4..]), *want, "{name} {kind}");
+                let mut d = FrameDecoder::<HostMsg>::speaking(Version::V20);
+                d.push(&frame);
+                assert_eq!(d.next_msg(), Ok(Some(msg)), "{name} {kind}");
+            }
+        }
+    }
+
+    /// The bytes the dev builds write on `/21` are the bytes this build writes for a `/21` member,
+    /// and this build reads them back. `wire/v21_golden.txt` is what c12feca, the commit of
+    /// 0.4.1-dev.98, writes on `/21` for the rooms of `golden_states` and for progress, by the
+    /// same builder with `stage = Some(key)`; that build's own `/21` reader took each frame back.
+    /// Its rooms are 0.4.0's bytes in `v20_golden.txt`: `/21` changed no layout. A peer on `/22`,
+    /// `/23` or `/24` gets the same bytes: `/22` and `/23` added only bubbles and looks, and `/24`
+    /// only what a room it gets may hold.
+    #[test]
+    fn v21_goldens() {
+        let goldens: std::collections::BTreeMap<&str, &str> = include_str!("wire/v21_golden.txt")
+            .lines()
+            .map(|l| l.rsplit_once(' ').unwrap())
+            .collect();
+        let mut host = Vec::new();
+        for (name, state) in golden_states() {
+            let welcome = HostMsg::Welcome {
+                you: MemberIdx(1),
+                state: state.clone(),
+            };
+            host.push((format!("{name} welcome"), welcome));
+            host.push((format!("{name} state"), HostMsg::State(state)));
+        }
+        host.push((
+            "progress host".into(),
+            HostMsg::Progress(key(1, 0), Some(progress())),
+        ));
+        host.push(("cleared host".into(), HostMsg::Progress(key(1, 0), None)));
+        assert_eq!(goldens.len(), host.len() + 1);
+        for version in [
+            Version::V21,
+            Version::V22,
+            Version::V23,
+            Version::V24,
+            Version::V25,
+        ] {
+            let peer = Peer {
+                version,
+                member: Some(MemberIdx(1)),
+            };
+            for (label, msg) in &host {
+                let frame = encode_frame_for(msg, peer).unwrap();
+                assert_eq!(
+                    hex(&frame[4..]),
+                    goldens[label.as_str()],
+                    "{label} {version:?}"
+                );
+                let mut d = FrameDecoder::<HostMsg>::speaking(version);
+                d.push(&frame);
+                assert_eq!(d.next_msg(), Ok(Some(msg.clone())), "{label} {version:?}");
+            }
+            let said = GuestMsg::Progress(SourceId(0), Some(progress()));
+            let frame = encode_frame_for(&said, version).unwrap();
+            assert_eq!(hex(&frame[4..]), goldens["progress guest"], "{version:?}");
+            let mut d = FrameDecoder::<GuestMsg>::speaking(version);
+            d.push(&frame);
+            assert_eq!(d.next_msg(), Ok(Some(said)));
+        }
+    }
+
+    #[test]
+    fn v20_and_v21_write_the_same_bytes_for_what_did_not_change() {
+        let mut checked = 0;
+        for m in host_msgs() {
+            if m.since() > Version::V20 || matches!(m, HostMsg::Welcome { .. } | HostMsg::State(_))
+            {
+                continue;
+            }
+            for receiver in [None, Some(MemberIdx(2))] {
+                assert_eq!(v20_frame(&m, receiver), encode_frame(&m), "{m:?}");
+            }
+            checked += 1;
+        }
+        assert!(checked >= 10, "{checked}");
+    }
+
+    #[test]
+    fn a_multi_room_shows_a_v20_member_its_own_seat_or_the_first() {
+        let s = multi_room(4, &[2, 0, 3]);
+        assert_eq!(s.stage.len(), 3);
+        let seen = |receiver| match read_as_0_4_0(&v20_frame(&HostMsg::State(s.clone()), receiver))
+        {
+            HostMsg20::State(v) => v,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(seen(Some(MemberIdx(0))).stage, Some(key(0, 0)));
+        assert_eq!(seen(Some(MemberIdx(3))).stage, Some(key(3, 0)));
+        assert_eq!(seen(Some(MemberIdx(1))).stage, Some(key(2, 0)));
+        assert_eq!(seen(None).stage, Some(key(2, 0)));
+        let v = seen(Some(MemberIdx(1)));
+        assert_eq!(v.mode, v20::Mode20::Open);
+        assert_eq!((v.fallback, v.claimable), (None, false));
+        assert_eq!(v.members, s.members);
+        let welcome = HostMsg::Welcome {
+            you: MemberIdx(3),
+            state: s.clone(),
+        };
+        let HostMsg20::Welcome { you, state } = read_as_0_4_0(&v20_frame(&welcome, None)) else {
+            panic!()
+        };
+        assert_eq!((you, state.stage), (MemberIdx(3), Some(key(3, 0))));
+        assert_eq!(
+            RoomState20::of(&multi_room(2, &[]), Some(MemberIdx(1))).stage,
+            None
+        );
+    }
+
+    #[test]
+    fn a_v20_member_is_not_shown_seat_levels() {
+        use crate::room::apply;
+        let mut s = multi_room(2, &[0, 1]);
+        let plain = v20_frame(&HostMsg::State(s.clone()), Some(MemberIdx(0)));
+        apply(
+            &mut s,
+            MemberIdx(0),
+            Intent::SetSeatLevel {
+                key: key(1, 0),
+                level: 30,
+            },
+            0,
+        )
+        .unwrap();
+        assert_ne!(s.seat(key(1, 0)).unwrap().level, MAX_SEAT_LEVEL);
+        let leveled = v20_frame(&HostMsg::State(s), Some(MemberIdx(0)));
+        assert_ne!(plain, leveled);
+        let (a, b) = (read_as_0_4_0(&plain), read_as_0_4_0(&leveled));
+        let (HostMsg20::State(mut a), HostMsg20::State(b)) = (a, b) else {
+            panic!()
+        };
+        a.epoch = b.epoch;
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_rejection_0_4_0_lacks_goes_out_as_wrong_mode() {
+        for reject in [Reject::StageFull, Reject::NotSeated] {
+            let frame = v20_frame(&HostMsg::Rejected(reject), None);
+            assert_eq!(frame, encode_frame(&HostMsg::Rejected(Reject::WrongMode)));
+        }
+        let not_yours = HostMsg::Rejected(Reject::NotYours);
+        assert_eq!(v20_frame(&not_yours, None), encode_frame(&not_yours));
+    }
+
+    #[test]
+    fn a_single_stage_room_round_trips_through_0_4_0() {
+        for (name, state) in golden_states() {
+            for receiver in [None, Some(MemberIdx(0)), Some(MemberIdx(1))] {
+                let back = RoomState20::of(&state, receiver).into_state();
+                assert_eq!(back, state, "{name} {receiver:?}");
+            }
+        }
+        let multi = multi_room(3, &[1]);
+        let mut open = multi.clone();
+        open.mode = Mode::Open;
+        assert_eq!(RoomState20::of(&multi, None).into_state(), open);
+    }
+
+    #[test]
+    fn a_v20_decoder_reads_0_4_0s_messages_and_nothing_newer() {
+        let s = multi_room(3, &[0, 1]);
+        let mut d = FrameDecoder::<HostMsg>::speaking(Version::V20);
+        d.push(&v20_frame(&HostMsg::State(s), Some(MemberIdx(1))));
+        let Ok(Some(HostMsg::State(read))) = d.next_msg() else {
+            panic!()
+        };
+        assert_eq!(read.stage, vec![Seat::new(key(1, 0))]);
+        assert_eq!(read.mode, Mode::Open);
+        assert_eq!(validate_state(&read), Ok(()));
+        assert_eq!(
+            encode_frame_for(&HostMsg::Progress(key(0, 0), None), Version::V20),
+            None
+        );
+    }
+
+    #[test]
+    fn what_a_v20_member_is_shown_passes_0_4_0s_checks() {
+        for seated in [&[][..], &[0], &[3, 1], &[0, 1, 2], &[2, 3, 1, 0]] {
+            let s = multi_room(4, seated);
+            assert_eq!(validate_state(&s), Ok(()));
+            for receiver in (0..5).map(|i| (i < 4).then_some(MemberIdx(i))) {
+                let v = RoomState20::of(&s, receiver);
+                assert_eq!(validate_state_0_4_0(&v), Ok(()), "{seated:?} {receiver:?}");
+            }
+        }
     }
 }

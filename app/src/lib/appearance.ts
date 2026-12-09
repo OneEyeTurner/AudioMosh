@@ -2,7 +2,7 @@
 // contrast arithmetic `appearance.test.ts` checks `app.css` with. `App.svelte` applies them.
 
 import type { Motion, TextSize, Theme } from "./settings";
-import { INK } from "./avatar.ts";
+import { INK } from "./look.ts";
 import { GOLD } from "./markArt.ts";
 
 /** The theme `app.css` shows. System follows the system's light or dark setting. */

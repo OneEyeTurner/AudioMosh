@@ -1,7 +1,8 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import Saucer from "./Saucer.svelte";
-  import { inkOn, safe } from "./avatar";
+  import { safe } from "./avatar";
+  import { decode, inkOn } from "./look";
   import {
     DOME_RGB, LABELS, LIGHT_RGB, PAINT_RGB, PART_LABEL, RAINBOW, SAUCER, describeSaucer, fromAlien, labelOf, randomSaucer,
     type Saucer as SaucerChoices, type SaucerPart,
@@ -49,7 +50,7 @@
 <div class="maker" data-testid="saucer-maker">
   <div class="stage">
     <div class="preview" role="img" aria-label={`Your saucer: ${describeSaucer(saucer)}`} data-testid="saucer-preview">
-      <div class="hold"><Saucer avatar={alien} {saucer} /></div>
+      <div class="hold"><Saucer look={decode(store.settings.look, store.settings.avatar)} {saucer} /></div>
     </div>
     <div class="actions">
       <button type="button" class="btn" data-testid="saucer-randomize" bind:this={randomizer} onclick={randomize}>Randomize saucer</button>

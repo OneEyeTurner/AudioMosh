@@ -6,8 +6,9 @@
 //! on a blocking thread. A resume, unmute or check that hangs times out and is tried again. A
 //! pause, mute or play runs to its end, so its outcome is always known.
 //! It lives beside the `Session`, not in it: the caller tracks a share after `publish` and lets go
-//! of it on stop, leave and exit. A share the room stops listing, such as one whose capture
-//! stopped, ends on its own. A mute it cannot undo goes to the [`Journal`] for [`repair`].
+//! of it on stop, leave and exit. A share the room stops listing and this member no longer
+//! publishes, such as one whose capture stopped, ends on its own. A mute it cannot undo goes to
+//! the [`Journal`] for [`repair`].
 //! See `docs/design/stage-handoff.md`.
 //!
 //! The same task runs the room's presses on the share's player ([`Handoff::press`], fed by
@@ -26,9 +27,9 @@ use mosh_audio::control::{
     ResumeResult, Target,
 };
 use mosh_core::handoff::{self as core, Action, Outcome, Stage, Step};
-use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::ids::{PeerId, SourceId, StreamKey};
 use mosh_core::remote::MediaResult;
-use mosh_core::room::RoomState;
+use mosh_core::room::{RoomState, Seat};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -57,6 +58,31 @@ const PRESS_STALE: Duration = Duration::from_secs(2);
 /// Tells the room what a share's player can do: `Room::update_remote`, or a recorder in tests.
 /// An error means the room did not hear it, and the share says it again at its next read.
 pub type AnnounceCan = Arc<dyn Fn(SourceId, Can) -> Result<bool, &'static str> + Send + Sync>;
+
+/// This member, as each share's task finds it in the room: [`Me::of`] its room, or a fake in
+/// tests. Its index changes when it joins a host as a new member, after a fail-over, and that host
+/// lists its shares only once the member says them again.
+#[derive(Clone)]
+pub struct Me {
+    /// Finds the member in each room snapshot, whatever its index.
+    pub peer: PeerId,
+    /// Whether the member still publishes a source. A share it still publishes lives on while the
+    /// room does not list it yet.
+    pub publishes: Arc<dyn Fn(SourceId) -> bool + Send + Sync>,
+}
+
+impl Me {
+    /// This member of `room`, which it holds weakly.
+    pub fn of(room: &Arc<Room>) -> Me {
+        let weak = Arc::downgrade(room);
+        Me {
+            peer: room.peer(),
+            publishes: Arc::new(move |source| {
+                weak.upgrade().is_some_and(|r| r.remote(source).is_some())
+            }),
+        }
+    }
+}
 
 /// A press for a share's task: the key, when the press reached this member, and where the answer
 /// goes.
@@ -183,7 +209,7 @@ impl Shares {
 }
 
 pub struct Handoff {
-    me: MemberIdx,
+    me: Me,
     state: watch::Receiver<RoomState>,
     control: Arc<dyn Control>,
     journal: Journal,
@@ -197,7 +223,7 @@ impl Handoff {
     /// Must run inside a tokio runtime. `state` is the room's, `me` this member. Events say when
     /// what a share holds changes.
     pub fn start(
-        me: MemberIdx,
+        me: Me,
         state: watch::Receiver<RoomState>,
         control: Arc<dyn Control>,
         journal: Journal,
@@ -281,10 +307,8 @@ impl Handoff {
         let generation = shares.next_generation;
         shares.next_generation += 1;
         let task = tokio::spawn(run(Run {
-            key: StreamKey {
-                member: self.me,
-                source,
-            },
+            source,
+            me: self.me.clone(),
             support: self.control.support(&target),
             target: target.clone(),
             ctl: ctl_rx,
@@ -395,6 +419,27 @@ fn may_run(room: &Room, p: &Press) -> Result<(), MediaResult> {
     Ok(())
 }
 
+/// The index of the member with key `peer` in `state`.
+/// The stream of my share `source` in `state`. A member that joins a host as a new member has
+/// another index, so the key follows the member's peer id. `None` while the room does not list me.
+fn key_in(state: &RoomState, peer: PeerId, source: SourceId) -> Option<StreamKey> {
+    state
+        .members
+        .iter()
+        .find(|(_, m)| m.peer == peer)
+        .map(|(&member, _)| StreamKey { member, source })
+}
+
+/// The stage for my share's stream `key`. A room that does not list me holds no stream of mine, so
+/// the share is off stage, and whatever holds the stage is another member's.
+fn stage_of(stage: &[Seat], key: Option<StreamKey>) -> Stage {
+    match key {
+        Some(k) => Stage::of(stage, k),
+        None if !stage.is_empty() => Stage::Other,
+        None => Stage::Empty,
+    }
+}
+
 async fn finish(shares: Vec<Share>) {
     let tasks: Vec<JoinHandle<()>> = shares
         .into_iter()
@@ -413,7 +458,9 @@ async fn join_all(tasks: Vec<JoinHandle<()>>) {
 }
 
 struct Run {
-    key: StreamKey,
+    /// The share's source. Its member's index is read from each state: see `key_in`.
+    source: SourceId,
+    me: Me,
     support: Support,
     target: Target,
     ctl: watch::Receiver<Ctl>,
@@ -456,13 +503,12 @@ async fn run(mut r: Run) {
         h.set_policy(ctl.policy);
         if room_open {
             let state = r.state.borrow_and_update();
-            h.stage(Stage::of(state.stage, r.key), t);
-            listed = state
-                .members
-                .get(&r.key.member)
-                .is_some_and(|m| m.sources.contains_key(&r.key.source));
+            let key = key_in(&state, r.me.peer, r.source);
+            h.stage(stage_of(&state.stage, key), t);
+            listed = key.is_some_and(|k| state.is_published(k));
         }
-        if ctl.ended || !room_open || !ctl_open || !listed {
+        let gone = !listed && !(r.me.publishes)(r.source);
+        if ctl.ended || !room_open || !ctl_open || gone {
             h.end();
             let at = *ended_at.get_or_insert_with(Instant::now);
             if at.elapsed() >= END_DEADLINE {
@@ -523,8 +569,8 @@ async fn run(mut r: Run) {
         }
     }
     let mut shares = r.shares();
-    if shares.get(r.key.source, r.generation).is_some() {
-        shares.running.remove(&r.key.source);
+    if shares.get(r.source, r.generation).is_some() {
+        shares.running.remove(&r.source);
     }
 }
 
@@ -542,10 +588,10 @@ fn settle(h: &core::Handoff, held: &mut Held, holding: &mut Holding, r: &Run) {
         *held = h.held();
         // Untracked or replaced, the task no longer speaks for the source: the UI let go of it,
         // or a later share holds it now.
-        if let Some(s) = r.shares().get(r.key.source, r.generation) {
+        if let Some(s) = r.shares().get(r.source, r.generation) {
             s.held = *held;
             let _ = r.events.send(HandoffEvent {
-                source: r.key.source,
+                source: r.source,
                 held: *held,
             });
         }

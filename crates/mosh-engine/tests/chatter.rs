@@ -20,7 +20,9 @@ use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::Intent;
 use mosh_core::temper::Temperament;
-use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, GuestMsg, HostMsg, Version};
+use mosh_core::wire::{
+    ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, ALPN_26, GuestMsg, HostMsg, Version,
+};
 use mosh_engine::{Bubble, Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
@@ -292,7 +294,7 @@ async fn a_queue_taking_the_stage_in_open_mode_gets_a_song_quip() {
     let (h, ticket) = host().await;
     let h = Arc::new(h);
     h.intent(info());
-    wait_state(&h, |s| s.stage == Some(key(h.me(), 1))).await;
+    wait_state(&h, |s| s.first_seat() == Some(key(h.me(), 1))).await;
     let g = Session::start(guest(&ticket, "guest").await, Output::None)
         .await
         .unwrap();
@@ -527,8 +529,11 @@ async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
         RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,
         RawGuest::join_speaking(&ticket, "v22", ALPN_22).await,
         RawGuest::join_speaking(&ticket, "v23", ALPN_23).await,
+        RawGuest::join_speaking(&ticket, "v24", ALPN_24).await,
+        RawGuest::join_speaking(&ticket, "v25", ALPN_25).await,
+        RawGuest::join_speaking(&ticket, "v26", ALPN_26).await,
     ];
-    wait_state(&a, |s| s.members.len() == 6).await;
+    wait_state(&a, |s| s.members.len() == 9).await;
     let mut ha = a.bubbles();
     h.say(Say::React(Reaction::Headbang), Feeling::Plain);
     assert_eq!(
@@ -555,7 +560,9 @@ async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
 /// would end the guest's session.
 #[tokio::test]
 async fn a_guest_of_an_older_host_knows_it_and_sends_only_the_reactions_it_knows() {
-    for alpn in [ALPN_20, ALPN_21, ALPN_22, ALPN_23] {
+    for alpn in [
+        ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, ALPN_26,
+    ] {
         let h = Room::host(endpoint_speaking(alpn).await, "host".into())
             .await
             .unwrap();

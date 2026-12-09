@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -16,13 +16,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mosh_audio::capture::{self, Capture, CaptureTarget};
 use mosh_audio::codec::FRAME_LEN;
-use mosh_audio::levels::{Analyzer, BANDS, Levels};
+use mosh_audio::levels::{Analyzer, CarriedBeats, Levels, Meter, Reading};
 use mosh_audio::playback::{Playback, PlaybackHandle};
 use mosh_audio::receive::{Mixer, StreamStats};
 use mosh_audio::send::Sender;
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
-use mosh_core::room::{Intent, Reject, RoomState, SourceInfo};
-use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label};
+use mosh_core::room::{Intent, Mode, Reject, RoomState, SourceInfo};
+use mosh_core::wire::{
+    CHANNELS, FRAME_SAMPLES, MAX_SEAT_LEVEL, MAX_SUBSCRIPTIONS, SAMPLE_RATE, valid_label,
+};
 use tokio::sync::{mpsc as tmpsc, watch};
 use tokio::task::JoinHandle as TaskHandle;
 
@@ -102,11 +104,11 @@ pub struct SourceStopped {
     pub reason: String,
 }
 
-/// The streams to subscribe to for `listen`, in `StreamKey` order. Of my own streams, only my
-/// queue source.
+/// The streams to subscribe to for `listen`, in `StreamKey` order. `Stage` is every seat. Of my own
+/// streams, only my queue source.
 pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Vec<StreamKey> {
     let mut keys: Vec<StreamKey> = match listen {
-        Listen::Stage => state.stage.into_iter().collect(),
+        Listen::Stage => state.stage.iter().map(|seat| seat.key).collect(),
         Listen::Solo(k) => vec![*k],
         Listen::Mix => state
             .members
@@ -119,6 +121,7 @@ pub fn subscription_set(listen: &Listen, state: &RoomState, me: MemberIdx) -> Ve
             .collect(),
     };
     keys.retain(|k| k.audible_to(me) && state.is_published(*k));
+    keys.sort_unstable();
     keys.truncate(MAX_SUBSCRIPTIONS);
     keys
 }
@@ -195,6 +198,22 @@ enum Cmd {
 /// session sends these, or the default gain for a stream without one, again after every
 /// subscribe and every output switch. Lock order: a guard on the sink watch first, then this.
 type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
+
+/// The most a listener may turn the Multi stage up: its own level for the whole stage.
+pub const MAX_STAGE_GAIN: f32 = 2.0;
+
+fn gain_for(
+    state: &RoomState,
+    key: StreamKey,
+    own: Option<f32>,
+    default: f32,
+    stage_gain: f32,
+) -> f32 {
+    match state.seat(key).filter(|_| state.mode == Mode::Multi) {
+        Some(seat) => f32::from(seat.level) / f32::from(MAX_SEAT_LEVEL) * stage_gain,
+        None => own.unwrap_or(default),
+    }
+}
 
 struct Arrived {
     at: Instant,
@@ -328,9 +347,9 @@ impl Sink {
         }
     }
 
-    fn levels(&self) -> [f32; BANDS] {
+    fn levels(&self) -> Reading {
         match self {
-            Sink::None => [0.0; BANDS],
+            Sink::None => Reading::default(),
             Sink::Device { handle, .. } => handle.levels(),
             Sink::Wav { levels, .. } => levels.load(),
         }
@@ -434,6 +453,8 @@ struct StageTap<'a> {
     source: SourceId,
     own: OwnStage,
     analyzer: Analyzer,
+    /// The analyzer's count when this tap last added to my shared one.
+    counted: u8,
     on: bool,
     dry: u32,
 }
@@ -446,6 +467,7 @@ impl<'a> StageTap<'a> {
             source,
             own,
             analyzer: Analyzer::new(SAMPLE_RATE),
+            counted: 0,
             on: false,
             dry: 0,
         }
@@ -457,7 +479,7 @@ impl<'a> StageTap<'a> {
             member: self.room.me(),
             source: self.source,
         };
-        if !*self.own.measure.borrow() || self.state.borrow().stage != Some(mine) {
+        if !*self.own.measure.borrow() || !self.state.borrow().on_stage(mine) {
             self.leave();
             return;
         }
@@ -472,14 +494,19 @@ impl<'a> StageTap<'a> {
             self.dry = 0;
             self.analyzer.push(samples);
         }
-        self.own.levels.store(&self.analyzer.levels());
+        self.own
+            .levels
+            .add(&self.analyzer.reading(), &mut self.counted);
     }
 
     /// The source left the stage or stopped, or no one asks: it no longer speaks for the bars.
     fn leave(&mut self) {
         if std::mem::take(&mut self.on) {
+            // The count stays, so the bands fall to 0 and the count does not move.
             self.analyzer.reset();
-            self.own.levels.store(&[0.0; BANDS]);
+            self.own
+                .levels
+                .add(&self.analyzer.reading(), &mut self.counted);
         }
     }
 }
@@ -562,6 +589,8 @@ pub struct Session {
     gains: Gains,
     /// The gain of a stream that has none in `gains`.
     default_gain: watch::Sender<f32>,
+    stage_gain: watch::Sender<f32>,
+    gain_set: watch::Sender<()>,
     listen: watch::Sender<Listen>,
     /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
     sources: tokio::sync::Mutex<HashMap<SourceId, Worker>>,
@@ -571,6 +600,9 @@ pub struct Session {
     received: Arc<AtomicU64>,
     /// The band levels of my own live source while it holds the stage, from its `StageTap`.
     own_stage: Arc<Levels>,
+    /// The beat count [`Session::stage_levels`] gives, kept as one count while the stage moves
+    /// between my share's tap and the mixer ([`CarriedBeats::to_bits`]).
+    stage_beats: AtomicU32,
     /// Whether anyone shows the stage bars. Nothing is measured while no one does.
     measure: watch::Sender<bool>,
     tasks: [AbortOnDrop; 2],
@@ -594,6 +626,8 @@ impl Session {
         let (sink, sink_rx) = watch::channel(Arc::new(sink));
         let gains = Gains::default();
         let (default_gain, default_rx) = watch::channel(1.0);
+        let (stage_gain, stage_rx) = watch::channel(1.0);
+        let (gain_set, gain_set_rx) = watch::channel(());
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let (measure, measure_rx) = watch::channel(false);
         let received = Arc::new(AtomicU64::new(0));
@@ -604,7 +638,11 @@ impl Session {
             listen_rx,
             sink_rx.clone(),
             gains.clone(),
-            default_rx,
+            Volumes {
+                default: default_rx,
+                stage: stage_rx,
+                gain_set: gain_set_rx,
+            },
             measure_rx,
         ));
         let receive = tokio::spawn({
@@ -624,6 +662,8 @@ impl Session {
             sink,
             gains,
             default_gain,
+            stage_gain,
+            gain_set,
             listen,
             sources: Default::default(),
             stopped_tx,
@@ -631,6 +671,7 @@ impl Session {
             sent,
             received,
             own_stage: Arc::default(),
+            stage_beats: AtomicU32::new(CarriedBeats::START.to_bits()),
             measure,
             tasks: [AbortOnDrop(follow), AbortOnDrop(receive)],
             queue,
@@ -743,16 +784,10 @@ impl Session {
 
     /// Moves my track on the stage to `at_ms`, in the room's time as its progress shows it, so at
     /// its speed. Every listener hears it from there, and the room's progress follows. Only the
-    /// owner can: the file is on this machine. Fails when no track of mine is the room's current
-    /// one.
+    /// owner can: the file is on this machine. Fails when none of my tracks plays now.
     pub fn seek_queue(&self, at_ms: u32) -> Result<()> {
         let me = self.room.me();
-        let mine = self
-            .room
-            .state()
-            .borrow()
-            .current_track()
-            .is_some_and(|e| e.owner == me);
+        let mine = self.room.state().borrow().playing_track(me).is_some();
         anyhow::ensure!(mine, "no track of yours is playing");
         self.queue.seek(at_ms);
         Ok(())
@@ -864,12 +899,29 @@ impl Session {
 
     /// Sets the local volume of `stream`. It takes effect when the stream is heard, and stays
     /// across subscription changes and output switches until the stream is unpublished.
+    /// In Multi a seated stream plays at its seat's level instead (see [`Session::set_stage_gain`]):
+    /// the gain is kept and plays again once the stream is off stage or the room leaves Multi.
     pub fn set_gain(&self, stream: StreamKey, gain: f32) {
         self.gains
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(stream, gain);
-        self.sink.borrow().set_gain(stream, gain);
+        self.gain_set.send_replace(());
+    }
+
+    /// Sets this listener's own level for the whole Multi stage, 0 to [`MAX_STAGE_GAIN`] (a `NaN`
+    /// changes nothing). A seated stream plays at its seat's level times this, in Multi only.
+    /// Local: it never goes on the wire. 1 until set.
+    pub fn set_stage_gain(&self, gain: f32) {
+        if !gain.is_nan() {
+            self.stage_gain
+                .send_replace(gain.clamp(0.0, MAX_STAGE_GAIN));
+        }
+    }
+
+    /// This listener's level for the Multi stage, from [`Session::set_stage_gain`].
+    pub fn stage_gain(&self) -> f32 {
+        *self.stage_gain.borrow()
     }
 
     /// Switches where received audio plays while the session runs. The new output opens on a
@@ -909,21 +961,40 @@ impl Session {
         self.measure.send_replace(on);
     }
 
-    /// The stage's seven band levels, 0 to 1 from bass to treble, as this member hears it, while
-    /// [`Session::measure_stage`] is on: measured after decode from the stage stream before its
-    /// local volume, or for my own live share on stage, from what it sends. They fall to 0 within
-    /// `mosh_audio::levels::DECAY_MS` when the stage goes quiet or stops, when this member listens
-    /// to something else, or when measuring stops, and read 0 at once when the stage empties.
-    /// Lock-free.
-    pub fn stage_levels(&self) -> [f32; BANDS] {
-        let stage = self.room.state().borrow().stage;
-        match stage {
-            Some(k) if !k.audible_to(self.room.me()) => self.own_stage.load(),
+    /// The first seat's seven band levels, 0 to 1 from bass to treble, and its beat count, as this
+    /// member hears it, while [`Session::measure_stage`] is on: measured after decode from the
+    /// seat's stream before its local volume, or for my own live share on that seat, from what it
+    /// sends. The bands fall to 0 within `mosh_audio::levels::DECAY_MS` when the seat goes quiet
+    /// or stops, when this member listens to something else, or when measuring stops, and read 0
+    /// at once when the stage empties. The count goes up by one on each bass onset and keeps its value
+    /// as the bands fall. My share's tap and the mixer each count on their own, so the count given
+    /// here moves only by what the analyzer measuring now counted since this was last called, and
+    /// not at all when the stage moves from one to the other ([`CarriedBeats`]): a reader takes a
+    /// beat from a change. It is no count of the whole room. Lock-free.
+    pub fn stage_levels(&self) -> Reading {
+        let stage = self.room.state().borrow().first_seat();
+        let (mut reading, meter) = match stage {
+            Some(k) if !k.audible_to(self.room.me()) => (self.own_stage.load(), Meter::Tap),
             // `follow` points the sink at the stage while this member hears it, and at nothing
             // otherwise.
-            Some(_) => self.sink.borrow().levels(),
-            None => [0.0; BANDS],
-        }
+            Some(_) => (self.sink.borrow().levels(), Meter::Mixer),
+            None => (Reading::default(), Meter::None),
+        };
+        let mut bits = self.stage_beats.load(Ordering::Relaxed);
+        let carried = loop {
+            let next = CarriedBeats::from_bits(bits).next(meter, reading.beats);
+            match self.stage_beats.compare_exchange_weak(
+                bits,
+                next.to_bits(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break next,
+                Err(now) => bits = now,
+            }
+        };
+        reading.beats = carried.shown();
+        reading
     }
 
     /// Tells the room which keys each share's player offers, for
@@ -935,6 +1006,12 @@ impl Session {
             Some(room) => room.update_remote(source, |r| r.can = can),
             None => Err("the room closed"),
         })
+    }
+
+    /// This member for [`crate::handoff::Handoff::start`]. It holds the room weakly, like
+    /// [`Session::announce_can`].
+    pub fn handoff_me(&self) -> crate::handoff::Me {
+        crate::handoff::Me::of(&self.room)
     }
 
     /// The presses the host passes on for this member's shares, once. See [`Room::take_presses`].
@@ -996,25 +1073,32 @@ impl Session {
     }
 }
 
+struct Volumes {
+    default: watch::Receiver<f32>,
+    stage: watch::Receiver<f32>,
+    gain_set: watch::Receiver<()>,
+}
+
 async fn follow(
     room: Arc<Room>,
     mut listen: watch::Receiver<Listen>,
     mut sink: watch::Receiver<Arc<Sink>>,
     gains: Gains,
-    mut default_gain: watch::Receiver<f32>,
+    mut volumes: Volumes,
     mut measure: watch::Receiver<bool>,
 ) {
     let mut state = room.state();
     let mut applied = Vec::new();
     // A new sink knows no subscriptions yet.
     let mut new_sink = true;
-    let mut new_default = false;
     // The stream the sink measures for the stage bars, `None` until the sink is told.
     let mut analyzed: Option<Option<StreamKey>> = None;
     loop {
         let mut pending = false;
         {
-            let default = *default_gain.borrow_and_update();
+            let default = *volumes.default.borrow_and_update();
+            let stage_gain = *volumes.stage.borrow_and_update();
+            volumes.gain_set.borrow_and_update();
             let sink = sink.borrow_and_update();
             let state = state.borrow_and_update();
             let want = if sink.plays() {
@@ -1028,28 +1112,25 @@ async fn follow(
                 .retain(|k, _| state.is_published(*k));
             if want != applied || new_sink {
                 if room.subscribe(want.clone()) {
-                    let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
                     sink.subscribe(&want);
-                    for k in &want {
-                        sink.set_gain(*k, gains.get(k).copied().unwrap_or(default));
-                    }
                     applied = want;
                     new_sink = false;
-                    new_default = false;
                 } else {
                     pending = true;
                 }
             }
-            if new_default {
+            {
                 let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
-                for k in applied.iter().filter(|k| !gains.contains_key(k)) {
-                    sink.set_gain(*k, default);
+                for k in &applied {
+                    let own = gains.get(k).copied();
+                    sink.set_gain(*k, gain_for(&state, *k, own, default, stage_gain));
                 }
-                new_default = false;
             }
             // The stage bars show the stage only while this member hears it and someone asks.
             let measuring = *measure.borrow_and_update();
-            let stage = state.stage.filter(|k| measuring && applied.contains(k));
+            let stage = state
+                .first_seat()
+                .filter(|k| measuring && applied.contains(k));
             if analyzed != Some(stage) {
                 sink.analyze(stage);
                 analyzed = Some(stage);
@@ -1059,7 +1140,9 @@ async fn follow(
             r = state.changed() => if r.is_err() { return },
             r = listen.changed() => if r.is_err() { return },
             r = sink.changed() => if r.is_err() { return } else { new_sink = true; analyzed = None },
-            r = default_gain.changed() => if r.is_err() { return } else { new_default = true },
+            r = volumes.default.changed() => if r.is_err() { return },
+            r = volumes.stage.changed() => if r.is_err() { return },
+            r = volumes.gain_set.changed() => if r.is_err() { return },
             r = measure.changed() => if r.is_err() { return },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }
@@ -1119,8 +1202,65 @@ mod tests {
         apply(&mut s, MemberIdx(0), Intent::TakeStage(key(0, 0)), 0).unwrap();
         assert!(subscription_set(&Listen::Stage, &s, ME).is_empty());
         apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Queue), 0).unwrap();
-        s.stage = None;
+        s.stage = Vec::new();
         assert!(subscription_set(&Listen::Stage, &s, ME).is_empty());
+    }
+
+    #[test]
+    fn in_multi_the_stage_is_every_seat_i_can_hear() {
+        let mut s = room();
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        assert_eq!(subscription_set(&Listen::Stage, &s, ME), [key(1, 3)]);
+        apply(&mut s, MemberIdx(2), Intent::TakeStage(key(2, 1)), 0).unwrap();
+        apply(&mut s, ME, Intent::TakeStage(key(0, 0)), 0).unwrap();
+        assert_eq!(
+            s.stage.iter().map(|t| t.key).collect::<Vec<_>>(),
+            [key(1, 3), key(2, 1), key(0, 0)]
+        );
+        assert_eq!(
+            subscription_set(&Listen::Stage, &s, ME),
+            [key(1, 3), key(2, 1)],
+            "not my own share"
+        );
+        assert_eq!(
+            subscription_set(&Listen::Stage, &s, MemberIdx(1)),
+            [key(0, 0), key(2, 1)]
+        );
+        assert_eq!(
+            subscription_set(&Listen::Solo(key(1, 0)), &s, ME),
+            [key(1, 0)],
+            "Solo stays a test lever"
+        );
+        let mut one = s.clone();
+        apply(&mut one, ME, Intent::SetMode(ModeKind::Open), 0).unwrap();
+        assert_eq!(subscription_set(&Listen::Stage, &one, ME), [key(1, 3)]);
+    }
+
+    #[test]
+    fn a_seated_stream_in_multi_plays_at_its_seat_level_times_my_stage_gain() {
+        let mut s = room();
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        apply(
+            &mut s,
+            MemberIdx(1),
+            Intent::SetSeatLevel {
+                key: key(1, 3),
+                level: 40,
+            },
+            0,
+        )
+        .unwrap();
+        let seated = key(1, 3);
+        let off_stage = key(2, 1);
+        let gain = |s: &RoomState, k, own, stage| gain_for(s, k, own, 0.7, stage);
+        assert!((gain(&s, seated, Some(0.1), 1.0) - 0.4).abs() < 1e-6);
+        assert!((gain(&s, seated, None, 1.5) - 0.6).abs() < 1e-6);
+        assert_eq!(gain(&s, seated, None, 0.0), 0.0);
+        assert_eq!(gain(&s, off_stage, Some(0.1), 2.0), 0.1);
+        assert_eq!(gain(&s, off_stage, None, 2.0), 0.7);
+        apply(&mut s, ME, Intent::SetMode(ModeKind::Open), 0).unwrap();
+        assert_eq!(gain(&s, seated, Some(0.1), 2.0), 0.1);
+        assert_eq!(gain(&s, seated, None, 2.0), 0.7);
     }
 
     #[test]
@@ -1139,7 +1279,7 @@ mod tests {
         };
         apply(&mut s, ME, entry, 0).unwrap();
         let mine = key(0, SourceId::QUEUE.0);
-        assert_eq!(s.stage, Some(mine));
+        assert_eq!(s.first_seat(), Some(mine));
         assert_eq!(subscription_set(&Listen::Stage, &s, ME), [mine]);
         assert_eq!(
             subscription_set(&Listen::Mix, &s, ME),
@@ -1357,5 +1497,75 @@ mod tests {
             assert!(!tone_ok(hz), "{hz}");
         }
         assert!(tone_ok(440.0));
+    }
+
+    /// 10 ms blocks of 48 kHz stereo: a 55 Hz burst of 80 ms every 400 ms, silence between.
+    fn kicks(ms: usize) -> Vec<Vec<f32>> {
+        let block = SAMPLE_RATE as usize / 100;
+        (0..ms / 10)
+            .map(|b| {
+                (0..block)
+                    .flat_map(|i| {
+                        let n = b * block + i;
+                        let s =
+                            if n % (SAMPLE_RATE as usize * 2 / 5) < SAMPLE_RATE as usize * 2 / 25 {
+                                0.8 * (std::f32::consts::TAU * 55.0 * n as f32 / SAMPLE_RATE as f32)
+                                    .sin()
+                            } else {
+                                0.0
+                            };
+                        [s, s]
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn my_shares_on_stage_in_turn_add_to_one_beat_count() {
+        let endpoint = crate::bind(iroh::SecretKey::generate(), crate::Relays::Disabled)
+            .await
+            .unwrap();
+        let room = Room::host(endpoint, "host".into()).await.unwrap();
+        let me = room.me();
+        let mut state = room.state();
+        for s in [1, 2] {
+            let info = SourceInfo {
+                label: "app".into(),
+                kind: SourceKind::Apps,
+                remote: Default::default(),
+            };
+            room.intent(Intent::Publish(SourceId(s), info));
+        }
+        let (_asking, measure) = watch::channel(true);
+        let levels = Arc::new(Levels::default());
+        let own = || OwnStage {
+            levels: levels.clone(),
+            measure: measure.clone(),
+        };
+        let mut a = StageTap::new(&room, SourceId(1), own());
+        let mut b = StageTap::new(&room, SourceId(2), own());
+        for (tap, s) in [(&mut a, 1), (&mut b, 2)] {
+            room.intent(Intent::TakeStage(key(me.0, s)));
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                state.wait_for(|st| st.first_seat() == Some(key(me.0, s))),
+            )
+            .await
+            .expect("the stage did not move")
+            .unwrap();
+            for block in kicks(4_000) {
+                tap.feed(&block);
+            }
+            assert!(tap.analyzer.beats() > 3, "source {s} heard no kicks");
+        }
+        // The share that left stores once more, after the one now on stage.
+        a.feed(&[]);
+        assert_eq!(
+            levels.load().beats,
+            a.analyzer.beats().wrapping_add(b.analyzer.beats())
+        );
+        drop((a, b));
+        room.end().await;
     }
 }

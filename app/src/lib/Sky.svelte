@@ -5,7 +5,8 @@
   import { Flight, sky, type Handle, type Refs } from "./sky.svelte";
   import { kindOf } from "./reactions";
   import { safeSaucer } from "./saucer";
-  import { SKIN_RGB, safe } from "./avatar";
+  import { safe } from "./avatar";
+  import { decode, palette } from "./look";
   import { DEFAULT_TINT } from "./feelings";
   import Saucer from "./Saucer.svelte";
   import FeelBubble from "./FeelBubble.svelte";
@@ -74,8 +75,9 @@
       class:away={m.away}
       data-testid="saucer"
       data-member={m.idx}
+      data-alien={m.idx}
     >
-      <Saucer bind:this={ship[m.idx]} avatar={m.avatar} saucer={safeSaucer(m.saucer, safe(m.avatar))} seed={m.idx} mark={stageMark(m)} />
+      <Saucer bind:this={ship[m.idx]} look={decode(m.look, m.avatar)} saucer={safeSaucer(m.saucer, safe(m.avatar))} seed={m.idx} mark={stageMark(m)} />
       <span bind:this={tag[m.idx]} class="tag" class:me={m.idx === me}>
         <span class="nm"><bdi>{m.name}</bdi></span>
         {#if m.idx === host}<span class="host"><Icon name="crown" size={10} /></span>{/if}
@@ -98,7 +100,7 @@
             auto={bubble.auto}
             finish={(m.tint ?? DEFAULT_TINT).finish}
             color={(m.tint ?? DEFAULT_TINT).color}
-            skin={SKIN_RGB[safe(m.avatar).skin]}
+            skin={palette(decode(m.look, m.avatar)).skin}
             data-testid={`bubble-${m.idx}`}
             data-kind={bubble.kind}
             data-id={bubble.id}

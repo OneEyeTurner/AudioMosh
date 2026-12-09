@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use args::{Cli, Cmd, Common, QueueItem, parse_key};
+use args::{Cli, Cmd, Command, Common, QueueItem, VoteFor, parse_command};
 use mosh_audio::control::Target;
 use mosh_audio::{capture, playback};
 use mosh_core::avatar::Avatar;
@@ -20,14 +20,16 @@ use mosh_core::invite::InvitePolicy;
 use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::progress::Progress;
-use mosh_core::remote::Remote;
-use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::remote::{MediaAction, Remote};
+use mosh_core::room::{Intent, Mode, Profile, RoomState, SourceInfo, may_enqueue};
+use mosh_core::shot::Shot;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
 use mosh_engine::{
-    LooksTable, Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
+    Handover, LooksTable, Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity,
+    parse_invite,
 };
 
 /// AppKit sees players start only on the main run loop, so on macOS the CLI runs beside it.
@@ -138,6 +140,22 @@ fn me(c: &Common) -> Profile {
     Profile::new(name(c), Avatar::default())
 }
 
+/// What this member tells the room: the stage mark `--mark` names, the temperament `--chatter`
+/// sets, no tint, the laser `--laser` gives, and the alien `--look=` gives over the default avatar.
+fn looks_of(c: &Common) -> Looks {
+    let mine = Looks::new(
+        c.mark.unwrap_or_default(),
+        None,
+        Temperament::from_chatter(c.chatter),
+        Tint::default(),
+        c.laser,
+    );
+    match &c.look {
+        Some(look) => mine.with_alien(look),
+        None => mine,
+    }
+}
+
 fn name(c: &Common) -> String {
     c.name.clone().unwrap_or_else(|| {
         std::env::var("USER")
@@ -198,7 +216,27 @@ fn describe(s: &RoomState) -> String {
         format!("{}:{}", name.escape_debug(), k.source.0)
     };
     let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
-    let stage = s.stage.map_or("none".into(), who);
+    let seats: Vec<String> = s
+        .stage
+        .iter()
+        .map(|seat| {
+            let by = seat
+                .set_by
+                .and_then(|h| s.members.get(&h))
+                .map_or_else(String::new, |m| {
+                    format!(" by {:?}", m.name.as_str().escape_debug().to_string())
+                });
+            match s.mode {
+                Mode::Multi => format!("{}@{}%{by}", who(seat.key), seat.level),
+                _ => who(seat.key),
+            }
+        })
+        .collect();
+    let stage = if seats.is_empty() {
+        "none".into()
+    } else {
+        seats.join(",")
+    };
     let host = host_name(s);
     format!(
         "host {host:?}, members {members:?}, mode {:?}, stage {stage}",
@@ -237,6 +275,20 @@ fn describe_aliens(s: &RoomState) -> String {
         })
         .collect();
     format!("aliens: {}", aliens.join(" "))
+}
+
+/// Each member's alien as the app draws it, as its look's 19 bytes: `looks: "ada"=9,1,…`.
+fn describe_looks(s: &RoomState, table: &mosh_engine::LooksTable) -> String {
+    let looks: Vec<String> = s
+        .members
+        .iter()
+        .map(|(idx, m)| {
+            let look = mosh_core::looks::alien(table.get(idx), m.avatar);
+            let bytes: Vec<String> = look.bytes().iter().map(u8::to_string).collect();
+            format!("\"{}\"={}", m.name.escape_debug(), bytes.join(","))
+        })
+        .collect();
+    format!("looks: {}", looks.join(" "))
 }
 
 /// The members who love the song on stage: `fans: "ada" "guest"`, or `fans: none`.
@@ -328,7 +380,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The room's presses on each share's player. The CLI leaves the player alone when the stage
     // moves on, so the hand-off runs only for the keys.
     let (keys, _) = Handoff::start(
-        session.room().me(),
+        session.handoff_me(),
         session.room().state(),
         Arc::new(handoff::System),
         Journal::in_memory(),
@@ -382,27 +434,42 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
             source: SourceId::QUEUE,
         }));
     }
+    if let Some(vote) = c.vote {
+        let key = match vote {
+            VoteFor::OwnQueue => StreamKey {
+                member: session.room().me(),
+                source: SourceId::QUEUE,
+            },
+            VoteFor::Stream(key) => key,
+        };
+        session.room().intent(Intent::Vote(Some(key)));
+    }
 
     let mut state = session.room().state();
     let mut songs = session.room().playing();
     let mut progress = session.room().progress();
-    let mut looks = session.room().looks();
+    let mut table = session.room().looks();
+    let mut shots = session.room().shots();
+    let mut at_work = session.room().at_work();
+    session.room().set_busy(c.menu);
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let (line, mut aliens, mut fans, mut marks) = {
+    let (line, mut aliens, mut fans, mut looks, mut marks) = {
         let s = state.borrow_and_update();
-        let l = looks.borrow_and_update();
+        let t = table.borrow_and_update();
         (
             describe(&s),
             describe_aliens(&s),
             describe_fans(&s),
-            describe_marks(&s, &l),
+            describe_looks(&s, &t),
+            describe_marks(&s, &t),
         )
     };
     eprintln!("joined as member {}: {line}", session.room().me().0);
     eprintln!("{aliens}");
     eprintln!("{fans}");
+    eprintln!("{looks}");
     eprintln!("{marks}");
     let mut loved = None;
     if c.love {
@@ -411,14 +478,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The alien and the words borrow the room, so they end before the session closes.
     let outcome = {
         let room = session.room();
-        // The room's Everyone tab shows the temperament `--chatter` sets, with no tint, and the
-        // stage shows the mark `--mark` names.
-        room.set_looks(Looks::new(
-            c.mark.unwrap_or_default(),
-            None,
-            Temperament::from_chatter(c.chatter),
-            Tint::default(),
-        ));
+        room.set_looks(looks_of(&c));
         let roll = c.chatter_roll.map_or_else(
             || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
             |r| Box::new(move || r),
@@ -462,11 +522,12 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 () = &mut says => {}
                 ev = session.room().next_event() => match ev {
                     Some(RoomEvent::Rejected(r)) => eprintln!("host refused: {r}"),
-                    Some(RoomEvent::HostChanged { from, lost }) => {
+                    Some(RoomEvent::HostChanged { from, how }) => {
                         let host = host_name(&state.borrow());
-                        match (from, lost) {
-                            (Some(from), false) => eprintln!("{from:?} left. {host:?} is hosting now."),
-                            (Some(from), true) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                        match (from, how) {
+                            (Some(from), Handover::Left) => eprintln!("{from:?} left. {host:?} is hosting now."),
+                            (Some(from), Handover::Lost) => eprintln!("Lost {from:?}. {host:?} is hosting now."),
+                            (Some(from), Handover::Stayed) => eprintln!("{from:?} handed the room to {host:?}."),
                             (None, _) => eprintln!("{host:?} is hosting now."),
                         }
                         // The old host's invites ended with it, so a new host makes one, as the app does.
@@ -493,16 +554,20 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 },
                 r = state.changed() => {
                     if r.is_err() { break }
-                    let (line, now, now_fans, now_marks) = {
+                    let (line, now, now_fans, now_looks, now_marks) = {
                         let s = state.borrow_and_update();
-                        let l = looks.borrow();
-                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_marks(&s, &l))
+                        let t = table.borrow();
+                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_looks(&s, &t), describe_marks(&s, &t))
                     };
                     eprintln!("{line}");
                     // Only when an alien changed, joined or left, so the log stays readable.
                     if now != aliens {
                         eprintln!("{now}");
                         aliens = now;
+                    }
+                    if now_looks != looks {
+                        eprintln!("{now_looks}");
+                        looks = now_looks;
                     }
                     // Likewise only when someone starts or stops loving the song on stage.
                     if now_fans != fans {
@@ -516,20 +581,27 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     }
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
-                Some(line) = lines.recv() => press(session.room(), &line),
+                Some(line) = lines.recv() => command(&session, &line),
+                r = table.changed() => {
+                    if r.is_err() { break }
+                    let (now_looks, now_marks) = {
+                        let (s, t) = (state.borrow(), table.borrow_and_update());
+                        (describe_looks(&s, &t), describe_marks(&s, &t))
+                    };
+                    if now_looks != looks {
+                        eprintln!("{now_looks}");
+                        looks = now_looks;
+                    }
+                    if now_marks != marks {
+                        eprintln!("{now_marks}");
+                        marks = now_marks;
+                    }
+                }
                 r = songs.changed() => {
                     if r.is_err() { break }
                     let lines = describe_songs(&songs.borrow_and_update());
                     eprintln!("{lines}");
                     if c.love { love_new_play(session.room(), &mut loved) }
-                }
-                r = looks.changed() => {
-                    if r.is_err() { break }
-                    let now = describe_marks(&state.borrow(), &looks.borrow_and_update());
-                    if now != marks {
-                        eprintln!("{now}");
-                        marks = now;
-                    }
                 }
                 r = progress.changed() => {
                     if r.is_err() { break }
@@ -545,6 +617,21 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     }
                     told = now;
                 }
+                shot = shots.recv() => match shot {
+                    Ok(shot) => {
+                        let line = describe_shot(&state.borrow(), &shot);
+                        eprintln!("{line}");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        eprintln!("missed {n} shots");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                r = at_work.changed() => {
+                    if r.is_err() { break }
+                    let line = describe_at_work(&state.borrow(), &at_work.borrow_and_update());
+                    eprintln!("{line}");
+                }
             }
         }
         outcome
@@ -559,7 +646,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
 /// With `--love`: favorites the play on stage once, when it is new: tells the room this member
 /// loves it, and its owner too when that is another member.
 fn love_new_play(room: &Room, last: &mut Option<Play>) {
-    let Some(play) = room.stage_play() else {
+    let Some(play) = room.stage_plays().into_iter().next() else {
         return;
     };
     if last.replace(play) == Some(play) {
@@ -577,14 +664,68 @@ fn love_new_play(room: &Room, last: &mut Option<Play>) {
     }
 }
 
-/// Presses the key on `line` on the share on stage. The answer comes back as
-/// [`RoomEvent::Pressed`].
-fn press(room: &Room, line: &str) {
-    let action = match parse_key(line) {
-        Ok(a) => a,
+fn command(session: &Session, line: &str) {
+    let command = match parse_command(line) {
+        Ok(c) => c,
         Err(e) => return eprintln!("{e}"),
     };
-    let stage = room.state().borrow().stage;
+    let room = session.room();
+    let me = room.me();
+    let own = |source| StreamKey { member: me, source };
+    match command {
+        Command::Press(action) => press(room, action),
+        Command::JoinStage(source) => {
+            let source = source.or_else(|| first_share(&room.state().borrow(), me));
+            let key = own(source.unwrap_or(SourceId::QUEUE));
+            room.intent(Intent::TakeStage(key));
+            eprintln!("asked for a seat with {}", source_name(key.source));
+        }
+        Command::LeaveStage(source) => {
+            let key = match source {
+                Some(source) => Some(own(source)),
+                None => room.state().borrow().seat_of(me).map(|s| s.key),
+            };
+            match key {
+                Some(key) => {
+                    room.intent(Intent::LeaveStage(key));
+                    eprintln!("asked to leave the stage with {}", source_name(key.source));
+                }
+                None => eprintln!("no seat of your own to leave"),
+            }
+        }
+        Command::SeatLevel { key, level } => {
+            room.intent(Intent::SetSeatLevel { key, level });
+            eprintln!(
+                "asked for seat {}:{} at {level}%",
+                key.member.0, key.source.0
+            );
+        }
+        Command::StageLevel { gain } => {
+            session.set_stage_gain(gain);
+            eprintln!("stage level {}%", (session.stage_gain() * 100.0).round());
+        }
+    }
+}
+
+fn first_share(s: &RoomState, member: mosh_core::ids::MemberIdx) -> Option<SourceId> {
+    s.members
+        .get(&member)?
+        .sources
+        .keys()
+        .copied()
+        .find(|id| *id != SourceId::QUEUE)
+}
+
+fn source_name(source: SourceId) -> String {
+    if source == SourceId::QUEUE {
+        "its queue".into()
+    } else {
+        format!("share {}", source.0)
+    }
+}
+
+fn press(room: &Room, action: MediaAction) {
+    let stage = room.state().borrow().first_seat();
     let Some(key) = stage else {
         return eprintln!("nothing is on stage to press {action:?} on");
     };
@@ -631,6 +772,27 @@ fn describe_bubble(s: &RoomState, bubble: &mosh_engine::Bubble) -> String {
         Say::React(r) => format!("react {}", r.name()),
     };
     format!("bubble {} from {name:?}: {what}", said.id)
+}
+
+/// One laser: who shot, and the `data-aim` name of what it hit.
+fn describe_shot(s: &RoomState, shot: &Shot) -> String {
+    let name = s.members.get(&shot.from).map_or("?", |m| m.name.as_str());
+    format!("shot from {name:?}: {}", shot.target)
+}
+
+/// Who works in which menu, on one line.
+fn describe_at_work(s: &RoomState, at_work: &mosh_engine::AtWork) -> String {
+    if at_work.is_empty() {
+        return "at work: nobody".into();
+    }
+    let each: Vec<String> = at_work
+        .iter()
+        .map(|(m, menu)| {
+            let name = s.members.get(m).map_or("?", |m| m.name.as_str());
+            format!("{name:?} in {}", menu.name())
+        })
+        .collect();
+    format!("at work: {}", each.join(", "))
 }
 
 /// What each share in the room plays, one line each. Titles are quoted and escaped like names.
@@ -720,8 +882,42 @@ async fn stop_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
     use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
-    use mosh_core::room::Member;
+    use mosh_core::room::{Member, Seat};
+
+    #[test]
+    fn join_tells_the_room_its_look_and_chatter() {
+        let common = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Join { common, .. } => common,
+            _ => panic!("not a join"),
+        };
+        let avatar = Avatar::default();
+        let worn = common(&[
+            "mosh",
+            "join",
+            "-",
+            "--chatter",
+            "lively",
+            "--laser",
+            "4,3",
+            "--look=12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199",
+        ]);
+        let sent = looks_of(&worn);
+        assert_eq!(
+            mosh_core::looks::alien(Some(&sent), avatar),
+            worn.look.unwrap()
+        );
+        assert_ne!(worn.look.unwrap(), mosh_core::look::Look::from_old(avatar));
+        assert_eq!(sent.temperament(), Temperament::from_chatter(worn.chatter));
+        assert_eq!(sent.tint(), Tint::default());
+        assert_eq!(sent.laser(), worn.laser);
+        let plain = common(&["mosh", "join", "-"]);
+        assert_eq!(
+            mosh_core::looks::alien(Some(&looks_of(&plain)), avatar),
+            mosh_core::look::Look::from_old(avatar)
+        );
+    }
 
     #[test]
     fn peer_names_cannot_drive_the_terminal() {
@@ -743,10 +939,10 @@ mod tests {
                 },
             )]
             .into(),
-            stage: Some(StreamKey {
+            stage: vec![Seat::new(StreamKey {
                 member: MemberIdx(0),
                 source: SourceId(0),
-            }),
+            })],
             ..Default::default()
         };
         let line = describe(&s);
@@ -754,6 +950,32 @@ mod tests {
         assert!(line.contains("pwned"), "{line:?}");
         let aliens = describe_aliens(&s);
         assert!(!aliens.contains(['\x1b', '\x07']), "{aliens:?}");
+        let looks = describe_looks(&s, &Default::default());
+        assert!(!looks.contains(['\x1b', '\x07']), "{looks:?}");
+        assert!(
+            looks.ends_with("=0,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200"),
+            "{looks:?}"
+        );
+        let mut worn = mosh_core::look::Look::from_old(Avatar::default()).bytes();
+        worn[0] = 9;
+        let worn = mosh_core::look::Look::strict(&worn).unwrap();
+        let table = [(
+            MemberIdx(0),
+            Looks::new(
+                mosh_core::mark::StageMark::default(),
+                None,
+                Temperament::default(),
+                Tint::default(),
+                mosh_core::looks::Laser::default(),
+            )
+            .with_alien(&worn),
+        )]
+        .into();
+        let looks = describe_looks(&s, &table);
+        assert!(
+            looks.ends_with("=9,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200"),
+            "{looks:?}"
+        );
         assert!(
             aliens.ends_with("=round/two/googly/smile/antennae/plain/lime/night"),
             "{aliens:?}"
@@ -782,9 +1004,47 @@ mod tests {
             None,
             Default::default(),
             Default::default(),
+            Default::default(),
         );
         looks.insert(MemberIdx(0), hat);
         assert!(describe_marks(&s, &looks).ends_with("\"=partyHat"));
+    }
+
+    #[test]
+    fn multi_prints_each_seat_with_its_level_and_who_set_it() {
+        let mut s = RoomState::default();
+        for (i, name) in ["ada", "bo"].into_iter().enumerate() {
+            mosh_core::room::join(
+                &mut s,
+                PeerId([i as u8 + 1; 32]),
+                name.into(),
+                Default::default(),
+            )
+            .unwrap();
+        }
+        let key = |m| StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(0),
+        };
+        s.stage = vec![
+            Seat::new(key(0)),
+            Seat {
+                key: key(1),
+                level: 35,
+                set_by: Some(MemberIdx(0)),
+            },
+        ];
+        assert!(
+            describe(&s).ends_with("stage ada:0,bo:0"),
+            "{}",
+            describe(&s)
+        );
+        s.mode = Mode::Multi;
+        assert!(
+            describe(&s).ends_with(r#"mode Multi, stage ada:0@100%,bo:0@35% by "ada""#),
+            "{}",
+            describe(&s)
+        );
     }
 
     #[test]

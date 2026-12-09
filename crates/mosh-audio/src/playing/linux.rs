@@ -195,6 +195,8 @@ mod tests {
         position_us: i64,
         /// `None` for a player that has no `Rate`.
         rate: Option<f64>,
+        /// `false` for a player whose metadata names no `mpris:length`.
+        length: bool,
     }
 
     fn state(status: &'static str, title: &'static str) -> State {
@@ -203,6 +205,7 @@ mod tests {
             title,
             position_us: 72_000_000,
             rate: None,
+            length: true,
         }
     }
 
@@ -244,7 +247,11 @@ mod tests {
                 m.insert("mpris:trackid".into(), owned(Value::from(id)));
                 return m;
             }
-            song(title, &["Ann", "Bo"], "file:///tmp/mosh%20art.png")
+            let mut m = song(title, &["Ann", "Bo"], "file:///tmp/mosh%20art.png");
+            if !self.0.lock().unwrap().length {
+                m.remove("mpris:length");
+            }
+            m
         }
     }
 
@@ -339,6 +346,44 @@ mod tests {
             assert_eq!(
                 now_playing(&bus, &both, true).unwrap().unwrap().song.title,
                 "Two"
+            );
+        });
+    }
+
+    /// An Electron app such as Cider can own two players: its own, and Chromium's, whose bus name
+    /// sorts first and which names no length when the page sets no position state. Both play the
+    /// same song, and the one that says where it stands gives the timeline.
+    #[test]
+    fn of_two_players_with_one_song_the_timed_one_gives_the_timeline() {
+        let Some(daemon) = daemon() else {
+            return;
+        };
+        let address = daemon.address.clone();
+        on_thread(move || {
+            let chromium = Arc::new(Mutex::new(State {
+                length: false,
+                ..state("Playing", "One")
+            }));
+            let cider = Arc::new(Mutex::new(state("Playing", "One")));
+            let _c = serve(
+                &address,
+                "org.mpris.MediaPlayer2.chromium.instance42",
+                &chromium,
+            );
+            let _d = serve(&address, "org.mpris.MediaPlayer2.cider", &cider);
+            let bus = ZBus::at(&address).unwrap();
+            let all = bus.players().unwrap();
+            let both: Vec<&PlayerInfo> = all.iter().collect();
+            assert_eq!(both.len(), 2, "{all:?}");
+            let now = now_playing(&bus, &both, true).unwrap().unwrap();
+            assert_eq!(now.song.title, "One");
+            assert_eq!(
+                now.timeline,
+                Some(Timeline {
+                    position_ms: 72_000,
+                    length_ms: 180_000,
+                    rate: 1.0
+                })
             );
         });
     }

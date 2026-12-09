@@ -8,10 +8,11 @@
 //! |---|---|
 //! | 0 | stage mark |
 //! | 1-5 | saucer |
-//! | 6-24 | alien parts |
+//! | 6-24 | alien parts: a [`Look`] |
 //! | 25-37 | saucer extras |
 //! | 38-42 | temperament: chatty, excitable, easy, party, sass |
 //! | 43-44 | bubble tint: finish, color |
+//! | 45-46 | laser: type, impact |
 //!
 //! Byte [`UNSET`] means "no choice" for every part, and a reader takes a missing byte, `UNSET` or
 //! a byte past a part's options as that part's default. So an older writer, a newer one and a
@@ -21,6 +22,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::avatar::Avatar;
+use crate::look::{LOOK_BYTES, Look};
 use crate::mark::StageMark;
 use crate::saucer::Saucer;
 use crate::temper::{Finish, Step, Temperament, Tint, TintColor};
@@ -33,12 +35,25 @@ pub const UNSET: u8 = 255;
 pub const STAGE_MARK_AT: usize = 0;
 /// Where the saucer's five bytes start: hull, paint, lights, dome, trim.
 pub const SAUCER_AT: usize = 1;
+/// Where the alien's [`LOOK_BYTES`] start.
+pub const ALIEN_AT: usize = 6;
 /// Where the temperament's five bytes start.
 pub const TEMPERAMENT_AT: usize = 38;
 /// Where the bubble tint's two bytes start.
 pub const TINT_AT: usize = 43;
+/// Where the laser's two bytes start.
+pub const LASER_AT: usize = 45;
 /// How long the looks this build writes are.
-const WRITTEN: usize = TINT_AT + 2;
+const WRITTEN: usize = LASER_AT + 2;
+
+/// How a member's laser looks: the byte of its type and of the mark its impact leaves. Each
+/// member's app names the options and draws a byte past its own as the first, so a newer build's
+/// laser shows as the default and never fails. See ARCHITECTURE.md, Action lasers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Laser {
+    pub kind: u8,
+    pub impact: u8,
+}
 
 /// A member's looks as bytes. At most [`MAX_LOOKS`] long: decoding does not check it, so a frame
 /// carrying more fails in `validate` as a limit, and no code holds one that long.
@@ -54,13 +69,14 @@ impl std::fmt::Debug for Looks {
 
 impl Looks {
     /// The looks this build writes: the stage mark, the saucer, every part this build does not
-    /// set `UNSET`, then the temperament and the tint. A `None` saucer leaves its five bytes
-    /// `UNSET`, so every screen flies the saucer of the member's alien.
+    /// set `UNSET`, then the temperament, the tint and the laser. A `None` saucer leaves its five
+    /// bytes `UNSET`, so every screen flies the saucer of the member's alien.
     pub fn new(
         mark: StageMark,
         saucer: Option<Saucer>,
         temperament: Temperament,
         tint: Tint,
+        laser: Laser,
     ) -> Looks {
         let mut bytes = vec![UNSET; WRITTEN];
         bytes[STAGE_MARK_AT] = mark.to_byte();
@@ -78,7 +94,20 @@ impl Looks {
             .copy_from_slice(&[chatty, excitable, easy, party, sass].map(Step::get));
         bytes[TINT_AT] = tint.finish.to_byte();
         bytes[TINT_AT + 1] = tint.color.to_byte();
+        bytes[LASER_AT] = laser.kind;
+        bytes[LASER_AT + 1] = laser.impact;
         Looks(bytes)
+    }
+
+    /// These looks wearing `look`: its bytes in the alien's place, which [`Looks::new`] leaves
+    /// `UNSET`.
+    pub fn with_alien(mut self, look: &Look) -> Looks {
+        let end = ALIEN_AT + LOOK_BYTES;
+        if self.0.len() < end {
+            self.0.resize(end, UNSET);
+        }
+        self.0[ALIEN_AT..end].copy_from_slice(&look.bytes());
+        self
     }
 
     /// `None` for more than [`MAX_LOOKS`] bytes.
@@ -143,6 +172,31 @@ impl Looks {
             color: TintColor::from_byte(self.byte(TINT_AT + 1)),
         }
     }
+
+    /// The laser, each part 0 when its byte is missing or `UNSET`. A byte past this build's
+    /// options stays as it is: the app that draws it knows the options.
+    pub fn laser(&self) -> Laser {
+        let part = |at| match self.byte(at) {
+            UNSET => 0,
+            b => b,
+        };
+        Laser {
+            kind: part(LASER_AT),
+            impact: part(LASER_AT + 1),
+        }
+    }
+}
+
+/// The alien a member wears: the one its looks carry, read over its avatar as
+/// [`Look::from_old`] reads it, so each part whose byte is missing, `UNSET` or unknown is the
+/// avatar's. A member that sends no looks wears its avatar.
+pub fn alien(looks: Option<&Looks>, avatar: Avatar) -> Look {
+    let base = Look::from_old(avatar);
+    let Some(Looks(bytes)) = looks else {
+        return base;
+    };
+    let end = bytes.len().min(ALIEN_AT + LOOK_BYTES);
+    Look::parse(bytes.get(ALIEN_AT..end).unwrap_or_default(), base).unwrap_or(base)
 }
 
 #[cfg(test)]
@@ -150,6 +204,8 @@ mod tests {
     use super::*;
     use crate::avatar::{Backdrop, Head};
     use crate::saucer::{Dome, Hull, Lights, Paint, Trim};
+
+    const LASER: Laser = Laser { kind: 4, impact: 3 };
 
     fn some() -> (Temperament, Tint) {
         let t = Temperament {
@@ -169,16 +225,19 @@ mod tests {
     #[test]
     fn the_layout_is_pinned() {
         let (t, tint) = some();
-        let looks = Looks::new(StageMark::PartyHat, None, t, tint);
+        let looks = Looks::new(StageMark::PartyHat, None, t, tint, LASER);
         let bytes = looks.as_bytes();
-        assert_eq!(bytes.len(), 45);
+        assert_eq!(bytes.len(), 47);
         assert_eq!(bytes[STAGE_MARK_AT], 11);
         assert!(bytes[1..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
         assert_eq!(SAUCER_AT, 1);
-        assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3]);
+        assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3, 4, 3]);
         assert_eq!(STAGE_MARK_AT, 0);
+        assert_eq!(ALIEN_AT, 6);
+        assert_eq!(ALIEN_AT + LOOK_BYTES, 25);
         assert_eq!(TEMPERAMENT_AT, 38);
         assert_eq!(TINT_AT, 43);
+        assert_eq!(LASER_AT, 45);
         assert_eq!(UNSET, 255);
         assert_eq!(MAX_LOOKS, 64);
     }
@@ -187,10 +246,15 @@ mod tests {
     fn looks_read_back_what_was_written() {
         let (t, tint) = some();
         for mark in StageMark::ALL {
-            let looks = Looks::new(mark, None, t, tint);
+            let looks = Looks::new(mark, None, t, tint, LASER);
             assert_eq!(
-                (looks.stage_mark(), looks.temperament(), looks.tint()),
-                (mark, t, tint)
+                (
+                    looks.stage_mark(),
+                    looks.temperament(),
+                    looks.tint(),
+                    looks.laser()
+                ),
+                (mark, t, tint, LASER)
             );
         }
         let plain = Looks::new(
@@ -198,10 +262,12 @@ mod tests {
             None,
             Temperament::default(),
             Tint::default(),
+            Laser::default(),
         );
         assert_eq!(plain.stage_mark(), StageMark::Ring);
         assert_eq!(plain.temperament(), Temperament::default());
         assert_eq!(plain.tint(), Tint::default());
+        assert_eq!(plain.laser(), Laser::default());
     }
 
     #[test]
@@ -210,14 +276,16 @@ mod tests {
         assert_eq!(none.stage_mark(), StageMark::Ring);
         assert_eq!(none.temperament(), Temperament::default());
         assert_eq!(none.tint(), Tint::default());
+        assert_eq!(none.laser(), Laser::default());
         // A writer from before the tint: only the temperament is there.
         let (t, _) = some();
-        let mut short = Looks::new(StageMark::Moon, None, t, Tint::default()).0;
+        let mut short = Looks::new(StageMark::Moon, None, t, Tint::default(), LASER).0;
         short.truncate(TINT_AT);
         let short = Looks(short);
         assert_eq!(short.stage_mark(), StageMark::Moon);
         assert_eq!(short.temperament(), t);
         assert_eq!(short.tint(), Tint::default());
+        assert_eq!(short.laser(), Laser::default());
         // A writer that set a part's byte past this build's options, and one that left it unset.
         for b in [7, 9, 200, UNSET] {
             let mut bytes = vec![UNSET; TINT_AT + 2];
@@ -239,6 +307,88 @@ mod tests {
         let mut bytes = vec![UNSET; TINT_AT + 2];
         bytes[TINT_AT + 1] = 6;
         assert_eq!(Looks(bytes).tint().color, TintColor::Rainbow);
+        // A laser from a newer build keeps its bytes, for the app to draw as its default; one
+        // left unset is the first.
+        let mut bytes = vec![UNSET; LASER_AT + 2];
+        bytes[LASER_AT] = 200;
+        let looks = Looks(bytes);
+        assert_eq!(
+            looks.laser(),
+            Laser {
+                kind: 200,
+                impact: 0
+            }
+        );
+    }
+
+    fn an_alien() -> Look {
+        let mut b = Look::from_old(Avatar::default()).bytes();
+        b[0] = 9;
+        b[7] = 3;
+        b[11] = 13 * 8 + 5;
+        b[12] = 194;
+        Look::strict(&b).unwrap()
+    }
+
+    #[test]
+    fn the_alien_fills_its_place_and_nothing_else() {
+        let (t, tint) = some();
+        let plain = Looks::new(StageMark::Star, None, t, tint, LASER);
+        let worn = plain.clone().with_alien(&an_alien());
+        let (bytes, before) = (worn.as_bytes(), plain.as_bytes());
+        assert_eq!(bytes.len(), before.len());
+        assert_eq!(&bytes[ALIEN_AT..ALIEN_AT + LOOK_BYTES], &an_alien().bytes());
+        assert_eq!(&bytes[..ALIEN_AT], &before[..ALIEN_AT]);
+        assert_eq!(
+            &bytes[ALIEN_AT + LOOK_BYTES..],
+            &before[ALIEN_AT + LOOK_BYTES..]
+        );
+        assert_eq!(
+            (
+                worn.stage_mark(),
+                worn.temperament(),
+                worn.tint(),
+                worn.laser()
+            ),
+            (StageMark::Star, t, tint, LASER)
+        );
+        let short = Looks::default().with_alien(&an_alien());
+        assert_eq!(short.as_bytes().len(), ALIEN_AT + LOOK_BYTES);
+        assert!(short.as_bytes()[..ALIEN_AT].iter().all(|&b| b == UNSET));
+    }
+
+    #[test]
+    fn the_alien_reads_back_over_the_avatar() {
+        let avatar = Avatar::default();
+        let base = Look::from_old(avatar);
+        let plain = Looks::new(
+            StageMark::default(),
+            None,
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
+        let worn = plain.clone().with_alien(&an_alien());
+        assert_eq!(alien(Some(&worn), avatar), an_alien());
+        assert_eq!(alien(Some(&plain), avatar), base);
+        assert_eq!(alien(Some(&Looks::default()), avatar), base);
+        assert_eq!(alien(None, avatar), base);
+        let mut cut = worn.as_bytes().to_vec();
+        cut.truncate(ALIEN_AT + 8);
+        let read = alien(Some(&Looks(cut)), avatar).bytes();
+        assert_eq!(&read[..8], &an_alien().bytes()[..8]);
+        assert_eq!(&read[8..], &base.bytes()[8..]);
+        let mut odd = worn.as_bytes().to_vec();
+        odd[ALIEN_AT] = 200;
+        odd[ALIEN_AT + 11] = 250;
+        let read = alien(Some(&Looks(odd)), avatar).bytes();
+        assert_eq!((read[0], read[11]), (base.bytes()[0], base.bytes()[11]));
+        assert_eq!(&read[1..11], &an_alien().bytes()[1..11]);
+    }
+
+    #[test]
+    fn unset_names_no_option_of_any_alien_part() {
+        assert!(crate::look::SLOTS.iter().all(|s| !s.names(UNSET)));
     }
 
     fn flown() -> Saucer {
@@ -254,8 +404,8 @@ mod tests {
     #[test]
     fn a_saucer_takes_bytes_1_to_5_and_nothing_else() {
         let (t, tint) = some();
-        let with = Looks::new(StageMark::Moon, Some(flown()), t, tint);
-        let without = Looks::new(StageMark::Moon, None, t, tint);
+        let with = Looks::new(StageMark::Moon, Some(flown()), t, tint, LASER);
+        let without = Looks::new(StageMark::Moon, None, t, tint, LASER);
         assert_eq!(&with.as_bytes()[1..6], &[2, 7, 5, 5, 4]);
         assert_eq!(&without.as_bytes()[1..6], &[UNSET; 5]);
         assert_eq!(with.as_bytes().len(), without.as_bytes().len());
@@ -281,6 +431,7 @@ mod tests {
             None,
             Temperament::default(),
             Tint::default(),
+            LASER,
         );
         assert_eq!(unset.saucer(&alien), from_alien);
         assert_eq!(Looks::default().saucer(&alien), from_alien);

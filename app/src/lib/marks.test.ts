@@ -4,8 +4,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  DEFAULT_MARK, GROUPS, KIND_LABEL, MARKS, MARK_IDS, POSE_KEYS, SILENT, STILL, markOf, moves, pose, shownMark, spinRate,
+  COVERS, DEFAULT_MARK, GROUPS, KIND_LABEL, MARK, MARKS, MARK_IDS, POSE_KEYS, SILENT, STILL, markOf, moves, pose, shownMark, spinRate,
+  wearing,
 } from "./marks.ts";
+import { SHAPES, fromOld } from "./look.ts";
+import { DEFAULT_AVATAR } from "./avatar.ts";
 
 // The enum in `mosh-core`, read from the source: its variants in wire order, doc comments and
 // attributes left out.
@@ -94,4 +97,17 @@ test("before the first kick the beat's parts rest as in the still pose and the l
   const flow = { e: 1, sp: 40, l0: 1, l1: p.l1, l2: 0 };
   assert.deepEqual(p, { ...STILL, ...flow });
   assert.ok(Math.abs(p.l1 - 0.5) < 0.01);
+});
+
+test("a head mark takes the place of the alien's own hat or glasses, and nothing else", () => {
+  const look = { ...fromOld(DEFAULT_AVATAR), hat: "crown", glasses: "round" };
+  assert.deepEqual(wearing(look, "partyHat"), { ...look, hat: "none" });
+  assert.deepEqual(wearing(look, "shades"), { ...look, glasses: "none" });
+  for (const id of MARK_IDS) {
+    if (!COVERS[id]) assert.equal(wearing(look, id), look, id);
+    // Only a mark on the head covers a part, and "none" is a hat and a pair of glasses this build draws.
+    else assert.equal(MARK[id].anchor, "head", id);
+  }
+  assert.equal(wearing(look, null), look);
+  assert.ok(SHAPES.hat.some((o) => o.id === "none") && SHAPES.glasses.some((o) => o.id === "none"));
 });

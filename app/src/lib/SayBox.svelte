@@ -134,7 +134,6 @@
       class="feel-chip"
       type="button"
       style:--hue={feeling === "plain" ? "var(--muted)" : `var(--f-${feeling})`}
-      aria-haspopup="true"
       aria-expanded={menuOpen}
       aria-controls={menuOpen ? MENU_ID : undefined}
       aria-label={`Feeling: ${info.label}${picked ? "" : ", guessed from your words"}. Change it`}

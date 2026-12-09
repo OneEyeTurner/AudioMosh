@@ -8,12 +8,15 @@ use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use mosh_audio::capture::{AppMatch, CaptureTarget, default_exclusions};
+use mosh_core::busy::Menu;
 use mosh_core::chatter::{Chatter, Feeling, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
+use mosh_core::look::Look;
+use mosh_core::looks::Laser;
 use mosh_core::mark::StageMark;
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
-use mosh_core::wire::{MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
+use mosh_core::wire::{MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
 use mosh_engine::fetch::MediaUrl;
 use mosh_engine::{Listen, Output, Relays};
 
@@ -89,9 +92,14 @@ pub struct Common {
     /// `everything` share. The host and this member always can. Off by default.
     #[arg(long)]
     pub let_room_press: bool,
-    /// Read keys from stdin, one per line: next, previous or play-pause. Each presses that key on
-    /// the share on stage, and the room's answer goes to stderr. With `join -`, the ticket's line
-    /// comes first.
+    /// Read commands from stdin, one per line. `next`, `previous` and `play-pause` press that key
+    /// on the share on stage, and the room's answer goes to stderr. In a Multi room:
+    /// `join-stage [<source>|queue]` takes a seat with this member's own share or queue (by
+    /// default its first share, else its queue), `leave-stage [<source>|queue]` frees it
+    /// (by default this member's own seat), `seat-level <member> <source> <0-100>` sets a seat's
+    /// level for the whole room (its member or the host only), and `stage-level <0-200>` sets
+    /// this member's own level for the stage, which no one else hears. With `join -`, the
+    /// ticket's line comes first.
     #[arg(long)]
     pub keys_from_stdin: bool,
     /// Favorite each song that goes on stage, once, so the host tells its owner, and say so to the
@@ -108,6 +116,11 @@ pub struct Common {
     /// they play now, in order. The stage is left free for anyone when they run out.
     #[arg(long, requires = "queue")]
     pub play_queue: bool,
+    /// In Elected mode, vote once joined: `queue` for your own queue, once the host lists your
+    /// `--queue` tracks, or `<member>:<source>` for that stream. The host refuses a vote for a
+    /// stream that cannot win, such as one nobody shares.
+    #[arg(long, value_parser = parse_vote)]
+    pub vote: Option<VoteFor>,
     /// stage, solo:<member>:<source> or mix.
     #[arg(long, value_parser = parse_listen, default_value = "stage")]
     pub listen: Listen,
@@ -142,6 +155,11 @@ pub struct Common {
         allow_hyphen_values = true
     )]
     pub say: Vec<String>,
+    /// The alien this member wears in the room, as its look's 19 bytes: `--look=9,1,1,0,…` (see
+    /// `mosh_core::look`). Peers on 0.4.0 still see the default alien. Without it, the room draws
+    /// the default alien.
+    #[arg(long, value_name = "BYTES", require_equals = true, value_parser = parse_look)]
+    pub look: Option<Look>,
     /// The feeling every `--say` goes out in: plain, excited, chill, smug, confused, wholesome or
     /// weird. As `--feel=confused`, with the `=`, so a missing name never swallows the next
     /// argument, which clap would echo. Checked by `parse_feel`, which names this flag and never
@@ -158,6 +176,14 @@ pub struct Common {
     /// by default.
     #[arg(long, value_name = "NAME", value_parser = parse_mark)]
     pub mark: Option<StageMark>,
+    /// Tell the room this member works in a menu once joined, as the app does while one is
+    /// open: other, settings, library, share, invite, sequencer or temperament.
+    #[arg(long, value_name = "NAME", value_parser = parse_menu)]
+    pub menu: Option<Menu>,
+    /// How this member's laser looks to the room, as the bytes of its type and impact in the
+    /// app's order: `4,3` is a comet that sparkles. 0,0 (a bolt that leaves soot) by default.
+    #[arg(long, value_name = "TYPE,IMPACT", value_parser = parse_laser, default_value = "0,0")]
+    pub laser: Laser,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -247,6 +273,15 @@ pub fn parse_chatter(s: &str) -> Result<Chatter> {
     })
 }
 
+pub fn parse_look(s: &str) -> Result<Look> {
+    let bytes: Vec<u8> = s
+        .split(',')
+        .map(|n| n.trim().parse())
+        .collect::<Result<_, _>>()
+        .context("expected 19 numbers from 0 to 255, split by commas")?;
+    Look::strict(&bytes).context("expected 19 numbers, each an option of its part")
+}
+
 pub fn parse_words(s: &str) -> Result<Words> {
     Words::new(s).context("say 1 to 40 characters on one line")
 }
@@ -285,11 +320,27 @@ pub fn parse_reaction(s: &str) -> Result<Reaction> {
     })
 }
 
+pub fn parse_menu(s: &str) -> Result<Menu> {
+    Menu::from_name(s).with_context(|| {
+        let names: Vec<&str> = Menu::ALL.iter().map(|m| m.name()).collect();
+        format!("expected one of {}", names.join(", "))
+    })
+}
+
+pub fn parse_laser(s: &str) -> Result<Laser> {
+    let (kind, impact) = s
+        .split_once(',')
+        .and_then(|(k, i)| Some((k.parse().ok()?, i.parse().ok()?)))
+        .context("expected two bytes, such as 4,3")?;
+    Ok(Laser { kind, impact })
+}
+
 pub fn parse_mode(s: &str) -> Result<ModeKind> {
     Ok(match s.split_once(':') {
         None if s == "open" => ModeKind::Open,
         None if s == "elected" => ModeKind::Elected,
         None if s == "queue" => ModeKind::Queue,
+        None if s == "multi" => ModeKind::Multi,
         Some(("rr", secs)) => {
             let secs: u64 = secs.parse().context("rr:<secs> needs whole seconds")?;
             let ms = secs.saturating_mul(1000);
@@ -302,7 +353,7 @@ pub fn parse_mode(s: &str) -> Result<ModeKind> {
             }
             ModeKind::RoundRobin { turn_ms: ms }
         }
-        _ => bail!("mode is open, elected, queue or rr:<secs>"),
+        _ => bail!("mode is open, elected, queue, multi or rr:<secs>"),
     })
 }
 
@@ -359,6 +410,23 @@ pub fn parse_listen(s: &str) -> Result<Listen> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoteFor {
+    OwnQueue,
+    Stream(StreamKey),
+}
+
+pub fn parse_vote(s: &str) -> Result<VoteFor> {
+    Ok(match s.split(':').collect::<Vec<_>>()[..] {
+        ["queue"] => VoteFor::OwnQueue,
+        [member, source] => VoteFor::Stream(StreamKey {
+            member: MemberIdx(member.parse().context("vote member is a number 0 to 255")?),
+            source: SourceId(source.parse().context("vote source is a number 0 to 255")?),
+        }),
+        _ => bail!("vote is queue or <member>:<source>"),
+    })
+}
+
 /// A key from `--keys-from-stdin`: next, previous or play-pause.
 pub fn parse_key(s: &str) -> Result<MediaAction> {
     Ok(match s.trim() {
@@ -366,6 +434,64 @@ pub fn parse_key(s: &str) -> Result<MediaAction> {
         "previous" => MediaAction::Previous,
         "play-pause" => MediaAction::PlayPause,
         _ => bail!("a key is next, previous or play-pause"),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Press(MediaAction),
+    JoinStage(Option<SourceId>),
+    LeaveStage(Option<SourceId>),
+    SeatLevel { key: StreamKey, level: u8 },
+    StageLevel { gain: f32 },
+}
+
+fn parse_source(s: &str) -> Result<SourceId> {
+    if s == "queue" {
+        return Ok(SourceId::QUEUE);
+    }
+    Ok(SourceId(
+        s.parse()
+            .context("a source is a number 0 to 255 or queue")?,
+    ))
+}
+
+fn parse_percent(s: &str, max: u8) -> Result<u8> {
+    let n: u8 = s
+        .strip_suffix('%')
+        .unwrap_or(s)
+        .parse()
+        .ok()
+        .filter(|n| *n <= max)
+        .with_context(|| format!("a level is a whole number 0 to {max}"))?;
+    Ok(n)
+}
+
+pub fn parse_command(line: &str) -> Result<Command> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    Ok(match words[..] {
+        ["join-stage"] => Command::JoinStage(None),
+        ["join-stage", source] => Command::JoinStage(Some(parse_source(source)?)),
+        ["leave-stage"] => Command::LeaveStage(None),
+        ["leave-stage", source] => Command::LeaveStage(Some(parse_source(source)?)),
+        ["seat-level", member, source, level] => Command::SeatLevel {
+            key: StreamKey {
+                member: MemberIdx(member.parse().context("a member is a number 0 to 255")?),
+                source: parse_source(source)?,
+            },
+            level: parse_percent(level, MAX_SEAT_LEVEL)?,
+        },
+        ["stage-level", level] => Command::StageLevel {
+            gain: f32::from(parse_percent(level, 200)?) / 100.0,
+        },
+        _ => match parse_key(line) {
+            Ok(key) => Command::Press(key),
+            Err(_) => bail!(
+                "a command is next, previous, play-pause, join-stage [<source>|queue], \
+                 leave-stage [<source>|queue], seat-level <member> <source> <0-100> or \
+                 stage-level <0-200>"
+            ),
+        },
     })
 }
 
@@ -422,6 +548,80 @@ mod tests {
     }
 
     #[test]
+    fn stage_commands() {
+        let at = |m, s| StreamKey {
+            member: MemberIdx(m),
+            source: SourceId(s),
+        };
+        for (line, want) in [
+            ("next", Command::Press(MediaAction::Next)),
+            ("join-stage", Command::JoinStage(None)),
+            ("join-stage 2", Command::JoinStage(Some(SourceId(2)))),
+            (
+                "join-stage queue",
+                Command::JoinStage(Some(SourceId::QUEUE)),
+            ),
+            ("leave-stage", Command::LeaveStage(None)),
+            ("leave-stage 0", Command::LeaveStage(Some(SourceId(0)))),
+            (
+                "seat-level 3 1 40",
+                Command::SeatLevel {
+                    key: at(3, 1),
+                    level: 40,
+                },
+            ),
+            (
+                " seat-level 0 queue 100% ",
+                Command::SeatLevel {
+                    key: at(0, 255),
+                    level: 100,
+                },
+            ),
+            ("stage-level 150", Command::StageLevel { gain: 1.5 }),
+            ("stage-level 0", Command::StageLevel { gain: 0.0 }),
+        ] {
+            assert_eq!(parse_command(line).unwrap(), want, "{line}");
+        }
+        for bad in [
+            "",
+            "join-stage a",
+            "join-stage 1 2",
+            "seat-level 3 1",
+            "seat-level 3 1 101",
+            "seat-level 300 1 5",
+            "seat-level 3 1 -5",
+            "stage-level 201",
+            "stage-level",
+            "leave",
+        ] {
+            assert!(parse_command(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_mode("multi").unwrap(), ModeKind::Multi);
+    }
+
+    #[test]
+    fn a_menu_by_its_name() {
+        assert_eq!(parse_menu("library").unwrap(), Menu::Library);
+        let e = parse_menu("Library").unwrap_err().to_string();
+        assert!(e.contains("settings, library"), "{e}");
+        let cli = Cli::try_parse_from(["mosh", "join", "-", "--menu", "settings"]).unwrap();
+        let Cmd::Join { common, .. } = cli.cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.menu, Some(Menu::Settings));
+        assert_eq!(common.laser, Laser::default());
+    }
+
+    #[test]
+    fn a_laser_by_its_bytes() {
+        let laser = Laser { kind: 4, impact: 3 };
+        assert_eq!(parse_laser("4,3").unwrap(), laser);
+        for bad in ["4", "4,", "4,3,1", "256,0", "a,b", ""] {
+            assert!(parse_laser(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn chatter_words_and_reactions() {
         assert_eq!(parse_chatter("lively").unwrap(), Chatter::Lively);
         assert!(parse_chatter("Lively").is_err());
@@ -473,6 +673,28 @@ mod tests {
         let e = format!("{:#}", parse_says(&says).unwrap_err());
         assert!(e.contains("--say number 2") && !e.contains("secret"), "{e}");
         assert_eq!(parse_says(&says[..1]).unwrap()[0].as_str(), "hi");
+        let worn = "12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199";
+        assert_eq!(
+            parse_look(worn)
+                .unwrap()
+                .bytes()
+                .map(|b| b.to_string())
+                .join(","),
+            worn
+        );
+        for bad in [
+            "",
+            "1,2,3",
+            "14,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199",
+            "a",
+        ] {
+            assert!(parse_look(bad).is_err(), "{bad:?}");
+        }
+        let cli = Cli::try_parse_from(["mosh", "join", "-", &format!("--look={worn}")]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.look, Some(parse_look(worn).unwrap()));
         // A feeling is named by one of the seven, and a refusal names the flag, never the text.
         assert_eq!(parse_feel(None).unwrap(), Feeling::Plain);
         for f in Feeling::ALL {
@@ -587,6 +809,19 @@ mod tests {
             "mix:1",
         ] {
             assert!(parse_listen(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn votes() {
+        let k = StreamKey {
+            member: MemberIdx(0),
+            source: SourceId(0),
+        };
+        assert_eq!(parse_vote("queue").unwrap(), VoteFor::OwnQueue);
+        assert_eq!(parse_vote("0:0").unwrap(), VoteFor::Stream(k));
+        for bad in ["", "queue:1", "0", "0:", "x:0", "256:0", "0:0:0"] {
+            assert!(parse_vote(bad).is_err(), "{bad}");
         }
     }
 

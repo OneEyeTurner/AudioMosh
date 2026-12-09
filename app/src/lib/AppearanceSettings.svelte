@@ -3,6 +3,8 @@
   import { accentChoice, accentPatch } from "./settings";
   import type { AccentChoice, Motion, Settings, TextSize, Theme } from "./settings";
   import type { OthersMarks } from "./marks";
+  import { LOOKS, LOOK_LABEL, lookOf, lookPatch } from "./visuals.ts";
+  import type { Look } from "./visuals.ts";
 
   type Choice<T> = { value: T; label: string };
   const THEMES: Choice<Theme>[] = [
@@ -22,6 +24,7 @@
     { value: "reduce", label: "Reduced" },
     { value: "full", label: "Full" },
   ];
+  const LOOK_CHOICES: Choice<Look>[] = LOOKS.map((value) => ({ value, label: LOOK_LABEL[value] }));
   const SIZES: Choice<TextSize>[] = [
     { value: "normal", label: "Normal" },
     { value: "large", label: "Large" },
@@ -32,19 +35,22 @@
     { value: "ring", label: "Just the ring" },
   ];
 
-  type Key = "theme" | "accent" | "motion" | "textSize" | "othersMarks";
+  type Key = "theme" | "accent" | "motion" | "look" | "textSize" | "othersMarks";
   const GROUPS: { key: Key; legend: string; help?: string; choices: Choice<string>[] }[] = [
     { key: "theme", legend: "Theme", help: "System follows your computer's light or dark setting.", choices: THEMES },
     { key: "accent", legend: "Accent color", help: "Album art takes the color from the cover of the song on stage. With no cover, or a gray one, it shows violet.", choices: ACCENTS },
     { key: "motion", legend: "Motion", help: "Reduced stops animations. System follows your computer's setting.", choices: MOTIONS },
+    { key: "look", legend: "Stage visual", help: "What plays along with the song on the stage card, on this device only. Reduced motion holds a still picture.", choices: LOOK_CHOICES },
     { key: "textSize", legend: "Text size", help: "Large scales the whole window up.", choices: SIZES },
     { key: "othersMarks", legend: "On-stage marks", help: "Your own mark always shows. Reduced motion holds every mark still.", choices: MARKS },
   ];
 
-  // Album art is a field of its own beside the color, so older builds still read the color.
-  const current = (key: Key): string => (key === "accent" ? accentChoice(store.settings) : store.settings[key]);
-  const pick = (key: Key, value: string) =>
-    void store.saveSettings(key === "accent" ? accentPatch(value as AccentChoice) : ({ [key]: value } as Partial<Settings>));
+  // Album art is a field of its own beside the color, and a visual beside the bar style, so older
+  // builds still read the color and the style.
+  const current = (key: Key): string => (key === "accent" ? accentChoice(store.settings) : key === "look" ? lookOf(store.settings) : store.settings[key]);
+  const patch = (key: Key, value: string): Partial<Settings> =>
+    key === "accent" ? accentPatch(value as AccentChoice) : key === "look" ? lookPatch(value as Look) : ({ [key]: value } as Partial<Settings>);
+  const pick = (key: Key, value: string) => void store.saveSettings(patch(key, value));
 </script>
 
 {#each GROUPS as g (g.key)}

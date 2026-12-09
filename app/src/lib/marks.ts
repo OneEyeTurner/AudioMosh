@@ -76,6 +76,16 @@ export function shownMark(mark: MarkId, others: OthersMarks, mine: boolean): Mar
 /** Whether the mark moves at all, so the page needs the stage's levels while it shows. */
 export const moves = (id: MarkId): boolean => MARK[id].kind !== "still";
 
+/** The alien's own part a head mark takes the place of: while the party hat shows the alien wears
+ * no hat, and while the shades show no glasses, so one never sits on the other. */
+export const COVERS: Readonly<Partial<Record<MarkId, "hat" | "glasses">>> = { partyHat: "hat", shades: "glasses" };
+
+/** The look an alien wearing `mark` shows: its own, less the part the mark covers. */
+export function wearing<L extends { hat: string; glasses: string }>(look: L, mark: MarkId | null): L {
+  const part = mark ? COVERS[mark] : undefined;
+  return part ? { ...look, [part]: "none" } : look;
+}
+
 /** The beat values every moving mark reads, written on the root as `--mk-<key>`. Each is a
  * number: `k` the kick (1 on the beat, falling to 0), `e` the energy (0 to 1), `sp` the plasma's
  * turn, `l0` to `l2` the Mini EQ's bars, `mc`, `ms` and `mf` the moon's place and side, `f0` to
@@ -100,8 +110,8 @@ export const spinRate = (energy: number): number => 5 + liveliness(energy) * 28;
 
 /** The values at one moment of a playing stage. `beats` is the beat position: the beats heard plus
  * how far into the current one (`Groove.beats`), or null before the first kick, when the parts that
- * follow the beat rest as in the still pose. `levels` is the last `stage://levels` frame, 0 to 255 a
- * band, bass first. `spin` is the plasma's turn, which the loop adds up with `spinRate`. */
+ * follow the beat rest as in the still pose. `levels` is the last `stage://levels` frame's seven bands,
+ * 0 to 255 a band, bass first. `spin` is the plasma's turn, which the loop adds up with `spinRate`. */
 export function pose(beats: number | null, energy: number, levels: readonly number[], spin: number): Pose {
   const band = (i: number) => clamp01((levels[i] ?? 0) / 255);
   const flow = {

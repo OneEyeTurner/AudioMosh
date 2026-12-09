@@ -1,6 +1,7 @@
 <script lang="ts">
   // Your alien's temperament, as a sheet that rises from the bottom of the window. Tabs: Yours (a
-  // preview, five sliders, presets and the bubble tint) and Everyone (each member's, read only).
+  // preview, five sliders, presets and the bubble tint), Looks (wear a saved look in a click) and
+  // Everyone (each member's, read only).
   // Every change saves at once, as the alien maker does. The preview alien dances while the sheet
   // is open, as hard as its Party step says, so the slider is felt. "Try it" shows a line in the
   // sheet only: nothing in here is ever sent to the room.
@@ -9,7 +10,7 @@
   import * as api from "./api";
   import { vars } from "./actions";
   import { trapTab } from "./dialog";
-  import { SKIN_RGB, safe } from "./avatar";
+  import { decode, palette } from "./look";
   import {
     DEFAULT_TEMPERAMENT, DEFAULT_TINT, FEELINGS, FINISHES, PLACEHOLDER_LINE, PRESETS, TINT_COLORS, TRAITS,
     finishLabel, randomTemperament, sameTemperament, shareBar, summary, swayOf, tintLabel, titleOf,
@@ -17,14 +18,16 @@
   } from "./feelings";
   import { radioKeys, radioTarget } from "./radio";
   import Avatar from "./Avatar.svelte";
+  import SavedLooks from "./SavedLooks.svelte";
   import FeelBubble from "./FeelBubble.svelte";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
-  /** The tabs, in order. Another tab (a "Looks" tab between these two, say) is one more entry here
-   * and one more branch in the panel below. */
+  /** The tabs, in order. Another tab is one more entry here and one more branch in the panel below. */
   const TABS = [
     { id: "yours", label: "Yours" },
+    { id: "looks", label: "Looks" },
     { id: "everyone", label: "Everyone" },
   ] as const;
   type TabId = (typeof TABS)[number]["id"];
@@ -32,8 +35,8 @@
   let dlg: HTMLDialogElement;
   let tab = $state<TabId>("yours");
 
-  const alien = $derived(safe(store.settings.avatar));
-  const skin = $derived(SKIN_RGB[alien.skin]);
+  const look = $derived(decode(store.settings.look, store.settings.avatar));
+  const skin = $derived(palette(look).skin);
   const tint = $derived(store.settings.bubbleTint ?? DEFAULT_TINT);
 
   // What the sliders show. A drag changes it at once (the preview follows), and the change saves
@@ -171,7 +174,7 @@
   <div class="grab" aria-hidden="true"></div>
   <div class="head">
     <h2 id="temper-title">Temperament</h2>
-    <div class="tabs" role="tablist" aria-label="Whose temperament">
+    <div class="tabs" role="tablist" aria-label="Temperament and looks">
       {#each TABS as t (t.id)}
         <button
           type="button"
@@ -201,7 +204,7 @@
                   <FeelBubble text={sample.text} feeling={sample.feeling} auto={sample.auto} finish={tint.finish} color={tint.color} {skin} data-testid="temper-sample" data-feeling-sample={sample.feeling} />
                 {/key}
               </div>
-              <Avatar avatar={alien} size={96} mood="dance" {sway} />
+              <Avatar {look} size={96} mood="dance" {sway} />
             </div>
             <div>
               <p class="title" data-testid="temper-title">{titleOf(draft)}</p>
@@ -291,6 +294,12 @@
             </div>
           </div>
         </div>
+      {:else if t.id === "looks"}
+        <div class="looks">
+          <Avatar {look} size={64} label="Your alien" />
+          <SavedLooks compact say={(text) => (said = text)} />
+          <p class="help">Make your alien and save up to three looks in Settings, Profile. Wear one here in a click, and the room sees it. A room hosted on an older AudioMosh shows the nearest alien that version can draw.</p>
+        </div>
       {:else if t.id === "everyone"}
         <div class="room">
           {#if members.length}
@@ -298,7 +307,7 @@
               {#each members as m (m.idx)}
                 {@const tm = m.temperament}
                 <li class="who" data-testid={`temper-member-${m.idx}`} data-shared={tm !== null}>
-                  <Avatar avatar={m.avatar} size={30} seed={m.idx} />
+                  <Avatar look={decode(m.look, m.avatar)} size={30} seed={m.idx} />
                   <div class="info">
                     <p class="name"><bdi>{m.name}</bdi>{#if m.idx === store.view?.me}<span class="muted">{" · you"}</span>{/if}</p>
                     {#if tm}
@@ -328,6 +337,7 @@
   {/each}
   <p class="saved" role="status" data-testid="temper-saved">{said || "Changes save at once, and the room sees your alien act this way."}</p>
   <Toasts />
+  <MyMenuAlien />
 </dialog>
 
 <style>
@@ -398,6 +408,8 @@
   .specimens :global(.bubble) { max-width: 110px; }
 
   .room { padding: 10px 18px 14px; }
+  .looks { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 16px; padding: 12px 18px 14px; }
+  .looks .help { grid-column: 2; margin: 0; }
   .members { display: flex; flex-direction: column; }
   .who { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
   .who:last-child { border-bottom: 0; }

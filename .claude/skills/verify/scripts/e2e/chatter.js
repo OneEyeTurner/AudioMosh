@@ -4,7 +4,7 @@
 // to quip at every new song and to answer every quip, and only the host's floor and each alien's
 // own gaps keep the room quiet. The app
 // queues a short tone __TRACKS__ times in Queue mode, so the song changes every few seconds.
-// A watcher logs each song change, and each bubble and reaction the member list shows, with its
+// A watcher logs each song change, and each bubble and reaction the room shows, with its
 // time in ms since the script started; timeline.py draws them. It never logs what a bubble says.
 // verify.sh replaces __TRACK__ with the tone's path and __TRACKS__ with how many to queue.
 (async () => {
@@ -43,7 +43,6 @@
     // This link lets the guests straight in.
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
 
-    // What the member list shows, every 100 ms. Bubbles and reactions carry the room's id.
     const seen = new Set();
     const look = () => {
       for (const b of document.querySelectorAll('[data-testid^="bubble-"][data-id]')) {
@@ -82,13 +81,14 @@
       } finally { busy = false; }
     }, 250));
 
-    await wait("member-2", 60000);
+    await openIn("crew-button", "member-2", 60000);
     const room = (await invoke("current_room")).room;
     await report("MEMBERS " + room.members.map((m) => m.idx + ":" + m.name).join(","));
     await sleep(3000);
     const failed = await invoke("enqueue_files", { paths: Array(__TRACKS__).fill("__TRACK__") });
     await report("QUEUED failed=" + failed.length);
-    await click("mode-queue");
+    await clickIn("mode-chip", "mode-queue");
+    await openIn("crew-button", "member-1");
 
     // verify.sh screenshots the window after each of these lines.
     const shown = (sel) => document.querySelector(sel);
@@ -97,7 +97,6 @@
     const reply = await until(() => shown('[data-testid^="bubble-"][data-kind="reply"]'), 20000);
     await report("REPLY from=" + reply.dataset.testid.slice(7));
     await sleep(2500);
-    // Words from the say box under the app's own row.
     await type("say-input", "hello from ada 👋");
     await click("say-send");
     const words = await until(() => shown('[data-testid="bubble-0"][data-kind="words"]'), 5000);
@@ -125,6 +124,7 @@
     await click("react-comet");
     await until(() => shown('[data-testid="pop-0"][data-reaction="comet"]'), 5000);
     await report("COMET");
+    await openIn("crew-button", "member-1");
 
     // The rest of the queue, then time for an answer to anything said last.
     await until(() => emptied, 150000);

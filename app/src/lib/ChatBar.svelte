@@ -79,7 +79,7 @@
         <ol bind:this={log} id={LOG_ID} class="log" role="log" aria-live="off" aria-label="Chat history" tabindex="0" data-testid="chat-log">
           {#each store.chat as l (l.seq)}
             <li class="line" class:auto={l.auto} data-testid="chat-line" data-from={l.from}>
-              <Avatar avatar={l.avatar} size={20} />
+              <Avatar look={l.look} size={20} />
               <span class="body"><b class="who">{l.name}</b> <span class="words">{l.text}</span></span>
               <time class="at" datetime={new Date(l.at).toISOString()}>{time(l.at)}</time>
             </li>

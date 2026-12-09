@@ -17,7 +17,7 @@ use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::remote::{MediaResult, Remote, SHARE_GAP_MS};
 use mosh_core::room::{Intent, SourceInfo, SourceKind};
 use mosh_core::wire::{GuestMsg, HostMsg, encode_frame};
-use mosh_engine::handoff::{Control, Handoff, Journal, Policy, Support, serve};
+use mosh_engine::handoff::{Control, Handoff, Journal, Me, Policy, Support, serve};
 use mosh_engine::{Room, RoomEvent};
 
 const SRC: SourceId = SourceId(1);
@@ -90,7 +90,7 @@ async fn share(room: &Arc<Room>, guests: bool, player: Arc<Player>) -> Arc<Hando
         Some(r) => r.update_remote(source, |remote| remote.can = can),
         None => Err("gone"),
     });
-    let (handoff, _) = Handoff::start(room.me(), room.state(), player, Journal::in_memory());
+    let (handoff, _) = Handoff::start(Me::of(room), room.state(), player, Journal::in_memory());
     let handoff = Arc::new(handoff.with_announce(announce));
     handoff.track(
         SRC,
@@ -98,7 +98,10 @@ async fn share(room: &Arc<Room>, guests: bool, player: Arc<Player>) -> Arc<Hando
         Policy::Off,
     );
     tokio::spawn(serve(room.take_presses().unwrap(), handoff.clone()));
-    wait_state(room, |s| s.stage == Some(k) && remote_of(s, k).can.next).await;
+    wait_state(room, |s| {
+        s.first_seat() == Some(k) && remote_of(s, k).can.next
+    })
+    .await;
     handoff
 }
 
@@ -152,7 +155,10 @@ async fn a_guest_press_reaches_only_the_sharer_once_the_sharer_lets_guests_in() 
     let player = Arc::new(Player::default());
     let _handoff = share(&ann, false, player.clone()).await;
     let k = key(ann.me(), SRC.0);
-    wait_state(&bo, |s| remote_of(s, k).can.next && s.stage == Some(k)).await;
+    wait_state(&bo, |s| {
+        remote_of(s, k).can.next && s.first_seat() == Some(k)
+    })
+    .await;
 
     // A guest is not let in yet: the host refuses, and nothing reaches the player.
     bo.press(k, MediaAction::Next).unwrap();
