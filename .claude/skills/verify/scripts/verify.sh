@@ -1444,7 +1444,7 @@ run_app_shows_marks() {
   fi
 }
 
-# S: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
+# T: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
 # of 16: dj puts a beat on stage from its queue, eleven more and old, the last stable release's
 # `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
 # pit and a showpiece through its debug-only e2e events, then parks the saucers under Motion: Reduced.
@@ -1512,10 +1512,10 @@ run_app_flies_saucers() {
   check "T 15 saucers fly, the guests' aliens dance, the sky takes no pointer and is hidden from screen readers" $? "$(grep '^E2E SWARM' "$log")"
   grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
   check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
-  grep -qE '^E2E CROWD saucers=16 pattern=[a-z]+ crowded=([0-4]\.[0-9])%$' "$log"
-  check "T with 16 saucers, under 5% of them cover another's art by a tenth" $? "$(grep '^E2E CROWD' "$log")"
+  grep -qE '^E2E CROWD saucers=16 pattern=wave crowded=([0-4]\.[0-9])%$' "$log"
+  check "T with 16 saucers in the wave, under 5% of them cover another's art by a tenth" $? "$(grep '^E2E CROWD' "$log")"
   grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
-  check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH' "$log")"
+  check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
   grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"
   check "T dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
   grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 crowded=0\.0% errors=0$' "$log"

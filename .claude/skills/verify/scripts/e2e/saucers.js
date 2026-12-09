@@ -96,9 +96,14 @@
     const banged = await until(() => saucerOf(rex)?.dataset.react === "headbang", 30000);
     await report("REACT member=rex react=" + saucerOf(rex)?.dataset.react + " seen=" + banged + " saucers=" + saucers().length + " errors=" + thrown());
     await sleep(600); // verify.sh screenshots t-react mid-headbang
+    // Crowding is measured in a layout. The room rolls its own pattern, and the mosh pit, which
+    // rushes and crashes on purpose, comes up about one section in three with this loud, loved song.
+    window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "wave" }));
+    await until(() => sky()?.dataset.pattern === "wave", 10000);
     await sleep(3000);
     await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " crowded=" + (await crowding(3000)) + "%");
     await sleep(300); // verify.sh screenshots t-swarm
+    window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
 
     // 4. The mosh pit, forced, then Auto again.
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "mosh" }));
