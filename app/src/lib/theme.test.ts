@@ -371,3 +371,12 @@ test("the first-paint grounds in app.css read too, and so does every named accen
     for (const accent of ACCENTS) assert.deepEqual(contrastFails(`${theme} ${accent}`, tokens(theme, accent)), []);
   }
 });
+
+test("only App.svelte's appearance effect writes the root's style", () => {
+  // A custom property set on the root reaches every element, so the page restyles in full on each
+  // write: the marks' beat values went there every frame, and the page drew a third of its frames.
+  const src = new URL("../", import.meta.url);
+  const files = readdirSync(src, { recursive: true }).filter((f) => /\.(ts|svelte)$/.test(f) && !f.endsWith(".test.ts"));
+  const writers = files.filter((f) => /(?:documentElement|\broot)\.style\b/.test(readFileSync(new URL(f, src), "utf8")));
+  assert.deepEqual(writers, ["App.svelte"]);
+});

@@ -86,7 +86,7 @@ export function wearing<L extends { hat: string; glasses: string }>(look: L, mar
   return part ? { ...look, [part]: "none" } : look;
 }
 
-/** The beat values every moving mark reads, written on the root as `--mk-<key>`. Each is a
+/** The beat values every moving mark reads, written on its element as `--mk-<key>`. Each is a
  * number: `k` the kick (1 on the beat, falling to 0), `e` the energy (0 to 1), `sp` the plasma's
  * turn, `l0` to `l2` the Mini EQ's bars, `mc`, `ms` and `mf` the moon's place and side, `f0` to
  * `f2` the transmission's arcs, `c0` to `c4` the constellation's stars, `sw` the mustache's flick

@@ -1,16 +1,18 @@
 // The stage's beat for the on-stage marks: a `Groove` fed with each frame `stageLevels` takes, and
 // at most one animation frame loop. It reads `stageLevels` for as long as it runs, so the levels flow
 // whenever `wantLevels` holds. The loop runs only while the stage sounds, motion is full, the window
-// shows and a mark that moves is on the page; each frame it writes the marks' beat values on the root
-// as `--mk-k` and the rest (`marks.ts`). Otherwise the root holds the still pose, or the silent one,
-// and the marks run no animation. `App.svelte` starts it.
-import { untrack } from "svelte";
+// shows and a mark that moves is on the page; each frame it writes the beat values, `--mk-k` and the
+// rest (`marks.ts`), on each moving mark's own element, so a frame restyles the marks and not the
+// whole page. Otherwise those elements hold the still pose, or the silent one, and the marks run no
+// animation. `App.svelte` starts it.
 import { Groove } from "./groove";
 import { stageLevels } from "./levels.svelte";
 import { POSE_KEYS, SILENT, STILL, pose, spinRate, type Pose } from "./marks";
 
 /** How long the drop's confetti and burst play. */
 const DROP_MS = 1300;
+const NAMES = POSE_KEYS.map((k) => `--mk-${k}`);
+const put = (el: HTMLElement | SVGElement, values: readonly string[]) => NAMES.forEach((n, i) => el.style.setProperty(n, values[i]));
 
 class Beat {
   /** The last frame's seven bands, 0 to 255 each, bass first, while the page asks for levels, else null. */
@@ -28,8 +30,12 @@ class Beat {
   dropping = $state(false);
   /** When the song last dropped, on `performance.now()`, or -Infinity. The sky reads it for the mood and the drop's flip. Not reactive. */
   dropAt = -Infinity;
-  /** How many marks that move are on the page. */
+  /** The element of each mark that moves on the page, which the beat values are written on. */
+  #marks = new Set<HTMLElement | SVGElement>();
+  /** How many there are. */
   #moving = $state(0);
+  /** The beat values last written, as each element takes them. */
+  #values = POSE_KEYS.map((k) => STILL[k].toFixed(3));
   #groove = new Groove();
 
   /** What the groove has heard so far: its energy, its beat period and its beat position. The sky
@@ -38,24 +44,27 @@ class Beat {
     return this.#groove;
   }
 
-  /** A `StageMark` showing a mark that moves counts itself while it shows; call the result when it
-   * stops. It runs inside the mark's effect, so it must not read the count it writes: that effect
-   * would run again on its own write, without end. */
-  show(): () => void {
-    untrack(() => this.#moving++);
-    let shown = true;
+  /** A `StageMark` showing a mark that moves hands in its element while it shows, which takes the
+   * beat values at once; call the result when it stops. It runs inside the mark's effect, so it must
+   * not read the count it writes: that effect would run again on its own write, without end. */
+  show(el: HTMLElement | SVGElement): () => void {
+    put(el, this.#values);
+    this.#marks.add(el);
+    this.#moving = this.#marks.size;
     return () => {
-      if (shown) untrack(() => this.#moving--);
-      shown = false;
+      this.#marks.delete(el);
+      this.#moving = this.#marks.size;
     };
+  }
+
+  #write(p: Pose) {
+    this.#values = POSE_KEYS.map((k) => p[k].toFixed(3));
+    for (const el of this.#marks) put(el, this.#values);
   }
 
   /** Starts listening and returns the function that stops. */
   start(): () => void {
     const root = document.documentElement;
-    const write = (p: Pose) => {
-      for (const k of POSE_KEYS) root.style.setProperty(`--mk-${k}`, p[k].toFixed(3));
-    };
     let dropTimer: ReturnType<typeof setTimeout> | undefined;
     const release = stageLevels.read();
     const stopEffects = $effect.root(() => {
@@ -93,7 +102,7 @@ class Beat {
 
       $effect(() => {
         if (this.still) {
-          write(this.sounding ? STILL : SILENT);
+          this.#write(this.sounding ? STILL : SILENT);
           return;
         }
         if (!this.want || this.#moving === 0) return;
@@ -105,7 +114,7 @@ class Beat {
           last = now;
           const g = this.#groove;
           spin = (spin + dt * spinRate(g.energy)) % 1000;
-          write(pose(g.beats(now), g.energy, this.levels ?? [], spin));
+          this.#write(pose(g.beats(now), g.energy, this.levels ?? [], spin));
           raf = requestAnimationFrame(frame);
         };
         raf = requestAnimationFrame(frame);

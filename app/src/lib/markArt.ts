@@ -3,8 +3,8 @@
 // front of it. `StageMark.svelte` puts each layer in an SVG 2.2 times the alien's size, from -60 to
 // 160 in the box's units. The markup is built only from this file's numbers and the alien's own
 // look, which `decode` has checked, never from text a peer sent. Whatever moves reads the beat
-// values `beat.svelte.ts` writes on the root (`--mk-k` and the rest, `marks.ts`) and moves by
-// transform and opacity only. This module has no Svelte or Tauri imports, so `node --test` runs
+// values `beat.svelte.ts` writes on the mark's own element (`--mk-k` and the rest, `marks.ts`) and
+// moves by transform and opacity only. This module has no Svelte or Tauri imports, so `node --test` runs
 // `markArt.test.ts`.
 
 import { INK, palette, type Look } from "./look.ts";
