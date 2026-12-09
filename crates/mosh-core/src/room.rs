@@ -64,6 +64,11 @@ pub struct Member {
     /// The song on stage is one of this member's favorites. The host sets it at the member's word
     /// for the play on stage and clears it when the play changes. See [`crate::love::Fans`].
     pub loves_current: bool,
+    /// The member speaks `audiomosh/20`, whose queue task never publishes in round robin: its
+    /// queue is not a turn to play, its live shares still are. The host's engine sets it when the
+    /// member joins ([`set_legacy_queue`]); the state's bytes never carry it.
+    #[serde(skip)]
+    pub legacy_queue: bool,
 }
 
 impl Member {
@@ -487,6 +492,7 @@ pub fn join(
                 away_until: None,
                 avatar,
                 loves_current: false,
+                legacy_queue: false,
             },
         );
         s.next_join = s.next_join.saturating_add(1);
@@ -494,6 +500,22 @@ pub fn join(
         repair(s);
         Ok(idx)
     })
+}
+
+/// Marks whether `who` speaks `audiomosh/20`, so round robin keeps its queue out of the turns.
+/// Unknown members are ignored. The host calls it after every join, the version of that
+/// connection in hand.
+pub fn set_legacy_queue(state: &mut RoomState, who: MemberIdx, legacy: bool) {
+    let _ = transact(state, |s| {
+        if let Some(m) = s.members.get_mut(&who)
+            && m.legacy_queue != legacy
+        {
+            m.legacy_queue = legacy;
+            step(s, Event::Ready);
+            repair(s);
+        }
+        Ok(())
+    });
 }
 
 /// Removes a member with its sources and queue entries. Unknown members are ignored, and so is
@@ -1113,9 +1135,10 @@ fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
 }
 
 /// What `member` plays on their turn: their queue while it has songs, else their first live
-/// share.
+/// share. A member on `audiomosh/20` has no queue to play: its queue task publishes nothing here.
 fn turn_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
-    if s.has_queued(member) {
+    let legacy = s.members.get(&member).is_some_and(|m| m.legacy_queue);
+    if s.has_queued(member) && !legacy {
         return Some(StreamKey {
             member,
             source: SourceId::QUEUE,
@@ -4415,6 +4438,33 @@ mod tests {
             assert_eq!(marks(&s)[0], [Mark::Absent]);
             assert_eq!(s.stage, Some(key(2, 0)));
             assert_eq!(crate::wire::validate_state(&s), Ok(()));
+        }
+
+        #[test]
+        fn a_0_4_0_members_queue_is_no_turn_but_its_live_share_is() {
+            let mut s = room(3);
+            enqueue(&mut s, 1, "b");
+            enqueue(&mut s, 2, "c");
+            publish(&mut s, 1, 0);
+            set_legacy_queue(&mut s, MemberIdx(1), true);
+            go(
+                &mut s,
+                0,
+                Intent::SetTurns {
+                    rule: row(&[(1, 1), (2, 1)]),
+                    seed: 0,
+                },
+            )
+            .unwrap();
+            // B has a queued song and a live share: its turn plays the share, not the queue.
+            assert_eq!(s.stage, Some(key(1, 0)));
+            // B unpublishes: with only a queue it has nothing to play, so C has the turn.
+            apply(&mut s, MemberIdx(1), Intent::Unpublish(SourceId(0)), 10).unwrap();
+            assert_eq!(s.stage, Some(queue_of(2)));
+            assert_eq!(marks(&s)[0], [Mark::Stopped]);
+            // The mark never travels.
+            let back: RoomState = postcard::from_bytes(&postcard::to_stdvec(&s).unwrap()).unwrap();
+            assert!(!back.members[&MemberIdx(1)].legacy_queue);
         }
 
         #[test]

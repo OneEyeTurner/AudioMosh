@@ -705,6 +705,7 @@ mod tests {
             ..Default::default()
         };
         let line = describe(&s);
+                    legacy_queue: false,
         assert!(!line.contains(['\x1b', '\x07']), "{line:?}");
         assert!(line.contains("pwned"), "{line:?}");
         let aliens = describe_aliens(&s);

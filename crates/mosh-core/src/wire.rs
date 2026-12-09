@@ -1924,6 +1924,7 @@ mod tests {
             away_until: None,
             avatar: Avatar::default(),
             loves_current: true,
+            legacy_queue: false,
         };
         let mut s = sample_state();
         for i in 2..=16 {
@@ -2132,6 +2133,7 @@ mod tests {
                 away_until: (m != 0).then_some(u64::MAX),
                 avatar: Avatar::random([u8::MAX; 8]),
                 loves_current: true,
+                legacy_queue: false,
             };
             s.members.insert(MemberIdx(m), member);
         }
