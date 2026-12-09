@@ -1028,4 +1028,31 @@ mod tests {
             "short of the end"
         );
     }
+
+    #[test]
+    fn every_member_sees_a_track_in_the_time_it_takes_at_its_speed() {
+        // A 1:48 track, a minute in.
+        let (frames, length) = (60 * 48_000, Some(108_000));
+        let heard = |speed| standing(frames, length, speed).map(|p| (p.at_ms, p.length_ms));
+        assert_eq!(heard(100), Some((60_000, 108_000)));
+        assert_eq!(
+            heard(85),
+            Some((70_588, 127_059)),
+            "1:48 at 85 % takes 2:07"
+        );
+        assert_eq!(heard(105), Some((57_143, 102_857)), "and 1:43 at 105 %");
+        // A speed change mid-song keeps the place in the track, so the line does not move, and
+        // the rest of the song takes its new time: 48 s left at 100 %, 56.5 s at 85 %.
+        let (at, len) = heard(85).unwrap();
+        let place = f64::from(at) / f64::from(len) - 60_000.0 / 108_000.0;
+        assert!(
+            place.abs() < 1e-5,
+            "the line stays put, to the rounding of a millisecond"
+        );
+        assert_eq!(len - at, 56_471);
+        // The scrubber's time maps back to the same place, to the millisecond.
+        assert_eq!(into_track(70_588, 85, length), 59_999);
+        assert_eq!(into_track(57_143, 105, length), 60_000);
+        assert_eq!(into_track(60_000, 100, length), 60_000);
+    }
 }

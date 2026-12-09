@@ -42,6 +42,21 @@ test("a track plays for its length over its speed", () => {
   assert.equal(playMs(40_000, { speed: 80, pitch: null, bassDb: 0, reverb: 0 }), 50_000);
 });
 
+test("a 1:48 track shows the time it takes at 85, 100 and 105 %, and a speed change mid-song keeps its place", () => {
+  const at = (speed: number) => ({ speed, pitch: null, bassDb: 0, reverb: 0 });
+  assert.equal(playMs(108_000, at(85)), 127_058, "2:07");
+  assert.equal(playMs(108_000, at(100)), 108_000, "1:48");
+  assert.equal(playMs(108_000, at(105)), 102_857, "1:43, nearly");
+  // A minute in at 100 %, the room moves to 85 %: the place in the track holds, so the bar does
+  // not move, and the rest takes longer, 48 s becoming 56.5 s.
+  let m = { since: 0, at: 0, speed: 100 };
+  m = respeed(m, 85, 60_000);
+  assert.equal(trackPos(m, 60_000), 60_000);
+  assert.equal(playMs(108_000 - trackPos(m, 60_000), at(85)), 56_470);
+  // Ten more seconds of the room's time play 8.5 s of the track.
+  assert.equal(trackPos(m, 70_000), 68_500);
+});
+
 test("the clock follows a speed change from when it happens", () => {
   let m = { since: 1000, at: 0, speed: 100 };
   assert.equal(trackPos(m, 3000), 2000);
