@@ -19,7 +19,7 @@ use crate::playing::{self, Playing};
 use crate::progress::{self, Progress};
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
-use crate::turns::{TurnRule, TurnsAt, TurnsError};
+use crate::turns::{TurnRule, TurnsAt};
 
 /// The newest protocol version, which this build offers first.
 pub const ALPN: &[u8] = b"audiomosh/21";
@@ -505,20 +505,14 @@ fn possible_members() -> Vec<MemberIdx> {
     (0..MAX_MEMBERS as u8).map(MemberIdx).collect()
 }
 
-impl From<TurnsError> for WireError {
-    fn from(e: TurnsError) -> WireError {
-        let TurnsError::Limit(what) = e;
-        WireError::Limit(what)
-    }
-}
-
 fn check_turns(t: &Option<TurnsAt>) -> Result<(), WireError> {
-    Ok(t.as_ref()
-        .map_or(Ok(()), |t| t.check(&possible_members()))?)
+    t.as_ref()
+        .map_or(Ok(()), |t| t.check(&possible_members()))
+        .map_err(WireError::Limit)
 }
 
 fn check_rule(rule: &TurnRule) -> Result<(), WireError> {
-    Ok(rule.check(&possible_members())?)
+    rule.check(&possible_members()).map_err(WireError::Limit)
 }
 
 fn check_turn(turn_ms: u64) -> Result<(), WireError> {

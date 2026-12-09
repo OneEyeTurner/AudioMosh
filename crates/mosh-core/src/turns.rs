@@ -12,7 +12,6 @@
 //! before a peer's value is trusted.
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::ids::MemberIdx;
 use crate::wire::{MAX_TURN_MS, MIN_TURN_MS};
@@ -218,11 +217,11 @@ impl TurnsAt {
 
     /// Everything the limits say about the message. `members` are the members the receiver's room
     /// holds, or every index the room can hand out when the frame is parsed.
-    pub fn check(&self, members: &[MemberIdx]) -> Result<(), TurnsError> {
+    pub fn check(&self, members: &[MemberIdx]) -> Result<(), &'static str> {
         self.turns.check(members)?;
         if self.ran_ms > MAX_RAN_MS || (self.ran_ms > 0 && matches!(self.turns.phase, Phase::Idle))
         {
-            return Err(limit("ran"));
+            return Err("ran");
         }
         Ok(())
     }
@@ -244,7 +243,8 @@ pub enum Over {
 pub enum Event {
     /// The song on stage is over.
     SongOver(Over),
-    /// Time passes. Send one at least every 250 ms while a turn plays.
+    /// Time passes, or someone became ready or stopped being ready: nothing else changed. Send one
+    /// at least every 250 ms while a turn plays.
     Tick,
     /// The stage's player stayed paused [`STALL_MS`].
     Stalled,
@@ -260,8 +260,6 @@ pub enum Event {
     Left(MemberIdx),
     /// A member joined. The roster holds them.
     Joined(MemberIdx),
-    /// Someone became ready or stopped being ready.
-    Ready,
     /// The host saved a rule. It plays from the next round, and `seed` replaces the seed at once.
     Save { rule: TurnRule, seed: u64 },
 }
@@ -271,19 +269,6 @@ pub enum Event {
 pub struct Step {
     /// A turn ended or started, or the stage went idle.
     pub moved: bool,
-    /// Every member in a sequence left, so it went back to In turn with the members in the room.
-    pub reset: bool,
-}
-
-/// A value that breaks a limit.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum TurnsError {
-    #[error("turns over limit: {0}")]
-    Limit(&'static str),
-}
-
-fn limit(what: &'static str) -> TurnsError {
-    TurnsError::Limit(what)
 }
 
 /// The largest count at most [`MAX_BLOCK_SLOTS`] with which `preset` gives each of `n` members a
@@ -409,23 +394,23 @@ impl Sequence {
         block_slots(&self.blocks)
     }
 
-    pub fn check(&self, members: &[MemberIdx]) -> Result<(), TurnsError> {
+    pub fn check(&self, members: &[MemberIdx]) -> Result<(), &'static str> {
         if !(1..=MAX_BLOCK_SLOTS).contains(&self.each) {
-            return Err(limit("each"));
+            return Err("each");
         }
         if self.follows.is_none() && self.blocks.is_empty() {
-            return Err(limit("empty sequence"));
+            return Err("empty sequence");
         }
         for b in &self.blocks {
             if !(1..=MAX_BLOCK_SLOTS).contains(&b.slots) {
-                return Err(limit("block slots"));
+                return Err("block slots");
             }
             if !members.contains(&b.member) {
-                return Err(limit("block member"));
+                return Err("block member");
             }
         }
         if self.slots() > MAX_SEQUENCE_SLOTS {
-            return Err(limit("sequence slots"));
+            return Err("sequence slots");
         }
         Ok(())
     }
@@ -442,46 +427,41 @@ impl TurnRule {
         }
     }
 
-    pub fn check(&self, members: &[MemberIdx]) -> Result<(), TurnsError> {
+    pub fn check(&self, members: &[MemberIdx]) -> Result<(), &'static str> {
         self.sequence.check(members)?;
         if let Slot::Time { ms, .. } = self.slot
             && !(MIN_TURN_MS..=MAX_TURN_MS).contains(&ms)
         {
-            return Err(limit("slot time"));
+            return Err("slot time");
         }
         if !(MIN_LONG_SONG_MS..=MAX_LONG_SONG_MS).contains(&self.long_song_ms) {
-            return Err(limit("long song"));
+            return Err("long song");
         }
         Ok(())
     }
 
     /// Fits the sequence to the room: a following preset is rebuilt, a Custom row loses the blocks
-    /// of members who are gone. A Custom row left empty goes back to In turn. True then.
-    fn refresh(&mut self, members: &[MemberIdx]) -> bool {
+    /// of members who are gone. A Custom row left empty goes back to In turn.
+    fn refresh(&mut self, members: &[MemberIdx]) {
         match self.sequence.follows {
-            Some(preset) => {
-                self.sequence.blocks = fill(preset, members, self.sequence.each);
-                false
-            }
+            Some(preset) => self.sequence.blocks = fill(preset, members, self.sequence.each),
             None => {
                 self.sequence.blocks.retain(|b| members.contains(&b.member));
-                self.reset_if_empty(members)
+                self.reset_if_empty(members);
             }
         }
     }
 
-    fn reset_if_empty(&mut self, members: &[MemberIdx]) -> bool {
-        let empty = self.sequence.follows.is_none() && self.sequence.blocks.is_empty();
-        if empty {
+    fn reset_if_empty(&mut self, members: &[MemberIdx]) {
+        if self.sequence.follows.is_none() && self.sequence.blocks.is_empty() {
             self.sequence = Sequence::preset(Preset::InTurn, members, 1, false);
         }
-        empty
     }
 
-    /// A member left. True when the sequence went back to In turn.
-    fn drop_member(&mut self, member: MemberIdx, members: &[MemberIdx]) -> bool {
+    /// A member left.
+    fn drop_member(&mut self, member: MemberIdx, members: &[MemberIdx]) {
         self.sequence.blocks.retain(|b| b.member != member);
-        self.reset_if_empty(members)
+        self.reset_if_empty(members);
     }
 
     /// A member joined: a Custom row gets a block ×1 at its end when it fits.
@@ -540,7 +520,7 @@ impl Turns {
             .find(|p| p.marks.is_empty() && ready(p.member).is_some())
             .and_then(|p| p.member)
             .or_else(|| {
-                let (_, blocks, _) = self.plan(&member_list(roster));
+                let (_, blocks) = self.plan(&member_list(roster));
                 blocks.iter().find_map(|b| ready(Some(b.member)))
             })
     }
@@ -630,20 +610,20 @@ impl Turns {
 
     /// Everything the limits say about a state, for one a peer sent. `members` are the members in
     /// the room.
-    pub fn check(&self, members: &[MemberIdx]) -> Result<(), TurnsError> {
+    pub fn check(&self, members: &[MemberIdx]) -> Result<(), &'static str> {
         self.rule.check(members)?;
         if let Some(next) = &self.next {
             next.check(members)?;
         }
         if !(1..=MAX_ROUND).contains(&self.round) {
-            return Err(limit("round"));
+            return Err("round");
         }
         check_round(&self.now, members)?;
         if usize::from(self.at) > self.now.len() {
-            return Err(limit("at"));
+            return Err("at");
         }
         if self.past.len() > MAX_PAST_ROUNDS {
-            return Err(limit("past rounds"));
+            return Err("past rounds");
         }
         for round in &self.past {
             check_round(round, members)?;
@@ -652,11 +632,11 @@ impl Turns {
             let on_stage = self.now.get(usize::from(self.at));
             if on_stage.is_none_or(|p| p.member.is_none() || p.marks.len() >= usize::from(p.slots))
             {
-                return Err(limit("turn on stage"));
+                return Err("turn on stage");
             }
             let songs = matches!(self.phase, Phase::Songs { .. });
             if songs != matches!(self.rule.slot, Slot::Song) {
-                return Err(limit("turn and slot kind"));
+                return Err("turn and slot kind");
             }
         }
         Ok(())
@@ -672,7 +652,7 @@ impl Turns {
         let members = member_list(roster);
         let timed_out = self.settle(roster, now_ms, &mut out);
         match event {
-            Event::Tick | Event::Ready => {}
+            Event::Tick => {}
             Event::SongOver(_) | Event::Stalled | Event::Pass | Event::Stopped | Event::Empty
                 if timed_out => {}
             Event::SongOver(how) => self.song_over(how, roster, now_ms, &mut out),
@@ -687,7 +667,7 @@ impl Turns {
             }
             Event::Left(member) => self.left(member, &members, roster, now_ms, &mut out),
             Event::Joined(member) => self.joined(member),
-            Event::Save { rule, seed } => self.save(rule, seed, &members, &mut out),
+            Event::Save { rule, seed } => self.save(rule, seed, &members),
         }
         if matches!(self.phase, Phase::Idle) {
             let from = usize::from(self.at);
@@ -706,7 +686,7 @@ impl Turns {
 
     /// Whether the round after this one has a block whose member is ready.
     fn round_ahead_has_a_turn(&self, roster: &Roster) -> bool {
-        let (_, blocks, _) = self.plan(&member_list(roster));
+        let (_, blocks) = self.plan(&member_list(roster));
         blocks.iter().any(|b| is_ready(roster, b.member))
     }
 
@@ -818,7 +798,7 @@ impl Turns {
         for p in self.now.iter_mut().skip(from) {
             p.fill(Mark::Absent);
         }
-        self.roll(&member_list(roster), out);
+        self.roll(&member_list(roster));
         self.start_from(0, roster, now_ms, out);
     }
 
@@ -847,10 +827,10 @@ impl Turns {
         true
     }
 
-    /// The rule and blocks of the round after this one, and whether the rule went back to In turn.
-    fn plan(&self, members: &[MemberIdx]) -> (TurnRule, Vec<Block>, bool) {
+    /// The rule and blocks of the round after this one.
+    fn plan(&self, members: &[MemberIdx]) -> (TurnRule, Vec<Block>) {
         let mut rule = self.next.clone().unwrap_or_else(|| self.rule.clone());
-        let reset = rule.refresh(members);
+        rule.refresh(members);
         let last = self.now.last().and_then(|p| p.member);
         let blocks = round_blocks(
             &rule.sequence,
@@ -859,7 +839,7 @@ impl Turns {
             self.seed,
             last,
         );
-        (rule, blocks, reset)
+        (rule, blocks)
     }
 
     /// The number of the round after this one: the same at [`MAX_ROUND`].
@@ -868,9 +848,8 @@ impl Turns {
     }
 
     /// This round is over: it moves to `past` and the next one is built.
-    fn roll(&mut self, members: &[MemberIdx], out: &mut Step) {
-        let (rule, blocks, reset) = self.plan(members);
-        out.reset |= reset;
+    fn roll(&mut self, members: &[MemberIdx]) {
+        let (rule, blocks) = self.plan(members);
         self.round = self.next_round_number();
         self.rule = rule;
         self.next = None;
@@ -891,9 +870,9 @@ impl Turns {
         out: &mut Step,
     ) {
         let was_on_stage = self.on_stage() == Some(member);
-        out.reset |= self.rule.drop_member(member, members);
+        self.rule.drop_member(member, members);
         if let Some(next) = &mut self.next {
-            out.reset |= next.drop_member(member, members);
+            next.drop_member(member, members);
         }
         for p in self.now.iter_mut().filter(|p| p.member == Some(member)) {
             p.member = None;
@@ -935,12 +914,11 @@ impl Turns {
         }
     }
 
-    fn save(&mut self, mut rule: TurnRule, seed: u64, members: &[MemberIdx], out: &mut Step) {
-        let reset = rule.refresh(members);
+    fn save(&mut self, mut rule: TurnRule, seed: u64, members: &[MemberIdx]) {
+        rule.refresh(members);
         if rule.check(members).is_err() {
             return;
         }
-        out.reset |= reset;
         self.seed = seed;
         let untouched = !self.playing() && self.now.iter().all(|p| p.marks.is_empty());
         if untouched {
@@ -960,20 +938,20 @@ impl Turns {
     }
 }
 
-fn check_round(round: &[Played], members: &[MemberIdx]) -> Result<(), TurnsError> {
+fn check_round(round: &[Played], members: &[MemberIdx]) -> Result<(), &'static str> {
     for p in round {
         if !(1..=MAX_BLOCK_SLOTS).contains(&p.slots) {
-            return Err(limit("block slots"));
+            return Err("block slots");
         }
         if p.member.is_some_and(|m| !members.contains(&m)) {
-            return Err(limit("played member"));
+            return Err("played member");
         }
         if p.marks.len() > usize::from(p.slots) {
-            return Err(limit("marks"));
+            return Err("marks");
         }
     }
     if played_slots(round) > MAX_SEQUENCE_SLOTS {
-        return Err(limit("round slots"));
+        return Err("round slots");
     }
     Ok(())
 }
@@ -1120,7 +1098,7 @@ mod tests {
 
         fn set_ready(&mut self, i: u8, ready: bool) -> Step {
             self.roster.iter_mut().find(|r| r.0 == m(i)).unwrap().1 = ready;
-            self.ev(Event::Ready)
+            self.ev(Event::Tick)
         }
 
         fn drop_conn(&mut self, i: u8) -> Step {
@@ -1523,7 +1501,7 @@ mod tests {
         let mut r = Rig::new(row_rule(&[(0, 3), (1, 1), (2, 2)], Slot::Song), 3);
         r.ended();
         let s = r.leave(0);
-        assert!(s.moved && !s.reset);
+        assert!(s.moved);
         assert_eq!(r.lanes(), "_✓⏏⏏ B· C··");
         assert_eq!(r.who(), Some(1));
         assert_eq!(letters(&r.t.rule.sequence.blocks), "B CC");
@@ -1559,7 +1537,7 @@ mod tests {
     fn when_every_member_in_a_sequence_leaves_it_goes_back_to_in_turn() {
         let mut r = Rig::new(row_rule(&[(0, 2)], Slot::Song), 2);
         let s = r.leave(0);
-        assert!(s.reset && s.moved);
+        assert!(s.moved);
         assert_eq!(r.t.rule.sequence.follows, Some(Preset::InTurn));
         assert_eq!(letters(&r.t.rule.sequence.blocks), "B");
         assert_eq!(r.t.round, 2);
@@ -1570,8 +1548,7 @@ mod tests {
     #[test]
     fn a_following_preset_never_resets() {
         let mut r = Rig::new(preset_rule(Preset::Snake, 2, 1, false, Slot::Song), 2);
-        let s = r.leave(1);
-        assert!(!s.reset);
+        r.leave(1);
         assert_eq!(r.t.rule.sequence.follows, Some(Preset::Snake));
     }
 
@@ -1756,17 +1733,20 @@ mod tests {
     #[test]
     fn a_saved_rule_is_trimmed_to_the_room() {
         let mut r = Rig::new(row_rule(&[(0, 1), (1, 1)], Slot::Song), 2);
-        let s = r.ev(Event::Save {
+        r.ev(Event::Save {
             rule: row_rule(&[(0, 1), (5, 2)], Slot::Song),
             seed: 1,
         });
-        assert!(!s.reset);
+        assert_eq!(r.t.next.as_ref().unwrap().sequence.follows, None);
         assert_eq!(letters(&r.t.next.as_ref().unwrap().sequence.blocks), "A");
-        let s = r.ev(Event::Save {
+        r.ev(Event::Save {
             rule: row_rule(&[(5, 2)], Slot::Song),
             seed: 1,
         });
-        assert!(s.reset);
+        assert_eq!(
+            r.t.next.as_ref().unwrap().sequence.follows,
+            Some(Preset::InTurn)
+        );
         assert_eq!(letters(&r.t.next.as_ref().unwrap().sequence.blocks), "A B");
     }
 
@@ -2013,7 +1993,7 @@ mod tests {
             past: vec![vec![full(1); 64]; 3],
             phase: Phase::Songs { since_ms: u64::MAX },
         };
-        assert_eq!(t.check(&members), Err(limit("turn on stage")));
+        assert_eq!(t.check(&members), Err("turn on stage"));
         let bytes = postcard::to_stdvec(&t).unwrap();
         assert!(bytes.len() < 1536, "{} bytes", bytes.len());
         let back: Turns = postcard::from_bytes(&bytes).unwrap();
@@ -2302,7 +2282,7 @@ mod tests {
                 });
             }
             _ => {
-                r.ev(Event::Ready);
+                r.ev(Event::Tick);
             }
         }
     }

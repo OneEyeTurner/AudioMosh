@@ -922,7 +922,6 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
         for who in expired(s, now_ms) {
             remove(s, who);
         }
-        step(s, Event::Tick);
         repair(s);
         Ok(())
     });
@@ -1053,8 +1052,9 @@ fn repair(s: &mut RoomState) {
         }
         Mode::Elected => (elect(s, s.stage.filter(|k| s.can_win(*k))), None),
         Mode::RoundRobin { .. } => {
-            // A turn starts when someone becomes ready, or ends when they stop being.
-            step(s, Event::Ready);
+            // A turn starts when someone becomes ready, or ends when they stop being, and time
+            // passes.
+            step(s, Event::Tick);
             (round_robin_stage(s), None)
         }
         Mode::Queue => queue_stage(s, current),
@@ -1223,7 +1223,6 @@ fn step(s: &mut RoomState, event: Event) -> Step {
         }
         let more = turns.step(Event::Empty, &roster, now_ms);
         out.moved |= more.moved;
-        out.reset |= more.reset;
     }
     s.turns = Some(turns);
     if out.moved || song_over {
