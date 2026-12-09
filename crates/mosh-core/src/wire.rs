@@ -19,7 +19,7 @@ use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The protocol version. A host and a guest on different versions never exchange a frame.
-pub const ALPN: &[u8] = b"audiomosh/20";
+pub const ALPN: &[u8] = b"audiomosh/22";
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 pub const FRAME_SAMPLES: usize = 960;

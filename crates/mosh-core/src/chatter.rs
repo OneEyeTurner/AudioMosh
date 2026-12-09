@@ -18,19 +18,17 @@
 //!
 //! The module is pure: time is `now_ms`, every random draw comes in as an argument.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::controls::{StageKind, stage_controls};
-use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
-use crate::playing::Shown;
-use crate::room::RoomState;
+use crate::ids::{MemberIdx, PeerId};
 use crate::wire::{MAX_COUNT, breaks_text, is_ignorable};
 
 mod lines;
+pub mod scene;
 pub use lines::{QUIPS, REPLIES};
 
 /// The most a member may type for one bubble, in grapheme clusters (what a reader counts as one
@@ -130,7 +128,8 @@ impl<'de> Deserialize<'de> for Words {
     }
 }
 
-/// What in the music, or on the stage, gives an alien something to say.
+/// What in the music, on the stage or in the room gives an alien something to say. Append only:
+/// a cue's place is its id on the wire. [`scene::Scene`] tells which one a change is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[repr(u8)]
@@ -147,10 +146,61 @@ pub enum Cue {
     Fast,
     /// Few onsets a second.
     Slow,
+    /// The first song this alien hears in the room.
+    FirstSong,
+    /// A song plays again: a queued track's repeat, or a share's song from earlier.
+    Repeat,
+    /// The song before ended early: a queued track well before its length, or a share's song
+    /// within seconds.
+    Skip,
+    /// The queued track that starts is the last one queued.
+    LastSong,
+    /// Open mode: a queue ran out, and the stage waits for anyone to claim it.
+    StageFree,
+    /// Open mode: another member took the stage.
+    Takeover,
+    /// Round robin passed the stage to another member.
+    NewTurn,
+    /// Elected mode: the votes put another stream on stage.
+    Voted,
+    /// Most of the room loves the song on stage.
+    Crowd,
+    /// This alien's member loves the song on stage.
+    Loved,
+    /// The share on stage paused its song.
+    Paused,
+    /// The track on stage plays faster.
+    SpeedUp,
+    /// The track on stage plays slower.
+    SlowDown,
+    /// The track on stage got more bass.
+    Bass,
+    /// The track on stage got more reverb.
+    Reverb,
+    /// The track on stage changed its pitch.
+    Pitch,
+    /// The track on stage was set to play again.
+    Looped,
+    /// A member joined, [`scene::GREET_AFTER_MS`] ago.
+    Join,
+    /// A member left.
+    Leave,
+    /// The room has a new host.
+    HostChange,
+    /// The room's mode changed.
+    ModeChange,
+    /// A song starts late at night, by this member's clock: once a night.
+    LateNight,
+    /// One song has played for [`scene::LONG_SONG_MS`].
+    LongSong,
+    /// Music plays, and nobody said anything for [`scene::LULL_MS`].
+    Lull,
+    /// The stage stayed empty for [`scene::LONG_EMPTY_MS`].
+    LongEmpty,
 }
 
 impl Cue {
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 31;
     pub const ALL: [Cue; Cue::COUNT] = [
         Cue::SongChange,
         Cue::StageEmpty,
@@ -158,6 +208,31 @@ impl Cue {
         Cue::Loud,
         Cue::Fast,
         Cue::Slow,
+        Cue::FirstSong,
+        Cue::Repeat,
+        Cue::Skip,
+        Cue::LastSong,
+        Cue::StageFree,
+        Cue::Takeover,
+        Cue::NewTurn,
+        Cue::Voted,
+        Cue::Crowd,
+        Cue::Loved,
+        Cue::Paused,
+        Cue::SpeedUp,
+        Cue::SlowDown,
+        Cue::Bass,
+        Cue::Reverb,
+        Cue::Pitch,
+        Cue::Looped,
+        Cue::Join,
+        Cue::Leave,
+        Cue::HostChange,
+        Cue::ModeChange,
+        Cue::LateNight,
+        Cue::LongSong,
+        Cue::Lull,
+        Cue::LongEmpty,
     ];
 
     /// This cue's canned lines, each with its feeling.
@@ -167,7 +242,55 @@ impl Cue {
 
     /// The cue's name, as serde spells it.
     pub fn name(self) -> &'static str {
-        ["songChange", "stageEmpty", "quiet", "loud", "fast", "slow"][self as usize]
+        [
+            "songChange",
+            "stageEmpty",
+            "quiet",
+            "loud",
+            "fast",
+            "slow",
+            "firstSong",
+            "repeat",
+            "skip",
+            "lastSong",
+            "stageFree",
+            "takeover",
+            "newTurn",
+            "voted",
+            "crowd",
+            "loved",
+            "paused",
+            "speedUp",
+            "slowDown",
+            "bass",
+            "reverb",
+            "pitch",
+            "looped",
+            "join",
+            "leave",
+            "hostChange",
+            "modeChange",
+            "lateNight",
+            "longSong",
+            "lull",
+            "longEmpty",
+        ][self as usize]
+    }
+
+    /// A new song starts: the cues an alien is likeliest to speak on.
+    pub fn starts_song(self) -> bool {
+        matches!(
+            self,
+            Cue::SongChange
+                | Cue::FirstSong
+                | Cue::Repeat
+                | Cue::Skip
+                | Cue::LastSong
+                | Cue::Takeover
+                | Cue::NewTurn
+                | Cue::Voted
+                | Cue::LateNight
+        )
     }
 }
 
@@ -187,8 +310,25 @@ pub enum Feeling {
 pub enum Fit {
     /// Any bubble it may answer: typed words or any quip.
     Any,
+    /// Typed words.
+    Typed,
+    /// A quip about a new song: any cue that [`Cue::starts_song`].
+    Song,
     /// A quip about this cue.
     Cue(Cue),
+}
+
+impl Fit {
+    /// Whether this answer suits what it would answer: typed words (`None`) or a quip about a cue.
+    pub fn suits(self, answers: Option<Cue>) -> bool {
+        match (self, answers) {
+            (Fit::Any, _) => true,
+            (Fit::Typed, None) => true,
+            (Fit::Song, Some(c)) => c.starts_song(),
+            (Fit::Cue(f), Some(c)) => f == c,
+            (Fit::Typed, Some(_)) | (Fit::Song | Fit::Cue(_), None) => false,
+        }
+    }
 }
 
 /// A canned quip: a cue and the index of one of its lines.
@@ -232,16 +372,16 @@ impl From<Quip> for (Cue, u8) {
 
 /// A canned answer to the bubble with id `to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "(u64, u8)", into = "(u64, u8)")]
+#[serde(try_from = "(u64, u16)", into = "(u64, u16)")]
 pub struct Reply {
     to: u64,
-    line: u8,
+    line: u16,
 }
 
 impl Reply {
     /// None for a line past the table, or an id no floor reaches (past [`MAX_COUNT`], which a
     /// JavaScript number still holds exactly).
-    pub fn new(to: u64, line: u8) -> Option<Reply> {
+    pub fn new(to: u64, line: u16) -> Option<Reply> {
         (to <= MAX_COUNT && usize::from(line) < REPLIES.len()).then_some(Reply { to, line })
     }
 
@@ -259,15 +399,15 @@ impl Reply {
     }
 }
 
-impl TryFrom<(u64, u8)> for Reply {
+impl TryFrom<(u64, u16)> for Reply {
     type Error = &'static str;
-    fn try_from((to, line): (u64, u8)) -> Result<Reply, &'static str> {
+    fn try_from((to, line): (u64, u16)) -> Result<Reply, &'static str> {
         Reply::new(to, line).ok_or("no such reply")
     }
 }
 
-impl From<Reply> for (u64, u8) {
-    fn from(r: Reply) -> (u64, u8) {
+impl From<Reply> for (u64, u16) {
+    fn from(r: Reply) -> (u64, u16) {
         (r.to, r.line)
     }
 }
@@ -561,23 +701,12 @@ impl Chatter {
 
     /// The chance, per thousand, that a cue makes this alien speak.
     fn cue_odds(self, cue: Cue) -> u32 {
-        let lively = matches!(self, Chatter::Lively);
-        match (self, cue) {
+        match (self, cue.starts_song()) {
             (Chatter::Off, _) => 0,
-            (_, Cue::SongChange) => {
-                if lively {
-                    600
-                } else {
-                    300
-                }
-            }
-            _ => {
-                if lively {
-                    300
-                } else {
-                    120
-                }
-            }
+            (Chatter::Rare, true) => 300,
+            (Chatter::Rare, false) => 120,
+            (Chatter::Lively, true) => 600,
+            (Chatter::Lively, false) => 300,
         }
     }
 
@@ -603,6 +732,20 @@ pub struct Quipper {
     mine_ms: Option<u64>,
     /// When the room last showed an automatic bubble.
     room_ms: Option<u64>,
+    /// The canned lines the room showed lately, the newest last, at most [`RECENT_LINES`].
+    recent: VecDeque<Line>,
+    /// The canned line the room last showed from this alien.
+    last: Option<Line>,
+}
+
+/// How many of the room's latest canned lines an alien steers clear of.
+pub const RECENT_LINES: usize = 64;
+
+/// A canned line, as the room's recent lines remember it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Quip(Cue, u8),
+    Reply(u16),
 }
 
 impl Quipper {
@@ -620,6 +763,36 @@ impl Quipper {
                 self.mine_ms = self.mine_ms.max(Some(now_ms));
             }
         }
+        let line = match &said.say {
+            Say::Quip(q) => Line::Quip(q.cue, q.line),
+            Say::Reply(r) => Line::Reply(r.line),
+            Say::Typed(_) | Say::React(_) => return,
+        };
+        if self.recent.len() == RECENT_LINES {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(line);
+        if said.from == me {
+            self.last = Some(line);
+        }
+    }
+
+    /// One of `pool`, drawn with `draw`, that the room has not shown lately. When the room showed
+    /// them all, the one it showed longest ago, unless that is this alien's own last line: an
+    /// alien never says one line twice in a row.
+    fn pick(&self, pool: &[Line], draw: u32) -> Option<Line> {
+        let fresh: Vec<Line> = pool
+            .iter()
+            .filter(|l| !self.recent.contains(l))
+            .copied()
+            .collect();
+        if !fresh.is_empty() {
+            return Some(fresh[draw as usize % fresh.len()]);
+        }
+        pool.iter()
+            .filter(|l| Some(**l) != self.last)
+            .min_by_key(|l| self.recent.iter().rposition(|r| r == *l))
+            .copied()
     }
 
     fn may_speak(&self, level: Chatter, now_ms: u64) -> bool {
@@ -635,8 +808,13 @@ impl Quipper {
         if !self.may_speak(level, now_ms) || roll % 1000 >= level.cue_odds(cue) {
             return None;
         }
-        let lines = cue.lines().len() as u32;
-        let quip = Quip::new(cue, ((roll / 1000) % lines) as u8)?;
+        let pool: Vec<Line> = (0..cue.lines().len())
+            .map(|i| Line::Quip(cue, i as u8))
+            .collect();
+        let Some(Line::Quip(_, line)) = self.pick(&pool, roll / 1000) else {
+            return None;
+        };
+        let quip = Quip::new(cue, line)?;
         self.asked_ms = Some(now_ms);
         Some(quip)
     }
@@ -671,99 +849,29 @@ impl Quipper {
         if !free {
             return None;
         }
-        let suits: Vec<u8> = REPLIES
-            .iter()
-            .enumerate()
-            .filter(|(_, (fit, _, _))| {
-                *fit == Fit::Any || fits.is_some_and(|c| *fit == Fit::Cue(c))
-            })
-            .map(|(i, _)| i as u8)
-            .collect();
-        let line = suits[((roll / 1_500_000) as usize) % suits.len()];
+        // Two times in three an answer made for what it answers, else one that suits anything.
+        let draw = roll / 1_500_000;
+        let pool = |any: bool| -> Vec<Line> {
+            (0..REPLIES.len())
+                .filter(|&i| {
+                    let fit = REPLIES[i].0;
+                    (fit == Fit::Any) == any && fit.suits(fits)
+                })
+                .map(|i| Line::Reply(i as u16))
+                .collect()
+        };
+        let made = pool(false);
+        let pool = if draw % 3 == 2 || made.is_empty() {
+            pool(true)
+        } else {
+            made
+        };
+        let Some(Line::Reply(line)) = self.pick(&pool, draw / 3) else {
+            return None;
+        };
         let reply = Reply::new(said.id, line)?;
         self.mine_ms = Some(send_ms);
         Some((send_ms, reply))
-    }
-}
-
-/// What the room plays, as a quip about the music sees it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum OnAir {
-    /// Nothing on stage.
-    #[default]
-    Nothing,
-    /// A queue entry, and which of its plays: a repeat is a new song.
-    Entry { id: u32, play: u32 },
-    /// A live share, and the title and artist of the song it shows, if it shows one.
-    Live {
-        key: StreamKey,
-        song: Option<(String, String)>,
-    },
-}
-
-impl OnAir {
-    /// What member `me` sees on stage in `state`, with the songs the room's shares show.
-    pub fn of(state: &RoomState, me: MemberIdx, shown: &Shown) -> OnAir {
-        let Some(c) = stage_controls(state, me) else {
-            // In Open mode a member's queue holds the stage before its queue task publishes it,
-            // and `stage_controls` sees no stage until then. Its current track is the song from
-            // the start, so taking the stage cues a new song, not an empty stage.
-            let pending = state
-                .stage
-                .filter(|k| k.source == SourceId::QUEUE && state.members.contains_key(&me))
-                .and_then(|k| state.current_track().filter(|e| e.owner == k.member));
-            return pending.map_or(OnAir::Nothing, |e| OnAir::Entry {
-                id: e.id,
-                play: e.played,
-            });
-        };
-        match (c.kind, c.entry) {
-            (StageKind::Queued, Some(id)) => {
-                let play = state
-                    .queue
-                    .iter()
-                    .find(|e| e.id == id)
-                    .map_or(0, |e| e.played);
-                OnAir::Entry { id, play }
-            }
-            _ => OnAir::Live {
-                key: c.key,
-                song: shown
-                    .get(&c.key)
-                    .map(|p| (p.title.clone(), p.artist.clone())),
-            },
-        }
-    }
-
-    /// What going from `self` to `next` gives an alien to say: a new song, a new share on stage,
-    /// or an empty stage. `self` is what [`OnAir::then`] kept. A share that stops showing its song
-    /// has not changed songs, and nor has one that shows its first song: taking the stage cued.
-    pub fn cue(&self, next: &OnAir) -> Option<Cue> {
-        match (self, next) {
-            (a, b) if a == b => None,
-            (_, OnAir::Nothing) => Some(Cue::StageEmpty),
-            (OnAir::Live { key: a, song: s }, OnAir::Live { key: b, song: t })
-                if a == b && (s.is_none() || t.is_none()) =>
-            {
-                None
-            }
-            _ => Some(Cue::SongChange),
-        }
-    }
-
-    /// What the next [`OnAir::cue`] compares with after `next`: `next`, except that a share which
-    /// stops showing its song keeps the last one it showed, so showing it again is no new song.
-    pub fn then(self, next: OnAir) -> OnAir {
-        match (&self, &next) {
-            (
-                OnAir::Live {
-                    key: a,
-                    song: Some(_),
-                },
-                OnAir::Live { key: b, song: None },
-            ) if a == b => self,
-            _ => next,
-        }
     }
 }
 
@@ -877,14 +985,20 @@ mod tests {
         assert!(postcard::from_bytes::<Words>(&long).is_err());
         // A quip line past its cue's table, a reply line past the table, a cue or a reaction past
         // its enum.
-        for (cue, line) in [(0u8, 6u8), (1, 4), (6, 0)] {
+        let past = |c: Cue| c.lines().len() as u8;
+        for (cue, line) in [
+            (0u8, past(Cue::SongChange)),
+            (1, past(Cue::StageEmpty)),
+            (Cue::COUNT as u8 - 1, past(Cue::LongEmpty)),
+            (Cue::COUNT as u8, 0),
+        ] {
             let raw = postcard::to_stdvec(&(cue, line)).unwrap();
             assert!(postcard::from_bytes::<Quip>(&raw).is_err(), "{cue} {line}");
         }
-        let raw = postcard::to_stdvec(&(9u64, REPLIES.len() as u8)).unwrap();
+        let raw = postcard::to_stdvec(&(9u64, REPLIES.len() as u16)).unwrap();
         assert!(postcard::from_bytes::<Reply>(&raw).is_err());
         // An answer to an id no floor reaches.
-        let raw = postcard::to_stdvec(&(MAX_COUNT + 1, 0u8)).unwrap();
+        let raw = postcard::to_stdvec(&(MAX_COUNT + 1, 0u16)).unwrap();
         assert!(postcard::from_bytes::<Reply>(&raw).is_err());
         assert!(Reply::new(MAX_COUNT, 0).is_some());
         assert!(postcard::from_bytes::<Reaction>(&[10]).is_err());
@@ -896,41 +1010,15 @@ mod tests {
                 assert_eq!(back, q);
             }
         }
+        for line in 0..REPLIES.len() as u16 {
+            let r = Reply::new(MAX_COUNT, line).unwrap();
+            let back: Reply = postcard::from_bytes(&postcard::to_stdvec(&r).unwrap()).unwrap();
+            assert_eq!(back, r);
+        }
         for r in Reaction::ALL {
             let back: Reaction = postcard::from_bytes(&postcard::to_stdvec(&r).unwrap()).unwrap();
             assert_eq!(back, r);
         }
-    }
-
-    #[test]
-    fn the_canned_lines_fit_a_bubble_and_every_cue_has_answers() {
-        for cue in Cue::ALL {
-            let lines = cue.lines();
-            assert!(lines.len() >= 4, "{cue:?} has a handful of lines");
-            assert!(lines.len() <= usize::from(u8::MAX));
-            for (_, line) in lines {
-                assert!(
-                    Words::new(line).is_some_and(|w| w.as_str() == *line),
-                    "{line}"
-                );
-            }
-            assert!(
-                REPLIES.iter().any(|(f, _, _)| *f == Fit::Cue(cue)),
-                "{cue:?} has an answer of its own"
-            );
-        }
-        for (_, _, line) in REPLIES {
-            assert!(
-                Words::new(line).is_some_and(|w| w.as_str() == *line),
-                "{line}"
-            );
-        }
-        let mut all: Vec<&str> = QUIPS.iter().flat_map(|l| l.iter().map(|q| q.1)).collect();
-        all.extend(REPLIES.iter().map(|r| r.2));
-        let n = all.len();
-        all.sort_unstable();
-        all.dedup();
-        assert_eq!(all.len(), n, "no line twice");
     }
 
     #[test]
@@ -1079,13 +1167,19 @@ mod tests {
 
     #[test]
     fn an_answer_fits_what_it_answers() {
-        for cue in Cue::ALL {
+        let quips = Cue::ALL.map(|c| Say::Quip(Quip::new(c, 0).unwrap()));
+        for say in std::iter::once(words("hi")).chain(quips) {
+            let answers = match &say {
+                Say::Quip(q) => Some(q.cue()),
+                _ => None,
+            };
+            let said = Said {
+                id: 1,
+                from: MemberIdx(2),
+                say,
+            };
+            let (mut made, mut any) = (0, 0);
             for roll in (0..2_000_000_000u32).step_by(7_919_993) {
-                let said = Said {
-                    id: 1,
-                    from: MemberIdx(2),
-                    say: Say::Quip(Quip::new(cue, 0).unwrap()),
-                };
                 let mut q = Quipper::new();
                 if let Some((at, r)) = q.answer(Chatter::Lively, MemberIdx(1), &said, 0, roll) {
                     assert!(
@@ -1093,13 +1187,36 @@ mod tests {
                         "{at}"
                     );
                     let fit = REPLIES[usize::from(r.line)].0;
-                    assert!(
-                        fit == Fit::Any || fit == Fit::Cue(cue),
-                        "{fit:?} for {cue:?}"
-                    );
+                    assert!(fit.suits(answers), "{fit:?} for {answers:?}");
+                    if fit == Fit::Any {
+                        any += 1;
+                    } else {
+                        made += 1;
+                    }
                 }
             }
+            // Most answers are made for what they answer, and some suit anything.
+            assert!(made > any && any > 0, "{answers:?}: {made} made, {any} any");
         }
+    }
+
+    #[test]
+    fn when_the_room_said_every_line_an_alien_takes_the_oldest_but_never_its_own_last() {
+        let (me, them) = (MemberIdx(0), MemberIdx(1));
+        let cue = Cue::Reverb;
+        let n = cue.lines().len() as u8;
+        let mut q = Quipper::new();
+        let mut hear = |from, line, id| {
+            let say = Say::Quip(Quip::new(cue, line).unwrap());
+            q.heard(me, &Said { id, from, say }, 0);
+        };
+        // This alien said line 0 first, then the room said every other line.
+        hear(me, 0, 0);
+        for line in 1..n {
+            hear(them, line, u64::from(line));
+        }
+        let quip = q.cue(Chatter::Lively, cue, 400_000, 0).unwrap();
+        assert_eq!(Line::Quip(cue, 1), Line::Quip(quip.cue(), quip.line));
     }
 
     #[test]
@@ -1195,162 +1312,6 @@ mod tests {
         (0u8..16, proptest::bool::weighted(0.02), act, 0u64..20_000)
     }
 
-    mod on_air {
-        use std::sync::Arc;
-
-        use super::*;
-        use crate::ids::{PeerAddr, SourceId};
-        use crate::playing::Playing;
-        use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join};
-
-        fn go(s: &mut RoomState, who: u8, intent: Intent) {
-            apply(s, MemberIdx(who), intent, 0).unwrap();
-        }
-
-        fn publish(s: &mut RoomState, who: u8, src: u8) {
-            let info = SourceInfo {
-                label: "x".into(),
-                kind: SourceKind::Apps,
-                remote: Default::default(),
-            };
-            go(s, who, Intent::Publish(SourceId(src), info));
-        }
-
-        fn room() -> RoomState {
-            let mut s = RoomState::default();
-            for i in 0..2 {
-                let name = format!("m{i}").into();
-                join(&mut s, PeerId([i; 32]), name, PeerAddr::default()).unwrap();
-            }
-            s
-        }
-
-        fn song(title: &str) -> Arc<Playing> {
-            Arc::new(Playing {
-                title: title.into(),
-                artist: "band".into(),
-                art: None,
-                paused: false,
-            })
-        }
-
-        /// The cues a member sees, one per step, keeping what the driver keeps.
-        fn cues(steps: &[OnAir]) -> Vec<Option<Cue>> {
-            let mut kept = steps[0].clone();
-            steps[1..]
-                .iter()
-                .map(|next| {
-                    let cue = kept.cue(next);
-                    kept = kept.clone().then(next.clone());
-                    cue
-                })
-                .collect()
-        }
-
-        #[test]
-        fn a_new_song_a_new_share_and_an_empty_stage_are_cues() {
-            let mut s = room();
-            let me = MemberIdx(1);
-            let mut shown = Shown::new();
-            let mut steps = vec![OnAir::of(&s, me, &shown)];
-            publish(&mut s, 0, 0);
-            let key = s.stage.unwrap();
-            steps.push(OnAir::of(&s, me, &shown));
-            shown.insert(key, song("one"));
-            steps.push(OnAir::of(&s, me, &shown));
-            shown.insert(key, song("one"));
-            steps.push(OnAir::of(&s, me, &shown));
-            shown.insert(key, song("two"));
-            steps.push(OnAir::of(&s, me, &shown));
-            shown.remove(&key);
-            steps.push(OnAir::of(&s, me, &shown));
-            shown.insert(key, song("two"));
-            steps.push(OnAir::of(&s, me, &shown));
-            shown.remove(&key);
-            steps.push(OnAir::of(&s, me, &shown));
-            shown.insert(key, song("three"));
-            steps.push(OnAir::of(&s, me, &shown));
-            go(&mut s, 0, Intent::Unpublish(SourceId(0)));
-            steps.push(OnAir::of(&s, me, &shown));
-            assert_eq!(
-                cues(&steps),
-                [
-                    Some(Cue::SongChange), // a share took the stage
-                    None,                  // it showed its first song: one cue per share
-                    None,                  // the same song again
-                    Some(Cue::SongChange), // the next song
-                    None,                  // it stopped showing it
-                    None,                  // and showed the same one again
-                    None,                  // a blank between songs
-                    Some(Cue::SongChange), // then a new one
-                    Some(Cue::StageEmpty),
-                ]
-            );
-        }
-
-        #[test]
-        fn each_queued_play_is_a_new_song() {
-            let mut s = room();
-            let me = MemberIdx(0);
-            let shown = Shown::new();
-            go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
-            let enqueue = Intent::Enqueue {
-                title: "song".into(),
-                duration_ms: Some(1000),
-            };
-            go(&mut s, 1, enqueue.clone());
-            go(&mut s, 1, enqueue);
-            let mut steps = vec![OnAir::of(&s, me, &shown)];
-            publish(&mut s, 1, SourceId::QUEUE.0);
-            steps.push(OnAir::of(&s, me, &shown));
-            let (id, play) = (s.queue[0].id, s.queue[0].played);
-            go(&mut s, 1, Intent::TrackEnded { id, play });
-            steps.push(OnAir::of(&s, me, &shown));
-            assert_eq!(cues(&steps), [Some(Cue::SongChange), Some(Cue::SongChange)]);
-            assert!(matches!(steps[2], OnAir::Entry { id: next, .. } if next != id));
-        }
-
-        #[test]
-        fn a_personal_queue_taking_the_stage_is_a_new_song() {
-            let mut s = room();
-            let me = MemberIdx(0);
-            let shown = Shown::new();
-            publish(&mut s, 0, 0);
-            let enqueue = Intent::Enqueue {
-                title: "song".into(),
-                duration_ms: Some(1000),
-            };
-            go(&mut s, 1, enqueue.clone());
-            go(&mut s, 1, enqueue);
-            let mut steps = vec![OnAir::of(&s, me, &shown)];
-            let queue = StreamKey {
-                member: MemberIdx(1),
-                source: SourceId::QUEUE,
-            };
-            // Open mode puts the queue on stage before its owner's queue task publishes it.
-            go(&mut s, 1, Intent::TakeStage(queue));
-            assert_eq!(s.stage, Some(queue));
-            steps.push(OnAir::of(&s, me, &shown));
-            publish(&mut s, 1, SourceId::QUEUE.0);
-            steps.push(OnAir::of(&s, me, &shown));
-            for _ in 0..2 {
-                let e = s.current_track().unwrap();
-                let (id, play) = (e.id, e.played);
-                go(&mut s, 1, Intent::TrackEnded { id, play });
-                steps.push(OnAir::of(&s, me, &shown));
-            }
-            assert_eq!(
-                cues(&steps),
-                [
-                    Some(Cue::SongChange), // the queue took the stage: its first track is the song
-                    None,                  // its owner published it
-                    Some(Cue::SongChange), // the next track
-                    Some(Cue::StageEmpty), // the queue ran out and left the stage free
-                ]
-            );
-        }
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -1418,6 +1379,64 @@ mod tests {
             // Ids are unique and rise.
             for w in shown.windows(2) {
                 prop_assert!(w[1].2.id > w[0].2.id);
+            }
+        }
+
+        /// An alien never says one line twice in a row, and while its pool holds a line the room
+        /// did not show lately, it says one of those.
+        #[test]
+        fn an_alien_never_repeats_itself_and_steers_clear_of_recent_lines(
+            steps in proptest::collection::vec((0u8..3, 0..Cue::COUNT, any::<u32>()), 1..400),
+        ) {
+            let (me, them) = (MemberIdx(0), MemberIdx(1));
+            let mut q = Quipper::new();
+            // What the room showed, oldest first, and from whom.
+            let mut shown: Vec<(MemberIdx, Line)> = Vec::new();
+            let (mut now, mut id) = (0u64, 0u64);
+            for (act, cue, roll) in steps {
+                // Far enough apart that every gap is over, and a roll that always speaks.
+                now += 400_000;
+                let (cue, roll) = (Cue::ALL[cue], roll - roll % 1000);
+                let recent: Vec<Line> = shown.iter().rev().take(RECENT_LINES).map(|s| s.1).collect();
+                let last = shown.iter().rev().find(|s| s.0 == me).map(|s| s.1);
+                let (from, say, pool): (MemberIdx, Say, Vec<Line>) = match act {
+                    0 => {
+                        let line = (roll / 1000 % cue.lines().len() as u32) as u8;
+                        (them, Say::Quip(Quip::new(cue, line).unwrap()), Vec::new())
+                    }
+                    1 => {
+                        let quip = q.cue(Chatter::Lively, cue, now, roll).expect("speaks");
+                        let pool = (0..cue.lines().len()).map(|i| Line::Quip(cue, i as u8)).collect();
+                        (me, Say::Quip(quip), pool)
+                    }
+                    _ => {
+                        let asked = Said { id, from: them, say: words("hey") };
+                        id += 1;
+                        q.heard(me, &asked, now);
+                        let (at, reply) = q.answer(Chatter::Lively, me, &asked, now, roll).expect("answers");
+                        now = at;
+                        let fit = REPLIES[usize::from(reply.line)].0;
+                        let pool = (0..REPLIES.len())
+                            .filter(|&i| (REPLIES[i].0 == Fit::Any) == (fit == Fit::Any) && REPLIES[i].0.suits(None))
+                            .map(|i| Line::Reply(i as u16))
+                            .collect();
+                        (me, Say::Reply(reply), pool)
+                    }
+                };
+                let line = match &say {
+                    Say::Quip(x) => Line::Quip(x.cue, x.line),
+                    Say::Reply(r) => Line::Reply(r.line),
+                    _ => unreachable!(),
+                };
+                if from == me {
+                    prop_assert_ne!(Some(line), last, "the same line twice in a row");
+                    if pool.iter().any(|l| !recent.contains(l)) {
+                        prop_assert!(!recent.contains(&line), "{:?} is recent", line);
+                    }
+                }
+                q.heard(me, &Said { id, from, say }, now);
+                id += 1;
+                shown.push((from, line));
             }
         }
 

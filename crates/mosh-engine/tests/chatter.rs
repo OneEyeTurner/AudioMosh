@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::*;
 use mosh_core::chatter::{
-    AUTO_GAP_MS, BUBBLE_MS, Chatter, Cue, Quip, REPLY_WINDOW_MS, Reaction, Reply, Said, Say,
-    TYPED_EVERY_MS, Words,
+    AUTO_GAP_MS, BUBBLE_MS, Chatter, Cue, Quip, REPLIES, REPLY_WINDOW_MS, Reaction, Reply, Said,
+    Say, TYPED_EVERY_MS, Words,
 };
 use mosh_core::ids::SourceId;
 use mosh_core::room::Intent;
@@ -156,11 +156,17 @@ async fn a_malformed_bubble_ends_its_session() {
     let long = raw_typed(&"y".repeat(41));
     let invisible = raw_typed(" \u{202E}\n\u{200B} ");
     let spaced = raw_typed("\u{200B} \u{200B}");
+    // A reply past the table of answers: `Say::Reply`, to bubble 0.
+    let past = [
+        vec![2],
+        postcard::to_stdvec(&(0u64, REPLIES.len() as u16)).unwrap(),
+    ]
+    .concat();
     let bad: [&[u8]; 6] = [
-        // A quip past its cue's lines: `Say::Quip`, `Cue::StageEmpty`, line 99.
-        &[1, 1, 99],
-        // A reply past the table of answers.
-        &[2, 0, 200],
+        // A quip past its cue's lines: `Say::Quip`, `Cue::StageEmpty`, line 255, which no table
+        // reaches.
+        &[1, 1, 255],
+        &past,
         // A reaction no one drew.
         &[3, 77],
         // Words longer than a bubble takes.
@@ -250,7 +256,8 @@ async fn a_share_on_stage_gets_one_quip_and_one_answer() {
     let Say::Quip(q) = quip.say else {
         panic!("not a quip: {quip:?}")
     };
-    assert_eq!(q.cue(), Cue::SongChange);
+    // The first song either alien hears.
+    assert_eq!(q.cue(), Cue::FirstSong);
     // The other alien answers once the quip has gone, inside the window the floor allows.
     let reply = shown(&mut hs, Duration::from_millis(BUBBLE_MS + REPLY_WINDOW_MS)).await;
     let Say::Reply(r) = reply.say else {
@@ -293,7 +300,8 @@ async fn a_queue_taking_the_stage_in_open_mode_gets_a_song_quip() {
     let Say::Quip(q) = quip.say else {
         panic!("not a quip: {quip:?}")
     };
-    assert_eq!(q.cue(), Cue::SongChange);
+    // The queue takes the stage from the share, with its one and last track: a new song.
+    assert!(q.cue().starts_song(), "{:?}", q.cue());
     g.close().await;
 }
 
@@ -310,4 +318,22 @@ async fn an_alien_set_to_off_never_speaks_on_its_own() {
     assert_eq!(shown(&mut hs, WAIT).await.say, words("anyone?"));
     tokio::time::sleep(Duration::from_millis(BUBBLE_MS + 2_000)).await;
     assert!(hs.try_recv().is_err(), "no quip, no answer");
+}
+
+#[tokio::test]
+async fn a_friend_who_joins_gets_a_welcome() {
+    let (h, ticket) = host().await;
+    let h = Arc::new(h);
+    let mut hs = alien(&h, Chatter::Lively);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let a = guest(&ticket, "ann").await;
+    let mut on_a = a.bubbles();
+    // The welcome waits 3 s for the newcomer's screen, and the alien looks every 5 s.
+    let quip = shown(&mut hs, Duration::from_secs(10)).await;
+    let Say::Quip(q) = quip.say else {
+        panic!("not a quip: {quip:?}")
+    };
+    assert_eq!((quip.from, q.cue()), (h.me(), Cue::Join));
+    // The newcomer sees it too.
+    assert_eq!(next(&mut on_a).await, quip);
 }

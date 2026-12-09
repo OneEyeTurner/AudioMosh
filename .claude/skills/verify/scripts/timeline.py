@@ -4,16 +4,18 @@
 Reads the `E2E` lines e2e/chatter.js wrote: MEMBERS, each song change (CUE), and each bubble and
 reaction the member list showed (BUBBLE, POP), with its time in ms, and HUSHED, how many tries the
 host's floor dropped. Each guest's stderr holds the bubbles `mosh join` saw, as
-`bubble <id> from "<name>": <what>`, which name the bubble a reply answers.
+`bubble <id> from "<name>": <what>`, which name a quip's cue and the bubble a reply answers.
 
 Prints one line per check, then a summary:
-  quip=1      the first quip came within 3 s of a song change. The app polls the stage every 250 ms
-              while the aliens hear the change at once, so its log can show the quip first: up to 1 s
-              early counts.
-  answer=1    another alien answered that quip once, 7 to 10 s after it showed.
+  quip=1      the first quip about a new song (its cue, from the guests' lines, starts a song) came
+              within 3 s of a song change. The app polls the stage every 250 ms while the aliens hear
+              the change at once, so its log can show the quip first: up to 1 s early counts. A
+              welcome to a guest can come before it.
+  answer=1    another alien answered the first quip, of any cue, once, 7 to 10 s after it showed.
   apart=1     no automatic bubble showed within 7 s of another, so two never shared the screen, and
               no alien showed two within 2 minutes.
-  same=1      every guest saw the same words, quips and answers as the app, with the same ids.
+  same=1      every guest saw the same words, quips and answers as the app, with the same ids, from
+              the first one it saw: a guest that joined later missed what came before.
 Draws a timeline of the song changes and of what each alien showed. Exit 0 when every check holds.
 Never reads what a bubble says: the logs hold only kinds and ids.
 """
@@ -28,7 +30,10 @@ OWN_MS = 120_000
 ROOM_MS = 30_000
 SLACK_MS = 300  # the app polls the member list every 100 ms
 LINE = re.compile(r"^E2E (\w+) ?(.*)$")
-GUEST = re.compile(r'^bubble (\d+) from ".*": (words|quip|reply to (\d+)|react)')
+GUEST = re.compile(r'^bubble (\d+) from ".*": (words|quip (\w+)|reply to (\d+)|react)')
+# The cues that start a song, as `mosh_core::chatter::Cue::starts_song` lists them.
+SONG_CUES = {"songChange", "firstSong", "repeat", "skip", "lastSong", "takeover", "newTurn", "voted",
+             "lateNight"}
 
 
 def fields(rest):
@@ -60,14 +65,14 @@ def read_app(path):
 
 
 def read_guest(path):
-    """The words, quips and answers a guest saw: id -> (kind, the id a reply answers)."""
+    """The words, quips and answers a guest saw: id -> (kind, the id a reply answers, a quip's cue)."""
     seen = {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             m = GUEST.match(line)
             if m and m.group(2) != "react":
-                kind = "reply" if m.group(3) else m.group(2)
-                seen[int(m.group(1))] = (kind, int(m.group(3)) if m.group(3) else None)
+                kind = "reply" if m.group(4) else m.group(2).split()[0]
+                seen[int(m.group(1))] = (kind, int(m.group(4)) if m.group(4) else None, m.group(3))
     return seen
 
 
@@ -76,8 +81,11 @@ def checks(cues, shown, guests):
     songs = [t for t, k in cues if k == "songChange"]
     quips = [b for b in shown if b["kind"] == "quip"]
     first = quips[0] if quips else None
-    lag = min((first["t"] - t for t in songs), key=abs) if first and songs else None
-    out["quip"] = (lag is not None and -1000 <= lag <= 3000, f"cue_to_quip_ms={lag}")
+    cue = {i: v[2] for g in guests for i, v in g.items() if v[0] == "quip"}
+    song = next((b for b in quips if cue.get(b["id"]) in SONG_CUES), None)
+    lag = min((song["t"] - t for t in songs), key=abs) if song and songs else None
+    out["quip"] = (lag is not None and -1000 <= lag <= 3000,
+                   f"cue_to_quip_ms={lag} cue={cue.get(song['id']) if song else None}")
     # Which bubble each reply answers, from the guests' lines.
     to = {i: v[1] for g in guests for i, v in g.items() if v[0] == "reply"}
     answers = [b for b in shown if b["kind"] == "reply" and first and to.get(b["id"]) == first["id"]]
@@ -94,7 +102,12 @@ def checks(cues, shown, guests):
     ok = all(g >= BUBBLE_MS - SLACK_MS for g in gaps) and all(g >= OWN_MS - SLACK_MS for g in own)
     out["apart"] = (ok, f"min_gap_ms={min(gaps) if gaps else None} min_own_ms={min(own) if own else None}")
     app = {b["id"]: b["kind"] for b in shown}
-    same = all({i: v[0] for i, v in g.items()} == app for g in guests) and bool(guests)
+
+    def saw_same(g):
+        mine = {i: v[0] for i, v in g.items()}
+        return bool(mine) and mine == {i: k for i, k in app.items() if i >= min(mine)}
+
+    same = bool(guests) and all(saw_same(g) for g in guests)
     out["same"] = (same, " ".join(f"guest{n}={len(g)}" for n, g in enumerate(guests)) + f" app={len(app)}")
     return out
 
