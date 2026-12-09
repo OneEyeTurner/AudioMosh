@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type { Row } from "./ready";
+  import { TAG_WORD, type Row } from "./ready";
   import { store } from "./store.svelte";
   import { KIND_LABEL, fmtDuration } from "./util";
   import { effectsLabel, playMs } from "./effects";
@@ -68,7 +68,7 @@
   class="source"
   class:stage={onStage}
   class:next={row.state === "next"}
-  class:out={row.notInSequence && row.state !== "stage" && row.state !== "next"}
+  class:out={row.tag === "out"}
   class:mine
   data-testid={`source-${row.member}-${row.source}`}
   data-aim={AIM.source(row.member, row.source)}
@@ -140,10 +140,10 @@
     {:else if row.state === "next"}
       <span class="chip chip-next">Next</span>
       {#if row.note}<span class="note num" data-testid={`note-${row.member}-${row.source}`}>{row.note}</span>{/if}
-    {:else if row.state === "live" && !song?.paused && !row.notInSequence}
+    {:else if row.state === "live" && !song?.paused && !row.tag}
       <span class="chip chip-live"><i class="dot live"></i>Live</span>
     {/if}
-    {#if row.notInSequence && row.state !== "stage" && row.state !== "next"}<span class="chip chip-out" data-testid={`note-${row.member}-${row.source}`}>Not in the sequence</span>{/if}
+    {#if row.tag}<span class="chip" class:chip-out={row.tag === "out" || row.tag === "nextRound"} class:chip-away={row.tag === "away"} data-tag={row.tag} data-testid={`note-${row.member}-${row.source}`}>{TAG_WORD[row.tag]}</span>{/if}
     {#if song?.paused}<span class="chip chip-paused" data-testid={`source-paused-${row.member}-${row.source}`}>Paused</span>{/if}
   </div>
 
@@ -245,6 +245,7 @@
   .chip-next { color: var(--accent-text); border-color: var(--accent); background: transparent; }
   .chip-live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); background: transparent; }
   .chip-out { color: var(--muted); border-style: dashed; }
+  .chip-away { color: var(--amber-text); border-color: color-mix(in srgb, var(--amber) 50%, transparent); background: var(--amber-bg); }
   .note { font-size: 12px; color: var(--muted); white-space: nowrap; }
 
   .acts { grid-area: acts; display: grid; grid-template-columns: minmax(0, 1fr) 34px; column-gap: 2px; align-items: center; }

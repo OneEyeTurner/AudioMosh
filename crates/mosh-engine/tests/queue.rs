@@ -422,10 +422,14 @@ async fn a_track_set_to_repeat_plays_that_many_more_times() {
         id,
         repeat: Repeat::Times(2),
     });
-    wait_state(h.room(), |st| {
-        st.queue.first().is_some_and(|e| e.played == 1)
-    })
-    .await;
+    // One wait for each play's end, so each covers one play and its round trip. A wait over two
+    // plays had too little margin on a slow macOS runner.
+    for play in 1..=2 {
+        wait_state(h.room(), |st| {
+            st.queue.first().is_some_and(|e| e.played == play)
+        })
+        .await;
+    }
     let st = wait_state(h.room(), |st| st.queue.is_empty()).await;
     assert_eq!(st.next_queue_id, 1, "no new entry was queued");
     // 60 packets a play, three plays.

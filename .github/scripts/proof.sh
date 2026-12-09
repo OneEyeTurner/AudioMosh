@@ -7,7 +7,8 @@
 # The branch is always one parentless commit, force-pushed, so old galleries leave no history behind.
 # It keeps the newest gallery of each open PR, main's last 3 and those open PRs compare against, and
 # of every other gallery only the files a PR body links, so images pasted into a PR body outlive later
-# pushes and the merge. proof-keep.cjs does that pruning.
+# pushes and the merge. For 48 hours after a PR closes, it also keeps the shots its show block names,
+# so its author can still paste them. proof-keep.cjs does that pruning.
 # Env: PROOF_REPO (owner/name), PROOF_SHA (the PR's head commit, or main's), PROOF_PR (empty on main),
 #      PROOF_RUN (the run's URL).
 set -euo pipefail
@@ -123,30 +124,54 @@ open_prs() {
   jq -s 'add' "$dir"/*.json >"$1"
 }
 
-# closed_bodies <tree> <open.json> <closed.json> <failed>: the body of each closed PR that still has a
-# folder without KEPT, read once so proof-keep.cjs can record its links. A PR that is not closed after
-# all (it opened after open.json was read) or whose body cannot be read goes to <failed>, and then this
-# publish prunes nothing.
+# recent_closed <file>: writes {"<number>": {body, closed_at}} for each PR closed and updated in the
+# last 48 hours, from the list of closed PRs, the most recently updated first. Each such PR keeps the
+# shots its show block names, and its body is read at every publish, so they are read 100 to a call.
+recent_closed() {
+  local page=1 dir
+  dir=$(dirname "$1")/closed
+  rm -r -f -- "$dir"; mkdir -p "$dir"
+  echo '{}' >"$dir/0.json"
+  while [ "$page" -le 5 ]; do
+    gh api "repos/$PROOF_REPO/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=$page" \
+      --jq '{more: (length == 100 and (.[-1].updated_at | fromdate) > now - 172800),
+        prs: ([.[] | select((.updated_at | fromdate) > now - 172800)
+          | {key: (.number | tostring), value: {body: (.body // ""), closed_at}}] | from_entries)}' >"$dir/$page.json" || return 1
+    jq -e .more "$dir/$page.json" >/dev/null || break
+    page=$((page + 1))
+  done
+  jq -s 'map(.prs // .) | add' "$dir"/*.json >"$1"
+}
+
+# closed_bodies <tree> <open.json> <closed.json> <failed>: the body and close time of each closed PR
+# that still has a folder without KEPT, so proof-keep.cjs can keep its declared shots while it closed
+# recently, and then record its links. One closed earlier, or missing from the list, is asked for on
+# its own. A PR that is not closed after all (it opened after open.json was read) or whose body cannot
+# be read goes to <failed>, and then this publish prunes nothing.
 closed_bodies() {
   local d n
   echo '{}' >"$3"; : >"$4"
+  # The list saves calls; without it, each PR is asked for on its own.
+  recent_closed "$3.recent" || echo '{}' >"$3.recent"
   for d in "$1"/pr-*/; do
     [ -d "$d" ] || continue
     n=${d%/}; n=${n##*/pr-}
     [[ $n =~ ^[1-9][0-9]{0,5}$ ]] || continue
     jq -e --arg n "$n" 'has($n)' "$2" >/dev/null && continue
     [ -e "$d/KEPT" ] && continue
-    if gh api "repos/$PROOF_REPO/pulls/$n" --jq 'select(.state == "closed") | {(.number | tostring): (.body // "")}' >"$3.one" 2>"$3.err" &&
+    if jq -e --arg n "$n" 'has($n)' "$3.recent" >/dev/null; then
+      jq --slurpfile r "$3.recent" --arg n "$n" '. + {($n): $r[0][$n]}' "$3" >"$3.new" && mv "$3.new" "$3"
+    elif gh api "repos/$PROOF_REPO/pulls/$n" --jq 'select(.state == "closed") | {(.number | tostring): {body: (.body // ""), closed_at}}' >"$3.one" 2>"$3.err" &&
       [ -s "$3.one" ]; then
       jq -s 'add' "$3" "$3.one" >"$3.new" && mv "$3.new" "$3"
     elif grep -q 'HTTP 404' "$3.err"; then
-      # A PR that is gone links nothing.
-      jq --arg n "$n" '. + {($n): ""}' "$3" >"$3.new" && mv "$3.new" "$3"
+      # A PR that is gone links nothing and has no close time to wait from.
+      jq --arg n "$n" '. + {($n): {body: "", closed_at: null}}' "$3" >"$3.new" && mv "$3.new" "$3"
     else
       echo "$n" >>"$4"
     fi
   done
-  rm -f -- "$3.one" "$3.err"
+  rm -f -- "$3.one" "$3.err" "$3.recent"
 }
 
 publish() {
@@ -189,6 +214,7 @@ Written by the \`proof\` job of \`.github/workflows/ci.yml\`; see \`docs/releasi
 Each push replaces this branch with one commit. \`pr-<N>/<sha>/\` holds the newest gallery of each open PR,
 \`main/<sha>/\` the last $KEEP_MAIN of main and those open PRs compare against, and \`main/LATEST\` names main's newest. Each such folder has \`proof.json\`.
 Every other folder keeps only the images a PR body links, so they outlive later pushes and the merge.
+For 48 hours after a PR closes, its folder also keeps the shots its show block names.
 \`pr-<N>/KEPT\` lists what a closed PR's body links.
 EOF
     )

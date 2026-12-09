@@ -49,9 +49,15 @@
       </PopPanel>
     {/if}
   {:else}
-    <span class="modechip ro" data-testid="mode-label" title={`The host sets the mode. ${why}`}>
-      {@render face()}<span class="sr-only" id="mode-why" data-testid="mode-why">The host sets the mode</span>
-    </span>
+    <button class="modechip ro" data-pop data-testid="mode-label" aria-expanded={open} aria-controls="mode-pop" onclick={() => pop.toggle("mode")}>
+      {@render face()}<span class="sr-only" id="mode-why" data-testid="mode-why">The host sets the mode</span><span class="info"><Icon name="info" size={14} /></span>
+    </button>
+    {#if open}
+      <PopPanel id="mode-pop" label="Room mode rule" role="group" width={280}>
+        <p class="why" data-testid="mode-rule">{why}</p>
+        <p class="who">The host sets the mode.</p>
+      </PopPanel>
+    {/if}
   {/if}
 </span>
 
@@ -67,7 +73,10 @@
   button.modechip:hover { border-color: var(--muted); }
   .modechip[aria-expanded="true"] { border-color: var(--accent); background: var(--live-soft); }
   .modechip[aria-expanded="true"] .chev { transform: rotate(180deg); }
-  .modechip.ro { background: transparent; cursor: help; padding-right: 11px; }
+  .modechip.ro { background: transparent; }
+  .info { display: inline-grid; color: var(--muted); }
+  .why { margin: 4px 6px; font-size: 13px; }
+  .who { margin: 0 6px 4px; font-size: 12px; color: var(--muted); }
   .menu { display: flex; flex-direction: column; gap: 1px; }
   .mopt {
     display: grid; grid-template-columns: 18px 1fr 16px; align-items: center; column-gap: 9px; width: 100%; padding: 7px 8px;
