@@ -10,7 +10,7 @@ export interface SpotView {
   mode: { kind: string };
   stage: Key | null;
   members: { idx: number; sources: { id: number; label: string }[] }[];
-  queue: { id: number; owner: number }[];
+  queue: { id: number; owner: number; title: string }[];
 }
 
 /** The queue entry that plays now: the head in Queue mode, and in Open mode the first track of
@@ -63,10 +63,24 @@ export function claimLabel(c: Claim): string {
   return "Share audio to take the stage";
 }
 
-/** The queue panel's line in Open mode, or `null` elsewhere. */
-export function openQueueNote(v: SpotView): string | null {
-  if (v.mode.kind !== "open") return null;
-  if (v.queue.some((q) => q.owner === v.me)) return "Your tracks play when you take the stage.";
-  if (v.queue.length) return "Each friend's tracks play when they take the stage.";
-  return "Queue songs, then take the stage to play them.";
+export function panelTracks<T extends { owner: number }>(v: { me: number; mode: { kind: string }; queue: T[] }): T[] {
+  return v.mode.kind === "queue" ? v.queue : v.queue.filter((q) => q.owner === v.me);
+}
+
+export function panelNote(v: SpotView): string | null {
+  if (v.mode.kind === "queue") return null;
+  const mine = v.queue.some((q) => q.owner === v.me);
+  if (v.mode.kind === "open") return mine ? "Your tracks play when you take the stage." : "Queue songs, then take the stage to play them.";
+  return mine ? "This mode plays no queue. Your tracks wait for Queue or Open mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it.";
+}
+
+export interface QueueRow { label: string; next: string }
+
+export function queueRow(v: SpotView, member: number): QueueRow | null {
+  const published = v.members.find((m) => m.idx === member)?.sources.some((s) => s.id === QUEUE_SOURCE);
+  if (v.mode.kind !== "open" || published) return null;
+  const tracks = v.queue.filter((q) => q.owner === member);
+  if (!tracks.length) return null;
+  const n = tracks.length === 1 ? "1 track" : `${tracks.length} tracks`;
+  return { label: member === v.me ? `Your queue, ${n}` : `Queue, ${n}`, next: tracks[0].title };
 }

@@ -129,7 +129,7 @@ SHOTS=(
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
   "G g-room the room while mosh host plays the beat from its queue"
   "G g-chart each bar's height against its band of the input the app recorded, with Pearson r"
-  "H h-turn Open mode: the guest's own queue holds the stage, its first track marked On stage, and the panel says when tracks play"
+  "H h-turn Open mode: the guest's own queue holds the stage, its track on the guest's card, and the app's queue panel lists only its own tracks"
   "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
   "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
