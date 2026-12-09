@@ -635,7 +635,8 @@ run_app_shows_playing() {
   local ipc=$MPV_DIR/ipc
   launch_player "$sink" "$ipc" "$OUT/d-mpv.log" "$OUT/d-media/1/track.flac" "$OUT/d-media/2/track.flac"
   local player=$LAUNCHED
-  cat "$E2E/lib.js" "$E2E/playing.js" >"$OUT/d-script.js"
+  local js; js=$(cat "$E2E/lib.js" "$E2E/playing.js")
+  printf '%s' "${js//__TRACK__/$OUT/d-media/2/track.flac}" >"$OUT/d-script.js"
   rec_start d
   launch_app none "$OUT/d-script.js" "$SECRET/d-app.key" "$OUT/d-app.fifo" "$OUT/d-app.err"
   local app=$LAUNCHED
@@ -672,6 +673,7 @@ run_app_shows_playing() {
     fi
     wait_for 40 has_line "$log" FAVLIST && shot d-favorites
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
+    wait_for 40 has_line "$log" "HINT " && shot d-hint && crop_card d-hint "$log"
   fi
   # Before the app exits: the secret folder holds its identity, and its favorites beside it.
   local favs; favs=$(cat "$SECRET/d-app.key.favorites.json" 2>/dev/null)
@@ -712,6 +714,9 @@ run_app_shows_playing() {
   grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false' <<<"$resumed"
   check "D playing again shows the same song live" $? "$resumed"
   grep -q '^E2E CLEARED art=false mine=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
+  grep -q '^E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=' "$log"
+  check "D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points" $? "$(grep '^E2E HINT ' "$log")"
+  grep -q '^E2E HINT_OK gone=true$' "$log"; check "D Got it closes the hint" $? "$(grep '^E2E HINT_OK' "$log")"
   grep -q '^E2E HEART before=off had=0 after=on pressed=true saved=Night Drive · Mosh Test$' "$log"
   check "D the heart favorites the song on stage" $? "$(grep '^E2E HEART ' "$log")"
   grep -q '^E2E HEART2 state=off$' "$log"; check "D the next song's heart is empty" $? "$(grep '^E2E HEART2' "$log")"
