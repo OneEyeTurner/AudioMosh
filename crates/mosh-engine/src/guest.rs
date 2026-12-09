@@ -431,7 +431,7 @@ impl Task<'_> {
                         }
                     }
                     Ok(Some(HostMsg::Busy(at_work))) => {
-                        show_at_work(at_work_tx, &state_tx.borrow(), at_work);
+                        show_at_work(at_work_tx, at_work);
                     }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
@@ -513,11 +513,12 @@ fn show_progress(
     });
 }
 
-/// Records who the host says works in which menu: only members the state lists.
-fn show_at_work(shown: &watch::Sender<AtWork>, state: &RoomState, at_work: Vec<(MemberIdx, u8)>) {
+/// Records who the host says works in which menu, every member it names. The board right after a
+/// Welcome can name a member who joined after the state the Welcome carried; the next state brings
+/// it, and the page draws a member only once the state lists it.
+fn show_at_work(shown: &watch::Sender<AtWork>, at_work: Vec<(MemberIdx, u8)>) {
     let now: AtWork = at_work
         .into_iter()
-        .filter(|(m, _)| state.members.contains_key(m))
         .map(|(m, b)| (m, Menu::from_byte(b)))
         .collect();
     shown.send_if_modified(|a| {

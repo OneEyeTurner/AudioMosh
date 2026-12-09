@@ -168,7 +168,7 @@ test("a screen reader hears who changed what, but not your own changes", () => {
   assert.equal(shotLine(1, { kind: "skip" }, v, witness()), "bo skipped a song");
   assert.equal(shotLine(1, { kind: "mode" }, v, witness()), "bo set the room to Queue mode");
   assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness()), "cy queued Crater Funk");
-  assert.equal(shotLine(2, { kind: "queue-row", id: 99 }, v, witness()), "cy removed Slow Orbit from the queue");
+  assert.equal(shotLine(2, { kind: "queue-row", id: 99 }, v, witness()), "Slow Orbit left the queue");
   assert.equal(shotLine(2, { kind: "repeat", id: 8 }, v, witness()), "cy set Crater Funk to play 3 times");
   assert.equal(shotLine(2, { kind: "seek", permille: 500 }, v, witness()), "cy moved the song to 1:40");
   assert.equal(shotLine(2, { kind: "source", member: 1, source: 0 }, v, witness()), "cy voted for bo's Spotify");
@@ -196,10 +196,12 @@ test("busy events parse at the boundary", () => {
 });
 
 test("the open menu is the one on top, spots spread side by side, and one tag names them all", () => {
-  const none = { settings: false, library: false, share: false, invite: false };
+  const none = { temperament: false, settings: false, library: false, share: false, invite: false };
   assert.equal(openMenu(none), null);
   assert.equal(openMenu({ ...none, share: true }), "share");
   assert.equal(openMenu({ ...none, invite: true, settings: true }), "settings");
+  assert.equal(openMenu({ ...none, temperament: true }), "temperament");
+  assert.equal(openMenu({ ...none, settings: true, temperament: true }), "temperament", "the sheet over Settings");
   assert.deepEqual([0, 1, 2, 3].map((i) => spread(i)), [0, 46, -46, 92]);
   assert.deepEqual([["bo"], ["bo", "cy"], ["bo", "cy", "di"]].map(crowd), ["bo", "bo, cy", "bo + 2"]);
 });

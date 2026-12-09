@@ -191,7 +191,8 @@ pub struct Shot {
 /// state from `before` to `after`. `None` for an intent that shows on the member's own alien
 /// (`SetAvatar`) or that the member's app sends on its own: the end of a track, the queue
 /// source its engine publishes when its queue takes the stage, and a share it publishes again
-/// with new settings.
+/// with new settings. The engine's other intents look like clicks and shoot: `RemoveQueued` for
+/// a track it gives up on and `Unpublish` when a capture stops.
 pub fn of_intent(
     before: &RoomState,
     after: &RoomState,

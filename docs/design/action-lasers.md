@@ -54,6 +54,8 @@ These are shared, but fire no shot, because the change already shows on the memb
 
 These are local and fire no shot: every volume, Listen Stage, Solo and Mix, the invite link and Invite panel controls, Deny a knock, every theme and look setting, Library search, sort, add, delete and keep, the output device, opening the effects panel or the reaction picker, scrolling, dismissing a toast. Opening a takeover menu fires no shot either: the alien goes to work instead.
 
+A member's engine also removes things on its own: a track its player gives up on or cannot open, an entry left over after a rejoin, and a share whose capture stops. Those reach the host as the same intents a click sends, so they shoot from that member's alien. The live region names no one for a removed row: "Slow Orbit left the queue".
+
 ## Targets
 
 Each target is one enum in `mosh-core`. On the wire it is two numbers:

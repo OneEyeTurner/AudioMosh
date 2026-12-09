@@ -13,7 +13,7 @@ use mosh_core::ids::SourceId;
 use mosh_core::progress::Progress;
 use mosh_core::room::{Intent, Mode, ModeKind, Reject, SourceInfo, SourceKind};
 use mosh_core::shot::{Shot, Target};
-use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_23, HostMsg};
+use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, ALPN_23, HostMsg};
 use mosh_engine::{AtWork, Room, RoomEvent};
 use tokio::sync::broadcast;
 
@@ -185,11 +185,12 @@ async fn peers_below_25_hear_no_shot_or_board_and_stay() {
     let (h, ticket) = host().await;
     let mut old = RawGuest::join_old(&ticket, "old").await;
     let mut dev = RawGuest::join_speaking(&ticket, "dev", ALPN_21).await;
+    let mut dialog = RawGuest::join_speaking(&ticket, "dialog", ALPN_22).await;
     let mut looks = RawGuest::join_speaking(&ticket, "looks", ALPN_23).await;
-    let alpns = [old.conn.alpn(), dev.conn.alpn(), looks.conn.alpn()];
-    assert_eq!(alpns, [ALPN_20, ALPN_21, ALPN_23]);
+    let alpns = [&old, &dev, &dialog, &looks].map(|r| r.conn.alpn());
+    assert_eq!(alpns, [ALPN_20, ALPN_21, ALPN_22, ALPN_23]);
     let a = guest(&ticket, "ann").await;
-    wait_state(&a, |s| s.members.len() == 5).await;
+    wait_state(&a, |s| s.members.len() == 6).await;
     let mut rx = a.shots();
     h.set_busy(Some(Menu::Settings));
     h.intent(Intent::SetMode(ModeKind::Elected));
@@ -199,19 +200,32 @@ async fn peers_below_25_hear_no_shot_or_board_and_stay() {
     };
     assert_eq!(shots(&mut rx).await, [want]);
     wait_at_work(&a, |w| *w == [(h.me(), Menu::Settings)]).await;
-    for raw in [&mut old, &mut dev, &mut looks] {
+    // Peers that join while someone is at work: the board right after their Welcome is skipped too.
+    let mut late_old = RawGuest::join_old(&ticket, "late-old").await;
+    let mut late_looks = RawGuest::join_speaking(&ticket, "late-looks", ALPN_23).await;
+    wait_state(&a, |s| s.members.len() == 8).await;
+    for raw in [&mut old, &mut dev, &mut dialog, &mut looks] {
         let read = drain(raw).await;
         assert!(
             read.iter()
                 .any(|m| matches!(m, HostMsg::State(s) if s.mode == Mode::Elected)),
             "{read:?}"
         );
-        assert!(
-            !read
-                .iter()
-                .any(|m| matches!(m, HostMsg::Shot { .. } | HostMsg::Busy(_))),
-            "{read:?}"
-        );
-        assert!(raw.conn.close_reason().is_none());
+        quiet_and_kept(raw, &read);
     }
+    for raw in [&mut late_old, &mut late_looks] {
+        let read = drain(raw).await;
+        quiet_and_kept(raw, &read);
+    }
+}
+
+/// `raw` read no shot and no board, and is still connected.
+fn quiet_and_kept(raw: &RawGuest, read: &[HostMsg]) {
+    assert!(
+        !read
+            .iter()
+            .any(|m| matches!(m, HostMsg::Shot { .. } | HostMsg::Busy(_))),
+        "{read:?}"
+    );
+    assert!(raw.conn.close_reason().is_none());
 }

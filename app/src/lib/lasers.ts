@@ -362,7 +362,9 @@ export function parseBusy(raw: unknown): Busy[] {
 
 /** The menu that covers the room here, or null. Only one modal is open at a time; Settings opens
  * over the rest. */
-export function openMenu(open: { settings: boolean; library: boolean; share: boolean; invite: boolean }): MenuName | null {
+export function openMenu(open: { temperament: boolean; settings: boolean; library: boolean; share: boolean; invite: boolean }): MenuName | null {
+  // The Temperament sheet can open over Settings, so it comes first.
+  if (open.temperament) return "temperament";
   if (open.settings) return "settings";
   if (open.library) return "library";
   if (open.share) return "share";
@@ -452,7 +454,8 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
     case "effects":
       return entry(a.id) ? `${who} changed the effects on ${title(a.id)}` : null;
     case "queue-row":
-      return entry(a.id) ? `${who} queued ${title(a.id)}` : `${who} removed ${title(a.id)} from the queue`;
+      // The member's engine removes a track it cannot play, so a removal names no one.
+      return entry(a.id) ? `${who} queued ${title(a.id)}` : `${title(a.id)} left the queue`;
     case "source": {
       if (a.member === from) {
         const s = findMember(view, from)?.sources.find((x) => x.id === a.source);
