@@ -1271,8 +1271,8 @@ PY
   check "I the picker opens on its first reaction, and End then Left reach the tractor beam" $? "$(grep '^E2E PICKER' "$log")"
   grep -q '^E2E BEAM react=tractorBeam picker=false focus=react-open$' "$log"
   check "I the app's saucer shines its tractor beam, and focus goes back to the React button" $? "$(grep '^E2E BEAM' "$log")"
-  grep -q '^E2E POP .* from=1 reaction=ufo$' "$log" && grep -q '^E2E POP .* from=2 reaction=flyby$' "$log"
-  check "I the guests' reactions pop over their aliens" $?
+  grep -q '^E2E POP .* from=1 reaction=ufo$' "$log" && grep -q '^E2E REACTED .* from=2 reaction=flyby$' "$log"
+  check "I the guests' reactions show: bo's ufo pops over its alien, and cy's flyby plays on its saucer" $?
   local bo_pops
   bo_pops=$(grep '^E2E POP .* from=1 ' "$log" | sed 's/.*reaction=//' | paste -sd, -)
   [ "$bo_pops" = "ufo,planet,comet" ]
@@ -1471,7 +1471,7 @@ run_app_flies_saucers() {
   launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-dj.err" \
     join - --name dj --identity "$SECRET/s-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --queue "$beat" --play-queue
   guests+=("$LAUNCHED")
-  for g in bo cy di ed fe gu hu io ju ko lu; do
+  for g in bo cy di ed fe gu hu io ju ko lu mo; do
     launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-$g.err" \
       join - --name "$g" --identity "$SECRET/s-$g.key" --relays disabled --duration 200 --listen solo:0:0 --love
     guests+=("$LAUNCHED")
