@@ -1951,11 +1951,15 @@ run_app_flies_saucers() {
   launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-dj.err" \
     join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --queue "$beat" --play-queue
   guests+=("$LAUNCHED")
-  for g in bo cy di ed fe gu hu io ju ko lu mo; do
+  for g in bo cy di ed fe gu hu io ju ko lu; do
     launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-$g.err" \
       join - --name "$g" --identity "$SECRET/t-$g.key" --relays disabled --duration 200 --listen solo:0:0 --love
     guests+=("$LAUNCHED")
   done
+  # mo works in Settings the whole time, so a member's alien is out of its saucer at every step.
+  launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-mo.err" \
+    join - --name mo --identity "$SECRET/t-mo.key" --relays disabled --duration 200 --listen solo:0:0 --love --menu settings
+  guests+=("$LAUNCHED")
   local old=
   if [ "$old_built" = 0 ]; then
     "$MOSH_OLD" join - --name old --identity "$SECRET/t-old.key" --relays disabled --duration 200 --output none \
@@ -1989,6 +1993,8 @@ run_app_flies_saucers() {
   check "T the saucer maker saves each pick at once, keeps the focus on it and says it, and the page throws nothing" $? "$(grep '^E2E MAKER' "$log")"
   grep -q '^E2E SWARM saucers=15 dancing=1[0-9] pattern=[a-z]* hidden=true pointer=none mine=true errors=0$' "$log"
   check "T 15 saucers fly, the guests' aliens dance, the sky takes no pointer and is hidden from screen readers" $? "$(grep '^E2E SWARM' "$log")"
+  grep -qE '^E2E MENU member=[0-9]+ out=true opacity=0 presence=true others-out=0$' "$log"
+  check "T mo, at work in Settings, flies out: its saucer's dome is empty and its alien hovers by Settings" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
   check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
   grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true crowded=([0-4]\.[0-9])%$' "$log"

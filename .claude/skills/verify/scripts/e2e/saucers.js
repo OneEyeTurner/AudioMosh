@@ -88,6 +88,13 @@
       " pointer=" + getComputedStyle(sky()).pointerEvents +
       " mine=" + !!mine + " errors=" + thrown());
     await sleep(5000); // verify.sh records t-dance
+    // mo works in Settings: its alien hovers by the Settings button and its saucer flies on empty.
+    const mo = saucers().find((el) => el.querySelector(".nm")?.textContent === "mo");
+    const rider = mo?.querySelector(".rider");
+    await until(() => rider && getComputedStyle(rider).opacity === "0", 5000);
+    await report("MENU member=" + mo?.dataset.member + " out=" + rider?.classList.contains("out") + " opacity=" + (rider && getComputedStyle(rider).opacity) +
+      " presence=" + !!document.querySelector('[data-presence][data-alien="' + mo?.dataset.member + '"]') +
+      " others-out=" + saucers().filter((el) => el !== mo && el.querySelector(".rider.out")).length);
 
     // 3. rex, the 16th, pops a headbang.
     await report("READY_REX");
@@ -134,7 +141,7 @@
     // 5. dj, on stage, plays a showpiece: its stage mark's body hides while it plays.
     const dj = await idxOf("dj");
     window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
-    const moved = await until(() => !!saucerOf(dj)?.dataset.move, 5000);
+    const moved = await until(() => saucerOf(dj)?.dataset.move === "cow", 5000);
     await report("MOVE member=dj move=" + saucerOf(dj)?.dataset.move + " seen=" + moved + " errors=" + thrown());
     await sleep(400); // verify.sh screenshots t-move
 

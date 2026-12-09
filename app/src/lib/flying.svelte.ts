@@ -237,7 +237,10 @@ export class Flight {
     const panels = room ? [...room.querySelectorAll(PANELS)].map(rel).filter((p) => p.w > 0 && p.y < r.height && p.y + p.h > 0) : [];
     w.bounds = bounds;
     w.panels = panels;
-    w.body = room?.querySelector(".body") ? rel(room.querySelector(".body")!) : bounds;
+    // The room's own body, not the first `.body` in it: every alien drawn in the room (a member at
+    // work in a menu, a laser's tag) has one, and parking in that would stack the saucers.
+    const body = room?.querySelector(":scope > .body");
+    w.body = body ? rel(body) : bounds;
     this.#origin = { x: r.left, y: r.top };
     sizeWorld(w, this.#crafts, (c) => this.#rigOf(c)?.tag.offsetWidth ?? 0);
     w.sky = openSky(bounds, panels, 50 * scaleFor(this.#crafts.length));
