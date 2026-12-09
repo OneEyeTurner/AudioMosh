@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { LatencyView } from "./api";
-  import { LIT, latencyCounter, latencyName, latencyTitle } from "./latency";
+  import { LIT, latencyCounter, latencyName } from "./latency";
 
-  let { latency, name, you, idx }: { latency: LatencyView; name: string; you: boolean; idx: number } = $props();
+  let { latency, you, idx }: { latency: LatencyView; you: boolean; idx: number } = $props();
+  const label = $derived(latencyName(latency, you));
   const lit = $derived(LIT[latency.level]);
 </script>
 
-<span class="latency {latency.level}" role="img" aria-label={latencyName(latency)} title={latencyTitle(latency, name, you)} data-testid={`latency-${idx}`} data-level={latency.level}>
+<span class="latency {latency.level}" role="img" aria-label={label} title={label} data-testid={`latency-${idx}`} data-level={latency.level}>
   <span class="bars">{#each [1, 2, 3] as n (n)}<span class="bar" class:lit={n <= lit} style:height={`${4 + n * 3}px`}></span>{/each}</span>
   <span class="ms num">{latencyCounter(latency)}</span>
 </span>

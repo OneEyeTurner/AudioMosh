@@ -60,11 +60,12 @@
     const shown = async (line) => { await report(line); await sleep(2500); };
     const rowOf = (name) => [...document.querySelectorAll('[data-testid^="member-"]')].find((m) => bare(m.querySelector(".name bdi")?.textContent) === name);
     const barsOf = (name) => rowOf(name)?.querySelector('[data-testid^="latency-"]');
-    const bars = (name, title = false) => {
+    const bars = (name) => {
       const b = barsOf(name);
       if (!b) return name + "=none";
+      const label = b.getAttribute("aria-label");
       return name + "=" + b.dataset.level + ":" + b.querySelectorAll(".bar.lit").length + ":" + JSON.stringify(bare(b.querySelector(".ms")?.textContent)) +
-        ":" + JSON.stringify(b.getAttribute("aria-label")) + (title ? ":" + JSON.stringify(bare(b.title)) : "");
+        ":" + JSON.stringify(label) + (b.title === label ? "" : ":title=" + JSON.stringify(b.title));
     };
     await openIn("crew-button", "member-3");
     const levels = () => ["guest", "bo", "cy"].map((n) => barsOf(n)?.dataset.level ?? "none").join(",");
@@ -94,7 +95,7 @@
     await sleep(9000);
     const st = await invoke("stats");
     await report("STILL " + (await seen()) + " rx=" + (st.packetsReceived > 0) + " tx=" + (st.packetsSent > 0));
-    await report("YOU " + bars("ada", true));
+    await report("YOU " + bars("ada"));
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

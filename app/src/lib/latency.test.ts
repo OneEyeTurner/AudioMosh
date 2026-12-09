@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LIT, latencyCounter, latencyName, latencyTitle, parseLatency } from "./latency.ts";
-import { iso } from "./notice.ts";
+import { LIT, latencyCounter, latencyName, parseLatency } from "./latency.ts";
 import type { LatencyView } from "./api";
 
 const heard: LatencyView = { member: 1, heardMs: 312, level: "good", networkMs: 24, ownMs: 288 };
@@ -23,13 +22,9 @@ test("the counter marks a network-only figure", () => {
   assert.equal(latencyCounter(net), "net 140 ms");
 });
 
-test("the accessible name says the figure, what it measures and the level", () => {
-  assert.equal(latencyName(heard), "312 ms to hear the host, good");
-  assert.equal(latencyName(net), "140 ms network delay to the host, fair");
-});
-
-test("the title breaks the figure down for the reader", () => {
-  assert.equal(latencyTitle(heard, "Bo", false), `${iso("Bo")} hears the host 312 ms after it sends: 24 ms on the network, 288 ms in their buffer and speakers.`);
-  assert.equal(latencyTitle(heard, "Bo", true), "You hear the host 312 ms after it sends: 24 ms on the network, 288 ms in your buffer and speakers.");
-  assert.equal(latencyTitle(net, "Bo", false), "Network delay to the host: 140 ms one way. They report no buffer delay, so they hear the host later than this.");
+test("the accessible name says the figure, what it measures, the level and its parts", () => {
+  assert.equal(latencyName(heard, false), "312 ms to hear the host, good: 24 ms on the network and 288 ms in their buffer and speakers");
+  assert.equal(latencyName(heard, true), "312 ms to hear the host, good: 24 ms on the network and 288 ms in your buffer and speakers");
+  assert.equal(latencyName(net, false), "140 ms network delay to the host, fair. They report no buffer delay, so they hear the host later than this");
+  assert.equal(latencyName(net, true), "140 ms network delay to the host, fair. You report no buffer delay, so you hear the host later than this");
 });

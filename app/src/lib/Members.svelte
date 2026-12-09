@@ -97,7 +97,7 @@
         <div class="head">
           <TalkingAlien member={m} />
           <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
-          {#if latency.has(m.idx) && !m.away}<LatencyBars latency={latency.get(m.idx)!} name={m.name} you={m.idx === v.me} idx={m.idx} />{/if}
+          {#if latency.has(m.idx) && !m.away}<LatencyBars latency={latency.get(m.idx)!} you={m.idx === v.me} idx={m.idx} />{/if}
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}

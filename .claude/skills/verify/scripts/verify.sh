@@ -1325,8 +1325,8 @@ run_app_hands_over() {
   grep -q '^E2E BEFORE host=ada me=0:ada share=live copyInvite=true modeChip=true why=none hostMenu=true next=1:"Hosts the room when you leave" stage="guest"$' "$log"
   check "M before the hand-over the app hosts: Copy invite link, the mode chip and the guest's host menu, the guest marked Next host, the guest's tone on stage" $? "$(grep '^E2E BEFORE' "$log")"
   local lat; lat=$(grep '^E2E LATENCY ' "$log")
-  grep -qE '^E2E LATENCY guest=good:3:"[0-9]+ ms":"[0-9]+ ms to hear the host, good" bo=fair:2:"[0-9]+ ms":"[0-9]+ ms to hear the host, fair" cy=poor:1:"[0-9]+ ms":"[0-9]+ ms to hear the host, poor" host=none ' <<<"$lat"
-  check "M Everyone here shows each guest's latency to the host: the guest good with 3 bars lit, bo (held 250 ms) fair with 2, cy (held 600 ms) poor with 1, each with its ms counter and a name that says the figure and the level, and none on the host's own row" $? "$lat"
+  grep -qE '^E2E LATENCY guest=good:3:"[0-9]+ ms":"[0-9]+ ms to hear the host, good: [0-9]+ ms on the network and [0-9]+ ms in their buffer and speakers" bo=fair:2:"[0-9]+ ms":"[0-9]+ ms to hear the host, fair: [0-9]+ ms on the network and [0-9]+ ms in their buffer and speakers" cy=poor:1:"[0-9]+ ms":"[0-9]+ ms to hear the host, poor: [0-9]+ ms on the network and [0-9]+ ms in their buffer and speakers" host=none ' <<<"$lat"
+  check "M Everyone here shows each guest's latency to the host: the guest good with 3 bars lit, bo (held 250 ms) fair with 2, cy (held 600 ms) poor with 1, each with its ms counter, and a name and title that say the figure, the level and its network and buffer parts, and none on the host's own row" $? "$lat"
   local gms bms cms
   read -r gms bms cms < <(grep -oE '(guest|bo|cy)=[a-z]+:[0-9]:"[0-9]+' <<<"$lat" | sed 's/.*"//' | tr '\n' ' ')
   [ -n "$cms" ] && [ $((bms - gms)) -ge 200 ] && [ $((bms - gms)) -le 300 ] && [ $((cms - bms)) -ge 300 ] && [ $((cms - bms)) -le 400 ]
@@ -1343,7 +1343,7 @@ run_app_hands_over() {
   grep -q '^E2E HANDED .* confirm=false toasts=\["guest is the host now\. You are still in the room\."\]$' "$log"
   check "M the toast reads: guest is the host now. You are still in the room." $? "$(grep '^E2E HANDED' "$log" | sed 's/.* toasts=/toasts=/')"
   grep -q '^E2E STILL .* rx=true tx=true$' "$log"; check "M the app still sent and received packets" $? "$(grep '^E2E STILL' "$log" | sed 's/.* rx=/rx=/')"
-  grep -qE '^E2E YOU ada=good:3:"[0-9]+ ms":"[0-9]+ ms to hear the host, good":"You hear the host [0-9]+ ms after it sends: [0-9]+ ms on the network, [0-9]+ ms in your buffer and speakers\."$' "$log"
+  grep -qE '^E2E YOU ada=good:3:"[0-9]+ ms":"[0-9]+ ms to hear the host, good: [0-9]+ ms on the network and [0-9]+ ms in your buffer and speakers"$' "$log"
   check "M now a guest, the app reads its own latency to the new host from the mosh host's table, with its own buffer in it" $? "$(grep '^E2E YOU' "$log")"
   cut_wav "$OUT/m-app.wav" "$OUT/m-heard.wav" "$app_at"
   cut_wav "$OUT/m-join.wav" "$OUT/m-join-after.wav" "$peer_at"

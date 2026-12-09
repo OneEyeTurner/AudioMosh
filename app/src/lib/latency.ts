@@ -1,5 +1,4 @@
 import type { LatencyView, Level } from "./api";
-import { iso } from "./notice.ts";
 
 const LEVELS: readonly Level[] = ["good", "fair", "poor"];
 
@@ -28,15 +27,11 @@ export function latencyCounter(l: LatencyView): string {
   return l.ownMs === null ? `net ${l.heardMs} ms` : `${l.heardMs} ms`;
 }
 
-/** The bars' accessible name: the figure, what it measures and the level, so color is never the only signal. */
-export function latencyName(l: LatencyView): string {
-  return l.ownMs === null ? `${l.heardMs} ms network delay to the host, ${l.level}` : `${l.heardMs} ms to hear the host, ${l.level}`;
-}
-
-/** The bars' title: who hears the host when, and what the number holds and leaves out. */
-export function latencyTitle(l: LatencyView, name: string, you: boolean): string {
+/** The bars' accessible name and title: the figure, what it measures, the level, so color is never the only signal,
+ * and its parts, so no one needs a pointer to read them. */
+export function latencyName(l: LatencyView, you: boolean): string {
   if (l.ownMs === null) {
-    return `Network delay to the host: ${l.networkMs} ms one way. ${you ? "You report" : "They report"} no buffer delay, so ${you ? "you hear" : "they hear"} the host later than this.`;
+    return `${l.heardMs} ms network delay to the host, ${l.level}. ${you ? "You report" : "They report"} no buffer delay, so ${you ? "you hear" : "they hear"} the host later than this`;
   }
-  return `${you ? "You hear" : `${iso(name)} hears`} the host ${l.heardMs} ms after it sends: ${l.networkMs} ms on the network, ${l.ownMs} ms in ${you ? "your" : "their"} buffer and speakers.`;
+  return `${l.heardMs} ms to hear the host, ${l.level}: ${l.networkMs} ms on the network and ${l.ownMs} ms in ${you ? "your" : "their"} buffer and speakers`;
 }
