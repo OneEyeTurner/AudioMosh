@@ -2,7 +2,7 @@
 
 The owner asked for a clear button in the room that opens a clean favorites manager with search. They also asked for a small cover for each favorite, with a neat icon when no art exists, "something not too large for size reasons". The owner signed off the design on 2026-12-09 ("favorites looks good") and moved the button to the stage card.
 
-The clickable prototype the owner chose from, with 500 made-up favorites and every option below, lived in `docs/design/proposals/favorites-manager/` until the build landed. It is in the history at [9e1cf03](https://github.com/OneEyeTurner/AudioMosh/tree/9e1cf03074097a7c832b024c22c09e374daa905b/docs/design/proposals/favorites-manager). The pictures here are the prototype's.
+The clickable prototype the owner chose from, with 500 made-up favorites and every option below, lived in `docs/design/proposals/favorites-manager/` until the build landed. It is in the history at [9e1cf03](https://github.com/OneEyeTurner/AudioMosh/tree/9e1cf03074097a7c832b024c22c09e374daa905b/docs/design/proposals/favorites-manager). The pictures here are the prototype's, except the two of the built manager under [The manager](#the-manager).
 
 ## Decisions
 
@@ -32,12 +32,18 @@ The button is an icon button on the stage card, under the heart, with the toolti
 
 The manager is a modal dialog, like Library. Focus starts in the search field.
 
-- **Search.** Every word you type must appear in the title or the artist. The search ignores case and accents: "senor" finds "Señor", and "coeur" finds "Cœur". It folds text the way `textKey` does, then drops accents with NFKD, and maps ß, æ, œ, ø, ł, đ, ð, þ and ı by hand. Matches are marked in the row, and the search field shows how many match, such as "16 of 499".
+- **Search.** Every word you type must appear in the title or the artist. The search ignores case and accents: "senor" finds "Señor", and "coeur" finds "Cœur". It folds text the way `textKey` does, then drops accents with NFKD, and maps ß, æ, œ, ø, ł, đ, ð, þ and ı by hand. Matches are marked in the row, and the header shows how many match, such as "58 of 500".
 - **Sort.** Newest, Title or Artist. Title and Artist sort with `Intl.Collator`, ignoring case and accents, with numbers in order. Songs with no artist sort last under Artist.
 - **Rows.** Each row shows the cover, the title, the artist, where the song came from (the link's host, or **Library** when a library file matches), and the day it was saved. Hover or move to a row to see its actions in place of the day.
 - **Select and remove.** Click the check box, Ctrl-click, Shift-click, or use the keys below. The bar under the list then offers **Queue**, **Open link**, **Copy** and **Remove** for the selection. Remove asks nothing. A toast offers **Undo** for 10 seconds, and Ctrl+Z works too. Undo restores the songs with their covers, selected.
 - **Empty and no match.** With no favorites, the list says how to add one. With no match, it says so and offers **Clear the search**.
 - **Narrow window.** The manager fills the window, and a row keeps one action button and Remove. The rest move to the selection bar.
+
+The built manager, in the Linux app with 500 seeded favorites, 291 of them with covers:
+
+| Search for "senor" | Three songs selected |
+|---|---|
+| ![The search marks Señor in 58 of 500 songs](favorites/search.webp) | ![The selection bar offers Queue, Open link, Copy and Remove](favorites/select.webp) |
 
 ### Keys
 
