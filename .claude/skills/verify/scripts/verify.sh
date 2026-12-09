@@ -1841,7 +1841,7 @@ run_turns() {
   python3 - "$OUT" <<'PY'
 import sys, wave, numpy as np
 # name, seconds, Hz: ada's first song holds the stage while the app builds the sequence.
-for name, secs, hz in [("s-long", 10, 440), ("s-short", 3, 523), ("s-bo", 3, 392), ("s-cy", 3, 330), ("s-cy-long", 10, 294), ("s-dee", 3, 262)]:
+for name, secs, hz in [("s-long", 10, 440), ("s-short", 3, 523), ("s-bo", 3, 392), ("s-cy", 3, 330), ("s-cy-long", 40, 294), ("s-dee", 3, 262)]:
     t = np.arange(48000 * secs) / 48000
     x = (0.4 * np.sin(2 * np.pi * hz * t) * np.minimum(1, (secs - t) * 20) * 32767).astype("<i2")
     with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
@@ -1915,10 +1915,10 @@ PY
   check "S dee joins mid-round: a block at the end of the round, and its row reads Turn 5" $? "$(grep '^E2E JOINED' "$log")"
   grep -q '^E2E LEFT slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now gone:left turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- cy=cy:now stage=2:255 round=2$' "$log"
   check "S dee leaves before its block: its slot goes grey with the eject mark, its row is gone, and cy's turn goes on" $? "$(grep '^E2E LEFT' "$log")"
-  grep -q '^E2E ALONE letters=C chip=Round robin · C · 1 song resets=0$' "$log"
-  check "S the host removes every block but cy's and saves C for the next round" $? "$(grep '^E2E ALONE' "$log")"
-  grep -q '^E2E RESET toast=info:Everyone in the sequence left, so it is In turn again\. chip=Round robin · ABAB · 1 song$' "$log"
-  check "S cy leaves, the sequence goes back to In turn, and the host gets one toast that says so" $? "$(grep '^E2E RESET' "$log")"
+  grep -q '^E2E ALONE letters=C chip=Round robin · C · 1 song resets=0 round=2 stage=2:255$' "$log"
+  check "S while cy's song plays the round's last turn, the host removes every block but cy's and saves C for the next round" $? "$(grep '^E2E ALONE' "$log")"
+  grep -q '^E2E RESET toast=info:Everyone in the sequence left, so it is In turn again\. chip=Round robin · ABAB · 1 song round=3$' "$log"
+  check "S cy leaves mid-song, so the saved sequence empties and the round rolls in one step: it goes back to In turn, and the host gets one toast that says so" $? "$(grep '^E2E RESET' "$log")"
   # The stage moved when each song ended, not on a timer: ada's 10 s song held it for about 10 s, then
   # bo, cy, ada, bo and cy took it in order. The guests' logs name the stage too.
   sed -n 's/^E2E STAGES //p' "$log" >"$OUT/s-stages.json"

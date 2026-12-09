@@ -142,6 +142,8 @@ test("resetToast: the host hears when the last member of its sequence leaves", (
   assert.equal(resetToast(before, turns({ rule: inTurn, order: [0, 1, 2] }), 0, 0), null, "the host saved In turn itself");
   assert.equal(resetToast(before, turns({ rule: rule({ follows: null, blocks: [block(1, 2)] }), order: [0, 1] }), 0, 0), null, "one member of the sequence is still here");
   assert.equal(resetToast(turns({ next: custom, order: [0, 1, 2] }), turns({ next: inTurn, order: [0] }), 0, 0), said, "the saved change for next round emptied");
+  assert.equal(resetToast(turns({ round: 1, next: custom, order: [0, 1, 2] }), turns({ round: 2, rule: inTurn, next: null, order: [0] }), 0, 0), said, "the saved change emptied as the round rolled");
+  assert.equal(resetToast(turns({ round: 1, next: custom, order: [0, 1, 2] }), turns({ round: 2, rule: custom, next: null, order: [0, 1, 2] }), 0, 0), null, "the round rolled into the saved change");
   assert.equal(resetToast(left, left, 0, 0), null, "edge only");
   assert.equal(resetToast(null, left, 0, 0), null, "a first view is no edge");
   assert.equal(resetToast(before, null, 0, 0), null, "the room left round robin");
