@@ -31,8 +31,9 @@
   const paused = $derived(store.seatPaused(seat.key));
   const shown = $derived(store.seatDraft[id] ?? seat.level);
   // A tile shrinks out in 180 ms, as it grew in. The hero, and any seat under reduced motion, goes at once.
-  const shrink = (_node: Element) => ({
-    duration: hero || document.documentElement.dataset.motion === "reduce" ? 0 : 180,
+  // It reads the class it was drawn with: by the time it leaves, `hero` already follows the seats left.
+  const shrink = (node: Element) => ({
+    duration: node.classList.contains("hero") || document.documentElement.dataset.motion === "reduce" ? 0 : 180,
     easing: cubicIn,
     css: (t: number) => `transform: scale(${0.94 + 0.06 * t}); opacity: ${t}`,
   });
