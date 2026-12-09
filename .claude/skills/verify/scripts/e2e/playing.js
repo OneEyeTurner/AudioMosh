@@ -150,12 +150,14 @@
     await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0"));
     // Settings lists the favorite, for verify.sh's screenshot.
     await click("settings-button");
+    await click("settings-tab-library");
     const list = await wait("favorites-list", 5000);
     list.scrollIntoView({ block: "center" });
     await sleep(300);
     await report(`FAVLIST ${[...list.querySelectorAll("[data-testid='favorite']")].map((e) => e.textContent.replace(/\s+/g, " ").trim()).join(" | ")}`);
     await sleep(3000);
     // Appearance, with Album art picked as a new install has it, for verify.sh's screenshot.
+    await click("settings-tab-appearance");
     const album = await wait("settings-accent-album", 5000);
     album.closest("fieldset").scrollIntoView({ block: "center" });
     await sleep(300);

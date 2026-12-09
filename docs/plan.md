@@ -400,7 +400,7 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 - [x] Change: dev builds are AudioMosh itself. `updateChannel` in `settings.json` picks the endpoint at run time: `latest.json` of the newest release, or `update.json` on the `dev` prerelease. A comparator allows an older version only for a dev build going back to stable, never below its base. `dev/latest.json` and AudioMosh Dev's files stay frozen for its old installs.
 - [ ] Result: the owner ticks the box on a stable install, gets a dev build, unticks it and goes back to stable, on Windows, macOS and Linux.
 - [x] Unit: the comparator (dev to stable only, no older stable, no older dev), the endpoint per channel, the settings round trip, the channel's versions, manifests and publish rules (`test-channels.sh`), the checkbox's labels and the switch in `update.test.ts`.
-- [x] Live: journey A screenshots Settings, Updates with the box off and on.
+- [x] Live: journey A screenshots Settings, About, Updates with the box off and on.
 - [x] Perf: n/a.
 
 ## P34: theme the room from the song on stage

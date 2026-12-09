@@ -10,7 +10,7 @@
   }
 </script>
 
-<!-- The body of the Library section in Settings.svelte. -->
+<!-- The Downloads group of the Library category in Settings.svelte. -->
 <label class="check">
   <input
     type="checkbox"

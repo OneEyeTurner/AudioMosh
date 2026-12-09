@@ -8,9 +8,19 @@
     await report("LOBBY");
     // verify.sh screenshots the lobby within 2.5 s of LOBBY, before Settings covers it.
     await sleep(2500);
-    // Settings, Updates: "Get dev builds (from main)" off, then on, then off again. verify.sh
-    // screenshots both states. A debug build never checks, so this touches no feed.
+    // Settings opens on Profile with the focus on its tab. The keyboard reaches About, where
+    // Updates lives: End on the focused tab.
     await click("settings-button");
+    const tabNow = () => document.querySelector('[role=tab][aria-selected=true]')?.dataset.testid;
+    const focusNow = () => document.activeElement?.dataset.testid;
+    await wait("settings-tab-profile");
+    await sleep(300);
+    await report("SETTINGS_OPEN tab=" + tabNow() + " focus=" + focusNow());
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await sleep(300);
+    await report("SETTINGS_KEYS tab=" + tabNow() + " focus=" + focusNow());
+    // Settings, About, Updates: "Get dev builds (from main)" off, then on, then off again.
+    // verify.sh screenshots both states. A debug build never checks, so this touches no feed.
     (await wait("update-settings")).scrollIntoView({ block: "center" });
     const dev = await wait("update-dev");
     const saved = async () => (await invoke("get_settings")).settings.updateChannel;
@@ -152,6 +162,11 @@
     await shown("SOLO_1COL_AUDIO seen=" + (await panel("my-share-0")) + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none"));
     await shown("SOLO_1COL_ROOM seen=" + (await panel("room-mode")) + " room=" + q("room-mode").dataset.mode);
     for (let el = q("stage-card"); el; el = el.parentElement) el.scrollTop = 0;
+    // Settings at the 1-column width, on the category the alien maker left it: a row of tabs.
+    await click("settings-button");
+    await wait("settings");
+    await shown("SETTINGS_NARROW orient=" + document.querySelector("[role=tablist]").getAttribute("aria-orientation") + " tab=" + tabNow());
+    await click("settings-close");
     await zoom(1);
     await click("listen-mix");
     await shown("MIX row=" + !!q("source-1-0")?.querySelector('[data-testid="volume-1-0"]') + " queue=" + !!q("volume-1-255"));

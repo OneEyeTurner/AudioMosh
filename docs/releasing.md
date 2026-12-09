@@ -5,7 +5,7 @@ Installed apps update from the newest published release of this repo. Publishing
 There are two channels:
 
 - **Stable**, the default, updates from published `vX.Y.Z` releases. You make each one by hand, as below.
-- **Dev**, for testers who tick **Get dev builds (from main)** in Settings, Updates, updates from the rolling `dev` prerelease, which every push to `main` replaces on its own. See [The dev channel](#the-dev-channel).
+- **Dev**, for testers who tick **Get dev builds (from main)** in Settings, About, Updates, updates from the rolling `dev` prerelease, which every push to `main` replaces on its own. See [The dev channel](#the-dev-channel).
 
 Both are the one app, AudioMosh. Unticking the box offers "Go back to stable X.Y.Z", the newest release.
 
