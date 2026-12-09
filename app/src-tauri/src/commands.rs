@@ -34,9 +34,10 @@ use tokio::sync::{Mutex, oneshot, watch};
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
+use crate::view::turns::RuleView;
 use crate::view::{
-    ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, RuleView,
-    StageKindView, pressed_view, reject_text, room_view,
+    ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView,
+    pressed_view, reject_text, room_view,
 };
 
 pub(crate) const MAX_TEXT: usize = 256;
@@ -1748,9 +1749,9 @@ pub async fn set_output(state: State<'_, AppState>, device: Option<String>) -> R
     rename_all_fields = "camelCase"
 )]
 pub enum IntentSpec {
+    /// Every mode but round robin, which starts with `SetTurns`.
     SetMode {
         mode: ModeName,
-        turn_ms: Option<u64>,
     },
     TakeStage {
         member: u8,
@@ -1806,7 +1807,7 @@ fn turn_rule(rule: RuleView, session: &Session) -> Res<TurnRule> {
 #[tauri::command]
 pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<()> {
     let intent = match intent {
-        IntentSpec::SetMode { mode, turn_ms } => Intent::SetMode(mode.kind(turn_ms)?),
+        IntentSpec::SetMode { mode } => Intent::SetMode(mode.kind()?),
         IntentSpec::TakeStage { member, source } => {
             Intent::TakeStage(KeyView { member, source }.into())
         }
@@ -2184,13 +2185,11 @@ mod tests {
                 .unwrap();
         assert!(matches!(spec, ShareSpec::Apps { .. }));
         let intent: IntentSpec =
-            serde_json::from_str(r#"{"kind":"setMode","mode":"roundRobin","turnMs":30000}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"kind":"setMode","mode":"queue"}"#).unwrap();
         assert!(matches!(
             intent,
             IntentSpec::SetMode {
-                mode: ModeName::RoundRobin,
-                turn_ms: Some(30_000)
+                mode: ModeName::Queue
             }
         ));
         let skip: IntentSpec = serde_json::from_str(r#"{"kind":"skip","id":7}"#).unwrap();

@@ -1143,7 +1143,7 @@ pub fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
 
 /// What `member` plays on their turn: their queue while it has songs, else their first live
 /// share. A member on `audiomosh/20` has no queue to play: its queue task publishes nothing here.
-fn turn_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
+pub fn turn_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
     let legacy = s.members.get(&member).is_some_and(|m| m.legacy_queue);
     if s.has_queued(member) && !legacy {
         return Some(StreamKey {
@@ -4500,7 +4500,10 @@ mod tests {
             let mut state = host.clone();
             state.turns = None;
             state.keep_turns_of(&guest, 90);
-            let kept = state.turns.as_ref().expect("the guest keeps the round robin");
+            let kept = state
+                .turns
+                .as_ref()
+                .expect("the guest keeps the round robin");
             assert_eq!(kept.rule.sequence.follows, Some(Preset::Snake));
             assert_eq!(kept.rule.sequence.each, 2);
             assert_eq!(kept.rule.slot, Slot::Song);

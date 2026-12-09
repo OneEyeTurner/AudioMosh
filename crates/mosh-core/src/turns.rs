@@ -542,7 +542,7 @@ impl Turns {
 
     /// Slots of the turn on stage that have a mark: songs that ended or were skipped with song
     /// slots, slots whose time has passed with time slots.
-    pub fn songs_done(&self) -> u8 {
+    pub fn marked(&self) -> u8 {
         match self.phase {
             Phase::Idle => 0,
             _ => self
@@ -1122,7 +1122,7 @@ mod tests {
         assert_eq!(r.who(), Some(0));
         r.ended();
         assert_eq!(r.lanes(), "A✓·· B·");
-        assert_eq!(r.t.songs_done(), 1);
+        assert_eq!(r.t.marked(), 1);
         assert_eq!(r.t.slots_left(), 2);
         let s = r.ev(Event::Pass);
         assert!(s.moved);
@@ -2225,7 +2225,7 @@ mod tests {
             if r.who().is_some() {
                 let p = on.unwrap();
                 prop_assert!(p.marks.len() < usize::from(p.slots));
-                prop_assert!(r.t.songs_done() + r.t.slots_left() == p.slots);
+                prop_assert!(r.t.marked() + r.t.slots_left() == p.slots);
             }
             for round in &r.t.past {
                 prop_assert!(round.iter().all(|p| p.marks.len() == usize::from(p.slots)));
