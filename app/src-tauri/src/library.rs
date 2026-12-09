@@ -1165,13 +1165,13 @@ fn load(path: Option<PathBuf>, now_secs: u64) -> (Option<PathBuf>, Vec<Entry>, O
     // index, before what read is written over the index; until that write succeeds the next
     // start finds the index as it was.
     let backup = backup_path(&path, now_secs);
-    let aside = match lost {
-        Some(_) => write_private(&backup, bytes.as_deref().unwrap_or_default()).map(|()| {
-            let _ =
-                encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
-        }),
-        None => std::fs::rename(&path, &backup),
+    let aside = match (lost, bytes.as_deref()) {
+        (Some(_), Some(read)) => write_private(&backup, read),
+        _ => std::fs::rename(&path, &backup),
     };
+    if aside.is_ok() && lost.is_some() {
+        let _ = encode(&entries).and_then(|b| write_private(&path, &b).map_err(|e| e.to_string()));
+    }
     if let Err(e) = aside {
         return (
             None,
@@ -1598,7 +1598,6 @@ pub(crate) mod tests {
             1,
             "this launch lists the song that read"
         );
-        println!("first launch notice: {:?}", first.notice);
         drop(lib);
         // On the bug library.json is gone; the assertion below catches that.
         if path.exists() {
@@ -1609,10 +1608,6 @@ pub(crate) mod tests {
             );
         }
         std::fs::remove_dir(&tmp).unwrap(); // the disk has room again
-        println!(
-            "library.json exists before the next launch: {}",
-            path.exists()
-        );
         let next = open(&d, 8).list();
         assert_eq!(
             next.entries.len(),
@@ -1620,6 +1615,39 @@ pub(crate) mod tests {
             "the next launch lost the song that read, with notice {:?}",
             next.notice
         );
+    }
+
+    /// Part of the index reads and its copy cannot be kept: this launch lists what read and saves
+    /// nothing, so the next launch finds the index as it was and keeps it aside then.
+    #[test]
+    fn an_index_whose_copy_cannot_be_kept_stays_as_it_was() {
+        let d = dir("no-copy");
+        let path = d.0.join("library.json");
+        let index = json(&[local(1, ABS), local(2, "relative")]);
+        std::fs::write(&path, &index).unwrap();
+        // The copy fails, as on a full disk: a folder sits where its temporary file goes.
+        let tmp =
+            d.0.join(format!("library.bad-7.json.{}.tmp", std::process::id()));
+        std::fs::create_dir(&tmp).unwrap();
+        let lib = open(&d, 7);
+        let first = lib.list();
+        assert_eq!(
+            first.entries.len(),
+            1,
+            "this launch lists the song that read"
+        );
+        let notice = first.notice.unwrap_or_default();
+        assert!(notice.contains("keep it aside"), "{notice}");
+        // Without an index a change lasts until the app closes.
+        assert!(lib.remove(&[1]).is_ok());
+        assert!(lib.list().entries.is_empty());
+        drop(lib);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), index);
+        assert!(!d.0.join("library.bad-7.json").exists());
+        std::fs::remove_dir(&tmp).unwrap(); // the disk has room again
+        let next = open(&d, 8).list();
+        assert_eq!(next.entries.len(), 1, "notice {:?}", next.notice);
+        assert!(d.0.join("library.bad-8.json").exists());
     }
 
     #[test]

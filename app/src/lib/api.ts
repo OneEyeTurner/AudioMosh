@@ -143,10 +143,7 @@ export interface Stats { packetsSent: number; packetsReceived: number; underruns
 
 export interface EndedEvent { reason: "kicked" | "ended" | "disconnected"; detail: string }
 export interface ShareStoppedEvent { source: number; reason: string }
-/** `to` hosts the room now. `from` hosted before, or is null when this member did and stepped
- * down. `lost` is set when the old host vanished. No invite comes with it: the new host copies
- * one. */
-export interface HostChangedEvent { from: string | null; to: string; toMe: boolean; lost: boolean }
+export interface HostChangedEvent { from: string | null; to: string; toMe: boolean; how: "left" | "lost" | "stayed" }
 export interface HandoffEvent { source: number; held: Held }
 
 /** Tauri rejects with a bare string; callers always get an Error. */
@@ -255,6 +252,7 @@ export const roomIntent = (intent: Intent) => call<void>("room_intent", { intent
 /** Presses a media key on the live share on stage. The answer comes as `room://pressed`. */
 export const pressKey = (key: KeyView, action: MediaKey) => call<void>("press", { key, action });
 export const kick = (member: number) => call<void>("kick", { member });
+export const transferHost = (member: number) => call<void>("transfer_host", { member });
 export const stats = () => call<Stats>("stats");
 /** One readable line per file that did not queue. An empty list means all did. */
 export const enqueueFiles = (paths: string[]) => call<string[]>("enqueue_files", { paths });
@@ -299,6 +297,18 @@ export const favorites = () => call<FavoritesView>("favorites");
 export const addFavorite = (song: { title: string; artist: string; entry: number | null }) =>
   call<FavoriteView[]>("add_favorite", { song });
 export const removeFavorites = (keys: string[]) => call<FavoriteView[]>("remove_favorites", { keys });
+/** A cover as a `data:image/jpeg;base64,` URL, by favorite key, for each favorite that has one. */
+export const favoriteCovers = () => call<Record<string, string>>("favorite_covers");
+/** Queues a favorite's own link, as pasting it does. Resolves to the queued title. */
+export const queueFavorite = (key: string) => call<string>("queue_favorite", { key });
+/** Opens a favorite's own link in the browser. The page never sees the link. */
+export const openFavoriteLink = (key: string) => call<void>("open_favorite_link", { key });
+/** Copies "title by artist", a song a line, in the order given. Resolves to how many. */
+export const copyFavorites = (keys: string[]) => call<number>("copy_favorites", { keys });
+/** Puts back the favorites the last removal took, with their covers. Resolves to the whole list. */
+export const undoRemoveFavorites = () => call<FavoriteView[]>("undo_remove_favorites");
+/** Lets Rust drop the favorites it kept for Undo. */
+export const forgetRemovedFavorites = () => call<void>("forget_removed_favorites");
 /** Tells the room whether the song on stage is one of my favorites: the song, or null. */
 export const setLovesCurrent = (song: { title: string; artist: string; entry: number | null } | null) =>
   call<void>("set_loves_current", { song });

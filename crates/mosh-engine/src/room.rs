@@ -33,9 +33,9 @@ use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram}
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion};
+use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion, host_key};
 use crate::host::{
-    AWAY_GRACE, Actor, Clock, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
+    AWAY_GRACE, Actor, Clock, Exit, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
 };
 use crate::router::{DropStats, Out, Router, Sink};
 use crate::search::{Found, Searcher};
@@ -231,6 +231,41 @@ pub struct AudioIn {
     pub payload: Bytes,
 }
 
+/// Why [`Room::transfer`] left this member hosting.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TransferError {
+    /// `to` is not a connected member who is not away (`Reject::BadHeir`). Nothing changed.
+    #[error("the host refused the transfer: {0:?}")]
+    Refused(Reject),
+    /// `to` left, or did not read the state that named it host in time. This member took the
+    /// room back at a higher term, and `to` is away or gone.
+    #[error("the member did not take the room")]
+    NotTaken,
+}
+
+/// How the room changed hands, as [`RoomEvent::HostChanged`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handover {
+    /// The old host left the room and handed it to the next member in line.
+    Left,
+    /// The old host vanished, and the room found a new host without it.
+    Lost,
+    /// The old host gave the room to a member it picked, and is still in the room as a guest.
+    Stayed,
+}
+
+/// How a hand-off to `to` happened, from the state a guest got: a transfer names `to` and still
+/// lists the old host, a graceful leave does not.
+fn handover(state: &RoomState, to: MemberIdx, old_host: Option<PeerId>) -> Handover {
+    let stayed = state.host == to
+        && old_host.is_some_and(|key| state.members.values().any(|m| m.peer == key));
+    if stayed {
+        Handover::Stayed
+    } else {
+        Handover::Left
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomEvent {
     /// The host refused one of our intents.
@@ -246,11 +281,11 @@ pub enum RoomEvent {
     Ended,
     Disconnected(String),
     /// The room has a new host, which the state names and which may be us. `from` hosted before,
-    /// or `None` when we did and stepped down. `lost` is set when the old host vanished instead of
-    /// handing the room on.
+    /// or `None` when we did and gave the room away or stepped down. `how` says how the old host
+    /// went.
     HostChanged {
         from: Option<String>,
-        lost: bool,
+        how: Handover,
     },
     /// The connection to the host dropped, and this member is looking for the room.
     Reconnecting,
@@ -1178,6 +1213,21 @@ impl Room {
         self.events.lock().await.recv().await
     }
 
+    /// Host only: gives the room to `to` and stays in it as a guest, with its shares, queue
+    /// entries and vote. Waits until `to` has read the state that names it host, at most two
+    /// seconds. On `Err` this member still hosts: `to` is this member, the host refused
+    /// ([`TransferError::Refused`]), or `to` did not take the room ([`TransferError::NotTaken`]).
+    /// On `Ok` this member is searching for the new host and reports [`RoomEvent::HostChanged`]
+    /// with [`Handover::Stayed`] once it joins.
+    pub async fn transfer(&self, to: MemberIdx) -> Result<()> {
+        if to == self.me() {
+            bail!("cannot hand the room to yourself");
+        }
+        let (reply, answer) = oneshot::channel();
+        self.host_cmd(HostCmd::Transfer { to, reply })?;
+        Ok(answer.await??)
+    }
+
     /// Host only: remove a member and close its connection. The device must knock to come
     /// back, even through an invite without approval.
     pub fn kick(&self, who: MemberIdx) -> Result<()> {
@@ -1337,11 +1387,10 @@ enum Next {
         first: Vec<Greeted>,
     },
     Guest(Connected),
-    /// Look for the room that `trusted` describes. `from` names the host that left or was lost.
     Search {
         trusted: RoomState,
-        from: String,
-        handed_off: bool,
+        from: Option<String>,
+        how: Handover,
     },
     Done,
 }
@@ -1350,7 +1399,7 @@ enum Next {
 enum Ready {
     Host(Box<Actor>),
     Guest(Box<Connected>, mpsc::Receiver<GuestMsg>),
-    Search(RoomState, String, bool),
+    Search(RoomState, Option<String>, Handover),
     Done,
 }
 
@@ -1377,20 +1426,33 @@ struct Driver {
 impl Driver {
     async fn run(self, first: Ready, mut stop: oneshot::Receiver<()>) {
         let mut ready = first;
+        let mut closing = None;
         loop {
             let next = match ready {
                 Ready::Host(actor) => match actor.run(&mut stop).await {
-                    Some(c) => self.stepped_down(*c),
-                    None => Next::Done,
+                    Exit::SteppedDown(c) => self.stepped_down(*c),
+                    Exit::Transferred(trusted, task) => {
+                        closing = Some(task);
+                        Next::Search {
+                            trusted,
+                            from: None,
+                            how: Handover::Stayed,
+                        }
+                    }
+                    Exit::Done => Next::Done,
                 },
                 Ready::Guest(c, cmd_rx) => self.guest(*c, cmd_rx, &mut stop).await,
-                Ready::Search(trusted, from, handed_off) => {
-                    self.search(trusted, from, handed_off, &mut stop).await
+                Ready::Search(trusted, from, how) => {
+                    self.search(trusted, from, how, &mut stop).await
                 }
                 Ready::Done => break,
             };
             self.shared.set_link(Link::Down);
             ready = self.ready(next);
+        }
+        // A leave just after a transfer must not cut off the old host's guests mid-read.
+        if let Some(task) = closing {
+            let _ = task.await;
         }
         self.endpoint.close().await;
     }
@@ -1405,11 +1467,7 @@ impl Driver {
                 changed,
                 first,
             } => Ready::Host(Box::new(self.host(state, started, vouched, changed, first))),
-            Next::Search {
-                trusted,
-                from,
-                handed_off,
-            } => Ready::Search(trusted, from, handed_off),
+            Next::Search { trusted, from, how } => Ready::Search(trusted, from, how),
             Next::Guest(c) => {
                 // Each host shows its own boards, which start empty. Cleared before `replay` is
                 // taken, so a caller that holds a borrow of `playing` while it calls in cannot
@@ -1608,13 +1666,12 @@ impl Driver {
             } => self.moved(trusted, to, from, old_host).await,
             GuestEnd::Lost { trusted, from } => Next::Search {
                 trusted,
-                from,
-                handed_off: false,
+                from: Some(from),
+                how: Handover::Lost,
             },
         }
     }
 
-    /// The host handed the room to `to`: take it over, or look for it there first.
     async fn moved(
         &self,
         mut trusted: RoomState,
@@ -1623,6 +1680,7 @@ impl Driver {
         old_host: Option<PeerId>,
     ) -> Next {
         let me = self.shared.me();
+        let how = handover(&trusted, to, old_host);
         if to == me {
             let started = Instant::now();
             if promote(&mut trusted, me, 0, AWAY_GRACE.as_millis() as u64).is_err() {
@@ -1635,7 +1693,7 @@ impl Driver {
                 vouched,
                 changed: Some(RoomEvent::HostChanged {
                     from: Some(from),
-                    lost: false,
+                    how,
                 }),
                 first: Vec::new(),
             };
@@ -1646,8 +1704,8 @@ impl Driver {
         }
         Next::Search {
             trusted,
-            from,
-            handed_off: true,
+            from: Some(from),
+            how,
         }
     }
 
@@ -1655,8 +1713,8 @@ impl Driver {
     async fn search(
         &self,
         mut trusted: RoomState,
-        from: String,
-        handed_off: bool,
+        from: Option<String>,
+        how: Handover,
         stop: &mut oneshot::Receiver<()>,
     ) -> Next {
         let me = self.shared.me();
@@ -1666,19 +1724,14 @@ impl Driver {
             me_as: &me_as,
             me,
             trusted: &trusted,
-            handed_off,
+            handed_off: how != Handover::Lost,
             events: &self.events,
         };
-        let changed = RoomEvent::HostChanged {
-            from: Some(from),
-            lost: !handed_off,
-        };
+        let changed = RoomEvent::HostChanged { from, how };
         match searcher.run(stop).await {
             Found::Joined(c) => {
-                let host_key = |s: &RoomState| s.members.get(&s.host).map(|m| m.peer);
-                let same = !handed_off
-                    && host_key(&trusted) == host_key(&c.state)
-                    && trusted.term == c.state.term;
+                // A host that took the room back after a failed transfer has a higher term.
+                let same = how == Handover::Lost && host_key(&trusted) == host_key(&c.state);
                 self.shared.me.store(c.me.0, Relaxed);
                 // The old room's songs go before the new state names its shares.
                 self.clear_boards();
@@ -1717,7 +1770,7 @@ impl Driver {
         self.state_tx.send_replace(c.state.clone());
         let _ = self.events.try_send(RoomEvent::HostChanged {
             from: None,
-            lost: true,
+            how: Handover::Lost,
         });
         Next::Guest(c)
     }
@@ -1791,6 +1844,31 @@ mod tests {
         )
         .unwrap();
         (me, state)
+    }
+
+    #[test]
+    fn the_state_tells_a_transfer_from_a_leave() {
+        let (ann, mut state) = me_in(Avatar::default());
+        let bob_key = PeerId([2; 32]);
+        let bob = join(
+            &mut state,
+            bob_key,
+            Profile::new("bob", Avatar::default()),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let old = Some(PeerId([1; 32]));
+        // The state still names the old host as a member: it stayed.
+        let mut moved = state.clone();
+        moved.host = bob;
+        assert_eq!(handover(&moved, bob, old), Handover::Stayed);
+        // The old host's key is gone: it left.
+        let mut left = moved.clone();
+        left.members.remove(&ann);
+        assert_eq!(handover(&left, bob, old), Handover::Left);
+        // The state does not name `to` yet, or no old host is known: a leave.
+        assert_eq!(handover(&state, bob, old), Handover::Left);
+        assert_eq!(handover(&moved, bob, None), Handover::Left);
     }
 
     #[test]

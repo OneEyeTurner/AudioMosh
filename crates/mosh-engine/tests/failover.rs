@@ -14,7 +14,7 @@ use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState};
 use mosh_core::wire::{ALPN, FrameDecoder, GuestMsg, HostMsg, encode_frame};
-use mosh_engine::{Room, RoomEvent, RoomTicket};
+use mosh_engine::{Handover, Room, RoomEvent, RoomTicket};
 use tokio::sync::{mpsc, oneshot};
 
 /// The design's 13 to 15 s bound for a killed host, plus a second for a loaded runner.
@@ -213,7 +213,7 @@ async fn a_killed_host_fails_over_to_the_oldest_guest() {
             seen.last(),
             Some(&RoomEvent::HostChanged {
                 from: Some("host".into()),
-                lost: true
+                how: Handover::Lost
             })
         );
     }
@@ -277,7 +277,7 @@ async fn an_old_host_that_comes_back_steps_down_and_joins_as_a_guest() {
         seen.last(),
         Some(&RoomEvent::HostChanged {
             from: None,
-            lost: true
+            how: Handover::Lost
         })
     );
 }
@@ -463,4 +463,39 @@ async fn a_guest_that_drops_out_comes_back_to_its_place() {
     assert_eq!(b.me(), bi);
     assert_eq!(b.state().borrow().host, h.me());
     hears(&b, &a, SourceId(1)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_away_during_a_failed_transfer_comes_back_reconnected() {
+    let (h, ticket) = host().await;
+    let a = Peer::join(&ticket, "ann").await;
+    let deaf = RawGuest::join(&ticket, "deaf").await;
+    let (hi, ai) = (h.me(), a.me());
+    wait_state(&a, |s| s.members.len() == 3).await;
+    let frozen = a.freeze();
+    wait_within(&h, FAIL_OVER, |s| {
+        s.members.get(&ai).is_some_and(|m| m.is_away())
+    })
+    .await;
+    assert!(
+        h.transfer(deaf.me).await.is_err(),
+        "deaf never reads the state"
+    );
+    frozen.thaw();
+    let seen = events_until(&a, LONG, |e| {
+        matches!(e, RoomEvent::Reconnected | RoomEvent::HostChanged { .. })
+    })
+    .await;
+    let s = a.state().borrow().clone();
+    assert_eq!(
+        (s.host, s.term, a.me()),
+        (hi, 2, ai),
+        "the host took the room back"
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&RoomEvent::Reconnected),
+        "ann saw {seen:?}"
+    );
+    drop(deaf);
 }

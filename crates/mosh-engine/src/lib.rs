@@ -28,8 +28,8 @@ pub use iroh::{Endpoint, SecretKey};
 pub use looks::LooksTable;
 pub use net::{IDENTITY_FILE, Relays, bind, load_or_create_identity};
 pub use room::{
-    AtWork, AudioIn, Bubble, Contact, Press, Presses, Progresses, RejoinError, Room, RoomEvent,
-    Timed,
+    AtWork, AudioIn, Bubble, Contact, Handover, Press, Presses, Progresses, RejoinError, Room,
+    RoomEvent, Timed, TransferError,
 };
 pub use router::DropStats;
 pub use session::{
