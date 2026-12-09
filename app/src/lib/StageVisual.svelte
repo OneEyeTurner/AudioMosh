@@ -9,6 +9,9 @@
   import { clamp, copyRgb, geometryOf, makeLive, paintMask, pushBeat, stepLive, stillLive } from "./visuals/paint.ts";
   import type { Box, Colors, Live, Painter, Rgb, Scene } from "./visuals/paint.ts";
 
+  /** Left, top, right, bottom, in the window's coordinates. */
+  type Clip = [number, number, number, number];
+
   // `back` lies under the card's text and cover, `front` over them. The frame loop runs only while
   // levels flow or a painter is still settling, and not while the window is hidden, Settings covers
   // the room or motion is reduced; reduced motion draws one still frame per change instead.
@@ -129,34 +132,41 @@
   }
 
   /** Each line of text the card shows, from its text nodes, in the card's coordinates: none under
-   * an element at opacity 0 or not visible (a tip, the scrub bubble), and each cut to its element's
-   * box, so a screen reader's 1 px line (`.sr-only`) or text cut off with an ellipsis clears no
-   * more than shows. */
+   * an element at opacity 0 or not visible (a tip, the scrub bubble), and each cut by every
+   * element up to the card that clips its overflow, so a screen reader's 1 px line (`.sr-only`) or
+   * text cut off with an ellipsis clears no more than shows, a `<bdi>` inside them included. */
   function textBoxes(card: HTMLElement, ox: number, oy: number): Box[] {
     const boxes: Box[] = [];
-    const shows = new Map<Element, boolean>();
-    const shown = (e: Element | null): boolean => {
-      if (!e || e === card) return true;
-      let s = shows.get(e);
-      if (s === undefined) {
+    const all: Clip = [-Infinity, -Infinity, Infinity, Infinity];
+    const clips = new Map<Element, Clip | null>();
+    const clipOf = (e: Element | null): Clip | null => {
+      if (!e || e === card) return all;
+      let c = clips.get(e);
+      if (c === undefined) {
         const style = getComputedStyle(e);
-        s = style.opacity !== "0" && style.visibility === "visible" && shown(e.parentElement);
-        shows.set(e, s);
+        const up = clipOf(e.parentElement);
+        if (!up || style.opacity === "0" || style.visibility !== "visible") c = null;
+        else {
+          const r = e.getBoundingClientRect();
+          const x = style.overflowX !== "visible";
+          const y = style.overflowY !== "visible";
+          c = [x ? Math.max(up[0], r.left) : up[0], y ? Math.max(up[1], r.top) : up[1], x ? Math.min(up[2], r.right) : up[2], y ? Math.min(up[3], r.bottom) : up[3]];
+        }
+        clips.set(e, c);
       }
-      return s;
+      return c;
     };
     const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const el = n.parentElement;
-      if (!n.nodeValue?.trim() || !el || !shown(el)) continue;
-      const cut = el.getBoundingClientRect();
+      const cut = n.nodeValue?.trim() ? clipOf(n.parentElement) : null;
+      if (!cut) continue;
       range.selectNodeContents(n);
       for (const q of range.getClientRects()) {
-        const x = Math.max(q.left, cut.left);
-        const y = Math.max(q.top, cut.top);
-        const w = Math.min(q.right, cut.right) - x;
-        const h = Math.min(q.bottom, cut.bottom) - y;
+        const x = Math.max(q.left, cut[0]);
+        const y = Math.max(q.top, cut[1]);
+        const w = Math.min(q.right, cut[2]) - x;
+        const h = Math.min(q.bottom, cut[3]) - y;
         if (w >= 2 && h >= 2) boxes.push({ x: x - ox, y: y - oy, w, h });
       }
     }

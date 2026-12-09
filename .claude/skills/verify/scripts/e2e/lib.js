@@ -98,20 +98,28 @@ function spill() {
     for (let y = 0; y < h; y++) most = Math.max(most, d[y * w * 4 + 3], d[(y * w + w - 1) * 4 + 3]);
     return most;
   };
-  // Text a person sees: not under an element at opacity 0 or not visible, and cut to its element's
-  // box, at least 2 px each way (a screen reader's 1 px line shows nothing).
-  const shown = (e) => !e || e === card || (getComputedStyle(e).opacity !== "0" && getComputedStyle(e).visibility === "visible" && shown(e.parentElement));
+  // Text a person sees: not under an element at opacity 0 or not visible, cut by every element up
+  // to the card that clips its overflow, at least 2 px each way (a screen reader's 1 px line shows
+  // nothing). [left, top, right, bottom], or null when it does not show.
+  const clipOf = (e) => {
+    if (!e || e === card) return [-Infinity, -Infinity, Infinity, Infinity];
+    const s = getComputedStyle(e), up = clipOf(e.parentElement);
+    if (!up || s.opacity === "0" || s.visibility !== "visible") return null;
+    const r = e.getBoundingClientRect(), x = s.overflowX !== "visible", y = s.overflowY !== "visible";
+    return [x ? Math.max(up[0], r.left) : up[0], y ? Math.max(up[1], r.top) : up[1], x ? Math.min(up[2], r.right) : up[2], y ? Math.min(up[3], r.bottom) : up[3]];
+  };
   const text = () => {
     const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT), range = document.createRange();
     let most = 0;
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      if (!n.nodeValue.trim() || !n.parentElement || !shown(n.parentElement)) continue;
-      const cut = n.parentElement.getBoundingClientRect();
+      const cut = n.nodeValue.trim() ? clipOf(n.parentElement) : null;
+      if (!cut) continue;
       range.selectNodeContents(n);
       for (const r of range.getClientRects()) {
-        const x0 = Math.max(0, Math.floor((Math.max(r.left, cut.left) - left) * dpr)), x1 = Math.min(w, Math.ceil((Math.min(r.right, cut.right) - left) * dpr));
-        const y0 = Math.max(0, Math.floor((Math.max(r.top, cut.top) - top) * dpr)), y1 = Math.min(h, Math.ceil((Math.min(r.bottom, cut.bottom) - top) * dpr));
-        if (Math.min(r.right, cut.right) - Math.max(r.left, cut.left) < 2 || Math.min(r.bottom, cut.bottom) - Math.max(r.top, cut.top) < 2) continue;
+        const l = Math.max(r.left, cut[0]), t = Math.max(r.top, cut[1]), rr = Math.min(r.right, cut[2]), b = Math.min(r.bottom, cut[3]);
+        if (rr - l < 2 || b - t < 2) continue;
+        const x0 = Math.max(0, Math.floor((l - left) * dpr)), x1 = Math.min(w, Math.ceil((rr - left) * dpr));
+        const y0 = Math.max(0, Math.floor((t - top) * dpr)), y1 = Math.min(h, Math.ceil((b - top) * dpr));
         for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) most = Math.max(most, d[(y * w + x) * 4 + 3]);
       }
     }
