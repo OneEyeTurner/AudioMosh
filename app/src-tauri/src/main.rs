@@ -83,6 +83,7 @@ macro_rules! handler {
             library::library_add_files,
             library::library_remove,
             library::library_queue,
+            library::keep_queued,
             tools::url_support,
             tools::tools_status,
             tools::install_tools,

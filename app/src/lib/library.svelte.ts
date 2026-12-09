@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
-import { EMPTY_LIBRARY, capBytes, replaces, type LibraryEntry, type LibraryView } from "./library";
+import { EMPTY_LIBRARY, capBytes, keepOf, replaces, type Keep, type LibraryEntry, type LibraryView } from "./library";
 import { store } from "./store.svelte";
 import { AUDIO_EXTENSIONS } from "./util";
 
@@ -24,6 +24,8 @@ class Library {
   adding = $state(false);
   /** Entry ids being removed or queued, so their buttons wait. */
   busy = $state<Record<number, true>>({});
+  keeping = $state<Record<number, true>>({});
+  keepFailed = $state<Record<number, string>>({});
   /** Saved downloads' bytes at the last list, so a save that crosses the limit warns once. */
   #bytes: number | null = null;
 
@@ -147,6 +149,32 @@ class Library {
       if (failed.length) report(failed, "songs could not be queued");
       else store.toast(`Queued ${e.title}.`, "info");
     });
+  }
+
+  keepFor(entry: number, keepKey: string | null): Keep | null {
+    return keepOf(keepKey, this.view, !!this.keeping[entry], this.keepFailed[entry] ?? null);
+  }
+
+  /** Keeps a copy of my queued download. A press while it saves only says so. */
+  async keep(entry: number, title: string) {
+    if (this.keeping[entry]) {
+      store.toast(`Still saving ${title}.`, "info");
+      return;
+    }
+    this.keeping[entry] = true;
+    delete this.keepFailed[entry];
+    try {
+      this.#show(await api.keepQueued(entry));
+      store.toast(`Kept ${title} in your library.`, "info");
+    } catch (e) {
+      this.keepFailed[entry] = errText(e);
+    } finally {
+      delete this.keeping[entry];
+    }
+  }
+
+  forget(ids: number[]) {
+    for (const id of ids) delete this.keepFailed[id];
   }
 }
 

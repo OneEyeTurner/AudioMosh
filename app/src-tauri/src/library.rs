@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use mosh_audio::file::FileSource;
 use mosh_core::wire::{MAX_TITLE_CHARS, clean_text};
-use mosh_engine::fetch::{Fetched, MediaUrl, is_media_ext};
+use mosh_engine::fetch::{Fetched, MediaUrl, copy_kept, is_media_ext};
 use mosh_engine::{KeptTrack, TrackHold};
 use serde::Serialize;
 use serde_json::Value;
@@ -355,6 +355,9 @@ pub struct EntryView {
     pub file_name: Option<String>,
     /// The file is gone, or is no longer a regular file.
     pub missing: bool,
+    /// For a download: the id (`favorites::link_id`) of its link's library key, never the link,
+    /// so a queue row can tell whether its link is here. None for a local file.
+    pub link_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -421,6 +424,15 @@ impl Shared {
             Ok(()) => (self.changed)(),
             Err(e) => eprintln!("mosh: {e}"),
         }
+    }
+
+    /// Whether `e` is a download of the link `key` whose file is there.
+    fn holds_link(&self, e: &Entry, key: &str) -> bool {
+        matches!(&e.source, Source::Download { url, .. } if same_key(url, key))
+            && self
+                .path_of(&e.source)
+                .and_then(|p| regular_size(&p))
+                .is_some()
     }
 
     fn path_of(&self, source: &Source) -> Option<PathBuf> {
@@ -520,15 +532,26 @@ impl Library {
         };
         for e in entries.into_iter().rev() {
             let size = self.0.path_of(&e.source).and_then(|p| regular_size(&p));
-            let (kind, source, name) = match &e.source {
-                Source::Download { url, .. } => (
-                    "download",
-                    MediaUrl::parse(url).map_or_else(|_| "Link".into(), |u| u.source_name()),
+            let (kind, source, name, link_key) = match &e.source {
+                Source::Download { url, .. } => {
+                    let parsed = MediaUrl::parse(url);
+                    (
+                        "download",
+                        parsed
+                            .as_ref()
+                            .map_or_else(|_| "Link".into(), |u| u.source_name()),
+                        None,
+                        parsed
+                            .ok()
+                            .map(|u| crate::favorites::link_id(&u.library_key())),
+                    )
+                }
+                Source::Local { path } => (
+                    "local",
+                    "File".into(),
+                    Some(file_name(Path::new(path))),
                     None,
                 ),
-                Source::Local { path } => {
-                    ("local", "File".into(), Some(file_name(Path::new(path))))
-                }
             };
             if let Some(n) = size {
                 view.total_bytes += n;
@@ -548,6 +571,7 @@ impl Library {
                 source,
                 file_name: name,
                 missing: size.is_none(),
+                link_key,
             });
         }
         view
@@ -574,8 +598,8 @@ impl Library {
     }
 
     /// Keeps a download of `url`: moves it into the library folder, checks that it plays, and
-    /// adds its entry, which replaces one of the same link whose file is gone. Blocks on the
-    /// file system.
+    /// adds its entry, which replaces one of the same link whose file is gone. A link listed in
+    /// the meantime gives that entry's file, and the new one goes. Blocks on the file system.
     pub fn keep(&self, fetched: Fetched, url: &MediaUrl, now_ms: u64) -> Kept {
         let Some(dir) = self.0.dir.clone() else {
             return Kept::Temporary(fetched);
@@ -611,74 +635,47 @@ impl Library {
                 return Kept::Temporary(fetched);
             }
         };
-        let file = match FileSource::open(&path) {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = std::fs::remove_file(&path);
-                return Kept::Failed(e.to_string());
-            }
+        let key = url.library_key();
+        let meta = Fresh {
+            path: &path,
+            url: stored,
+            key: &key,
+            artist,
+            duration_ms,
+            now_ms,
         };
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let tagged = file.titled_by_tag().then(|| file.title());
-        let title = [title, tagged, Some(fallback), Some(file.title())]
+        let shared = &self.0;
+        let title = |file: &FileSource| {
+            [
+                title,
+                tagged_title(file),
+                Some(fallback),
+                Some(file.title()),
+            ]
             .into_iter()
             .flatten()
             .find_map(|t| text(&t))
-            .unwrap_or_else(|| UNTITLED.into());
-        let artist = artist
-            .or_else(|| file.artist().map(str::to_owned))
-            .and_then(|a| text(&a));
-        let duration_ms = duration_ms.or(file.duration_ms()).filter(|&ms| ms > 0);
-        drop(file);
-        let key = url.library_key();
-        let mut inner = self.0.lock();
-        let id = inner.next_id;
-        let entry = Entry {
-            id,
-            title,
-            artist,
-            duration_ms,
-            bytes: regular_size(&path).unwrap_or(0),
-            added_ms: now_ms,
-            played_ms: None,
-            source: Source::Download {
-                file: name,
-                url: stored,
-            },
         };
-        let shared = &self.0;
-        let added = if !loads_back(&entry) {
-            Err("This download cannot be listed.".to_owned())
-        } else {
-            shared.change(&mut inner, |entries| {
-                // An entry of the same link whose file is gone gives way to the new download.
-                entries.retain(|e| match &e.source {
-                    Source::Download { url, .. } if same_key(url, &key) => shared
-                        .path_of(&e.source)
-                        .and_then(|p| regular_size(&p))
-                        .is_some(),
-                    _ => true,
-                });
-                entries.push(entry.clone());
-            })
-        };
-        match added {
-            Ok(()) => {
-                inner.next_id += 1;
+        match self.add_download(meta, title) {
+            Added::Unplayable(why) => Kept::Failed(why),
+            Added::Already(entry, mut inner) => {
+                let _ = std::fs::remove_file(&path);
+                let held = shared
+                    .path_of(&entry.source)
+                    .expect("a listed download has a path");
+                Kept::Track(shared.track(&mut inner, &entry, held))
+            }
+            Added::Listed(entry, mut inner) => {
                 let track = shared.track(&mut inner, &entry, path);
                 drop(inner);
                 (shared.changed)();
                 Kept::Track(track)
             }
-            Err(e) => {
-                drop(inner);
+            Added::Refused(entry, e) => {
                 shared.say(format!("{e} The download was not kept."));
                 // Still queued, then deleted once the queue lets go, like a temporary file.
                 let hold = Arc::new(Hold {
-                    id,
+                    id: entry.id,
                     file: Some(path.clone()),
                     removed: AtomicBool::new(true),
                     library: Weak::new(),
@@ -690,6 +687,151 @@ impl Library {
                     duration_ms: entry.duration_ms,
                     hold,
                 })
+            }
+        }
+    }
+
+    /// Lists the new file `fresh.path`, a download of `fresh.url`: checks that it plays (else
+    /// deletes it), makes its entry and saves it, replacing an entry of the same link whose
+    /// file is gone. `title` picks the title from the file's tags and what the caller knows. The
+    /// file stays where it is on a refusal: the caller decides what becomes of it. Blocks on the
+    /// file system.
+    fn add_download(
+        &self,
+        fresh: Fresh<'_>,
+        title: impl FnOnce(&FileSource) -> Option<String>,
+    ) -> Added<'_> {
+        let file = match FileSource::open(fresh.path) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = std::fs::remove_file(fresh.path);
+                return Added::Unplayable(e.to_string());
+            }
+        };
+        let name = fresh
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let title = title(&file).unwrap_or_else(|| UNTITLED.into());
+        let artist = fresh
+            .artist
+            .or_else(|| file.artist().map(str::to_owned))
+            .and_then(|a| text(&a));
+        let duration_ms = fresh
+            .duration_ms
+            .or(file.duration_ms())
+            .filter(|&ms| ms > 0);
+        drop(file);
+        let mut inner = self.0.lock();
+        // Another keep or a paste may have listed the link while the file was copied.
+        if let Some(held) = inner
+            .entries
+            .iter()
+            .find(|e| self.0.holds_link(e, fresh.key))
+            .cloned()
+        {
+            return Added::Already(held, inner);
+        }
+        let id = inner.next_id;
+        let entry = Entry {
+            id,
+            title,
+            artist,
+            duration_ms,
+            bytes: regular_size(fresh.path).unwrap_or(0),
+            added_ms: fresh.now_ms,
+            played_ms: None,
+            source: Source::Download {
+                file: name,
+                url: fresh.url,
+            },
+        };
+        let shared = &self.0;
+        let added = if !loads_back(&entry) {
+            Err("This download cannot be listed.".to_owned())
+        } else {
+            shared.change(&mut inner, |entries| {
+                // An entry of the same link whose file is gone gives way to the new download.
+                entries.retain(|e| match &e.source {
+                    Source::Download { url, .. } if same_key(url, fresh.key) => {
+                        shared.holds_link(e, fresh.key)
+                    }
+                    _ => true,
+                });
+                entries.push(entry.clone());
+            })
+        };
+        match added {
+            Ok(()) => {
+                inner.next_id += 1;
+                Added::Listed(entry, inner)
+            }
+            Err(e) => Added::Refused(entry, e),
+        }
+    }
+
+    /// Keeps a copy of my queued download. Copies, because the playback thread holds the original
+    /// open and Windows cannot rename an open file. A link the library already holds is a success
+    /// that adds nothing. Refusals name no path and no link. Blocks on the file system.
+    pub fn keep_queued(&self, d: &DownloadToKeep<'_>, now_ms: u64) -> Res<()> {
+        let Some(dir) = self.0.dir.clone() else {
+            return Err("Your library cannot be saved on this computer.".into());
+        };
+        let url = MediaUrl::parse(d.origin).map_err(|_| "That link cannot be kept.")?;
+        // A link that percent-encodes past the limit cannot be stored to find it again.
+        let stored = url_string(&url);
+        if !url_ok(&stored) {
+            return Err("That link is too long to keep.".into());
+        }
+        let key = url.library_key();
+        {
+            let inner = self.0.lock();
+            if inner.entries.iter().any(|e| self.0.holds_link(e, &key)) {
+                return Ok(());
+            }
+            if inner.entries.len() >= MAX_ENTRIES || inner.next_id > MAX_ID {
+                return Err(format!(
+                    "Your library is full. It holds at most {MAX_ENTRIES} songs."
+                ));
+            }
+        }
+        let path = copy_kept(d.path, d.ext, &dir).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                "AudioMosh cannot tell what format this song is, so it cannot keep it.".to_owned()
+            } else {
+                format!("AudioMosh could not copy the song ({}).", e.kind())
+            }
+        })?;
+        let fresh = Fresh {
+            path: &path,
+            url: stored,
+            key: &key,
+            artist: d.artist.map(str::to_owned),
+            duration_ms: d.duration_ms,
+            now_ms,
+        };
+        let title = |file: &FileSource| {
+            [Some(d.title.to_owned()), tagged_title(file)]
+                .into_iter()
+                .flatten()
+                .find_map(|t| text(&t))
+        };
+        match self.add_download(fresh, title) {
+            Added::Listed(_, inner) => {
+                drop(inner);
+                (self.0.changed)();
+                Ok(())
+            }
+            Added::Already(_, inner) => {
+                drop(inner);
+                let _ = std::fs::remove_file(&path);
+                Ok(())
+            }
+            Added::Unplayable(why) => Err(format!("The copy does not play: {why}")),
+            Added::Refused(_, why) => {
+                let _ = std::fs::remove_file(&path);
+                Err(why)
             }
         }
     }
@@ -839,6 +981,48 @@ impl Library {
             .map(|e| (e.id, e.title.clone()))
             .collect()
     }
+}
+
+/// The file's own `TrackTitle` tag, not its name.
+fn tagged_title(file: &FileSource) -> Option<String> {
+    file.titled_by_tag().then(|| file.title())
+}
+
+/// What [`Library::add_download`] needs to list a new file.
+struct Fresh<'a> {
+    path: &'a Path,
+    /// The link as the index stores it.
+    url: String,
+    /// The link's library key.
+    key: &'a str,
+    artist: Option<String>,
+    duration_ms: Option<u32>,
+    now_ms: u64,
+}
+
+enum Added<'a> {
+    /// The file does not play, and was deleted.
+    Unplayable(String),
+    /// The link is listed already, with its file there: that entry, and the library's lock. The
+    /// new file is the caller's to delete.
+    Already(Entry, std::sync::MutexGuard<'a, Inner>),
+    /// Listed and saved. The guard is the library's lock, so the caller can queue the entry
+    /// before anything removes it.
+    Listed(Entry, std::sync::MutexGuard<'a, Inner>),
+    /// Not saved, and why. The file is the caller's.
+    Refused(Entry, String),
+}
+
+/// A queued download to keep a copy of, as plain borrowed data.
+pub struct DownloadToKeep<'a> {
+    pub path: &'a Path,
+    /// The decoder hint: the media's own extension.
+    pub ext: Option<&'a str>,
+    /// The link, as `MediaUrl::origin` gives it.
+    pub origin: &'a str,
+    pub title: &'a str,
+    pub artist: Option<&'a str>,
+    pub duration_ms: Option<u32>,
 }
 
 /// The title of a song with no title anywhere.
@@ -1091,6 +1275,47 @@ pub async fn library_queue(
     ids: Vec<u64>,
 ) -> Res<Vec<String>> {
     crate::commands::enqueue_library(&state, library.inner(), ids).await
+}
+
+/// Keeps a copy of my queued download in the library. Refuses anything but a download of mine
+/// that is still queued, and does nothing for one the library already holds.
+#[tauri::command]
+pub async fn keep_queued(
+    state: State<'_, crate::commands::AppState>,
+    library: State<'_, Library>,
+    entry: u32,
+) -> Res<LibraryView> {
+    let session = crate::commands::current_session(&state).await?;
+    let library = library.inner().clone();
+    blocking(move || {
+        let download = session.queued_download(entry).ok_or_else(|| {
+            let queued = session
+                .room()
+                .state()
+                .borrow()
+                .queue
+                .iter()
+                .any(|e| e.id == entry);
+            if queued {
+                "Only a song from a link you pasted can be kept."
+            } else {
+                "That song has left the queue."
+            }
+        })?;
+        library.keep_queued(
+            &DownloadToKeep {
+                path: download.path(),
+                ext: download.ext(),
+                origin: download.origin(),
+                title: &download.title,
+                artist: download.artist(),
+                duration_ms: download.duration_ms,
+            },
+            crate::recent::now_ms(),
+        )?;
+        Ok(library.list())
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -1628,6 +1853,188 @@ pub(crate) mod tests {
             (30_000, 30_000 + local)
         );
         assert!(view.entries[2].missing);
+    }
+
+    /// A cache file as a download leaves one: a WAV under a name with no extension.
+    fn cached(d: &Dir, bytes: &[u8]) -> PathBuf {
+        let cache = d.0.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let path = cache.join("download-1");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn to_keep<'a>(path: &'a Path, origin: &'a str) -> DownloadToKeep<'a> {
+        DownloadToKeep {
+            path,
+            ext: Some("wav"),
+            origin,
+            title: "Queued Song",
+            artist: Some("Ann"),
+            duration_ms: Some(100),
+        }
+    }
+
+    fn library_files(d: &Dir) -> Vec<PathBuf> {
+        std::fs::read_dir(d.0.join("library"))
+            .map(|r| r.map(|f| f.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_queued_download_is_copied_into_the_library_and_the_original_stays() {
+        let d = dir("keep-queued");
+        let lib = open(&d, 1);
+        let cache = cached(&d, &silence());
+        let link = "https://example.com/music/a.wav?id=7";
+        lib.keep_queued(&to_keep(&cache, link), 5).unwrap();
+        let view = lib.list();
+        assert_eq!(view.entries.len(), 1);
+        let e = &view.entries[0];
+        assert_eq!(
+            (e.title.as_str(), e.artist.as_deref(), e.duration_ms),
+            ("Queued Song", Some("Ann"), Some(100))
+        );
+        assert_eq!((e.kind, e.added_ms, e.missing), ("download", 5, false));
+        let key = MediaUrl::parse(link).unwrap().library_key();
+        assert_eq!(e.link_key, Some(crate::favorites::link_id(&key)));
+        let files = library_files(&d);
+        assert_eq!(files.len(), 1);
+        let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(kept_name(&name) && name.ends_with(".wav"), "{name}");
+        assert_eq!(std::fs::read(&files[0]).unwrap(), silence());
+        assert_eq!(
+            std::fs::read(&cache).unwrap(),
+            silence(),
+            "the cache file stays"
+        );
+        // The index says so after a restart, and the song queues from the library.
+        let again = open(&d, 2);
+        assert_eq!(again.list().entries.len(), 1);
+        let found = again.find_link(&MediaUrl::parse(link).unwrap()).unwrap();
+        assert_eq!(found.path, files[0]);
+    }
+
+    #[test]
+    fn a_copy_is_made_while_the_playback_thread_holds_the_file() {
+        let d = dir("keep-queued-playing");
+        let lib = open(&d, 1);
+        let cache = cached(&d, &silence());
+        // The playback thread's handle, with the shared lock the queue's download holds too.
+        let playing = std::fs::File::open(&cache).unwrap();
+        playing.lock_shared().unwrap();
+        lib.keep_queued(&to_keep(&cache, "https://example.com/a.wav"), 5)
+            .unwrap();
+        assert_eq!(library_files(&d).len(), 1);
+        assert_eq!(std::fs::read(&cache).unwrap(), silence());
+        drop(playing);
+    }
+
+    #[test]
+    fn keeping_a_link_twice_keeps_it_once() {
+        let d = dir("keep-queued-twice");
+        let lib = open(&d, 1);
+        let cache = cached(&d, &silence());
+        let first = to_keep(&cache, "https://example.com/a.wav?x=1#t=3");
+        lib.keep_queued(&first, 5).unwrap();
+        let generation = lib.list().generation;
+        // The same link under another fragment is the same song.
+        lib.keep_queued(&to_keep(&cache, "https://example.com/a.wav?x=1"), 6)
+            .unwrap();
+        assert_eq!(lib.list().entries.len(), 1);
+        assert_eq!(library_files(&d).len(), 1);
+        assert_eq!(lib.list().generation, generation, "nothing was saved");
+        // A song whose file is gone is kept again, and its old entry gives way.
+        std::fs::remove_file(&library_files(&d)[0]).unwrap();
+        lib.keep_queued(&first, 7).unwrap();
+        let view = lib.list();
+        assert_eq!(view.entries.len(), 1);
+        assert!(!view.entries[0].missing);
+        assert_eq!(library_files(&d).len(), 1);
+    }
+
+    #[test]
+    fn a_full_library_refuses_before_any_copy() {
+        let d = dir("keep-queued-full");
+        let lib = open(&d, 1);
+        {
+            let mut inner = lib.0.lock();
+            for id in 1..=MAX_ENTRIES as u64 {
+                let e = download(id, "a.wav", &format!("https://example.com/{id}.wav"));
+                inner.entries.push(e);
+            }
+            inner.next_id = MAX_ENTRIES as u64 + 1;
+        }
+        let cache = cached(&d, &silence());
+        let e = lib
+            .keep_queued(&to_keep(&cache, "https://example.com/new.wav"), 5)
+            .unwrap_err();
+        assert!(e.contains("full"), "{e}");
+        assert!(library_files(&d).is_empty());
+        assert!(
+            !d.0.join("library").exists(),
+            "not even the folder was made"
+        );
+        assert!(cache.exists());
+    }
+
+    #[test]
+    fn an_index_too_big_to_save_refuses_and_deletes_its_copy() {
+        let d = dir("keep-queued-big");
+        let lib = open(&d, 1);
+        {
+            let mut inner = lib.0.lock();
+            // Under the entry limit, over the size limit.
+            for id in 1..=2200u64 {
+                let url = format!("https://example.com/{}.wav?{id}", "a".repeat(3800));
+                inner.entries.push(download(id, "a.wav", &url));
+            }
+            inner.next_id = 2201;
+        }
+        let cache = cached(&d, &silence());
+        let e = lib
+            .keep_queued(&to_keep(&cache, "https://example.com/new.wav"), 5)
+            .unwrap_err();
+        assert!(e.contains("full"), "{e}");
+        assert!(library_files(&d).is_empty(), "the copy is deleted");
+        assert_eq!(lib.list().entries.len(), 2200);
+        assert!(cache.exists());
+    }
+
+    #[test]
+    fn a_download_that_cannot_be_kept_says_why_without_a_path_or_a_link() {
+        let d = dir("keep-queued-refused");
+        let lib = open(&d, 1);
+        let secret = "https://example.com/a.wav?token=s3cret";
+        let mut errors = Vec::new();
+        // Not audio: a format AudioMosh cannot tell.
+        let junk = cached(&d, b"<html>not audio</html>");
+        let e = lib.keep_queued(&to_keep(&junk, secret), 5).unwrap_err();
+        assert!(e.contains("format"), "{e}");
+        errors.push(e);
+        // Audio by its extension but not by its bytes: the copy does not play and goes.
+        let fake = cached(&d, b"RIFF but not really audio at all");
+        let e = lib.keep_queued(&to_keep(&fake, secret), 5).unwrap_err();
+        assert!(e.contains("does not play"), "{e}");
+        errors.push(e);
+        assert!(library_files(&d).is_empty());
+        let wav = cached(&d, &silence());
+        // Not a link.
+        errors.push(
+            lib.keep_queued(&to_keep(&wav, "/home/me/a.wav"), 5)
+                .unwrap_err(),
+        );
+        // No folder to keep it in.
+        let none = Library::open(None, None, 1, false, || {});
+        errors.push(none.keep_queued(&to_keep(&wav, secret), 5).unwrap_err());
+        for e in errors {
+            let root = d.0.to_str().unwrap();
+            assert!(
+                !e.contains("s3cret") && !e.contains(root) && !e.contains("/home"),
+                "{e}"
+            );
+        }
+        assert!(lib.list().entries.is_empty());
     }
 
     #[test]

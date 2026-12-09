@@ -3,7 +3,8 @@
 // __TRACK__ with the generated WAV's path. Last, YouTube links: verify.sh points MOSH_E2E_TOOLS at
 // a folder that stands in for the yt-dlp and Deno releases on GitHub, so "Enable YouTube links"
 // runs the real download, checksum and signature checks with no network. Then the library:
-// verify.sh replaces __LINK__ with a link to a WAV on a local server that counts its downloads.
+// verify.sh replaces __LINK__ with a link to a WAV on a local server that counts its downloads, and
+// __KEEP_LINK__ with a link to a short WAV on the same server, pasted with Save every download off.
 (async () => {
   try {
     await wait("name-input");
@@ -183,6 +184,42 @@
     await click("settings-close");
     await wait("youtube-enable");
     await report("YT_OFFER_AGAIN");
+    // The Keep button. Save every download is still off, so the pasted song is a temporary
+    // download: its row offers Keep, Keep copies it into the library and the row says Kept.
+    const queueSize = async () => (await queueNow()).length;
+    await type("queue-link-input", "__KEEP_LINK__");
+    await click("queue-link-add");
+    for (let i = 0; i < 300 && (await queueSize()) === 0; i++) await sleep(100);
+    const mine = (await queueNow())[0];
+    const keepBtn = await wait("queue-keep-" + mine.id, 10000);
+    const keepFirst = keepBtn.dataset.state;
+    await click("queue-keep-" + mine.id);
+    for (let i = 0; i < 100 && q("queue-keep-" + mine.id)?.dataset.state !== "kept"; i++) await sleep(100);
+    const keepAfter = q("queue-keep-" + mine.id);
+    q("queue-panel").scrollIntoView({ block: "center" });
+    await report("KEEP_PRESSED first=" + keepFirst + " state=" + keepAfter?.dataset.state + " pressed=" + keepAfter?.getAttribute("aria-pressed") + " disabled=" + keepAfter?.getAttribute("aria-disabled"));
+    await sleep(2500); // verify.sh screenshots the queue after KEEP_PRESSED
+    // The song ends and leaves the queue. The library holds it, its file there.
+    for (let i = 0; i < 300 && (await queueSize()) > 0; i++) await sleep(100);
+    const held = (await invoke("library_list")).entries;
+    const copy = held.find((e) => e.kind === "download");
+    await report("KEEP_LISTED left=" + (await queueSize()) + " entries=" + held.length + " file=" + (copy && !copy.missing && copy.bytes > 0));
+    // Queue it from the Library panel: it plays like any saved download.
+    await click("library-button");
+    await click("library-queue-" + copy.id);
+    for (let i = 0; i < 50 && (await queueSize()) === 0; i++) await sleep(100);
+    await click("library-close");
+    await report("KEEP_REQUEUED queued=" + (await queueSize()) + " stage=" + (await stageOf()));
+    // Empty the queue, so nothing holds the file, then remove the entry: the checks below expect
+    // an empty library.
+    for (let n = 0, e; n < 10 && (e = document.querySelector('[data-testid^="queue-remove-"]')); n++) { e.click(); await sleep(500); }
+    await wait("queue-empty", 10000);
+    await click("library-button");
+    await click("library-remove-" + copy.id);
+    await click("library-remove-confirm-" + copy.id);
+    for (let i = 0; i < 50 && q("library-entry-" + copy.id); i++) await sleep(100);
+    await click("library-close");
+    await report("KEEP_CLEARED queue=" + (await queueSize()) + " library=" + (await invoke("library_list")).entries.length);
     // The library. Saving downloads is off until the user turns it on in Settings.
     // Library's footer link opens Settings on Library, with the focus on Save every download.
     await click("library-button");
@@ -208,7 +245,11 @@
       for (let i = 0; i < 300 && (await queueNow()).length === before; i++) await sleep(100);
       return (await queueNow()).length - before;
     };
-    await report("LIB_LINK queued=" + (await paste()));
+    // Save every download is on, so the new row says Kept.
+    const pasted = await paste();
+    const row = (await queueNow()).at(-1);
+    for (let i = 0; i < 50 && q("queue-keep-" + row?.id)?.dataset.state !== "kept"; i++) await sleep(100);
+    await report("LIB_LINK queued=" + pasted + " keep=" + q("queue-keep-" + row?.id)?.dataset.state);
     // A local file is listed where it is. A folder and a missing file are refused.
     const added = await invoke("library_add_files", { paths: ["__TRACK__", "/", "/no/such/file.wav"] });
     const entries = added.library.entries;
