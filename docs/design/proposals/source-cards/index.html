@@ -1540,7 +1540,7 @@ function simulate(what) {
     }
     S.votes = structuredClone(VOTES0); S.voteStep = 0; settle(); render();
   } else if (what === "qvote") {
-    // Two friends move their votes to Cy's queue, which then leads.
+    // Three friends move their votes to Cy's queue, which then leads.
     const k = { m: 2, s: "queue" };
     if (!has(2)) return;
     stageChange(() => { for (const v of [3, 6, 7].filter(has).slice(0, 3)) S.votes[v] = k; S.lastVoter = 3; S.lastVoteKey = k; }, (s) => `${describe(s)} won the vote and is on stage.`);
