@@ -258,9 +258,6 @@ pub type Measured = [Option<StreamKey>; MAX_STAGE];
 /// The levels of each seat on stage, in the order of [`Measured`].
 pub type SeatLevels = [Levels; MAX_STAGE];
 
-/// One analyzer and the stream it measures. A gauge follows its stream from seat to seat, so the
-/// stream keeps its smoothing and its onset finder, and `counted` is the count of beats it already
-/// added to the seat it sits at.
 struct Gauge {
     stream: Option<StreamKey>,
     analyzer: Analyzer,
@@ -274,7 +271,6 @@ pub struct Mixer {
     players: HashMap<StreamKey, StreamPlayer>,
     /// The streams to play and their gains. Packets for any other stream are dropped.
     subscribed: HashMap<StreamKey, f32>,
-    /// `gauges[i]` measures the stream `analyze` named for seat `i`, before its gain.
     gauges: [Gauge; MAX_STAGE],
     levels: Arc<SeatLevels>,
     limiter: Limiter,
@@ -711,15 +707,12 @@ mod tests {
         out
     }
 
-    /// `(arrival ms, seq, payload)`.
     type Packet = (f64, u32, Vec<u8>);
 
-    /// `streams` on seats 0, 1, ... and nothing on the rest.
     fn seats(streams: &[StreamKey]) -> Measured {
         std::array::from_fn(|i| streams.get(i).copied())
     }
 
-    /// A stream key of member `n`.
     fn member(n: u8) -> StreamKey {
         StreamKey {
             member: MemberIdx(n),
@@ -727,24 +720,22 @@ mod tests {
         }
     }
 
-    /// Feeds each stream its tone's packets by arrival time and renders `blocks` 10 ms blocks,
-    /// carrying `sent` on from the blocks rendered before.
     fn render_tones(
         mixer: &mut Mixer,
         tones: &[(StreamKey, &[Packet])],
-        sent: &mut usize,
+        rendered: &mut usize,
         blocks: usize,
     ) {
         let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
         for _ in 0..blocks {
-            let now = (*sent + 1) as f64 * 10.0;
+            let now = (*rendered + 1) as f64 * 10.0;
             for (k, pkts) in tones {
                 for p in pkts.iter().filter(|p| p.0 <= now && p.0 > now - 10.0) {
                     mixer.push_packet(*k, p.1, p.2.clone());
                 }
             }
             mixer.render(&mut block);
-            *sent += 1;
+            *rendered += 1;
         }
     }
 
@@ -760,26 +751,26 @@ mod tests {
         mixer.analyze(seats(&[low]));
         let (lows, highs) = (tone(60.0, 150), tone(5_000.0, 150));
         let tones = [(low, &lows[..]), (high, &highs[..])];
-        let mut sent = 0;
+        let mut rendered = 0;
         // The 200 ms prebuffer, then 400 ms of both tones.
-        render_tones(&mut mixer, &tones, &mut sent, 60);
+        render_tones(&mut mixer, &tones, &mut rendered, 60);
         let l = seat().bands;
         assert!(l[0] > 0.9 && l[BANDS - 1] < 0.05, "60 Hz stream: {l:?}");
         // The other stream's bars fall at their own pace, not at once.
         mixer.analyze(seats(&[high]));
-        render_tones(&mut mixer, &tones, &mut sent, DECAY_MS as usize / 10);
+        render_tones(&mut mixer, &tones, &mut rendered, DECAY_MS as usize / 10);
         let l = seat().bands;
         assert!(l[BANDS - 1] > 0.9 && l[0] < 0.05, "5 kHz stream: {l:?}");
         // Nothing analyzed: the bands fall while both streams play on.
         mixer.analyze(seats(&[]));
-        render_tones(&mut mixer, &tones, &mut sent, DECAY_MS as usize / 10);
+        render_tones(&mut mixer, &tones, &mut rendered, DECAY_MS as usize / 10);
         assert_eq!(seat().bands, [0.0; BANDS]);
         // The analyzed stream stops: its player runs dry and the bands fall again.
         mixer.analyze(seats(&[low]));
-        render_tones(&mut mixer, &tones, &mut sent, 20);
+        render_tones(&mut mixer, &tones, &mut rendered, 20);
         assert!(seat().bands[0] > 0.9, "{:?}", seat());
         // The 3 s streams play out by 3.2 s, and the bands are down 500 ms later.
-        render_tones(&mut mixer, &tones, &mut sent, 250);
+        render_tones(&mut mixer, &tones, &mut rendered, 250);
         assert_eq!(seat().bands, [0.0; BANDS], "after the stream stopped");
     }
 
@@ -791,9 +782,9 @@ mod tests {
         let levels = mixer.levels();
         let (lows, highs) = (tone(60.0, 150), tone(5_000.0, 150));
         let tones = [(low, &lows[..]), (high, &highs[..])];
-        let mut sent = 0;
+        let mut rendered = 0;
         mixer.analyze(seats(&[low, high]));
-        render_tones(&mut mixer, &tones, &mut sent, 60);
+        render_tones(&mut mixer, &tones, &mut rendered, 60);
         let [first, second, third, fourth] = std::array::from_fn(|i| levels[i].load());
         assert!(
             first.bands[0] > 0.9 && first.bands[BANDS - 1] < 0.05,
@@ -806,10 +797,8 @@ mod tests {
         assert_eq!([third.bands, fourth.bands], [[0.0; BANDS]; 2]);
         assert_ne!(first.beats, 0, "the 60 Hz tone's first beat: {first:?}");
 
-        // The seats swap: each stream's bands move with it at once, and the seat's beat count,
-        // which the 5 kHz stream never raised, does not fall back with the stream's own.
         mixer.analyze(seats(&[high, low]));
-        render_tones(&mut mixer, &tones, &mut sent, 1);
+        render_tones(&mut mixer, &tones, &mut rendered, 1);
         let (now0, now1) = (levels[0].load(), levels[1].load());
         assert!(
             now0.bands[BANDS - 1] > 0.9 && now0.bands[0] < 0.05,
@@ -832,13 +821,12 @@ mod tests {
         let levels = mixer.levels();
         let (lows, highs) = (tone(60.0, 150), tone(5_000.0, 150));
         let tones = [(low, &lows[..]), (high, &highs[..])];
-        let mut sent = 0;
+        let mut rendered = 0;
         mixer.analyze(seats(&[low, high]));
-        render_tones(&mut mixer, &tones, &mut sent, 60);
+        render_tones(&mut mixer, &tones, &mut rendered, 60);
         assert!(levels[1].load().bands[BANDS - 1] > 0.9);
-        // Seat 1 now measures a stream that sends nothing.
         mixer.analyze(seats(&[low, silent]));
-        render_tones(&mut mixer, &tones, &mut sent, DECAY_MS as usize / 10);
+        render_tones(&mut mixer, &tones, &mut rendered, DECAY_MS as usize / 10);
         assert_eq!(levels[1].load().bands, [0.0; BANDS]);
         assert!(levels[0].load().bands[0] > 0.9, "{:?}", levels[0].load());
     }

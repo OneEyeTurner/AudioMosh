@@ -81,7 +81,6 @@ async fn run(app: AppHandle, session: Arc<Session>, mut wanted: watch::Receiver<
                 let _ = app.emit("stage://seats", frame);
             }
         } else {
-            // The first frame in Multi goes whatever the last one was.
             seat_frames.at_rest = false;
         }
     }
@@ -117,9 +116,6 @@ impl Frames {
     }
 }
 
-/// Which `stage://seats` frames go to the page, by the rules of [`Frames`]: every frame in which
-/// any seat has a band above 0, then one at rest when all fall silent or the stage empties (a
-/// frame of no seats at all), and nothing more until one sounds again.
 #[derive(Debug)]
 struct SeatFrames {
     at_rest: bool,
@@ -127,13 +123,11 @@ struct SeatFrames {
 
 impl Default for SeatFrames {
     fn default() -> Self {
-        // The page starts the bars at rest.
         Self { at_rest: true }
     }
 }
 
 impl SeatFrames {
-    /// One `[member, source, b0..b6]` per seat, first seat first.
     fn next(&mut self, seats: &[(StreamKey, [f32; BANDS])]) -> Option<Vec<[u8; BANDS + 2]>> {
         let frame: Vec<_> = seats
             .iter()
@@ -236,7 +230,6 @@ mod tests {
     fn a_seat_frame_lists_each_seat_with_its_member_source_and_bands_first_seat_first() {
         let mut f = SeatFrames::default();
         let loud = [0.9, 0.5, 0.0, 0.0, 0.0, 0.0, 0.1];
-        // Only the second seat sounds: the frame still lists both.
         assert_eq!(
             f.next(&[seat(3, 1, [0.0; BANDS]), seat(7, 255, loud)]),
             Some(vec![
@@ -272,7 +265,6 @@ mod tests {
         assert!(f.next(&[seat(1, 1, [0.9; BANDS])]).is_some());
         assert_eq!(f.next(&[]), Some(vec![]), "the stage emptied");
         assert_eq!(f.next(&[]), None);
-        // As `run` sets it when the page asks again over a silent stage.
         let mut f = SeatFrames { at_rest: false };
         assert_eq!(f.next(&[]), Some(vec![]));
     }

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BAR_STYLES } from "./bars.ts";
 import { DEFAULT_SETTINGS } from "./settings.ts";
-import { LOOKS, LOOK_LABEL, PARTS, SHAPE, VISUALS, isVisual, lookOf, lookPatch, nextLook } from "./visuals.ts";
+import { LOOKS, LOOK_LABEL, PARTS, SHAPE, VISUALS, isVisual, lookOf, lookPatch, nextLook, seatLook } from "./visuals.ts";
 
 const apply = (s, patch) => ({ ...s, ...patch });
 
@@ -70,4 +70,8 @@ test("every visual says what room it needs on the card", () => {
 test("Halo + Ribbons needs what each of its parts needs", () => {
   assert.deepEqual(PARTS.haloRibbons, ["ribbons", "halo"], "the ribbons go behind the halo");
   assert.deepEqual(SHAPE.haloRibbons, { ring: true, under: true, thump: true });
+});
+
+test("a seat in Multi draws plain bars for a visual and keeps a bar style", () => {
+  for (const look of LOOKS) assert.equal(seatLook(look), isVisual(look) ? "bars" : look, look);
 });

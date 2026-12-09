@@ -348,7 +348,6 @@ impl Sink {
         }
     }
 
-    /// Each seat's levels, in the order of the streams [`Sink::analyze`] was given.
     fn levels(&self) -> [Reading; MAX_STAGE] {
         match self {
             Sink::None => [Reading::default(); MAX_STAGE],
@@ -1005,7 +1004,7 @@ impl Session {
     /// and every other seat, my queued track included, from the sink's gauge at that seat's index,
     /// so a seat this member does not hear, or one that goes quiet, falls to 0 within
     /// `mosh_audio::levels::DECAY_MS`. A seat that moves up or down the stage takes its levels with
-    /// it. It gives no beat counts: [`Session::stage_levels`] counts the first seat's. Lock-free.
+    /// it. It gives no beat counts: [`Session::stage_levels`] counts the first seat's.
     pub fn seat_levels(&self) -> Vec<(StreamKey, [f32; BANDS])> {
         let me = self.room.me();
         let heard = self.sink.borrow().levels();

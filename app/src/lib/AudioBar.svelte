@@ -16,8 +16,7 @@
   const seat = $derived(share && store.view ? rowState(store.view, store.view.me, share.id) : null);
   const onStage = $derived(!!seat?.onStage);
   const other = $derived(share && store.view ? otherSeat(store.view, share.id) : null);
-  // In Multi the line says which seat the share holds, which seat my queue holds instead, or why it
-  // waits; Join or Swap in sits beside Stop.
+  // In Multi the line says which seat the share holds, or why it waits.
   const multiNote = $derived(
     share && store.view?.mode.kind === "multi"
       ? ownNote({ seat: seat?.seat ?? null, other, taken: store.view.seats.length, held: held?.held ?? "nothing", label: share.label, everything: share.kind === "system" })

@@ -30,7 +30,6 @@
   const playing = $derived(store.seatPlaying(seat.key));
   const paused = $derived(store.seatPaused(seat.key));
   const shown = $derived(store.seatDraft[id] ?? seat.level);
-  // A tile shrinks out in 180 ms, as it grew in. The hero, and any seat under reduced motion, goes at once.
   // It reads the class it was drawn with: by the time it leaves, `hero` already follows the seats left.
   const shrink = (node: Element) => ({
     duration: node.classList.contains("hero") || document.documentElement.dataset.motion === "reduce" ? 0 : 180,
@@ -38,7 +37,6 @@
     css: (t: number) => `transform: scale(${0.94 + 0.06 * t}); opacity: ${t}`,
   });
   const note = $derived(seatLevelNote(ownLive));
-  // The song the heart favorites: the seat's own, so every seat with one shows its heart.
   const favSong = $derived(store.songOf(seat));
 </script>
 
@@ -120,7 +118,6 @@
   .tile .row { gap: 10px; }
   .tile { --bars-h: 28px; --bars-gap: 6px; --fav-size: 28px; --fav-icon: 18px; }
   .compact { --bars-h: 18px; --bars-gap: 4px; --fav-size: 22px; --fav-icon: 16px; }
-  /* The heart of a tile sits beside the bars, under the title, so the title keeps the row's width. */
   .under { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-width: 0; }
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

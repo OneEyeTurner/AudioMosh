@@ -25,7 +25,6 @@ class StageLevels {
   /** The newest bands of each seat in Multi by `keyOf`, or null before the first `stage://seats`
    * frame since the page began to ask, and whenever it does not ask. */
   seats = $state.raw<ReadonlyMap<string, number[]> | null>(null);
-  /** The seat's newest bands, or null before a frame or when the seat is not in it. */
   bandsOf(key: KeyView): number[] | null {
     return this.seats?.get(keyOf(key.member, key.source)) ?? null;
   }
@@ -115,7 +114,6 @@ class StageLevels {
     this.frame = next;
   }
 
-  /** A `stage://seats` frame, under the same check as `#take`. */
   #takeSeats(payload: unknown) {
     if (!this.flowing) return;
     const next = parseSeats(payload);

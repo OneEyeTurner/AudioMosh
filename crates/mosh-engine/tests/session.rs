@@ -315,7 +315,6 @@ async fn the_stage_levels_follow_the_stage_each_member_hears() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// Waits until `session.seat_levels()` passes `ok`, or fails with `what` and the last levels.
 async fn seats_reach(session: &Session, ok: impl Fn(&[(StreamKey, [f32; 7])]) -> bool, what: &str) {
     let r = tokio::time::timeout(WAIT, async {
         while !ok(&session.seat_levels()) {
@@ -337,7 +336,6 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
     wait_state(&host_room, |s| s.mode == Mode::Multi).await;
     let host = Session::start(host_room, Output::None).await.unwrap();
     let (ann_wav, listener_wav) = (wav_path("seats-ann"), wav_path("seats-listener"));
-    // Ann sits first with 60 Hz and hears the room; Bo sits second with 5 kHz and plays nothing.
     let ann = Session::start(guest(&ticket, "ann").await, Output::Wav(ann_wav.clone()))
         .await
         .unwrap();
@@ -364,7 +362,6 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
     )
     .await
     .unwrap();
-    // Nothing is measured until someone shows the bars.
     tokio::time::sleep(SETTLE * 2).await;
     assert!(
         listener
@@ -377,7 +374,6 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
     for s in [&ann, &bo, &listener] {
         s.measure_stage(true);
     }
-    // A listener decodes both seats and gives each its own band, first seat first.
     seats_reach(
         &listener,
         |s| {
@@ -386,21 +382,18 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
         "the listener hears 60 Hz on seat 0 and 5 kHz on seat 1",
     )
     .await;
-    // Ann's own share on seat 0 comes from her tap, and Bo's from the mixer she hears.
     seats_reach(
         &ann,
         |s| matches!(s, [(_, first), (_, second)] if bass(first) && treble(second)),
         "ann reads her own seat from her tap and Bo's from her mixer",
     )
     .await;
-    // Bo's own share on seat 1 comes from his tap, though he plays nothing.
     seats_reach(
         &bo,
         |s| matches!(s, [_, (k, second)] if *k == kb && treble(second)),
         "bo reads his own seat from his tap",
     )
     .await;
-    // Ann leaves the stage: Bo's seat moves up, and its levels with it.
     ann.unpublish(SourceId(1)).await.unwrap();
     seats_reach(
         &listener,
@@ -408,7 +401,6 @@ async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its
         "bo's levels moved up to seat 0",
     )
     .await;
-    // Hiding the bars stops the measuring, and every seat's levels fall.
     listener.measure_stage(false);
     seats_reach(
         &listener,

@@ -2,8 +2,6 @@
   import { store } from "./store.svelte";
   import { LOOK_LABEL, isVisual, lookOf, lookPatch, nextLook } from "./visuals.ts";
 
-  // The stage look's button: one press picks the next look. It shows the style's own icon, and a
-  // visual's as the sun.
   const look = $derived(lookOf(store.settings));
   const style = $derived(isVisual(look) ? null : look);
   const label = $derived(`Stage visual: ${LOOK_LABEL[look]}`);

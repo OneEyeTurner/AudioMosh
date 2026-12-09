@@ -1786,8 +1786,6 @@ run_app_meets_old() {
 run_multi_stage() {
   say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage"
   local log=$OUT/r-app.log; : >"$log"
-  # Two songs for the queues, 70 s each, at a tone in a band of its own: dee's 150 Hz in band 1, the
-  # app's 3 kHz in band 5. bo's 440 Hz and cy's 660 Hz stand in band 3, and eve's 1400 Hz in band 4.
   mkdir -p "$OUT/r-songs"
   python3 - "$OUT/r-songs" <<'PY'
 import sys, wave, numpy as np
@@ -1797,7 +1795,8 @@ for name, hz in [("Low tide", 150), ("High wire", 3000)]:
     with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
 PY
-  local js; js=$(cat "$E2E/lib.js" "$E2E/multi.js"); printf '%s' "${js//__HIGH__/$OUT/r-songs/High wire.wav}" >"$OUT/r-script.js"
+  local cpu_s=3
+  local js; js=$(cat "$E2E/lib.js" "$E2E/multi.js"); js=${js//__CPU_WINDOW_S__/$cpu_s}; printf '%s' "${js//__HIGH__/$OUT/r-songs/High wire.wav}" >"$OUT/r-script.js"
   rec_start r
   APP_TIMEOUT=220 launch_app "wav:$OUT/r-app.wav" "$OUT/r-script.js" "$SECRET/r-app.key" "$OUT/r-app.fifo" "$OUT/r-app.err"
   local app=$LAUNCHED
@@ -1807,12 +1806,9 @@ PY
   launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
     join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 220
   local bo=$LAUNCHED cy= dee= eve= clipping=
-  # The CPU of the app and its helpers, in percent of one core over 3 s, with one seat and with four:
-  # while the bars move, then under reduced motion, when the page asks for no levels and the engine
-  # measures nothing.
   local -A cpu=()
-  wait_for 90 has_line "$log" "CPU_ONE " && cpu[one]=$(python3 "$HERE/cpu.py" "$app" 3)
-  wait_for 30 has_line "$log" "CPU_ONE_STILL " && cpu[one_still]=$(python3 "$HERE/cpu.py" "$app" 3)
+  wait_for 90 has_line "$log" "CPU_ONE " && cpu[one]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
+  wait_for 30 has_line "$log" "CPU_ONE_STILL " && cpu[one_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait_for 60 has_line "$log" BO_SEAT
   launch_mosh "wav:$OUT/r-cy.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-cy.err" \
     join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 220
@@ -1835,8 +1831,8 @@ PY
   launch_mosh none "$SECRET/r.ticket" /dev/null "$OUT/r-eve.err" \
     join - --name eve --identity "$SECRET/r-eve.key" --publish tone:1400 --listen stage --relays disabled --duration 220
   eve=$LAUNCHED
-  wait_for 60 has_line "$log" "CPU_FOUR " && cpu[four]=$(python3 "$HERE/cpu.py" "$app" 3)
-  wait_for 30 has_line "$log" "CPU_FOUR_STILL " && cpu[four_still]=$(python3 "$HERE/cpu.py" "$app" 3)
+  wait_for 60 has_line "$log" "CPU_FOUR " && cpu[four]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
+  wait_for 30 has_line "$log" "CPU_FOUR_STILL " && cpu[four_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait "$app"; local rc=$?
   rec_stop
   [ -n "$clipping" ] && wait "$clipping" 2>/dev/null
@@ -1857,7 +1853,7 @@ PY
   check "R the bars move on one seat, then on each of four" $? "$(grep -E '^E2E CPU_(ONE|FOUR) ' "$log" | paste -sd '|' -)"
   local c; for c in one one_still four four_still; do [[ ${cpu[$c]:-} =~ ^[0-9.]+$ ]] || cpu[$c]=; done
   [ -n "${cpu[one]}" ] && [ -n "${cpu[one_still]}" ] && [ -n "${cpu[four]}" ] && [ -n "${cpu[four_still]}" ]
-  check "R the app's CPU, percent of one core over 3 s" $? "one seat: ${cpu[one]:-?} with bars, ${cpu[one_still]:-?} under reduced motion; four seats: ${cpu[four]:-?} with bars, ${cpu[four_still]:-?} under reduced motion"
+  check "R the app's CPU, percent of one core over $cpu_s s" $? "one seat: ${cpu[one]:-?} with bars, ${cpu[one_still]:-?} under reduced motion; four seats: ${cpu[four]:-?} with bars, ${cpu[four_still]:-?} under reduced motion"
   grep -q '^E2E LEFT gone=true seats=1 shrank=true outro=true said=cy left the stage\. ' "$log"
   check "R the host takes cy off the stage, cy's tile shrinks and fades out before it goes, and a screen reader hears that cy left" $? "$(grep '^E2E LEFT' "$log" | cut -c1-400)"
   grep -q '^E2E THREE chip=Multi · 3 of 4 seats=3 layout=c3 .* owners=bo,dee,ada (you) on=true,true,true bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]* hearts=[0-9:]*:none,[0-9:]*:true:Favorite Low tide,[0-9:]*:false:Favorite High wire said=You joined the stage\.$' "$log"

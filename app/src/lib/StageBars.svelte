@@ -4,21 +4,15 @@
   import { stageLevels } from "./levels.svelte";
   import { BARS, IDLE, barHeights } from "./levels";
   import { STILL, capsFalling, holdPeaks, wavePath } from "./bars";
-  import { isVisual, lookOf } from "./visuals.ts";
+  import { isVisual, lookOf, seatLook } from "./visuals.ts";
   import type { KeyView } from "./api";
   import { keyOf } from "./util";
   import LookButton from "./LookButton.svelte";
 
-  // With `seat` the bars are that seat's own: its bands and its sound, no style button, and the
-  // plain bars where the look is a visual, since Multi draws no visual. Without one they are the
-  // stage's, in the look the settings name.
   let { seat }: { seat?: KeyView } = $props();
 
   // The bars are DOM, not canvas, so every journey reads their heights the same way.
-  const look = $derived.by(() => {
-    const l = lookOf(store.settings);
-    return seat && isVisual(l) ? "bars" : l;
-  });
+  const look = $derived(seat ? seatLook(lookOf(store.settings)) : lookOf(store.settings));
   const style = $derived(isVisual(look) ? null : look);
   const id = $derived(seat ? keyOf(seat.member, seat.source) : null);
   const showsBars = $derived(style !== null);
@@ -104,8 +98,7 @@
 </div>
 
 <style>
-  /* Under the title and artist, so the title keeps the row's width. A seat's tile and compact row
-     set `--bars-h` smaller; 40 px is the stage card's own. */
+  /* Under the title and artist, so the title keeps the row's width. */
   .stage-bars { display: flex; align-items: flex-end; gap: 8px; margin-top: var(--bars-gap, 10px); }
   /* Idle: short gray bars. Playing: full-height bars scaled to the stage's levels about 30 times a
      second; the short transition smooths the steps between frames, and reduced motion drops it. In a

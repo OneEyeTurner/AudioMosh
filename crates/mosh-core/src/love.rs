@@ -79,7 +79,6 @@ pub fn owner(state: &RoomState, play: Play) -> Option<MemberIdx> {
     state.members.contains_key(&who).then_some(who)
 }
 
-/// The seat `play` holds: its owner's, one seat per member.
 fn seat_of(state: &RoomState, play: Play) -> Option<StreamKey> {
     owner(state, play)
         .and_then(|o| state.seat_of(o))

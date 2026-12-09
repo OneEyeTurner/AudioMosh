@@ -201,7 +201,6 @@ class RoomStore {
   });
   /** Some seat on stage sounds. */
   stagePlaying = $derived(!!this.view?.seats.some((s) => this.seatPlaying(s.key)));
-  /** Some seat sounds: it sends audio and its share is not paused. Outside Multi there is one. */
   stageSounding = $derived(!!this.view?.seats.some((s) => this.seatSounding(s.key)));
   /** The first seat shows a song its player holds paused. Audio may still flow (a capture sends
    * silence), so the stage card says Paused, not Playing, and the stage bars can read this. */
@@ -214,7 +213,6 @@ class RoomStore {
     if (k.member === v.me) return this.outPps > 0;
     return (this.streamPps[keyOf(k.member, k.source)] ?? 0) > 0;
   }
-  /** The seat's stream sends audio and its share is not paused. */
   seatSounding(k: KeyView): boolean {
     return this.seatPlaying(k) && !this.seatPaused(k);
   }
@@ -237,7 +235,6 @@ class RoomStore {
     return this.settings.output;
   }
 
-  /** The song a seat shows, which its heart favorites, or null. */
   songOf(np: NowPlayingView | null | undefined): StageSong | null {
     return stageSong(np, np?.kind === "live" ? this.songFor(np.key) : undefined, this.view?.stageLink ?? null);
   }
@@ -247,7 +244,6 @@ class RoomStore {
     return this.songOf(this.view?.nowPlaying);
   }
 
-  /** The first seat whose song is one of my favorites, or null: what the room hears me love. */
   lovedSong = $derived(lovedSong(this.favorites, (this.view?.seats ?? []).map((s) => this.songOf(s))));
 
   #timers: ReturnType<typeof setInterval>[] = [];
@@ -1156,7 +1152,6 @@ class RoomStore {
     if (k.member === this.view?.me) this.#gaveUp = k;
     return this.intent({ kind: "leaveStage", member: k.member, source: k.source });
   };
-  /** The seat I gave up myself, so its going is no "took your … off" toast. */
   #gaveUp: KeyView | null = null;
 
   /** A seat's level while its slider moves, by `keyOf`. The slider shows it until the room's own
@@ -1214,9 +1209,8 @@ class RoomStore {
     }
     if (!v.seats.some((s) => s.key.member === v.me)) this.#gaveUp = null;
     const moves = seatMoves(prev, v);
-    // A member who left the room is named as the last view knew it.
-    const said = (idx: number, did: string) => `${idx === v.me ? "You" : iso(findMember(did === "left" && prev ? prev : v, idx)?.name ?? "Someone")} ${did} the stage.`;
-    const lines = [...moves.joined.map((m) => said(m, "joined")), ...moves.left.map((m) => said(m, "left"))];
+    const said = (view: RoomView, idx: number, did: "joined" | "left") => `${idx === v.me ? "You" : iso(findMember(view, idx)?.name ?? "Someone")} ${did} the stage.`;
+    const lines = [...moves.joined.map((m) => said(v, m, "joined")), ...moves.left.map((m) => said(prev ?? v, m, "left"))];
     if (lines.length) this.stageSaid = relive(this.stageSaid, lines.join(" "));
     const notice = multiNotice(prev, v);
     if (notice) {

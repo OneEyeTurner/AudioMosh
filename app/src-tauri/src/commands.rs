@@ -1076,8 +1076,8 @@ impl From<Handover> for HowView {
     }
 }
 
-/// Names the link of my queued download on stage, wherever its seat sits, for the heart, and the
-/// key of each of my entries that has a link, for its Keep button.
+/// Names the link of my queued download on stage, for the heart, and the key of each of my
+/// entries that has a link, for its Keep button.
 // shortcut: a download listed since the last state shows no link and no key until the next
 // state; `enqueue_url` emits the room again once it queues one. Read them on the queue's
 // mapping instead if a row ever shows wrong for it.
@@ -1090,15 +1090,13 @@ fn with_links(mut view: RoomView, session: &Session) -> RoomView {
             .and_then(|link| MediaUrl::parse(&link).ok())
             .map(|u| crate::favorites::link_id(&u.library_key()));
     }
-    view.stage_link = my_queued_seat(&view)
+    view.stage_link = my_queued_entry(&view)
         .and_then(|id| session.entry_origin(id))
         .map(|url| crate::favorites::link_id(&url));
     view
 }
 
-/// The queue entry my queued download plays on stage, on whichever seat it sits: Multi seats one
-/// of my tracks beside the others' streams, so the first seat is not always the one.
-fn my_queued_seat(view: &RoomView) -> Option<u32> {
+fn my_queued_entry(view: &RoomView) -> Option<u32> {
     view.seats
         .iter()
         .map(|seat| &seat.playing)
@@ -2104,7 +2102,6 @@ mod tests {
             kind: SourceKind::Apps,
             remote: Default::default(),
         };
-        // Ada's live share holds the first seat, and Bo's queued track the second.
         apply(&mut s, ada, Intent::Publish(SourceId(0), info("tone")), 0).unwrap();
         let title = "song".to_string();
         let enqueue = Intent::Enqueue {
@@ -2133,9 +2130,9 @@ mod tests {
         let mine = view(bo);
         assert_eq!(mine.seats.len(), 2);
         assert_ne!(mine.seats[0].playing.key, seat.into(), "not the first seat");
-        assert_eq!(my_queued_seat(&mine), Some(entry));
-        assert_eq!(my_queued_seat(&view(ada)), None, "another member's track");
-        assert_eq!(my_queued_seat(&view(host)), None);
+        assert_eq!(my_queued_entry(&mine), Some(entry));
+        assert_eq!(my_queued_entry(&view(ada)), None, "another member's track");
+        assert_eq!(my_queued_entry(&view(host)), None);
     }
 
     #[test]
