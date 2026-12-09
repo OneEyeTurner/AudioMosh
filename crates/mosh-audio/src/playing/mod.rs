@@ -71,10 +71,13 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    /// `None` for a length or rate that is zero, negative or not finite, or a position that is
-    /// not finite. A position before the start or past the end is taken to that end.
+    /// `None` for a length that is zero, negative or not finite, a rate that is negative or not
+    /// finite, or a position that is not finite. A rate of 0, which some players report while
+    /// paused, counts as 1, so a pause keeps its line. A position before the start or past the
+    /// end is taken to that end.
     pub fn new(position_ms: f64, length_ms: f64, rate: f64) -> Option<Timeline> {
         let positive = |x: f64| x.is_finite() && x > 0.0;
+        let rate = if rate == 0.0 { 1.0 } else { rate };
         if !positive(length_ms) || !positive(rate) || !position_ms.is_finite() {
             return None;
         }
@@ -208,8 +211,8 @@ pub(crate) fn winrt_ticks(since_unix: std::time::Duration) -> i64 {
 /// The timeline of an SMTC session from its timeline properties, in 100 ns ticks: `start`,
 /// `end`, and `position` as of `updated`, an instant on the clock `now` reads. While the session
 /// plays, the time since `updated`, at `rate`, is added, since a session states its position
-/// only when something changes. `None` when the end is not after the start, or the rate is not a
-/// positive finite number.
+/// only when something changes. `None` when the end is not after the start, or the rate is
+/// negative or not finite.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn smtc_timeline(
     [start, end, position]: [i64; 3],
@@ -601,13 +604,17 @@ mod tests {
         );
         assert_eq!(t(-3.0, 1_000.0, 2.0).unwrap().position_ms, 0);
         assert_eq!(t(5_000.0, 1_000.0, 2.0).unwrap().position_ms, 1_000);
+        assert_eq!(
+            t(72_000.0, 200_000.0, 0.0),
+            t(72_000.0, 200_000.0, 1.0),
+            "a player that says 0 while paused plays at its own speed"
+        );
         for (p, l, r) in [
             (0.0, 0.0, 1.0),
             (0.0, 0.4, 1.0),
             (0.0, -1.0, 1.0),
             (0.0, f64::NAN, 1.0),
             (0.0, f64::INFINITY, 1.0),
-            (0.0, 1_000.0, 0.0),
             (0.0, 1_000.0, -1.0),
             (0.0, 1_000.0, f64::NAN),
             (f64::NAN, 1_000.0, 1.0),
@@ -652,10 +659,13 @@ mod tests {
         let near_end = [0, 200_000 * s, 199_000 * s];
         let t = smtc_timeline(near_end, updated, now, true, 1.0).unwrap();
         assert_eq!(t.position_ms, 200_000);
-        // No length, a length that runs backwards, or no rate.
+        // A paused session that says its rate is 0 keeps its line.
+        let t = smtc_timeline(props, updated, now, false, 0.0).unwrap();
+        assert_eq!((t.position_ms, t.rate), (72_000, 1.0));
+        // No length, a length that runs backwards, or a rate it cannot play at.
         assert_eq!(smtc_timeline([0, 0, 0], updated, now, true, 1.0), None);
         assert_eq!(smtc_timeline([10, 5, 0], updated, now, true, 1.0), None);
-        assert_eq!(smtc_timeline(props, updated, now, true, 0.0), None);
+        assert_eq!(smtc_timeline(props, updated, now, true, -1.0), None);
         assert_eq!(
             smtc_timeline([i64::MIN, i64::MAX, 0], updated, now, true, 1.0),
             None

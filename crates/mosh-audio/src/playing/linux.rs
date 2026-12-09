@@ -296,8 +296,11 @@ mod tests {
             a.lock().unwrap().position_us = 90_500_000;
             a.lock().unwrap().rate = Some(1.5);
             assert_eq!(timeline(), Some(at(90_500, 1.5)), "Position is read anew");
-            // A rate it cannot play at costs the timeline, never the song.
+            // A rate of 0, as some players say while paused, is the player's own speed, and a
+            // rate it cannot play at costs the timeline, never the song.
             a.lock().unwrap().rate = Some(0.0);
+            assert_eq!(timeline(), Some(at(90_500, 1.0)));
+            a.lock().unwrap().rate = Some(-1.0);
             assert_eq!(timeline(), None);
             assert_eq!(read(), Some(one.clone()));
             a.lock().unwrap().rate = None;
