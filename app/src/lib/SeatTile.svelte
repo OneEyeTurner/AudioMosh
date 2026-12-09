@@ -2,6 +2,7 @@
   import type { SeatView } from "./api";
   import { store } from "./store.svelte";
   import { findMember, keyOf } from "./util";
+  import { decode } from "./look";
   import { iso } from "./notice";
   import { seatLevelNote, seatLevelWhy, setByText } from "./seats";
   import { AIM } from "./lasers";
@@ -44,11 +45,11 @@
       {#if song?.art}
         <div class="art-glow" style:--cover="{cover}px"><img class="art" class:art-paused={paused} src={song.art} alt="" width={cover} height={cover} data-testid={seatTestId("stage-art")} /></div>
       {:else}
-        <div class="alien-cover" style:--cover="{cover}px"><Avatar avatar={owner.avatar} size={cover} seed={owner.idx} /></div>
+        <div class="alien-cover" style:--cover="{cover}px"><Avatar look={decode(owner.look, owner.avatar)} size={cover} seed={owner.idx} /></div>
       {/if}
       <div class="who">
         <p class="title" data-testid={seatTestId("stage-label")} title={title}><bdi>{title}</bdi></p>
-        <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar avatar={owner.avatar} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
+        <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
         {#if hero}<StageBars />{/if}
       </div>
       {#if hero}

@@ -7,6 +7,7 @@
   import { store } from "./store.svelte";
   import { findMember } from "./util";
   import WorkingAlien from "./WorkingAlien.svelte";
+  import { decode } from "./look";
 
   let anchor: HTMLElement;
   let box = $state<DOMRect | null>(null);
@@ -42,7 +43,7 @@
 
 <span bind:this={anchor} hidden></span>
 {#if me && spot}
-  <span class="mine" data-testid="my-menu-alien"><WorkingAlien avatar={me.avatar} seed={me.idx} at={spot.at} edge={spot.edge} /></span>
+  <span class="mine" data-testid="my-menu-alien"><WorkingAlien look={decode(me.look, me.avatar)} seed={me.idx} at={spot.at} edge={spot.edge} /></span>
 {/if}
 
 <style>

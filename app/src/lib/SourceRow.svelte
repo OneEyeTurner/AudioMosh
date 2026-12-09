@@ -5,6 +5,7 @@
   import { KIND_LABEL, fmtDuration } from "./util";
   import { effectsLabel, playMs } from "./effects";
   import Avatar from "./Avatar.svelte";
+  import { decode } from "./look";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
   import JoinButton from "./JoinButton.svelte";
@@ -73,7 +74,7 @@
   bind:this={rowEl}
 >
   <div class="who" data-aim={first ? AIM.member(row.member) : undefined}>
-    {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar avatar={member.avatar} size={26} seed={member.idx} />{/if}
+    {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar look={decode(member.look, member.avatar)} size={26} seed={member.idx} />{/if}
     <span class="lines">
       <span class="name trunc"><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
       <span class="via trunc">

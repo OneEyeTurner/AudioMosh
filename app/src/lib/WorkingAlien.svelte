@@ -4,13 +4,13 @@
   // friend's alien in the room and your own over your open menu both draw with it, in fixed viewport
   // pixels. The motion is CSS: with reduced motion the global rule stops it, and what stays is the
   // still scan the base styles draw.
-  import type { Avatar as AvatarData } from "./avatar";
+  import type { Look } from "./look";
   import type { Pt } from "./lasers";
   import { vars } from "./actions";
   import Avatar from "./Avatar.svelte";
 
   interface Props {
-    avatar: AvatarData;
+    look: Look;
     seed: number;
     /** The alien's middle. */
     at: Pt;
@@ -21,7 +21,7 @@
     /** A friend's alien out at work: their lasers start here while it is. */
     member?: number;
   }
-  let { avatar, seed, at, edge, tag = null, member }: Props = $props();
+  let { look, seed, at, edge, tag = null, member }: Props = $props();
   const uid = $props.id();
 
   const SIZE = 34;
@@ -89,7 +89,7 @@
     data-presence={member === undefined ? undefined : ""}
     use:vars={{ "--x": `${at.x}px`, "--y": `${at.y}px` }}
   >
-    <span class="bob"><span class="disc"><Avatar {avatar} size={SIZE} {seed} /></span></span>
+    <span class="bob"><span class="disc"><Avatar {look} size={SIZE} {seed} /></span></span>
     {#if tag}<span class="tag"><bdi class="name">{tag.name}</bdi><span class="menu">{tag.menu}</span></span>{/if}
   </div>
 </div>

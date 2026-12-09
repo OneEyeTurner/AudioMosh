@@ -2,8 +2,9 @@
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
 #   run     doctor, build, then journeys A to D, G, H, J, L and P against a `mosh` peer, E and F between
-#           two `mosh` peers, I and R between the app and two `mosh` peers, K with the app alone, and M as
-#           the app hands the room to a `mosh` peer. Default.
+#           two `mosh` peers, I and R between the app and two `mosh` peers, K with the app alone, M
+#           as the app hands the room to a `mosh` peer, O against this build's `mosh` and the last
+#           stable one, and Q against the last stable `mosh` alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -228,11 +229,11 @@ launch_app() {
     timeout "${APP_TIMEOUT:-120}" "$APP" >"$4" 2>"$5" &
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
 }
-# launch_mosh <output> <stdin> <stdout> <stderr> <mosh args...>; sets LAUNCHED to the pid
+# launch_mosh <output> <stdin> <stdout> <stderr> <mosh args...>; sets LAUNCHED to the pid.
 launch_mosh() {
   safe_output "${1:-}"
   local out=$1 in=$2 so=$3 se=$4; shift 4
-  "$MOSH" "$@" --output "$out" <"$in" >"$so" 2>"$se" &
+  "${MOSH_BIN:-$MOSH}" "$@" --output "$out" <"$in" >"$so" 2>"$se" &
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
 }
 
@@ -314,17 +315,23 @@ PY
   wait_for 60 has_line "$log" LOBBY && shot a-lobby
   wait_for 30 has_line "$log" UPDATES_OFF && shot a-updates-off
   wait_for 30 has_line "$log" UPDATES_ON && shot a-updates-on
-  wait_for 30 has_line "$log" MAKER && shot a-maker
   # A maker that fails reports MAKER_FAIL and no ALIENS, and the run goes on to host at once.
+  local step
+  for step in "MAKER :a-maker" "PICKER :a-picker" "SAVED :a-saved" "WORN :a-worn"; do
+    wait_for 30 has_line "$log" "${step%%:*}" || break
+    shot "${step#*:}"
+  done
   wait_for 30 maker_done "$log" && has_line "$log" ALIENS && shot a-aliens
   wait_for 60 has_file "$SECRET/a.ticket"; check "A app hosted (ticket issued)" $?
   [ -s "$SECRET/a.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  local friend=12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199
   launch_mosh "wav:$OUT/a-join.wav" "$SECRET/a.ticket" /dev/null "$OUT/a-join.err" \
     join - --name guest --identity "$SECRET/a-guest.key" --listen solo:0:0 --publish tone:330 --queue "$OUT/a-track.wav" \
-    --relays disabled --duration 50
+    --look="$friend" --relays disabled --duration 70
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" FRIEND && shot a-friend
+  wait_for 60 has_line "$log" LOOKS_TAB && shot a-looks-tab
   wait_for 60 has_line "$log" READY && shot a-room
-  local step
   for step in OPEN:a-open OPEN_2COL:a-open-2col OPEN_2COL_AUDIO:a-open-2col-audio OPEN_1COL:a-open-1col OPEN_1COL_AUDIO:a-open-1col-audio OPEN_1COL_ROOM:a-open-1col-room SETTINGS_NARROW:a-settings-narrow ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
     wait_for 30 has_line "$log" "${step%%:*} " || break
     shot "${step#*:}"
@@ -344,14 +351,30 @@ PY
   grep -q '^E2E SHARED state=live' "$log"; check "A share is live in the UI" $?
   grep -q '^E2E KNOCK name=guest device=[1-9]' "$log"; check "A the guest knocks with a device code, and the host admits it" $? "$(grep '^E2E KNOCK' "$log")"
   grep -q '^E2E GUEST_JOINED' "$log"; check "A guest appears in the room" $?
-  grep -q '^E2E MAKER stepped=true saved=true focus=avatar-' "$log"
-  check "A the lobby's alien opens the maker, and a step and a swatch save" $? "$(grep '^E2E MAKER' "$log")"
+  grep -q '^E2E MAKER tile=true hue=true saved=true$' "$log"
+  check "A the lobby's alien opens the maker, and a head tile and the hue slider save" $? "$(grep '^E2E MAKER' "$log")"
+  grep -q '^E2E PICKER classic=true old=orchid checked=true$' "$log"
+  check "A the Orchid classic saves, and 0.4.0 sees orchid skin" $? "$(grep '^E2E PICKER' "$log")"
+  grep -q '^E2E SAVED kept=true name=true text=true markup=false focus=saved-look-0$' "$log"
+  check "A a look saved and renamed with markup keeps it as text, with focus on its place" $? "$(grep '^E2E SAVED' "$log")"
+  grep -q '^E2E WORN look=true preview=true label=".*, wearing now"$' "$log"
+  check "A after eight Randomize presses, the saved look is worn again" $? "$(grep '^E2E WORN' "$log")"
   grep -q '^E2E ALIENS 8 focus=lobby-alien' "$log"; check "A eight Randomize presses, and closing Settings returns focus to the lobby's alien" $? "$(grep '^E2E ALIENS' "$log")"
-  # The CLI guest has the default alien: lime skin on the night background.
-  grep -q '^E2E ROOM_ALIENS mine=true guest=#a3e635/#1e1b4b' "$log"
-  check "A the Everyone here list draws the app's alien as saved and the guest's default alien" $? "$(grep '^E2E ROOM_ALIENS' "$log")"
+  grep -q '^E2E ROOM_ALIENS mine=true old=false ' "$log"
+  check "A the Everyone here list draws the app's whole look, not its nearest 0.4.0 alien" $? "$(grep '^E2E ROOM_ALIENS' "$log")"
+  grep -q "^E2E FRIEND look=$friend default=false\$" "$log"
+  check "A the room carries the guest's look, and the Everyone here list draws it" $? "$(grep '^E2E FRIEND' "$log")"
   local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
-  [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's alien" $? "$alien"
+  [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's nearest 0.4.0 alien" $? "$alien"
+  local look; look=$(sed -n 's/^E2E LOOK //p' "$log" | tail -n1)
+  [ -n "$look" ] && grep -qE "^looks: .*\"ada\"=$look( |\$)" "$OUT/a-join.err"
+  check "A mosh join sees the saved look the app wears" $? "$look"
+  grep -q '^E2E LOOKS_TAB worn=true slots=3 label=".*, wearing now"$' "$log"
+  check "A the temperament sheet's Looks tab wears saved look 2 in a click" $? "$(grep '^E2E LOOKS_TAB' "$log")"
+  grep -q '^E2E LOOKS_CLOSED focus=temper-open$' "$log"; check "A closing the sheet gives focus back to the status bar's button" $? "$(grep '^E2E LOOKS_CLOSED' "$log")"
+  look=$(sed -n 's/^E2E LOOK2 //p' "$log" | tail -n1)
+  [ -n "$look" ] && grep -qE "^looks: .*\"ada\"=$look( |\$)" "$OUT/a-join.err"
+  check "A mosh join sees the look worn from the Looks tab" $? "$look"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
   # The window's own width only has to draw the 3-column layout; the zoom brings it to 860 and 640.
   local w; w=$(sed -n 's/^E2E OPEN width=\([0-9]*\).*/\1/p' "$log")
@@ -1571,20 +1594,14 @@ run_app_shows_friend_progress() {
   check "L mosh join's progress line has mpv's length, within 1 s" $? "line ${len:-?} s, mpv ${dur:-?} s"
 }
 
-# AudioMosh's last stable `mosh`, built once from the tag in downgrade/LAST_STABLE into its own target
-# folder, for O's 0.4.0 guest. CI's proof job takes a prebuilt one if build-app uploaded it.
+# AudioMosh's last stable `mosh`, which old-mosh.sh builds once from the tag in downgrade/LAST_STABLE,
+# for O's and Q's 0.4.0 guests. CI's proof job takes a prebuilt one if build-app uploaded it.
+OLD_TAG=$(tr -d '[:space:]' <"$ROOT/downgrade/LAST_STABLE")
 MOSH_OLD=${VERIFY_MOSH_OLD:-$ROOT/target/last-stable/debug/mosh}
 build_last_stable() {
   [ -x "$MOSH_OLD" ] && return 0
   [ -n "$CI_MODE" ] && return 1
-  local tag src=$ROOT/target/last-stable/src
-  tag=$(tr -d '[:space:]' <"$ROOT/downgrade/LAST_STABLE")
-  {
-    git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
-      git -C "$ROOT" fetch --no-tags --depth=1 origin "+refs/tags/$tag:refs/tags/$tag"
-    [ -d "$src" ] || git -C "$ROOT" worktree add --detach "$src" "$tag"
-    CARGO_TARGET_DIR=$ROOT/target/last-stable cargo build --manifest-path "$src/Cargo.toml" -p mosh-cli
-  } >"$OUT/last-stable.log" 2>&1
+  "$HERE/old-mosh.sh" "$OLD_TAG" "$MOSH_OLD" >"$OUT/last-stable.log" 2>&1
 }
 
 # Run O: the temperament sheet from Settings and from the status bar, a preset and a slider, the
@@ -1664,6 +1681,37 @@ run_app_tempers() {
   fi
 }
 
+run_app_meets_old() {
+  say "--- Q: app hosts in a look with new parts, and a mosh join from $OLD_TAG sees its nearest $OLD_TAG alien"
+  local log=$OUT/q-app.log; : >"$log"
+  build_last_stable; check "Q the last stable release's mosh is built" $? "$MOSH_OLD (build log: $OUT/last-stable.log)"
+  [ -x "$MOSH_OLD" ] || return
+  cat "$E2E/lib.js" "$E2E/old.js" >"$OUT/q-script.js"
+  rec_start q
+  launch_app none "$OUT/q-script.js" "$SECRET/q-app.key" "$OUT/q-app.fifo" "$OUT/q-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY && shot q-lobby
+  wait_for 30 has_line "$log" MAKER && shot q-maker
+  wait_for 60 has_file "$SECRET/q.ticket"; check "Q app hosted (ticket issued)" $?
+  [ -s "$SECRET/q.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  MOSH_BIN=$MOSH_OLD launch_mosh none "$SECRET/q.ticket" /dev/null "$OUT/q-old.err" \
+    join - --name old --identity "$SECRET/q-old.key" --relays disabled --duration 20
+  local peer=$LAUNCHED
+  wait_for 60 has_line "$log" READY && shot q-room
+  wait "$app"; local rc=$?
+  rec_stop
+  wait "$peer"; local prc=$?
+  check "Q app exit 0" "$rc" "exit $rc"
+  check "Q mosh $OLD_TAG exit 0" "$prc" "exit $prc"
+  grep -q '^joined as member' "$OUT/q-old.err"; check "Q mosh $OLD_TAG joins the app's room" $? "$(grep -m1 '^joined' "$OUT/q-old.err")"
+  grep -q '^E2E MAKER saved=true$' "$log" && grep -q '^E2E LOOK 9,\([0-9]*,\)\{6\}3,2,1,2,' "$log"
+  check "Q the app wears a head, hat, glasses, neck piece and sky that 0.4.0 lacks" $? "$(grep '^E2E LOOK' "$log")"
+  local alien; alien=$(sed -n 's/^E2E ALIEN //p' "$log" | tail -n1)
+  [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/q-old.err"; check "Q mosh $OLD_TAG sees the app's nearest $OLD_TAG alien" $? "$alien"
+  grep -q '^E2E ROOM mine=true old=false guest=#a3e635/#1e1b4b guestLook=0,1,1,0,1,0,0,0,0,0,0,200,' "$log"
+  check "Q the app draws its own whole look, and the $OLD_TAG guest's alien from its avatar" $? "$(grep '^E2E ROOM' "$log")"
+}
+
 # Run R: the app hosts and records what it hears, then picks Multi. Two `mosh join` peers, bo sharing
 # 440 Hz and cy sharing 660 Hz, join after that, each holds a seat and records the stage. The app, as
 # host, drags bo's seat level to 25%, then drags Your level to 50%, each held for 5 s or more.
@@ -1737,7 +1785,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join o-app p-app r-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join o-app p-app q-app r-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1757,6 +1805,7 @@ strip "$SECRET/m.ticket" "$OUT/m-app.log" <"$OUT/m-app.fifo" & PIDS+=($!)
 strip "$SECRET/m-new.ticket" "$OUT/m-join.log" <"$OUT/m-join.fifo" & PIDS+=($!)
 strip "$SECRET/o.ticket" "$OUT/o-app.log" <"$OUT/o-app.fifo" & PIDS+=($!)
 strip "$SECRET/p.ticket" "$OUT/p-app.log" <"$OUT/p-app.fifo" & PIDS+=($!)
+strip "$SECRET/q.ticket" "$OUT/q-app.log" <"$OUT/q-app.fifo" & PIDS+=($!)
 strip "$SECRET/r.ticket" "$OUT/r-app.log" <"$OUT/r-app.fifo" & PIDS+=($!)
 
 run_app_hosts
@@ -1774,6 +1823,7 @@ run_app_shows_friend_progress
 run_app_hands_over
 run_app_tempers
 run_elected_queue
+run_app_meets_old
 run_multi_stage
 rec_stop
 

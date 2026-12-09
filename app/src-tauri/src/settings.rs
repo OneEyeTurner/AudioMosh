@@ -9,6 +9,8 @@ use std::sync::Mutex;
 
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
+use mosh_core::look::{Look, MAX_LOOK_BYTES};
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
@@ -76,6 +78,19 @@ pub enum BarStyle {
     Wave,
 }
 
+/// How many looks a member can save to wear again.
+pub const SAVED_LOOKS: usize = 3;
+/// The longest name of a saved look, in characters.
+pub const MAX_LOOK_NAME: usize = 24;
+
+/// A look the member saved under a name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLook {
+    pub name: String,
+    pub look: Look,
+}
+
 /// Which look the stage card shows. `Bars` means the style in `Settings::stage_bars`; the others
 /// are the canvas visuals. A field of its own beside `stage_bars`, whose enum older builds read and
 /// reset when it holds a variant they do not know. This device's choice only, so it never goes on
@@ -131,6 +146,11 @@ pub struct Settings {
     pub discord_join: bool,
     /// The alien the room shows beside your name. A first run draws one at random.
     pub avatar: Avatar,
+    /// The alien's full look, 19 bytes. `avatar` holds the nearest old alien, for builds that
+    /// know no more than that.
+    pub look: Look,
+    /// Looks saved to wear in one click: three places, each empty or named.
+    pub saved_looks: [Option<SavedLook>; SAVED_LOOKS],
     /// Which builds the updater follows: stable releases, or the dev builds of `main`.
     pub update_channel: Channel,
     /// "Save every download to my library": songs downloaded from links stay in the library
@@ -191,6 +211,8 @@ impl Default for Settings {
             discord_presence: false,
             discord_join: false,
             avatar: Avatar::default(),
+            look: Look::from_old(Avatar::default()),
+            saved_looks: [None, None, None],
             update_channel: Channel::Stable,
             keep_downloads: false,
             library_cap_gb: None,
@@ -212,6 +234,12 @@ fn name_ok(name: &str) -> bool {
     name.is_empty() || valid_name(name)
 }
 
+/// A saved look's name, trimmed: the rule of other names, in 1 to [`MAX_LOOK_NAME`] characters.
+fn look_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (valid_name(name) && name.chars().count() <= MAX_LOOK_NAME).then_some(name)
+}
+
 fn output_ok(output: &Option<String>) -> bool {
     output.as_deref().is_none_or(text_ok)
 }
@@ -225,11 +253,22 @@ fn cap_ok(cap: &Option<u32>) -> bool {
 }
 
 impl Settings {
+    /// What this member tells the room: the alien it wears, its temperament, its bubble tint and
+    /// its laser.
+    pub fn looks(&self) -> Looks {
+        let laser = Laser {
+            kind: self.laser_type,
+            impact: self.laser_impact,
+        };
+        Looks::new(self.temperament, self.bubble_tint, laser).with_alien(&self.look)
+    }
+
     /// The defaults with a random alien, as a first run or a reset gets them. The caller draws
     /// the bytes.
     pub fn fresh(random: [u8; AVATAR_BYTES]) -> Settings {
         Settings {
             avatar: Avatar::random(random),
+            look: Look::from_old(Avatar::random(random)),
             ..Settings::default()
         }
     }
@@ -249,6 +288,16 @@ impl Settings {
         self.name = self.name.trim().to_owned();
         if !name_ok(&self.name) {
             return Err(crate::commands::name_rule());
+        }
+        for saved in self.saved_looks.iter_mut().flatten() {
+            match look_name(&saved.name) {
+                Some(name) => saved.name = name.to_owned(),
+                None => {
+                    return Err(format!(
+                        "A saved look's name must be 1 to {MAX_LOOK_NAME} characters, with no control or text direction characters."
+                    ));
+                }
+            }
         }
         if !output_ok(&self.output) {
             return Err(format!(
@@ -292,6 +341,23 @@ fn field<T: DeserializeOwned>(
     obj.get(key)
         .and_then(|v| T::deserialize(v).ok())
         .filter(|v| ok(v))
+}
+
+/// The bytes of a JSON array of numbers 0 to 255, at most [`MAX_LOOK_BYTES`] of them.
+fn look_bytes(v: &Value) -> Option<Vec<u8>> {
+    let a = v.as_array().filter(|a| a.len() <= MAX_LOOK_BYTES)?;
+    a.iter()
+        .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
+        .collect()
+}
+
+/// A saved look from the file, or None when any part of it is not valid.
+fn saved_look(v: &Value) -> Option<SavedLook> {
+    let obj = v.as_object()?;
+    let name = look_name(obj.get("name")?.as_str()?)?.to_owned();
+    let bytes = look_bytes(obj.get("look")?)?;
+    let look = Look::parse(&bytes, Look::from_old(Avatar::default()))?;
+    Some(SavedLook { name, look })
 }
 
 /// The temperament a file holds. Each trait is read on its own: a missing or bad one is the
@@ -365,6 +431,23 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         _ => d.last_apps,
     };
     let accent = field(&obj, "accent", |_: &Accent| true).unwrap_or(d.accent);
+    let avatar_now = avatar.unwrap_or(fallback);
+    // A missing or bad look is the avatar's. A valid array reads over it, as a peer's look does.
+    // A drawn alien replaces the look too: the app saves the two together, so a look kept beside a
+    // random avatar would show one alien in the maker and another to the room.
+    let old_look = Look::from_old(avatar_now);
+    let look = obj
+        .get("look")
+        .filter(|_| avatar.is_some())
+        .and_then(look_bytes)
+        .and_then(|b| Look::parse(&b, old_look))
+        .unwrap_or(old_look);
+    let mut saved_looks = [None, None, None];
+    if let Some(Value::Array(a)) = obj.get("savedLooks") {
+        for (slot, v) in saved_looks.iter_mut().zip(a) {
+            *slot = saved_look(v);
+        }
+    }
     let stage_bars = field(&obj, "stageBars", |_: &BarStyle| true).unwrap_or(d.stage_bars);
     let temperament = read_temperament(&obj, field(&obj, "chatter", |_: &Chatter| true));
     let settings = Settings {
@@ -411,7 +494,9 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         laser_type: field(&obj, "laserType", |_: &u8| true).unwrap_or(d.laser_type),
         laser_impact: field(&obj, "laserImpact", |_: &u8| true).unwrap_or(d.laser_impact),
         stage_level: field(&obj, "stageLevel", |v: &u32| *v <= MAX_VOLUME).unwrap_or(d.stage_level),
-        avatar: avatar.unwrap_or(fallback),
+        avatar: avatar_now,
+        look,
+        saved_looks,
         chatter: temperament.chatter(),
         temperament,
         bubble_tint: read_tint(&obj),
@@ -684,6 +769,21 @@ mod tests {
             discord_presence: true,
             discord_join: true,
             avatar: Avatar::random([9, 9, 9, 9, 9, 9, 9, 9]),
+            look: Look::strict(&[
+                13, 5, 11, 13, 13, 9, 7, 11, 8, 5, 4, 191, 0, 192, 199, 104, 57, 3, 200,
+            ])
+            .unwrap(),
+            saved_looks: [
+                Some(SavedLook {
+                    name: "Party".into(),
+                    look: Look::from_old(Avatar::default()),
+                }),
+                None,
+                Some(SavedLook {
+                    name: "Quiet".into(),
+                    look: Look::from_old(Avatar::random([2; AVATAR_BYTES])),
+                }),
+            ],
             update_channel: Channel::Dev,
             keep_downloads: true,
             library_cap_gb: Some(5),
@@ -707,6 +807,26 @@ mod tests {
             laser_impact: 5,
             stage_level: 150,
         }
+    }
+
+    #[test]
+    fn the_room_hears_the_saved_alien_temperament_tint_and_laser() {
+        let saved = full();
+        assert_ne!(saved.look, Look::from_old(saved.avatar));
+        let sent = saved.looks();
+        assert_eq!(
+            mosh_core::looks::alien(Some(&sent), saved.avatar),
+            saved.look
+        );
+        assert_eq!(sent.temperament(), saved.temperament);
+        assert_eq!(sent.tint(), saved.bubble_tint);
+        assert_eq!(
+            sent.laser(),
+            Laser {
+                kind: saved.laser_type,
+                impact: saved.laser_impact
+            }
+        );
     }
 
     #[test]
@@ -783,6 +903,159 @@ mod tests {
                 .unwrap()
                 .discord_share_reminder
         );
+    }
+
+    /// A settings file as 0.4.0 wrote it: no `look`, no `savedLooks`.
+    const V040: &str = r#"{"name":"Ada","volume":80,"avatar":{"head":"square","eyes":"four","look":"spiral","mouth":"zigzag","top":"fins","extra":"blush","skin":"silver","backdrop":"sand"}}"#;
+
+    fn with(extra: &str) -> Value {
+        let mut v: Value = serde_json::from_str(V040).unwrap();
+        let extra: Value = serde_json::from_str(extra).unwrap();
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v
+    }
+
+    #[test]
+    fn a_040_file_loads_unchanged_with_the_look_of_its_avatar() {
+        let s = parse(V040).unwrap();
+        assert_eq!(s.name, "Ada");
+        assert_eq!(s.volume, 80);
+        assert_eq!(s.avatar.head, mosh_core::avatar::Head::Square);
+        assert_eq!(s.look, Look::from_old(s.avatar));
+        assert_eq!(s.saved_looks, [None, None, None]);
+        let loaded = super::parse(V040, Avatar::random(DRAWN)).unwrap();
+        assert!(!loaded.drawn);
+    }
+
+    #[test]
+    fn a_bad_look_falls_back_to_the_avatars() {
+        let old = parse(V040).unwrap().look;
+        let long = vec![0; MAX_LOOK_BYTES + 1];
+        let bad = [
+            serde_json::json!("x"),
+            serde_json::json!({}),
+            serde_json::json!(null),
+            serde_json::json!([1, "a"]),
+            serde_json::json!([1, 256]),
+            serde_json::json!([1, -1]),
+            serde_json::json!([1.5]),
+            serde_json::json!(long),
+        ];
+        for look in bad {
+            let s = parse(&with(&format!(r#"{{"look":{look}}}"#)).to_string()).unwrap();
+            assert_eq!(s.look, old, "{look}");
+        }
+    }
+
+    #[test]
+    fn a_valid_look_reads_over_the_avatars_and_a_byte_naming_nothing_keeps_it() {
+        let old = parse(V040).unwrap().look.bytes();
+        let s = parse(&with(r#"{"look":[13,9]}"#).to_string()).unwrap();
+        let mut want = old;
+        want[0] = 13;
+        assert_eq!(s.look.bytes(), want);
+        let s = parse(
+            &with(r#"{"look":[13,1,1,0,1,0,0,0,0,0,0,200,200,200,200,200,200,200,200,3,3]}"#)
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(s.look.bytes()[0], 13);
+        assert!(s.look.is_valid());
+    }
+
+    #[test]
+    fn a_drawn_alien_replaces_the_look_beside_a_damaged_avatar() {
+        let mut v = with(r#"{"look":[13,5,11,13,13,9,7,11,8,5,4,191,0,192,199,104,57,3,200]}"#);
+        v["avatar"]["extra"] = "wings".into();
+        let loaded = super::parse(&v.to_string(), Avatar::random(DRAWN)).unwrap();
+        assert!(loaded.drawn);
+        assert_eq!(loaded.settings.avatar, Avatar::random(DRAWN));
+        assert_eq!(loaded.settings.look, Look::from_old(Avatar::random(DRAWN)));
+    }
+
+    #[test]
+    fn saved_looks_are_lenient_in_a_file() {
+        let good =
+            |n: &str| serde_json::json!({"name": n, "look": Look::from_old(Avatar::default())});
+        let name25 = "x".repeat(25);
+        let entries = serde_json::json!([
+            good("  Party  "),
+            good(&name25),
+            {"name": "Odd", "look": vec![0; 65]},
+            good("Fourth"),
+        ]);
+        let s = parse(&with(&format!(r#"{{"savedLooks":{entries}}}"#)).to_string()).unwrap();
+        assert_eq!(s.saved_looks[0].as_ref().unwrap().name, "Party");
+        assert_eq!(s.saved_looks[1], None, "a 25 character name");
+        assert_eq!(s.saved_looks[2], None, "a look past 64 bytes");
+
+        let more = serde_json::json!([null, null, good("Third"), good("Fourth")]);
+        let s = parse(&with(&format!(r#"{{"savedLooks":{more}}}"#)).to_string()).unwrap();
+        assert_eq!(s.saved_looks[2].as_ref().unwrap().name, "Third");
+
+        let edge = [
+            serde_json::json!({"name": "", "look": [0]}),
+            serde_json::json!({"name": "  ", "look": [0]}),
+            serde_json::json!({"name": "a\nb", "look": [0]}),
+            serde_json::json!({"name": "a\u{202e}b", "look": [0]}),
+            serde_json::json!({"name": 5, "look": [0]}),
+            serde_json::json!({"name": "Ok"}),
+            serde_json::json!({"name": "Ok", "look": "no"}),
+            serde_json::json!({"name": "Ok", "look": [256]}),
+            serde_json::json!("x"),
+            serde_json::json!(null),
+        ];
+        for e in edge {
+            let s = parse(&with(&format!(r#"{{"savedLooks":[{e}]}}"#)).to_string()).unwrap();
+            assert_eq!(s.saved_looks, [None, None, None], "{e}");
+        }
+        for bad in ["null", "\"x\"", "{}", "5"] {
+            let s = parse(&with(&format!(r#"{{"savedLooks":{bad}}}"#)).to_string()).unwrap();
+            assert_eq!(s.saved_looks, [None, None, None], "{bad}");
+        }
+        let exact = serde_json::json!({"name": "x".repeat(24), "look": [3]});
+        let s = parse(&with(&format!(r#"{{"savedLooks":[{exact}]}}"#)).to_string()).unwrap();
+        assert!(s.saved_looks[0].is_some(), "24 characters fit");
+    }
+
+    #[test]
+    fn the_app_saves_looks_strictly() {
+        let mut ok = full();
+        ok.saved_looks[0].as_mut().unwrap().name = "  Padded ".into();
+        let ok = ok.checked().unwrap();
+        assert_eq!(ok.saved_looks[0].as_ref().unwrap().name, "Padded");
+        for name in ["", "   ", &"x".repeat(25), "a\nb"] {
+            let mut s = full();
+            s.saved_looks[2].as_mut().unwrap().name = name.into();
+            assert!(s.checked().is_err(), "{name:?}");
+        }
+        let mut v = serde_json::to_value(full()).unwrap();
+        assert!(serde_json::from_value::<Settings>(v.clone()).is_ok());
+        let mut cases = vec![serde_json::json!([1, 2, 3]), serde_json::json!(vec![0; 20])];
+        let mut bad_byte = serde_json::to_value(full().look).unwrap();
+        bad_byte[0] = 14.into();
+        cases.push(bad_byte);
+        for look in cases {
+            v["look"] = look.clone();
+            assert!(
+                serde_json::from_value::<Settings>(v.clone()).is_err(),
+                "{look}"
+            );
+        }
+        v["look"] = serde_json::to_value(full().look).unwrap();
+        v["savedLooks"][0]["look"] = serde_json::json!([0]);
+        assert!(serde_json::from_value::<Settings>(v.clone()).is_err());
+        v["savedLooks"] = serde_json::json!([null, null]);
+        assert!(serde_json::from_value::<Settings>(v).is_err());
+    }
+
+    #[test]
+    fn a_fresh_install_wears_its_alien() {
+        let s = Settings::fresh([3; AVATAR_BYTES]);
+        assert_eq!(s.look, Look::from_old(s.avatar));
+        assert_eq!(Settings::default().look, Look::from_old(Avatar::default()));
     }
 
     #[test]

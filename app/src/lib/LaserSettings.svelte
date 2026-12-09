@@ -8,6 +8,7 @@
   import { motion } from "./motion.svelte";
   import { IMPACT_INFO, LASER_IMPACTS, LASER_TYPES, MARK_MS, TYPE_INFO, impactOf, typeOf, type LaserImpact, type LaserType } from "./lasers";
   import Avatar from "./Avatar.svelte";
+  import { decode } from "./look";
   import LaserMark from "./LaserMark.svelte";
   import LaserShot from "./LaserShot.svelte";
 
@@ -63,7 +64,7 @@
       <rect class="line dim" x="280" y="47" width="28" height="4" rx="2" />
       {#if stage.age !== null}<LaserMark {impact} at={STAGE.to} age={stage.age} seed={5} />{/if}
       <LaserShot {type} from={STAGE.from} to={STAGE.to} seed={5} t={stage.t} flight={STAGE.flight} />
-      <g transform="translate(26 52)"><Avatar avatar={store.settings.avatar} size={36} /></g>
+      <g transform="translate(26 52)"><Avatar look={decode(store.settings.look, store.settings.avatar)} size={36} /></g>
     </svg>
   </div>
 
