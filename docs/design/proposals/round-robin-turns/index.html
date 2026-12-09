@@ -1013,7 +1013,7 @@ function settingsHTML() {
       <p class="help">These are the defaults. A room's mode chip changes that room only.</p></div>
     ${d.mode === "roundRobin" ? `<div class="rrbox" role="group" aria-labelledby="g-rr"><h5 id="g-rr" class="clabel" style="margin:0">Round robin</h5>${rrControls()}
       <div class="ctl"><span class="clabel">With 4 members</span>${preview(d, sample)}</div><p class="help">${atMost(d)}</p>
-      <p class="help">A Custom sequence belongs to one room, because it names that room's members. Settings keeps only the preset. Build a Custom one with Sequence in the room's mode chip.</p></div>` : `<p class="help">Round robin's preset and slots show here when it is the mode.</p>`}
+      <p class="help">A Custom sequence belongs to one room, because it names that room's members. Settings keeps only the preset. Build a Custom one with Edit beside the letters in the room's Ready to play.</p></div>` : `<p class="help">Round robin's preset and slots show here when it is the mode.</p>`}
   </div>`;
   const body = S.tab === "rooms" ? rooms : `<p class="help">Not part of this prototype.</p>`;
   return `<button type="button" class="icon-btn x" id="stclose" data-act="stclose" aria-label="Close settings">${icon("close", 16)}</button>
@@ -1023,7 +1023,8 @@ function settingsHTML() {
 
 // ---------- Render ----------
 function render() {
-  const f = document.activeElement, key = f && !f.closest("#seqdlg") && (f.dataset?.act || f.dataset?.set || f.id);
+  // Focus comes back inside the region it was in: the test controls and the room share some actions, such as ev:pass.
+  const f = document.activeElement, zone = f && !f.closest("#seqdlg") ? f.closest("#rig, #frame, #settings") : null, key = zone && (f.dataset?.act || f.dataset?.set || f.id);
   const root = document.documentElement;
   root.dataset.theme = S.theme; root.dataset.motion = S.motion;
   document.body.classList.toggle("shot", !S.rig);
@@ -1035,7 +1036,7 @@ function render() {
   $("log").innerHTML = S.log.slice(1).map((t) => `<li>${esc(t)}</li>`).join("");
   $("settings").innerHTML = settingsHTML();
   if (S.ed) edLanes();
-  if (key) { const el = document.querySelector(`[data-act="${CSS.escape(key)}"]`) || document.querySelector(`[data-set="${CSS.escape(key)}"]`) || document.getElementById(key); if (el && el !== document.activeElement) el.focus({ preventScroll: true }); }
+  if (key) { const z = $(zone.id), el = z.querySelector(`[data-act="${CSS.escape(key)}"]`) || z.querySelector(`[data-set="${CSS.escape(key)}"]`) || document.getElementById(key); if (el && el !== document.activeElement) el.focus({ preventScroll: true }); }
 }
 function commit() { flush(); if (S.dirty) { S.dirty = false; render(); } else tickUI(); }
 
