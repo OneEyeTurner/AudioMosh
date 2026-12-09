@@ -824,6 +824,59 @@ async fn in_open_mode_a_friend_puts_my_queue_on_stage_and_my_app_starts_it() {
 }
 
 #[tokio::test]
+async fn in_elected_mode_my_queue_wins_the_vote_plays_and_passes_the_stage_on() {
+    let dir = Dir::new("elected");
+    let (room, ticket) = host().await;
+    let h = Session::start(room, Output::None).await.unwrap();
+    let host = h.room().me();
+    let live = SourceInfo {
+        label: "my apps".into(),
+        kind: SourceKind::Apps,
+        remote: Default::default(),
+    };
+    h.publish(SourceId(0), live, SourceInput::Tone { hz: 660.0 })
+        .await
+        .unwrap();
+    h.room().intent(Intent::SetMode(ModeKind::Elected));
+    let g = Session::start(guest(&ticket, "guest").await, Output::None)
+        .await
+        .unwrap();
+    let friend = Session::start(guest(&ticket, "friend").await, Output::None)
+        .await
+        .unwrap();
+    let me = g.room().me();
+    g.enqueue(dir.tone("one.wav", 440.0, 1.0)).await.unwrap();
+    wait_state(h.room(), |st| st.has_queued(me)).await;
+
+    let queue = key(me, 255);
+    let share = key(host, 0);
+    friend.room().intent(Intent::Vote(Some(share)));
+    h.room().intent(Intent::Vote(Some(queue)));
+    g.room().intent(Intent::Vote(Some(queue)));
+    let st = wait_state(h.room(), |st| {
+        st.stage == Some(queue) && st.is_published(queue)
+    })
+    .await;
+    assert_eq!(st.current_track().map(|e| e.owner), Some(me));
+
+    let st = wait_state(h.room(), |st| st.queue.is_empty()).await;
+    assert_eq!(
+        st.stage,
+        Some(share),
+        "the next most voted plays once the queue runs out"
+    );
+    assert_eq!(
+        st.members[&host].vote,
+        Some(queue),
+        "the votes for the queue stay"
+    );
+    assert!(sent(&g).await > 20, "my app played my track");
+    friend.close().await;
+    g.close().await;
+    h.close().await;
+}
+
+#[tokio::test]
 async fn in_open_mode_my_queue_plays_its_tracks_then_frees_the_stage() {
     let dir = Dir::new("personal");
     let (room, ticket) = host().await;

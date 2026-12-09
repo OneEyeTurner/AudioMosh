@@ -18,7 +18,7 @@
   <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
     <span class="sr-only">{MODE_LABEL[mode.kind]} mode.</span>
     {#if mode.kind === "open"}Press <Icon name="stage" size={13} /><span class="sr-only">the Put on stage button</span> on any source to take the stage.
-    {:else if mode.kind === "elected"}Vote with <Icon name="check" size={13} /><span class="sr-only">a source's Vote button</span>, one vote each. The most voted source takes the stage.
+    {:else if mode.kind === "elected"}Vote with <Icon name="check" size={13} /><span class="sr-only">a source's Vote button</span>, one vote each, for a share or a queue. The most voted takes the stage.
     {:else if mode.kind === "roundRobin"}Every <b class="num">{fmtTurn(mode.turnMs)}</b> the stage moves to the next member down this list.
     {:else}The stage plays the queue, each friend's songs in turn.{/if}
   </p>

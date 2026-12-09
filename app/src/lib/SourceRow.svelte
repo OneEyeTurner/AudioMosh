@@ -15,6 +15,8 @@
   // Nobody can start a queue whose owner is away, so the host refuses it.
   const awayQueue = $derived(queue && member.away);
   const stageName = $derived(!queue ? `Put ${source.label} on stage` : mine ? "Put your queue on stage" : `Put ${member.name}'s queue on stage`);
+  const voteName = $derived(!queue ? `Vote for ${source.label}` : mine ? "Vote for your queue" : `Vote for ${member.name}'s queue`);
+  const awayTitle = $derived(`${member.name} is away`);
   const myVote = $derived(view.members.find((m) => m.idx === view.me)?.vote);
   const voted = $derived(sameKey(myVote, member.idx, source.id));
   const solo = $derived(store.listen.kind === "solo" && store.listen.member === member.idx && store.listen.source === source.id);
@@ -33,10 +35,10 @@
     {#if onStage}<span class="sr-only">On stage</span>{/if}
     <span class="actions">
       {#if mode === "open"}
-        <button class="icon-btn" data-testid={`stage-${member.idx}-${source.id}`} aria-label={stageName} title={awayQueue ? `${member.name} is away` : "Put on stage"} disabled={onStage || awayQueue} onclick={() => void store.takeStage(member.idx, source.id)}><Icon name="stage" /></button>
+        <button class="icon-btn" data-testid={`stage-${member.idx}-${source.id}`} aria-label={stageName} title={awayQueue ? awayTitle : "Put on stage"} disabled={onStage || awayQueue} onclick={() => void store.takeStage(member.idx, source.id)}><Icon name="stage" /></button>
       {:else if mode === "elected"}
         <span class="votes num" class:none={!votes} data-testid={`tally-${member.idx}-${source.id}`}>{votes}<span class="sr-only">{votes === 1 ? " vote" : " votes"}</span></span>
-        <button class="icon-btn" data-testid={`vote-${member.idx}-${source.id}`} aria-label={`Vote for ${source.label}`} title={voted ? "Remove vote" : "Vote"} aria-pressed={voted} onclick={() => void store.vote(member.idx, source.id)}><Icon name="check" /></button>
+        <button class="icon-btn" data-testid={`vote-${member.idx}-${source.id}`} aria-label={voteName} title={awayQueue ? awayTitle : voted ? "Remove vote" : "Vote"} aria-pressed={voted} disabled={awayQueue && !voted} onclick={() => void store.vote(member.idx, source.id)}><Icon name="check" /></button>
       {/if}
       {#if !mine && published}
         <button class="icon-btn" data-testid={`solo-${member.idx}-${source.id}`} aria-label={`Listen solo to ${source.label}`} title="Listen solo" aria-pressed={solo} onclick={() => void store.toggleSolo(member.idx, source.id)}><Icon name="solo" /></button>

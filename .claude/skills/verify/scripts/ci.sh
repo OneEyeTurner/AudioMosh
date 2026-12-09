@@ -101,7 +101,7 @@ SHOTS=(
   "A a-solo-1col-room the 1-column width, scrolled to In the room"
   "A a-settings-narrow Settings at the 1-column width: the categories as a row of tabs across the top"
   "A a-mix the room in Mix"
-  "A a-elected-other Elected, the guest on stage"
+  "A a-elected-other Elected, the guest on stage, and its queue with a vote button"
   "A a-elected-me Elected, the app's own share on stage"
   "A a-queue-other Queue, the guest's queued track on stage"
   "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"

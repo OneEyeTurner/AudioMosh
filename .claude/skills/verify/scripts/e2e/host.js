@@ -175,7 +175,7 @@
     await click("mode-elected");
     await click("vote-1-0");
     await onStage("guest");
-    await shown("ELECTED_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode + " bar=" + !!q("stage-bar") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none") + " " + queueSeen());
+    await shown("ELECTED_OTHER owner=" + owner() + " room=" + q("room-mode")?.dataset.mode + " bar=" + !!q("stage-bar") + " mine=" + (q("my-stage-0")?.textContent.trim() ?? "none") + " " + queueSeen() + " vote=" + (q("vote-1-255")?.getAttribute("aria-label") ?? "none") + " tally=" + text("tally-1-255"));
     await click("vote-0-0");
     await onStage("ada");
     // The app's own live share: "Your audio" marks it On stage, and the stage bar leaves out its label and song.
