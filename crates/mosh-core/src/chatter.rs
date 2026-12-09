@@ -28,6 +28,7 @@ use crate::ids::{MemberIdx, PeerId};
 use crate::temper::Temperament;
 use crate::wire::{MAX_COUNT, Version, breaks_text, is_ignorable};
 
+pub mod ear;
 #[cfg(test)]
 mod legacy;
 mod lines;
