@@ -16,17 +16,23 @@ export interface SeatLayout {
   columns: number;
   /** The cover's side in pixels. */
   cover: number;
+  /** A seat is one compact row: a small cover, the title, owner and badge, and its level on one line. */
+  compact: boolean;
 }
+
+/** The cover's side in a compact seat. */
+export const COMPACT_COVER = 48;
 
 /** The seats' layout for `count` seats on a card `width` pixels wide. One seat keeps today's
  * card. Two seats stand in two columns. Three or four stand in one row on a wide card, else in two
- * columns. A narrow card stacks them. */
+ * columns. A narrow card stacks them as compact rows, so two seats and the rest of the card fit the
+ * app's 720 px window. */
 export function seatLayout(count: number, width: number): SeatLayout {
-  if (count <= 1) return { hero: true, columns: 1, cover: width < NARROW_PX ? 76 : 112 };
+  if (count <= 1) return { hero: true, columns: 1, cover: width < NARROW_PX ? 76 : 112, compact: false };
+  if (width < NARROW_PX) return { hero: false, columns: 1, cover: COMPACT_COVER, compact: true };
   const cover = count > 2 ? 60 : 84;
-  if (width < NARROW_PX) return { hero: false, columns: 1, cover };
-  if (count === 2) return { hero: false, columns: 2, cover };
-  return { hero: false, columns: width >= WIDE_PX ? count : 2, cover };
+  if (count === 2) return { hero: false, columns: 2, cover, compact: false };
+  return { hero: false, columns: width >= WIDE_PX ? count : 2, cover, compact: false };
 }
 
 /** Your level sits beside the heading, or on its own row when the card is narrow. */

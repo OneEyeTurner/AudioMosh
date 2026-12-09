@@ -5,26 +5,32 @@ import assert from "node:assert/strict";
 import { MAX_STAGE, freeSeatsText, levelOnOwnRow, seatLayout, seatLevelNote, seatLevelWhy, setByText, stageChip } from "./seats.ts";
 
 test("one seat keeps today's card at any width", () => {
-  assert.deepEqual(seatLayout(1, 1000), { hero: true, columns: 1, cover: 112 });
-  assert.deepEqual(seatLayout(1, 400), { hero: true, columns: 1, cover: 76 });
+  assert.deepEqual(seatLayout(1, 1000), { hero: true, columns: 1, cover: 112, compact: false });
+  assert.deepEqual(seatLayout(1, 400), { hero: true, columns: 1, cover: 76, compact: false });
   assert.equal(seatLayout(0, 1000).hero, true, "an empty stage draws no tile");
 });
 
 test("two seats stand in two columns with an 84 px cover", () => {
-  assert.deepEqual(seatLayout(2, 520), { hero: false, columns: 2, cover: 84 });
-  assert.deepEqual(seatLayout(2, 1200), { hero: false, columns: 2, cover: 84 });
+  assert.deepEqual(seatLayout(2, 520), { hero: false, columns: 2, cover: 84, compact: false });
+  assert.deepEqual(seatLayout(2, 1200), { hero: false, columns: 2, cover: 84, compact: false });
 });
 
 test("three or four seats stand in one row from 860 px, else two by two", () => {
-  assert.deepEqual(seatLayout(3, 860), { hero: false, columns: 3, cover: 60 });
-  assert.deepEqual(seatLayout(4, 860), { hero: false, columns: 4, cover: 60 });
-  assert.deepEqual(seatLayout(4, 859), { hero: false, columns: 2, cover: 60 });
-  assert.deepEqual(seatLayout(3, 520), { hero: false, columns: 2, cover: 60 });
+  assert.deepEqual(seatLayout(3, 860), { hero: false, columns: 3, cover: 60, compact: false });
+  assert.deepEqual(seatLayout(4, 860), { hero: false, columns: 4, cover: 60, compact: false });
+  assert.deepEqual(seatLayout(4, 859), { hero: false, columns: 2, cover: 60, compact: false });
+  assert.deepEqual(seatLayout(3, 520), { hero: false, columns: 2, cover: 60, compact: false });
 });
 
-test("under 520 px the tiles stack", () => {
-  for (const n of [2, 3, 4]) assert.equal(seatLayout(n, 519).columns, 1, `${n} seats`);
-  assert.equal(seatLayout(4, 519).cover, 60);
+test("under 520 px the seats stack as compact rows with a 48 px cover", () => {
+  for (const n of [2, 3, 4]) assert.deepEqual(seatLayout(n, 519), { hero: false, columns: 1, cover: 48, compact: true }, `${n} seats`);
+  assert.deepEqual(seatLayout(2, 446), { hero: false, columns: 1, cover: 48, compact: true }, "the card in the 1100 px window");
+});
+
+test("a compact row is only for a narrow card with two or more seats", () => {
+  assert.equal(seatLayout(1, 300).compact, false, "one seat keeps the hero card");
+  assert.equal(seatLayout(2, 520).compact, false);
+  assert.equal(seatLayout(4, 1200).compact, false);
 });
 
 test("Your level takes its own row under 520 px", () => {
