@@ -716,6 +716,11 @@ pub fn promote(
             return Err(Reject::NotInRoom);
         }
         s.clock = Clock(now_ms);
+        // Away first: no turn below may start on a member who has not reconnected, since this host
+        // does not know yet whose queue its build can play.
+        for (&i, m) in s.members.iter_mut() {
+            m.away_until = (i != me).then_some(away_until);
+        }
         // A 0.4.0 host's round robin has no turns yet: it plays In turn from here on.
         ensure_turns(s);
         if let Some(turns) = &mut s.turns {
@@ -725,9 +730,6 @@ pub fn promote(
             let old = std::mem::replace(&mut s.host, me);
             s.term = s.term.saturating_add(1);
             retire(s, old);
-        }
-        for (&i, m) in s.members.iter_mut() {
-            m.away_until = (i != me).then_some(away_until);
         }
         repair(s);
         Ok(())
@@ -3142,6 +3144,28 @@ mod tests {
             "the vanished host is gone"
         );
         assert_eq!(s.first_seat(), None);
+    }
+
+    #[test]
+    fn a_vanished_hosts_stage_goes_to_nobody_still_away() {
+        for k in [ModeKind::Open, ModeKind::Queue] {
+            let mut s = room(3);
+            publish(&mut s, 0, 1);
+            publish(&mut s, 1, 1);
+            mode(&mut s, k);
+            let mut own = s.clone();
+            promote(&mut s, MemberIdx(2), 0, 1_000).unwrap();
+            assert_eq!(s.first_seat(), None, "{k:?}: m1 has not reconnected");
+            join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
+            assert_eq!(s.first_seat(), Some(key(1, 1)), "{k:?}: back, and on stage");
+            publish(&mut own, 2, 1);
+            promote(&mut own, MemberIdx(2), 0, 1_000).unwrap();
+            assert_eq!(
+                own.first_seat(),
+                Some(key(2, 1)),
+                "{k:?}: the new host's share"
+            );
+        }
     }
 
     #[test]

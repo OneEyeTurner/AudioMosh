@@ -4,6 +4,7 @@ mod common;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use common::stalls::Stalls;
 use common::wavcheck::{self, write_tone};
 use common::*;
 use mosh_core::ids::SourceId;
@@ -735,7 +736,11 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     let me = h.room().me();
     let share = key(me, 0);
     let wav = dir.0.join("fallback.wav");
-    let g = Session::start(guest(&ticket, "guest").await, Output::Wav(wav.clone()))
+    let stalls = Stalls::watch();
+    let room = guest(&ticket, "guest").await;
+    // The WAV's clock starts with the session: each packet lands at the time it arrived, from here.
+    let opened = Instant::now();
+    let g = Session::start(room, Output::Wav(wav.clone()))
         .await
         .unwrap();
     let started = Instant::now();
@@ -760,16 +765,22 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
         "the share holds the stage again"
     );
     let back = started.elapsed();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    stalls.sleep(Duration::from_millis(1500)).await;
     let st = g.room().state().borrow().clone();
     assert_eq!(st.first_seat(), Some(share), "and keeps it");
     assert!(matches!(st.mode, mosh_core::room::Mode::Queue));
     g.close().await;
     h.close().await;
 
-    // Where the track ended and the share came back, read from the file in 100 ms windows. The
-    // file starts when the session does, not at `started`, so a wall-clock time maps onto it only
-    // as well as a slow runner keeps time.
+    // Where the track ended and the share came back, read from the file in 100 ms windows. A
+    // runner that froze this process stretched any silence by as long as it was frozen, which is
+    // not the engine's doing. Each silence discounts the freezes from `LEAD` before it to its end:
+    // the guest's jitter buffer plays on for 200 ms into a freeze, and the owner holds a track's
+    // end 250 ms (`TAIL`) after its last frame.
+    const LEAD: Duration = Duration::from_millis(300);
+    let at = |frame: usize| opened + Duration::from_secs_f64(frame as f64 / wavcheck::RATE);
+    let frozen =
+        |frames: std::ops::Range<usize>| stalls.within(at(frames.start) - LEAD, at(frames.end));
     let w = wavcheck::read(&wav);
     let frames = w.samples.len() / 2;
     let window = (0.1 * wavcheck::RATE) as usize;
@@ -784,10 +795,11 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
     let end = end.expect("the track never played") + 1;
     let heard = (end..windows).find(|&i| loud(i, 660.0));
     let heard = heard.expect("the share never came back after the track");
+    let gap = Duration::from_millis((heard - end) as u64 * 100);
+    let held = frozen(end * window..heard * window);
     assert!(
-        heard - end <= 6,
-        "the share came back {} ms after the track ended (the guest saw it back {back:?} after it started)",
-        (heard - end) * 100
+        gap <= Duration::from_millis(600) + held,
+        "the share came back {gap:?} after the track ended, {held:?} of it with this process frozen (the guest saw it back {back:?} after it started)"
     );
     // From the window after the share is heard again, so no window holds the switch.
     let from = (heard + 1) * window;
@@ -808,10 +820,14 @@ async fn the_room_hears_a_live_share_again_after_the_last_track() {
         "the track played before it: {:.4}",
         before.amplitude_at(440.0)
     );
-    assert!(
-        after.longest_zero_run_ms(0) < 100.0,
-        "the share plays on without a gap"
-    );
+    for run in after.zero_runs(100.0) {
+        let len = Duration::from_secs_f64(run.len() as f64 / wavcheck::RATE);
+        let held = frozen(from + run.start..from + run.end);
+        assert!(
+            len < Duration::from_millis(100) + held,
+            "the share plays on without a gap: {len:?} of silence, {held:?} of it with this process frozen"
+        );
+    }
 }
 
 #[tokio::test]

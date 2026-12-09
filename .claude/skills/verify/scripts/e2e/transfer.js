@@ -36,6 +36,7 @@
       await openIn("crew-button", "member-1");
       const host = [...document.querySelectorAll('[data-testid^="member-"]')].find((m) => m.querySelector(".chip-host"));
       const me = [...document.querySelectorAll('[data-testid^="member-"]')].find((m) => m.querySelector(".chip-you"));
+      const next = document.querySelector('[data-testid^="next-host-"]');
       return "host=" + (host ? bare(host.querySelector(".name bdi")?.textContent) : "none") +
         " me=" + (me ? me.dataset.testid.replace("member-", "") + ":" + bare(me.querySelector(".name bdi")?.textContent) : "none") +
         " share=" + share +
@@ -43,6 +44,7 @@
         " modeChip=" + !!q("mode-chip") +
         " why=" + (q("mode-why") ? JSON.stringify(bare(q("mode-why").textContent)) : "none") +
         " hostMenu=" + !!q("host-menu-1") +
+        " next=" + (next ? next.dataset.testid.replace("next-host-", "") + ":" + JSON.stringify(bare(next.title)) : "none") +
         " stage=" + JSON.stringify(bare(q("stage-owner")?.textContent) || "none");
     };
     await report("BEFORE " + (await seen()));

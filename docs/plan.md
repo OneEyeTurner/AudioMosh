@@ -21,32 +21,61 @@ This plan takes AudioMosh from an empty repository to a room where friends share
 | P11 | `feat(engine): file sources and queue playback` | P6 | `main` after P6 | #13 |
 | P11b | `feat(app): queue local files from the app` | P7, P11 | `main` after P7 and P11 | #17 |
 | P12 | `ci(release): build AppImage, dmg and exe on tags` | P7 | `main` after P7 | #10 |
-| P13 | `feat(queue): effects on queued tracks` | P26 | `main` after P26 | |
-| P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | open |
-| P15 | `feat(app): stage control bar` | P11b | `main` | |
-| P16 | `feat(queue): queue a pasted link` | P15 | `main` after P15 | |
+| P13 | `feat(queue): effects on queued tracks` | P26 | `main` after P26 | #88 |
+| P14 | `feat(app): update in place from GitHub Releases` | P12 | `main` after P12 | #34 |
+| P15 | `feat(app): stage control bar` | P11b | `main` | #33 |
+| P16 | `feat(queue): queue a pasted link` | P15 | `main` after P15 | #43 |
 | P17 | `feat(core): invite gate` | design | `main` | #47 |
-| P18 | `feat(engine): invites with knock and revoke on audiomosh/3` | P17 | `main` after P17 | |
-| P19 | `feat(app): open invite links from Discord` | P18 | `main` after P18 | |
-| P20 | `feat(app): invite panel, knocks and admit` | P19 | `main` after P19 | |
-| P21 | `feat(queue): one-click YouTube support` | P16 | `main` | |
-| P22 | `feat(room): carry what each share plays` | design | `main` | |
-| P23 | `feat(share): read what's playing from the shared player` | P22 | `main` after P22 | |
-| P24 | `feat(app): show what's playing` | P23 | `main` after P23 | |
-| P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | |
-| P26 | `feat(queue): repeat a song` | P21 | `main` | |
-| P27 | `feat(share): show a paused song` | P24 | `main` after P24 | |
-| P28 | `feat(library): save downloads and local files in a personal library`, then `feat(app): the Library panel` | P26 | `main` | |
-| P29 | `feat(queue): pitch and speed apart` | P13 | `main` after P13 | |
-| P30 | `feat(room): let the room press Next, Previous and Play/Pause` | P15, P23 | `main` | |
-| P31 | `feat(app): media keys on the stage bar` | P30 | `main` after P30 | |
-| P32 | `feat(stage): bars that follow the music` | P24 | `main` | |
-| P33 | `feat(update): one app, with Get dev builds in Settings` | P14 | `main` | |
-| P34 | `feat(stage): theme the room from the song on stage` | P32 | `main` after P32 | |
+| P18 | `feat(engine): invites with knock and revoke on audiomosh/3` | P17 | `main` after P17 | #55 |
+| P19 | `feat(app): open invite links from Discord` | P18 | `main` after P18 | #56 |
+| P20 | `feat(app): invite panel, knocks and admit` | P19 | `main` after P19 | #57 |
+| P21 | `feat(queue): one-click YouTube support` | P16 | `main` | #59 |
+| P22 | `feat(room): carry what each share plays` | design | `main` | #60 |
+| P23 | `feat(share): read what's playing from the shared player` | P22 | `main` after P22 | #64 |
+| P24 | `feat(app): show what's playing` | P23 | `main` after P23 | #65 |
+| P25 | `feat(presence): let Discord friends ask to join` | P20 | `main` after P20 | #63 |
+| P26 | `feat(queue): repeat a song` | P21 | `main` | #74 |
+| P27 | `feat(share): show a paused song` | P24 | `main` after P24 | #77 |
+| P28 | `feat(library): save downloads and local files in a personal library`, then `feat(app): the Library panel` | P26 | `main` | #83, #101 |
+| P29 | `feat(queue): pitch and speed apart` | P13 | `main` after P13 | #99 |
+| P30 | `feat(room): let the room press Next, Previous and Play/Pause` | P15, P23 | `main` | #81 |
+| P31 | `feat(app): media keys on the stage bar` | P30 | `main` after P30 | #109 |
+| P32 | `feat(stage): bars that follow the music` | P24 | `main` | #78 |
+| P33 | `feat(update): one app, with Get dev builds in Settings` | P14 | `main` | #98 |
+| P34 | `feat(stage): theme the room from the song on stage` | P32 | `main` after P32 | #110 |
+| P35 | `feat(theme): take the room's look from the album art` | P34 | `main` after P34 | #152 |
+| P36 | `feat(room): make round robin turns follow the song` | P35, #144, #147 | `main` | #154 |
 
 P1, P2 and P3 are independent and run in parallel. P4, P5a and P5b run in parallel: `mosh-audio` does not depend on networking. `p5-audio-base` is P2 plus P3 plus the empty `mosh-audio` crate. P7, P9, P10, P11 and P12 run in parallel. P9 and P10 touch only their own capture modules, and P10 owns input-device capture on macOS and Windows. On 2026-12-05 the owner asked for the finished app first and will refine it from there, so P7 merges after review and CI like the other PRs. The owner named effects (P13) as a later nicety, so P13 waited. On 2026-12-08 the owner asked for a way to loop a song or queue it several times (P26), then for effects on queued tracks (P13).
 
-Status on 2026-12-06: every PR through P12 is merged. Open boxes fall in two groups. P9 and P10 need their ignored live tests run on a Mac and on a Windows PC. P12 needs a tagged release that friends download and run; its manual run on main (Actions run 47657968751) built the AppImage, dmg and exe, and the AppImage opens the lobby on this machine. The rest can run on this machine but have not. P5a's null-sink playback, P6's guarded self-capture test and P7's share of a real app between two app windows play sound into a null sink, so they wait for a run by hand with no Discord screen share live. P11b's file drop needs a person at the window. Known follow-ups include issues #20 to #23, #25 and #26.
+Status on 2026-12-09: every PR through P36 is merged. Open boxes fall in three groups. P9, P10, P14, P31 and the other Result lines that name macOS or Windows wait for the owner on a Mac and for friends on Windows. P12 and P33 wait for a tagged release that friends download and run. The rest could run on this machine but wait for a person: P5a's null-sink playback, P6's guarded self-capture test and P7's share of a real app between two app windows play sound into a null sink, so they wait for a run by hand with no Discord screen share live, and P11b's file drop needs a person at the window. Known follow-ups include issues #111, #112, #129, #130, #132 and #133. Work that came after the plan has no P number; the table below lists it with its design doc.
+
+## Later work
+
+These landed after P36 or beside the plan, each with its own design doc where one exists.
+
+| Feature | Merged as | Design |
+|---|---|---|
+| Stage hand-off: pause or mute the shared app while someone else is on stage | #36, #106, #149 | `docs/design/stage-handoff.md` |
+| Host migration and transfer host | #49, #52, #155 | `docs/design/host-migration.md` |
+| Discord Rich Presence | #41, #50 | `docs/discord.md` |
+| Settings, then Settings in categories | #42, #48, #148 | |
+| Rejoin your room after an update | #62 | |
+| Ask sharers to keep the player at full volume | #95 | |
+| Personal queues | #97, #146 | |
+| One place for each room fact | #107 | `docs/design/room-layout.md` |
+| Favorites | #82, #100, #169 | `docs/design/favorites.md` |
+| Aliens: avatars, talk, cheers, more lines, temperament and feelings | #86, #94, #102, #105, #159, #160 | |
+| On-stage marks for each alien | #157 | `docs/design/proposals/onstage-indicators/` |
+| Alien looks: parts, part colors and saved looks | #158 | |
+| Saucers | #153 | `docs/design/proposals/alien-saucers/` |
+| Lasers at each change to the room | #163 | `docs/design/action-lasers.md` |
+| Song progress and seek | #144, #178 | `docs/design/song-progress.md` |
+| Ready to play: any queue plays from a list under the stage | #147 | |
+| Stage visuals | #150 | `docs/design/stage-visuals.md` |
+| Multi: a stage with up to four seats | #151 | `docs/design/multi-stage.md` |
+| Keep the song on stage | #165 | |
+| Keep a queued download | #156 | |
 
 ## P1: Tauri app and CI
 
@@ -405,9 +434,9 @@ No longer deferred: the owner asked for effects on 2026-12-08.
 
 ## P34: theme the room from the song on stage
 
-- [ ] Depends on: P32 (the stage bars) and P24 (the song's art).
-- [ ] Files: `app/src/lib/{theme.ts,theme.test.ts,bars.ts,bars.test.ts,album.svelte.ts,StageBars.svelte,StageCard.svelte,appearance.ts,appearance.test.ts,css.test-util.ts,levels.ts,levels.test.ts,settings.ts,settings.test.ts,AppearanceSettings.svelte}`, `app/src/{App.svelte,app.css}`, `app/tsconfig.json`, `app/src-tauri/src/settings.rs`, `downgrade/fixtures/settings.json`, `.claude/skills/verify/**` (journeys D and G, `beat.py`, `verify.sh`, `ci.sh`), `ARCHITECTURE.md` (Stage visualizer, App shell, Settings).
-- [ ] Change: the stage card shows a 112 px cover with a soft glow in its two leading colors. A new accent choice, Album art, on by default and saved as its own field, `albumAccent`, so older builds still read `accent`, takes the app's accent from the cover, moving only lightness until every token meets the WCAG AA rules `app.css`'s accents meet, and a very slow haze of the two colors drifts behind the window; the colors fade over 2 s when the song changes, and reduced motion stops the drift. A button on the stage card cycles the bars through four styles (bars, mirror, peaks, wave), saved per device as `stageBars`. Nothing goes on the wire. Five journey G nits: a chart failure never changes `beat.py`'s verdict, `rec_card` clamps its crop to the screen, G's host runs 120 s of a 150 s beat, `beat.js` reads an untransformed bar as idle, and G pastes only into a masked field and says so.
+- [x] Depends on: P32 (the stage bars) and P24 (the song's art).
+- [x] Files: `app/src/lib/{theme.ts,theme.test.ts,bars.ts,bars.test.ts,album.svelte.ts,StageBars.svelte,StageCard.svelte,appearance.ts,appearance.test.ts,css.test-util.ts,levels.ts,levels.test.ts,settings.ts,settings.test.ts,AppearanceSettings.svelte}`, `app/src/{App.svelte,app.css}`, `app/tsconfig.json`, `app/src-tauri/src/settings.rs`, `downgrade/fixtures/settings.json`, `.claude/skills/verify/**` (journeys D and G, `beat.py`, `verify.sh`, `ci.sh`), `ARCHITECTURE.md` (Stage visualizer, App shell, Settings).
+- [x] Change (built in #110; P35 later replaced the glow and haze with its drifting fields): the stage card shows a 112 px cover with a soft glow in its two leading colors. A new accent choice, Album art, on by default and saved as its own field, `albumAccent`, so older builds still read `accent`, takes the app's accent from the cover, moving only lightness until every token meets the WCAG AA rules `app.css`'s accents meet, and a very slow haze of the two colors drifts behind the window; the colors fade over 2 s when the song changes, and reduced motion stops the drift. A button on the stage card cycles the bars through four styles (bars, mirror, peaks, wave), saved per device as `stageBars`. Nothing goes on the wire. Five journey G nits: a chart failure never changes `beat.py`'s verdict, `rec_card` clamps its crop to the screen, G's host runs 120 s of a 150 s beat, `beat.js` reads an untransformed bar as idle, and G pastes only into a masked field and says so.
 - [ ] Result: the owner sees the room change color with the song on Linux and macOS, and a friend on Windows.
 - [x] Unit: the palette of a cover (two hues, one hue, gray, dark, a throwing canvas), `albumTokens` against the AA rules for about 1,500 palettes in both themes, the style cycle, the peak caps and their fall in a silence, the wave's path and the still frames, the grounds `theme.ts` checks against `app.css`'s, the accent group's choice saved as `albumAccent` beside `accent`, and the Rust settings parse `albumAccent` and `stageBars` field by field: Album art is on in a new file and in an older build's file left on violet, and off where that file holds another color.
 - [x] Live: journey D reports each cover's accent and mood and checks they differ and that white on the strong accent is 4.5:1 or better, with a clip across the song change. Journey D also shows Settings with Album art picked. Journey G presses the style button and checks each style drew itself and moved with the beat, and that the peaks caps land on their bars in a rest of the beat, with a clip of each.
