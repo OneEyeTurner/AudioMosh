@@ -1426,8 +1426,8 @@ run_app_shows_marks() {
   kill -INT "$moon" "$old" 2>/dev/null; wait "$moon" "$old" 2>/dev/null
   sleep 0.5
   check "N app exit 0" "$rc" "exit $rc"
-  grep -q '^E2E PICKER first=ring cards=15 checked=partyHat focus=mark-partyHat said=Saved: Party hat\. saved=partyHat described=[1-9][0-9]* errors=0$' "$log"
-  check "N from the checked ring, card by card as the arrow keys go, Party hat is picked, keeps the focus, is said once and saved, and the page throws nothing" $? "$(grep '^E2E PICKER' "$log")"
+  grep -q '^E2E PICKER first=ring cards=15 checked=partyHat focus=mark-partyHat said=Saved: Party hat\. saved=partyHat described=[1-9][0-9]* framed=true dialogScroll=0 errors=0$' "$log"
+  check "N from the checked ring, card by card as the arrow keys go, Party hat is picked, keeps the focus, is said once and saved, only the pane scrolls, and the page throws nothing" $? "$(grep '^E2E PICKER' "$log")"
   # The guests stay on after the app closes, so their last lines name the room without it: show the line that matched.
   grep -q '^marks: .*"ada"=partyHat' "$OUT/n-moon.err"
   check "N mosh join prints the app's mark, partyHat" $? "$(grep -m1 '^marks: .*"ada"=' "$OUT/n-moon.err")"

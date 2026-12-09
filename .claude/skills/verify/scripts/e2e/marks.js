@@ -44,8 +44,13 @@
     for (let i = 0; i < 30 && q("mark-said")?.textContent !== "Saved: Party hat."; i++) await sleep(100);
     const picked = radios.find((r) => r.checked);
     picked.closest("label").scrollIntoView({ block: "center" });
+    const dialog = q("settings");
+    const frame = dialog.getBoundingClientRect();
+    const inFrame = (el) => { const b = el.getBoundingClientRect(); return b.top >= frame.top && b.bottom <= frame.bottom && b.left >= frame.left && b.right <= frame.right; };
+    const framed = [q("settings-close"), document.getElementById("settings-title"), document.getElementById("settings-heading")].every(inFrame);
     await report("PICKER first=" + first.value + " cards=" + radios.length + " checked=" + picked.value + " focus=" + document.activeElement?.dataset.testid +
-      " said=" + q("mark-said")?.textContent + " saved=" + s.stageMark + " described=" + document.getElementById(picked.getAttribute("aria-describedby"))?.textContent.length + " errors=" + thrown());
+      " said=" + q("mark-said")?.textContent + " saved=" + s.stageMark + " described=" + document.getElementById(picked.getAttribute("aria-describedby"))?.textContent.length +
+      " framed=" + framed + " dialogScroll=" + dialog.scrollTop + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots n-picker
     await click("settings-close");
 
