@@ -189,6 +189,7 @@ maker_done() { has_line "$1" ALIENS || has_line "$1" MAKER_FAIL; } # maker_done 
 # line starting with <line> places, or on the log's first such line.
 card_rect() { grep "^E2E ${2:-}" "$1" | grep -o 'card=[0-9]*,[0-9]*,[0-9]*,[0-9]*' | head -n1 | cut -d= -f2; }
 crop_card() { # crop_card <name> <log> [line]: cut a screenshot down to the stage card that card_rect places
+  own "$1" || return 1
   local r; r=$(card_rect "$2" "${3:-}")
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
@@ -412,6 +413,35 @@ pipe() {
   strip "$SECRET/$t.ticket" "$OUT/$1.log" <"$OUT/$1.fifo" & PIDS+=($!)
 }
 
+# Bash shows a function's locals to the functions it calls, so after `run` this reads only $1, $2 and globals.
+journey() {
+  local reason rc=0
+  JOURNEY=$1 JDIR=$JOURNEYS_DIR/$1
+  unset -f run
+  if ! own_file "$1" run.sh; then reason="journeys/$1/run.sh is missing or a link"
+  elif ! own_file "$1" gallery; then reason="journeys/$1/gallery is missing or a link"
+  elif ! own_file "$1" README.md; then reason="journeys/$1/README.md is missing or a link"
+  else
+    reason=$(gallery_lines "$1" 2>&1 >/dev/null | head -n1)
+    if [ -z "$reason" ]; then
+      # shellcheck disable=SC1091 # the journey's own file
+      source "$JDIR/run.sh" 2>"$OUT/$1.load.err"
+      reason=$(head -n1 "$OUT/$1.load.err")
+      reason=${reason//"$JOURNEYS_DIR/"/journeys/}
+      [ -n "$reason" ] || declare -F run >/dev/null || reason="journeys/$1/run.sh defines no run()"
+    fi
+  fi
+  [ -z "$reason" ] || rc=1
+  check "$1 loads from journeys/$1" "$rc" "$reason"
+  [ "$rc" = 0 ] && run
+  rec_stop
+  if [ "$(trap -p EXIT)" != "trap -- 'cleanup' EXIT" ]; then
+    trap cleanup EXIT
+    check "$1 leaves the EXIT trap to verify.sh" 1 "it set its own EXIT trap; verify.sh set cleanup again"
+  fi
+  printf '%s\t%s\n' "$1" "$((FAILS - $2))" >>"$OUT/journeys.tsv"
+}
+
 # run_journeys: runs each folder journey, in the order of the names. A folder that is not a journey's
 # name is one failed check. With no folder it prints nothing. Every function defined so far turns
 # read-only first, so a journey that redefines a helper is caught: bash only writes `<file>: line N:
@@ -419,7 +449,7 @@ pipe() {
 # not load is one failed check and does not run. $OUT/journeys.tsv gets a row of <name> and how many
 # checks it failed, which ci.sh reads.
 run_journeys() {
-  local names bad name reason before rc
+  local names bad name
   names=$(journey_names 2>/dev/null)
   bad=$(journey_names 2>&1 >/dev/null | head -n1)
   [ -z "$bad" ] || check "journey folders are named for a journey" 1 "$bad"
@@ -427,28 +457,7 @@ run_journeys() {
   unset -f run
   # shellcheck disable=SC2046 # function names never hold a blank
   readonly -f $(compgen -A function)
-  for name in $names; do
-    JOURNEY=$name JDIR=$JOURNEYS_DIR/$name before=$FAILS reason=
-    unset -f run
-    if [ ! -f "$JDIR/run.sh" ]; then reason="journeys/$name/run.sh is missing"
-    elif [ ! -f "$JDIR/gallery" ]; then reason="journeys/$name/gallery is missing"
-    elif [ ! -f "$JDIR/README.md" ]; then reason="journeys/$name/README.md is missing"
-    else
-      reason=$(gallery_lines "$name" 2>&1 >/dev/null | head -n1)
-      if [ -z "$reason" ]; then
-        # shellcheck disable=SC1091 # the journey's own file
-        source "$JDIR/run.sh" 2>"$OUT/$name.load.err"
-        reason=$(head -n1 "$OUT/$name.load.err")
-        reason=${reason//"$JOURNEYS_DIR/"/journeys/}
-        [ -n "$reason" ] || declare -F run >/dev/null || reason="journeys/$name/run.sh defines no run()"
-      fi
-    fi
-    rc=0; [ -z "$reason" ] || rc=1
-    check "$name loads from journeys/$name" "$rc" "$reason"
-    [ "$rc" = 0 ] && run
-    rec_stop
-    printf '%s\t%s\n' "$name" "$((FAILS - before))" >>"$OUT/journeys.tsv"
-  done
+  for name in $names; do journey "$name" "$FAILS"; done
   JOURNEY= JDIR=
 }
 

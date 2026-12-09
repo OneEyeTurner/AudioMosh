@@ -10,7 +10,9 @@ journey_names() {
   for d in "$JOURNEYS_DIR"/*/; do
     [ -d "$d" ] || continue
     n=$(basename "$d")
-    if [[ $n =~ ^[a-z][a-z0-9]{1,23}$ ]]; then
+    if [ -L "${d%/}" ]; then
+      echo "journeys/$n: a link, not a folder" >&2; rc=1
+    elif [[ $n =~ ^[a-z][a-z0-9]{1,23}$ ]]; then
       printf '%s\n' "$n"
     else
       echo "journeys/$n: not a journey's name (a letter, then 1 to 23 of a-z and 0-9)" >&2; rc=1
@@ -22,6 +24,8 @@ journey_names() {
 # in_folder <id>: true for a folder journey. Its name has two characters or more, and a lettered
 # journey's id has one.
 in_folder() { [ "${#1}" -gt 1 ]; }
+
+own_file() { [ -f "$JOURNEYS_DIR/$1/$2" ] && [ ! -L "$JOURNEYS_DIR/$1/$2" ]; }
 
 # owns <journey> <name>: true when <name> is a file name the journey may write.
 owns() { [ "$2" = "$1" ] || [[ $2 == "$1"-?* ]]; }
@@ -35,7 +39,7 @@ owns() { [ "$2" = "$1" ] || [[ $2 == "$1"-?* ]]; }
 # A tab in the file reads as a blank.
 gallery_lines() {
   local j=$1 f=$JOURNEYS_DIR/$1/gallery n=0 rc=0 line kind a b rest what= tone=
-  [ -f "$f" ] || { echo "gallery: no such file journeys/$j/gallery" >&2; return 1; }
+  own_file "$j" gallery || { echo "gallery: no such file journeys/$j/gallery" >&2; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1)); line=${line//$'\t'/ }
     [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
