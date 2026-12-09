@@ -745,16 +745,23 @@ pub enum OnAir {
 }
 
 impl OnAir {
-    /// What member `me` sees on stage in `state`, with the songs the room's shares show.
+    /// What member `me` sees on stage in `state`, with the songs the room's shares show: the seat
+    /// `me` holds, or the first seat when it holds none.
     pub fn of(state: &RoomState, me: MemberIdx, shown: &Shown) -> OnAir {
-        let Some(c) = stage_controls(state, me) else {
-            // In Open mode a member's queue holds the stage before its queue task publishes it,
-            // and `stage_controls` sees no stage until then. Its current track is the song from
-            // the start, so taking the stage cues a new song, not an empty stage.
-            let pending = state
-                .stage
-                .filter(|k| k.source == SourceId::QUEUE && state.members.contains_key(&me))
-                .and_then(|k| state.current_track().filter(|e| e.owner == k.member));
+        let seat = state.seat_of(me).or(state.stage.first());
+        let Some(key) = seat
+            .map(|s| s.key)
+            .filter(|_| state.members.contains_key(&me))
+        else {
+            return OnAir::Nothing;
+        };
+        let Some(c) = stage_controls(state, me).into_iter().find(|c| c.key == key) else {
+            // A member's queue holds a seat before its queue task publishes it, and
+            // `stage_controls` sees no seat until then. Its playing track is the song from the
+            // start, so taking the stage cues a new song, not an empty stage.
+            let pending = (key.source == SourceId::QUEUE)
+                .then(|| state.playing_track(key.member))
+                .flatten();
             return pending.map_or(OnAir::Nothing, |e| OnAir::Entry {
                 id: e.id,
                 play: e.played,
@@ -1297,7 +1304,7 @@ mod tests {
             let mut shown = Shown::new();
             let mut steps = vec![OnAir::of(&s, me, &shown)];
             publish(&mut s, 0, 0);
-            let key = s.stage.unwrap();
+            let key = s.first_seat().unwrap();
             steps.push(OnAir::of(&s, me, &shown));
             shown.insert(key, song("one"));
             steps.push(OnAir::of(&s, me, &shown));
@@ -1372,12 +1379,12 @@ mod tests {
             };
             // Open mode puts the queue on stage before its owner's queue task publishes it.
             go(&mut s, 1, Intent::TakeStage(queue));
-            assert_eq!(s.stage, Some(queue));
+            assert_eq!(s.first_seat(), Some(queue));
             steps.push(OnAir::of(&s, me, &shown));
             publish(&mut s, 1, SourceId::QUEUE.0);
             steps.push(OnAir::of(&s, me, &shown));
             for _ in 0..2 {
-                let e = s.current_track().unwrap();
+                let e = s.playing_tracks().next().unwrap();
                 let (id, play) = (e.id, e.played);
                 go(&mut s, 1, Intent::TrackEnded { id, play });
                 steps.push(OnAir::of(&s, me, &shown));
@@ -1390,6 +1397,35 @@ mod tests {
                     Some(Cue::SongChange), // the next track
                     Some(Cue::StageEmpty), // the queue ran out and left the stage free
                 ]
+            );
+        }
+
+        #[test]
+        fn in_multi_a_member_hears_about_its_own_seat_else_the_first() {
+            let mut s = room();
+            let (host, ann) = (MemberIdx(0), MemberIdx(1));
+            let bo = MemberIdx(2);
+            join(&mut s, PeerId([2; 32]), "m2".into(), PeerAddr::default()).unwrap();
+            publish(&mut s, 1, 0);
+            go(&mut s, 0, Intent::SetMode(ModeKind::Multi));
+            publish(&mut s, 2, 0);
+            let key = |m: MemberIdx| StreamKey {
+                member: m,
+                source: SourceId(0),
+            };
+            let mut shown = Shown::new();
+            shown.insert(key(ann), song("Ann's"));
+            shown.insert(key(bo), song("Bo's"));
+            let on_air = |me| match OnAir::of(&s, me, &shown) {
+                OnAir::Live { key, song } => (key.member, song.map(|(t, _)| t)),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(on_air(ann), (ann, Some("Ann's".into())));
+            assert_eq!(on_air(bo), (bo, Some("Bo's".into())), "its own seat");
+            assert_eq!(
+                on_air(host),
+                (ann, Some("Ann's".into())),
+                "no seat: the first"
             );
         }
     }

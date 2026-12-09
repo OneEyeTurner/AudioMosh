@@ -76,16 +76,16 @@ fn run_with(
         mute: true,
     };
     let mut h = Handoff::new(Policy::Pause, support, 0);
-    let (mut acts, mut stages) = (Vec::new(), vec![s.stage]);
+    let (mut acts, mut stages) = (Vec::new(), vec![s.first_seat()]);
     let mut events = events.into_iter().peekable();
     for now in (0..20_000).step_by(50) {
         while let Some((_, f)) = events.next_if(|(at, _)| *at <= now) {
             f(&mut s);
-            if stages.last() != Some(&s.stage) {
-                stages.push(s.stage);
+            if stages.last() != Some(&s.first_seat()) {
+                stages.push(s.first_seat());
             }
         }
-        h.stage(Stage::of(s.stage, SHARE), now);
+        h.stage(Stage::of(&s.stage, SHARE), now);
         while let Step::Act(a) = h.next(now) {
             if a != Action::Check {
                 acts.push((now, a));

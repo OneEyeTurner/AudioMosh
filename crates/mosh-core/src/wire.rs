@@ -63,6 +63,10 @@ pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_LABEL_CHARS: usize = 64;
 pub const MAX_TITLE_CHARS: usize = 128;
 pub const MAX_QUEUE: usize = 200;
+/// Seats on a Multi stage.
+pub const MAX_STAGE: usize = 4;
+/// A seat's level in percent. A seat only turns its stream down.
+pub const MAX_SEAT_LEVEL: u8 = 100;
 /// How many more times a queue entry may be set to play: 10 plays in all.
 pub const MAX_REPEAT: u8 = 9;
 /// Speeds a queued track may play at, in percent.
@@ -260,7 +264,8 @@ impl Message for GuestMsg {
                 | Intent::SetHeir(_)
                 | Intent::SetAvatar(_),
             ) => Version::V20,
-            GuestMsg::Progress(..) => Version::V21,
+            GuestMsg::Intent(Intent::LeaveStage(_) | Intent::SetSeatLevel { .. })
+            | GuestMsg::Progress(..) => Version::V21,
         }
     }
 }
@@ -477,6 +482,7 @@ pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
         Intent::SetMode(ModeKind::RoundRobin { turn_ms }) => check_turn(*turn_ms),
         Intent::SetRepeat { repeat, .. } => check_repeat(*repeat),
         Intent::SetEffects { effects, .. } => check_effects(*effects),
+        Intent::SetSeatLevel { level, .. } => check_seat_level(*level),
         _ => Ok(()),
     }
 }
@@ -489,6 +495,14 @@ fn check_repeat(repeat: Repeat) -> Result<(), WireError> {
     }
 }
 
+fn check_seat_level(level: u8) -> Result<(), WireError> {
+    if level <= MAX_SEAT_LEVEL {
+        Ok(())
+    } else {
+        Err(WireError::Limit("seat level out of range"))
+    }
+}
+
 fn check_effects(effects: Effects) -> Result<(), WireError> {
     if effects.is_valid() {
         Ok(())
@@ -497,7 +511,7 @@ fn check_effects(effects: Effects) -> Result<(), WireError> {
     }
 }
 
-/// Checks every limit, plus that the host, the heir, the stage, the fallback, votes and queue
+/// Checks every limit, plus that the host, the heir, the seats, the fallback, votes and queue
 /// owners point at things that exist, and that only an empty Open stage is free to claim.
 pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
     use crate::room::Mode;
@@ -553,27 +567,51 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
             return Err(WireError::Limit("queue entry without owner"));
         }
     }
-    // In Open mode a member's own queue holds the stage while it has a track, before its owner
-    // publishes the queue source.
-    let queue_turn = |k: StreamKey| {
-        state.mode == Mode::Open && k.source == SourceId::QUEUE && state.has_queued(k.member)
-    };
-    if state
-        .stage
-        .is_some_and(|k| !state.is_published(k) && !queue_turn(k))
-    {
-        return Err(WireError::Limit("stage on unpublished stream"));
-    }
-    if state.claimable && (state.mode != Mode::Open || state.stage.is_some()) {
-        return Err(WireError::Limit(
-            "only an empty Open stage is free to claim",
-        ));
-    }
+    check_seats(state)?;
     if state.fallback.is_some_and(|k| {
         state.mode != Mode::Queue || k.source == SourceId::QUEUE || !state.is_published(k)
     }) {
         return Err(WireError::Limit(
             "fallback is not a live share in Queue mode",
+        ));
+    }
+    Ok(())
+}
+
+/// The seats: at most one outside Multi and [`MAX_STAGE`] in it, one per member, each on a stream
+/// that is published (or a queue with a track in Open and Multi), at full level and set by nobody
+/// outside Multi, never above [`MAX_SEAT_LEVEL`], and set by another member of the room.
+fn check_seats(state: &RoomState) -> Result<(), WireError> {
+    use crate::room::Mode;
+    let multi = state.mode == Mode::Multi;
+    if state.stage.len() > if multi { MAX_STAGE } else { 1 } {
+        return Err(WireError::Limit("too many seats"));
+    }
+    let mut seated = std::collections::BTreeSet::new();
+    for seat in &state.stage {
+        if !seated.insert(seat.key.member) {
+            return Err(WireError::Limit("a member holds two seats"));
+        }
+        let queue_turn = matches!(state.mode, Mode::Open | Mode::Multi)
+            && seat.key.source == SourceId::QUEUE
+            && state.has_queued(seat.key.member);
+        if !state.is_published(seat.key) && !queue_turn {
+            return Err(WireError::Limit("seat on unpublished stream"));
+        }
+        check_seat_level(seat.level)?;
+        if !multi && (seat.level != MAX_SEAT_LEVEL || seat.set_by.is_some()) {
+            return Err(WireError::Limit("seat level set outside Multi"));
+        }
+        if seat
+            .set_by
+            .is_some_and(|h| h == seat.key.member || !state.members.contains_key(&h))
+        {
+            return Err(WireError::Limit("seat level set by a stranger"));
+        }
+    }
+    if state.claimable && (state.mode != Mode::Open || !state.stage.is_empty()) {
+        return Err(WireError::Limit(
+            "only an empty Open stage is free to claim",
         ));
     }
     Ok(())
@@ -719,7 +757,7 @@ pub fn parse_datagram(datagram: &[u8]) -> Result<(AudioHeader, &[u8]), WireError
 mod tests {
     use super::*;
     use crate::ids::PeerId;
-    use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
+    use crate::room::{Member, Mode, QueueEntry, Seat, SourceKind, join};
 
     #[test]
     fn same_name_matches_what_join_calls_taken() {
@@ -764,7 +802,7 @@ mod tests {
         let m = s.members.get_mut(&MemberIdx(1)).unwrap();
         m.sources.insert(SourceId(0), info("music"));
         m.vote = Some(key(1, 0));
-        s.stage = Some(key(1, 0));
+        s.stage = vec![Seat::new(key(1, 0))];
         s.mode = Mode::Elected;
         s.queue.push(QueueEntry {
             id: 4,
@@ -1400,6 +1438,168 @@ mod tests {
         assert_eq!(d.next_msg(), Ok(Some(hello)));
     }
 
+    /// A Multi room of members 0 (the host) and 1, 2, 3, 4 and 5, each sharing source 0, with
+    /// members 1 and 0 on stage. Valid.
+    fn multi_state() -> RoomState {
+        let mut s = sample_state();
+        let member = |name: &str| Member {
+            peer: PeerId([name.len() as u8; 32]),
+            name: name.into(),
+            sources: [(SourceId(0), info("music"))].into(),
+            vote: None,
+            joined: 0,
+            addr: PeerAddr::default(),
+            away_until: None,
+            avatar: Avatar::default(),
+            loves_current: false,
+        };
+        for i in 2..=5 {
+            s.members
+                .insert(MemberIdx(i), member(&"m".repeat(i.into())));
+        }
+        s.members
+            .get_mut(&MemberIdx(0))
+            .unwrap()
+            .sources
+            .insert(SourceId(0), info("mine"));
+        s.mode = Mode::Multi;
+        s.stage = vec![Seat::new(key(1, 0)), Seat::new(key(0, 0))];
+        s.stage[0].level = 40;
+        s.stage[0].set_by = Some(MemberIdx(0));
+        s.stage[1].level = 0;
+        s
+    }
+
+    #[test]
+    fn broken_seats_are_rejected_and_good_ones_pass() {
+        let ok = |s: RoomState| {
+            let msg = HostMsg::State(s);
+            let mut d = FrameDecoder::<HostMsg>::new();
+            d.push(&encode_frame(&msg));
+            assert_eq!(d.next_msg(), Ok(Some(msg)));
+        };
+        let bad = |f: fn(&mut RoomState)| {
+            let mut s = multi_state();
+            f(&mut s);
+            assert!(validate_state(&s).is_err());
+            rejected(&HostMsg::State(s));
+        };
+        ok(multi_state());
+        let mut full = multi_state();
+        full.stage.extend((2..=3).map(|m| Seat::new(key(m, 0))));
+        assert_eq!(full.stage.len(), MAX_STAGE);
+        ok(full);
+        let mut queue = multi_state();
+        let m = queue.members.get_mut(&MemberIdx(2)).unwrap();
+        m.sources.clear();
+        queue.queue = sample_state().queue;
+        queue.queue[0].owner = MemberIdx(2);
+        queue.stage.push(Seat::new(key(2, 255)));
+        ok(queue.clone());
+        queue.queue.clear();
+        assert!(
+            validate_state(&queue).is_err(),
+            "a queue with no track holds no seat"
+        );
+        queue.mode = Mode::Elected;
+        queue.queue = sample_state().queue;
+        queue.queue[0].owner = MemberIdx(2);
+        queue.stage.truncate(1);
+        queue.stage.push(Seat::new(key(2, 255)));
+        assert!(
+            validate_state(&queue).is_err(),
+            "an unpublished queue holds a seat only in Open and Multi"
+        );
+
+        bad(|s| s.stage.extend((2..=4).map(|m| Seat::new(key(m, 0)))));
+        bad(|s| s.stage.push(Seat::new(key(1, 0))));
+        bad(|s| {
+            s.members
+                .get_mut(&MemberIdx(1))
+                .unwrap()
+                .sources
+                .insert(SourceId(1), info("again"));
+            s.stage.push(Seat::new(key(1, 1)));
+        });
+        bad(|s| s.stage.push(Seat::new(key(2, 9))));
+        bad(|s| s.stage[0].level = MAX_SEAT_LEVEL + 1);
+        bad(|s| s.stage[1].set_by = Some(MemberIdx(0)));
+        bad(|s| s.stage[0].set_by = Some(MemberIdx(9)));
+        // Outside Multi: one seat, at full level, set by nobody.
+        bad(|s| s.mode = Mode::Open);
+        bad(|s| {
+            s.mode = Mode::Open;
+            s.stage.truncate(1);
+        });
+        bad(|s| {
+            s.mode = Mode::Elected;
+            s.stage.truncate(1);
+            s.stage[0].set_by = None;
+        });
+        bad(|s| {
+            s.mode = Mode::Open;
+            s.stage.truncate(1);
+            s.stage[0].level = MAX_SEAT_LEVEL;
+            s.stage[0].set_by = Some(MemberIdx(0));
+        });
+        bad(|s| s.claimable = true);
+        let mut open = multi_state();
+        open.mode = Mode::Open;
+        open.stage.truncate(1);
+        open.stage[0] = Seat::new(key(1, 0));
+        ok(open);
+    }
+
+    #[test]
+    fn a_seat_level_over_the_limit_is_rejected_at_the_boundary() {
+        let set = |level| Intent::SetSeatLevel {
+            key: key(1, 0),
+            level,
+        };
+        for level in [0, 50, MAX_SEAT_LEVEL] {
+            assert_eq!(GuestMsg::Intent(set(level)).validate(), Ok(()));
+        }
+        for level in [MAX_SEAT_LEVEL + 1, u8::MAX] {
+            rejected(&GuestMsg::Intent(set(level)));
+        }
+        assert!(matches!(
+            validate_intent(&set(MAX_SEAT_LEVEL + 1)),
+            Err(WireError::Limit(_))
+        ));
+    }
+
+    #[test]
+    fn multi_adds_variants_last_and_the_new_intents_need_v21() {
+        let tag = |m: &GuestMsg| postcard::to_stdvec(m).unwrap()[1];
+        let leave = GuestMsg::Intent(Intent::LeaveStage(key(1, 0)));
+        let level = GuestMsg::Intent(Intent::SetSeatLevel {
+            key: key(1, 0),
+            level: 5,
+        });
+        assert_eq!((tag(&leave), tag(&level)), (13, 14));
+        assert_eq!((leave.since(), level.since()), (Version::V21, Version::V21));
+        assert_eq!(
+            GuestMsg::Intent(Intent::SetAvatar(Avatar::default())).since(),
+            Version::V20
+        );
+        assert_eq!(encode_frame_for(&leave, Version::V20), None);
+        assert_eq!(
+            encode_frame_for(&level, Version::V21),
+            Some(encode_frame(&level))
+        );
+        let mode = |m| postcard::to_stdvec(&m).unwrap()[0];
+        assert_eq!(mode(crate::room::Mode::Queue), 3);
+        assert_eq!(mode(crate::room::Mode::Multi), 4);
+        let kind = |m| postcard::to_stdvec(&m).unwrap()[0];
+        assert_eq!((kind(ModeKind::Queue), kind(ModeKind::Multi)), (3, 4));
+        let reject = |r| postcard::to_stdvec(&r).unwrap()[0];
+        assert_eq!(reject(Reject::NotHosting), 24);
+        assert_eq!(
+            (reject(Reject::StageFull), reject(Reject::NotSeated)),
+            (25, 26)
+        );
+    }
+
     #[test]
     fn over_limit_room_states_are_rejected() {
         let member = |name: &str| Member {
@@ -1445,7 +1645,7 @@ mod tests {
         mutate(|s| s.queue[0].title = "x".repeat(129));
         mutate(|s| s.queue = vec![s.queue[0].clone(); MAX_QUEUE + 1]);
         mutate(|s| s.former = vec![PeerId([7; 32]); MAX_FORMER + 1]);
-        mutate(|s| s.stage = Some(key(5, 5)));
+        mutate(|s| s.stage = vec![Seat::new(key(5, 5))]);
         mutate(|s| s.fallback = Some(key(1, 0)));
         mutate(|s| {
             s.mode = Mode::Queue;
@@ -1458,10 +1658,10 @@ mod tests {
             s.fallback = Some(key(1, 255));
         });
         // A queue holds the stage unpublished only in Open mode, and only with a track.
-        mutate(|s| s.stage = Some(key(0, 255)));
+        mutate(|s| s.stage = vec![Seat::new(key(0, 255))]);
         mutate(|s| {
             s.mode = Mode::Open;
-            s.stage = Some(key(1, 255));
+            s.stage = vec![Seat::new(key(1, 255))];
         });
         mutate(|s| s.claimable = true);
         mutate(|s| {
@@ -1470,7 +1670,7 @@ mod tests {
         });
         mutate(|s| {
             s.mode = Mode::Queue;
-            s.stage = None;
+            s.stage = Vec::new();
             s.claimable = true;
         });
         mutate(|s| s.members.get_mut(&MemberIdx(0)).unwrap().vote = Some(key(5, 5)));
@@ -1513,12 +1713,12 @@ mod tests {
         assert!(validate_state(&s).is_ok(), "a live share in Queue mode");
         let mut s = sample_state();
         s.mode = Mode::Open;
-        s.stage = Some(key(0, 255));
+        s.stage = vec![Seat::new(key(0, 255))];
         assert!(
             validate_state(&s).is_ok(),
             "an Open queue before its source is published"
         );
-        s.stage = None;
+        s.stage = Vec::new();
         s.claimable = true;
         assert!(
             validate_state(&s).is_ok(),
@@ -1617,7 +1817,7 @@ mod tests {
             };
             s.members.insert(MemberIdx(m), member);
         }
-        s.stage = Some(key(0, 200));
+        s.stage = vec![Seat::new(key(0, 200))];
         // No fallback: only Queue mode holds one, and its 3 bytes are less than round robin's.
         s.former = (0..MAX_FORMER as u8)
             .map(|i| PeerId([0xf0 + i; 32]))

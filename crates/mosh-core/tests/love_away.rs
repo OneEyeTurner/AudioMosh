@@ -2,7 +2,8 @@
 //! has no connection), yet it spends the sender's one love for that play.
 
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId};
-use mosh_core::love::{Loves, current_play};
+use mosh_core::love::{Loves, stage_plays};
+use mosh_core::playing::Shown;
 use mosh_core::room::{Intent, ModeKind, RoomState, SourceInfo, SourceKind, apply, away, join};
 
 #[test]
@@ -36,23 +37,23 @@ fn a_love_the_owner_never_heard_can_be_sent_again_once_it_is_back() {
         remote: Default::default(),
     };
     go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info));
-    let now = current_play(&s, None);
-    assert!(now.is_some(), "member 1's track is on stage");
+    let now = stage_plays(&s, &Shown::new());
+    assert_eq!(now.len(), 1, "member 1's track is on stage");
 
     // Member 1's link drops: it is away, and the host removed its connection (HostCmd::Lost), so
     // the HostMsg::Loved that host.rs `love` sends to it finds no sink and goes nowhere.
     away(&mut s, MemberIdx(1), 20_000);
     assert_eq!(
-        s.stage.map(|k| k.member),
+        s.first_seat().map(|k| k.member),
         Some(MemberIdx(1)),
         "still on stage while away"
     );
     let mut loves = Loves::default();
-    let while_away = loves.take(&s, now, MemberIdx(2), now.unwrap());
+    let while_away = loves.take(&s, &now, MemberIdx(2), now[0]);
 
     // Member 1 is back (same peer) with the same track on stage. Member 2 loves it again.
     join(&mut s, PeerId([1; 32]), "m1".into(), PeerAddr::default()).unwrap();
-    let back = loves.take(&s, now, MemberIdx(2), now.unwrap());
+    let back = loves.take(&s, &now, MemberIdx(2), now[0]);
     assert!(
         while_away.is_none() || back.is_some(),
         "the love sent while the owner was away was spent ({while_away:?}), and once the owner \

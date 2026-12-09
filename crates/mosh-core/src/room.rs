@@ -3,9 +3,9 @@
 //! The host owns a [`RoomState`] and changes it only through [`join`], [`leave`], [`apply`],
 //! [`tick`], [`move_host`] and [`promote`]. Each call is atomic (an `Err` leaves the state
 //! untouched), bumps `epoch` by exactly one when the state changed and not at all otherwise, and
-//! ends with [`repair`] so `stage`, `fallback` and every vote point at a published stream or at
-//! nothing. The one exception is a member's own queue on stage in Open mode, which holds while it
-//! has a track, before its owner publishes the queue source.
+//! ends with [`repair`] so every seat in `stage`, `fallback` and every vote point at a published
+//! stream or at nothing. The one exception is a member's own queue on stage in Open or Multi mode,
+//! which holds while it has a track, before its owner publishes the queue source.
 //!
 //! The state names its host. A host change keeps every member's index and raises `term`.
 
@@ -19,8 +19,8 @@ use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::remote::Remote;
 use crate::wire::{
     MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_PITCH, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
-    MAX_SOURCES_PER_MEMBER, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS, SPEEDS, name_key, text_ok,
-    valid_label, valid_name,
+    MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, MAX_STAGE, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS,
+    SPEEDS, name_key, text_ok, valid_label, valid_name,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +105,8 @@ pub enum Mode {
         next_at_ms: u64,
     },
     Queue,
+    /// Up to [`MAX_STAGE`] members are on stage at once, one seat each.
+    Multi,
 }
 
 /// The mode a member asks for. `SetMode` turns it into a [`Mode`].
@@ -114,6 +116,7 @@ pub enum ModeKind {
     Elected,
     RoundRobin { turn_ms: u64 },
     Queue,
+    Multi,
 }
 
 /// Whether a queue entry plays again after the play that is on, or comes next.
@@ -202,6 +205,29 @@ pub struct QueueEntry {
     pub effects: Effects,
 }
 
+/// One stream on stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seat {
+    pub key: StreamKey,
+    /// The share of the stream's own volume everyone hears, in percent, 0 to
+    /// [`MAX_SEAT_LEVEL`]. Always [`MAX_SEAT_LEVEL`] outside Multi.
+    pub level: u8,
+    /// The host, when the host set `level` on another member's seat. `None` when the seat's own
+    /// member set it last, or nobody did. Always `None` outside Multi.
+    pub set_by: Option<MemberIdx>,
+}
+
+impl Seat {
+    /// A seat at full level that nobody has set.
+    pub fn new(key: StreamKey) -> Seat {
+        Seat {
+            key,
+            level: MAX_SEAT_LEVEL,
+            set_by: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RoomState {
     /// Which room this is. A new room's host draws it; a host change keeps it.
@@ -216,8 +242,10 @@ pub struct RoomState {
     pub heir: Option<MemberIdx>,
     pub members: BTreeMap<MemberIdx, Member>,
     pub mode: Mode,
-    /// The stream everyone hears by default.
-    pub stage: Option<StreamKey>,
+    /// The streams on stage, in the order they took their seats: at most one outside Multi, at
+    /// most [`MAX_STAGE`] in Multi, one per member. Everyone hears them by default. The first seat
+    /// colors the room and keeps the stage when the host leaves Multi.
+    pub stage: Vec<Seat>,
     /// In Queue mode, the live share that gets the stage when the queue runs out: the last live
     /// share that held the stage, while it stays published. `None` once it unpublishes, until an
     /// empty queue picks another, and always `None` outside Queue mode. Always a published
@@ -225,7 +253,7 @@ pub struct RoomState {
     pub fallback: Option<StreamKey>,
     /// In Open mode, the stage was left empty when the queue on it ran out, for anyone to claim: a
     /// share that is already live does not fill it on its own. Taking the stage, or starting a new
-    /// share, ends it. Always `false` outside Open mode and while anything holds the stage.
+    /// share, ends it. Always `false` outside Open mode and while any seat is taken.
     pub claimable: bool,
     pub queue: Vec<QueueEntry>,
     pub next_queue_id: u32,
@@ -244,19 +272,60 @@ impl RoomState {
             .is_some_and(|m| m.sources.contains_key(&key.source))
     }
 
-    /// The queue entry that plays now, or as soon as its owner publishes the queue source. In
-    /// Queue mode it is the head of the room's queue. In Open mode each member's queue is their
-    /// own: while a member's queue holds the stage, it is that member's first entry. Elsewhere
-    /// nothing plays.
-    pub fn current_track(&self) -> Option<&QueueEntry> {
+    /// The stream on the first seat, which colors the room.
+    pub fn first_seat(&self) -> Option<StreamKey> {
+        self.stage.first().map(|s| s.key)
+    }
+
+    pub fn seat(&self, key: StreamKey) -> Option<&Seat> {
+        self.stage.iter().find(|s| s.key == key)
+    }
+
+    pub fn on_stage(&self, key: StreamKey) -> bool {
+        self.seat(key).is_some()
+    }
+
+    /// The seat `member` holds, if any. A member holds at most one.
+    pub fn seat_of(&self, member: MemberIdx) -> Option<&Seat> {
+        self.stage.iter().find(|s| s.key.member == member)
+    }
+
+    /// Whether a stream may hold a seat: a published stream, or a member's own queue while it has
+    /// a track, before its owner publishes the queue source (publishing follows the seat).
+    fn can_seat(&self, key: StreamKey) -> bool {
+        if key.source == SourceId::QUEUE {
+            self.has_queued(key.member)
+        } else {
+            self.is_published(key)
+        }
+    }
+
+    /// The queue entry that plays now for `owner`, or as soon as `owner` publishes the queue
+    /// source. In Queue mode it is the head of the room's queue, if `owner` owns it. In Open and
+    /// Multi each member's queue is their own: while `owner`'s queue holds a seat, it is `owner`'s
+    /// first entry. Elsewhere nothing plays.
+    pub fn playing_track(&self, owner: MemberIdx) -> Option<&QueueEntry> {
         match self.mode {
-            Mode::Queue => self.queue.first(),
-            Mode::Open => {
-                let k = self.stage.filter(|k| k.source == SourceId::QUEUE)?;
-                self.queue.iter().find(|e| e.owner == k.member)
+            Mode::Queue => self.queue.first().filter(|e| e.owner == owner),
+            Mode::Open | Mode::Multi => {
+                self.seat_of(owner)
+                    .filter(|s| s.key.source == SourceId::QUEUE)?;
+                self.queue.iter().find(|e| e.owner == owner)
             }
             Mode::Elected | Mode::RoundRobin { .. } => None,
         }
+    }
+
+    /// Every entry that plays now: at most one outside Multi, one per seated queue in Multi.
+    pub fn playing_tracks(&self) -> impl Iterator<Item = &QueueEntry> {
+        let head = self.queue.first().filter(|_| self.mode == Mode::Queue);
+        let seated = matches!(self.mode, Mode::Open | Mode::Multi);
+        head.into_iter().chain(
+            self.stage
+                .iter()
+                .filter(move |_| seated)
+                .filter_map(|s| self.playing_track(s.key.member)),
+        )
     }
 
     /// Whether `who` has a track in the queue.
@@ -298,6 +367,14 @@ pub enum Intent {
     SetHeir(Option<MemberIdx>),
     /// The sender's new alien. The host paces these (see [`crate::avatar::Pace`]).
     SetAvatar(Avatar),
+    /// Multi only: the stream's member or the host takes its seat off stage.
+    LeaveStage(StreamKey),
+    /// Multi only: the stream's member or the host sets its seat's level, in percent. A level
+    /// over [`MAX_SEAT_LEVEL`] is cut to it.
+    SetSeatLevel {
+        key: StreamKey,
+        level: u8,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -328,7 +405,7 @@ pub enum Reject {
     UnknownQueueEntry(u32),
     #[error("another member already uses that name")]
     NameTaken,
-    #[error("only its owner or the host may change a queue entry")]
+    #[error("only its owner or the host may change that")]
     NotYours,
     #[error("a queued track can play 2 to 10 times, or loop")]
     BadRepeat,
@@ -355,6 +432,10 @@ pub enum Reject {
     /// A member that lost its host and is looking for the room, and will not host for this dial.
     #[error("that member is not hosting")]
     NotHosting,
+    #[error("the stage is full")]
+    StageFull,
+    #[error("that stream has no seat on stage")]
+    NotSeated,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -568,10 +649,22 @@ pub fn apply(
                 member.sources.insert(id, info);
                 // The first share started on a stage left free claims it.
                 if new && s.claimable && id != SourceId::QUEUE {
-                    s.stage = Some(StreamKey {
+                    s.stage = vec![Seat::new(StreamKey {
                         member: from,
                         source: id,
-                    });
+                    })];
+                }
+                // In Multi a new share takes a free seat when its member holds none.
+                if new
+                    && s.mode == Mode::Multi
+                    && id != SourceId::QUEUE
+                    && s.stage.len() < MAX_STAGE
+                    && s.seat_of(from).is_none()
+                {
+                    s.stage.push(Seat::new(StreamKey {
+                        member: from,
+                        source: id,
+                    }));
                 }
             }
             Intent::Unpublish(id) => {
@@ -591,6 +684,7 @@ pub fn apply(
                     ModeKind::Open => Mode::Open,
                     ModeKind::Elected => Mode::Elected,
                     ModeKind::Queue => Mode::Queue,
+                    ModeKind::Multi => Mode::Multi,
                     ModeKind::RoundRobin { turn_ms } => {
                         if !(MIN_TURN_MS..=MAX_TURN_MS).contains(&turn_ms) {
                             return Err(Reject::BadTurn);
@@ -603,8 +697,12 @@ pub fn apply(
                 };
             }
             Intent::TakeStage(key) => {
-                if s.mode != Mode::Open {
-                    return Err(Reject::WrongMode);
+                match s.mode {
+                    Mode::Open => {}
+                    // Everyone joins Multi with their own audio.
+                    Mode::Multi if key.member != from => return Err(Reject::WrongMode),
+                    Mode::Multi => {}
+                    _ => return Err(Reject::WrongMode),
                 }
                 // A member puts only their own queue on stage, and it may hold the stage before
                 // its owner publishes the queue source: publishing follows the stage.
@@ -618,7 +716,27 @@ pub fn apply(
                 } else if !s.is_published(key) {
                     return Err(Reject::UnknownStream(key));
                 }
-                s.stage = Some(key);
+                if s.mode == Mode::Open {
+                    s.stage = vec![Seat::new(key)];
+                } else if let Some(seat) = s.stage.iter_mut().find(|t| t.key.member == from) {
+                    // A swap keeps the seat, its place and its level.
+                    seat.key = key;
+                } else if s.stage.len() < MAX_STAGE {
+                    s.stage.push(Seat::new(key));
+                } else {
+                    return Err(Reject::StageFull);
+                }
+            }
+            Intent::LeaveStage(key) => {
+                seat_may_change(s, from, key)?;
+                s.stage.retain(|t| t.key != key);
+            }
+            Intent::SetSeatLevel { key, level } => {
+                seat_may_change(s, from, key)?;
+                if let Some(seat) = s.stage.iter_mut().find(|t| t.key == key) {
+                    seat.level = level.min(MAX_SEAT_LEVEL);
+                    seat.set_by = (from != key.member).then_some(from);
+                }
             }
             Intent::Vote(target) => {
                 if let Some(key) = target.filter(|k| !s.is_published(*k)) {
@@ -657,19 +775,19 @@ pub fn apply(
             // A Skip that crossed a TrackEnded or another Skip names a gone head, so it is a no-op.
             Intent::Skip(id) => {
                 // In Elected and RoundRobin nothing plays, so the head is only the next entry
-                // waiting. In Open a member's queue plays while it holds the stage.
-                if !matches!(s.mode, Mode::Queue | Mode::Open) {
+                // waiting. In Open and Multi a member's queue plays while it holds a seat.
+                if !matches!(s.mode, Mode::Queue | Mode::Open | Mode::Multi) {
                     return Err(Reject::WrongMode);
                 }
-                if s.current_track().is_some_and(|e| e.id == id) {
+                if s.playing_tracks().any(|e| e.id == id) {
                     s.queue.retain(|e| e.id != id);
                 }
             }
             // Stale ends arrive after skips, and a resent end after its entry played again, so
-            // anything but the owner's own current track at the play it names is a no-op.
+            // anything but the owner's own playing track at the play it names is a no-op.
             Intent::TrackEnded { id, play } => {
-                if s.current_track()
-                    .is_some_and(|e| e.id == id && e.owner == from && e.played == play)
+                if s.playing_track(from)
+                    .is_some_and(|e| e.id == id && e.played == play)
                     && let Some(at) = s.queue.iter().position(|e| e.id == id)
                 {
                     let mut ended = s.queue.remove(at);
@@ -718,6 +836,21 @@ pub fn apply(
         repair(s);
         Ok(())
     })
+}
+
+/// Whether `from` may take the seat of `key` off stage or set its level: Multi only, the stream
+/// must hold a seat, and only its member or the host may.
+fn seat_may_change(s: &RoomState, from: MemberIdx, key: StreamKey) -> Result<(), Reject> {
+    if s.mode != Mode::Multi {
+        return Err(Reject::WrongMode);
+    }
+    if !s.on_stage(key) {
+        return Err(Reject::NotSeated);
+    }
+    if from != key.member && from != s.host {
+        return Err(Reject::NotYours);
+    }
+    Ok(())
 }
 
 /// Whether `who` may queue one more entry: the queue has room, and `who` holds fewer entries than
@@ -810,7 +943,10 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
         } = s.mode
             && now_ms >= next_at_ms
         {
-            s.stage = rr_next(s, s.stage.map(|k| k.member));
+            s.stage = rr_next(s, s.first_seat().map(|k| k.member))
+                .map(Seat::new)
+                .into_iter()
+                .collect();
             s.mode = Mode::RoundRobin {
                 turn_ms,
                 next_at_ms: now_ms.saturating_add(turn_ms),
@@ -831,8 +967,9 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
 /// votes keeps a still-published stage. RoundRobin keeps a published non-queue stage, else picks
 /// the next publisher. Queue follows the head's queue source, and with an empty queue a live share
-/// holds the stage ([`queue_stage`]). Only Queue keeps a `fallback`. An heir who left, or who
-/// became the host, is cleared.
+/// holds the stage ([`queue_stage`]). Multi drops the seats whose stream is gone, keeps the order
+/// and fills none. Only Queue keeps a `fallback`. An heir who left, or who became the host, is
+/// cleared. Outside Multi at most the first seat stays, at full level.
 fn repair(s: &mut RoomState) {
     if s.heir
         .is_some_and(|h| h == s.host || !s.members.contains_key(&h))
@@ -851,11 +988,20 @@ fn repair(s: &mut RoomState) {
         }
     }
 
-    let pivot = s.stage.map(|k| k.member);
-    let current = s.stage.filter(|k| s.is_published(*k));
+    if s.mode == Mode::Multi {
+        keep_seats(s);
+        s.claimable = false;
+        s.fallback = None;
+        return;
+    }
+    // Outside Multi only the first seat counts, so a switch out of Multi keeps it and drops the
+    // rest. Each mode then picks the one stream that holds the stage, at full level.
+    let first = s.first_seat();
+    let pivot = first.map(|k| k.member);
+    let current = first.filter(|k| s.is_published(*k));
     let (stage, fallback) = match s.mode {
         Mode::Open => {
-            let (stage, claimable) = open_stage(s);
+            let (stage, claimable) = open_stage(s, first);
             s.claimable = claimable;
             (stage, None)
         }
@@ -867,29 +1013,34 @@ fn repair(s: &mut RoomState) {
             None,
         ),
         Mode::Queue => queue_stage(s, current),
+        Mode::Multi => unreachable!("Multi returned above"),
     };
     if s.mode != Mode::Open {
         s.claimable = false;
     }
-    s.stage = stage;
+    s.stage = stage.map(Seat::new).into_iter().collect();
     s.fallback = fallback;
+}
+
+/// Multi's repair: the seats whose stream is gone drop, the rest keep their order and levels, and
+/// no seat fills. A level the host set stays its own once the host is gone.
+fn keep_seats(s: &mut RoomState) {
+    let mut seats = std::mem::take(&mut s.stage);
+    seats.retain(|t| s.can_seat(t.key));
+    for t in &mut seats {
+        t.set_by = t.set_by.filter(|h| s.members.contains_key(h));
+    }
+    s.stage = seats;
 }
 
 /// Open mode's stage and whether it is free to claim. A live share holds the stage while it is
 /// published, and a member's own queue while it has a track. When a queue on stage runs out, the
 /// stage stays empty for anyone to claim, and so does a claimable one: only `TakeStage` or a new
 /// share fills it. Any other empty stage goes to the lowest live share, as it always has.
-fn open_stage(s: &RoomState) -> (Option<StreamKey>, bool) {
-    let holds = |k: &StreamKey| {
-        if k.source == SourceId::QUEUE {
-            s.has_queued(k.member)
-        } else {
-            s.is_published(*k)
-        }
-    };
-    match s.stage.filter(holds) {
+fn open_stage(s: &RoomState, first: Option<StreamKey>) -> (Option<StreamKey>, bool) {
+    match first.filter(|k| s.can_seat(*k)) {
         Some(k) => (Some(k), false),
-        None if s.claimable || s.stage.is_some_and(|k| k.source == SourceId::QUEUE) => (None, true),
+        None if s.claimable || first.is_some_and(|k| k.source == SourceId::QUEUE) => (None, true),
         None => (rr_next(s, None), false),
     }
 }
@@ -1290,7 +1441,7 @@ mod tests {
         leave(&mut s, MemberIdx(1));
         assert!(!s.members.contains_key(&MemberIdx(1)));
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(2, 0)),
             "Open moves to the remaining stream"
         );
@@ -1355,7 +1506,7 @@ mod tests {
         go(&mut s, 0, Intent::TakeStage(key(0, 0))).unwrap();
         go(&mut s, 1, Intent::Vote(Some(key(0, 0)))).unwrap();
         go(&mut s, 0, Intent::Unpublish(SourceId(0))).unwrap();
-        assert_eq!(s.stage, None);
+        assert_eq!(s.first_seat(), None);
         assert_eq!(s.members[&MemberIdx(1)].vote, None);
     }
 
@@ -1407,7 +1558,7 @@ mod tests {
             Err(Reject::UnknownStream(key(1, 5)))
         );
         go(&mut s, 0, Intent::TakeStage(key(1, 0))).unwrap();
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         for k in [ModeKind::Elected, rr(), ModeKind::Queue] {
             mode(&mut s, k);
             assert_eq!(
@@ -1424,7 +1575,7 @@ mod tests {
             publish(&mut s, 0, 0);
             publish(&mut s, 1, 0);
             mode(&mut s, k);
-            let stage_before = s.stage;
+            let stage_before = s.first_seat();
             assert_eq!(
                 go(&mut s, 0, Intent::Vote(Some(key(1, 4)))),
                 Err(Reject::UnknownStream(key(1, 4)))
@@ -1432,9 +1583,9 @@ mod tests {
             go(&mut s, 0, Intent::Vote(Some(key(1, 0)))).unwrap();
             assert_eq!(s.members[&MemberIdx(0)].vote, Some(key(1, 0)), "{k:?}");
             if k == ModeKind::Elected {
-                assert_eq!(s.stage, Some(key(1, 0)));
+                assert_eq!(s.first_seat(), Some(key(1, 0)));
             } else {
-                assert_eq!(s.stage, stage_before, "{k:?}");
+                assert_eq!(s.first_seat(), stage_before, "{k:?}");
             }
             go(&mut s, 0, Intent::Vote(None)).unwrap();
             assert_eq!(s.members[&MemberIdx(0)].vote, None);
@@ -1448,40 +1599,48 @@ mod tests {
         publish(&mut s, 0, 0);
         publish(&mut s, 1, 0);
         publish(&mut s, 2, 0);
-        assert_eq!(s.stage, None, "no votes and nothing current");
+        assert_eq!(s.first_seat(), None, "no votes and nothing current");
         go(&mut s, 0, Intent::Vote(Some(key(1, 0)))).unwrap();
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         go(&mut s, 1, Intent::Vote(Some(key(2, 0)))).unwrap();
-        assert_eq!(s.stage, Some(key(1, 0)), "tie keeps the current stage");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "tie keeps the current stage"
+        );
         go(&mut s, 3, Intent::Vote(Some(key(2, 0)))).unwrap();
-        assert_eq!(s.stage, Some(key(2, 0)), "plurality wins");
+        assert_eq!(s.first_seat(), Some(key(2, 0)), "plurality wins");
         go(&mut s, 1, Intent::Vote(None)).unwrap();
         go(&mut s, 3, Intent::Vote(None)).unwrap();
         go(&mut s, 0, Intent::Vote(None)).unwrap();
-        assert_eq!(s.stage, Some(key(1, 0)), "no votes keeps a valid stage");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "no votes keeps a valid stage"
+        );
         go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
-        assert_eq!(s.stage, None, "no votes and invalid stage");
+        assert_eq!(s.first_seat(), None, "no votes and invalid stage");
     }
 
     #[test]
     fn open_stage_moves_to_lowest_published_stream_when_empty_or_stale() {
         let mut s = room(3);
-        assert_eq!(s.stage, None);
+        assert_eq!(s.first_seat(), None);
         publish(&mut s, 2, 4);
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(2, 4)),
             "first publisher takes the empty stage"
         );
         publish(&mut s, 1, 7);
         publish(&mut s, 1, 5);
-        assert_eq!(s.stage, Some(key(2, 4)), "a published stage is kept");
+        assert_eq!(s.first_seat(), Some(key(2, 4)), "a published stage is kept");
         go(&mut s, 2, Intent::Unpublish(SourceId(4))).unwrap();
-        assert_eq!(s.stage, Some(key(1, 5)), "lowest remaining stream");
+        assert_eq!(s.first_seat(), Some(key(1, 5)), "lowest remaining stream");
         leave(&mut s, MemberIdx(1));
-        assert_eq!(s.stage, None);
+        assert_eq!(s.first_seat(), None);
         publish(&mut s, 0, SourceId::QUEUE.0);
-        assert_eq!(s.stage, None, "queue sources never take the stage");
+        assert_eq!(s.first_seat(), None, "queue sources never take the stage");
     }
 
     /// Member `m`'s own queue on stage.
@@ -1507,21 +1666,21 @@ mod tests {
         );
         go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(queue_of(1)),
             "before the queue source is published"
         );
-        assert_eq!(s.current_track().map(|e| e.id), Some(a));
+        assert_eq!(s.playing_tracks().next().map(|e| e.id), Some(a));
         publish(&mut s, 1, 255);
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         go(&mut s, 0, Intent::TakeStage(key(0, 0))).unwrap();
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(0, 0)),
             "anyone can still take the stage from a queue"
         );
         assert_eq!(
-            s.current_track(),
+            s.playing_tracks().next(),
             None,
             "off stage, a personal queue does not play"
         );
@@ -1538,7 +1697,7 @@ mod tests {
         assert_eq!(ids(&s), [a, b, c]);
         go(&mut s, 2, Intent::TakeStage(queue_of(2))).unwrap();
         assert_eq!(
-            s.current_track().map(|e| e.id),
+            s.playing_tracks().next().map(|e| e.id),
             Some(b),
             "not the room's head"
         );
@@ -1549,8 +1708,8 @@ mod tests {
         assert_eq!(ids(&s), [a, c]);
         go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
         go(&mut s, 1, ended(a, 0)).unwrap();
-        assert_eq!(s.stage, Some(queue_of(1)));
-        assert_eq!(s.current_track().map(|e| e.id), Some(c));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
+        assert_eq!(s.playing_tracks().next().map(|e| e.id), Some(c));
     }
 
     #[test]
@@ -1561,7 +1720,7 @@ mod tests {
         go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
         publish(&mut s, 1, 255);
         go(&mut s, 1, ended(a, 0)).unwrap();
-        assert_eq!(s.stage, None, "its owner is taken off stage");
+        assert_eq!(s.first_seat(), None, "its owner is taken off stage");
         assert!(s.claimable);
         tick(&mut s, 1_000);
         go(&mut s, 1, Intent::Unpublish(SourceId::QUEUE)).unwrap();
@@ -1573,12 +1732,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            s.stage, None,
+            s.first_seat(),
+            None,
             "a share that was already live does not fill it"
         );
         publish(&mut s, 2, 1);
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(2, 1)),
             "the first share started claims it"
         );
@@ -1592,7 +1752,7 @@ mod tests {
         assert!(s.claimable);
         go(&mut s, 0, Intent::TakeStage(key(0, 0))).unwrap();
         assert_eq!(
-            (s.stage, s.claimable),
+            (s.first_seat(), s.claimable),
             (Some(key(0, 0)), false),
             "taking the stage claims it"
         );
@@ -1606,13 +1766,13 @@ mod tests {
         go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
         for play in 0..3 {
             go(&mut s, 1, ended(a, play)).unwrap();
-            assert_eq!(s.stage, Some(queue_of(1)));
-            let now = s.current_track().map(|e| (e.id, e.played));
+            assert_eq!(s.first_seat(), Some(queue_of(1)));
+            let now = s.playing_tracks().next().map(|e| (e.id, e.played));
             assert_eq!(now, Some((a, play + 1)));
         }
         set_repeat(&mut s, 1, a, Repeat::Off).unwrap();
         go(&mut s, 1, ended(a, 3)).unwrap();
-        assert_eq!((s.stage, s.claimable), (None, true));
+        assert_eq!((s.first_seat(), s.claimable), (None, true));
     }
 
     #[test]
@@ -1627,7 +1787,7 @@ mod tests {
                 "skipped" => go(&mut s, 2, Intent::Skip(a)).unwrap(),
                 _ => leave(&mut s, MemberIdx(1)),
             }
-            assert_eq!((s.stage, s.claimable), (None, true), "{how}");
+            assert_eq!((s.first_seat(), s.claimable), (None, true), "{how}");
         }
     }
 
@@ -1652,14 +1812,14 @@ mod tests {
         mode(&mut s, ModeKind::Queue);
         let a = enqueue(&mut s, 1, "a");
         publish(&mut s, 1, 255);
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         mode(&mut s, ModeKind::Open);
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(queue_of(1)),
             "its owner plays on from their own queue"
         );
-        assert_eq!(s.current_track().map(|e| e.id), Some(a));
+        assert_eq!(s.playing_tracks().next().map(|e| e.id), Some(a));
         go(&mut s, 1, ended(a, 0)).unwrap();
         assert!(s.claimable);
         mode(&mut s, ModeKind::Elected);
@@ -1677,11 +1837,19 @@ mod tests {
         for (voter, target) in [(0, x), (1, x), (2, x), (3, y), (4, z)] {
             go(&mut s, voter, Intent::Vote(Some(target))).unwrap();
         }
-        assert_eq!(s.stage, Some(x));
+        assert_eq!(s.first_seat(), Some(x));
         go(&mut s, 1, Intent::Vote(Some(y))).unwrap();
-        assert_eq!(s.stage, Some(x), "x=2 y=2: x is a tied leader and stays");
+        assert_eq!(
+            s.first_seat(),
+            Some(x),
+            "x=2 y=2: x is a tied leader and stays"
+        );
         go(&mut s, 2, Intent::Vote(Some(z))).unwrap();
-        assert_eq!(s.stage, Some(y), "x=1 y=2 z=2: x lost, lowest leader wins");
+        assert_eq!(
+            s.first_seat(),
+            Some(y),
+            "x=1 y=2 z=2: x lost, lowest leader wins"
+        );
     }
 
     #[test]
@@ -1690,7 +1858,7 @@ mod tests {
         publish(&mut s, 1, 0);
         go(&mut s, 0, Intent::TakeStage(key(1, 0))).unwrap();
         mode(&mut s, ModeKind::Elected);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
     }
 
     #[test]
@@ -1701,12 +1869,16 @@ mod tests {
         publish(&mut s, 1, 255); // queue source only: never on the rotation
         publish(&mut s, 3, 1);
         apply(&mut s, MemberIdx(0), Intent::SetMode(rr()), 1_000).unwrap();
-        assert_eq!(s.stage, Some(key(0, 7)), "the open stage is kept on switch");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(0, 7)),
+            "the open stage is kept on switch"
+        );
         let epoch = s.epoch;
         assert!(!tick(&mut s, 10_999));
         assert_eq!(s.epoch, epoch);
         assert!(tick(&mut s, 11_000));
-        assert_eq!(s.stage, Some(key(3, 1)));
+        assert_eq!(s.first_seat(), Some(key(3, 1)));
         assert_eq!(
             s.mode,
             Mode::RoundRobin {
@@ -1715,7 +1887,7 @@ mod tests {
             }
         );
         assert!(tick(&mut s, 25_000));
-        assert_eq!(s.stage, Some(key(0, 3)), "wraps");
+        assert_eq!(s.first_seat(), Some(key(0, 3)), "wraps");
         assert_eq!(
             s.mode,
             Mode::RoundRobin {
@@ -1732,16 +1904,16 @@ mod tests {
         publish(&mut s, 1, 0);
         publish(&mut s, 2, 0);
         mode(&mut s, rr());
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         leave(&mut s, MemberIdx(1));
-        assert_eq!(s.stage, Some(key(2, 0)));
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
         leave(&mut s, MemberIdx(2));
-        assert_eq!(s.stage, None);
+        assert_eq!(s.first_seat(), None);
         assert!(
             tick(&mut s, 100_000),
             "deadline moves even with no one to rotate to"
         );
-        assert_eq!(s.stage, None);
+        assert_eq!(s.first_seat(), None);
         assert!(!tick(&mut room(1), 1_000_000), "other modes ignore tick");
     }
 
@@ -1770,11 +1942,12 @@ mod tests {
         assert_eq!((a, b, c), (0, 1, 2));
         assert_eq!(s.queue[0].owner, MemberIdx(1));
         assert_eq!(
-            s.stage, None,
+            s.first_seat(),
+            None,
             "head owner has not published the queue source"
         );
         publish(&mut s, 1, 255);
-        assert_eq!(s.stage, Some(key(1, 255)));
+        assert_eq!(s.first_seat(), Some(key(1, 255)));
 
         // stale or foreign TrackEnded: Ok, no change, no epoch bump
         let before = s.clone();
@@ -1786,12 +1959,12 @@ mod tests {
 
         go(&mut s, 1, ended(a, 0)).unwrap();
         assert_eq!(s.queue.iter().map(|e| e.id).collect::<Vec<_>>(), [b, c]);
-        assert_eq!(s.stage, None, "new head's owner has no queue source");
+        assert_eq!(s.first_seat(), None, "new head's owner has no queue source");
         go(&mut s, 0, Intent::RemoveQueued(b)).unwrap();
-        assert_eq!(s.stage, Some(key(1, 255)));
+        assert_eq!(s.first_seat(), Some(key(1, 255)));
         go(&mut s, 0, Intent::Skip(c)).unwrap();
         assert!(s.queue.is_empty());
-        assert_eq!(s.stage, None);
+        assert_eq!(s.first_seat(), None);
         assert_eq!(enqueue(&mut s, 0, "d"), 3, "ids are never reused");
     }
 
@@ -1800,14 +1973,26 @@ mod tests {
         let mut s = room(2);
         publish(&mut s, 1, 0);
         mode(&mut s, ModeKind::Queue);
-        assert_eq!(s.stage, Some(key(1, 0)), "an empty queue keeps the share");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "an empty queue keeps the share"
+        );
         enqueue(&mut s, 0, "a");
         publish(&mut s, 0, 255);
-        assert_eq!(s.stage, Some(key(0, 255)), "the queue takes the stage");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(0, 255)),
+            "the queue takes the stage"
+        );
         assert_eq!(s.fallback, Some(key(1, 0)));
         end_head(&mut s);
         assert!(s.queue.is_empty());
-        assert_eq!(s.stage, Some(key(1, 0)), "the live share holds the stage");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "the live share holds the stage"
+        );
         assert_eq!(s.mode, Mode::Queue);
     }
 
@@ -1818,14 +2003,22 @@ mod tests {
         publish(&mut s, 2, 1);
         go(&mut s, 2, Intent::TakeStage(key(2, 1))).unwrap();
         mode(&mut s, ModeKind::Queue);
-        assert_eq!(s.stage, Some(key(2, 1)), "not the lowest: the one on stage");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(2, 1)),
+            "not the lowest: the one on stage"
+        );
         let a = enqueue(&mut s, 0, "a");
-        assert_eq!(s.stage, Some(key(2, 1)), "the share waits for the head");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(2, 1)),
+            "the share waits for the head"
+        );
         publish(&mut s, 0, 255);
-        assert_eq!(s.stage, Some(key(0, 255)));
+        assert_eq!(s.first_seat(), Some(key(0, 255)));
         go(&mut s, 0, Intent::Skip(a)).unwrap();
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(2, 1)),
             "back to the share, not the lowest"
         );
@@ -1840,24 +2033,28 @@ mod tests {
         enqueue(&mut s, 0, "a");
         publish(&mut s, 0, 255);
         end_head(&mut s);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         // The owner's queue source is still published while it plays out its last track.
         enqueue(&mut s, 1, "b");
-        assert_eq!(s.stage, Some(key(1, 0)), "until b's owner publishes");
+        assert_eq!(s.first_seat(), Some(key(1, 0)), "until b's owner publishes");
         publish(&mut s, 1, 255);
-        assert_eq!(s.stage, Some(key(1, 255)), "the head takes the stage");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 255)),
+            "the head takes the stage"
+        );
         let c = enqueue(&mut s, 0, "c");
         end_head(&mut s);
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(0, 255)),
             "a published next head plays at once"
         );
         go(&mut s, 0, Intent::Unpublish(SourceId::QUEUE)).unwrap();
-        assert_eq!(s.stage, None, "a gap between tracks stays empty");
+        assert_eq!(s.first_seat(), None, "a gap between tracks stays empty");
         assert_eq!(s.fallback, Some(key(1, 0)), "and keeps the fallback");
         go(&mut s, 0, Intent::RemoveQueued(c)).unwrap();
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
     }
 
     #[test]
@@ -1872,16 +2069,24 @@ mod tests {
         publish(&mut s, 0, 255);
         go(&mut s, 3, Intent::Unpublish(SourceId(0))).unwrap();
         assert_eq!(s.fallback, None, "an unpublished fallback is dropped");
-        assert_eq!(s.stage, Some(key(0, 255)), "the queue keeps playing");
+        assert_eq!(s.first_seat(), Some(key(0, 255)), "the queue keeps playing");
         end_head(&mut s);
-        assert_eq!(s.stage, Some(key(1, 0)), "the lowest live share");
+        assert_eq!(s.first_seat(), Some(key(1, 0)), "the lowest live share");
         go(&mut s, 1, Intent::Unpublish(SourceId(0))).unwrap();
-        assert_eq!(s.stage, Some(key(2, 0)), "the stage share unpublished");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(2, 0)),
+            "the stage share unpublished"
+        );
         leave(&mut s, MemberIdx(2));
-        assert_eq!(s.stage, None, "nothing is shared");
+        assert_eq!(s.first_seat(), None, "nothing is shared");
         assert_eq!(s.fallback, None);
         publish(&mut s, 3, 4);
-        assert_eq!(s.stage, Some(key(3, 4)), "a new share starts the stage");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(3, 4)),
+            "a new share starts the stage"
+        );
         assert_eq!(s.mode, Mode::Queue);
     }
 
@@ -1896,9 +2101,13 @@ mod tests {
         publish(&mut s, 1, 0);
         away(&mut s, MemberIdx(1), T);
         end_head(&mut s);
-        assert_eq!(s.stage, None, "a new pick skips a member who is away");
+        assert_eq!(
+            s.first_seat(),
+            None,
+            "a new pick skips a member who is away"
+        );
         join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
-        assert_eq!(s.stage, Some(key(1, 0)), "back, and on stage");
+        assert_eq!(s.first_seat(), Some(key(1, 0)), "back, and on stage");
     }
 
     #[test]
@@ -1917,10 +2126,10 @@ mod tests {
             enqueue(&mut s, 0, "a");
             publish(&mut s, 0, 255);
             end_head(&mut s);
-            assert_eq!(s.stage, Some(key(2, 0)), "{k:?}");
+            assert_eq!(s.first_seat(), Some(key(2, 0)), "{k:?}");
             assert_eq!(s.fallback, None, "{k:?}");
             go(&mut s, 2, Intent::Unpublish(SourceId(0))).unwrap();
-            assert_eq!(s.stage, want, "{k:?} re-picks as before");
+            assert_eq!(s.first_seat(), want, "{k:?} re-picks as before");
         }
         // Leaving Queue mode forgets the fallback.
         let mut s = room(2);
@@ -1928,7 +2137,7 @@ mod tests {
         mode(&mut s, ModeKind::Queue);
         assert_eq!(s.fallback, Some(key(1, 0)));
         mode(&mut s, ModeKind::Open);
-        assert_eq!((s.stage, s.fallback), (Some(key(1, 0)), None));
+        assert_eq!((s.first_seat(), s.fallback), (Some(key(1, 0)), None));
     }
 
     #[test]
@@ -1970,7 +2179,7 @@ mod tests {
             assert_eq!((s.queue[0].id, s.queue[0].played), (a, play));
             end_head(&mut s);
             assert_eq!(ids(&s), [a], "play {play}");
-            assert_eq!(s.stage, Some(key(1, 255)), "the stage stays on it");
+            assert_eq!(s.first_seat(), Some(key(1, 255)), "the stage stays on it");
         }
         // A resent end names a play that is over, so it changes nothing.
         let before = s.clone();
@@ -2121,9 +2330,9 @@ mod tests {
         assert_eq!((s.queue[0].id, s.queue[0].played), (a, 1));
         assert_eq!(s.queue[0].effects, NIGHTCORE, "the repeat keeps them");
         // On the head while it plays: the stage stays, and only the effects change.
-        let stage = s.stage;
+        let stage = s.first_seat();
         set_effects(&mut s, 0, a, Effects::NONE).unwrap();
-        assert_eq!((s.stage, s.queue[0].played), (stage, 1));
+        assert_eq!((s.first_seat(), s.queue[0].played), (stage, 1));
         assert_eq!(s.queue[0].effects, Effects::NONE);
     }
 
@@ -2276,9 +2485,13 @@ mod tests {
         publish(&mut s, 0, 255);
         enqueue(&mut s, 0, "t");
         mode(&mut s, ModeKind::Queue);
-        assert_eq!(s.stage, Some(key(0, 255)));
+        assert_eq!(s.first_seat(), Some(key(0, 255)));
         mode(&mut s, rr());
-        assert_eq!(s.stage, None, "queue sources are not on the rotation");
+        assert_eq!(
+            s.first_seat(),
+            None,
+            "queue sources are not on the rotation"
+        );
     }
 
     #[test]
@@ -2362,14 +2575,18 @@ mod tests {
             publish(&mut s, i, 0);
         }
         mode(&mut s, rr());
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         s.members.get_mut(&MemberIdx(2)).unwrap().away_until = Some(u64::MAX);
         tick(&mut s, T);
-        assert_eq!(s.stage, Some(key(3, 0)), "member 2 is away, so 3 is next");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(3, 0)),
+            "member 2 is away, so 3 is next"
+        );
         s.members.get_mut(&MemberIdx(1)).unwrap().away_until = Some(u64::MAX);
         tick(&mut s, 2 * T);
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(3, 0)),
             "the only connected publisher keeps it"
         );
@@ -2424,7 +2641,11 @@ mod tests {
         assert_eq!((s.host, s.term, s.epoch), (MemberIdx(2), 1, epoch + 1));
         assert_eq!(s.heir, None, "the heir is the host now");
         assert!(!s.members.contains_key(&MemberIdx(0)));
-        assert_eq!(s.stage, Some(key(2, 1)), "the stage left the old host");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(2, 1)),
+            "the stage left the old host"
+        );
         assert!(s.members.values().all(|m| m.vote.is_none()));
         let titles: Vec<&str> = s.queue.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, ["guest's"], "the old host's files go with it");
@@ -2460,7 +2681,7 @@ mod tests {
         publish(&mut s, 2, 0);
         mode(&mut s, rr());
         move_host(&mut s, MemberIdx(1)).unwrap();
-        let stage = s.stage;
+        let stage = s.first_seat();
         // The new host's clock started recently; the old host's was at 0 when it set the mode.
         promote(&mut s, MemberIdx(1), 500, 30_500).unwrap();
         assert_eq!(
@@ -2474,7 +2695,7 @@ mod tests {
             s.is_published(key(2, 0)),
             "an away member keeps its sources"
         );
-        assert_eq!(s.stage, stage);
+        assert_eq!(s.first_seat(), stage);
         assert_eq!(
             s.mode,
             Mode::RoundRobin {
@@ -2499,7 +2720,7 @@ mod tests {
             !s.members.contains_key(&MemberIdx(0)),
             "the vanished host is gone"
         );
-        assert_eq!(s.stage, None);
+        assert_eq!(s.first_seat(), None);
     }
 
     #[test]
@@ -2611,6 +2832,535 @@ mod tests {
         );
     }
 
+    // ---- Multi ----
+
+    /// An empty Multi room of members 0..n.
+    fn multi_room(n: u8) -> RoomState {
+        let mut s = room(n);
+        mode(&mut s, ModeKind::Multi);
+        s
+    }
+    fn seats(s: &RoomState) -> Vec<StreamKey> {
+        s.stage.iter().map(|t| t.key).collect()
+    }
+    /// Member `who` publishes source `src` and takes a seat with it.
+    fn sit(s: &mut RoomState, who: u8, src: u8) {
+        if !s.is_published(key(who, src)) {
+            publish(s, who, src);
+        }
+        if !s.on_stage(key(who, src)) {
+            go(s, who, Intent::TakeStage(key(who, src))).unwrap();
+        }
+    }
+    fn set_level(s: &mut RoomState, who: u8, k: StreamKey, level: u8) -> Result<(), Reject> {
+        go(s, who, Intent::SetSeatLevel { key: k, level })
+    }
+    /// A Multi room where members 1..=n hold one seat each, in that order.
+    fn seated(n: u8) -> RoomState {
+        let mut s = room(n + 1);
+        for who in 1..=n {
+            publish(&mut s, who, 0);
+        }
+        mode(&mut s, ModeKind::Multi);
+        s.stage.clear();
+        for who in 1..=n {
+            go(&mut s, who, Intent::TakeStage(key(who, 0))).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn multi_seats_four_in_the_order_they_join_and_a_fifth_finds_it_full() {
+        let mut s = room(6);
+        for who in 0..6 {
+            publish(&mut s, who, 0);
+        }
+        assert_eq!(seats(&s), [key(0, 0)], "Open staged the first share");
+        mode(&mut s, ModeKind::Multi);
+        assert_eq!(seats(&s), [key(0, 0)], "the one seat stays the first seat");
+        for who in [3, 1, 4] {
+            go(&mut s, who, Intent::TakeStage(key(who, 0))).unwrap();
+        }
+        assert_eq!(seats(&s), [key(0, 0), key(3, 0), key(1, 0), key(4, 0)]);
+        assert_eq!(
+            go(&mut s, 2, Intent::TakeStage(key(2, 0))),
+            Err(Reject::StageFull)
+        );
+        assert_eq!(seats(&s).len(), MAX_STAGE);
+        assert_eq!(s.first_seat(), Some(key(0, 0)));
+    }
+
+    #[test]
+    fn multi_a_member_takes_a_seat_only_with_its_own_stream() {
+        let mut s = multi_room(3);
+        sit(&mut s, 1, 0);
+        publish(&mut s, 2, 0);
+        assert_eq!(
+            go(&mut s, 1, Intent::TakeStage(key(2, 0))),
+            Err(Reject::WrongMode),
+            "another member's stream"
+        );
+        assert_eq!(
+            go(&mut s, 0, Intent::TakeStage(key(2, 0))),
+            Err(Reject::WrongMode),
+            "not even the host's pick"
+        );
+        assert_eq!(
+            go(&mut s, 2, Intent::TakeStage(key(2, 7))),
+            Err(Reject::UnknownStream(key(2, 7))),
+            "an unpublished share"
+        );
+        assert_eq!(
+            go(&mut s, 2, Intent::TakeStage(queue_of(2))),
+            Err(Reject::UnknownStream(queue_of(2))),
+            "a queue with no track"
+        );
+        assert_eq!(
+            seats(&s),
+            [key(1, 0), key(2, 0)],
+            "its own share joined on its own"
+        );
+    }
+
+    #[test]
+    fn multi_a_member_with_a_seat_swaps_it_in_place_and_keeps_its_level() {
+        let mut s = seated(3);
+        publish(&mut s, 2, 5);
+        set_level(&mut s, 2, key(2, 0), 40).unwrap();
+        set_level(&mut s, 0, key(2, 0), 30).unwrap();
+        go(&mut s, 2, Intent::TakeStage(key(2, 5))).unwrap();
+        assert_eq!(seats(&s), [key(1, 0), key(2, 5), key(3, 0)]);
+        let seat = s.seat_of(MemberIdx(2)).unwrap();
+        assert_eq!((seat.level, seat.set_by), (30, Some(MemberIdx(0))));
+        let mut again = s.clone();
+        go(&mut again, 2, Intent::TakeStage(key(2, 5))).unwrap();
+        assert_eq!(again, s, "taking the seat it holds changes nothing");
+    }
+
+    #[test]
+    fn multi_a_full_stage_still_lets_a_seated_member_swap() {
+        let mut s = seated(4);
+        publish(&mut s, 4, 1);
+        go(&mut s, 4, Intent::TakeStage(key(4, 1))).unwrap();
+        assert_eq!(s.stage.len(), 4);
+        assert_eq!(s.stage[3].key, key(4, 1));
+    }
+
+    #[test]
+    fn multi_leave_frees_the_seat_and_later_seats_move_up() {
+        let mut s = seated(4);
+        go(&mut s, 2, Intent::LeaveStage(key(2, 0))).unwrap();
+        assert_eq!(seats(&s), [key(1, 0), key(3, 0), key(4, 0)]);
+        assert!(s.is_published(key(2, 0)), "the share goes on");
+        assert_eq!(
+            go(&mut s, 2, Intent::LeaveStage(key(2, 0))),
+            Err(Reject::NotSeated)
+        );
+        assert_eq!(seats(&s).len(), 3, "nothing fills the freed seat");
+        publish(&mut s, 2, 1);
+        assert_eq!(
+            seats(&s),
+            [key(1, 0), key(3, 0), key(4, 0), key(2, 1)],
+            "a new share takes it, at the end"
+        );
+        go(&mut s, 2, Intent::LeaveStage(key(2, 1))).unwrap();
+        go(&mut s, 2, Intent::TakeStage(key(2, 0))).unwrap();
+        assert_eq!(seats(&s), [key(1, 0), key(3, 0), key(4, 0), key(2, 0)]);
+    }
+
+    #[test]
+    fn multi_only_the_seats_member_or_the_host_takes_it_off_stage() {
+        let mut s = seated(3);
+        assert_eq!(
+            go(&mut s, 2, Intent::LeaveStage(key(3, 0))),
+            Err(Reject::NotYours)
+        );
+        go(&mut s, 0, Intent::LeaveStage(key(3, 0))).unwrap();
+        go(&mut s, 0, Intent::LeaveStage(key(1, 0))).unwrap();
+        assert_eq!(seats(&s), [key(2, 0)]);
+        let mut open = room(2);
+        publish(&mut open, 1, 0);
+        assert_eq!(
+            go(&mut open, 1, Intent::LeaveStage(key(1, 0))),
+            Err(Reject::WrongMode)
+        );
+        assert_eq!(open.first_seat(), Some(key(1, 0)));
+    }
+
+    #[test]
+    fn multi_a_new_share_takes_a_free_seat_and_one_already_live_does_not() {
+        let mut s = room(4);
+        publish(&mut s, 1, 0);
+        publish(&mut s, 2, 0);
+        mode(&mut s, ModeKind::Multi);
+        assert_eq!(seats(&s), [key(1, 0)], "member 2's live share has no seat");
+        go(&mut s, 1, Intent::LeaveStage(key(1, 0))).unwrap();
+        assert_eq!(seats(&s), [], "nothing fills the freed seat");
+        publish(&mut s, 3, 0);
+        assert_eq!(seats(&s), [key(3, 0)], "a new share joins");
+        publish(&mut s, 3, 1);
+        assert_eq!(seats(&s), [key(3, 0)], "a member holds one seat");
+        publish(&mut s, 2, 1);
+        assert_eq!(
+            seats(&s),
+            [key(3, 0), key(2, 1)],
+            "member 2's new share joins, its old one still does not"
+        );
+        publish(&mut s, 0, SourceId::QUEUE.0);
+        assert_eq!(
+            seats(&s).len(),
+            2,
+            "the queue source never joins on its own"
+        );
+    }
+
+    #[test]
+    fn multi_a_new_share_finds_a_full_stage_and_stays_off() {
+        let mut s = seated(4);
+        publish(&mut s, 0, 0);
+        assert_eq!(seats(&s).len(), MAX_STAGE);
+        assert!(!s.on_stage(key(0, 0)));
+    }
+
+    #[test]
+    fn multi_a_seat_frees_when_its_stream_goes() {
+        let mut s = seated(4);
+        go(&mut s, 2, Intent::Unpublish(SourceId(0))).unwrap();
+        assert_eq!(seats(&s), [key(1, 0), key(3, 0), key(4, 0)]);
+        // The member leaves.
+        leave(&mut s, MemberIdx(3));
+        assert_eq!(seats(&s), [key(1, 0), key(4, 0)]);
+        assert!(s.stage.len() < MAX_STAGE, "the freed seats are free");
+    }
+
+    #[test]
+    fn multi_an_away_member_keeps_its_seat_until_its_time_runs_out() {
+        let mut s = seated(3);
+        away(&mut s, MemberIdx(2), 20_000);
+        assert_eq!(seats(&s), [key(1, 0), key(2, 0), key(3, 0)]);
+        tick(&mut s, 19_999);
+        assert_eq!(seats(&s).len(), 3);
+        tick(&mut s, 20_000);
+        assert_eq!(seats(&s), [key(1, 0), key(3, 0)]);
+        // Back in time, it keeps its seat.
+        let mut s = seated(3);
+        away(&mut s, MemberIdx(2), 20_000);
+        join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
+        tick(&mut s, 30_000);
+        assert_eq!(seats(&s), [key(1, 0), key(2, 0), key(3, 0)]);
+    }
+
+    #[test]
+    fn multi_a_seated_queue_frees_its_seat_when_the_owner_has_no_track_left() {
+        let mut s = multi_room(3);
+        sit(&mut s, 1, 0);
+        let a = enqueue(&mut s, 2, "a");
+        let b = enqueue(&mut s, 2, "b");
+        go(&mut s, 2, Intent::TakeStage(queue_of(2))).unwrap();
+        assert_eq!(seats(&s), [key(1, 0), queue_of(2)]);
+        assert_eq!(s.playing_track(MemberIdx(2)).map(|e| e.id), Some(a));
+        end_owner_track(&mut s, 2);
+        assert_eq!(s.playing_track(MemberIdx(2)).map(|e| e.id), Some(b));
+        assert_eq!(seats(&s), [key(1, 0), queue_of(2)]);
+        end_owner_track(&mut s, 2);
+        assert_eq!(seats(&s), [key(1, 0)], "the queue ran out");
+        assert_eq!(s.playing_track(MemberIdx(2)), None);
+        let _ = enqueue(&mut s, 2, "c");
+        assert_eq!(
+            seats(&s),
+            [key(1, 0)],
+            "a new track does not take the seat back"
+        );
+    }
+
+    /// `who`'s playing track ends at its current play.
+    fn end_owner_track(s: &mut RoomState, who: u8) {
+        let e = s.playing_track(MemberIdx(who)).unwrap().clone();
+        go(s, who, ended(e.id, e.played)).unwrap();
+    }
+
+    #[test]
+    fn multi_up_to_four_queues_play_at_once_and_skip_ends_any() {
+        let mut s = room(5);
+        mode(&mut s, ModeKind::Multi);
+        let mut first = Vec::new();
+        for who in 1..=4 {
+            first.push(enqueue(&mut s, who, "one"));
+            let _ = enqueue(&mut s, who, "two");
+            go(&mut s, who, Intent::TakeStage(queue_of(who))).unwrap();
+        }
+        let mut playing: Vec<u32> = s.playing_tracks().map(|e| e.id).collect();
+        playing.sort();
+        assert_eq!(playing, first);
+        for who in 1..=4 {
+            assert_eq!(
+                s.playing_track(MemberIdx(who)).map(|e| e.owner),
+                Some(MemberIdx(who))
+            );
+        }
+        assert_eq!(s.playing_track(MemberIdx(0)), None);
+
+        // Anyone skips any playing track, and the owner's next one plays on its seat.
+        go(&mut s, 3, Intent::Skip(first[1])).unwrap();
+        assert!(s.queue.iter().all(|e| e.id != first[1]));
+        assert_eq!(s.playing_tracks().count(), 4);
+        assert_eq!(s.playing_track(MemberIdx(2)).unwrap().title, "two");
+        // A track that waits behind another is not playing, so a Skip of it changes nothing.
+        let waiting = s
+            .queue
+            .iter()
+            .find(|e| e.owner == MemberIdx(1) && e.title == "two")
+            .unwrap()
+            .id;
+        let before = s.clone();
+        go(&mut s, 0, Intent::Skip(waiting)).unwrap();
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn multi_a_track_ends_only_at_the_word_of_its_own_member() {
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Multi);
+        for who in 1..=2 {
+            let _ = enqueue(&mut s, who, "one");
+            let _ = enqueue(&mut s, who, "two");
+            go(&mut s, who, Intent::TakeStage(queue_of(who))).unwrap();
+        }
+        let theirs = s.playing_track(MemberIdx(2)).unwrap().clone();
+        let before = s.clone();
+        go(&mut s, 1, ended(theirs.id, theirs.played)).unwrap();
+        go(&mut s, 0, ended(theirs.id, theirs.played)).unwrap();
+        assert_eq!(s, before, "a word from another member ends nothing");
+        go(&mut s, 2, ended(theirs.id, theirs.played + 1)).unwrap();
+        assert_eq!(s, before, "a stale play ends nothing");
+        end_owner_track(&mut s, 2);
+        assert_eq!(s.playing_track(MemberIdx(2)).unwrap().title, "two");
+        assert_eq!(s.playing_track(MemberIdx(1)).unwrap().title, "one");
+    }
+
+    #[test]
+    fn multi_a_queue_and_a_live_share_hold_seats_side_by_side_and_the_queue_leaves_with_multi() {
+        let mut s = seated(1);
+        let _ = enqueue(&mut s, 0, "mine");
+        go(&mut s, 0, Intent::TakeStage(queue_of(0))).unwrap();
+        assert_eq!(seats(&s), [key(1, 0), queue_of(0)]);
+        assert_eq!(s.playing_tracks().count(), 1);
+        let plays = s.playing_tracks().next().unwrap();
+        assert_eq!(plays.owner, MemberIdx(0));
+        mode(&mut s, ModeKind::Open);
+        assert_eq!(seats(&s), [key(1, 0)]);
+        assert_eq!(s.playing_tracks().count(), 0, "the queue left the stage");
+    }
+
+    // The seat level.
+
+    #[test]
+    fn multi_a_seat_starts_at_full_level_and_a_level_is_clamped() {
+        let mut s = seated(2);
+        assert!(
+            s.stage
+                .iter()
+                .all(|t| (t.level, t.set_by) == (MAX_SEAT_LEVEL, None))
+        );
+        set_level(&mut s, 1, key(1, 0), 35).unwrap();
+        assert_eq!(s.seat(key(1, 0)).unwrap().level, 35);
+        set_level(&mut s, 1, key(1, 0), 250).unwrap();
+        assert_eq!(s.seat(key(1, 0)).unwrap().level, MAX_SEAT_LEVEL);
+        set_level(&mut s, 1, key(1, 0), 0).unwrap();
+        assert_eq!(s.seat(key(1, 0)).unwrap().level, 0, "a seat can be silent");
+        assert_eq!(
+            s.seat(key(2, 0)).unwrap().level,
+            MAX_SEAT_LEVEL,
+            "others keep theirs"
+        );
+    }
+
+    #[test]
+    fn multi_the_member_sets_its_own_level_and_the_host_any_level_with_its_name() {
+        let mut s = seated(2);
+        set_level(&mut s, 1, key(1, 0), 60).unwrap();
+        assert_eq!(s.seat(key(1, 0)).unwrap().set_by, None);
+        set_level(&mut s, 0, key(1, 0), 20).unwrap();
+        let seat = s.seat(key(1, 0)).unwrap();
+        assert_eq!((seat.level, seat.set_by), (20, Some(MemberIdx(0))));
+        set_level(&mut s, 1, key(1, 0), 20).unwrap();
+        assert_eq!(
+            s.seat(key(1, 0)).unwrap().set_by,
+            None,
+            "its member set it again"
+        );
+    }
+
+    #[test]
+    fn multi_nobody_else_sets_a_level_and_only_a_seat_has_one() {
+        let mut s = seated(2);
+        let before = s.clone();
+        assert_eq!(set_level(&mut s, 2, key(1, 0), 10), Err(Reject::NotYours));
+        assert_eq!(set_level(&mut s, 1, key(2, 0), 10), Err(Reject::NotYours));
+        assert_eq!(set_level(&mut s, 0, key(0, 0), 10), Err(Reject::NotSeated));
+        assert_eq!(set_level(&mut s, 1, key(1, 9), 10), Err(Reject::NotSeated));
+        assert_eq!(s, before);
+        let mut open = room(2);
+        publish(&mut open, 1, 0);
+        assert_eq!(
+            set_level(&mut open, 1, key(1, 0), 10),
+            Err(Reject::WrongMode)
+        );
+        for k in [ModeKind::Elected, rr(), ModeKind::Queue] {
+            mode(&mut open, k);
+            assert_eq!(
+                set_level(&mut open, 0, key(1, 0), 10),
+                Err(Reject::WrongMode),
+                "{k:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_a_leave_drops_the_level_and_a_new_seat_starts_at_full() {
+        let mut s = seated(2);
+        set_level(&mut s, 1, key(1, 0), 10).unwrap();
+        go(&mut s, 1, Intent::LeaveStage(key(1, 0))).unwrap();
+        go(&mut s, 1, Intent::TakeStage(key(1, 0))).unwrap();
+        assert_eq!(s.seat(key(1, 0)).unwrap().level, MAX_SEAT_LEVEL);
+    }
+
+    #[test]
+    fn multi_leaving_multi_keeps_the_first_seat_at_full_level() {
+        for k in [ModeKind::Open, ModeKind::Elected, rr(), ModeKind::Queue] {
+            let mut s = seated(3);
+            set_level(&mut s, 1, key(1, 0), 10).unwrap();
+            set_level(&mut s, 0, key(1, 0), 20).unwrap();
+            mode(&mut s, k);
+            assert_eq!(seats(&s), [key(1, 0)], "{k:?}");
+            let seat = s.stage[0];
+            assert_eq!((seat.level, seat.set_by), (MAX_SEAT_LEVEL, None), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn multi_a_level_the_host_set_forgets_the_host_when_it_leaves() {
+        let mut s = seated(2);
+        set_level(&mut s, 0, key(2, 0), 20).unwrap();
+        move_host(&mut s, MemberIdx(1)).unwrap();
+        let seat = s.seat(key(2, 0)).unwrap();
+        assert_eq!((seat.level, seat.set_by), (20, None));
+        assert_eq!(crate::wire::validate_state(&s), Ok(()));
+    }
+
+    // Mode switches.
+
+    #[test]
+    fn multi_into_multi_the_stage_stays_as_the_first_seat() {
+        let mut s = room(3);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Multi);
+        assert_eq!(seats(&s), [key(1, 0)]);
+
+        let mut s = room(3);
+        publish(&mut s, 1, 0);
+        mode(&mut s, ModeKind::Elected);
+        go(&mut s, 2, Intent::Vote(Some(key(1, 0)))).unwrap();
+        mode(&mut s, ModeKind::Multi);
+        assert_eq!(seats(&s), [key(1, 0)], "from Elected");
+
+        let mut s = room(3);
+        publish(&mut s, 2, 0);
+        mode(&mut s, rr());
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
+        mode(&mut s, ModeKind::Multi);
+        assert_eq!(seats(&s), [key(2, 0)], "from Round robin");
+        assert_eq!(s.mode, Mode::Multi);
+
+        let mut s = room(3);
+        mode(&mut s, ModeKind::Multi);
+        assert_eq!(seats(&s), []);
+        let mut s = room(3);
+        let _ = enqueue(&mut s, 1, "song");
+        publish(&mut s, 1, SourceId::QUEUE.0);
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
+        mode(&mut s, ModeKind::Multi);
+        assert_eq!(
+            seats(&s),
+            [queue_of(1)],
+            "from Queue the playing queue plays on"
+        );
+        assert_eq!(
+            s.playing_track(MemberIdx(1)).map(|e| e.title.as_str()),
+            Some("song")
+        );
+    }
+
+    #[test]
+    fn multi_a_claimable_open_stage_is_not_claimable_in_multi() {
+        let mut s = room(2);
+        let _ = enqueue(&mut s, 1, "song");
+        go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
+        end_owner_track(&mut s, 1);
+        assert!(s.claimable);
+        mode(&mut s, ModeKind::Multi);
+        assert!(!s.claimable);
+        assert_eq!(seats(&s), []);
+        mode(&mut s, ModeKind::Open);
+        assert!(!s.claimable && s.stage.is_empty());
+    }
+
+    #[test]
+    fn multi_leaving_multi_runs_the_new_modes_rules_from_the_first_seat() {
+        // Open keeps it.
+        let mut s = seated(3);
+        mode(&mut s, ModeKind::Open);
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
+        // Elected keeps it until the votes say otherwise.
+        let mut s = seated(3);
+        mode(&mut s, ModeKind::Elected);
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
+        go(&mut s, 2, Intent::Vote(Some(key(2, 0)))).unwrap();
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
+        // Round robin keeps a live share.
+        let mut s = seated(3);
+        mode(&mut s, rr());
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
+        // Queue keeps a live first seat as the fallback.
+        let mut s = seated(3);
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(
+            (s.first_seat(), s.fallback),
+            (Some(key(1, 0)), Some(key(1, 0)))
+        );
+        // Queue follows its head.
+        let mut s = seated(3);
+        let _ = enqueue(&mut s, 3, "song");
+        publish(&mut s, 3, SourceId::QUEUE.0);
+        mode(&mut s, ModeKind::Queue);
+        assert_eq!(s.first_seat(), Some(queue_of(3)));
+        assert_eq!(s.fallback, Some(key(1, 0)));
+    }
+
+    #[test]
+    fn multi_a_first_seat_that_is_a_queue_stays_in_open_and_leaves_round_robin() {
+        let mut s = room(3);
+        publish(&mut s, 2, 0);
+        mode(&mut s, ModeKind::Multi);
+        let _ = enqueue(&mut s, 1, "song");
+        go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
+        go(&mut s, 2, Intent::TakeStage(key(2, 0))).unwrap();
+        assert_eq!(seats(&s), [key(2, 0), queue_of(1)]);
+        let mut open = s.clone();
+        mode(&mut open, ModeKind::Open);
+        assert_eq!(seats(&open), [key(2, 0)]);
+        let mut first_queue = s.clone();
+        go(&mut first_queue, 2, Intent::LeaveStage(key(2, 0))).unwrap();
+        assert_eq!(seats(&first_queue), [queue_of(1)]);
+        mode(&mut first_queue, rr());
+        assert_eq!(
+            first_queue.first_seat(),
+            Some(key(2, 0)),
+            "queue sources are not on the rotation"
+        );
+    }
+
     #[derive(Debug, Clone)]
     enum Op {
         Join(u8, String),
@@ -2624,6 +3374,10 @@ mod tests {
         TakeQueue(u8),
         /// The owner of the current track ends its play.
         EndCurrent,
+        /// A member takes a seat with its own first share.
+        TakeShare(u8),
+        /// A member takes the seat that is `pick` along the stage off it, or sets its level.
+        OnSeat(u8, u8, Option<u8>),
     }
 
     fn arb_key() -> impl Strategy<Value = StreamKey> {
@@ -2664,10 +3418,15 @@ mod tests {
                 Just(ModeKind::Open),
                 Just(ModeKind::Elected),
                 Just(ModeKind::Queue),
+                Just(ModeKind::Multi),
+                Just(ModeKind::Multi),
                 (9_000u64..20_000).prop_map(|turn_ms| ModeKind::RoundRobin { turn_ms }),
             ]
             .prop_map(Intent::SetMode),
             arb_key().prop_map(Intent::TakeStage),
+            arb_key().prop_map(Intent::LeaveStage),
+            (arb_key(), 0u8..=MAX_SEAT_LEVEL + 20)
+                .prop_map(|(key, level)| Intent::SetSeatLevel { key, level }),
             proptest::option::of(arb_key()).prop_map(Intent::Vote),
             title.prop_map(|title| Intent::Enqueue {
                 title,
@@ -2694,8 +3453,164 @@ mod tests {
             (0u8..5).prop_map(Op::Away),
             (0u8..5).prop_map(Op::TakeQueue),
             Just(Op::EndCurrent),
+            (0u8..5).prop_map(Op::TakeShare),
+            (
+                0u8..5,
+                0u8..4,
+                proptest::option::of(0u8..=MAX_SEAT_LEVEL + 20)
+            )
+                .prop_map(|(m, p, l)| Op::OnSeat(m, p, l)),
         ];
         (0u64..12_000, op)
+    }
+
+    /// The seat rules every state keeps, and what may change them between `before` and `s`.
+    fn seat_rules(
+        before: &RoomState,
+        s: &RoomState,
+        claimer: bool,
+        sets_level: bool,
+    ) -> Result<(), TestCaseError> {
+        // Every seat is a published stream, or in Open and Multi a member's queue with a
+        // track. One outside Multi, at most MAX_STAGE in it, and one per member.
+        let turn = |k: StreamKey| {
+            matches!(s.mode, Mode::Open | Mode::Multi)
+                && k.source == SourceId::QUEUE
+                && s.has_queued(k.member)
+        };
+        prop_assert!(s.stage.iter().all(|t| s.is_published(t.key) || turn(t.key)));
+        let cap = if s.mode == Mode::Multi { MAX_STAGE } else { 1 };
+        prop_assert!(s.stage.len() <= cap);
+        let seated: std::collections::BTreeSet<MemberIdx> =
+            s.stage.iter().map(|t| t.key.member).collect();
+        prop_assert_eq!(seated.len(), s.stage.len(), "one seat per member");
+        prop_assert!(s.stage.iter().all(|t| t.level <= MAX_SEAT_LEVEL));
+        if s.mode != Mode::Multi {
+            prop_assert!(
+                s.stage
+                    .iter()
+                    .all(|t| t.level == MAX_SEAT_LEVEL && t.set_by.is_none())
+            );
+        }
+        if s.mode == Mode::Multi {
+            prop_assert!(!s.claimable);
+            // A freed seat stays free, and a seat keeps its place and its level, until a
+            // member takes a seat, starts a share or sets a level.
+            if before.mode == Mode::Multi {
+                let kept: Vec<StreamKey> = s
+                    .stage
+                    .iter()
+                    .map(|t| t.key)
+                    .filter(|k| before.on_stage(*k))
+                    .collect();
+                let was: Vec<StreamKey> = before
+                    .stage
+                    .iter()
+                    .map(|t| t.key)
+                    .filter(|k| s.on_stage(*k))
+                    .collect();
+                prop_assert_eq!(kept, was, "seats keep their order");
+                prop_assert!(
+                    claimer || s.stage.iter().all(|t| before.on_stage(t.key)),
+                    "a seat filled by itself"
+                );
+                for t in &s.stage {
+                    if let Some(b) = before
+                        .seat(t.key)
+                        .filter(|b| b.level != t.level || b.set_by != t.set_by)
+                    {
+                        prop_assert!(
+                            sets_level || b.set_by.is_some_and(|h| !s.members.contains_key(&h)),
+                            "a level changed by itself"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ops that may fill a seat or a free stage: a member takes one or starts a share.
+    fn fills_seat(op: &Op) -> bool {
+        matches!(
+            op,
+            Op::Apply(_, Intent::TakeStage(_) | Intent::Publish(..))
+                | Op::TakeQueue(_)
+                | Op::TakeShare(_)
+        )
+    }
+
+    fn sets_level(op: &Op) -> bool {
+        matches!(
+            op,
+            Op::Apply(_, Intent::SetSeatLevel { .. }) | Op::OnSeat(_, _, Some(_))
+        )
+    }
+
+    /// Runs one op, and says whether the reducer took it.
+    fn run(s: &mut RoomState, op: Op, now: u64) -> bool {
+        let playing = s.playing_tracks().next().cloned();
+        match op {
+            Op::Join(p, n) => join(s, peer(p), n.into(), PeerAddr::default()).is_ok(),
+            Op::Leave(m) => {
+                leave(s, MemberIdx(m));
+                true
+            }
+            Op::Apply(m, i) => apply(s, MemberIdx(m), i, now).is_ok(),
+            Op::Tick => {
+                tick(s, now);
+                true
+            }
+            Op::TakeQueue(m) => apply(
+                s,
+                MemberIdx(m),
+                Intent::TakeStage(key(m, SourceId::QUEUE.0)),
+                now,
+            )
+            .is_ok(),
+            Op::EndCurrent => match playing {
+                Some(e) => apply(
+                    s,
+                    e.owner,
+                    Intent::TrackEnded {
+                        id: e.id,
+                        play: e.played,
+                    },
+                    now,
+                )
+                .is_ok(),
+                None => true,
+            },
+            Op::TakeShare(m) => apply(s, MemberIdx(m), Intent::TakeStage(key(m, 0)), now).is_ok(),
+            Op::OnSeat(m, pick, level) => match s
+                .stage
+                .get(usize::from(pick) % s.stage.len().max(1))
+                .map(|t| t.key)
+            {
+                Some(key) => {
+                    let intent = level.map_or(Intent::LeaveStage(key), |level| {
+                        Intent::SetSeatLevel { key, level }
+                    });
+                    apply(s, MemberIdx(m), intent, now).is_ok()
+                }
+                None => true,
+            },
+            Op::MoveHost(m) => move_host(s, MemberIdx(m)).is_ok(),
+            Op::Promote(m) => promote(s, MemberIdx(m), now, now + 5_000).is_ok(),
+            // The host's actor marks a dropped guest; the reducer has no call for it yet.
+            Op::Away(m) => {
+                let host = s.host;
+                if let Some(member) = s
+                    .members
+                    .get_mut(&MemberIdx(m))
+                    .filter(|_| MemberIdx(m) != host)
+                {
+                    member.away_until = Some(now + 5_000);
+                    s.epoch += 1;
+                }
+                true
+            }
+        }
     }
 
     proptest! {
@@ -2711,36 +3626,20 @@ mod tests {
                     _ => None,
                 };
                 let ender = match &op {
-                    Op::Apply(_, Intent::TrackEnded { .. }) | Op::EndCurrent => before.current_track().cloned(),
+                    Op::Apply(m, Intent::TrackEnded { id, play }) => before
+                        .playing_track(MemberIdx(*m))
+                        .filter(|e| e.id == *id && e.played == *play)
+                        .cloned(),
+                    Op::EndCurrent => before.playing_tracks().next().cloned(),
                     _ => None,
                 };
-                let claimer = matches!(&op, Op::Apply(_, Intent::TakeStage(_) | Intent::Publish(..)) | Op::TakeQueue(_));
+                let claimer = fills_seat(&op);
+                let sets_level = sets_level(&op);
                 let set_fx = match &op {
                     Op::Apply(_, Intent::SetEffects { id, effects }) => Some((*id, *effects)),
                     _ => None,
                 };
-                let ok = match op {
-                    Op::Join(p, n) => join(&mut s, peer(p), n.into(), PeerAddr::default()).is_ok(),
-                    Op::Leave(m) => { leave(&mut s, MemberIdx(m)); true }
-                    Op::Apply(m, i) => apply(&mut s, MemberIdx(m), i, now).is_ok(),
-                    Op::Tick => { tick(&mut s, now); true }
-                    Op::TakeQueue(m) => apply(&mut s, MemberIdx(m), Intent::TakeStage(key(m, SourceId::QUEUE.0)), now).is_ok(),
-                    Op::EndCurrent => match s.current_track().cloned() {
-                        Some(e) => apply(&mut s, e.owner, Intent::TrackEnded { id: e.id, play: e.played }, now).is_ok(),
-                        None => true,
-                    },
-                    Op::MoveHost(m) => move_host(&mut s, MemberIdx(m)).is_ok(),
-                    Op::Promote(m) => promote(&mut s, MemberIdx(m), now, now + 5_000).is_ok(),
-                    // The host's actor marks a dropped guest; the reducer has no call for it yet.
-                    Op::Away(m) => {
-                        let host = s.host;
-                        if let Some(member) = s.members.get_mut(&MemberIdx(m)).filter(|_| MemberIdx(m) != host) {
-                            member.away_until = Some(now + 5_000);
-                            s.epoch += 1;
-                        }
-                        true
-                    }
-                };
+                let ok = run(&mut s, op, now);
                 let mut same = s.clone();
                 same.epoch = before.epoch;
                 let changed = same != before;
@@ -2748,23 +3647,21 @@ mod tests {
                 if !ok {
                     prop_assert!(!changed, "a rejection must not change state");
                 }
-                // The stage is a published stream, or in Open mode a member's queue with a track.
-                let turn = |k: StreamKey| s.mode == Mode::Open && k.source == SourceId::QUEUE && s.has_queued(k.member);
-                prop_assert!(s.stage.is_none_or(|k| s.is_published(k) || turn(k)));
+                seat_rules(&before, &s, claimer, sets_level)?;
                 // A free stage to claim is Open's and empty. Only a member fills it, by taking the
                 // stage or starting a share, and a queue that ran out leaves it free.
-                prop_assert!(!s.claimable || (s.mode == Mode::Open && s.stage.is_none()));
+                prop_assert!(!s.claimable || (s.mode == Mode::Open && s.first_seat().is_none()));
                 if s.mode == Mode::Open {
-                    if s.stage.is_none() && !s.claimable {
+                    if s.first_seat().is_none() && !s.claimable {
                         prop_assert_eq!(rr_next(&s, None), None, "an empty stage that is not free fills");
                     }
-                    if before.claimable && s.stage.is_some() {
+                    if before.claimable && s.first_seat().is_some() {
                         prop_assert!(claimer, "a free stage filled by itself");
                     }
-                    if before.mode == Mode::Open && before.stage.is_some_and(|k| k.source == SourceId::QUEUE) && s.stage.is_none() {
+                    if before.mode == Mode::Open && before.first_seat().is_some_and(|k| k.source == SourceId::QUEUE) && s.first_seat().is_none() {
                         prop_assert!(s.claimable, "a queue that ran out left a stage that fills");
                     }
-                    prop_assert_eq!(s.current_track().is_some(), s.stage.is_some_and(|k| k.source == SourceId::QUEUE));
+                    prop_assert_eq!(s.playing_tracks().next().is_some(), s.first_seat().is_some_and(|k| k.source == SourceId::QUEUE));
                 }
                 // The fallback is a published live share, held only in Queue mode, and it is the
                 // stage whenever a live share holds the stage there.
@@ -2772,7 +3669,7 @@ mod tests {
                 if s.mode != Mode::Queue {
                     prop_assert_eq!(s.fallback, None);
                 } else {
-                    if let Some(k) = s.stage.filter(|k| k.source != SourceId::QUEUE) {
+                    if let Some(k) = s.first_seat().filter(|k| k.source != SourceId::QUEUE) {
                         prop_assert_eq!(s.fallback, Some(k));
                     }
                     // With an empty queue, a live share holds the stage whenever a connected
@@ -2781,7 +3678,7 @@ mod tests {
                         !m.is_away() && m.sources.keys().any(|id| *id != SourceId::QUEUE)
                     });
                     if s.queue.is_empty() && shared {
-                        prop_assert!(s.stage.is_some_and(|k| k.source != SourceId::QUEUE), "empty queue, empty stage");
+                        prop_assert!(s.first_seat().is_some_and(|k| k.source != SourceId::QUEUE), "empty queue, empty stage");
                     }
                 }
                 for m in s.members.values() {
@@ -2790,7 +3687,7 @@ mod tests {
                 if s.mode == Mode::Elected {
                     let votes = |k| s.members.values().filter(|m| m.vote == Some(k)).count();
                     if let Some(top) = s.members.values().filter_map(|m| m.vote).map(votes).max() {
-                        prop_assert_eq!(s.stage.map(votes), Some(top), "stage is a plurality leader");
+                        prop_assert_eq!(s.first_seat().map(votes), Some(top), "stage is a plurality leader");
                     }
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
@@ -2856,6 +3753,60 @@ mod tests {
                     let again = s.queue.iter().find(|e| e.id == head.id).unwrap();
                     prop_assert_eq!(again.played, head.played.wrapping_add(1));
                     prop_assert_eq!(Some(again.repeat), head.repeat.after_play());
+                }
+            }
+        }
+    }
+
+    /// Ops that mostly work the seats of a room whose members all share.
+    fn arb_seat_op() -> impl Strategy<Value = (u64, Op)> {
+        let m = 0u8..5;
+        let src = prop_oneof![0u8..2, Just(255u8)].prop_map(SourceId);
+        let op = prop_oneof![
+            4 => m.clone().prop_map(Op::TakeShare),
+            4 => (m.clone(), 0u8..4, proptest::option::of(0u8..=MAX_SEAT_LEVEL + 20)).prop_map(|(m, p, l)| Op::OnSeat(m, p, l)),
+            2 => (m.clone(), prop_oneof![Just(ModeKind::Multi), Just(ModeKind::Open), Just(ModeKind::Queue), Just(ModeKind::Elected)])
+                .prop_map(|(m, k)| Op::Apply(m, Intent::SetMode(k))),
+            2 => (m.clone(), src.clone()).prop_map(|(m, s)| Op::Apply(m, Intent::Publish(s, info("x")))),
+            2 => (m.clone(), src).prop_map(|(m, s)| Op::Apply(m, Intent::Unpublish(s))),
+            2 => m.clone().prop_map(|m| Op::Apply(m, Intent::Enqueue { title: "t".into(), duration_ms: None })),
+            2 => m.clone().prop_map(Op::TakeQueue),
+            2 => Just(Op::EndCurrent),
+            1 => (m.clone(), 0u32..6).prop_map(|(m, id)| Op::Apply(m, Intent::Skip(id))),
+            1 => (1u8..5).prop_map(Op::Leave),
+            1 => (1u8..5).prop_map(Op::Away),
+            1 => Just(Op::Tick),
+            1 => (1u8..5).prop_map(Op::MoveHost),
+            1 => m.prop_map(Op::Promote),
+        ];
+        (0u64..12_000, op)
+    }
+
+    proptest! {
+        /// Five members who all share, in Multi: every seat rule holds after every step, the
+        /// stage passes the boundary check, a rejection changes nothing, and a freed seat,
+        /// a seat's place and a seat's level change only at a member's word.
+        #[test]
+        fn seats_keep_their_rules_through_every_step(ops in proptest::collection::vec(arb_seat_op(), 1..100)) {
+            let mut s = room(5);
+            for who in 0..5 {
+                publish(&mut s, who, 0);
+            }
+            mode(&mut s, ModeKind::Multi);
+            let mut now = 0;
+            for (dt, op) in ops {
+                now += dt;
+                let before = s.clone();
+                let (claimer, sets) = (fills_seat(&op), sets_level(&op));
+                let ok = run(&mut s, op, now);
+                let mut same = s.clone();
+                same.epoch = before.epoch;
+                if !ok {
+                    prop_assert!(same == before, "a rejection must not change state");
+                }
+                seat_rules(&before, &s, claimer, sets)?;
+                if !s.members.is_empty() {
+                    prop_assert_eq!(crate::wire::validate_state(&s), Ok(()));
                 }
             }
         }
