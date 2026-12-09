@@ -2,7 +2,7 @@
   import { tick, untrack } from "svelte";
   import { store } from "./store.svelte";
   import { beat } from "./beat.svelte";
-  import { Flight, sky, type Handle, type Refs } from "./sky.svelte";
+  import { Flight, sky, type Handle, type Refs } from "./flying.svelte";
   import { kindOf } from "./reactions";
   import { safeSaucer } from "./saucer";
   import { safe } from "./avatar";
