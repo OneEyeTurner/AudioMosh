@@ -1,0 +1,85 @@
+[
+  {
+    "id": 39,
+    "info": null
+  }
+]
+[
+  {
+    "id": 37,
+    "info": null
+  }
+]
+[
+  {
+    "id": 0,
+    "type": "PipeWire:Interface:Core",
+    "version": 4,
+    "info": {
+      "version": "1.0.5",
+      "name": "pipewire-0"
+    }
+  },
+  {
+    "id": 29,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "info": {
+      "props": {
+        "node.name": "Dummy-Driver",
+        "factory.name": "support.node.driver",
+        "object.id": 29,
+        "object.serial": 29
+      }
+    }
+  },
+  {
+    "id": 30,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "info": {
+      "props": {
+        "node.name": "Freewheel-Driver",
+        "factory.name": "support.node.driver",
+        "object.id": 30,
+        "object.serial": 30
+      }
+    }
+  },
+  {
+    "id": 32,
+    "type": "PipeWire:Interface:Client",
+    "version": 3,
+    "info": {
+      "props": {
+        "application.name": "WirePlumber",
+        "object.id": 32,
+        "object.serial": 33
+      }
+    }
+  },
+  {
+    "id": 33,
+    "type": "PipeWire:Interface:Client",
+    "version": 3,
+    "info": {
+      "props": {
+        "application.name": "WirePlumber [export]",
+        "object.id": 33,
+        "object.serial": 34
+      }
+    }
+  },
+  {
+    "id": 38,
+    "type": "PipeWire:Interface:Client",
+    "version": 3,
+    "info": {
+      "props": {
+        "application.name": "pw-dump",
+        "object.id": 38,
+        "object.serial": 44
+      }
+    }
+  }
+]
