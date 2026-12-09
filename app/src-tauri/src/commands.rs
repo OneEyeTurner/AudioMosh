@@ -983,16 +983,14 @@ struct HostChanged {
 }
 
 /// Names the link of my queued download on stage, for the heart, and the key of each of my
-/// entries that has a link, for its Keep button. The queue maps a new entry to its file when it
-/// reads the state that lists it, which can be just after this.
+/// entries that has a link, for its Keep button.
 // shortcut: a download listed since the last state shows no link and no key until the next
 // state; `enqueue_url` emits the room again once it queues one. Read them on the queue's
 // mapping instead if a row ever shows wrong for it.
 fn with_links(mut view: RoomView, session: &Session) -> RoomView {
     let me = session.room().me();
     for q in view.queue.iter_mut().filter(|q| q.owner == me.0) {
-        // `entry_origin`, not `queued_download`: that one reads the room state, which `enter` and
-        // `resumed` still borrow here.
+        // Not `queued_download`: it reads the room state, which `enter` and `resumed` borrow here.
         q.keep_key = session
             .entry_origin(q.id)
             .and_then(|link| MediaUrl::parse(&link).ok())
@@ -1575,8 +1573,7 @@ pub async fn enqueue_url(
     };
     let queued = enqueue_link(&state, &url, &tools.fetch_options(), links, report).await;
     if queued.is_ok() {
-        // The queue mapped the entry to its file after the room view that listed it went out, so
-        // that row has no keep key yet.
+        // The room view that listed the entry went out before the queue mapped it: send its key.
         if let Ok(session) = current_session(&state).await {
             emit_room(&app, &session);
         }
@@ -2508,7 +2505,6 @@ mod tests {
         .expect("the queue maps the download");
         assert!(session.queued_download(local).is_none(), "a local file");
         assert!(session.queued_download(id + 100).is_none(), "a gone entry");
-        // The row carries the key of its link, and only for the download.
         let key = crate::favorites::link_id(&MediaUrl::parse(&link).unwrap().library_key());
         let room = with_links(
             room_view(&host.state().borrow(), session.room().me()),
@@ -2520,7 +2516,6 @@ mod tests {
             .map(|q| (q.id, q.keep_key.clone()))
             .collect();
         assert_eq!(keys, [(id, Some(key.clone())), (local, None)]);
-        // Kept while the playback thread holds the cache file open.
         let cache = held.path().to_owned();
         let playing = std::fs::File::open(&cache).unwrap();
         playing.lock_shared().unwrap();

@@ -136,9 +136,8 @@ impl TrackFile {
     }
 }
 
-/// My queued entry's download, held so its file outlives a copy in progress. Like the queue and
-/// the playback thread, it keeps the file: a temporary file is deleted once the last of them lets
-/// go. Made by [`crate::Session::queued_download`].
+/// My queued entry's download. Holding it keeps a temporary file alive until the last holder (the
+/// queue, the playback thread, this) drops. Made by [`crate::Session::queued_download`].
 pub struct QueuedDownload {
     file: Arc<TrackFile>,
     /// The title the entry was queued under.

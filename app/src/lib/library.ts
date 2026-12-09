@@ -175,13 +175,10 @@ export function removeQuestion(e: LibraryEntry): string {
     : "Remove it from your library? The file stays on your computer.";
 }
 
-/** What a queue row's Keep button is: the song can be kept, is being saved, is in the library, or
- * the last try failed. */
 export type Keep = { kind: "keep" } | { kind: "saving" } | { kind: "kept" } | { kind: "failed"; reason: string };
 
-/** The button for a queue entry, or null for none (a song with no link: a local file, or another
- * member's). Kept wins whenever the library holds the link with its file there, however the song
- * got there. Then a save in progress, then the last failure. */
+/** Null for a song with no link: a local file, or another member's. Kept wins whenever the library
+ * holds the link with its file there, even when Save every download put it there. */
 export function keepOf(keepKey: string | null, view: LibraryView, saving: boolean, failed: string | null): Keep | null {
   if (keepKey === null) return null;
   if (view.entries.some((e) => e.linkKey === keepKey && !e.missing)) return { kind: "kept" };
@@ -190,7 +187,6 @@ export function keepOf(keepKey: string | null, view: LibraryView, saving: boolea
   return { kind: "keep" };
 }
 
-/** What the button says to a screen reader, and its tooltip. */
 export function keepWords(k: Keep, title: string): { label: string; tip: string } {
   switch (k.kind) {
     case "keep": return { label: `Keep ${title} in your library`, tip: "Keep in your library" };

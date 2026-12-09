@@ -24,7 +24,6 @@ class Library {
   adding = $state(false);
   /** Entry ids being removed or queued, so their buttons wait. */
   busy = $state<Record<number, true>>({});
-  /** Queue entries being kept, and the reason the last try for an entry failed. */
   keeping = $state<Record<number, true>>({});
   keepFailed = $state<Record<number, string>>({});
   /** Saved downloads' bytes at the last list, so a save that crosses the limit warns once. */
@@ -152,7 +151,6 @@ class Library {
     });
   }
 
-  /** The Keep button of queue entry `entry`, or null for none. */
   keepFor(entry: number, keepKey: string | null): Keep | null {
     return keepOf(keepKey, this.view, !!this.keeping[entry], this.keepFailed[entry] ?? null);
   }
@@ -175,7 +173,6 @@ class Library {
     }
   }
 
-  /** Forgets the failures of entries that left the queue. */
   forget(ids: number[]) {
     for (const id of ids) delete this.keepFailed[id];
   }

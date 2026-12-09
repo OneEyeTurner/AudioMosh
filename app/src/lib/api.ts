@@ -261,7 +261,7 @@ export const libraryRemove = (ids: number[]) => call<LibraryView>("library_remov
 /** Queues entries in this room, like files. One readable line per entry that did not queue. */
 export const libraryQueue = (ids: number[]) => call<string[]>("library_queue", { ids });
 
-/** Keeps a copy of my queued download in the library. Returns the new list. */
+/** Returns the new list. */
 export const keepQueued = (entry: number) => call<LibraryView>("keep_queued", { entry });
 
 /** A link download in progress. `title` is the site's, once yt-dlp has named it. */

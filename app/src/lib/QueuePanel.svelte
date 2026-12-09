@@ -39,7 +39,6 @@
     if (fxFor !== null && !v.queue.some((e) => e.id === fxFor && (e.owner === v.me || v.me === v.host))) fxFor = null;
   });
 
-  // A failed keep waits under its row until the next try. An entry that left the queue drops it.
   $effect(() => {
     const queued = new Set(v.queue.map((e) => e.id));
     library.forget(Object.keys(library.keepFailed).map(Number).filter((id) => !queued.has(id)));

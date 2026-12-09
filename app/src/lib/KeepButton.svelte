@@ -3,9 +3,8 @@
   import { keepWords } from "./library";
   import Icon from "./Icon.svelte";
 
-  // Keeps the song of a queue entry in the library. `keepKey` is null for a song with no link,
-  // which gets no button. The button is never `disabled`, which would drop the keyboard focus:
-  // Kept says so with `aria-disabled`, Saving with `aria-busy`, and a press on Kept does nothing.
+  // Never `disabled`, which would drop the keyboard focus: Kept says so with `aria-disabled`,
+  // Saving with `aria-busy`, and a press on Kept does nothing.
   let { entry, title, keepKey, testid }: { entry: number; title: string; keepKey: string | null; testid: string } = $props();
 
   const k = $derived(library.keepFor(entry, keepKey));

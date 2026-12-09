@@ -766,11 +766,9 @@ impl Library {
         }
     }
 
-    /// Keeps a copy of my queued download, so a song the user liked outlives its queue entry
-    /// without "Save every download to my library". Copies the file and leaves the original to
-    /// the queue: its playback thread holds it open, and Windows cannot rename an open file. A
-    /// link the library already holds is a success that adds nothing. Refuses with a reason that
-    /// names no path and no link. Blocks on the file system.
+    /// Keeps a copy of my queued download. Copies, because the playback thread holds the original
+    /// open and Windows cannot rename an open file. A link the library already holds is a success
+    /// that adds nothing. Refusals name no path and no link. Blocks on the file system.
     pub fn keep_queued(&self, d: &DownloadToKeep<'_>, now_ms: u64) -> Res<()> {
         let Some(dir) = self.0.dir.clone() else {
             return Err("Your library cannot be saved on this computer.".into());
