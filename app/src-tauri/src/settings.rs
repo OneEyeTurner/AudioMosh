@@ -87,7 +87,6 @@ pub enum RrPreset {
     Shuffle,
 }
 
-/// What one slot of a round robin turn is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RrSlot {
@@ -113,7 +112,6 @@ pub struct Settings {
     /// The length of one time slot of round robin, in seconds, for time slots and for a 0.4.0
     /// host, which reads it as the length of the whole turn.
     pub turn_sec: u64,
-    /// The sequence a round robin room you host starts with.
     pub rr_preset: RrPreset,
     /// The preset's count of slots a block plays, 1 to 9.
     pub rr_each: u8,
@@ -722,7 +720,6 @@ mod tests {
             ),
             (RrPreset::InTurn, 1, RrSlot::Song, 10, false)
         );
-        // A file from a build before turns follow the song has no rr fields: song slots.
         let old = parse(r#"{"hostMode":"roundRobin","turnSec":90}"#).unwrap();
         assert_eq!((old.host_mode, old.turn_sec), (ModeName::RoundRobin, 90));
         assert_eq!(

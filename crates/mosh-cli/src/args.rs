@@ -288,8 +288,6 @@ pub fn parse_mode(s: &str) -> Result<ModeKind> {
     })
 }
 
-/// `<in-turn|snake|shuffle>[:<each>][,time:<secs>[,cut]][,long:<minutes>]`.
-/// The rule it spells follows the room as it grows (see [`TurnRule::following`]).
 pub fn parse_turns(s: &str) -> Result<TurnRule> {
     let mut parts = s.split(',');
     let head = parts.next().unwrap_or_default();

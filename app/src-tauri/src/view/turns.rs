@@ -1,6 +1,3 @@
-//! Round robin's turns as the UI sees them: the rule, the round bar's blocks and marks, who is on
-//! stage and next, and the time left. See `app/src/lib/api.ts`.
-
 use mosh_core::ids::MemberIdx;
 use mosh_core::room::{RoomState, turn_share};
 use mosh_core::turns::{
@@ -10,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use super::KeyView;
 
-/// What happened to one slot, as `turns::Mark`.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MarkView {
@@ -158,7 +154,6 @@ fn played(round: &[Played]) -> Vec<PlayedView> {
     round.iter().map(Into::into).collect()
 }
 
-/// Round robin's turns for the UI. See `app/src/lib/api.ts`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnsView {
@@ -198,8 +193,6 @@ pub enum PhaseView {
     Finishing,
 }
 
-/// `turns` as the UI sees them. `now_ms` is the clock they live on: the host's own on the host
-/// (`RoomState::clock`), `mosh_engine::turns_clock_ms()` on a guest.
 pub(super) fn turns_view(s: &RoomState, turns: &Turns, now_ms: u64) -> TurnsView {
     let roster: Vec<(MemberIdx, bool)> = mosh_core::room::roster(s);
     let roster: &Roster = &roster;
@@ -250,12 +243,10 @@ mod tests {
     use mosh_core::ids::PeerAddr;
     use mosh_core::room::{Intent, Reject, SourceInfo, apply, join};
 
-    /// A host and two guests: the host shares nothing, guest 1 shares source 3, guest 2 nothing.
     fn turns_room(rule: TurnRule) -> (RoomState, MemberIdx, MemberIdx) {
         turns_room_at(rule, mosh_engine::turns_clock_ms())
     }
 
-    /// As [`turns_room`], with the host's last intent at `at_ms` on the turns clock.
     fn turns_room_at(rule: TurnRule, at_ms: u64) -> (RoomState, MemberIdx, MemberIdx) {
         let mut s = RoomState::default();
         let host = join(&mut s, PeerId([0xab; 32]), "h".into(), PeerAddr::default()).unwrap();
@@ -321,7 +312,6 @@ mod tests {
         assert_eq!(room_view(&s, a).turns, room_view(&s, host).turns);
     }
 
-    /// The view at `now_ms` on the turns clock.
     fn view_at(s: &RoomState, now_ms: u64) -> TurnsView {
         turns_view(s, s.turns.as_ref().unwrap(), now_ms)
     }
@@ -355,7 +345,6 @@ mod tests {
 
     #[test]
     fn a_view_built_later_counts_from_the_clock_at_that_time() {
-        // The host's state last changed 10 s ago, as when a page reloads or a link is queued.
         let ago = mosh_engine::turns_clock_ms() - 10_000;
         let (s, host, _) = turns_room_at(
             rule(Slot::Time {

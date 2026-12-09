@@ -531,7 +531,6 @@ async fn a_second_knocking_is_a_protocol_error() {
     assert!(why.contains("unexpected message"), "{why}");
 }
 
-/// The turns a guest keeps, against a fake host that sends what the test pushes.
 #[tokio::test]
 async fn a_guest_keeps_the_turns_the_host_sent_and_counts_their_time_on_its_own_clock() {
     use crate::ctl::{read_msg, write_msg};
@@ -558,7 +557,6 @@ async fn a_guest_keeps_the_turns_the_host_sent_and_counts_their_time_on_its_own_
     let turn_ms = 30 * MINUTE;
     let mode = Intent::SetMode(ModeKind::RoundRobin { turn_ms });
     apply(&mut state, host, mode, 1_000).unwrap();
-    // The host's turn started at 1 s on its clock, and it sends the turns 5 minutes into it.
     let turns = state.turns.as_ref().unwrap();
     let since = turns.since_ms().expect("a turn plays");
     let sent = state.turns_at(since + 5 * MINUTE).unwrap();
@@ -608,8 +606,6 @@ async fn a_guest_keeps_the_turns_the_host_sent_and_counts_their_time_on_its_own_
         "a state carries no turns"
     );
 
-    // The guest stamps them with its own clock: 25 minutes of the turn are left, less what has
-    // passed since they arrived.
     to_send.send(HostMsg::Turns(Some(sent.clone()))).unwrap();
     let got = wait_state(&room, |s| s.turns.is_some()).await;
     let held = got.turns.as_ref().unwrap();
@@ -620,7 +616,6 @@ async fn a_guest_keeps_the_turns_the_host_sent_and_counts_their_time_on_its_own_
         "{left}"
     );
 
-    // A state that follows holds none, and the guest keeps those it has.
     let song = Intent::Enqueue {
         title: "song".into(),
         duration_ms: None,
@@ -630,7 +625,6 @@ async fn a_guest_keeps_the_turns_the_host_sent_and_counts_their_time_on_its_own_
     let kept = wait_state(&room, |s| s.epoch == state.epoch).await;
     assert_eq!(kept.turns, got.turns);
 
-    // Out of round robin the state ends them, and turns sent after that are dropped.
     apply(&mut state, host, Intent::SetMode(ModeKind::Open), 3_000).unwrap();
     to_send.send(HostMsg::State(state.clone())).unwrap();
     wait_state(&room, |s| s.mode == Mode::Open).await;

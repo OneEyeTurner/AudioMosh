@@ -360,7 +360,6 @@ pub(crate) struct Actor {
     pub board: Board,
     /// How far each share has played, at most one change per share every 2 s.
     pub progress: progress::Board,
-    /// Whether the song on stage is over, in round robin.
     pub songwatch: SongWatch,
     /// Who loved the play on stage, so each member's love reaches its owner once.
     pub loves: Loves,
@@ -447,7 +446,6 @@ impl Actor {
                     self.handle(cmd, turns_clock_ms());
                 }
             }
-            // A song that ends moves the stage, so the start wait below sees the new one.
             self.watch_song(turns_clock_ms());
             // The stage can move without an intent: a member leaves, a wait runs out.
             self.watch_start(None, before, turns_clock_ms());
@@ -541,7 +539,6 @@ impl Actor {
         self.release_avatars(now_ms);
     }
 
-    /// In round robin, asks the song watch what became of the stage's song, and tells the room.
     fn watch_song(&mut self, now_ms: u64) {
         let turns = self.state.turns.as_deref();
         let stage = turns.and(self.state.stage);
@@ -2115,15 +2112,11 @@ async fn write_turns(
     true
 }
 
-/// The round robin turns a guest's writer last sent, to send them again only when they change.
 struct RoundRobinSent {
     last: Option<Box<Turns>>,
 }
 
 impl RoundRobinSent {
-    /// The message that brings the guest's turns to those `msg` carries, if `msg` is a state and
-    /// they differ from what the guest was sent. `Turns(None)` once when the room leaves round
-    /// robin. The time the turn on stage has run is not a change: the guest counts it itself.
     fn after(&mut self, msg: &HostMsg) -> Option<HostMsg> {
         let (HostMsg::Welcome { state, .. } | HostMsg::State(state)) = msg else {
             return None;
@@ -2136,7 +2129,6 @@ impl RoundRobinSent {
     }
 }
 
-/// Writes `msg`, then the round robin turns it brings. False once a write fails.
 async fn write_with_round_robin(
     send: &mut SendStream,
     version: Version,

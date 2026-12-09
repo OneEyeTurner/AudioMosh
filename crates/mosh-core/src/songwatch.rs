@@ -50,7 +50,6 @@ pub struct Seen<'a> {
 pub struct Turn<'a> {
     pub phase: &'a Phase,
     pub slot: Slot,
-    /// The room's long-song limit.
     pub long_song_ms: u32,
 }
 
@@ -73,27 +72,17 @@ pub struct SongWatch {
 #[derive(Debug)]
 struct Stage {
     key: StreamKey,
-    /// The turn the watch reads it for ([`Phase::since_ms`]). A member with two blocks in a row
-    /// keeps the stage, so a new turn starts the pause and the limit afresh.
     turn: Option<u64>,
     song: Song,
     pause: Pause,
 }
 
-/// The song the stage plays, as the watch has seen it.
 #[derive(Debug)]
 struct Song {
-    /// Title and artist, once the player has named them.
     named: Option<Named>,
-    /// The progress that set the song's course, replaced when the play leaves it ([`jumped`]).
     play: Option<Stamped>,
-    /// The host's `now_ms` when the watch saw this song begin.
     since_ms: u64,
-    /// Said what became of this song already (it ended, or hit the long-song limit, or a silent
-    /// song was counted in a turn that waits for it). It says no more until the song changes, or,
-    /// for the limit, until another turn starts.
     counted: bool,
-    /// `counted` is the long-song limit's.
     limited: bool,
 }
 
@@ -112,24 +101,16 @@ impl Named {
     }
 }
 
-/// How long the stage's player has held still, as the watch saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pause {
     Running,
-    /// Paused since this `now_ms`.
     Since(u64),
-    /// Paused, and [`Verdict::Stalled`] said.
     Said,
 }
 
-/// What a read of the stage does to the song the watch holds.
 enum Move {
-    /// The same song plays on.
     Same,
-    /// The stage went from showing a song to showing none, or back: another song, with no
-    /// verdict for the one before.
     Fresh,
-    /// Another song, or the same one started over.
     Next,
 }
 
@@ -194,7 +175,6 @@ impl Stage {
     }
 }
 
-/// Whether the stage's player holds still, by its song or by its progress.
 fn paused(seen: &Seen<'_>) -> bool {
     seen.playing.is_some_and(|p| p.paused) || seen.progress.is_some_and(|s| s.progress.paused)
 }
@@ -219,7 +199,6 @@ impl Pause {
     }
 }
 
-/// When a progress reaches its end on the host's clock. `None` while paused short of it.
 fn ends_at(s: &Stamped) -> Option<u64> {
     let left = u64::from(s.progress.length_ms.saturating_sub(s.progress.at_ms));
     if s.progress.paused && left > 0 {
@@ -239,7 +218,6 @@ impl Song {
         }
     }
 
-    /// Another turn starts on the same song: the limit says again if the song is still over it.
     fn unlimit(&mut self) {
         if self.limited {
             self.limited = false;
@@ -247,12 +225,10 @@ impl Song {
         }
     }
 
-    /// A share that names no song and shows no progress.
     fn silent(&self) -> bool {
         self.named.is_none() && self.play.is_none()
     }
 
-    /// What the stage shows now, against the song held.
     fn moved(&self, seen: &Seen<'_>) -> Move {
         if self.silent() != (seen.playing.is_none() && seen.progress.is_none()) {
             return Move::Fresh;
@@ -268,8 +244,6 @@ impl Song {
         {
             let length = u64::from(then.progress.length_ms);
             let before = u64::from(then.aged(now.at_ms).at_ms);
-            // Another length at the start is another track. The same length is the same track
-            // starting over only once the play reached its end; before that it is a seek.
             if now.progress.length_ms != then.progress.length_ms
                 || before.saturating_add(DRIFT_MS) >= length
             {
@@ -279,7 +253,6 @@ impl Song {
         Move::Same
     }
 
-    /// How the song ended when another began at `now_ms`, if it is still to be counted.
     fn ended_as(&self, now_ms: u64) -> Option<Over> {
         if self.counted {
             return None;
@@ -328,7 +301,6 @@ impl Song {
         self.limit(slot, long_song_ms, now_ms)
     }
 
-    /// The same song plays on: take what the stage shows now of it.
     fn follow(&mut self, seen: &Seen<'_>) {
         if self.named.is_none() {
             self.named = seen.playing.map(Named::of);
@@ -359,8 +331,6 @@ impl Song {
         Some(Over::Limit)
     }
 
-    /// A share with no song: one song every [`SILENT_SONG_MS`] with song slots, and none with time
-    /// slots until the turn waits for the song, which ends at once.
     fn silent_song(&mut self, phase: &Phase, slot: &Slot, now_ms: u64) -> Option<Over> {
         let elapsed = now_ms.saturating_sub(self.since_ms);
         if self.counted {
@@ -407,7 +377,6 @@ mod tests {
         cut: false,
     };
 
-    /// `w` reads `seen` under `phase` and `slot`.
     fn run(
         w: &mut SongWatch,
         seen: Option<Seen<'_>>,
@@ -448,7 +417,6 @@ mod tests {
         }
     }
 
-    /// A progress at `at_ms` of `length_ms` that reached the host at `stamp_ms`.
     fn prog(at_ms: u32, length_ms: u32, stamp_ms: u64) -> Option<Stamped> {
         Some(Stamped {
             progress: Progress {
@@ -487,7 +455,6 @@ mod tests {
         run(w, s, &SONGS, &Slot::Song, LONG, now)
     }
 
-    /// `Songs` of the turn that started at `since_ms`.
     fn turn(w: &mut SongWatch, s: Option<Seen<'_>>, since_ms: u64, now: u64) -> Option<Verdict> {
         run(w, s, &Phase::Songs { since_ms }, &Slot::Song, LONG, now)
     }
@@ -497,7 +464,6 @@ mod tests {
         let mut w = SongWatch::new();
         let a = song("A", "x", true);
         let seen = || seen(share(), Some(&a), None);
-        // The first block starts at 0, the second, the same member's, when the stall ends it.
         assert_eq!(turn(&mut w, seen(), 0, 0), None);
         assert_eq!(turn(&mut w, seen(), 0, 29_999), None);
         assert_eq!(turn(&mut w, seen(), 0, 30_000), Some(Verdict::Stalled));
@@ -515,7 +481,6 @@ mod tests {
         assert_eq!(turn(&mut w, seen(), 0, 0), None);
         assert_eq!(turn(&mut w, seen(), 0, u64::from(LONG)), over(Over::Limit));
         assert_eq!(turn(&mut w, seen(), 0, u64::from(LONG) + 250), None);
-        // The same song goes on in the member's next block, past the limit already.
         let next = u64::from(LONG) + 500;
         assert_eq!(turn(&mut w, seen(), next, next), over(Over::Limit));
         assert_eq!(turn(&mut w, seen(), next, next + 250), None);
@@ -525,7 +490,6 @@ mod tests {
     fn a_song_with_progress_ends_a_quarter_second_after_its_end_and_not_before() {
         let mut w = SongWatch::new();
         let a = song("A", "x", false);
-        // 10 s in at t = 0, 100 s long: it ends at t = 90 000.
         let p = prog(10_000, 100_000, 0);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), p), 0), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), p), 90_000), None);
@@ -561,7 +525,6 @@ mod tests {
         let held = paused_prog(10_000, 100_000, 0);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), held), 0), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), held), 29_000), None);
-        // Played on at 29 500, from 10 s: it ends at 29 500 + 90 000.
         let on = prog(10_000, 100_000, 29_500);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), on), 29_500), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), on), 119_749), None);
@@ -577,8 +540,6 @@ mod tests {
         let a = song("A", "x", false);
         let p = prog(0, 100_000, 0);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), p), 0), None);
-        // Seeked to 50 s at t = 10 000: it now ends at 60 000. Even back to the start of the
-        // song, because the play had not reached its end.
         let seek = prog(50_000, 100_000, 10_000);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), seek), 10_000), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), seek), 60_249), None);
@@ -603,7 +564,6 @@ mod tests {
     fn a_new_song_before_the_end_is_a_skip_at_that_moment() {
         let a = song("A", "x", false);
         let b = song("B", "x", false);
-        // Its title changes.
         let mut w = SongWatch::new();
         let pa = prog(0, 100_000, 0);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
@@ -612,14 +572,12 @@ mod tests {
             songs(&mut w, seen(share(), Some(&b), pb), 40_000),
             over(Over::Skipped)
         );
-        // B is the song now: it ends at its own end, and A's end counts for nothing.
         assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 100_000), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&b), pb), 120_249), None);
         assert_eq!(
             songs(&mut w, seen(share(), Some(&b), pb), 120_250),
             over(Over::Ended)
         );
-        // Only its artist changes.
         let mut w = SongWatch::new();
         let a2 = song("A", "y", false);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
@@ -627,7 +585,6 @@ mod tests {
             songs(&mut w, seen(share(), Some(&a2), pa), 10_000),
             over(Over::Skipped)
         );
-        // The player names no new title, but its progress starts a track of another length.
         let mut w = SongWatch::new();
         assert_eq!(songs(&mut w, seen(share(), Some(&a), pa), 0), None);
         let next = prog(500, 90_000, 20_000);
@@ -688,7 +645,6 @@ mod tests {
             songs(&mut w, seen(share(), Some(&a), first), 100_250),
             over(Over::Ended)
         );
-        // It starts over at 101 000 and ends again at 201 000 + 250.
         let again = prog(200, 100_000, 101_000);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), again), 101_000), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), again), 201_049), None);
@@ -746,10 +702,8 @@ mod tests {
         let a = song("A", "x", false);
         let mut w = SongWatch::new();
         let p = prog(0, 100_000, 0);
-        // Progress first, title after.
         assert_eq!(songs(&mut w, seen(share(), None, p), 0), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), p), 1_000), None);
-        // The title leaves, then the progress.
         assert_eq!(songs(&mut w, seen(share(), None, p), 2_000), None);
         assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 3_000), None);
         let b = song("B", "x", false);
@@ -780,7 +734,6 @@ mod tests {
     #[test]
     fn a_share_with_no_song_is_never_limited() {
         let mut w = SongWatch::new();
-        // Every 4 minutes ends it first, and counting restarts: no verdict is a limit.
         for t in (0..=40 * 60_000).step_by(1_000) {
             let v = run(
                 &mut w,
@@ -842,7 +795,6 @@ mod tests {
                 None,
                 "once"
             );
-            // A new stage that waits for its song when the time is up ends at once too.
             assert_eq!(
                 run(
                     &mut w,
@@ -993,12 +945,10 @@ mod tests {
             "its end"
         );
         assert_eq!(songs(&mut w, seen(queue(), None, p), 150_000), None);
-        // Its next track starts, mid-song: no skip.
         let mut w = SongWatch::new();
         assert_eq!(songs(&mut w, seen(queue(), None, p), 0), None);
         let next = prog(0, 80_000, 30_000);
         assert_eq!(songs(&mut w, seen(queue(), None, next), 30_000), None);
-        // Nothing from a queue with no progress either, in any slot.
         for (phase, slot) in [
             (SONGS, Slot::Song),
             (FINISHING, TIME_FINISH),
@@ -1033,14 +983,12 @@ mod tests {
         assert_eq!(go(&mut w, long, 299_999), None);
         assert_eq!(go(&mut w, long, 300_000), over(Over::Limit));
         assert_eq!(go(&mut w, long, 301_000), None, "once");
-        // The next track gets its own clock.
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, long, 0), None);
         let next = prog(0, 3_000_000, 200_000);
         assert_eq!(go(&mut w, next, 200_000), None);
         assert_eq!(go(&mut w, next, 499_999), None);
         assert_eq!(go(&mut w, next, 500_000), over(Over::Limit));
-        // The limit is for time slots with the cut off only, as for a share.
         let mut w = SongWatch::new();
         assert_eq!(
             run(
@@ -1075,7 +1023,6 @@ mod tests {
         let first = prog(0, 400_000, 0);
         assert_eq!(go(&mut w, first, 0), None);
         assert_eq!(go(&mut w, first, 300_000), over(Over::Limit));
-        // It plays to its end at 400 000 and repeats: the limit counts from there.
         let again = prog(0, 400_000, 400_000);
         assert_eq!(go(&mut w, again, 400_000), None);
         assert_eq!(go(&mut w, again, 699_999), None);
@@ -1107,7 +1054,6 @@ mod tests {
             songs(&mut w, seen(share(), Some(&held), None), 90_000),
             None
         );
-        // It plays on, then pauses again at 100 000: the new pause counts from there.
         assert_eq!(songs(&mut w, seen(share(), Some(&a), None), 95_000), None);
         assert_eq!(
             songs(&mut w, seen(share(), Some(&held), None), 100_000),
@@ -1163,7 +1109,6 @@ mod tests {
             songs(&mut w, seen(share(), Some(&a), p), 30_000),
             Some(Verdict::Stalled)
         );
-        // And the queue's.
         let mut w = SongWatch::new();
         assert_eq!(songs(&mut w, seen(queue(), None, p), 0), None);
         assert_eq!(songs(&mut w, seen(queue(), None, p), 29_999), None);
@@ -1193,7 +1138,6 @@ mod tests {
         let held_b = song("B", "x", true);
         let mut w = SongWatch::new();
         assert_eq!(songs(&mut w, seen(share(), Some(&held_b), None), 0), None);
-        // B is paused for 30 s while its title changes to C at the same moment.
         let c = song("C", "x", true);
         assert_eq!(
             songs(&mut w, seen(share(), Some(&c), None), 30_000),
@@ -1215,20 +1159,16 @@ mod tests {
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, share(), &held, 0), None);
         assert_eq!(go(&mut w, share(), &a, 1_000), None);
-        // 299 s into the song on one stage, another takes over: its song starts now, with no
-        // verdict for the one before.
         assert_eq!(go(&mut w, share(), &a, 299_000), None);
         assert_eq!(go(&mut w, key(2, 0), &a, 299_500), None);
         assert_eq!(go(&mut w, key(2, 0), &a, 599_499), None);
         assert_eq!(go(&mut w, key(2, 0), &a, 599_500), over(Over::Limit));
-        // A pause is the new stage's own too.
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, share(), &held, 0), None);
         assert_eq!(go(&mut w, share(), &held, 29_000), None);
         assert_eq!(go(&mut w, key(2, 0), &held, 29_500), None);
         assert_eq!(go(&mut w, key(2, 0), &held, 58_000), None);
         assert_eq!(go(&mut w, key(2, 0), &held, 59_500), Some(Verdict::Stalled));
-        // The same member's other source is another stage.
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, key(1, 0), &held, 0), None);
         assert_eq!(go(&mut w, key(1, 1), &held, 29_000), None);
@@ -1244,7 +1184,6 @@ mod tests {
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, seen(share(), Some(&a), None), &SONGS, 0), None);
         assert_eq!(go(&mut w, None, &SONGS, 20_000), None);
-        // The pause clock started over with the stage that came back.
         assert_eq!(
             go(&mut w, seen(share(), Some(&a), None), &SONGS, 40_000),
             None
@@ -1257,14 +1196,12 @@ mod tests {
             go(&mut w, seen(share(), Some(&a), None), &SONGS, 70_000),
             Some(Verdict::Stalled)
         );
-        // Idle says nothing, even for a song past its limit and a pause past 30 s.
         let mut w = SongWatch::new();
         assert_eq!(go(&mut w, seen(share(), Some(&a), None), &SONGS, 0), None);
         let idle = Phase::Idle;
         for t in [30_000, 300_000, 900_000] {
             assert_eq!(go(&mut w, seen(share(), Some(&a), None), &idle, t), None);
         }
-        // And the turn that follows starts its song then.
         assert_eq!(
             go(&mut w, seen(share(), Some(&a), None), &SONGS, 900_100),
             None
@@ -1301,27 +1238,20 @@ mod tests {
         }
     }
 
-    // The player of a stage as a harness plays it: a song with a length, a position that the host
-    // learns by stamps only when the play changes course, as the progress board does.
     #[derive(Debug, Clone)]
     enum Act {
         Tick(u64),
         Seek(u32),
         Pause,
         Resume,
-        /// A track with another title, and another length unless `None`.
         Next(Option<u32>),
-        /// The song plays to its end, then starts over.
         Repeat,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Mode {
-        /// Title and progress.
         Progress,
-        /// Title only.
         Title,
-        /// Nothing about the song.
         Silent,
     }
 
@@ -1339,9 +1269,6 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(400))]
 
-        /// The host counts a song once: between two `Over`s there is a song change, a repeat, or
-        /// four minutes of silence, however the player is paused, seeked and ticked, and a
-        /// pause stalls once however long it lasts.
         #[test]
         fn one_over_per_song_and_one_stall_per_pause(
             mode in prop_oneof![Just(Mode::Progress), Just(Mode::Title), Just(Mode::Silent)],
@@ -1355,14 +1282,11 @@ mod tests {
             let mode = if on_queue && mode == Mode::Title { Mode::Progress } else { mode };
             let slot = if time_slots { Slot::Time { ms: 60_000, cut } } else { Slot::Song };
             let mut w = SongWatch::new();
-            // The player.
             let mut now = 1_000_000u64;
             let mut title = 0u32;
             let mut length = 60_000u32;
-            // Host clock when the play stood at 0, unless held.
             let mut origin = now;
             let mut held: Option<u32> = None;
-            // The harness's own count of songs and pauses.
             let mut epoch = 0u32;
             let mut stalls = 0u32;
             let mut overs_in: std::collections::BTreeMap<u32, u32> = Default::default();
@@ -1430,7 +1354,6 @@ mod tests {
                     Act::Tick(dt) => { now += dt; changed = false; }
                     Act::Seek(to) => {
                         let at = position(now, origin, held, length);
-                        // A seek is of a song still playing, not one at its end.
                         if u64::from(at) + 2 * DRIFT_MS < u64::from(length) {
                             let to = to % (length - 2 * DRIFT_MS as u32);
                             if held.is_some() { held = Some(to) } else { origin = now - u64::from(to) }
@@ -1452,7 +1375,6 @@ mod tests {
                         new_song = true;
                     }
                     Act::Repeat => {
-                        // Only a title-and-progress play that reached its end can start over.
                         let at = position(now, origin, held, length);
                         if mode == Mode::Progress && held.is_none() && at == length {
                             origin = now;
@@ -1460,17 +1382,13 @@ mod tests {
                         } else { changed = false; }
                     }
                 }
-                // The harness gives the watch a new progress only when the play changed course.
                 if changed { stamp = Some(restamp(now, origin, held, length)); }
                 let v = step(&mut w, now, title, stamp, held.is_some(), phases(now));
-                // A verdict on the call that shows the new song belongs to the one before.
                 record(v, now, epoch, &mut stalls)?;
                 if new_song { epoch += 1; }
             }
         }
 
-        /// No input makes the watch panic: any stage, song, progress, slot, phase and clock, a
-        /// clock that stands still or runs back, and progress that runs back or has no length.
         #[test]
         fn the_watch_survives_any_input(
             calls in proptest::collection::vec(

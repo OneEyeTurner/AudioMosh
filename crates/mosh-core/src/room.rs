@@ -487,8 +487,6 @@ pub fn join_as(
             m.away_until = None;
             m.avatar = avatar;
             m.legacy_queue = legacy_queue;
-            // A member back from away can be picked for an empty stage again. It is no new member,
-            // so a Custom row the host left it out of stays as it is.
             repair(s);
             return Ok(idx);
         }
@@ -608,7 +606,6 @@ pub fn promote(
         s.clock = Clock(now_ms);
         // A 0.4.0 host's round robin has no turns yet: it plays In turn from here on.
         ensure_turns(s);
-        // Before anything below steps the turn against the old host's clock.
         if let Some(turns) = &mut s.turns {
             turns.restart_clock(now_ms);
         }
@@ -861,13 +858,6 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
     queue.len()
 }
 
-/// Puts an entry that ended and repeats back in as its owner's next track, without taking a
-/// friend's turn. It goes where a new entry of its owner would go, then the owner's entries shift
-/// one slot of the owner's along, so it takes the owner's first slot, the new head included when
-/// that is the owner's. Every slot keeps its owner, as after an `Enqueue`, so a loop gives friends
-/// their turns, and alone it plays again at once.
-/// The entry at `at` has played: it leaves the queue, and goes back in as its own next play when
-/// it repeats.
 fn played_out(queue: &mut Vec<QueueEntry>, at: usize) {
     let mut ended = queue.remove(at);
     if let Some(left) = ended.repeat.after_play() {
@@ -877,6 +867,11 @@ fn played_out(queue: &mut Vec<QueueEntry>, at: usize) {
     }
 }
 
+/// Puts an entry that ended and repeats back in as its owner's next track, without taking a
+/// friend's turn. It goes where a new entry of its owner would go, then the owner's entries shift
+/// one slot of the owner's along, so it takes the owner's first slot, the new head included when
+/// that is the owner's. Every slot keeps its owner, as after an `Enqueue`, so a loop gives friends
+/// their turns, and alone it plays again at once.
 fn play_again(queue: &mut Vec<QueueEntry>, entry: QueueEntry) {
     let owner = entry.owner;
     queue.insert(fair_slot(queue, owner), entry);
@@ -899,7 +894,6 @@ pub fn away(state: &mut RoomState, who: MemberIdx, until: u64) {
         // The heir stays, so every member keeps the same line. A hand-off skips it while away.
         if let Some(m) = s.members.get_mut(&who) {
             m.away_until = Some(until);
-            // The turn of a member whose connection dropped ends, so the stage moves on.
             if s.turns.is_some() {
                 step(s, Event::Dropped(who));
                 repair(s);
@@ -943,9 +937,8 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// and `claimable` instead. Elected takes the plurality winner among the streams that can win
 /// ([`RoomState::can_win`]), so a queue that runs out passes the stage to the next most voted; a
 /// tie keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
-/// votes keeps a stage that can win. RoundRobin puts the stage on the member whose turn it is
-/// ([`round_robin_stage`]). Queue follows the head's queue source, and with an empty queue a live share
-/// holds the stage ([`queue_stage`]). Only Queue keeps a `fallback`. An heir who left, or who
+/// votes keeps a stage that can win. Queue follows the head's queue source, and with an empty
+/// queue a live share holds the stage ([`queue_stage`]). Only Queue keeps a `fallback`. An heir who left, or who
 /// became the host, is cleared.
 fn repair(s: &mut RoomState) {
     if s.heir
@@ -974,8 +967,6 @@ fn repair(s: &mut RoomState) {
         }
         Mode::Elected => (elect(s, s.stage.filter(|k| s.can_win(*k))), None),
         Mode::RoundRobin { .. } => {
-            // A turn starts when someone becomes ready, or ends when they stop being, and time
-            // passes.
             step(s, Event::Tick);
             (round_robin_stage(s), None)
         }
@@ -989,7 +980,6 @@ fn repair(s: &mut RoomState) {
     ensure_turns(s);
 }
 
-/// What `set_mode` makes the mode.
 enum Next {
     Open,
     Elected,
@@ -997,11 +987,6 @@ enum Next {
     RoundRobin(Box<Turns>),
 }
 
-/// The one writer of `mode`, which writes `turns` with it so the two never part: round robin
-/// carries its turns, and every other mode carries none. (`step` moves the turns of the mode that
-/// holds them, and a guest takes the host's through `accept_turns` and `keep_turns_of`.) `Mode::RoundRobin` shows the turn on stage as 0.4.0 reads it,
-/// its time limit and its deadline on the host's clock, which are `u64::MAX` while the stage is
-/// idle.
 fn set_mode(s: &mut RoomState, next: Next) {
     let (mode, turns) = match next {
         Next::Open => (Mode::Open, None),
@@ -1013,7 +998,6 @@ fn set_mode(s: &mut RoomState, next: Next) {
     s.turns = turns;
 }
 
-/// Every member in the room.
 fn member_ids(s: &RoomState) -> Vec<MemberIdx> {
     s.members.keys().copied().collect()
 }
@@ -1107,7 +1091,6 @@ pub fn check_start(state: &mut RoomState, wait: StartWait, now_ms: u64) -> Start
                     m.vote = m.vote.filter(|v| *v != wait.key);
                 }
             }
-            // Never back to a queue that has not started either, so two cannot trade the stage.
             s.stage = wait.before.filter(|b| s.is_published(*b));
             s.claimable = s.stage.is_none();
         }
@@ -1169,8 +1152,6 @@ fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
         .or_else(|| tally.keys().copied().find(leads))
 }
 
-/// Lowest non-queue stream of the first member who has one. Members who are away are skipped, so a
-/// new pick never lands on a friend who may not come back.
 fn first_live_share(s: &RoomState) -> Option<StreamKey> {
     s.members
         .iter()
@@ -1607,7 +1588,6 @@ mod tests {
                 Err(Reject::BadTurn)
             );
         }
-        // A turn that plays is 0.4.0's: its limit, and its deadline on the host's clock.
         for turn_ms in [T, 3_600_000] {
             let mut s = room(2);
             publish(&mut s, 1, 0);
@@ -2234,8 +2214,6 @@ mod tests {
 
     #[test]
     fn other_modes_keep_their_stage_and_hold_no_fallback() {
-        // Open moves a stale stage to a live share. Elected with no votes empties it. Round robin
-        // puts the stage on the member on turn (see the round robin tests).
         let repick = [Some(key(1, 0)), None];
         for (k, want) in [ModeKind::Open, ModeKind::Elected].into_iter().zip(repick) {
             let mut s = room(3);
@@ -2559,7 +2537,6 @@ mod tests {
         go(&mut s, 0, Intent::Skip(a)).unwrap();
         assert_eq!(s, before);
 
-        // In round robin a queue plays on its owner's turn, and a skip ends the song on stage.
         mode(&mut s, rr());
         assert_eq!(s.stage, Some(key(1, SourceId::QUEUE.0)));
         go(&mut s, 0, Intent::Skip(a)).unwrap();
@@ -3125,7 +3102,6 @@ mod tests {
         CheckStart,
         /// The owner of the current track ends its play.
         EndCurrent,
-        /// The host's engine says the song on stage is over, or its player stayed paused.
         SongOver(Over),
         Stalled,
     }
@@ -3158,7 +3134,6 @@ mod tests {
             })
     }
 
-    /// A rule for members 0 to 4, mostly within the limits and sometimes just past them.
     fn arb_rule() -> impl Strategy<Value = TurnRule> {
         let block = (
             0u8..5,
@@ -3250,7 +3225,6 @@ mod tests {
         (0u64..12_000, op)
     }
 
-    /// Ops that move round robin, after three members join and the host starts it.
     fn arb_round_robin_ops() -> impl Strategy<Value = Vec<(u64, Op)>> {
         let share = (0u8..4, prop_oneof![0u8..3, Just(255u8)]);
         let op = prop_oneof![
@@ -3286,7 +3260,6 @@ mod tests {
         })
     }
 
-    /// Half the runs wander over every mode, and half stay in round robin.
     fn arb_ops() -> impl Strategy<Value = Vec<(u64, Op)>> {
         prop_oneof![
             proptest::collection::vec(arb_op(), 1..120),
@@ -3383,7 +3356,6 @@ mod tests {
                     }
                     (Some(Start::Late), Some(w)) => {
                         prop_assert!(now >= w.due_ms);
-                        // In round robin the turn passes, and the same member can come up again.
                         prop_assert!(s.turns.is_some() || s.stage != Some(w.key), "the stage left the queue");
                         let back = w.before.filter(|b| s.is_published(*b));
                         if s.mode == Mode::Open {
@@ -3427,8 +3399,6 @@ mod tests {
                 if matches!(s.mode, Mode::Open | Mode::Elected | Mode::RoundRobin { .. }) {
                     prop_assert_eq!(s.current_track().is_some(), s.stage.is_some_and(|k| k.source == SourceId::QUEUE));
                 }
-                // Turns exist exactly in round robin, within the limits, and the mode shows the
-                // turn on stage as 0.4.0 reads it: its time limit and its deadline.
                 prop_assert_eq!(s.turns.is_some(), matches!(s.mode, Mode::RoundRobin { .. }));
                 if let (Mode::RoundRobin { turn_ms, next_at_ms }, Some(t)) = (s.mode, &s.turns) {
                     let (limit, deadline) = match (t.turn_ms(), t.deadline_ms()) {
@@ -3438,7 +3408,6 @@ mod tests {
                     prop_assert_eq!((turn_ms, next_at_ms), (limit.clamp(MIN_TURN_MS, MAX_TURN_MS), deadline));
                     prop_assert_eq!(t.check(&member_ids(&s)), Ok(()));
                     prop_assert_eq!(s.stage.map(|k| k.member), t.on_stage(), "the stage follows the turn");
-                    // The member on turn has something to play, unless they are the one who left.
                     prop_assert!(t.on_stage().is_none_or(|m| turn_share(&s, m).is_some()));
                 }
                 // The fallback is a published live share, held only in Queue mode, and it is the

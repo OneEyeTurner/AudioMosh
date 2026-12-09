@@ -1,7 +1,3 @@
-//! Round robin turns that follow the song, on real loopback endpoints: the host's song watch moves
-//! the turn when a live share's song ends or its player stalls, counts a queue song once, and
-//! sends the turns to the members that speak `audiomosh/21` and to none that speak `audiomosh/20`.
-
 mod common;
 
 use std::path::PathBuf;
@@ -36,7 +32,6 @@ fn play(at_ms: u32, length_ms: u32, paused: bool) -> Progress {
     }
 }
 
-/// A guest that shares source 1 and is listed by the host.
 async fn sharer(host: &Room, ticket: &RoomTicket, name: &str) -> Room {
     let g = guest(ticket, name).await;
     g.intent(info());
@@ -46,7 +41,6 @@ async fn sharer(host: &Room, ticket: &RoomTicket, name: &str) -> Room {
     g
 }
 
-/// The host plays song-slot In turn over `members`.
 fn start_turns(host: &Room, members: &[MemberIdx]) {
     host.intent(Intent::SetTurns {
         rule: TurnRule::in_turn(Slot::Song, members),
@@ -54,12 +48,10 @@ fn start_turns(host: &Room, members: &[MemberIdx]) {
     });
 }
 
-/// `k` holds the stage in round robin: Open mode may have put it there before the turns began.
 fn on_stage(k: StreamKey) -> impl FnMut(&RoomState) -> bool {
     move |s| s.turns.is_some() && s.stage == Some(k)
 }
 
-/// The marks `who`'s block has so far this round.
 fn marks_of(s: &RoomState, who: MemberIdx) -> Vec<Mark> {
     let t = s.turns.as_ref().expect("round robin has turns");
     t.now
@@ -81,7 +73,6 @@ async fn a_live_share_whose_progress_reaches_its_end_hands_the_turn_on() {
         .unwrap();
     let after = wait_state(&host, on_stage(key(bo.me(), 1))).await;
     assert_eq!(marks_of(&after, ann.me()), [Mark::Ended]);
-    // Bo's guest sees the turn too, through the turns the host sent.
     let seen = wait_state(&bo, |s| {
         s.turns
             .as_ref()
@@ -149,7 +140,6 @@ async fn a_queue_song_counts_once_when_it_ends() {
         .await
         .unwrap();
     let (ann_q, bo_q) = (key(ann.room().me(), QUEUE.0), key(bo.room().me(), QUEUE.0));
-    // Two songs for ann, one for bo, then the turns.
     ann.enqueue(dir.tone("a1.wav", 0.6)).await.unwrap();
     ann.enqueue(dir.tone("a2.wav", 0.6)).await.unwrap();
     bo.enqueue(dir.tone("b1.wav", 0.6)).await.unwrap();
@@ -178,14 +168,12 @@ async fn a_queue_song_counts_once_when_it_ends() {
         .await
         .expect("the queues never played out")
         .unwrap();
-    // A song that counted twice would skip bo's turn or ann's second song.
     assert_eq!(stages, [ann_q, bo_q, ann_q]);
     for s in [host, ann, bo] {
         s.close().await;
     }
 }
 
-/// Everything `raw` reads until it hears nothing for half a second.
 async fn drain(raw: &mut RawGuest) -> Vec<HostMsg> {
     let mut read = Vec::new();
     while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(500), raw.next_msg()).await
@@ -213,8 +201,6 @@ async fn turns_reach_a_21_member_after_the_welcome_and_each_change_and_a_20_memb
     wait_state(&host, on_stage(key(ann.me(), 1))).await;
     let mut new = RawGuest::join(&ticket, "new").await;
     let mut old = RawGuest::join_old(&ticket, "old").await;
-    // The turns follow the welcome, naming ann on stage. The 0.4.0 member joining after adds
-    // itself to the row, which is a change too.
     let first = drain(&mut new).await;
     let sent = turns_in(&first);
     assert!(!sent.is_empty(), "{first:?}");
@@ -223,7 +209,6 @@ async fn turns_reach_a_21_member_after_the_welcome_and_each_change_and_a_20_memb
     assert!(at.turns.now.iter().all(|p| p.member != Some(old.me)));
     let at = sent.last().unwrap().as_ref().unwrap();
     assert!(at.turns.now.iter().any(|p| p.member == Some(old.me)));
-    // A change: the host passes the turn, and the turns follow the state that moved the stage.
     host.intent(Intent::PassTurn);
     wait_state(&host, on_stage(key(bo.me(), 1))).await;
     let next = drain(&mut new).await;
@@ -243,12 +228,10 @@ async fn turns_reach_a_21_member_after_the_welcome_and_each_change_and_a_20_memb
             .any(|m| matches!(m, HostMsg::State(s) if s.stage == Some(key(bo.me(), 1)))),
         "the turns came before the state they match: {next:?}"
     );
-    // Out of round robin the host says so once.
     host.intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
     wait_state(&host, |s| s.mode == Mode::Open).await;
     let last = drain(&mut new).await;
     assert_eq!(turns_in(&last), [&None], "{last:?}");
-    // The 0.4.0 member read the same states and none of the turns, and stayed.
     let read = drain(&mut old).await;
     assert!(turns_in(&read).is_empty(), "{read:?}");
     assert!(
@@ -278,12 +261,10 @@ async fn a_0_4_0_members_queue_is_no_turn_while_its_live_share_plays() {
     })
     .await;
     start_turns(&host, &[host.me(), old_me, new_me]);
-    // The old member's turn plays its share, not its queue.
     let s = wait_state(&host, on_stage(key(old_me, 1))).await;
     assert_eq!(s.turns.as_ref().unwrap().on_stage(), Some(old_me));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(host.state().borrow().stage, Some(key(old_me, 1)));
-    // The new member's turn, with the same share and queue, plays its queue first.
     host.intent(Intent::PassTurn);
     wait_state(&host, on_stage(key(new_me, QUEUE.0))).await;
     let _ = (drain(&mut old).await, drain(&mut new).await);

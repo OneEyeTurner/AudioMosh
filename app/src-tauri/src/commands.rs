@@ -1788,7 +1788,6 @@ pub enum IntentSpec {
     PassTurn,
 }
 
-/// `rule` as the room would check it, or the text the app shows when it does not fit.
 fn turn_rule(rule: RuleView, session: &Session) -> Res<TurnRule> {
     let rule = TurnRule::from(rule);
     let members: Vec<MemberIdx> = session

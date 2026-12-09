@@ -238,7 +238,6 @@ fn queued_files_play_in_order() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A round robin that follows the song: ann's one track ends, then bo's plays.
 #[test]
 #[ignore = "15 s, spawns three processes"]
 fn round_robin_follows_the_song() {
@@ -268,7 +267,6 @@ fn round_robin_follows_the_song() {
         assert!(g.0.wait().unwrap().success());
     }
     let log = stop_host(host);
-    // The host logs the room on every change: the stage in order, one entry per move.
     let mut stages: Vec<&str> = Vec::new();
     for line in log.lines() {
         let Some((_, stage)) = line.rsplit_once(", stage ") else {

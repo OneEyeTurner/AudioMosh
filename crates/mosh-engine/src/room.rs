@@ -1208,9 +1208,6 @@ impl Room {
     }
 }
 
-/// `me` takes over `state` on the clock the host's turns run on ([`crate::turns_clock_ms`]), with
-/// every other member away for the grace time. The clock starts above the longest a turn can have
-/// run, so the slots of the turn on stage that already passed stay passed.
 fn promote_host(state: &mut RoomState, me: MemberIdx) -> Result<(), Reject> {
     let now_ms = crate::turns_clock_ms();
     promote(state, me, now_ms, now_ms + AWAY_GRACE.as_millis() as u64)
@@ -1665,8 +1662,6 @@ mod tests {
         assert!(replay.restate(MemberIdx(9), &stale).is_empty());
     }
 
-    /// A new host's clock starts at the process's, which is above any slot's length, so the time
-    /// slots that already passed stay passed.
     #[test]
     fn a_new_host_keeps_the_time_the_turn_on_stage_already_played() {
         use mosh_core::ids::{MemberIdx, SourceId};
@@ -1704,7 +1699,6 @@ mod tests {
             tick(&mut s, now_ms);
             s
         };
-        // One of the block's two 30 s slots has passed: 30 s are left.
         let mut s = state_at(31_000);
         assert_eq!(s.turns.as_ref().unwrap().marked(), 1);
         promote_host(&mut s, MemberIdx(1)).unwrap();
@@ -1712,7 +1706,6 @@ mod tests {
         assert_eq!(t.marked(), 1);
         let left = t.deadline_ms().unwrap() - crate::turns_clock_ms();
         assert!((29_000..=30_000).contains(&left), "{left}");
-        // Both have passed and the cut is off: the song finishes, at most the long-song limit.
         let mut s = state_at(70_000);
         assert!(matches!(
             s.turns.as_ref().unwrap().phase,

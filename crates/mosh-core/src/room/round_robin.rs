@@ -18,7 +18,6 @@ pub(super) fn mode_of(turns: &Turns) -> Mode {
     }
 }
 
-/// The time limit a turn would have: a song slot's long-song limit, or a time slot's time.
 pub(super) fn idle_turn_ms(rule: &TurnRule) -> u64 {
     match rule.slot {
         Slot::Song => u64::from(rule.long_song_ms),
@@ -26,10 +25,8 @@ pub(super) fn idle_turn_ms(rule: &TurnRule) -> u64 {
     }
 }
 
-/// Makes `turns` and `mode` agree: turns follow round robin and no other mode, and the mode's
-/// numbers follow the turns. [`repair`] ends with it. A state whose round robin has none, which a
-/// 0.4.0 host sends, plays In turn with time slots of its `turn_ms`: [`promote`], the one way such
-/// a state becomes a host's, converts it first.
+/// A state whose round robin has no turns, which a 0.4.0 host sends, plays In turn with time slots
+/// of its `turn_ms`: [`promote`], the one way such a state becomes a host's, converts it first.
 pub(super) fn ensure_turns(s: &mut RoomState) {
     match (s.mode, s.turns.take()) {
         (Mode::RoundRobin { .. }, Some(turns)) => set_mode(s, Next::RoundRobin(turns)),
@@ -46,8 +43,6 @@ pub(super) fn ensure_turns(s: &mut RoomState) {
     }
 }
 
-/// Plays `rule`: outside round robin it starts round robin, and in round robin it plays from the
-/// next round.
 pub(super) fn play_rule(s: &mut RoomState, rule: TurnRule, seed: u64) {
     if s.turns.is_some() {
         step(s, Event::Save { rule, seed });
@@ -80,14 +75,11 @@ pub fn turn_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
     live_share(s, member)
 }
 
-/// Whether `member`'s queue can be their turn: it has songs, and its player can play them in round
-/// robin.
 fn queue_plays(s: &RoomState, member: MemberIdx) -> bool {
     let legacy = s.members.get(&member).is_some_and(|m| m.legacy_queue);
     s.has_queued(member) && !legacy
 }
 
-/// `member`'s lowest live share: their lowest published stream that is not the queue's.
 pub(super) fn live_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
     let source = s
         .members
@@ -99,9 +91,6 @@ pub(super) fn live_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> 
     Some(StreamKey { member, source })
 }
 
-/// Round robin's stage: what the member on turn plays. A song in flight is not cut short: the
-/// stream already on stage holds it while it plays, a queue while it has a song and a live share
-/// while it is published. A new turn, or a song that ended, picks again: the queue first.
 pub(super) fn round_robin_stage(s: &RoomState) -> Option<StreamKey> {
     let member = s.turns.as_ref()?.on_stage()?;
     let plays = |k: &StreamKey| {
@@ -115,10 +104,6 @@ pub(super) fn round_robin_stage(s: &RoomState) -> Option<StreamKey> {
     s.stage.filter(plays).or_else(|| turn_share(s, member))
 }
 
-/// Gives the turns `event` and moves the stage with them: a turn that moved, or a song that
-/// ended, picks the stream on stage again. The turns run on the clock of the last call that
-/// carried one. A member on turn with nothing left to play passes at once. Without turns, in any
-/// other mode, nothing happens.
 pub(super) fn step(s: &mut RoomState, event: Event) -> Step {
     let Some(mut turns) = s.turns.take() else {
         return Step::default();
@@ -127,7 +112,6 @@ pub(super) fn step(s: &mut RoomState, event: Event) -> Step {
     let roster = roster(s);
     let song_over = matches!(event, Event::SongOver(_));
     let mut out = turns.step(event, &roster, now_ms);
-    // Each pass ends a turn and starts one for a member who can play, so this ends at once.
     for _ in 0..=MAX_SEQUENCE_SLOTS {
         if turns.on_stage().is_none_or(|m| turn_share(s, m).is_some()) {
             break;
@@ -162,8 +146,6 @@ fn on_stage(state: &mut RoomState, key: StreamKey, event: Event, now_ms: u64) ->
     let _ = transact(state, |s| {
         s.clock = Clock(now_ms);
         if s.turns.is_some() && s.stage == Some(key) {
-            // A queued song that reached the long-song limit counts as played, as when it ends:
-            // the queue moves on, and a repeat plays again in the next turn.
             if key.source == SourceId::QUEUE
                 && event == Event::SongOver(Over::Limit)
                 && let Some(id) = s.current_track().map(|e| e.id)
@@ -228,7 +210,6 @@ mod tests {
     use crate::room::tests::*;
     use crate::turns::{Block, DEFAULT_LONG_SONG_MS, Mark, Phase, Preset, Sequence};
 
-    /// A Custom row of `(member, slots)` blocks, one song per slot.
     fn row(blocks: &[(u8, u8)]) -> TurnRule {
         TurnRule {
             sequence: Sequence {
@@ -253,19 +234,16 @@ mod tests {
     fn turns(s: &RoomState) -> &Turns {
         s.turns.as_ref().expect("round robin has turns")
     }
-    /// The marks of this round's blocks, in play order.
     fn marks(s: &RoomState) -> Vec<Vec<Mark>> {
         turns(s).now.iter().map(|p| p.marks.clone()).collect()
     }
     fn queue_of(m: u8) -> StreamKey {
         key(m, SourceId::QUEUE.0)
     }
-    /// Member `who` joins again on a connection that speaks `audiomosh/20`.
     fn legacy(s: &mut RoomState, who: u8) {
         let name = format!("m{who}");
         join_as(s, peer(who), name.into(), PeerAddr::default(), true).unwrap();
     }
-    /// The owner of the song on stage plays it to its end.
     fn end_song(s: &mut RoomState) {
         let e = s.current_track().cloned().expect("a song is on stage");
         go(s, e.owner.0, ended(e.id, e.played)).unwrap();
@@ -284,7 +262,6 @@ mod tests {
         for t in ["b1", "b2"] {
             enqueue(&mut s, 1, t);
         }
-        // A plays 2 songs, then B plays 1.
         play(&mut s, row(&[(0, 2), (1, 1)]));
         assert!(matches!(s.mode, Mode::RoundRobin { .. }));
         assert_eq!(s.stage, Some(queue_of(0)));
@@ -300,7 +277,6 @@ mod tests {
         assert_eq!(s.stage, Some(queue_of(1)), "A's block is over");
         assert_eq!(title_on_stage(&s).as_deref(), Some("b1"));
 
-        // B's one song ends the round, and the next round starts with A's next song.
         end_song(&mut s);
         let t = turns(&s);
         assert_eq!(t.round, 2);
@@ -344,7 +320,6 @@ mod tests {
         assert_eq!(marks(&s)[0], [Ended, Ended]);
         assert_eq!(s.stage, Some(queue_of(1)));
 
-        // A loop fills every slot of the block, and the next round starts it over.
         let mut s = room(2);
         let a = enqueue(&mut s, 0, "a");
         set_repeat(&mut s, 0, a, Repeat::Loop).unwrap();
@@ -365,27 +340,22 @@ mod tests {
         }
         play(&mut s, row(&[(0, 2), (1, 1), (2, 1)]));
         let on = s.current_track().unwrap().id;
-        // A skip of a song that is not on stage changes nothing.
         let before = s.clone();
         go(&mut s, 1, Intent::Skip(on + 99)).unwrap();
         assert_eq!(s, before);
-        // Anyone may skip the song on stage.
         go(&mut s, 2, Intent::Skip(on)).unwrap();
         assert_eq!(marks(&s)[0], [Skipped]);
         assert_eq!(title_on_stage(&s).as_deref(), Some("a2"));
         assert!(!s.queue.iter().any(|e| e.id == on), "the song is gone");
 
-        // The host removing the song on stage skips it too.
         let on = s.current_track().unwrap().id;
         go(&mut s, 0, Intent::RemoveQueued(on)).unwrap();
         assert_eq!(marks(&s)[0], [Skipped, Skipped]);
         assert_eq!(s.stage, Some(queue_of(1)));
-        // A song waiting behind the one on stage leaves without a mark.
         let b2 = enqueue(&mut s, 1, "b2");
         go(&mut s, 1, Intent::RemoveQueued(b2)).unwrap();
         assert_eq!(marks(&s)[1], Vec::<Mark>::new());
 
-        // Its owner removing the song on stage, with nothing else to play, passes the turn.
         let on = s.current_track().unwrap().id;
         go(&mut s, 1, Intent::RemoveQueued(on)).unwrap();
         assert_eq!(marks(&s)[1], [Skipped]);
@@ -417,15 +387,12 @@ mod tests {
         let before = s.clone();
         assert_eq!(go(&mut s, 2, Intent::PassTurn), Err(Reject::NotYours));
         assert_eq!(s, before, "a refusal changes nothing");
-        // The member on turn passes: both their slots are marked passed.
         go(&mut s, 1, Intent::PassTurn).unwrap();
         assert_eq!(marks(&s)[0], [Mark::Passed, Mark::Passed]);
         assert_eq!(s.stage, Some(queue_of(2)));
-        // The host passes a turn that is not theirs.
         go(&mut s, 0, Intent::PassTurn).unwrap();
         assert_eq!(marks(&s)[1], [Mark::Passed]);
         assert_eq!(s.stage, Some(queue_of(0)));
-        // A song that Pass stopped stays first in its owner's queue.
         assert_eq!(
             s.queue.iter().filter(|e| e.owner == MemberIdx(1)).count(),
             1
@@ -447,7 +414,6 @@ mod tests {
         assert_eq!(marks(&s)[0], [Ended]);
         assert_eq!(s.stage, Some(key(0, 1)), "then A's live share");
         assert_eq!(s.current_track(), None);
-        // A queues another song during the turn: it plays once this song is over.
         enqueue(&mut s, 0, "a2");
         assert_eq!(
             s.stage,
@@ -461,11 +427,9 @@ mod tests {
         assert_eq!(marks(&s)[0], [Ended, Ended, Ended]);
         assert_eq!(s.stage, Some(queue_of(1)));
 
-        // B has a song and a live share. Their second slot plays the share.
         end_song(&mut s);
         assert_eq!(s.stage, Some(key(1, 0)));
         assert!(song_over(&mut s, key(1, 0), Over::Ended, 20));
-        // C has neither: the turn passes at once, marked as skipped.
         let t = turns(&s);
         assert_eq!(t.round, 2);
         assert_eq!(t.past[0][2].marks, [Absent]);
@@ -498,7 +462,6 @@ mod tests {
         publish(&mut s, 2, 0);
         play(&mut s, row(&[(0, 2), (1, 1), (2, 1)]));
         assert_eq!(s.stage, Some(key(0, 1)));
-        // Time passing, and a song that ends elsewhere, do not move it.
         let before = s.clone();
         assert!(!tick(&mut s, 60_000));
         assert!(
@@ -508,21 +471,16 @@ mod tests {
         assert!(!stalled(&mut s, key(1, 0), 60_000));
         assert!(!song_over(&mut s, key(0, 9), Over::Ended, 60_000));
         assert_eq!(s, before);
-        // A queue's songs end through the room, not through the engine.
         assert!(!song_over(&mut s, queue_of(0), Over::Ended, 60_000));
-        // The engine sees a song end: one slot done, the turn goes on.
         assert!(song_over(&mut s, key(0, 1), Over::Ended, 61_000));
         assert_eq!(marks(&s)[0], [Ended]);
         assert_eq!(s.stage, Some(key(0, 1)));
-        // The player stayed paused: the turn passes.
         assert!(stalled(&mut s, key(0, 1), 100_000));
         assert_eq!(marks(&s)[0], [Ended, Paused]);
         assert_eq!(s.stage, Some(key(1, 0)));
-        // A song that ran past the limit ends the block.
         assert!(song_over(&mut s, key(1, 0), Over::Limit, 200_000));
         assert_eq!(marks(&s)[1], [Mark::Limit]);
         assert_eq!(s.stage, Some(key(2, 0)));
-        // Outside round robin the engine's word changes nothing.
         mode(&mut s, ModeKind::Open);
         let before = s.clone();
         let stage = s.stage.unwrap();
@@ -539,7 +497,6 @@ mod tests {
         enqueue(&mut s, 1, "b1");
         play(&mut s, row(&[(0, 2), (1, 1)]));
         assert_eq!(s.stage, Some(queue_of(0)));
-        // A song that has played to the limit ends the block, and the song with it.
         assert!(song_over(&mut s, queue_of(0), Over::Limit, 600_000));
         assert_eq!(marks(&s)[0], [Limit, Limit]);
         assert_eq!(s.stage, Some(queue_of(1)));
@@ -556,7 +513,6 @@ mod tests {
         play(&mut s, row(&[(0, 1), (1, 1)]));
         assert_eq!(title_on_stage(&s).as_deref(), Some("a1"));
         assert!(song_over(&mut s, queue_of(0), Over::Limit, 600_000));
-        // The song counted as played, and its repeat is the next play.
         assert_eq!(s.stage, Some(queue_of(1)));
         let a_queue: Vec<_> = s
             .queue
@@ -565,7 +521,6 @@ mod tests {
             .map(|e| (e.title.as_str(), e.played))
             .collect();
         assert_eq!(a_queue, [("a1", 1), ("a2", 0)]);
-        // Its last play is gone for good, so A's turn after plays what follows.
         end_song(&mut s);
         assert_eq!(title_on_stage(&s).as_deref(), Some("a1"));
         assert!(song_over(&mut s, queue_of(0), Over::Limit, 1_200_000));
@@ -587,7 +542,6 @@ mod tests {
         publish(&mut s, 1, 0);
         play(&mut s, row(&[(0, 2), (1, 1)]));
         assert_eq!(s.stage, Some(key(0, 1)));
-        // A share that is not on stage stopping changes nothing.
         go(&mut s, 0, Intent::Unpublish(SourceId(2))).unwrap();
         assert_eq!(s.stage, Some(key(0, 1)));
         assert!(marks(&s)[0].is_empty());
@@ -637,7 +591,6 @@ mod tests {
         }
         play(&mut s, row(&[(1, 2), (2, 1), (1, 1)]));
         assert_eq!(s.stage, Some(key(1, 0)));
-        // A member who is not on turn dropping moves nothing, but their block is skipped.
         away(&mut s, MemberIdx(2), 5_000);
         assert_eq!(s.stage, Some(key(1, 0)));
         let old = s.epoch;
@@ -648,7 +601,6 @@ mod tests {
         assert_eq!(last[1].marks, [Mark::Absent], "C is away, so skipped");
         assert_eq!(last[2].marks, [Mark::Absent], "and so is B's other block");
         assert_eq!(s.stage, None, "nobody in the row is here");
-        // A member back from away plays: the next round starts at once.
         join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
         assert_eq!(turns(&s).round, 2);
         assert_eq!(s.stage, Some(key(1, 0)));
@@ -667,7 +619,6 @@ mod tests {
             Some((MemberIdx(2), 1))
         );
         assert_eq!(t.now.last().and_then(|p| p.member), Some(MemberIdx(2)));
-        // They play when they share: their block is reached after the others'.
         publish(&mut s, 2, 0);
         assert!(song_over(&mut s, key(0, 0), Over::Ended, 1));
         assert!(song_over(&mut s, key(1, 0), Over::Ended, 2));
@@ -698,7 +649,6 @@ mod tests {
             [0, 1, 1, 0, 2],
             "a block at the end of this round"
         );
-        // The next round is rebuilt from the room: both halves of the snake.
         for k in [key(0, 0), key(1, 0), key(1, 0), key(0, 0)] {
             assert!(song_over(&mut s, k, Over::Ended, 1));
         }
@@ -713,8 +663,6 @@ mod tests {
         let set = |rule| Intent::SetTurns { rule, seed: 1 };
         assert_eq!(go(&mut s, 1, set(row(&[(0, 1)]))), Err(Reject::NotHost));
         assert_eq!(s, before);
-        // A member who is not in the room, a block of 0 slots or of 10, too many slots, an
-        // empty row, and a time or long-song limit out of range.
         let mut bad = vec![
             row(&[(0, 1), (7, 1)]),
             row(&[(0, 0)]),
@@ -739,7 +687,6 @@ mod tests {
             );
             assert_eq!(s, before);
         }
-        // A member who left while the host edited: the rule names a stale index.
         leave(&mut s, MemberIdx(2));
         assert_eq!(
             go(&mut s, 0, set(row(&[(0, 1), (2, 1)]))),
@@ -838,7 +785,6 @@ mod tests {
                 next_at_ms: 21_000
             }
         );
-        // A saved length plays from the next round.
         apply(
             &mut s,
             MemberIdx(0),
@@ -951,7 +897,6 @@ mod tests {
                 seed: 0,
             },
         );
-        // B's queue holds the stage before B publishes its source, and the host waits.
         let wait = StartWait::after_move(&s, Some(MemberIdx(0)), None, 100).unwrap();
         assert_eq!(wait.key, queue_of(1));
         assert_eq!(
@@ -959,7 +904,6 @@ mod tests {
             Start::Waits
         );
         assert_eq!(s.stage, Some(queue_of(1)));
-        // B never starts it: the turn passes to C, marked as skipped.
         assert_eq!(check_start(&mut s, wait, 100 + START_WAIT_MS), Start::Late);
         assert_eq!(marks(&s)[0], [Mark::Absent]);
         assert_eq!(s.stage, Some(key(2, 0)));
@@ -982,13 +926,10 @@ mod tests {
             },
         )
         .unwrap();
-        // B has a queued song and a live share: its turn plays the share, not the queue.
         assert_eq!(s.stage, Some(key(1, 0)));
-        // B unpublishes: with only a queue it has nothing to play, so C has the turn.
         apply(&mut s, MemberIdx(1), Intent::Unpublish(SourceId(0)), 10).unwrap();
         assert_eq!(s.stage, Some(queue_of(2)));
         assert_eq!(marks(&s)[0], [Mark::Stopped]);
-        // The mark never travels.
         let back: RoomState = postcard::from_bytes(&postcard::to_stdvec(&s).unwrap()).unwrap();
         assert!(!back.members[&MemberIdx(1)].legacy_queue);
     }
@@ -1025,8 +966,6 @@ mod tests {
         };
         play(&mut host, rule.clone());
         end_song(&mut host);
-        // The guest holds the turns the host sent, then reads the hand-off's state, which has
-        // no turns and lacks the old host.
         let guest = host.clone();
         move_host(&mut host, MemberIdx(1)).unwrap();
         let mut state = host.clone();
@@ -1043,7 +982,6 @@ mod tests {
         assert_eq!(kept.round, 1);
         assert_eq!(kept.now[1].marks, [Ended]);
         assert_eq!(state.turns, host.turns);
-        // It promotes and plays the rule: B's second song, then the rest of the round.
         promote(&mut state, MemberIdx(1), 500, 5_500).unwrap();
         let t = turns(&state);
         assert_eq!(t.rule.sequence.follows, Some(Preset::Snake));
@@ -1058,7 +996,6 @@ mod tests {
         legacy(&mut s, 1);
         enqueue(&mut s, 1, "b");
         publish(&mut s, 1, 0);
-        // In Open, B's queue holds the stage.
         go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
         assert_eq!(s.stage, Some(queue_of(1)));
         play(&mut s, row(&[(1, 1)]));
@@ -1097,7 +1034,6 @@ mod tests {
         let mut host = room(2);
         publish(&mut host, 1, 0);
         apply(&mut host, MemberIdx(0), Intent::SetMode(rr()), 5_000).unwrap();
-        // The guest reads a state, which holds no turns, then the turns, at its own time 90.
         let mut guest = host.clone();
         guest.turns = None;
         assert!(!accept_turns(&mut guest, None, 90) || guest.turns.is_none());
@@ -1115,12 +1051,10 @@ mod tests {
             Some(T),
             "the turn ends 10 s in, 6 s from now"
         );
-        // A later state of the same round keeps them.
         let mut next = host.clone();
         next.turns = None;
         next.keep_turns_of(&guest, 90);
         assert_eq!(next.turns, guest.turns);
-        // Turns that name a member the guest lacks, or arrive outside round robin, are dropped.
         let mut lost = guest.clone();
         leave(&mut lost, MemberIdx(1));
         lost.turns = None;
@@ -1130,7 +1064,6 @@ mod tests {
         mode(&mut open, ModeKind::Open);
         assert!(!accept_turns(&mut open, Some(sent), 90));
         assert_eq!(open.turns, None);
-        // A guest that becomes host keeps the turns, on its own clock.
         let mut me = guest.clone();
         move_host(&mut me, MemberIdx(1)).unwrap();
         promote(&mut me, MemberIdx(1), 500, 5_500).unwrap();

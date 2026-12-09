@@ -498,9 +498,6 @@ fn check_progress(p: &Option<Progress>) -> Result<(), WireError> {
         .map_or(Ok(()), |p| progress::check(p).map_err(WireError::Limit))
 }
 
-/// Every index a room can hand out: it holds at most [`MAX_MEMBERS`] members and gives a new one the
-/// smallest free index. A frame is parsed without the room, so turns are checked against these, and
-/// again against the members once the room reads them.
 fn possible_members() -> Vec<MemberIdx> {
     (0..MAX_MEMBERS as u8).map(MemberIdx).collect()
 }
@@ -632,8 +629,6 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
             return Err(WireError::Limit("queue entry without owner"));
         }
     }
-    // In Open, Elected and round robin mode a member's own queue holds the stage while it has a
-    // track, before its owner publishes the queue source.
     let queue_turn = |k: StreamKey| {
         matches!(
             state.mode,
@@ -966,7 +961,6 @@ mod tests {
         ]
     }
 
-    /// A rule for members 0 to 2: A×2, B×1, C×3, with 90 s slots that cut the song.
     fn rule() -> TurnRule {
         TurnRule {
             sequence: Sequence {
@@ -988,7 +982,6 @@ mod tests {
         }
     }
 
-    /// The turns of `rule()` a minute and a half into A's first slot, with a round behind them.
     fn sample_turns() -> TurnsAt {
         let played = |m, slots, marks: &[Mark]| Played {
             member: Some(MemberIdx(m)),
@@ -1556,7 +1549,6 @@ mod tests {
             golden
         );
 
-        // The host's state holds turns. They are not in its bytes.
         let roster = [(MemberIdx(0), true), (MemberIdx(1), true)];
         s.turns = Some(Box::new(Turns::new(
             TurnRule::in_turn(
@@ -1639,7 +1631,6 @@ mod tests {
             t.turns.next = Some(rule);
             rejected(&HostMsg::Turns(Some(t)));
         }
-        // The limits themselves are fine.
         let mut ok = rule();
         ok.sequence.blocks = vec![block(MAX_MEMBERS as u8 - 1, 1); MAX_SEQUENCE_SLOTS];
         ok.slot = Slot::Time {
@@ -1683,7 +1674,6 @@ mod tests {
         ] {
             rejected(&bad);
         }
-        // An idle stage ran for no time, and nothing else is out of line.
         let mut idle = sample_turns();
         idle.turns.phase = Phase::Idle;
         idle.ran_ms = 0;
@@ -1738,7 +1728,6 @@ mod tests {
             },
             ran_ms: MAX_RAN_MS,
         }));
-        // At 64 blocks a round, three rounds behind and two rules, the frame is a few KB.
         let frame = encode_frame(&msg);
         assert!(frame.len() < 4 * 1024, "{} bytes", frame.len());
         roundtrip(vec![msg]);
@@ -1842,7 +1831,6 @@ mod tests {
         assert_eq!(old.stage, None);
         assert_eq!(validate_state(&old), Ok(()));
         assert_eq!(old.mode, s.mode, "and sees the turn's limit");
-        // Once its owner starts the queue, a peer on /20 sees it all.
         go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info("queue")));
         assert_eq!(*state_for(&s, Version::V20), s);
     }

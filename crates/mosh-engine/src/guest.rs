@@ -348,7 +348,6 @@ impl Task<'_> {
                     Ok(Some(HostMsg::State(mut s))) => {
                         let moved = {
                             let old = state_tx.borrow();
-                            // A state holds no turns: those the host sent last stay.
                             s.keep_turns_of(&old, turns_clock_ms());
                             (s.term != old.term || s.host != old.host)
                                 .then(|| (host_name(&old), host_key(&old)))
@@ -388,7 +387,6 @@ impl Task<'_> {
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
                     }
-                    // One that names a member this state lacks is dropped.
                     Ok(Some(HostMsg::Turns(turns))) => {
                         state_tx.send_if_modified(|s| accept_turns(s, turns, turns_clock_ms()));
                     }

@@ -25,14 +25,10 @@ pub const MAX_PAST_ROUNDS: usize = 3;
 /// How long the stage's player stays paused before the turn passes. The room watches the player
 /// and sends [`Event::Stalled`]; the rule's constant lives here.
 pub const STALL_MS: u64 = 30_000;
-/// The shortest "A long song ends after" setting.
 pub const MIN_LONG_SONG_MS: u32 = 5 * 60_000;
-/// The longest "A long song ends after" setting.
 pub const MAX_LONG_SONG_MS: u32 = 30 * 60_000;
-/// The default "A long song ends after" setting.
 pub const DEFAULT_LONG_SONG_MS: u32 = 10 * 60_000;
-/// The highest round number a peer's turns may hold. A host never gets there; a hostile one
-/// would otherwise overflow the next round's number.
+/// The highest round number a peer's turns may hold.
 pub const MAX_ROUND: u32 = 1 << 31;
 /// The longest a turn can have run when the host sends it: 9 slots of 60 minutes and the long-song
 /// limit after the last, rounded up.
@@ -42,7 +38,6 @@ pub const MAX_RAN_MS: u32 = 10 * 60 * 60_000;
 /// (a queued song or a live share, and not away).
 pub type Roster = [(MemberIdx, bool)];
 
-/// One member's tile in the sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     pub member: MemberIdx,
@@ -72,17 +67,17 @@ pub struct Sequence {
     pub shuffle: bool,
 }
 
-/// What one slot is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Slot {
-    /// One song.
     Song,
     /// A stretch of `ms` ([`MIN_TURN_MS`] to [`MAX_TURN_MS`]). When the time is up the song that
     /// plays finishes first, unless `cut`.
-    Time { ms: u64, cut: bool },
+    Time {
+        ms: u64,
+        cut: bool,
+    },
 }
 
-/// How the room plays its turns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnRule {
     pub sequence: Sequence,
@@ -95,9 +90,7 @@ pub struct TurnRule {
 /// What happened to one slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mark {
-    /// The song ended.
     Ended,
-    /// The song was skipped.
     Skipped,
     /// The member was skipped: nothing to play, or away.
     Absent,
@@ -107,13 +100,11 @@ pub enum Mark {
     Cut,
     /// Cut at the long-song limit.
     Limit,
-    /// Passed.
     Passed,
     /// The share stopped.
     Stopped,
     /// The connection dropped.
     Dropped,
-    /// The member left.
     Left,
 }
 
@@ -171,7 +162,6 @@ pub struct Turns {
     pub at: u8,
     /// Up to [`MAX_PAST_ROUNDS`] rounds before this one, oldest first.
     pub past: Vec<Vec<Played>>,
-    /// What the stage is doing, and its clock.
     pub phase: Phase,
 }
 
@@ -230,9 +220,7 @@ impl TurnsAt {
 /// How a song on stage ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Over {
-    /// It played to its end.
     Ended,
-    /// Someone skipped it.
     Skipped,
     /// It played for the long-song limit. Ends the block.
     Limit,
@@ -241,7 +229,6 @@ pub enum Over {
 /// Everything that moves a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
-    /// The song on stage is over.
     SongOver(Over),
     /// Time passes, or someone became ready or stopped being ready: nothing else changed. Send one
     /// at least every 250 ms while a turn plays.
@@ -261,10 +248,12 @@ pub enum Event {
     /// A member joined. The roster holds them.
     Joined(MemberIdx),
     /// The host saved a rule. It plays from the next round, and `seed` replaces the seed at once.
-    Save { rule: TurnRule, seed: u64 },
+    Save {
+        rule: TurnRule,
+        seed: u64,
+    },
 }
 
-/// What a step did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Step {
     /// A turn ended or started, or the stage went idle.
@@ -370,7 +359,6 @@ fn to_played(blocks: Vec<Block>) -> Vec<Played> {
 }
 
 impl Played {
-    /// Gives every slot still to play `mark`.
     fn fill(&mut self, mark: Mark) {
         while self.marks.len() < usize::from(self.slots) {
             self.marks.push(mark);
@@ -389,7 +377,6 @@ impl Sequence {
         }
     }
 
-    /// Slots in the row.
     pub fn slots(&self) -> usize {
         block_slots(&self.blocks)
     }
@@ -456,8 +443,6 @@ impl TurnRule {
         Ok(())
     }
 
-    /// Fits the sequence to the room: a following preset is rebuilt, a Custom row loses the blocks
-    /// of members who are gone. A Custom row left empty goes back to In turn.
     fn refresh(&mut self, members: &[MemberIdx]) {
         match self.sequence.follows {
             Some(preset) => self.sequence.blocks = fill(preset, members, self.sequence.each),
@@ -474,13 +459,11 @@ impl TurnRule {
         }
     }
 
-    /// A member left.
     fn drop_member(&mut self, member: MemberIdx, members: &[MemberIdx]) {
         self.sequence.blocks.retain(|b| b.member != member);
         self.reset_if_empty(members);
     }
 
-    /// A member joined: a Custom row gets a block ×1 at its end when it fits.
     fn add_member(&mut self, member: MemberIdx) {
         let seq = &mut self.sequence;
         if seq.follows.is_none()
@@ -522,7 +505,6 @@ impl Turns {
         self.now.get_mut(usize::from(self.at))
     }
 
-    /// The member on stage.
     pub fn on_stage(&self) -> Option<MemberIdx> {
         match self.phase {
             Phase::Idle => None,
@@ -690,9 +672,6 @@ impl Turns {
         }
         if matches!(self.phase, Phase::Idle) {
             let from = usize::from(self.at);
-            // A round only rolls when a turn ends. Nobody in this one can play (its members left,
-            // or it has no block for a member who joined), so the next round is the one that has
-            // a turn for whoever is ready.
             if !self.start_from(from, roster, now_ms, &mut out)
                 && self.round_ahead_has_a_turn(roster)
             {
@@ -703,7 +682,6 @@ impl Turns {
         out
     }
 
-    /// Whether the round after this one has a block whose member is ready.
     fn round_ahead_has_a_turn(&self, roster: &Roster) -> bool {
         let (_, blocks) = self.plan(&member_list(roster));
         blocks.iter().any(|b| is_ready(roster, b.member))
@@ -713,8 +691,6 @@ impl Turns {
         !matches!(self.phase, Phase::Idle)
     }
 
-    /// Lets the clock mark time slots as they pass and ends the turn at its deadline. True when
-    /// the turn ended.
     fn settle(&mut self, roster: &Roster, now_ms: u64, out: &mut Step) -> bool {
         let Some(block) = self.on_block() else {
             return false;
@@ -793,7 +769,6 @@ impl Turns {
         }
     }
 
-    /// Ends the turn on stage: the slots without a mark get `mark`, and the next turn starts.
     fn end_turn(&mut self, mark: Mark, roster: &Roster, now_ms: u64, out: &mut Step) {
         if !self.playing() {
             return;
@@ -810,8 +785,6 @@ impl Turns {
         self.next_round(from, roster, now_ms, out);
     }
 
-    /// The blocks from `from` on get ⦸, the round rolls, and its first turn starts if anyone there
-    /// is ready.
     fn next_round(&mut self, from: usize, roster: &Roster, now_ms: u64, out: &mut Step) {
         for p in self.now.iter_mut().skip(from) {
             p.fill(Mark::Absent);
@@ -820,8 +793,6 @@ impl Turns {
         self.start_from(0, roster, now_ms, out);
     }
 
-    /// Starts the first turn from block `from` on whose member is ready. The blocks it passes
-    /// get ⦸. False, with no change, when nobody there is ready.
     fn start_from(&mut self, from: usize, roster: &Roster, now_ms: u64, out: &mut Step) -> bool {
         let found = (from..self.now.len()).find(|&i| {
             let p = &self.now[i];
@@ -845,7 +816,6 @@ impl Turns {
         true
     }
 
-    /// The rule and blocks of the round after this one.
     fn plan(&self, members: &[MemberIdx]) -> (TurnRule, Vec<Block>) {
         let mut rule = self.next.clone().unwrap_or_else(|| self.rule.clone());
         rule.refresh(members);
@@ -860,12 +830,10 @@ impl Turns {
         (rule, blocks)
     }
 
-    /// The number of the round after this one: the same at [`MAX_ROUND`].
     fn next_round_number(&self) -> u32 {
         self.round.saturating_add(1).min(MAX_ROUND)
     }
 
-    /// This round is over: it moves to `past` and the next one is built.
     fn roll(&mut self, members: &[MemberIdx]) {
         let (rule, blocks) = self.plan(members);
         self.round = self.next_round_number();
@@ -991,7 +959,6 @@ mod tests {
         (0..n).map(|i| (m(i), true)).collect()
     }
 
-    /// A Custom row of `(member, slots)` blocks.
     fn row_rule(blocks: &[(u8, u8)], slot: Slot) -> TurnRule {
         TurnRule {
             sequence: Sequence {
@@ -1038,8 +1005,6 @@ mod tests {
         }
     }
 
-    /// "A✓⇥⇥ B·": a member's letter and a symbol per slot, a dot for a slot with no mark yet. A
-    /// member who left shows as `_`.
     fn show(round: &[Played]) -> String {
         round
             .iter()
@@ -1054,7 +1019,6 @@ mod tests {
             .join(" ")
     }
 
-    /// "AA BB": a block's letter once per slot.
     fn letters(blocks: &[Block]) -> String {
         blocks
             .iter()
@@ -1067,7 +1031,6 @@ mod tests {
             .join(" ")
     }
 
-    /// A room around a `Turns`: the roster, the clock, and a check of every limit after each step.
     struct Rig {
         t: Turns,
         roster: Vec<(MemberIdx, bool)>,
@@ -1142,7 +1105,6 @@ mod tests {
             self.t.on_stage().map(|m| m.0)
         }
 
-        /// Passes turns until the round changes.
         fn finish_round(&mut self) {
             let round = self.t.round;
             for _ in 0..200 {
@@ -1177,8 +1139,6 @@ mod tests {
         assert!(r.t.check(&members).is_err());
     }
 
-    // An idle stage never waits for a member who is ready.
-
     #[test]
     fn an_idle_round_whose_blocks_all_left_rolls_for_the_member_who_is_ready() {
         let roster = vec![(m(0), false), (m(1), false), (m(2), false)];
@@ -1195,7 +1155,6 @@ mod tests {
 
     #[test]
     fn an_idle_round_without_a_block_for_a_ready_member_rolls_to_one_with() {
-        // Eight members fill the 64 slots, so the ninth who joins gets no block this round.
         let roster: Vec<(MemberIdx, bool)> = (0..8).map(|i| (m(i), false)).collect();
         let mut r = Rig::with(preset_rule(Preset::InTurn, 8, 8, false, Slot::Song), roster);
         assert_eq!(r.who(), None);
@@ -1214,8 +1173,6 @@ mod tests {
         }
         assert_eq!((r.who(), r.t.round), (None, 1));
     }
-
-    // How a turn ends, and its marks.
 
     #[test]
     fn pass_fills_the_rest_of_the_block() {
@@ -1306,8 +1263,6 @@ mod tests {
         assert_eq!(r.t.deadline_ms(), Some(MAX_TURN_MS));
         assert_eq!(r.t.turn_ms(), Some(MAX_TURN_MS));
     }
-
-    // Time slots.
 
     #[test]
     fn time_slots_get_a_mark_as_their_time_passes_and_the_cut_ends_the_last() {
@@ -1436,8 +1391,6 @@ mod tests {
         assert_eq!(r.t.round, 2);
     }
 
-    // Joining.
-
     #[test]
     fn a_friend_who_joins_a_following_preset_plays_at_the_end_of_this_round() {
         let mut r = Rig::new(preset_rule(Preset::InTurn, 2, 2, false, Slot::Song), 2);
@@ -1511,8 +1464,6 @@ mod tests {
         r.finish_round();
         assert!(r.t.now.iter().all(|p| p.member != Some(m(2))));
     }
-
-    // Leaving.
 
     #[test]
     fn a_member_who_leaves_on_stage_gets_the_rest_marked_and_the_next_starts_at_once() {
@@ -1594,8 +1545,6 @@ mod tests {
         r.join(0);
         assert_eq!(r.who(), Some(0));
     }
-
-    // Away and ready.
 
     #[test]
     fn an_away_member_is_skipped_and_keeps_their_blocks() {
@@ -1685,8 +1634,6 @@ mod tests {
         assert_eq!(r.who(), None);
     }
 
-    // Who is next.
-
     #[test]
     fn next_up_is_the_next_ready_block_this_round_else_the_next_round() {
         let mut r = Rig::new(row_rule(&[(0, 1), (1, 1), (2, 1)], Slot::Song), 3);
@@ -1698,8 +1645,6 @@ mod tests {
         r.set_ready(1, true);
         assert_eq!(r.t.next_up(&r.roster), Some(m(0)));
     }
-
-    // Saving a change.
 
     #[test]
     fn a_saved_change_plays_from_the_next_round() {
@@ -1768,8 +1713,6 @@ mod tests {
         assert_eq!(letters(&r.t.next.as_ref().unwrap().sequence.blocks), "A B");
     }
 
-    // Rounds.
-
     #[test]
     fn a_round_keeps_the_three_rounds_before_it() {
         let mut r = Rig::new(row_rule(&[(0, 1), (1, 1)], Slot::Song), 2);
@@ -1792,8 +1735,6 @@ mod tests {
         assert_eq!(show(&r.t.past[0]), "A✓ B⦸ C⦸");
         assert_eq!((r.t.round, r.who()), (2, Some(0)));
     }
-
-    // Presets.
 
     #[test]
     fn presets_fill_the_row() {
@@ -1834,8 +1775,6 @@ mod tests {
         assert_eq!(fit_each(Preset::Snake, 100), 1);
     }
 
-    // The clock.
-
     #[test]
     fn restart_clock_moves_a_song_turn_to_the_new_hosts_clock() {
         let mut r = Rig::new(row_rule(&[(0, 3), (1, 1)], Slot::Song), 2);
@@ -1862,8 +1801,6 @@ mod tests {
         r.now = 200_000;
         r.audit();
     }
-
-    // Limits.
 
     fn limit_rig() -> (Turns, Vec<MemberIdx>) {
         let roster = room(3);
@@ -2018,13 +1955,10 @@ mod tests {
         assert_eq!(back, t);
     }
 
-    // Properties.
-
     fn arb_row(n: u8, blocks: usize, max_slots: u8) -> impl Strategy<Value = Vec<(u8, u8)>> {
         proptest::collection::vec((0..n, 1..=max_slots), 1..=blocks)
     }
 
-    /// Plays all-ready `Ended` songs until `rounds` rounds are over, and returns them.
     fn play_rounds(r: &mut Rig, rounds: usize) -> Vec<Vec<Played>> {
         let mut done = Vec::new();
         let mut seen = r.t.round;
@@ -2156,8 +2090,6 @@ mod tests {
             }
         }
     }
-
-    // Random rooms and events.
 
     #[derive(Debug, Clone)]
     enum Op {

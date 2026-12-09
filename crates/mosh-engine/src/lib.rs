@@ -53,7 +53,6 @@ pub fn turns_clock_ms() -> u64 {
     u64::from(mosh_core::turns::MAX_RAN_MS) + process_start().elapsed().as_millis() as u64
 }
 
-/// The moment `ms` on [`turns_clock_ms`] names.
 fn instant_at(ms: u64) -> Instant {
     let since_start = ms.saturating_sub(u64::from(mosh_core::turns::MAX_RAN_MS));
     process_start() + Duration::from_millis(since_start)
