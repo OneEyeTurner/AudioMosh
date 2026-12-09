@@ -303,7 +303,7 @@ pub struct RoomView {
     /// When the stage plays my queued download: its link's id (`favorites::link_id`), so the
     /// stage card's heart tells two links with one title apart. Never the link itself.
     pub stage_link: Option<String>,
-    /// `Some` exactly while the room's round robin plays turns (an `audiomosh/21` host).
+    /// `Some` exactly while the room's round robin plays turns (an `audiomosh/26` host).
     pub turns: Option<TurnsView>,
 }
 

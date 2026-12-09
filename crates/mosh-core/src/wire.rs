@@ -22,12 +22,15 @@ use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceIn
 use crate::turns::{TurnRule, TurnsAt};
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/21";
+pub const ALPN: &[u8] = b"audiomosh/26";
+/// The protocol of the dev builds from song progress on, which this build still speaks: it
+/// differs only in the messages it lacks (see [`Message::since`]).
+pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks: it differs only in the
 /// messages it lacks (see [`Message::since`]).
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 2] = [ALPN, ALPN_20];
+pub const ALPNS: [&[u8]; 3] = [ALPN, ALPN_21, ALPN_20];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
 /// never carries a message newer than that.
@@ -35,17 +38,21 @@ pub const ALPNS: [&[u8]; 2] = [ALPN, ALPN_20];
 pub enum Version {
     /// `audiomosh/20`, AudioMosh 0.4.0.
     V20,
-    /// `audiomosh/21`: song progress, and round robin turns that follow the song.
+    /// `audiomosh/21`: song progress.
     V21,
+    /// `audiomosh/26`: round robin turns that follow the song. The steps `/22` to `/25` are
+    /// other changes', and a build that speaks one of them registers its version between.
+    V26,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V21;
+    pub const NEWEST: Version = Version::V26;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V21),
+            ALPN => Some(Version::V26),
+            ALPN_21 => Some(Version::V21),
             ALPN_20 => Some(Version::V20),
             _ => None,
         }
@@ -201,8 +208,8 @@ pub enum HostMsg {
     Progress(StreamKey, Option<Progress>),
     /// The round robin turns, or `None` outside round robin. The host sends it after the state
     /// that matches it whenever the turns change, and once after `Welcome` to a member who joins.
-    /// A `RoomState` never carries them, so `audiomosh/20` and `/21` share its bytes: round robin
-    /// shows a 0.4.0 member only the turn on stage, in its `turn_ms`. Since [`Version::V21`].
+    /// A `RoomState` never carries them, so every version shares its bytes: round robin shows a
+    /// peer before `/26` only the turn on stage, in its `turn_ms`. Since [`Version::V26`].
     Turns(Option<TurnsAt>),
 }
 
@@ -272,8 +279,8 @@ impl Message for GuestMsg {
                 | Intent::SetHeir(_)
                 | Intent::SetAvatar(_),
             ) => Version::V20,
-            GuestMsg::Intent(Intent::SetTurns { .. } | Intent::PassTurn)
-            | GuestMsg::Progress(..) => Version::V21,
+            GuestMsg::Progress(..) => Version::V21,
+            GuestMsg::Intent(Intent::SetTurns { .. } | Intent::PassTurn) => Version::V26,
         }
     }
 }
@@ -316,7 +323,8 @@ impl Message for HostMsg {
             | HostMsg::Press { .. }
             | HostMsg::Answer { .. }
             | HostMsg::Said(_) => Version::V20,
-            HostMsg::Progress(..) | HostMsg::Turns(_) => Version::V21,
+            HostMsg::Progress(..) => Version::V21,
+            HostMsg::Turns(_) => Version::V26,
         }
     }
 
@@ -339,23 +347,29 @@ impl Message for HostMsg {
 }
 
 /// The room state as a peer that speaks `version` checks it. `audiomosh/20` refuses a vote for an
-/// unpublished stream, and an Elected or round robin stage on a queue its owner has not started.
-/// It gets no vote for such a queue, and an empty stage until the queue starts.
+/// unpublished stream, and an Elected stage on a queue its owner has not started. A peer before
+/// `/26`, `/21` included, refuses a round robin stage on such a queue. Each gets no vote for such
+/// a queue, and an empty stage until the queue starts.
 pub fn state_for(state: &RoomState, version: Version) -> Cow<'_, RoomState> {
-    if version >= Version::V21 {
-        return Cow::Borrowed(state);
-    }
+    use crate::room::Mode;
     let unseen = |k: StreamKey| !state.is_published(k);
-    let unseen_stage = matches!(
-        state.mode,
-        crate::room::Mode::Elected | crate::room::Mode::RoundRobin { .. }
-    ) && state.stage.is_some_and(unseen);
-    if !unseen_stage && !state.members.values().any(|m| m.vote.is_some_and(unseen)) {
+    let hides_elected = version < Version::V21;
+    let hides_round_robin = version < Version::V26;
+    let unseen_stage = state.stage.is_some_and(unseen)
+        && match state.mode {
+            Mode::Elected => hides_elected,
+            Mode::RoundRobin { .. } => hides_round_robin,
+            _ => false,
+        };
+    let unseen_vote = hides_elected && state.members.values().any(|m| m.vote.is_some_and(unseen));
+    if !unseen_stage && !unseen_vote {
         return Cow::Borrowed(state);
     }
     let mut seen = state.clone();
-    for m in seen.members.values_mut() {
-        m.vote = m.vote.filter(|k| !unseen(*k));
+    if hides_elected {
+        for m in seen.members.values_mut() {
+            m.vote = m.vote.filter(|k| !unseen(*k));
+        }
     }
     if unseen_stage {
         seen.stage = None;
@@ -792,6 +806,9 @@ pub fn parse_datagram(datagram: &[u8]) -> Result<(AudioHeader, &[u8]), WireError
     };
     Ok((header, payload))
 }
+
+#[cfg(test)]
+pub(crate) mod old_rules;
 
 #[cfg(test)]
 mod tests {
@@ -1428,10 +1445,13 @@ mod tests {
 
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
-        assert_eq!(ALPNS, [b"audiomosh/21".as_slice(), b"audiomosh/20"]);
+        let alpns = [b"audiomosh/26".as_slice(), b"audiomosh/21", b"audiomosh/20"];
+        assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
+        assert_eq!(Version::NEWEST, Version::V26);
+        assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
-        assert!(Version::V20 < Version::V21);
+        assert!(Version::V20 < Version::V21 && Version::V21 < Version::V26);
         for other in [&b"audiomosh/19"[..], b"audiomosh/22", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
@@ -1463,7 +1483,9 @@ mod tests {
         for m in guest_msgs() {
             let want = (m.since() == Version::V20).then(|| encode_frame(&m));
             assert_eq!(encode_frame_for(&m, Version::V20), want, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
+            let at_21 = (m.since() <= Version::V21).then(|| encode_frame(&m));
+            assert_eq!(encode_frame_for(&m, Version::V21), at_21, "{m:?}");
+            assert_eq!(encode_frame_for(&m, Version::V26), Some(encode_frame(&m)));
         }
         for m in host_msgs() {
             let want = (m.since() == Version::V20).then(|| encode_frame(&m));
@@ -1489,9 +1511,9 @@ mod tests {
     }
 
     /// The turns and their two intents go last in their enums, so every older message keeps its
-    /// bytes, and a `/20` connection neither sends nor reads them.
+    /// bytes, and a connection before `/26`, `/21` and `/20` alike, neither sends nor reads them.
     #[test]
-    fn the_turns_messages_go_last_and_need_21() {
+    fn the_turns_messages_go_last_and_need_26() {
         let tag = |m: &GuestMsg| postcard::to_stdvec(m).unwrap()[1];
         let set = GuestMsg::Intent(Intent::SetTurns {
             rule: rule(),
@@ -1513,27 +1535,37 @@ mod tests {
             12
         );
         for m in [set, GuestMsg::Intent(Intent::PassTurn)] {
-            assert_eq!(m.since(), Version::V21, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V20), None, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
-            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V20);
+            assert_eq!(m.since(), Version::V26, "{m:?}");
+            assert_eq!(encode_frame_for(&m, Version::V26), Some(encode_frame(&m)));
+            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V26);
             d.push(&encode_frame(&m));
-            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+            assert_eq!(d.next_msg(), Ok(Some(m.clone())), "{m:?}");
+            for old in [Version::V21, Version::V20] {
+                assert_eq!(encode_frame_for(&m, old), None, "{m:?}");
+                let mut d = FrameDecoder::<GuestMsg>::speaking(old);
+                d.push(&encode_frame(&m));
+                assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+            }
         }
         for m in [HostMsg::Turns(Some(sample_turns())), HostMsg::Turns(None)] {
-            assert_eq!(m.since(), Version::V21);
-            assert_eq!(encode_frame_for(&m, Version::V20), None, "{m:?}");
-            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
-            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V20);
+            assert_eq!(m.since(), Version::V26);
+            assert_eq!(encode_frame_for(&m, Version::V26), Some(encode_frame(&m)));
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V26);
             d.push(&encode_frame(&m));
-            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+            assert_eq!(d.next_msg(), Ok(Some(m.clone())), "{m:?}");
+            for old in [Version::V21, Version::V20] {
+                assert_eq!(encode_frame_for(&m, old), None, "{m:?}");
+                let mut d = FrameDecoder::<HostMsg>::speaking(old);
+                d.push(&encode_frame(&m));
+                assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+            }
         }
     }
 
-    /// `RoomState` is the same on `/20` and `/21`: round robin keeps its two numbers, and the turns
+    /// `RoomState` is the same on every version: round robin keeps its two numbers, and the turns
     /// travel in a message of their own.
     #[test]
-    fn round_robin_keeps_its_bytes_and_a_20_peer_reads_the_state_a_21_host_sends() {
+    fn round_robin_keeps_its_bytes_and_an_older_peer_reads_the_state_a_26_host_sends() {
         let mut s = RoomState::default();
         join(&mut s, PeerId([1; 32]), "ann".into(), PeerAddr::default()).unwrap();
         join(&mut s, PeerId([2; 32]), "bo".into(), PeerAddr::default()).unwrap();
@@ -1564,7 +1596,7 @@ mod tests {
         )));
         let state = HostMsg::State(s.clone());
         assert_eq!(hex(&postcard::to_stdvec(&state).unwrap()), golden);
-        for version in [Version::V20, Version::V21] {
+        for version in [Version::V20, Version::V21, Version::V26] {
             let mut d = FrameDecoder::<HostMsg>::speaking(version);
             d.push(&encode_frame_for(&state, version).unwrap());
             let Ok(Some(HostMsg::State(read))) = d.next_msg() else {
@@ -1793,12 +1825,13 @@ mod tests {
         ));
     }
 
-    /// 0.4.0 refuses a stage on a queue its owner has not started, except in Open mode, so a `/20`
-    /// peer gets an empty stage in round robin until the queue starts.
+    /// `/20` and `/21` refuse a stage on a queue its owner has not started, except in Open mode
+    /// (`old_rules`), so a peer before `/26` gets an empty stage in round robin until the queue
+    /// starts, and reads every frame this host writes for it by those rules.
     #[test]
-    fn a_peer_on_20_gets_no_round_robin_stage_on_a_queue_that_has_not_started() {
+    fn a_peer_before_26_reads_a_round_robin_room_by_its_own_rules() {
         let mut s = RoomState::default();
-        for i in 0..2u8 {
+        for i in 0..3u8 {
             join(
                 &mut s,
                 PeerId([i + 1; 32]),
@@ -1826,13 +1859,100 @@ mod tests {
             Some(queue),
             "the queue holds the stage before it starts"
         );
-        assert_eq!(validate_state(&s), Ok(()), "a peer on /21 takes it");
-        let old = state_for(&s, Version::V20);
-        assert_eq!(old.stage, None);
-        assert_eq!(validate_state(&old), Ok(()));
-        assert_eq!(old.mode, s.mode, "and sees the turn's limit");
+        assert!(s.turns.is_some(), "the room plays turns");
+        assert_eq!(validate_state(&s), Ok(()), "a peer on /26 takes it");
+        assert!(
+            old_rules::validate_state(&s).is_err(),
+            "an older peer does not"
+        );
+        // Every frame the host writes for an older peer, read as that peer reads it.
+        let read = |s: &RoomState, version: Version| {
+            let frames = [
+                HostMsg::State(s.clone()),
+                HostMsg::Welcome {
+                    you: MemberIdx(2),
+                    state: s.clone(),
+                },
+                HostMsg::Turns(s.turns_at(0)),
+            ];
+            let mut d = FrameDecoder::<HostMsg>::speaking(version);
+            let mut states = Vec::new();
+            for msg in &frames {
+                let Some(frame) = encode_frame_for(msg, version) else {
+                    assert!(
+                        matches!(msg, HostMsg::Turns(_)),
+                        "{version:?} lacks {msg:?}"
+                    );
+                    continue;
+                };
+                d.push(&frame);
+                match d.next_msg() {
+                    Ok(Some(HostMsg::State(state) | HostMsg::Welcome { state, .. })) => {
+                        states.push(state);
+                    }
+                    Ok(Some(HostMsg::Turns(_))) if version == Version::V26 => {}
+                    other => panic!("{version:?} reads {other:?}"),
+                }
+            }
+            states
+        };
+        for old in [Version::V20, Version::V21] {
+            for seen in read(&s, old) {
+                assert_eq!(seen.stage, None, "an empty stage until the queue starts");
+                assert_eq!(seen.mode, s.mode, "and the turn's limit");
+                assert_eq!(old_rules::validate_state(&seen), Ok(()), "{old:?}");
+            }
+        }
+        for seen in read(&s, Version::V26) {
+            assert_eq!(seen.stage, s.stage, "a peer on /26 gets the stage");
+            assert_eq!(seen.turns, None, "and the turns in a message of their own");
+        }
+        // Once its owner starts the queue, every peer sees it all.
         go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info("queue")));
-        assert_eq!(*state_for(&s, Version::V20), s);
+        for old in [Version::V20, Version::V21] {
+            assert_eq!(*state_for(&s, old), s, "{old:?}");
+            for seen in read(&s, old) {
+                assert_eq!(old_rules::validate_state(&seen), Ok(()), "{old:?}");
+            }
+        }
+        // A live share on stage is no queue: nothing to hide.
+        go(&mut s, 2, Intent::Publish(SourceId(0), info("music")));
+        go(&mut s, 0, Intent::PassTurn);
+        assert_eq!(s.stage, Some(key(2, 0)));
+        assert_eq!(*state_for(&s, Version::V21), s);
+    }
+
+    /// An Elected room is #147's: its stage and votes on a queue that has not started stay hidden
+    /// from `/20` only, and round robin's gate does not reach them.
+    #[test]
+    fn the_round_robin_gate_leaves_the_elected_one_alone() {
+        let mut s = RoomState::default();
+        for i in 0..2u8 {
+            join(
+                &mut s,
+                PeerId([i + 1; 32]),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
+        }
+        let go = |s: &mut RoomState, who: u8, i: Intent| {
+            crate::room::apply(s, MemberIdx(who), i, 0).unwrap();
+        };
+        go(
+            &mut s,
+            1,
+            Intent::Enqueue {
+                title: "a".into(),
+                duration_ms: None,
+            },
+        );
+        go(&mut s, 0, Intent::SetMode(ModeKind::Elected));
+        go(&mut s, 1, Intent::Vote(Some(key(1, SourceId::QUEUE.0))));
+        assert_eq!(s.stage, Some(key(1, SourceId::QUEUE.0)));
+        assert_eq!(*state_for(&s, Version::V21), s);
+        assert_eq!(*state_for(&s, Version::V26), s);
+        assert_eq!(state_for(&s, Version::V20).stage, None);
     }
 
     /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.

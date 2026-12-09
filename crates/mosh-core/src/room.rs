@@ -68,8 +68,8 @@ pub struct Member {
     /// The song on stage is one of this member's favorites. The host sets it at the member's word
     /// for the play on stage and clears it when the play changes. See [`crate::love::Fans`].
     pub loves_current: bool,
-    /// The member speaks `audiomosh/20`, whose queue task never publishes in round robin: its
-    /// queue is not a turn to play, its live shares still are. The host's engine sets it when the
+    /// The member speaks a version before `audiomosh/26`, whose queue task never publishes in
+    /// round robin: its queue is not a turn to play, its live shares still are. The host's engine sets it when the
     /// member joins ([`join_as`]); the state's bytes never carry it.
     #[serde(skip)]
     pub legacy_queue: bool,
@@ -252,8 +252,9 @@ pub struct RoomState {
     pub former: Vec<PeerId>,
     /// Round robin as it plays: the sequence, the round on stage and the marks. `Some` exactly
     /// while the mode is round robin (the reducer keeps it so), and `Mode::RoundRobin`'s numbers
-    /// follow it: the `audiomosh/20` view of the turn on stage. The state's bytes do not carry it:
-    /// it travels in [`crate::wire::HostMsg::Turns`], to the peers that speak `audiomosh/21`.
+    /// follow it: the view of the turn on stage a peer before `audiomosh/26` gets. The state's bytes
+    /// do not carry it: it travels in [`crate::wire::HostMsg::Turns`], to the peers that speak
+    /// `audiomosh/26`.
     #[serde(skip)]
     pub turns: Option<Box<Turns>>,
     /// The host's clock at the last call that carried one. [`join`], [`leave`] and [`away`] carry
@@ -353,14 +354,14 @@ pub enum Intent {
     SetHeir(Option<MemberIdx>),
     /// The sender's new alien. The host paces these (see [`crate::avatar::Pace`]).
     SetAvatar(Avatar),
-    /// Host only, and only on `audiomosh/21`: round robin plays `rule`. Outside round robin it
+    /// Host only, and only on `audiomosh/26`: round robin plays `rule`. Outside round robin it
     /// enters it; in round robin the rule plays from the next round. The host's engine draws
     /// `seed`, the random value Shuffle needs, and the reducer only takes it.
     SetTurns {
         rule: TurnRule,
         seed: u64,
     },
-    /// The member on turn or the host ends the turn, in round robin. Only on `audiomosh/21`.
+    /// The member on turn or the host ends the turn, in round robin. Only on `audiomosh/26`.
     PassTurn,
 }
 
@@ -456,8 +457,8 @@ pub fn join(
     join_as(state, peer, profile, addr, false)
 }
 
-/// [`join`] for a member that speaks `audiomosh/20` when `legacy_queue` is set, whose queue task
-/// never publishes in round robin: its queue is no turn to play, its live shares still are. It is
+/// [`join`] for a member that speaks a version before `audiomosh/26` when `legacy_queue` is set,
+/// whose queue task never publishes in round robin: its queue is no turn to play, its live shares still are. It is
 /// part of the join, so no turn starts on that queue before the room knows. The host reads it off
 /// the connection at every join; the state's bytes never carry it.
 pub fn join_as(
@@ -3444,7 +3445,7 @@ mod tests {
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
                 // A guest takes every state the reducer makes. A 0.4.0 guest takes the view its
-                // `/20` link gets: 0.4.0 refuses a vote for an unpublished stream, and a stage
+                // `/20` link gets, by `old_rules`: 0.4.0 refuses a vote for an unpublished stream, and a stage
                 // on one unless it is an Open queue with a track.
                 if !s.members.is_empty() {
                     prop_assert_eq!(crate::wire::validate_state(&s), Ok(()));
@@ -3453,6 +3454,14 @@ mod tests {
                     let open_turn = |k: StreamKey| old.mode == Mode::Open && k.source == SourceId::QUEUE && old.has_queued(k.member);
                     prop_assert!(old.stage.is_none_or(|k| old.is_published(k) || open_turn(k)));
                     prop_assert_eq!(crate::wire::validate_state(&old), Ok(()));
+                    prop_assert_eq!(crate::wire::old_rules::validate_state(&old), Ok(()));
+                    // `/21` has the same rules, and round robin is no step of its own for it.
+                    // The Elected votes and stage are another change's to hide.
+                    let elected_part = s.mode == Mode::Elected || s.members.values().any(|m| m.vote.is_some_and(|k| !s.is_published(k)));
+                    if !elected_part {
+                        let seen = crate::wire::state_for(&s, crate::wire::Version::V21);
+                        prop_assert_eq!(crate::wire::old_rules::validate_state(&seen), Ok(()));
+                    }
                 }
                 // Effects stay in range, start off, and change only through SetEffects, so a
                 // repeat keeps them.

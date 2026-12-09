@@ -1453,8 +1453,9 @@ impl Actor {
         ctrl: mpsc::Sender<HostMsg>,
         via: Option<InviteId>,
     ) -> Answer {
-        // A 0.4.0 member's queue task never publishes in round robin, so its queue is no turn.
-        let legacy_queue = crate::net::version(&conn) < Version::V21;
+        // A member before `/26` runs a reducer whose round robin plays no queue, so its queue
+        // task never publishes there and its queue is no turn.
+        let legacy_queue = crate::net::version(&conn) < Version::V26;
         let idx = match join_as(&mut self.state, peer, me, addr, legacy_queue) {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),

@@ -13,7 +13,8 @@ use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
-    ALPN, ALPN_20, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram, encode_frame,
+    ALPN, ALPN_20, ALPN_21, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram,
+    encode_frame,
 };
 use mosh_engine::{Relays, Room, RoomTicket, bind};
 
@@ -127,6 +128,13 @@ impl RawGuest {
     pub async fn join_old(ticket: &RoomTicket, name: &str) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
         RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, ALPN_20).await
+    }
+
+    /// Joins as a dev build before `audiomosh/26` does, offering only `audiomosh/21`. It decodes
+    /// as `join_old` does.
+    pub async fn join_21(ticket: &RoomTicket, name: &str) -> RawGuest {
+        let (addr, avatar) = (PeerAddr::default(), Default::default());
+        RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, ALPN_21).await
     }
 
     async fn join_offering(

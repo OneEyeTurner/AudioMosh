@@ -193,7 +193,7 @@ fn turns_in(read: &[HostMsg]) -> Vec<&Option<mosh_core::turns::TurnsAt>> {
 }
 
 #[tokio::test]
-async fn turns_reach_a_21_member_after_the_welcome_and_each_change_and_a_20_member_gets_none() {
+async fn turns_reach_a_26_member_after_the_welcome_and_each_change_and_older_members_get_none() {
     let (host, ticket) = host().await;
     let ann = sharer(&host, &ticket, "ann").await;
     let bo = sharer(&host, &ticket, "bo").await;
@@ -201,6 +201,7 @@ async fn turns_reach_a_21_member_after_the_welcome_and_each_change_and_a_20_memb
     wait_state(&host, on_stage(key(ann.me(), 1))).await;
     let mut new = RawGuest::join(&ticket, "new").await;
     let mut old = RawGuest::join_old(&ticket, "old").await;
+    let mut dev = RawGuest::join_21(&ticket, "dev").await;
     let first = drain(&mut new).await;
     let sent = turns_in(&first);
     assert!(!sent.is_empty(), "{first:?}");
@@ -232,20 +233,56 @@ async fn turns_reach_a_21_member_after_the_welcome_and_each_change_and_a_20_memb
     wait_state(&host, |s| s.mode == Mode::Open).await;
     let last = drain(&mut new).await;
     assert_eq!(turns_in(&last), [&None], "{last:?}");
-    let read = drain(&mut old).await;
-    assert!(turns_in(&read).is_empty(), "{read:?}");
-    assert!(
-        read.iter().any(|m| matches!(m, HostMsg::State(_))),
-        "{read:?}"
+    for older in [&mut old, &mut dev] {
+        let read = drain(older).await;
+        assert!(turns_in(&read).is_empty(), "{read:?}");
+        assert!(
+            read.iter().any(|m| matches!(m, HostMsg::State(_))),
+            "{read:?}"
+        );
+        assert!(older.conn.close_reason().is_none());
+        assert!(!host.state().borrow().members[&older.me].is_away());
+    }
+}
+
+#[tokio::test]
+async fn the_host_joins_a_member_before_26_with_a_legacy_queue() {
+    let (host, ticket) = host().await;
+    let old = RawGuest::join_old(&ticket, "old").await;
+    let dev = RawGuest::join_21(&ticket, "dev").await;
+    let new = RawGuest::join(&ticket, "new").await;
+    let state = host.state().borrow().clone();
+    let legacy = |m: MemberIdx| state.members[&m].legacy_queue;
+    assert_eq!(
+        (
+            legacy(host.me()),
+            legacy(old.me),
+            legacy(dev.me),
+            legacy(new.me)
+        ),
+        (false, true, true, false)
     );
-    assert!(old.conn.close_reason().is_none());
-    assert!(!host.state().borrow().members[&old.me].is_away());
 }
 
 #[tokio::test]
 async fn a_0_4_0_members_queue_is_no_turn_while_its_live_share_plays() {
     let (host, ticket) = host().await;
-    let mut old = RawGuest::join_old(&ticket, "old").await;
+    let old = RawGuest::join_old(&ticket, "old").await;
+    its_queue_is_no_turn_while_its_live_share_plays(host, ticket, old).await;
+}
+
+#[tokio::test]
+async fn a_dev_21_members_queue_is_no_turn_while_its_live_share_plays() {
+    let (host, ticket) = host().await;
+    let old = RawGuest::join_21(&ticket, "old").await;
+    its_queue_is_no_turn_while_its_live_share_plays(host, ticket, old).await;
+}
+
+async fn its_queue_is_no_turn_while_its_live_share_plays(
+    host: Room,
+    ticket: RoomTicket,
+    mut old: RawGuest,
+) {
     let mut new = RawGuest::join(&ticket, "new").await;
     for raw in [&mut old, &mut new] {
         raw.send_msg(&GuestMsg::Intent(info())).await;

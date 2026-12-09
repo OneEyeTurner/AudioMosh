@@ -60,7 +60,7 @@ export type SlotView = { kind: "song" } | { kind: "time"; ms: number; cut: boole
 export interface Rule { blocks: Block[]; follows: "inTurn" | "snake" | null; each: number; shuffle: boolean; slot: SlotView; longSongMs: number }
 /** `member` is null once its member left. */
 export interface Played { member: number | null; slots: number; marks: Mark[] }
-/** Round robin's turns, set exactly while the room plays them (a host on `audiomosh/21`). */
+/** Round robin's turns, set exactly while the room plays them (a host on `audiomosh/26`). */
 export interface TurnsView {
   /** The rule this round plays. */
   rule: Rule;

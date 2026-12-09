@@ -64,7 +64,7 @@ pub fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
 }
 
 /// What `member` plays on their turn: their queue while it has songs, else their first live
-/// share. A member on `audiomosh/20` has no queue to play: its queue task publishes nothing here.
+/// share. A member before `audiomosh/26` has no queue to play: its queue task publishes nothing here.
 pub fn turn_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
     if queue_plays(s, member) {
         return Some(StreamKey {
