@@ -328,7 +328,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The room's presses on each share's player. The CLI leaves the player alone when the stage
     // moves on, so the hand-off runs only for the keys.
     let (keys, _) = Handoff::start(
-        session.room().me(),
+        session.handoff_me(),
         session.room().state(),
         Arc::new(handoff::System),
         Journal::in_memory(),

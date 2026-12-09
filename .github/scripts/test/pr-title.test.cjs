@@ -158,6 +158,18 @@ test("a title cannot raise a ##[ command on any line", () => {
   assert.match(cli("check", "feat(ui): show ##[error]spoofed annotation", 7).stdout, /^title: "feat\(ui\): show ## \[error\]spoofed annotation"$/m);
 });
 
+// A soft hyphen or an invisible operator prints as nothing, so `##` U+00AD `[error]` reads as `##[error]`.
+test("a title's invisible characters never print", () => {
+  for (const c of [0xad, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064]) {
+    const title = `feat(ui): show ##${String.fromCharCode(c)}[error]spoofed`;
+    const out = cli("check", title, 7);
+    for (const text of [out.stdout, out.summary, ...lint(title).problems]) {
+      assert.doesNotMatch(text, /[\u00ad\u2060-\u2064]/, `U+${c.toString(16)} printed ${JSON.stringify(text)}`);
+    }
+    assert.match(out.stdout, /^title: "feat\(ui\): show ## \[error\]spoofed"$/m);
+  }
+});
+
 // liveText(md): the markdown a step summary renders as markup: everything outside code fences and
 // code spans.
 const liveText = (md) => md.replace(/^```[^]*?^```$/gm, "").replace(/`[^`\n]*`/g, "");

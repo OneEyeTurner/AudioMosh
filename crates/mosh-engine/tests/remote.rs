@@ -17,7 +17,7 @@ use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::remote::{MediaResult, Remote, SHARE_GAP_MS};
 use mosh_core::room::{Intent, SourceInfo, SourceKind};
 use mosh_core::wire::{GuestMsg, HostMsg, encode_frame};
-use mosh_engine::handoff::{Control, Handoff, Journal, Policy, Support, serve};
+use mosh_engine::handoff::{Control, Handoff, Journal, Me, Policy, Support, serve};
 use mosh_engine::{Room, RoomEvent};
 
 const SRC: SourceId = SourceId(1);
@@ -90,7 +90,7 @@ async fn share(room: &Arc<Room>, guests: bool, player: Arc<Player>) -> Arc<Hando
         Some(r) => r.update_remote(source, |remote| remote.can = can),
         None => Err("gone"),
     });
-    let (handoff, _) = Handoff::start(room.me(), room.state(), player, Journal::in_memory());
+    let (handoff, _) = Handoff::start(Me::of(room), room.state(), player, Journal::in_memory());
     let handoff = Arc::new(handoff.with_announce(announce));
     handoff.track(
         SRC,

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
-#           two `mosh` peers, I, L and N between the app and two `mosh` peers, and K with the app alone. Default.
+#   run     doctor, build, then journeys A to D, G, H, J and L against a `mosh` peer, E and F between
+#           two `mosh` peers, I, M and N between the app and two `mosh` peers, and K with the app alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -785,8 +785,8 @@ run_app_shows_playing() {
   grep -q '^E2E BADGE reduce=grid,grid anim=none$' "$log"
   check "D with reduced motion the aliens keep still and show a heart badge" $? "$(grep '^E2E BADGE ' "$log")"
   grep -q '^E2E BADGE_OFF full=none$' "$log"; check "D with full motion the badge hides" $? "$(grep '^E2E BADGE_OFF' "$log")"
-  grep -qE '^E2E FANS2 me=idle guest=(cheer|dance)$' "$log"
-  check "D the next song clears the app's flag, and the guest's comes back for it" $? "$(grep '^E2E FANS2' "$log")"
+  grep -qE '^E2E FANS2 me=bob guest=(cheer|dance)$' "$log"
+  check "D the next song clears the app's flag, the guest's comes back for it, and the app's alien bobs along" $? "$(grep '^E2E FANS2' "$log")"
   grep -q '^fans: "ada" "guest"$' "$OUT/d-join.err"; check "D mosh join sees both members love the song" $? "$(grep '^fans:' "$OUT/d-join.err" | head -3)"
   grep -q '^E2E FAVLIST Night Drive Mosh Test · ' "$log"; check "D Settings lists the favorite" $? "$(grep '^E2E FAVLIST' "$log")"
   grep -q '^E2E APPEARANCE accent=album mood=album$' "$log"; check "D Settings shows Album art picked, as a new install has it" $? "$(grep '^E2E APPEARANCE' "$log")"
@@ -1003,14 +1003,15 @@ mpv_is() { [ "$(mpv_get "$1" "$2")" = "$3" ]; }
 
 # mpris_keys <mpv pid>: the stage bar's keys that mpv says over MPRIS it takes now, in the bar's
 # order. Play/Pause reads CanPause, since mpv plays throughout. mpv-mpris adds an instance suffix
-# when the name is taken, so the name is the one that pid owns.
+# when the name is taken, so the name is the one that pid owns. Each busctl call is capped at 5 s,
+# as sd-bus would wait 25 s on a player that does not answer.
 mpris_keys() {
   local name k out=()
-  name=$(busctl --user list --no-legend 2>/dev/null |
+  name=$(timeout 5 busctl --user list --no-legend 2>/dev/null |
     awk -v pid="$1" '$1 ~ /^org\.mpris\.MediaPlayer2\.mpv/ && $2 == pid { print $1; exit }')
   [ -n "$name" ] || { echo "no MPRIS name for pid $1"; return 1; }
   for k in CanGoPrevious:previous CanPause:playPause CanGoNext:next; do
-    [ "$(busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
+    [ "$(timeout 5 busctl --user get-property "$name" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player "${k%%:*}" 2>/dev/null)" = "b true" ] &&
       out+=("${k#*:}")
   done
   local IFS=,; echo "${out[*]}"
@@ -1287,8 +1288,83 @@ PY
   grep -q '^same=1 ' <<<"$r"; check "I both guests saw the same words, quips and answers as the app" $? "$(grep '^same=' <<<"$r")"
 }
 
+# Run L: the app hosts in Open mode, and a `mosh join --publish app:mpv --show-playing` guest, dee, shares
+# mpv, silent and into a null sink, and takes the empty stage. A second guest, eve, listens. A guest's
+# share is not the app's own track, so the app's line must show how far mpv has played, and its time
+# left, with no slider. verify.sh reads mpv's own position and length over its IPC socket and holds the
+# app's line, and eve's `progress` lines, against them.
+run_app_shows_friend_progress() {
+  media_sink L || return
+  local sink=$MEDIA_SINK
+  say "--- L: a guest shares mpv, the app and mosh join show how far it has played"
+  local log=$OUT/l-app.log; : >"$log"
+  rm -r -f -- "$OUT/l-media" && mkdir -p "$OUT/l-media" &&
+    ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=330:duration=200 \
+      -metadata title="Friend Song" -metadata artist="Mosh Test" -c:a flac "$OUT/l-media/track.flac"
+  check "L media fixture" $?
+  wait_for 10 null_sink "$sink"; check "L $sink is a null sink" $?
+  [ -s "$OUT/l-media/track.flac" ] && null_sink "$sink" || return
+  local ipc=$MPV_DIR/l-ipc
+  launch_player "$sink" "$ipc" "$OUT/l-mpv.log" "$OUT/l-media/track.flac"
+  local player=$LAUNCHED
+  wait_for 20 test -S "$ipc"
+  cat "$E2E/lib.js" "$E2E/friend.js" >"$OUT/l-script.js"
+  rec_start l
+  launch_app none "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY && shot l-lobby
+  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
+  [ -s "$SECRET/l.ticket" ] || { kill "$app" "$player" 2>/dev/null; rec_stop; return; }
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-dee.err" \
+    join - --name dee --identity "$SECRET/l-dee.key" --publish app:mpv --show-playing --relays disabled --duration 60
+  local dee=$LAUNCHED
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-eve.err" \
+    join - --name eve --identity "$SECRET/l-eve.key" --listen stage --relays disabled --duration 60
+  local eve=$LAUNCHED
+  # mpv's position and length when the app reports its line, and its position when eve prints dee's
+  # progress, each to within the 0.2 s poll. The host sends a share's progress when it starts, then only
+  # when it changes, so eve prints one line, a moment after it joins.
+  local pos= dur= pos2= last= end=$((SECONDS + 60))
+  local snap=
+  while [ $SECONDS -lt $end ] && { [ -z "$pos" ] || [ -z "$last" ]; }; do
+    if [ -z "$last" ] && grep -q '^progress dee/0 [0-9]' "$OUT/l-eve.err"; then
+      pos2=$(mpv_get "$ipc" time-pos)
+      last=$(grep '^progress dee/0 [0-9]' "$OUT/l-eve.err" | head -n1)
+    fi
+    if [ -z "$pos" ] && has_line "$log" FRIEND; then
+      pos=$(mpv_get "$ipc" time-pos); dur=$(mpv_get "$ipc" duration); snap=1
+    fi
+    sleep 0.2
+  done
+  # The screenshot waits until both are read, as it takes a second.
+  [ -n "$snap" ] && shot l-friend && crop_card l-friend "$log" FRIEND
+  wait "$app"; local rc=$?
+  rec_stop
+  kill "$dee" "$eve" "$player" 2>/dev/null; wait "$dee" "$eve" "$player" 2>/dev/null
+  check "L app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E GUESTS_JOINED' "$log"; check "L both guests joined the app's room" $?
+  local friend; friend=$(grep '^E2E FRIEND ' "$log")
+  grep -q '^E2E FRIEND line=true seek=false thumb=false ' <<<"$friend"
+  check "L dee's share on stage shows the line, with no slider, which only a track's owner gets" $? "$friend"
+  local left length
+  left=$(sed -nE 's/.* left=([0-9]+) .*/\1/p' <<<"$friend"); length=$(sed -nE 's/.* length=([0-9]+) .*/\1/p' <<<"$friend")
+  # The line's time left is the whole length less mpv's position, to the second the page rounds to and the 2 s allowed.
+  awk -v l="${left:-x}" -v d="${dur:-x}" -v p="${pos:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && p + 0 > 0 && (d - p - l <= 2 && l - (d - p) <= 2)) }'
+  check "L the app's line stands where mpv is, within 2 s" $? "time left ${left:-?} s, mpv ${dur:-?} s long at ${pos:-?} s"
+  awk -v l="${length:-x}" -v d="${dur:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && (l - d <= 1 && d - l <= 1)) }'
+  check "L the app's line has mpv's length, within 1 s" $? "line ${length:-?} s, mpv ${dur:-?} s"
+  grep -q '^E2E FRIEND_RUN down=true ' "$log"; check "L the app's time left counts down as mpv plays" $? "$(grep '^E2E FRIEND_RUN' "$log")"
+  local at len
+  at=$(sed -nE 's#^progress dee/0 ([0-9]+):([0-9]{2}) of ([0-9]+):([0-9]{2}) playing$#\1 \2#p' <<<"$last" | awk '{ print $1 * 60 + $2 }')
+  len=$(sed -nE 's#^progress dee/0 ([0-9]+):([0-9]{2}) of ([0-9]+):([0-9]{2}) playing$#\3 \4#p' <<<"$last" | awk '{ print $1 * 60 + $2 }')
+  awk -v a="${at:-x}" -v p="${pos2:-x}" 'BEGIN { exit !(a ~ /^[0-9]+$/ && p + 0 > 0 && (a - p <= 2 && p - a <= 2)) }'
+  check "L mosh join's progress line for dee stands where mpv is, within 2 s" $? "line '${last:-none}', mpv at ${pos2:-?} s"
+  awk -v l="${len:-x}" -v d="${dur:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && (l - d <= 1 && d - l <= 1)) }'
+  check "L mosh join's progress line has mpv's length, within 1 s" $? "line ${len:-?} s, mpv ${dur:-?} s"
+}
+
 # AudioMosh's last stable `mosh`, built once from the tag in downgrade/LAST_STABLE into its own target
-# folder, for L's and N's 0.4.0 guests. CI's proof job takes a prebuilt one if build-app uploaded it.
+# folder, for M's and N's 0.4.0 guests. CI's proof job takes a prebuilt one if build-app uploaded it.
 MOSH_OLD=${VERIFY_MOSH_OLD:-$ROOT/target/last-stable/debug/mosh}
 build_last_stable() {
   [ -x "$MOSH_OLD" ] && return 0
@@ -1303,80 +1379,80 @@ build_last_stable() {
   } >"$OUT/last-stable.log" 2>&1
 }
 
-# Run L: the temperament sheet from Settings and from the status bar, a preset and a slider, the
+# Run M: the temperament sheet from Settings and from the status bar, a preset and a slider, the
 # bubble tint, the Everyone tab, a feeling bubble from a guest of this build, the app's own words in
 # the feeling the say box guesses, and reduced motion. cy is the last stable release's `mosh`, on
 # `audiomosh/20`: it must see bo's and the app's words as plain words and stay in the room.
 run_app_tempers() {
-  say "--- L: app's temperament, a guest's feeling bubble, the tint, reduced motion, and a 0.4.0 guest"
-  local log=$OUT/l-app.log; : >"$log"
+  say "--- M: app's temperament, a guest's feeling bubble, the tint, reduced motion, and a 0.4.0 guest"
+  local log=$OUT/m-app.log; : >"$log"
   local old=1; build_last_stable && old=0
   if [ -z "$CI_MODE" ]; then
-    check "L the last stable release's mosh is built" "$old" "$MOSH_OLD (build log: $OUT/last-stable.log)"
+    check "M the last stable release's mosh is built" "$old" "$MOSH_OLD (build log: $OUT/last-stable.log)"
   elif [ "$old" != 0 ]; then
-    say "L CI has no last stable mosh: cy runs this build, and the 0.4.0 checks are skipped"
+    say "M CI has no last stable mosh: cy runs this build, and the 0.4.0 checks are skipped"
   fi
-  cat "$E2E/lib.js" "$E2E/temper.js" >"$OUT/l-script.js"
-  rec_start l
-  APP_TIMEOUT=150 launch_app none "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  cat "$E2E/lib.js" "$E2E/temper.js" >"$OUT/m-script.js"
+  rec_start m
+  APP_TIMEOUT=150 launch_app none "$OUT/m-script.js" "$SECRET/m-app.key" "$OUT/m-app.fifo" "$OUT/m-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY
-  wait_for 30 has_line "$log" ROW && shot l-settings
-  wait_for 30 has_line "$log" PRESET && shot l-sheet
-  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
-  [ -s "$SECRET/l.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  wait_for 30 has_line "$log" ROW && shot m-settings
+  wait_for 30 has_line "$log" PRESET && shot m-sheet
+  wait_for 60 has_file "$SECRET/m.ticket"; check "M app hosted (ticket issued)" $?
+  [ -s "$SECRET/m.ticket" ] || { kill "$app" 2>/dev/null; return; }
   # cy, on 0.4.0, joins first and only listens; then bo says one line in a feeling as it joins, so
   # cy is in the room to see it.
   local cy=
   if [ "$old" = 0 ]; then
-    "$MOSH_OLD" join - --name cy --identity "$SECRET/l-cy.key" --relays disabled --duration 120 --output none \
-      <"$SECRET/l.ticket" >/dev/null 2>"$OUT/l-cy.err" &
+    "$MOSH_OLD" join - --name cy --identity "$SECRET/m-cy.key" --relays disabled --duration 120 --output none \
+      <"$SECRET/m.ticket" >/dev/null 2>"$OUT/m-cy.err" &
     cy=$!; PIDS+=("$cy")
   else
-    launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-cy.err" \
-      join - --name cy --identity "$SECRET/l-cy.key" --relays disabled --duration 120
+    launch_mosh none "$SECRET/m.ticket" /dev/null "$OUT/m-cy.err" \
+      join - --name cy --identity "$SECRET/m-cy.key" --relays disabled --duration 120
     cy=$LAUNCHED
   fi
-  wait_for 30 grep -q '^joined as member' "$OUT/l-cy.err"
-  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-bo.err" \
-    join - --name bo --identity "$SECRET/l-bo.key" --relays disabled --duration 120 "--say=no way, which planet is this from?" --feel=confused
+  wait_for 30 grep -q '^joined as member' "$OUT/m-cy.err"
+  launch_mosh none "$SECRET/m.ticket" /dev/null "$OUT/m-bo.err" \
+    join - --name bo --identity "$SECRET/m-bo.key" --relays disabled --duration 120 "--say=no way, which planet is this from?" --feel=confused
   local bo=$LAUNCHED
-  wait_for 60 has_line "$log" THEIRS && shot l-feeling
-  wait_for 30 has_line "$log" TINT && shot l-tint
-  wait_for 30 has_line "$log" EVERYONE && shot l-everyone
-  wait_for 30 has_line "$log" MINE && shot l-mine
-  wait_for 60 has_line "$log" STILL && shot l-still
+  wait_for 60 has_line "$log" THEIRS && shot m-feeling
+  wait_for 30 has_line "$log" TINT && shot m-tint
+  wait_for 30 has_line "$log" EVERYONE && shot m-everyone
+  wait_for 30 has_line "$log" MINE && shot m-mine
+  wait_for 60 has_line "$log" STILL && shot m-still
   wait "$app"; local rc=$?
   rec_stop
   local cy_alive=1; kill -0 "$cy" 2>/dev/null && cy_alive=0
   kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
   sleep 0.5
-  check "L app exit 0" "$rc" "exit $rc"
-  grep -q '^E2E ROW button=true$' "$log"; check "L Settings, Profile shows the temperament with its Tweak button" $? "$(grep '^E2E ROW' "$log")"
+  check "M app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E ROW button=true$' "$log"; check "M Settings, Profile shows the temperament with its Tweak button" $? "$(grep '^E2E ROW' "$log")"
   grep -q '^E2E PRESET traits=4,4,4,4,2 chatter=lively$' "$log"
-  check "L the Hype preset sets the five traits and saves chatter as lively for older builds" $? "$(grep '^E2E PRESET' "$log")"
-  grep -q '^E2E SLIDER party=3 text=Dancer, 4 of 5$' "$log"; check "L the Party slider saves its step and names it" $? "$(grep '^E2E SLIDER' "$log")"
-  grep -q '^E2E FOCUS settings-temper-open$' "$log"; check "L closing the sheet gives focus back to Tweak temperament" $? "$(grep '^E2E FOCUS' "$log")"
-  grep -q '^E2E MEMBERS 0:ada,1:cy,2:bo$' "$log"; check "L both guests joined" $? "$(grep '^E2E MEMBERS' "$log")"
-  grep -q '^E2E THEIRS feeling=confused kind=words$' "$log"; check "L bo's words show in the feeling bo gave them" $? "$(grep '^E2E THEIRS' "$log")"
-  grep -q '^E2E TINT finish=glow color=pink$' "$log"; check "L the sheet saves the bubble tint" $? "$(grep '^E2E TINT' "$log")"
+  check "M the Hype preset sets the five traits and saves chatter as lively for older builds" $? "$(grep '^E2E PRESET' "$log")"
+  grep -q '^E2E SLIDER party=3 text=Dancer, 4 of 5$' "$log"; check "M the Party slider saves its step and names it" $? "$(grep '^E2E SLIDER' "$log")"
+  grep -q '^E2E FOCUS settings-temper-open$' "$log"; check "M closing the sheet gives focus back to Tweak temperament" $? "$(grep '^E2E FOCUS' "$log")"
+  grep -q '^E2E MEMBERS 0:ada,1:cy,2:bo$' "$log"; check "M both guests joined" $? "$(grep '^E2E MEMBERS' "$log")"
+  grep -q '^E2E THEIRS feeling=confused kind=words$' "$log"; check "M bo's words show in the feeling bo gave them" $? "$(grep '^E2E THEIRS' "$log")"
+  grep -q '^E2E TINT finish=glow color=pink$' "$log"; check "M the sheet saves the bubble tint" $? "$(grep '^E2E TINT' "$log")"
   local shared=3; [ "$old" = 0 ] && shared=2
   grep -q "^E2E EVERYONE rows=3 shared=$shared\$" "$log"
-  check "L the Everyone tab lists the three members, and a 0.4.0 one as sharing no temperament" $? "$(grep '^E2E EVERYONE' "$log")"
-  grep -q '^E2E CLOSED focus=temper-open$' "$log"; check "L closing the sheet gives focus back to the status bar's button" $? "$(grep '^E2E CLOSED' "$log")"
-  grep -q '^E2E CHIP excited auto=true$' "$log"; check "L the say box guesses Excited for the app's words" $? "$(grep '^E2E CHIP' "$log")"
+  check "M the Everyone tab lists the three members, and a 0.4.0 one as sharing no temperament" $? "$(grep '^E2E EVERYONE' "$log")"
+  grep -q '^E2E CLOSED focus=temper-open$' "$log"; check "M closing the sheet gives focus back to the status bar's button" $? "$(grep '^E2E CLOSED' "$log")"
+  grep -q '^E2E CHIP excited auto=true$' "$log"; check "M the say box guesses Excited for the app's words" $? "$(grep '^E2E CHIP' "$log")"
   grep -q '^E2E MINE feeling=excited finish=glow tint=pink$' "$log"
-  check "L the app's words show excited, inside its pink glow" $? "$(grep '^E2E MINE' "$log")"
+  check "M the app's words show excited, inside its pink glow" $? "$(grep '^E2E MINE' "$log")"
   grep -q '^E2E STILL feeling=confused motion=reduce animations=0$' "$log"
-  check "L with reduced motion the bubble holds its still look and runs no animation" $? "$(grep '^E2E STILL' "$log")"
-  grep -qE '^bubble [0-9]+ from "ada": words \([0-9]+ graphemes\) feeling=excited$' "$OUT/l-bo.err"
-  check "L bo, on this build, sees the app's words as excited" $? "$(grep -E 'from "ada": words' "$OUT/l-bo.err" | head -n1)"
+  check "M with reduced motion the bubble holds its still look and runs no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -qE '^bubble [0-9]+ from "ada": words \([0-9]+ graphemes\) feeling=excited$' "$OUT/m-bo.err"
+  check "M bo, on this build, sees the app's words as excited" $? "$(grep -E 'from "ada": words' "$OUT/m-bo.err" | head -n1)"
   if [ "$old" = 0 ]; then
-    grep -qE '^bubble [0-9]+ from "ada": words \([0-9]+ graphemes\)$' "$OUT/l-cy.err" &&
-      grep -qE '^bubble [0-9]+ from "bo": words \([0-9]+ graphemes\)$' "$OUT/l-cy.err"
-    check "L cy, on 0.4.0, sees bo's and the app's words as plain words" $? "$(grep -cE ': words ' "$OUT/l-cy.err") words"
-    [ "$cy_alive" = 0 ] && ! grep -qiE 'protocol|refused|error' "$OUT/l-cy.err"
-    check "L cy, on 0.4.0, stays in the room to the end" $? "$(grep -iE 'protocol|refused|error|left' "$OUT/l-cy.err" | head -n1)"
+    grep -qE '^bubble [0-9]+ from "ada": words \([0-9]+ graphemes\)$' "$OUT/m-cy.err" &&
+      grep -qE '^bubble [0-9]+ from "bo": words \([0-9]+ graphemes\)$' "$OUT/m-cy.err"
+    check "M cy, on 0.4.0, sees bo's and the app's words as plain words" $? "$(grep -cE ': words ' "$OUT/m-cy.err") words"
+    [ "$cy_alive" = 0 ] && ! grep -qiE 'protocol|refused|error' "$OUT/m-cy.err"
+    check "M cy, on 0.4.0, stays in the room to the end" $? "$(grep -iE 'protocol|refused|error|left' "$OUT/m-cy.err" | head -n1)"
   fi
 }
 
@@ -1464,7 +1540,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app n-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app n-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1480,6 +1556,7 @@ strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
 strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
+strip "$SECRET/m.ticket" "$OUT/m-app.log" <"$OUT/m-app.fifo" & PIDS+=($!)
 strip "$SECRET/n.ticket" "$OUT/n-app.log" <"$OUT/n-app.fifo" & PIDS+=($!)
 
 run_app_hosts
@@ -1493,6 +1570,7 @@ run_personal_queue
 run_app_chatters
 run_app_offers_keys
 run_app_closes_reminder
+run_app_shows_friend_progress
 run_app_tempers
 run_app_shows_marks
 rec_stop
