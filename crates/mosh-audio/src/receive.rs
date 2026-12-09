@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use mosh_core::ids::StreamKey;
 use mosh_core::playout::{DriftController, JitterBuffer, JitterStats, Next};
-use mosh_core::wire::{CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_SUBSCRIPTIONS, SAMPLE_RATE};
+use mosh_core::wire::{
+    CHANNELS, FRAME_SAMPLES, MAX_OPUS_PAYLOAD, MAX_STAGE, MAX_SUBSCRIPTIONS, SAMPLE_RATE,
+};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Adjustable, Async, FixedAsync, Resampler};
 use thiserror::Error;
@@ -250,17 +252,27 @@ impl StreamPlayer {
     }
 }
 
-/// Mixes every subscribed stream into one output block, and measures the band levels of one of
-/// them for the stage visualizer.
+/// The streams to measure, one per seat on stage, first seat first. `None` is a seat with nothing to measure.
+pub type Measured = [Option<StreamKey>; MAX_STAGE];
+
+/// The levels of each seat on stage, in the order of [`Measured`].
+pub type SeatLevels = [Levels; MAX_STAGE];
+
+struct Gauge {
+    stream: Option<StreamKey>,
+    analyzer: Analyzer,
+    counted: u8,
+}
+
+/// Mixes every subscribed stream into one output block, and measures the band levels of up to
+/// [`MAX_STAGE`] of them, one per seat, for the stage visualizer.
 pub struct Mixer {
     device_rate: u32,
     players: HashMap<StreamKey, StreamPlayer>,
     /// The streams to play and their gains. Packets for any other stream are dropped.
     subscribed: HashMap<StreamKey, f32>,
-    /// The stream whose levels `levels` shows, before its gain.
-    analyzed: Option<StreamKey>,
-    analyzer: Analyzer,
-    levels: Arc<Levels>,
+    gauges: [Gauge; MAX_STAGE],
+    levels: Arc<SeatLevels>,
     limiter: Limiter,
 }
 
@@ -273,8 +285,11 @@ impl Mixer {
             device_rate,
             players: HashMap::new(),
             subscribed: HashMap::new(),
-            analyzed: None,
-            analyzer: Analyzer::new(device_rate),
+            gauges: std::array::from_fn(|_| Gauge {
+                stream: None,
+                analyzer: Analyzer::new(device_rate),
+                counted: 0,
+            }),
             levels: Arc::default(),
             limiter: Limiter::new(device_rate, MIX_CEILING),
         })
@@ -327,15 +342,27 @@ impl Mixer {
         self.players.iter().map(|(k, p)| (*k, p.stats())).collect()
     }
 
-    /// Measures the levels of `stream` from the next block on, or of silence for `None`. A stream
-    /// that renders nothing, unsubscribed or starved, measures as silence, so its bands fall.
-    pub fn analyze(&mut self, stream: Option<StreamKey>) {
-        self.analyzed = stream;
+    /// Measures the levels of `streams` from the next block on, `streams[i]` at seat `i`, and of
+    /// silence for a seat with `None`. A stream that renders nothing, unsubscribed or starved,
+    /// measures as silence, so its bands fall. A stream that was measured at another seat takes its
+    /// gauge with it, so its bands and beats carry on from where they were; a new stream takes the
+    /// gauge its seat had, whose bands fall to it at their own pace. Allocates nothing.
+    pub fn analyze(&mut self, streams: Measured) {
+        for (seat, stream) in streams.into_iter().enumerate() {
+            if stream.is_some()
+                && self.gauges[seat].stream != stream
+                && let Some(from) = (seat + 1..MAX_STAGE).find(|&i| self.gauges[i].stream == stream)
+            {
+                self.gauges.swap(seat, from);
+            }
+            self.gauges[seat].stream = stream;
+        }
     }
 
-    /// The analyzed stream's band levels and beat count, updated every block. The same `Levels` for the life of
-    /// the mixer, so a reader on another thread keeps it.
-    pub fn levels(&self) -> Arc<Levels> {
+    /// Each seat's band levels and beat count, updated every block: seat `i` shows the stream
+    /// `analyze` named at index `i`. The same `SeatLevels` for the life of the mixer, so a reader
+    /// on another thread keeps it.
+    pub fn levels(&self) -> Arc<SeatLevels> {
         self.levels.clone()
     }
 
@@ -343,18 +370,22 @@ impl Mixer {
     /// under full scale passes as it is, and a louder one is turned down together.
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
-        let mut heard = false;
+        let mut heard = [false; MAX_STAGE];
         for (key, p) in &mut self.players {
             let block = p.render(out);
-            if let Some(block) = block.filter(|_| self.analyzed == Some(*key)) {
-                self.analyzer.push(block);
-                heard = true;
+            let seat = self.gauges.iter().position(|g| g.stream == Some(*key));
+            if let (Some(block), Some(seat)) = (block, seat) {
+                self.gauges[seat].analyzer.push(block);
+                heard[seat] = true;
             }
         }
-        if !heard {
-            self.analyzer.silence(self.block_frames());
+        let frames = self.device_rate as usize / 100;
+        for ((gauge, heard), levels) in self.gauges.iter_mut().zip(heard).zip(self.levels.iter()) {
+            if !heard {
+                gauge.analyzer.silence(frames);
+            }
+            levels.add(&gauge.analyzer.reading(), &mut gauge.counted);
         }
-        self.levels.store(&self.analyzer.reading());
         for [l, r] in out.as_chunks_mut::<CHANNELS>().0 {
             (*l, *r) = self.limiter.run(*l, *r);
         }
@@ -676,57 +707,128 @@ mod tests {
         out
     }
 
+    type Packet = (f64, u32, Vec<u8>);
+
+    fn seats(streams: &[StreamKey]) -> Measured {
+        std::array::from_fn(|i| streams.get(i).copied())
+    }
+
+    fn member(n: u8) -> StreamKey {
+        StreamKey {
+            member: MemberIdx(n),
+            ..KEY
+        }
+    }
+
+    fn render_tones(
+        mixer: &mut Mixer,
+        tones: &[(StreamKey, &[Packet])],
+        rendered: &mut usize,
+        blocks: usize,
+    ) {
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        for _ in 0..blocks {
+            let now = (*rendered + 1) as f64 * 10.0;
+            for (k, pkts) in tones {
+                for p in pkts.iter().filter(|p| p.0 <= now && p.0 > now - 10.0) {
+                    mixer.push_packet(*k, p.1, p.2.clone());
+                }
+            }
+            mixer.render(&mut block);
+            *rendered += 1;
+        }
+    }
+
     #[test]
     fn the_mixer_measures_only_the_analyzed_stream_and_its_bands_fall_when_it_stops() {
         use crate::levels::DECAY_MS;
         let low = KEY;
-        let high = StreamKey {
-            member: MemberIdx(2),
-            ..KEY
-        };
+        let high = member(2);
         let mut mixer = Mixer::new(RATE).unwrap();
         mixer.subscribe(&[low, high]);
         let levels = mixer.levels();
-        mixer.analyze(Some(low));
+        let seat = || levels[0].load();
+        mixer.analyze(seats(&[low]));
         let (lows, highs) = (tone(60.0, 150), tone(5_000.0, 150));
-        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
-        let mut sent = 0;
-        let mut render = |mixer: &mut Mixer, blocks: usize| {
-            for _ in 0..blocks {
-                let now = (sent + 1) as f64 * 10.0;
-                for (k, pkts) in [(low, &lows), (high, &highs)] {
-                    for p in pkts.iter().filter(|p| p.0 <= now && p.0 > now - 10.0) {
-                        mixer.push_packet(k, p.1, p.2.clone());
-                    }
-                }
-                mixer.render(&mut block);
-                sent += 1;
-            }
-        };
+        let tones = [(low, &lows[..]), (high, &highs[..])];
+        let mut rendered = 0;
         // The 200 ms prebuffer, then 400 ms of both tones.
-        render(&mut mixer, 60);
-        let l = levels.load().bands;
+        render_tones(&mut mixer, &tones, &mut rendered, 60);
+        let l = seat().bands;
         assert!(l[0] > 0.9 && l[BANDS - 1] < 0.05, "60 Hz stream: {l:?}");
         // The other stream's bars fall at their own pace, not at once.
-        mixer.analyze(Some(high));
-        render(&mut mixer, DECAY_MS as usize / 10);
-        let l = levels.load().bands;
+        mixer.analyze(seats(&[high]));
+        render_tones(&mut mixer, &tones, &mut rendered, DECAY_MS as usize / 10);
+        let l = seat().bands;
         assert!(l[BANDS - 1] > 0.9 && l[0] < 0.05, "5 kHz stream: {l:?}");
         // Nothing analyzed: the bands fall while both streams play on.
-        mixer.analyze(None);
-        render(&mut mixer, DECAY_MS as usize / 10);
-        assert_eq!(levels.load().bands, [0.0; BANDS]);
+        mixer.analyze(seats(&[]));
+        render_tones(&mut mixer, &tones, &mut rendered, DECAY_MS as usize / 10);
+        assert_eq!(seat().bands, [0.0; BANDS]);
         // The analyzed stream stops: its player runs dry and the bands fall again.
-        mixer.analyze(Some(low));
-        render(&mut mixer, 20);
-        assert!(levels.load().bands[0] > 0.9, "{:?}", levels.load());
+        mixer.analyze(seats(&[low]));
+        render_tones(&mut mixer, &tones, &mut rendered, 20);
+        assert!(seat().bands[0] > 0.9, "{:?}", seat());
         // The 3 s streams play out by 3.2 s, and the bands are down 500 ms later.
-        render(&mut mixer, 250);
-        assert_eq!(
-            levels.load().bands,
-            [0.0; BANDS],
-            "after the stream stopped"
+        render_tones(&mut mixer, &tones, &mut rendered, 250);
+        assert_eq!(seat().bands, [0.0; BANDS], "after the stream stopped");
+    }
+
+    #[test]
+    fn each_seat_shows_its_own_stream_and_follows_it_to_another_seat() {
+        let (low, high) = (KEY, member(2));
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&[low, high]);
+        let levels = mixer.levels();
+        let (lows, highs) = (tone(60.0, 150), tone(5_000.0, 150));
+        let tones = [(low, &lows[..]), (high, &highs[..])];
+        let mut rendered = 0;
+        mixer.analyze(seats(&[low, high]));
+        render_tones(&mut mixer, &tones, &mut rendered, 60);
+        let [first, second, third, fourth] = std::array::from_fn(|i| levels[i].load());
+        assert!(
+            first.bands[0] > 0.9 && first.bands[BANDS - 1] < 0.05,
+            "seat 0 {first:?}"
         );
+        assert!(
+            second.bands[BANDS - 1] > 0.9 && second.bands[0] < 0.05,
+            "seat 1 {second:?}"
+        );
+        assert_eq!([third.bands, fourth.bands], [[0.0; BANDS]; 2]);
+        assert_ne!(first.beats, 0, "the 60 Hz tone's first beat: {first:?}");
+
+        mixer.analyze(seats(&[high, low]));
+        render_tones(&mut mixer, &tones, &mut rendered, 1);
+        let (now0, now1) = (levels[0].load(), levels[1].load());
+        assert!(
+            now0.bands[BANDS - 1] > 0.9 && now0.bands[0] < 0.05,
+            "seat 0 after the swap {now0:?}"
+        );
+        assert!(
+            now1.bands[0] > 0.9 && now1.bands[BANDS - 1] < 0.05,
+            "seat 1 after the swap {now1:?}"
+        );
+        assert_eq!(now0.beats, first.beats, "seat 0 jumped");
+        assert_eq!(now1.beats, second.beats, "seat 1 jumped");
+    }
+
+    #[test]
+    fn a_seat_whose_stream_renders_nothing_falls_to_rest_while_the_others_hold() {
+        use crate::levels::DECAY_MS;
+        let (low, high, silent) = (KEY, member(2), member(3));
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&[low, high, silent]);
+        let levels = mixer.levels();
+        let (lows, highs) = (tone(60.0, 150), tone(5_000.0, 150));
+        let tones = [(low, &lows[..]), (high, &highs[..])];
+        let mut rendered = 0;
+        mixer.analyze(seats(&[low, high]));
+        render_tones(&mut mixer, &tones, &mut rendered, 60);
+        assert!(levels[1].load().bands[BANDS - 1] > 0.9);
+        mixer.analyze(seats(&[low, silent]));
+        render_tones(&mut mixer, &tones, &mut rendered, DECAY_MS as usize / 10);
+        assert_eq!(levels[1].load().bands, [0.0; BANDS]);
+        assert!(levels[0].load().bands[0] > 0.9, "{:?}", levels[0].load());
     }
 
     /// What measuring the stage adds to the mix thread: one stream decoded, resampled and mixed
@@ -740,7 +842,7 @@ mod tests {
         let cost = |analyze: bool| {
             let mut mixer = Mixer::new(48_000).unwrap();
             mixer.subscribe(&[KEY]);
-            mixer.analyze(analyze.then_some(KEY));
+            mixer.analyze(seats(&[KEY][..usize::from(analyze)]));
             let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
             let mut next = 0;
             let mut spent = std::time::Duration::ZERO;

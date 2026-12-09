@@ -18,7 +18,7 @@ export const NO_ANSWER = "The player did not answer.";
 /** The last press from this window: waiting for its answer, or done a moment ago. */
 export interface Press { state: "waiting" | "done"; key: string; action: MediaKey; at: number }
 
-export const LABELS: Record<MediaKey, string> = { previous: "Previous", playPause: "Play/Pause", next: "Next" };
+export const LABELS: Record<MediaKey, string> = { previous: "Previous", playPause: "Play or pause", next: "Next" };
 
 export function keyId(k: KeyView): string {
   return `${k.member}:${k.source}`;

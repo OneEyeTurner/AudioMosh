@@ -316,6 +316,10 @@ export const setStageLevels = (on: boolean) => call<void>("set_stage_levels", { 
  * then one frame of zeros when it falls silent: eight numbers from 0 to 255, the seven bands bass
  * first and a beat counter that wraps. The page reads them with `parseFrame` (`levels.ts`). */
 export const onStageLevels = (f: (payload: unknown) => void) => listen<unknown>("stage://levels", (e) => f(e.payload));
+/** `stage://seats`: while the page asks for levels, in Multi only, about 30 a second and once more
+ * at rest: a JSON array with one entry per seat, first seat first, each `[member, source, b0..b6]`
+ * with every number from 0 to 255 and the bands bass to treble. The page reads it with `parseSeats`. */
+export const onSeatLevels = (f: (payload: unknown) => void) => listen<unknown>("stage://seats", (e) => f(e.payload));
 export const stopShare = (source: number) => call<void>("stop_share", { source });
 /** `room://shot`: a member's click changed the room. `{ from, aim }`, where `aim` is the target's
  * `data-aim`. Raw: `lasers.ts` parses it. */

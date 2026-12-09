@@ -346,8 +346,8 @@ pub struct RoomView {
     pub now_playing: Option<NowPlayingView>,
     /// Every seat on stage, in the order they took them. Empty when nothing is on stage.
     pub seats: Vec<SeatView>,
-    /// When the stage plays my queued download: its link's id (`favorites::link_id`), so the
-    /// stage card's heart tells two links with one title apart. Never the link itself.
+    /// When a seat plays my queued download, on any seat: its link's id (`favorites::link_id`),
+    /// so the stage card's heart tells two links with one title apart. Never the link itself.
     pub stage_link: Option<String>,
     /// The protocol this member's link to the host speaks, as its ALPN's number: 28 for
     /// `audiomosh/28`. The reaction picker dims what an older host cannot show.

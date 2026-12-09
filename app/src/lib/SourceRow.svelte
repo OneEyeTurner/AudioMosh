@@ -156,7 +156,7 @@
 
   <div class="state">
     {#if row.state === "stage"}
-      <span class="chip chip-stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>
+      <span class="chip chip-stage"><span class="chip-eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>
       {#if row.note}<span class="note num" data-testid={`note-${row.member}-${row.source}`}>{row.note}</span>{/if}
     {:else if row.state === "next"}
       <span class="chip chip-next">Next</span>
@@ -283,16 +283,10 @@
 
   .state { grid-area: state; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .state .chip { white-space: nowrap; max-width: 100%; }
-  .chip-stage { color: #fff; border-color: transparent; background: var(--live); }
   .chip-next { color: var(--accent-text); border-color: var(--accent); background: transparent; }
   .chip-live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); background: transparent; }
   .chip-out { color: var(--muted); border-style: dashed; }
   .note { font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .eq { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
-  .eq i { width: 2px; background: currentColor; border-radius: 1px; height: 4px; animation: eq 0.9s ease-in-out infinite alternate; }
-  .eq i:nth-child(2) { animation-delay: -0.3s; }
-  .eq i:nth-child(3) { animation-delay: -0.6s; }
-  @keyframes eq { from { height: 2px; } to { height: 9px; } }
 
   .acts { grid-area: acts; display: grid; grid-template-columns: minmax(0, 1fr) 34px; column-gap: 2px; align-items: center; }
   .play { display: inline-flex; justify-content: flex-end; white-space: nowrap; }
