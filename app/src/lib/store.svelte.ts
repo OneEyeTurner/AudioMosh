@@ -37,6 +37,8 @@ export interface ShareHandoff { policy: HandoffPolicy; held: Held }
 
 /** Where the lobby kept the name and the output before settings had a file. Read once, to move
  * them into settings. */
+const MAX_PLAIN_TOASTS = 4;
+const SEAT_LEVEL_ECHO_MS = 1500;
 const NAME_KEY = "audiomosh.name";
 const OUTPUT_KEY = "audiomosh.output";
 const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
@@ -511,7 +513,7 @@ class RoomStore {
   toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
     const id = ++this.#toastId;
     const others = this.toasts.filter((t) => !isOffer(t.kind));
-    const room = isOffer(kind) ? 4 : 3;
+    const room = isOffer(kind) ? MAX_PLAIN_TOASTS : MAX_PLAIN_TOASTS - 1;
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
@@ -1099,7 +1101,7 @@ class RoomStore {
     this.#seatLevel(k).release(level);
     setTimeout(() => {
       if (!this.#dragging.has(id) && this.seatDraft[id] === level) delete this.seatDraft[id];
-    }, 1500);
+    }, SEAT_LEVEL_ECHO_MS);
   }
 
   #stageLevel = throttle((level: number) => void this.#saveStageLevel(level), SEAT_LEVEL_MS);

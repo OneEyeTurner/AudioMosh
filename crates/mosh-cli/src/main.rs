@@ -584,7 +584,7 @@ fn command(session: &Session, line: &str) {
                 key.member.0, key.source.0
             );
         }
-        Command::StageLevel(gain) => {
+        Command::StageLevel { gain } => {
             session.set_stage_gain(gain);
             eprintln!("stage level {}%", (session.stage_gain() * 100.0).round());
         }

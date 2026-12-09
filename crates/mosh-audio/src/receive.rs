@@ -20,14 +20,15 @@ pub const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
 /// A gain change takes this long to arrive, so a slider dragged by hand does not click.
 pub const GAIN_RAMP_MS: u32 = 20;
+const MIX_CEILING: f32 = 1.0;
 
 #[derive(Debug, Clone, Copy)]
 struct GainRamp {
     now: f32,
     to: f32,
-    step: f32,
-    left: u32,
-    frames: u32,
+    step_per_frame: f32,
+    frames_left: u32,
+    ramp_frames: u32,
 }
 
 impl GainRamp {
@@ -35,30 +36,30 @@ impl GainRamp {
         Self {
             now: 1.0,
             to: 1.0,
-            step: 0.0,
-            left: 0,
-            frames: device_rate * GAIN_RAMP_MS / 1000,
+            step_per_frame: 0.0,
+            frames_left: 0,
+            ramp_frames: device_rate * GAIN_RAMP_MS / 1000,
         }
     }
 
     fn set(&mut self, gain: f32) {
         self.to = gain;
-        self.step = (gain - self.now) / self.frames as f32;
-        self.left = self.frames;
+        self.step_per_frame = (gain - self.now) / self.ramp_frames as f32;
+        self.frames_left = self.ramp_frames;
     }
 
     fn jump(&mut self, gain: f32) {
-        (self.now, self.to, self.step, self.left) = (gain, gain, 0.0, 0);
+        (self.now, self.to, self.step_per_frame, self.frames_left) = (gain, gain, 0.0, 0);
     }
 
     fn next(&mut self) -> f32 {
         let g = self.now;
-        if self.left > 0 {
-            self.left -= 1;
-            self.now = if self.left == 0 {
+        if self.frames_left > 0 {
+            self.frames_left -= 1;
+            self.now = if self.frames_left == 0 {
                 self.to
             } else {
-                self.now + self.step
+                self.now + self.step_per_frame
             };
         }
         g
@@ -275,7 +276,7 @@ impl Mixer {
             analyzed: None,
             analyzer: Analyzer::new(device_rate),
             levels: Arc::default(),
-            limiter: Limiter::new(device_rate, 1.0),
+            limiter: Limiter::new(device_rate, MIX_CEILING),
         })
     }
 
@@ -364,7 +365,6 @@ impl Mixer {
 mod tests {
     use super::*;
     use crate::codec::testutil::*;
-    const CEILING: f32 = 1.0;
     use crate::levels::BANDS;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
@@ -654,7 +654,7 @@ mod tests {
         assert!((peak_at(0.5) / full - 0.5).abs() < 0.02);
         let loud = peak_at(100.0);
         assert!(
-            loud <= CEILING && loud > CEILING - 0.01,
+            loud <= MIX_CEILING && loud > MIX_CEILING - 0.01,
             "a mix too loud for the ceiling is limited to it, not past it: {loud}"
         );
         run(&mut mixer, &pkts, 10);
@@ -854,8 +854,11 @@ mod tests {
         mixer.subscribe(&keys);
         let out = play(&mut mixer, &streams, 300);
         let peak = out.iter().fold(0.0f32, |a, s| a.max(s.abs()));
-        assert!(peak <= CEILING, "peak {peak}");
-        assert!(peak > CEILING - 0.02, "four loud streams played: {peak}");
+        assert!(peak <= MIX_CEILING, "peak {peak}");
+        assert!(
+            peak > MIX_CEILING - 0.02,
+            "four loud streams played: {peak}"
+        );
     }
 
     #[test]

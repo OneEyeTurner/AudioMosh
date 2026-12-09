@@ -43,12 +43,13 @@ old=$old_target/debug/mosh
 new=$new_target/debug/mosh
 
 wait_for() {
+  local file=$1 regex=$2
   for _ in $(seq 200); do
-    grep -Eq -- "$2" "$1" 2> /dev/null && return 0
+    grep -Eq -- "$regex" "$file" 2> /dev/null && return 0
     sleep 0.1
   done
-  fail "no line matching '$2' in $1:
-$(cat "$1")"
+  fail "no line matching '$regex' in $file:
+$(cat "$file")"
 }
 
 common=(--output none --relays disabled)

@@ -45,7 +45,7 @@ POSS = {"app": "the app's", "bo": "bo's", "cy": "cy's"}
 @dataclass(frozen=True)
 class Recording:
     start_s: float
-    db: dict
+    db: dict[int, list[float]]
 
 
 @dataclass(frozen=True)
@@ -165,7 +165,7 @@ def window_levels(x, rate):
     return out
 
 
-def birth_s(path):
+def clock_start_s(path):
     r = subprocess.run(["stat", "-c", "%.9W", path], capture_output=True, text=True, check=True)
     t = float(r.stdout)
     assert t > 0, f"the file system keeps no birth time for {os.path.basename(path)}"
@@ -174,7 +174,7 @@ def birth_s(path):
 
 def recording(path):
     x, rate = read_wav(path)
-    return Recording(birth_s(path), window_levels(x, rate))
+    return Recording(clock_start_s(path), window_levels(x, rate))
 
 
 def parse_steps(text):

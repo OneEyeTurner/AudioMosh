@@ -1,12 +1,13 @@
 import { QUEUE_SOURCE, claimFor } from "./spotlight.ts";
 import { MAX_STAGE } from "./seats.ts";
 import { modeToast } from "./modes.ts";
+import type { ModeKind } from "./api.ts";
 
 export interface Key { member: number; source: number }
 export interface JoinView {
   me: number;
   host: number;
-  mode: { kind: string };
+  mode: { kind: ModeKind };
   seats: { key: Key }[];
   members: { idx: number; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number; title: string }[];
@@ -87,7 +88,7 @@ export function multiNotice(prev: JoinView | null, next: JoinView): Notice | nul
   const offer = joinOffer(next);
   if (prev && prev.mode.kind !== next.mode.kind) {
     if (next.me === next.host) return null;
-    return { text: modeToast(next.mode.kind as Parameters<typeof modeToast>[0]), offer: next.mode.kind === "multi" ? offer : null };
+    return { text: modeToast(next.mode.kind), offer: next.mode.kind === "multi" ? offer : null };
   }
   return seatFreed(prev, next) ? { text: "A seat on stage is free.", offer } : null;
 }

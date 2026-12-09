@@ -3345,7 +3345,11 @@ mod tests {
         /// The owner of the current track ends its play.
         EndCurrent,
         TakeShare(u8),
-        OnSeat(u8, u8, Option<u8>),
+        OnSeat {
+            member: u8,
+            pick: u8,
+            level: Option<u8>,
+        },
     }
 
     fn arb_key() -> impl Strategy<Value = StreamKey> {
@@ -3427,7 +3431,11 @@ mod tests {
                 0u8..4,
                 proptest::option::of(0u8..=MAX_SEAT_LEVEL + 20)
             )
-                .prop_map(|(m, p, l)| Op::OnSeat(m, p, l)),
+                .prop_map(|(m, p, l)| Op::OnSeat {
+                    member: m,
+                    pick: p,
+                    level: l,
+                }),
         ];
         (0u64..12_000, op)
     }
@@ -3505,7 +3513,7 @@ mod tests {
     fn sets_level(op: &Op) -> bool {
         matches!(
             op,
-            Op::Apply(_, Intent::SetSeatLevel { .. }) | Op::OnSeat(_, _, Some(_))
+            Op::Apply(_, Intent::SetSeatLevel { .. }) | Op::OnSeat { level: Some(_), .. }
         )
     }
 
@@ -3543,7 +3551,11 @@ mod tests {
                 None => true,
             },
             Op::TakeShare(m) => apply(s, MemberIdx(m), Intent::TakeStage(key(m, 0)), now).is_ok(),
-            Op::OnSeat(m, pick, level) => match s
+            Op::OnSeat {
+                member: m,
+                pick,
+                level,
+            } => match s
                 .stage
                 .get(usize::from(pick) % s.stage.len().max(1))
                 .map(|t| t.key)
@@ -3734,7 +3746,11 @@ mod tests {
         let src = prop_oneof![0u8..2, Just(255u8)].prop_map(SourceId);
         let op = prop_oneof![
             4 => m.clone().prop_map(Op::TakeShare),
-            4 => (m.clone(), 0u8..4, proptest::option::of(0u8..=MAX_SEAT_LEVEL + 20)).prop_map(|(m, p, l)| Op::OnSeat(m, p, l)),
+            4 => (m.clone(), 0u8..4, proptest::option::of(0u8..=MAX_SEAT_LEVEL + 20)).prop_map(|(m, p, l)| Op::OnSeat {
+                    member: m,
+                    pick: p,
+                    level: l,
+                }),
             2 => (m.clone(), prop_oneof![Just(ModeKind::Multi), Just(ModeKind::Open), Just(ModeKind::Queue), Just(ModeKind::Elected)])
                 .prop_map(|(m, k)| Op::Apply(m, Intent::SetMode(k))),
             2 => (m.clone(), src.clone()).prop_map(|(m, s)| Op::Apply(m, Intent::Publish(s, info("x")))),

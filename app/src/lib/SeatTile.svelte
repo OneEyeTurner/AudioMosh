@@ -16,7 +16,7 @@
 
   const v = $derived(store.view!);
   const id = $derived(keyOf(seat.key.member, seat.key.source));
-  const tid = (name: string) => (hero ? name : `${name}-${id}`);
+  const seatTestId = (name: string) => (hero ? name : `${name}-${id}`);
   const owner = $derived(findMember(v, seat.key.member));
   const setBy = $derived(seat.setBy === null ? undefined : findMember(v, seat.setBy));
   const mine = $derived(seat.role === "owner");
@@ -32,7 +32,7 @@
 
 {#snippet leave()}
   {#if seat.canLeave}
-    <button class="btn btn-sm leave" data-testid={tid("seat-leave")} aria-label={mine ? `Leave the stage with ${title}` : `Take ${owner?.name} off the stage`} onclick={() => void store.leaveStage(seat.key)}><Icon name="leave" size={14} />{mine ? "Leave" : "Take off"}</button>
+    <button class="btn btn-sm leave" data-testid={seatTestId("seat-leave")} aria-label={mine ? `Leave the stage with ${title}` : `Take ${owner?.name} off the stage`} onclick={() => void store.leaveStage(seat.key)}><Icon name="leave" size={14} />{mine ? "Leave" : "Take off"}</button>
   {/if}
 {/snippet}
 
@@ -41,21 +41,21 @@
     {#if multi}<span class="seatno num" aria-hidden="true">{number}</span>{/if}
     <div class="row">
       {#if song?.art}
-        <div class="art-glow" style:--cover="{cover}px"><img class="art" class:art-paused={paused} src={song.art} alt="" width={cover} height={cover} data-testid={tid("stage-art")} /></div>
+        <div class="art-glow" style:--cover="{cover}px"><img class="art" class:art-paused={paused} src={song.art} alt="" width={cover} height={cover} data-testid={seatTestId("stage-art")} /></div>
       {:else if multi}
         <div class="alien-cover" style:--cover="{cover}px"><Avatar avatar={owner.avatar} size={cover} seed={owner.idx} /></div>
       {/if}
       <div class="who">
-        <p class="title" data-testid={tid("stage-label")} title={title}><bdi>{title}</bdi></p>
-        <p class="owner muted" data-testid={tid("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={tid("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar avatar={owner.avatar} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
+        <p class="title" data-testid={seatTestId("stage-label")} title={title}><bdi>{title}</bdi></p>
+        <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar avatar={owner.avatar} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
         {#if hero}<StageBars sounding={playing && !paused} />{/if}
       </div>
       {#if hero}
         <div class="side">
           {#if paused}
-            <span class="chip chip-paused" data-testid={tid("stage-state")}>Paused</span>
+            <span class="chip chip-paused" data-testid={seatTestId("stage-state")}>Paused</span>
           {:else}
-            <span class="state num" class:live={playing} data-testid={tid("stage-state")}>
+            <span class="state num" class:live={playing} data-testid={seatTestId("stage-state")}>
               {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
             </span>
           {/if}
@@ -81,11 +81,11 @@
           disabled={!seat.canLevel}
           label={`Seat level for ${owner.name}, ${title}`}
           valuetext={`${shown}%, ${note}`}
-          testid={tid("seat-level")}
+          testid={seatTestId("seat-level")}
           oninput={(l) => store.dragSeatLevel(seat.key, l)}
           onchange={(l) => store.releaseSeatLevel(seat.key, l)}
         />
-        {#if setBy}<span class="by" data-testid={tid("seat-set-by")}>{setByText(setBy.name)}</span>{/if}
+        {#if setBy}<span class="by" data-testid={seatTestId("seat-set-by")}>{setByText(setBy.name)}</span>{/if}
       </div>
     {/if}
   </div>

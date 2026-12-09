@@ -5,6 +5,8 @@
 // verify.sh shots the window after each line it names and starts a peer after TICKET and BO_SEAT.
 // Every step reports the time its drag began in epoch ms, which `multi.py` reads from STEPS to cut the recordings.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
+const MODE_SHOT_MS = 2500;
+const STEP_SHOT_MS = 5500;
 (async () => {
   try {
     await wait("name-input");
@@ -18,7 +20,7 @@
     const tiles = () => [...document.querySelectorAll("[data-seat]")];
     await report("MODE pressed=" + q("mode-multi").getAttribute("aria-pressed") + " chip=" + text("stage-chip") +
       " empty=" + text("stage-empty") + " seats=" + tiles().length);
-    await sleep(2500);
+    await sleep(MODE_SHOT_MS);
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
     const seen = () => "chip=" + text("stage-chip") + " seats=" + tiles().length + " layout=" + (q("stage-seats")?.dataset.layout ?? "none") + " free=" + text("stage-free");
     for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
@@ -32,14 +34,14 @@
       const bottom = (id) => Math.round(q(id).getBoundingClientRect().bottom);
       const last = Math.max(...tiles().map((t) => Math.round(t.getBoundingClientRect().bottom)));
       const free = bottom("stage-free");
-      const edge = Math.round(q("connection-state").getBoundingClientRect().top);
+      const statusBarTop = Math.round(q("connection-state").getBoundingClientRect().top);
       return "compact=" + tiles().every((t) => t.classList.contains("compact")) + " seatsEnd=" + last + " freeEnd=" + free +
-        " edge=" + edge + " whole=" + (free <= edge && last <= free);
+        " edge=" + statusBarTop + " whole=" + (free <= statusBarTop && last <= free);
     };
     const levels = () => tiles().map((t) => text("seat-level-" + t.dataset.testid.replace("seat-", "") + "-pct")).join(",");
     await report("SEATS " + seen() + " owners=" + text("stage-owner-" + bo) + "," + text("stage-owner-" + cy) +
       " levels=" + levels() + " yours=" + text("your-level-slider-pct") + " " + fits() + " sets=" + (q("seat-set-by-" + bo) ? "shown" : "none"));
-    await sleep(5500);
+    await sleep(STEP_SHOT_MS);
 
     const drag = async (id, from, to) => {
       const e = q(id);
@@ -61,7 +63,7 @@
     await sleep(500);
     await report("LEVEL seats=" + seats.map((s) => `${s.key.member}:${s.level}:${s.setBy}:${s.canLevel}`).join(",") +
       " by=" + text("seat-set-by-" + bo) + " pct=" + text("seat-level-" + bo + "-pct") + " cy=" + text("seat-level-" + cy + "-pct"));
-    await sleep(5500);
+    await sleep(STEP_SHOT_MS);
 
     const yours = await drag("your-level-slider", 100, 50);
     let saved = 0;
@@ -70,7 +72,7 @@
     seats = (await room()).seats;
     await report("YOURS saved=" + saved + " shows=" + text("your-level-slider-pct") + " seats=" + seats.map((s) => s.level).join(",") +
       " by=" + text("seat-set-by-" + bo));
-    await sleep(5500);
+    await sleep(STEP_SHOT_MS);
     const end = Date.now();
     await report("STEPS seated=" + seated + " level=" + level + " yours=" + yours + " end=" + end);
     await sleep(1000);

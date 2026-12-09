@@ -45,7 +45,7 @@ const HELD: usize = 3;
 /// No sample leaves a chain with any effect on louder than this. A resampler's filter and a
 /// stretcher's phases both raise a loud track's peaks, by up to 4 dB.
 pub(crate) const CEILING: f32 = 0.9;
-const HOLD_DIV: u32 = 40;
+const HOLD_BASS_HZ: u32 = 40;
 /// How long a reverb may ring on after the track ends, in frames, and how quiet it must get to
 /// end sooner (-60 dBFS).
 const TAIL_FRAMES: u32 = 100;
@@ -198,7 +198,7 @@ pub(crate) struct Limiter {
     ceiling: f32,
     env: f32,
     hold: u32,
-    hold_for: u32,
+    hold_frames: u32,
     release: f32,
 }
 
@@ -208,7 +208,7 @@ impl Limiter {
             ceiling,
             env: 0.0,
             hold: 0,
-            hold_for: rate / HOLD_DIV,
+            hold_frames: rate / HOLD_BASS_HZ,
             release: (-1.0 / (0.1 * rate as f32)).exp(),
         }
     }
@@ -220,7 +220,7 @@ impl Limiter {
     pub(crate) fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
         let peak = l.abs().max(r.abs());
         if peak >= self.env {
-            (self.env, self.hold) = (peak, self.hold_for);
+            (self.env, self.hold) = (peak, self.hold_frames);
         } else if self.hold > 0 {
             self.hold -= 1;
         } else {

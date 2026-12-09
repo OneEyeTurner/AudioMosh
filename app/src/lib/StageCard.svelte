@@ -31,7 +31,7 @@
   const layout = $derived(seatLayout(seats.length, width));
   const offer = $derived(joinOffer(v));
   const free = $derived(freeSeatsText(seats.length));
-  const known = new Set(store.view!.seats.map((s) => keyOf(s.key.member, s.key.source)));
+  const seatsAtOpen = new Set(store.view!.seats.map((s) => keyOf(s.key.member, s.key.source)));
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
   // any teardown runs, so note the focus before the page changes and give it to the heading after.
@@ -64,7 +64,7 @@
       {#if seats.length}
         <div class="seats" data-layout={layout.hero ? "hero" : `c${layout.columns}`} data-testid="stage-seats">
           {#each seats as seat, i (keyOf(seat.key.member, seat.key.source))}
-            <SeatTile {seat} hero={layout.hero} multi number={i + 1} cover={layout.cover} compact={layout.compact} fresh={!known.has(keyOf(seat.key.member, seat.key.source))} />
+            <SeatTile {seat} hero={layout.hero} multi number={i + 1} cover={layout.cover} compact={layout.compact} fresh={!seatsAtOpen.has(keyOf(seat.key.member, seat.key.source))} />
           {/each}
         </div>
       {:else}

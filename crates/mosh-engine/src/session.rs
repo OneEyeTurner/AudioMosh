@@ -582,7 +582,7 @@ pub struct Session {
     /// The gain of a stream that has none in `gains`.
     default_gain: watch::Sender<f32>,
     stage_gain: watch::Sender<f32>,
-    regain: watch::Sender<()>,
+    gain_set: watch::Sender<()>,
     listen: watch::Sender<Listen>,
     /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
     sources: tokio::sync::Mutex<HashMap<SourceId, Worker>>,
@@ -616,7 +616,7 @@ impl Session {
         let gains = Gains::default();
         let (default_gain, default_rx) = watch::channel(1.0);
         let (stage_gain, stage_rx) = watch::channel(1.0);
-        let (regain, regain_rx) = watch::channel(());
+        let (gain_set, gain_set_rx) = watch::channel(());
         let (listen, listen_rx) = watch::channel(Listen::Stage);
         let (measure, measure_rx) = watch::channel(false);
         let received = Arc::new(AtomicU64::new(0));
@@ -630,7 +630,7 @@ impl Session {
             Volumes {
                 default: default_rx,
                 stage: stage_rx,
-                regain: regain_rx,
+                gain_set: gain_set_rx,
             },
             measure_rx,
         ));
@@ -652,7 +652,7 @@ impl Session {
             gains,
             default_gain,
             stage_gain,
-            regain,
+            gain_set,
             listen,
             sources: Default::default(),
             stopped_tx,
@@ -894,7 +894,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(stream, gain);
-        self.regain.send_replace(());
+        self.gain_set.send_replace(());
     }
 
     /// Sets this listener's own level for the whole Multi stage, 0 to [`MAX_STAGE_GAIN`] (a `NaN`
@@ -1039,7 +1039,7 @@ impl Session {
 struct Volumes {
     default: watch::Receiver<f32>,
     stage: watch::Receiver<f32>,
-    regain: watch::Receiver<()>,
+    gain_set: watch::Receiver<()>,
 }
 
 async fn follow(
@@ -1061,7 +1061,7 @@ async fn follow(
         {
             let default = *volumes.default.borrow_and_update();
             let stage_gain = *volumes.stage.borrow_and_update();
-            volumes.regain.borrow_and_update();
+            volumes.gain_set.borrow_and_update();
             let sink = sink.borrow_and_update();
             let state = state.borrow_and_update();
             let want = if sink.plays() {
@@ -1105,7 +1105,7 @@ async fn follow(
             r = sink.changed() => if r.is_err() { return } else { new_sink = true; analyzed = None },
             r = volumes.default.changed() => if r.is_err() { return },
             r = volumes.stage.changed() => if r.is_err() { return },
-            r = volumes.regain.changed() => if r.is_err() { return },
+            r = volumes.gain_set.changed() => if r.is_err() { return },
             r = measure.changed() => if r.is_err() { return },
             _ = tokio::time::sleep(SUBSCRIBE_RETRY), if pending => {}
         }

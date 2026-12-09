@@ -8,7 +8,7 @@ export interface SpotView {
   /** The first seat. */
   stage: Key | null;
   /** Every seat, in Multi. */
-  seats?: { key: Key }[];
+  seats: { key: Key }[];
   members: { idx: number; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number; title: string }[];
 }
@@ -20,7 +20,7 @@ export function playingTracks(v: SpotView): number[] {
   if (v.mode.kind === "queue") return v.queue.length ? [v.queue[0].id] : [];
   const owners =
     v.mode.kind === "multi"
-      ? (v.seats ?? []).filter((s) => s.key.source === QUEUE_SOURCE).map((s) => s.key.member)
+      ? v.seats.filter((s) => s.key.source === QUEUE_SOURCE).map((s) => s.key.member)
       : v.mode.kind === "open" && v.stage?.source === QUEUE_SOURCE
         ? [v.stage.member]
         : [];
@@ -29,7 +29,7 @@ export function playingTracks(v: SpotView): number[] {
 
 /** Whether my own queue holds a seat or the stage. */
 export function myQueueOnStage(v: SpotView): boolean {
-  if (v.mode.kind === "multi") return (v.seats ?? []).some((s) => s.key.member === v.me && s.key.source === QUEUE_SOURCE);
+  if (v.mode.kind === "multi") return v.seats.some((s) => s.key.member === v.me && s.key.source === QUEUE_SOURCE);
   return v.stage?.member === v.me && v.stage.source === QUEUE_SOURCE;
 }
 

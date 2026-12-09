@@ -22,13 +22,14 @@ FULL = -14.0
 SEAT = 20 * np.log10(0.25)
 YOUR = 20 * np.log10(0.5)
 OFF = -120.0
+GLIDE_S = 0.4
 
 
 def series(before, seat, yours, start=0.0, end=END + 3):
     t = start + np.arange(int((end - start) / WIN_S)) * WIN_S
     out = np.full(len(t), before, dtype=float)
     for at, to in ((LEVEL, seat), (YOURS, yours)):
-        ramp = np.clip((t - at) / 0.4, 0, 1)
+        ramp = np.clip((t - at) / GLIDE_S, 0, 1)
         out = np.where(t >= at, out + (to - out) * ramp, out)
     return out.tolist()
 
@@ -113,7 +114,7 @@ class Journey(unittest.TestCase):
     def test_three_recordings_and_a_log_give_a_verdict_and_a_chart(self):
         with tempfile.TemporaryDirectory() as d:
             t = np.arange(int(RATE * (END + 3))) / RATE
-            ramp = lambda at, to: np.where(t < at, 1.0, 1.0 + (to - 1.0) * np.clip((t - at) / 0.4, 0, 1))  # noqa: E731
+            ramp = lambda at, to: np.where(t < at, 1.0, 1.0 + (to - 1.0) * np.clip((t - at) / GLIDE_S, 0, 1))  # noqa: E731
             tone = lambda hz, gain: 0.2 * gain * np.sin(2 * np.pi * hz * t)  # noqa: E731
             seat = ramp(LEVEL, 0.25)
             yours = ramp(YOURS, 0.5)
@@ -124,7 +125,7 @@ class Journey(unittest.TestCase):
             }
             for n, x in wavs.items():
                 write_wav(os.path.join(d, n + ".wav"), x, RATE)
-            birth = multi.birth_s(os.path.join(d, "app.wav"))
+            birth = multi.clock_start_s(os.path.join(d, "app.wav"))
             ms = lambda s: int(round((birth + s) * 1000))  # noqa: E731
             with open(os.path.join(d, "app.log"), "w") as f:
                 f.write(f"E2E STEPS seated={ms(SEATED)} level={ms(LEVEL)} yours={ms(YOURS)} end={ms(END)}\n")

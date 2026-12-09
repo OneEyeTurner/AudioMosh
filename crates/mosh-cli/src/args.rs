@@ -349,7 +349,7 @@ pub enum Command {
     JoinStage(Option<SourceId>),
     LeaveStage(Option<SourceId>),
     SeatLevel { key: StreamKey, level: u8 },
-    StageLevel(f32),
+    StageLevel { gain: f32 },
 }
 
 fn parse_source(s: &str) -> Result<SourceId> {
@@ -387,9 +387,9 @@ pub fn parse_command(line: &str) -> Result<Command> {
             },
             level: parse_percent(level, MAX_SEAT_LEVEL)?,
         },
-        ["stage-level", level] => {
-            Command::StageLevel(f32::from(parse_percent(level, 200)?) / 100.0)
-        }
+        ["stage-level", level] => Command::StageLevel {
+            gain: f32::from(parse_percent(level, 200)?) / 100.0,
+        },
         _ => match parse_key(line) {
             Ok(key) => Command::Press(key),
             Err(_) => bail!(
@@ -470,8 +470,8 @@ mod tests {
                     level: 100,
                 },
             ),
-            ("stage-level 150", Command::StageLevel(1.5)),
-            ("stage-level 0", Command::StageLevel(0.0)),
+            ("stage-level 150", Command::StageLevel { gain: 1.5 }),
+            ("stage-level 0", Command::StageLevel { gain: 0.0 }),
         ] {
             assert_eq!(parse_command(line).unwrap(), want, "{line}");
         }
