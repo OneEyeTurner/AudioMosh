@@ -8,7 +8,8 @@
 #           `mosh` alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
-# launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
+# launch_player plays mpv at volume 0 into a null sink only, and only loud_player turns it up, for D's
+# beat, after a second Discord check. launch_tone plays into a null sink only.
 # Run it from the worktree you changed: ROOT is the current directory's repo and must be this script's repo.
 # No invite reaches a log: `strip` moves every ticket line into $SECRET.
 # VERIFY_CI=1 is the proof job in CI (ci.sh): it skips the build and uses the binaries in target/debug,
@@ -260,7 +261,8 @@ sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
                   and o["info"]["props"].get("factory.name") == "support.null-audio-sink"
                   for o in d) else 1)' "$1"
 }
-# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window.
+# The only way to start mpv. It plays at volume 0, into the null sink $1 only, with no window;
+# loud_player alone turns it up.
 # launch_player <null sink> <ipc socket> <log> <files...>; sets LAUNCHED to the pid
 launch_player() {
   local sink=$1 ipc=$2 log=$3; shift 3
@@ -270,6 +272,34 @@ launch_player() {
     --ao=pipewire --audio-device="pipewire/$sink" --input-ipc-server="$ipc" --log-file="$log" "$@" \
     </dev/null >/dev/null 2>&1 &
   LAUNCHED=$!; PIDS+=("$LAUNCHED")
+}
+
+# loud_player <ipc socket> <reason file>: the only way to turn mpv up, to 100 for D's beat, still into
+# the null sink launch_player checked. A Discord share that started after mpv launched would capture
+# it, so it checks for one again first. While mpv is loud, a loop checks every 2 s and, on a share,
+# turns mpv back to 0. Either refusal writes its reason to the file. Returns 1 when it refuses.
+loud_player() {
+  local ipc=$1 why=$2
+  if discord_live; then
+    echo "a Discord share with audio is live, or PipeWire is unreadable, so mpv stays at volume 0" >"$why"
+    return 1
+  fi
+  mpv_ipc "$ipc" '["set_property", "volume", 100]' || return 1
+  (
+    while sleep 2; do
+      discord_live || continue
+      mpv_ipc "$ipc" '["set_property", "volume", 0]'
+      echo "a Discord share with audio started while mpv played at 100, so it went back to volume 0" >"$why"
+      exit
+    done
+  ) &
+  LOUD_GUARD=$!; PIDS+=("$LOUD_GUARD")
+}
+# quiet_player <ipc socket>: mpv back to volume 0, and loud_player's loop stops.
+quiet_player() {
+  mpv_ipc "$1" '["set_property", "volume", 0]'
+  [ -n "${LOUD_GUARD:-}" ] && kill "$LOUD_GUARD" 2>/dev/null
+  LOUD_GUARD=
 }
 
 # The only way to start E's tone app. pw-play plays the WAV into the null sink $1 only, as the app
@@ -709,16 +739,18 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
 s.sendall(b"{\"command\": " + sys.argv[2].encode() + b"}\n")' "$1" "$2"
 }
 
-# Run D: mpv plays two tagged tracks, silent and into a null sink. The app hosts, shares mpv with
-# "Show what's playing" on and puts it on stage; `mosh join --love` prints the songs it hears and
-# loves each, which the app shows as a toast. When the app shows the first song, mpv moves to the
-# second, then pauses and plays again. Then the app turns the switch off.
+# Run D: mpv plays three tagged tracks into a null sink, silent but for the third, journey G's beat,
+# which loud_player turns up for the backdrop's glow after a second Discord check. The app hosts,
+# shares mpv with "Show what's playing" on and puts it on stage; `mosh join --love` prints the songs
+# it hears and loves each, which the app shows as a toast. When the app shows the first song, mpv
+# moves to the second, then pauses and plays again. Then the app turns the switch off.
 run_app_shows_playing() {
   media_sink D || return
   local sink=$MEDIA_SINK
   say "--- D: app shares mpv with Show what's playing on, mosh joins and hears the songs"
   local log=$OUT/d-app.log; : >"$log"
   local -A glow_cpu=()
+  local loud=$OUT/d-loud; rm -f "$loud"
   media_fixture "$OUT/d-media"; check "D media fixture" $?
   wait_for 10 null_sink "$sink"; check "D $sink is a null sink" $?
   [ -s "$OUT/d-media/3/cover.jpg" ] && null_sink "$sink" || return
@@ -762,8 +794,10 @@ run_app_shows_playing() {
       fi
     fi
     if wait_for 60 has_line "$log" GLOW_READY; then
-      mpv_ipc "$ipc" '["set_property", "volume", 100]' && mpv_ipc "$ipc" '["playlist-next"]'
-      check "D mpv moved to the beat at full volume" $?
+      mpv_ipc "$ipc" '["playlist-next"]'
+      check "D mpv moved to the beat" $?
+      loud_player "$ipc" "$loud"
+      check "D mpv plays the beat at 100, into the null sink, only after a second Discord check" $? "$(cat "$loud" 2>/dev/null)"
       local side secs rec xpid xjob; xpid=$(pgrep -o -x Xvfb)
       for side in on off; do
         wait_for 90 has_line "$log" "GLOW_START $side " || continue
@@ -778,6 +812,8 @@ run_app_shows_playing() {
           wait_for 30 has_line "$log" "GLOW paused " && mpv_ipc "$ipc" '["set_property", "pause", false]'
         fi
       done
+      wait_for 90 has_line "$log" "GLOW still "
+      quiet_player "$ipc"
     fi
     wait_for 40 has_line "$log" FAVMGR && shot d-favorites
     wait_for 20 has_line "$log" APPEARANCE && shot d-appearance
@@ -834,15 +870,20 @@ run_app_shows_playing() {
   grep -q 'state=Playing title=Second Wind artist=Mosh Test art=128x128 data=true bar=true barSong=none mine=Second Wind · Mosh Test On stage dim=false rowPaused=false look=haloRibbons drawn=true frames=[0-9]*' <<<"$resumed" &&
     [ "$(sed -nE 's/.* frames=([0-9]+)$/\1/p' <<<"$resumed")" -ge 5 ]
   check "D playing again shows the same song live, and the stage visual moves again" $? "$resumed"
+  # Without the beat at 100 every glow reading means nothing, so a refusal fails them all.
+  local refused; refused=$(cat "$loud" 2>/dev/null)
   local glow; glow=$(grep '^E2E GLOW on ' "$log")
-  grep -q ' drift=running$' <<<"$glow" && awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } }
+  [ -z "$refused" ] && grep -q ' drift=running$' <<<"$glow" && awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } }
     END { exit !(v["max"] >= 0.5 && v["min"] <= 0.1 && v["changes"] >= 2 && v["changes"] <= 7) }' <<<"$glow"
-  check "D with Background reacts to the music on, as a new install has it, a glow rises and falls with the beat at the backdrop's 6 updates a second" $? "$glow; CPU ${glow_cpu[on]:-no reading}"
-  grep -q '^E2E GLOW paused max=0.00 ' "$log"; check "D the glow falls back once the song pauses" $? "$(grep '^E2E GLOW paused' "$log")"
-  grep -q '^E2E GLOW off max=0.00 .* was=little$' "$log"
-  check "D with the setting at No the glow rests" $? "$(grep '^E2E GLOW off' "$log"); CPU ${glow_cpu[off]:-no reading}, with it on ${glow_cpu[on]:-no reading}"
-  grep -q '^E2E GLOW still max=0.00 .* drift=still$' "$log"
-  check "D under reduced motion the glow rests and the backdrop holds still" $? "$(grep '^E2E GLOW still' "$log")"
+  check "D with Background reacts to the music on, as a new install has it, a glow rises and falls with the beat at the backdrop's 6 updates a second" $? "${refused:+$refused; }$glow; CPU ${glow_cpu[on]:-no reading}"
+  [ -z "$refused" ] && grep -q '^E2E GLOW paused max=0.00 ' "$log"
+  check "D the glow falls back once the song pauses" $? "${refused:+$refused; }$(grep '^E2E GLOW paused' "$log")"
+  [ -z "$refused" ] && grep -q '^E2E GLOW off max=0.00 .* was=little$' "$log"
+  check "D with the setting at No the glow rests" $? "${refused:+$refused; }$(grep '^E2E GLOW off' "$log"); CPU ${glow_cpu[off]:-no reading}, with it on ${glow_cpu[on]:-no reading}"
+  local still; still=$(grep '^E2E GLOW still ' "$log")
+  [ -z "$refused" ] && grep -q ' max=0.00 .* drift=still$' <<<"$still" &&
+    awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } } END { exit !(v["before"] > 0.1) }' <<<"$still"
+  check "D reduced motion drops a live glow to 0 at once and holds the backdrop still" $? "${refused:+$refused; }$still"
   grep -q '^E2E CLEARED art=false mine=false switch=false' "$log"; check "D turning the switch off clears the song" $? "$(grep '^E2E CLEARED' "$log")"
   grep -q '^E2E HINT failed=0 role=note lead=No clashing with the stage items=3 held=mpv paused while your queued track plays card=' "$log"
   check "D the first time the hand-off pauses mpv, Your audio explains it in a note: a bold lead and three points" $? "$(grep '^E2E HINT ' "$log")"

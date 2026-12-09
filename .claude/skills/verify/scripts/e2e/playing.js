@@ -187,17 +187,19 @@
     await report("RESUMED state=" + text("stage-state") + " " + (await song()) + " dim=" + q("stage-art").classList.contains("art-paused") + " rowPaused=" + !!q("source-paused-0-0") + " " + (await inkLine()));
     const glowRead = async (ms) => {
       const v = [];
-      for (const end = Date.now() + ms; Date.now() < end; await sleep(40)) v.push(Number(q("backdrop").dataset.glow));
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(40)) v.push(glowNow());
       let changes = 0;
       for (let i = 1; i < v.length; i++) if (v[i] !== v[i - 1]) changes++;
       return `max=${Math.max(...v).toFixed(2)} min=${Math.min(...v).toFixed(2)} changes=${(changes / (ms / 1000)).toFixed(1)} drift=${q("backdrop").dataset.drift}`;
     };
-    const pick = async (group, value) => {
+    const glowNow = () => Number(q("backdrop").dataset.glow);
+    const pick = async (group, value, atClick) => {
       const checked = () => document.querySelector(`input[name='settings-${group}']:checked`)?.value;
       await click("settings-button");
       await click("settings-tab-appearance");
       const radio = await wait(`settings-${group}-${value}`, 5000);
       const was = checked();
+      atClick?.();
       radio.click();
       for (let i = 0; i < 50 && checked() !== value; i++) await sleep(100);
       await click("settings-close");
@@ -221,9 +223,12 @@
     await report("GLOW off " + (await glowRead(8000)) + " was=" + reacted);
     await pick("react", "little");
     await pick("theme", themeWas ?? "system");
-    const motionWas = await pick("motion", "reduce");
+    // Settings stops the levels, so the glow must rise again before Motion goes to Reduced.
+    for (let i = 0; i < 100 && glowNow() <= 0.3; i++) await sleep(100);
+    let live = 0;
+    const motionWas = await pick("motion", "reduce", () => (live = glowNow()));
     await sleep(1000);
-    await report("GLOW still " + (await glowRead(2000)));
+    await report(`GLOW still before=${live.toFixed(2)} ${await glowRead(2000)}`);
     await pick("motion", motionWas ?? "system");
     // The stage card's Favorites button opens the manager, with Night Drive and the cover saved
     // from its art. verify.sh screenshots it, then the manager removes the song and undoes that.
