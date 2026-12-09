@@ -53,7 +53,8 @@ impl OnAir {
     /// What member `me` sees on stage in `state`, with the songs the room's shares show: the seat
     /// `me` holds, or the first seat when it holds none. A track that plays as soon as its owner
     /// publishes the queue source is the song already, so a hand-off between two owners' tracks
-    /// is a new song, not an empty stage.
+    /// is a new song, not an empty stage. A track whose owner is away waits for it, and may never
+    /// play, so it is no song until its owner is back.
     pub fn of(state: &RoomState, me: MemberIdx, shown: &Shown) -> OnAir {
         let entry = |e: &QueueEntry| OnAir::Entry {
             id: e.id,
@@ -65,7 +66,11 @@ impl OnAir {
         let seat = state.seat_of(me).or(state.stage.first());
         // Queue mode leaves the stage empty until the head's owner publishes the queue source.
         let Some(key) = seat.map(|s| s.key) else {
-            return state.playing_tracks().next().map_or(OnAir::Nothing, entry);
+            return state
+                .playing_tracks()
+                .next()
+                .filter(|e| state.members.get(&e.owner).is_some_and(|m| !m.is_away()))
+                .map_or(OnAir::Nothing, entry);
         };
         let Some(c) = stage_controls(state, me).into_iter().find(|c| c.key == key) else {
             let pending = (key.source == SourceId::QUEUE)
@@ -542,7 +547,7 @@ mod tests {
         use super::*;
         use crate::ids::{PeerAddr, SourceId};
         use crate::playing::Playing;
-        use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join};
+        use crate::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, away, join, tick};
 
         fn go(s: &mut RoomState, who: u8, intent: Intent) {
             apply(s, MemberIdx(who), intent, 0).unwrap();
@@ -693,6 +698,40 @@ mod tests {
                     Some(Cue::StageEmpty), // the queue ran out
                 ]
             );
+        }
+
+        #[test]
+        fn in_queue_mode_a_head_whose_owner_is_away_is_no_song_until_its_owner_is_back() {
+            for back in [true, false] {
+                let mut s = room();
+                let me = MemberIdx(0);
+                let shown = Shown::new();
+                go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
+                let enqueue = Intent::Enqueue {
+                    title: "song".into(),
+                    duration_ms: Some(1000),
+                };
+                go(&mut s, 0, enqueue.clone());
+                go(&mut s, 1, enqueue);
+                publish(&mut s, 0, SourceId::QUEUE.0);
+                let mut steps = vec![OnAir::of(&s, me, &shown)];
+                away(&mut s, MemberIdx(1), 20_000);
+                let (id, play) = (s.queue[0].id, s.queue[0].played);
+                go(&mut s, 0, Intent::TrackEnded { id, play });
+                steps.push(OnAir::of(&s, me, &shown));
+                if back {
+                    join(&mut s, PeerId([1; 32]), "m1".into(), PeerAddr::default()).unwrap();
+                } else {
+                    tick(&mut s, 20_000);
+                }
+                steps.push(OnAir::of(&s, me, &shown));
+                let after = if back {
+                    Some(Cue::SongChange) // its owner is back, so the track plays at its publish
+                } else {
+                    None // the host dropped its owner, and the track with it
+                };
+                assert_eq!(cues(&steps), [Some(Cue::StageEmpty), after], "back: {back}");
+            }
         }
 
         #[test]
