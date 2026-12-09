@@ -270,6 +270,12 @@ jobs:
             libayatana-appindicator3-dev libpipewire-0.3-dev libspa-0.2-dev libopus-dev libasound2-dev \
             pipewire pipewire-pulse wireplumber dbus xvfb ffmpeg sox imagemagick tesseract-ocr python3-numpy python3-matplotlib \
             python3-pil mpv mpv-mpris
+      - name: Test the journey folders
+        run: |
+          .claude/skills/verify/scripts/test_journeys.sh
+          for t in .claude/skills/verify/journeys/*/test_*.py; do
+            if [ -e "$t" ]; then python3 -I "$t"; fi
+          done
       # The tone check must pass drift correction (up to 0.5%) and fail a wrong sample rate (8.8%).
       # The level check must fail a friend who hears the app's volume, a leaked mute and a volume that never changed.
       # The stage check must fail a live share that takes a freed stage at once, and a track cut short.

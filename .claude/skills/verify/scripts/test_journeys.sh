@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# test_journeys.sh: proves how a journey in its own folder (../journeys/README.md) loads, runs, is kept to
+# its own file names and reaches the gallery. It needs bash, git, jq and coreutils, and starts no app,
+# plays no sound and opens no display: `import`, `identify` and `convert` are stubs. Exit 0 only when
+# every assertion holds.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(git -C "$HERE" rev-parse --show-toplevel) || exit 1
+FIX=$HERE/testdata/journeys
+T=$(mktemp -d)
+BAD=0
+
+pass() { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n     expected: %s\n' "$1" "$2"; BAD=$((BAD + 1)); }
+# is <name> <expected> <actual>
+is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "$2, got $3"; fi; }
+# has <name> <file> <fixed text>: a line of the file holds the text
+has() { if grep -qF -- "$3" "$2" 2>/dev/null; then pass "$1"; else fail "$1" "$2 holds '$3'"; fi; }
+lacks() { if grep -qF -- "$3" "$2" 2>/dev/null; then fail "$1" "$2 does not hold '$3'"; else pass "$1"; fi; }
+# hasline <name> <file> <regex>
+hasline() { if grep -qE -- "$3" "$2" 2>/dev/null; then pass "$1"; else fail "$1" "$2 has a line that matches $3"; fi; }
+
+mkdir -p "$T/bin"
+cat >"$T/bin/import" <<'EOF'
+#!/bin/sh
+for a; do last=$a; done
+echo png >>"$last"
+EOF
+cat >"$T/bin/identify" <<'EOF'
+#!/bin/sh
+echo 64
+EOF
+cat >"$T/bin/convert" <<'EOF'
+#!/bin/sh
+for a; do last=$a; done
+cp "$1" "$last"
+EOF
+chmod +x "$T/bin/import" "$T/bin/identify" "$T/bin/convert"
+
+# The loader, in the real verify.sh, in a child shell: bash cannot unset a `readonly -f` function, and
+# the child's EXIT trap clears $SECRET, so the ticket is copied before it exits.
+CHILD='
+. "$SCRIPTS/verify.sh"
+OUT=$T/$RUN/out; SECRET=$OUT/.secret; REPORT=$OUT/report.txt; JOURNEYS_DIR=$JD
+mkdir -p -m 700 "$OUT" "$SECRET"; : >"$REPORT"; : >"$OUT/journeys.tsv"
+shot a-lobby; rec_start a; rec_stop
+mv "$REPORT" "$T/$RUN/lettered.txt"; : >"$REPORT"
+run_journeys
+cp "$SECRET/fine.ticket" "$T/$RUN/ticket.copy" 2>/dev/null
+[ -z "$JOURNEY$JDIR" ] || echo "JOURNEY and JDIR stay set: $JOURNEY $JDIR" >"$T/$RUN/leak"
+'
+load() { # load <run> <journeys dir>
+  mkdir -p "$T/$1"
+  (cd "$ROOT" && env -u VERIFY_CI PATH="$T/bin:$PATH" SCRIPTS="$HERE" T="$T" RUN="$1" JD="$2" \
+    bash -c "$CHILD" "$HERE/test_journeys.sh" >"$T/$1/child.out" 2>&1)
+}
+
+load main "$FIX"
+R=$T/main/out/report.txt
+V=$T/main/out/journeys.tsv
+TAB=$'\t'
+
+if [ -e "$T/main/leak" ]; then fail "JOURNEY and JDIR are empty after the last journey" "$(cat "$T/main/leak")"; else pass "JOURNEY and JDIR are empty after the last journey"; fi
+has "fine loads" "$R" "PASS fine loads from journeys/fine"
+has "fine's shot is taken" "$R" "PASS screenshot fine-menu"
+is "fine's ticket is filed away" "fixture-ticket" "$(cat "$T/main/ticket.copy" 2>/dev/null)"
+has "fine's log redacts its ticket" "$T/main/out/fine-app.log" "E2E TICKET <redacted>"
+has "fine's log keeps its other line" "$T/main/out/fine-app.log" "E2E HELLO fine"
+lacks "fine's log holds no ticket" "$T/main/out/fine-app.log" "fixture-ticket"
+has "fine failed no check" "$V" "fine${TAB}0"
+
+hasline "redefines fails to load, naming its file and the helper" "$R" \
+  '^FAIL redefines loads from journeys/redefines: .*redefines/run\.sh.*shot: readonly function'
+lacks "redefines does not run" "$R" "redefines ran"
+has "redefines failed one check" "$V" "redefines${TAB}1"
+
+is "borrows fails once for each name it borrows" 3 "$(grep -c '^FAIL borrows writes only files that start with its name' "$R")"
+for n in fine-menu fine-app fine; do
+  has "borrows is refused $n" "$R" "FAIL borrows writes only files that start with its name: $n is not borrows's"
+done
+has "borrows loads" "$R" "PASS borrows loads from journeys/borrows"
+is "borrows leaves fine's screenshot to fine" 1 "$(grep -c '' "$T/main/out/fine-menu.png")"
+has "borrows failed three checks" "$V" "borrows${TAB}3"
+
+hasline "claims fails to load for its gallery line 3" "$R" '^FAIL claims loads from journeys/claims: gallery line 3'
+lacks "claims does not run" "$R" "claims ran"
+has "claims failed one check" "$V" "claims${TAB}1"
+
+is "x is one failed check" 1 "$(grep -c '^FAIL .*journeys/x' "$R")"
+lacks "x does not run" "$R" "x ran"
+lacks "x has no row" "$V" "x${TAB}"
+lacks "the report names no temp folder" "$R" "$T"
+lacks "the report names no checkout" "$R" "$ROOT"
+
+mkdir -p "$T/empty"
+load none "$T/empty"
+is "a lettered journey's helpers take its names as before" "PASS screenshot a-lobby: target/verify/a-lobby.png, 64 colors" "$(cat "$T/none/lettered.txt")"
+is "no folder journey adds nothing to the report" 0 "$(wc -c <"$T/none/out/report.txt")"
+is "no folder journey leaves journeys.tsv empty" 0 "$(wc -c <"$T/none/out/journeys.tsv")"
+
+# ci.sh gallery on a faked target/verify, in a scratch repository, as ci.sh takes all from its root.
+REPO=$T/repo
+S=$REPO/.claude/skills/verify
+mkdir -p "$S/scripts" "$S/journeys" "$REPO/target/verify"
+git -C "$REPO" init -q
+cp "$HERE/ci.sh" "$HERE/journeys.sh" "$S/scripts/"
+O=$REPO/target/verify
+cat >"$O/report.txt" <<'EOF'
+verify run 2026-12-09T00:00:00Z commit abc1234 root /somewhere
+--- A: the app hosts
+PASS A tone
+--- B: mosh hosts
+FAIL B level
+--- fine: a folder journey that does everything right
+FAIL a check with no journey's name
+RESULT FAIL (2 failed checks)
+EOF
+printf 'fine\t0\nclaims\t1\n' >"$O/journeys.tsv"
+echo png >"$O/fine-menu.png"
+echo png >"$O/claims-own.png"
+
+gallery() { (cd "$REPO" && PATH="$T/bin:$PATH" bash "$S/scripts/ci.sh" gallery >"$T/gallery.out" 2>&1); }
+J=$O/proof/proof.json
+q() { jq -r "$1" "$J"; }
+
+gallery; is "ci.sh gallery exits 0 with no folder journey" 0 "$?"
+is "with no folder journey the gallery lists lettered journeys alone" true \
+  "$(q '(.journeys | length > 0) and all(.journeys[]; .id | test("^[A-Z]$"))')"
+alone=$(q '.journeys | tojson')
+lettered=$(q '.journeys | length')
+
+cp -r "$FIX/." "$S/journeys/"
+gallery; is "ci.sh gallery exits 0" 0 "$?"
+is "the lettered journeys come first, each as it is with no folder journey" "$alone" "$(q ".journeys[:$lettered] | tojson")"
+is "the folder journeys follow, by name" "borrows claims fine redefines" "$(q ".journeys[$lettered:] | map(.id) | join(\" \")")"
+is "A passes on its grep" true "$(q '.journeys[] | select(.id == "A") | .pass')"
+is "B fails on its grep" false "$(q '.journeys[] | select(.id == "B") | .pass')"
+is "fine's what is its gallery's" "a folder journey that does everything right" "$(q '.journeys[] | select(.id == "fine") | .what')"
+is "fine's files are its shot and the caption" '[["fine-menu.png","the menu of the fine journey"]]' \
+  "$(q '.journeys[] | select(.id == "fine") | .files' | jq -c .)"
+is "fine passes by journeys.tsv, though an unnamed check failed" true "$(q '.journeys[] | select(.id == "fine") | .pass')"
+is "claims has its own shot, not fine's" '[["claims-own.png","a shot of its own"]]' \
+  "$(q '.journeys[] | select(.id == "claims") | .files' | jq -c .)"
+is "claims fails by journeys.tsv" false "$(q '.journeys[] | select(.id == "claims") | .pass')"
+is "a journey with no row fails" false "$(q '.journeys[] | select(.id == "borrows") | .pass')"
+is "x is no journey" 0 "$(q '[.journeys[] | select(.id == "x")] | length')"
+
+printf 'fine\t1\n' >"$O/journeys.tsv"
+gallery
+is "fine fails once its row says 1" false "$(q '.journeys[] | select(.id == "fine") | .pass')"
+
+mv "$O/journeys.tsv" "$T/journeys.tsv.off"
+gallery; is "ci.sh gallery exits 0 with no journeys.tsv" 0 "$?"
+is "fine fails with no journeys.tsv" false "$(q '.journeys[] | select(.id == "fine") | .pass')"
+is "A still passes with no journeys.tsv" true "$(q '.journeys[] | select(.id == "A") | .pass')"
+
+P3=$T/p3
+mkdir -p "$P3"
+# shellcheck disable=SC1091 # found through $HERE at run time
+. "$HERE/journeys.sh"
+REAL=$JOURNEYS_DIR
+is "JOURNEYS_DIR is beside scripts" "$(dirname "$HERE")/journeys" "$REAL"
+JOURNEYS_DIR=$P3/journeys
+
+for n in transfer transfer-menu transfer-a-b; do
+  owns transfer "$n" && pass "transfer owns $n" || fail "transfer owns $n" "true"
+done
+for n in transfers m-menu transfer- transfe "" other-transfer; do
+  owns transfer "$n" && fail "transfer does not own '$n'" "false" || pass "transfer does not own '$n'"
+done
+
+is "no journeys folder at all names nothing" "" "$(journey_names 2>&1)"
+mkdir -p "$P3/journeys/ab" "$P3/journeys/z9" "$P3/journeys/x" "$P3/journeys/Bad" "$P3/journeys/a-b" \
+  "$P3/journeys/abcdefghijklmnopqrstuvwxy" "$P3/journeys/abcdefghijklmnopqrstuvwx" "$P3/journeys/9lives"
+: >"$P3/journeys/file"
+is "journey_names lists the names a journey may have" "ab abcdefghijklmnopqrstuvwx z9" "$(journey_names 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+journey_names >/dev/null 2>"$T/names.err"; is "journey_names returns 1 for the others" 1 "$?"
+for n in x Bad a-b 9lives abcdefghijklmnopqrstuvwxy; do has "journey_names names journeys/$n" "$T/names.err" "journeys/$n:"; done
+lacks "journey_names says nothing of a file" "$T/names.err" "journeys/file"
+
+gal() { mkdir -p "$P3/journeys/tt"; printf '%s\n' "$1" >"$P3/journeys/tt/gallery"; }
+gal $'# a comment\n\nwhat  what it shows\ntone  440 tt-heard.wav\nshot  tt-menu the menu: open\nclip  tt-close 20,15,10 the card closing'
+out=$(gallery_lines tt 2>&1); rc=$?
+is "a good gallery returns 0" 0 "$rc"
+is "a good gallery parses to tab lines" \
+  $'what\twhat it shows\ntone\t440\ttt-heard.wav\nshot\ttt-menu\tthe menu: open\nclip\ttt-close\t20,15,10\tthe card closing' "$out"
+gal $'what\ttabs\tbetween words\nshot\ttt-menu\ta caption\twith a tab'
+is "a tab in the file reads as a blank" $'what\ttabs between words\nshot\ttt-menu\ta caption with a tab' "$(gallery_lines tt 2>&1)"
+
+refuses() { # refuses <name> <gallery text> <text stderr holds> <text stdout lacks>
+  gal "$2"
+  local so se rc
+  so=$(gallery_lines tt 2>"$T/g.err"); rc=$?
+  se=$(cat "$T/g.err")
+  is "$1: returns 1" 1 "$rc"
+  case $se in *"$3"*) pass "$1: says '$3'" ;; *) fail "$1: says '$3'" "stderr holds it, got '$se'" ;; esac
+  case $so in *"$4"*) fail "$1: prints no refused line" "stdout holds no '$4'" ;; *) pass "$1: prints no refused line" ;; esac
+}
+refuses "an unknown first word" $'what w\nbogus x' "gallery line 2" bogus
+refuses "a second what" $'what w\nwhat again' "gallery line 2" again
+refuses "no what" 'shot  tt-menu a caption' "no what line" "zzz"
+refuses "an empty what" 'what' "gallery line 1" "zzz"
+refuses "a second tone" $'what w\ntone 440 tt-a.wav\ntone 330 tt-b.wav' "gallery line 3" tt-b
+refuses "a tone with hz that is not digits" $'what w\ntone 4x0 tt-a.wav' "gallery line 2" tt-a
+refuses "a tone with another journey's wav" $'what w\ntone 440 other-a.wav' "gallery line 2" other-a
+refuses "a tone wav that is the bare name" $'what w\ntone 440 tt.wav' "gallery line 2" "tt.wav"
+refuses "a tone wav that is not a wav" $'what w\ntone 440 tt-a.mp3' "gallery line 2" "tt-a.mp3"
+refuses "a shot that is the bare journey name" $'what w\nshot tt a caption' "gallery line 2" "caption"
+refuses "a shot of another journey" $'what w\nshot other-menu a caption' "gallery line 2" other-menu
+refuses "a shot with capitals" $'what w\nshot tt-Menu a caption' "gallery line 2" "tt-Menu"
+refuses "a shot with no caption" $'what w\nshot tt-menu' "gallery line 2" "tt-menu"
+refuses "a clip of another journey" $'what w\nclip other-x 20 a caption' "gallery line 2" other-x
+refuses "a clip with frame rates that are not digits" $'what w\nclip tt-x 20;15 a caption' "gallery line 2" "20;15"
+refuses "a clip with a trailing comma" $'what w\nclip tt-x 20, a caption' "gallery line 2" "tt-x"
+refuses "a clip with no caption" $'what w\nclip tt-x 20' "gallery line 2" "tt-x"
+
+mkdir -p "$P3/journeys/nogallery"
+gallery_lines nogallery >/dev/null 2>"$T/g.err"; is "a missing gallery returns 1" 1 "$?"
+has "a missing gallery says so" "$T/g.err" "gallery: no such file"
+
+JOURNEYS_DIR=$REAL
+real=$(
+  journey_names 2>&1 >/dev/null
+  for n in $(journey_names 2>/dev/null); do
+    for f in run.sh gallery README.md; do [ -f "$REAL/$n/$f" ] || echo "$n: no $f"; done
+    bash -n "$REAL/$n/run.sh" 2>&1 | sed "s/^/$n: /"
+    gallery_lines "$n" 2>&1 >/dev/null | sed "s/^/$n: /"
+  done
+)
+is "each folder of the real journeys/ is a whole journey" "" "${real//$ROOT\//}"
+
+if [ "$BAD" = 0 ]; then echo "all assertions held"; else echo "$BAD assertions failed"; exit 1; fi
