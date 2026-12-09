@@ -8,9 +8,9 @@ The owner's fourth review asked for three things, and this round adds them:
 - Swarm patterns: "Have them also swarm in different patterns", among them a mosh pit "where they all wanna mosh and spam the saucer rush emote and crash into eachother (more often during intense music maybe?)".
 - Motion reactions: "Include 3 more motion emotes that actually animate on the character... If all the emojis were motion animations I wouldn't mind that at all."
 
-Open `review.html` in a browser: one hand-written file, no framework and no outside requests. It shows airspace A, the seven swarm patterns with a switch to force each, the dances on a built-in loop ("Hear it" plays it out loud), who loves the song, a button for each of the 19 moves, grouped by rarity, tables of the swarms, the moves and their odds, and the reactions, the next showpiece, chat and reactions from the status bar, the saucer maker, reduced motion, a narrow window and up to 16 members. Its aliens use `avatar.ts`'s choices and `Avatar.svelte`'s shapes, copied in. `node proto/moves.cjs media` retakes its pictures on Playwright's fake clock; `ONLY=patterns,spacing` retakes just those.
+The build in #153 replaced the prototype pages. `review.html`, the hand-written page the owner reviewed (airspace A, the seven swarm patterns with a switch to force each, the dances, who loves the song, the 19 moves by rarity, the tables of odds, the reactions, chat, the saucer maker, reduced motion, a narrow window and up to 16 members), and `proto/moves.cjs`, which took its pictures in `media/`, are in #153's history. The app's own `saucer.ts`, `flight.ts`, `dance.ts`, `moves.ts` and `reactions.ts` now hold the same rules, with tests.
 
-`index.html` is the first round's prototype, before the sign-off: it runs the app's real `Room.svelte` with a stand-in backend and compares the three airspaces, with C as the pick. `proto/` holds its source: `node proto/build.mjs` rebuilds it, `node proto/shots.cjs media` retakes its pictures and `node proto/perf.cjs 10` measures it.
+`index.html`, also in #153's history, was the first round's prototype, before the sign-off: it ran the app's real `Room.svelte` with a stand-in backend and compared the three airspaces.
 
 ## Where the saucers fly
 
@@ -182,7 +182,7 @@ In reduced motion the still pose holds for the move's length with its emote and 
 
 ### The same dance on every screen
 
-Nothing about the dance travels. Each app works it out from what every app already holds, through one hash (`roll` in `review.html`):
+Nothing about the dance travels. Each app works it out from what every app already holds, through one hash (`roll` in `roll.ts`):
 
 - the room id (`RoomState::id`) and the play on stage (`love::current_play`), so each new play dances differently;
 - each member's id and `loves_current`, from the member list;
@@ -206,7 +206,7 @@ A tag hangs under each saucer: the name, a crown for the host and "You" on yours
 - A hidden window stops the loop and every CSS animation in the sky.
 - Saucers shrink with the count (0.8, then 0.68 above 6, then 0.58 above 10), so 16 swarm at 1100 px.
 
-Cost of `review.html` at 1280 x 860 over 10 s, in headless Chromium with software drawing on a 4-core container, measured with the Chrome DevTools Protocol's `Performance` metrics. Each percentage is of one core. The page before this round was measured in the same run.
+Cost of the prototype page, `review.html`, at 1280 x 860 over 10 s, in headless Chromium with software drawing on a 4-core container, measured with the Chrome DevTools Protocol's `Performance` metrics. Each percentage is of one core. The page before this round was measured in the same run.
 
 | Scenario | Main thread, before | Main thread | of it script | Frames/s |
 |---|---|---|---|---|
