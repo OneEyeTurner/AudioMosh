@@ -17,7 +17,9 @@ export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
-export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar; lovesCurrent: boolean }
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar;
+  /** The member's 19 look bytes (`look.ts`): `fromOld(avatar)` until the wire carries looks. */
+  look: number[]; lovesCurrent: boolean }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
