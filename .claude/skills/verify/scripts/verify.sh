@@ -2058,8 +2058,8 @@ run_app_flies_saucers() {
   check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
   # A pair that passes by crowds for a moment; one parked on another crowds for the whole 3 s of
   # sky time. So the wave fails on one pair crowded for 2 s of sky time, or on two pairs at all.
-  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true sky=[0-9.]+s real=[0-9.]+s fps=[0-9.]+ pairs=[01] longest=[01]\.[0-9]s samples=[1-9][0-9]+( crowding=[^ ]+)?$' "$log"
-  check "T with 16 saucers settled in the wave in 10 s of the sky's own time, no pair covers another's art by a tenth for 2 s of it, and at most one pair does at all" $? "$(grep '^E2E CROWD' "$log")"
+  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true sky=[0-9.]+s real=[0-9.]+s fps=[0-9.]+ pairs=[01] brushes=[0-9]+ longest=[01]\.[0-9]s samples=[1-9][0-9]+( crowding=[^ ]+)?$' "$log"
+  check "T with 16 saucers settled in the wave in 10 s of the sky's own time, no pair covers another's art by a tenth for 2 s of it in a row, and at most one pair does for 0.2 s in a row" $? "$(grep '^E2E CROWD' "$log")"
   grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
   check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
   grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"

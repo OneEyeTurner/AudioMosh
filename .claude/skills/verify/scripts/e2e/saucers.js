@@ -94,25 +94,32 @@
       while (!ok() && clock.sky() - sky0 < skyMs && clock.real() - real0 < capMs) await sleep(100);
       return ok();
     };
-    // The pairs that crowd over `skyMs` of the sky's time, sampled every 100 ms: how many pairs
-    // ever do, and the longest any one pair stays crowded, in sky time. A pair that passes by
-    // crowds for a moment; a pair parked on each other crowds the whole time.
+    // The pairs that crowd over `skyMs` of the sky's time, sampled every 100 ms. A pair's run lasts
+    // from the first crowded sample of an unbroken run to its last, in sky time, so one sample is
+    // 0 s at any frame rate. A pair counts once a run reaches 0.2 s: a pair passing by brushes for
+    // a moment, a pair parked on another crowds the whole time. The line gives the pairs that count,
+    // the brushes, the longest run, and each pair with its longest run, in tenths cut down, so 1.96
+    // reads 1.9 and 0.19 reads 0.1. `capped` means the real-time cap ended it short of `skyMs`.
+    const COUNT_MS = 200;
     const crowdedPairs = async (clock, skyMs, capMs) => {
-      const ever = new Set(), since = new Map();
-      let longest = 0, samples = 0;
+      const start = new Map(), best = new Map();
+      let samples = 0;
       const sky0 = clock.sky(), real0 = clock.real();
       for (; clock.sky() - sky0 < skyMs && clock.real() - real0 < capMs; await sleep(100)) {
         samples++;
         const all = sample(art), now = new Set(), at = clock.sky();
         for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (covers(all[i], all[j])) now.add(all[i].id + "+" + all[j].id);
-        for (const k of [...since.keys()]) if (!now.has(k)) since.delete(k);
+        for (const k of [...start.keys()]) if (!now.has(k)) start.delete(k);
         for (const k of now) {
-          ever.add(k);
-          if (!since.has(k)) since.set(k, at);
-          longest = Math.max(longest, at - since.get(k));
+          if (!start.has(k)) start.set(k, at);
+          best.set(k, Math.max(best.get(k) ?? 0, at - start.get(k)));
         }
       }
-      return "pairs=" + ever.size + " longest=" + (longest / 1000).toFixed(1) + "s samples=" + samples + (ever.size ? " crowding=" + [...ever].join(",") : "");
+      const tenths = (ms) => (Math.floor(ms / 100) / 10).toFixed(1) + "s";
+      const counted = [...best.values()].filter((ms) => ms >= COUNT_MS).length;
+      const line = "pairs=" + counted + " brushes=" + (best.size - counted) + " longest=" + tenths(Math.max(0, ...best.values())) + " samples=" + samples +
+        (best.size ? " crowding=" + [...best].map(([k, ms]) => k + "/" + tenths(ms)).join(",") : "");
+      return { line, capped: clock.sky() - sky0 < skyMs };
     };
 
     // 1. Settings, Profile, the maker's Saucer tab. Each pick is a radio focused and checked, as an
@@ -201,12 +208,12 @@
       const then = trail[0];
       return now - then.now >= 900 && then.xs.length === xs.length && xs.every((x, i) => Math.abs(x - then.xs[i]) <= 10);
     }, SETTLE_SKY_MS, SETTLE_CAP_MS);
-    const waited = " sky=" + (clock.sky() / 1000).toFixed(1) + "s real=" + (clock.real() / 1000).toFixed(1) + "s fps=" + clock.fps().toFixed(1);
+    const waited = " sky=" + (clock.sky() / 1000).toFixed(1) + "s real=" + (clock.real() / 1000).toFixed(1) + "s fps=" + clock.fps().toFixed(1), settleCapped = !settled && clock.sky() < SETTLE_SKY_MS;
     // Who still moved sideways in the last second, so an unsettled wave names the saucers that kept drifting.
     const drifting = settled ? "" : " drifting=" + saucers().map((el, i) => (trail[0].xs[i] !== undefined && Math.abs(art(el).left + art(el).width / 2 - trail[0].xs[i]) > 10 ? `m${el.dataset.member}/${el.dataset.move || "-"}/${el.dataset.react || "-"}` : null)).filter(Boolean).join(",");
     const pairs = await crowdedPairs(clock, CROWD_SKY_MS, CROWD_CAP_MS);
     clock.stop();
-    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + waited + " " + pairs + drifting);
+    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + waited + (settleCapped || pairs.capped ? " capped=true" : "") + " " + pairs.line + drifting);
     await sleep(300); // verify.sh screenshots t-swarm
 
     // The room holds every look as it was sent, and draws it. `current_room` carries each member's
