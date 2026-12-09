@@ -26,6 +26,21 @@ export function refocusAt(at: number, left: number): number | null {
   return left === 0 ? null : Math.min(at, left - 1);
 }
 
+/** What can take the keyboard focus, as an element can. */
+export interface Focusable {
+  focus(): void;
+}
+
+/** Gives the focus back when the key that held it, at `at` in the row, is gone and `keys` stay:
+ * to the key [`refocusAt`] names, else the bar, else the stage heading. A compact bar with nothing
+ * left in it hides, and a hidden element takes no focus. `active` says what holds the focus. */
+export function refocus(at: number, keys: Focusable[], bar: Focusable, heading: Focusable | null, active: () => unknown): void {
+  const to = refocusAt(at, keys.length);
+  const first = to === null ? bar : keys[to];
+  first.focus();
+  if (active() !== first) heading?.focus();
+}
+
 export function keyId(k: KeyView): string {
   return `${k.member}:${k.source}`;
 }

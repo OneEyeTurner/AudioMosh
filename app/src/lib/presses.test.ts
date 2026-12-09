@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DONE_MS, NO_ANSWER, PRESS_WAIT_MS, answered, hostLeft, pressStatus, refocusAt, settled, started } from "./presses.ts";
+import { DONE_MS, NO_ANSWER, PRESS_WAIT_MS, answered, hostLeft, pressStatus, refocus, refocusAt, settled, started } from "./presses.ts";
 
 const SHARE = { member: 2, source: 0 };
 const OTHER = { member: 3, source: 0 };
@@ -63,7 +63,31 @@ test("a host change ends a press still waiting, and leaves a tick alone", () => 
 test("a key that goes hands the focus to the key at its place, else the last, else none", () => {
   // Previous goes from Previous, Play/Pause and Next: Play/Pause is at its place now.
   assert.equal(refocusAt(0, 2), 0);
+  // Play/Pause goes from between the two: Next is at its place now.
+  assert.equal(refocusAt(1, 2), 1);
   // Next goes from the end of the row: the last key left.
   assert.equal(refocusAt(2, 2), 1);
   assert.equal(refocusAt(1, 0), null);
+});
+
+/** A page's focus: an element takes it when shown, and a hidden one refuses it, as in the DOM. */
+function page() {
+  let active: { name: string } | null = null;
+  const el = (name: string, shown = true) => {
+    const e = { name, focus: () => void (shown && (active = e)) };
+    return e;
+  };
+  return { el, active: () => active };
+}
+
+test("the focus goes to a key, else the bar, else the heading when a compact bar hides", () => {
+  for (const [keys, barShown, want] of [
+    [["previous", "next"], true, "next"],
+    [[], true, "bar"],
+    [[], false, "heading"],
+  ] as const) {
+    const p = page();
+    refocus(2, keys.map((k) => p.el(k)), p.el("bar", barShown), p.el("heading"), p.active);
+    assert.equal(p.active()?.name, want, `${keys.length} keys left, the bar ${barShown ? "shown" : "hidden"}`);
+  }
 });
