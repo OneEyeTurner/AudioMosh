@@ -50,7 +50,13 @@
     const accent = hex(css("--accent"));
     const strong = hex(css("--accent-strong"));
     const ratio = (1.05 / (lum(strong) + 0.05)).toFixed(2);
-    return { accent, line: `mood=${root.dataset.mood} accent=${accent} strong=${strong} mood1=${hex(css("--mood-1"))} mood2=${hex(css("--mood-2"))} contrast=${ratio}` };
+    // The ground's base color behind the room, whether the backdrop drifts, and the contrast of the
+    // text on that base, which must be at least 7.
+    const ground = hex(css("--ground-base"));
+    const ink = lum(hex(css("--text")));
+    const text = ((Math.max(ink, lum(ground)) + 0.05) / (Math.min(ink, lum(ground)) + 0.05)).toFixed(2);
+    const drift = q("backdrop")?.dataset.drift ?? "none";
+    return { accent, line: `mood=${root.dataset.mood} accent=${accent} strong=${strong} mood1=${hex(css("--mood-1"))} mood2=${hex(css("--mood-2"))} ground=${ground} drift=${drift} text=${text} contrast=${ratio}` };
   }
   try {
     await wait("name-input");
