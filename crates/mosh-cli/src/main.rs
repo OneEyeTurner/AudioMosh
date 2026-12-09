@@ -830,7 +830,7 @@ fn latency_lines(
     for (m, delay) in table {
         let heard = delay.heard();
         let shown = LatencySaid {
-            level: heard.level(),
+            level: heard.level_after(said.get(m).map(|s| s.level)),
             network_only: matches!(heard, Heard::Network(_)),
         };
         if said.insert(*m, shown) == Some(shown) {

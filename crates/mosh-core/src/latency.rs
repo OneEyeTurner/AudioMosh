@@ -21,6 +21,9 @@ pub const FLOOR_MS: u16 = 250;
 pub const GOOD_MS: u16 = 100;
 /// A figure this far past the floor is fair. Beyond it is poor.
 pub const FAIR_MS: u16 = 350;
+/// A figure keeps the level it showed until it is this far across an edge, so one that wobbles
+/// on an edge keeps its color.
+pub const HOLD_MS: u16 = 20;
 
 /// What the host knows of one member: the network round trip it measured, and the member's own
 /// buffer and output delay when it reports one.
@@ -82,16 +85,34 @@ impl Heard {
 
     /// Ears are judged past the room's own delay, the network from zero.
     pub fn level(self) -> Level {
-        let past = match self {
-            Heard::Ears(ms) => ms.saturating_sub(FLOOR_MS),
-            Heard::Network(ms) => ms,
-        };
+        let past = self.past();
         if past <= GOOD_MS {
             Level::Good
         } else if past <= FAIR_MS {
             Level::Fair
         } else {
             Level::Poor
+        }
+    }
+
+    /// The level after `last`, the one this member showed: `last` until the figure is
+    /// [`HOLD_MS`] across one of its edges.
+    pub fn level_after(self, last: Option<Level>) -> Level {
+        let past = self.past();
+        match last {
+            Some(Level::Good) if past <= GOOD_MS + HOLD_MS => Level::Good,
+            Some(Level::Fair) if past + HOLD_MS > GOOD_MS && past <= FAIR_MS + HOLD_MS => {
+                Level::Fair
+            }
+            Some(Level::Poor) if past + HOLD_MS > FAIR_MS => Level::Poor,
+            _ => self.level(),
+        }
+    }
+
+    fn past(self) -> u16 {
+        match self {
+            Heard::Ears(ms) => ms.saturating_sub(FLOOR_MS),
+            Heard::Network(ms) => ms,
         }
     }
 }
@@ -194,6 +215,30 @@ mod tests {
     fn a_level_has_its_name() {
         let names = [Level::Good, Level::Fair, Level::Poor].map(Level::name);
         assert_eq!(names, ["good", "fair", "poor"]);
+    }
+
+    #[test]
+    fn a_level_holds_until_the_figure_is_well_across_an_edge() {
+        let fair = Some(Level::Fair);
+        // 600 ms to hear is the edge between fair and poor.
+        assert_eq!(Heard::Ears(605).level(), Level::Poor);
+        assert_eq!(Heard::Ears(605).level_after(fair), Level::Fair);
+        assert_eq!(Heard::Ears(620).level_after(fair), Level::Fair);
+        assert_eq!(Heard::Ears(621).level_after(fair), Level::Poor);
+        assert_eq!(Heard::Ears(595).level_after(Some(Level::Poor)), Level::Poor);
+        assert_eq!(Heard::Ears(580).level_after(Some(Level::Poor)), Level::Fair);
+        // 350 ms is the edge between good and fair.
+        assert_eq!(Heard::Ears(345).level_after(fair), Level::Fair);
+        assert_eq!(Heard::Ears(330).level_after(fair), Level::Good);
+        assert_eq!(Heard::Ears(370).level_after(Some(Level::Good)), Level::Good);
+        assert_eq!(Heard::Ears(371).level_after(Some(Level::Good)), Level::Fair);
+        // A jump past both edges, and a first figure, take the plain level.
+        assert_eq!(Heard::Ears(900).level_after(Some(Level::Good)), Level::Poor);
+        assert_eq!(Heard::Network(110).level_after(None), Level::Fair);
+        assert_eq!(
+            Heard::Network(110).level_after(Some(Level::Good)),
+            Level::Good
+        );
     }
 
     #[test]
