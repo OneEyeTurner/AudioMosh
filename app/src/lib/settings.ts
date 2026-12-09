@@ -80,6 +80,14 @@ export interface Settings {
    * AudioMosh's playback, since AudioMosh cannot tell there whether one is live. Closing the
    * reminder turns this off. On by default. */
   discordShareReminder: boolean;
+  /** "Show the room when I'm in a menu": while Settings, the Library, the Share sheet or Invite links
+   * cover my room, friends see my alien work at the control that opens it. Which menu, never what is
+   * in it. On by default. */
+  menuPresence: boolean;
+  /** My laser's type and impact mark, by their byte in `LASER_TYPES` and `LASER_IMPACTS`. A byte
+   * past the list reads as the first. Bolt and Soot by default. */
+  laserType: number;
+  laserImpact: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -113,6 +121,9 @@ export const DEFAULT_SETTINGS: Settings = {
   bubbles: true,
   roomControl: false,
   discordShareReminder: true,
+  menuPresence: true,
+  laserType: 0,
+  laserImpact: 0,
 };
 
 export const MAX_VOLUME = 200;

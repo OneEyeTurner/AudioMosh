@@ -37,8 +37,8 @@
   const beamed = $derived(pops.some((p) => p.reaction === "tractorBeam"));
 </script>
 
-<span class="talker" style:--size={`${size}px`} data-testid={`alien-${member.idx}`} data-mood={mood}>
-  <span class="avatar" class:beamed class:talking={!!bubble} title={member.peerShort}>
+<span class="talker" style:--size={`${size}px`} data-testid={`alien-${member.idx}`} data-mood={mood} data-alien={member.idx}>
+  <span class="avatar" class:beamed class:talking={!!bubble} class:away={!!store.away[member.idx]} title={member.peerShort}>
     <StageMark avatar={member.avatar} {size} seed={member.idx} {mood} {sway} mark={store.stageMarkOf(member)} ground="var(--surface-2)" />
   </span>
   {#if member.lovesCurrent}
@@ -65,8 +65,10 @@
 
 <style>
   .talker { position: relative; flex: none; display: grid; width: var(--size); height: var(--size); }
-  .avatar { display: grid; transition: transform 300ms ease; }
+  .avatar { display: grid; transition: transform 300ms ease, opacity 300ms ease, filter 300ms ease; }
   .avatar.talking { animation: nod 0.45s ease-out 2; }
+  /* Its alien flew off to work at a menu's control: the card keeps a faint outline of it. */
+  .avatar.away { opacity: 0.25; filter: grayscale(0.7); }
   .avatar.beamed { animation: lift 2.6s ease-in-out; }
   @keyframes nod {
     40% { transform: translateY(-3px) rotate(-3deg); }

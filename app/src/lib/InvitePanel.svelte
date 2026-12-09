@@ -4,6 +4,7 @@
   import { EXPIRY_OPTIONS, MAX_LABEL, linkLine, linkName, liveInvites } from "./invites";
   import { clock } from "./invite";
   import Icon from "./Icon.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -78,6 +79,7 @@
       {#if store.gate.known}<button type="button" class="btn btn-sm" data-testid="known-forget" onclick={() => void store.forgetKnown()}>Forget all</button>{/if}
     </section>
   </div>
+  <MyMenuAlien />
 </dialog>
 
 <style>

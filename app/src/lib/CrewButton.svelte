@@ -3,13 +3,14 @@
   import { pop } from "./popovers.svelte";
   import Members from "./Members.svelte";
   import PopPanel from "./PopPanel.svelte";
+  import { AIM } from "./lasers";
 
   const members = $derived(store.view!.members);
   const away = $derived(members.filter((m) => m.away).length);
   const open = $derived(pop.open === "crew");
 </script>
 
-<span class="crew" use:pop.box={"crew"}>
+<span class="crew" use:pop.box={"crew"} data-aim={AIM.members} data-aliens>
   <button
     class="crewbtn"
     data-pop

@@ -23,6 +23,7 @@
     class="btn btn-sm temper"
     data-testid="temper-open"
     aria-haspopup="dialog"
+    data-opens="temperament"
     aria-expanded={store.temperOpen}
     onclick={(e) => store.openTemper(e.currentTarget)}
   >

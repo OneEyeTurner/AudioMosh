@@ -15,12 +15,15 @@
   import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
   import FavoritesSettings from "./FavoritesSettings.svelte";
   import HostSettings from "./HostSettings.svelte";
+  import LaserSettings from "./LaserSettings.svelte";
   import LibrarySettings from "./LibrarySettings.svelte";
+  import MenuPresenceSetting from "./MenuPresenceSetting.svelte";
   import PresenceSetting from "./PresenceSetting.svelte";
   import ProfileSettings from "./ProfileSettings.svelte";
   import SharingSettings from "./SharingSettings.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
   import YouTubeSettings from "./YouTubeSettings.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
   let dlg: HTMLDialogElement;
   let panels: HTMLElement;
@@ -146,6 +149,11 @@
             <h4 id="settings-group-alien" class="card-title">Your alien</h4>
             <AvatarMaker />
             <ChatterSettings />
+            <MenuPresenceSetting />
+          </div>
+          <div class="group" role="group" aria-labelledby="settings-group-laser">
+            <h4 id="settings-group-laser" class="card-title">Your laser</h4>
+            <LaserSettings />
           </div>
           <div class="group" data-testid="settings-group-mark">
             <h4 id="settings-group-mark" class="card-title">When you’re on stage</h4>
@@ -212,7 +220,7 @@
     </div>
   </div>
 
-  {#if !store.temperOpen}<Toasts />{/if}
+  {#if !store.temperOpen}<Toasts /><MyMenuAlien />{/if}
 </dialog>
 
 <style>

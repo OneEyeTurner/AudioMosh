@@ -9,6 +9,8 @@
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
   import { beat } from "./lib/beat.svelte";
+  import { setMenu } from "./lib/api";
+  import { openMenu } from "./lib/lasers";
   import { favorites } from "./lib/favorites.svelte";
   import Backdrop from "./lib/Backdrop.svelte";
   import FavoritesPanel from "./lib/FavoritesPanel.svelte";
@@ -65,6 +67,12 @@
       .setZoom(zoom)
       .catch(() => store.toast("Could not change the text size."));
   });
+
+  // Tells Rust which menu covers the room here, so friends see your alien at work at the control
+  // that opens it. Rust keeps it for the next room, and tells the room only while "Show the room
+  // when I'm in a menu" is on.
+  const menu = $derived(openMenu({ temperament: store.temperOpen, settings: store.settingsOpen, library: library.open, share: store.shareSheet, invite: store.invitePanel }));
+  $effect(() => void setMenu(menu).catch(() => {}));
 
   onMount(() => {
     const off = store.init();

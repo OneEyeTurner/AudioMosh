@@ -10,6 +10,7 @@ mod files;
 mod handoff;
 mod invite_link;
 mod invites;
+mod lasers;
 mod levels;
 mod library;
 mod links;
@@ -80,6 +81,7 @@ macro_rules! handler {
             playing::set_show_playing,
             progress::seek_queue,
             levels::set_stage_levels,
+            lasers::set_menu,
             commands::enqueue_url,
             commands::cancel_url,
             library::library_list,
@@ -142,6 +144,7 @@ fn main() {
         .manage(commands::Joining::default())
         .manage(invites::ForgetKnown::default())
         .manage(levels::Wanted::default())
+        .manage(lasers::OpenMenu::default())
         // Rust writes invite links to the clipboard. The webview has no clipboard permission.
         .plugin(tauri_plugin_clipboard_manager::init())
         // Off until setup reads the user's setting, and without a task in a build that has no

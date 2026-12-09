@@ -510,6 +510,12 @@ PY
     join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" LINE_SHOWN && shot c-progress && crop_card c-progress "$log" LINE_SHOWN
+  wait_for 60 has_line "$log" LASER_ARM && rec_window c-laser
+  if wait_for 30 has_line "$log" LASER_SHOWN; then
+    shot c-laser
+    grep -q "^E2E LASER_SHOWN fired=true" "$log"; check "C the Loop press fires the app's own laser" $? "$(grep -m1 '^E2E LASER_SHOWN' "$log")"
+    sleep 1; rec_window_stop
+  fi
   wait_for 60 has_line "$log" REPEAT_SHOWN && shot c-repeat
   wait_for 60 has_line "$log" AGAIN_SHOWN && shot c-again
   wait_for 60 has_line "$log" READY && shot c-queue

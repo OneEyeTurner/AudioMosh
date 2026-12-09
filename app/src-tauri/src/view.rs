@@ -5,7 +5,7 @@
 use mosh_core::avatar::Avatar;
 use mosh_core::controls::{Role, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
-use mosh_core::looks::Looks;
+use mosh_core::looks::{Laser, Looks};
 use mosh_core::mark::StageMark;
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
@@ -79,6 +79,9 @@ pub struct MemberView {
     /// The mark the member's alien wears while it is on stage: its pick from the looks table, or
     /// the ring for a member the table does not list or whose mark this build does not know.
     pub stage_mark: StageMark,
+    /// How the member's laser looks, the default for one that set none. A byte past the app's
+    /// options draws as the first.
+    pub laser: Laser,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -402,6 +405,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
                 stage_mark: looks.get(idx).map(Looks::stage_mark).unwrap_or_default(),
+                laser: looks.get(idx).map(Looks::laser).unwrap_or_default(),
             })
             .collect(),
         queue: s
@@ -526,7 +530,12 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let hat = Looks::new(StageMark::PartyHat, Temperament::default(), Tint::default());
+        let hat = Looks::new(
+            StageMark::PartyHat,
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
         let looks: LooksTable = [
             (ids[0], hat),
             // A newer build's mark.

@@ -47,5 +47,8 @@
   "roomControl": true,
   "discordShareReminder": false,
   "stageMark": "partyHat",
-  "othersMarks": "ring"
+  "othersMarks": "ring",
+  "menuPresence": false,
+  "laserType": 3,
+  "laserImpact": 5
 }
