@@ -578,6 +578,21 @@ async fn a_guest_of_an_older_host_knows_it_and_sends_only_the_reactions_it_knows
     }
 }
 
+/// The state a guest shows changes again once its link to the host is up. A view drawn when the
+/// state arrived read the newest protocol, and draws again with the host's.
+#[tokio::test]
+async fn a_guest_shows_its_state_again_once_its_link_speaks_23() {
+    let h = Room::host(endpoint_speaking(ALPN_23).await, "host".into())
+        .await
+        .unwrap();
+    let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let g = guest(&ticket, "ann").await;
+    // Read before the room's own task first runs, so no later message from the host can stand in
+    // for the change.
+    assert!(g.state().has_changed().unwrap());
+    assert_eq!(g.host_speaks(), Version::V23);
+}
+
 /// A guest of a host on an older version sends its felt words as plain ones, and stays.
 #[tokio::test]
 async fn a_guest_of_an_older_host_sends_felt_words_plainly() {
