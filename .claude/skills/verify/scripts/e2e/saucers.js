@@ -29,16 +29,25 @@
     const members = async () => (await invoke("current_room")).room.members;
     const idxOf = async (name) => (await members()).find((m) => m.name === name)?.idx;
     const art = (el) => (el.querySelector("svg") ?? el).getBoundingClientRect();
-    // How far, in px, a saucer's alien is drawn from where its rider puts it: the centre of the
-    // alien's box against the rider's own transform applied to the alien's centre. An alien drawn
-    // outside the saucer's SVG would not follow the hull's bank and scale.
+    // How far an alien is drawn from its seat, in pixels: its box against that of an SVG rect of
+    // its size put where it belongs. The rect follows every transform of the saucer, as its paint
+    // does; WebKit's getScreenCTM does not match the paint of a CSS-transformed saucer.
     const offSeat = (el) => {
       const a = el.querySelector("svg.alien"), g = el.querySelector(".rider")?.firstElementChild;
       if (!a || !g) return null;
-      const b = a.getBoundingClientRect(), h = a.width.baseVal.value / 2, p = new DOMPoint(h, h).matrixTransform(g.getScreenCTM());
-      return Math.hypot(b.left + b.width / 2 - p.x, b.top + b.height / 2 - p.y);
+      const r = document.createElementNS("http://www.w3.org/2000/svg", "rect"), s = String(a.width.baseVal.value);
+      r.setAttribute("width", s);
+      r.setAttribute("height", s);
+      r.setAttribute("fill", "none");
+      g.append(r);
+      const b = a.getBoundingClientRect(), q = r.getBoundingClientRect();
+      r.remove();
+      return Math.hypot(b.left + b.width / 2 - q.left - q.width / 2, b.top + b.height / 2 - q.top - q.height / 2);
     };
-    const bankOf = (el) => Math.abs(Number(/rotate\((-?[\d.]+)deg\)/.exec(el.querySelector("svg.ship")?.style.transform ?? "")?.[1] ?? 0));
+    const bankOf = (el) => {
+      const deg = Number(/rotate\((-?[\d.]+)deg\)/.exec(el.querySelector("svg.ship")?.style.transform ?? "")?.[1] ?? 0);
+      return Math.abs((((deg % 360) + 540) % 360) - 180);
+    };
     const marked = (el) => !!el?.querySelector('[data-testid="stage-mark"]');
     // Samples `who`'s saucer every 100 ms for `ms`: the worst offset while it wears its mark and
     // while it does not, the steepest bank, and, as the control, the worst offset of any other.
