@@ -36,7 +36,7 @@ export function latencyName(l: LatencyView): string {
 /** The bars' title: who hears the host when, and what the number holds and leaves out. */
 export function latencyTitle(l: LatencyView, name: string, you: boolean): string {
   if (l.ownMs === null) {
-    return `Network delay to the host: ${l.networkMs} ms one way. ${you ? "Your build does not report your" : "Their build does not report its"} buffer, so ${you ? "you hear" : "they hear"} the host later than this.`;
+    return `Network delay to the host: ${l.networkMs} ms one way. ${you ? "You report" : "They report"} no buffer delay, so ${you ? "you hear" : "they hear"} the host later than this.`;
   }
   return `${you ? "You hear" : `${iso(name)} hears`} the host ${l.heardMs} ms after it sends: ${l.networkMs} ms on the network, ${l.ownMs} ms in ${you ? "your" : "their"} buffer and speakers.`;
 }

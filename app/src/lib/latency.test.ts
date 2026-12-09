@@ -31,5 +31,5 @@ test("the accessible name says the figure, what it measures and the level", () =
 test("the title breaks the figure down for the reader", () => {
   assert.equal(latencyTitle(heard, "Bo", false), `${iso("Bo")} hears the host 312 ms after it sends: 24 ms on the network, 288 ms in their buffer and speakers.`);
   assert.equal(latencyTitle(heard, "Bo", true), "You hear the host 312 ms after it sends: 24 ms on the network, 288 ms in your buffer and speakers.");
-  assert.equal(latencyTitle(net, "Bo", false), "Network delay to the host: 140 ms one way. Their build does not report its buffer, so they hear the host later than this.");
+  assert.equal(latencyTitle(net, "Bo", false), "Network delay to the host: 140 ms one way. They report no buffer delay, so they hear the host later than this.");
 });
