@@ -780,7 +780,15 @@ async fn share_back_after_the_last_track() -> Vec<String> {
 
     h.enqueue(dir.tone("song.wav", 440.0, 1.0)).await.unwrap();
     wait_state(g.room(), |st| st.first_seat() == Some(key(me, 255))).await;
+    // When the host moved the stage back, and when the guest saw it, on the file's clock: a
+    // failure says where the time went.
+    wait_state(h.room(), |st| {
+        st.queue.is_empty() && st.first_seat() == Some(share)
+    })
+    .await;
+    let host_back = Instant::now();
     let st = wait_state(g.room(), |st| st.queue.is_empty() && st.next_queue_id == 1).await;
+    let guest_back = Instant::now();
     assert_eq!(
         st.first_seat(),
         Some(share),
@@ -822,8 +830,35 @@ async fn share_back_after_the_last_track() -> Vec<String> {
     let heard = heard.expect("the share never came back after the track");
     let gap = Duration::from_millis((heard - end) as u64 * 100);
     let held = frozen(end * window..heard * window);
+    // The same two edges to within a few ms, for the message only: where each tone crosses half
+    // its level, in blocks of 20 cycles 2.5 ms apart.
+    let level = |from: usize, hz: f64| {
+        let len = (20.0 * wavcheck::RATE / hz).round() as usize;
+        let part = wavcheck::Wav {
+            samples: w.samples[from * 2..(from + len) * 2].to_vec(),
+        };
+        (part.amplitude_at(hz), from + len / 2)
+    };
+    let steps = |from: usize, to: usize| (from * window..to * window).step_by(120);
+    let track = level((end - 4) * window, 440.0).0 / 2.0;
+    let track_end = steps(end - 3, end + 1)
+        .map(|f| level(f, 440.0))
+        .rfind(|&(a, _)| a > track)
+        .map_or(at(end * window), |(_, f)| at(f));
+    let share_level = level((heard + 2).min(windows - 1) * window, 660.0).0 / 2.0;
+    let share_start = steps(end - 1, heard + 1)
+        .map(|f| level(f, 660.0))
+        .find(|&(a, f)| a > share_level && at(f) > track_end)
+        .map_or(at(heard * window), |(_, f)| at(f));
+    let after = |t: Instant| match t.checked_duration_since(track_end) {
+        Some(d) => format!("+{} ms", d.as_millis()),
+        None => format!("-{} ms", (track_end - t).as_millis()),
+    };
     let came_back = format!(
-        "the share came back {gap:?} after the track ended, {held:?} of it with this process frozen (the guest saw it back {back:?} after it started)"
+        "the share came back {gap:?} after the track ended, {held:?} of it with this process frozen (the guest saw it back {back:?} after it started). From the track's end in the file: the host moved the stage at {}, the guest saw it at {}, and the share sounded at {}",
+        after(host_back),
+        after(guest_back),
+        after(share_start),
     );
     assert!(gap <= RETURN + held, "{came_back}");
     let mut discounted = Vec::new();
