@@ -282,7 +282,7 @@ impl Mixer {
             analyzed: None,
             analyzer: Analyzer::new(device_rate),
             levels: Arc::default(),
-            limiter: Limiter::new(device_rate),
+            limiter: Limiter::new(device_rate, 1.0),
         })
     }
 
@@ -372,7 +372,8 @@ impl Mixer {
 mod tests {
     use super::*;
     use crate::codec::testutil::*;
-    use crate::effects::CEILING;
+    /// The mixer's limiter holds the mix to full scale.
+    const CEILING: f32 = 1.0;
     use crate::levels::BANDS;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};

@@ -195,10 +195,11 @@ impl Reverb {
 
 /// A stereo-linked peak limiter: instant attack, a hold, then a 100 ms release. While a peak would
 /// pass the ceiling it scales both channels by the same gain, so the waveform keeps its shape.
-/// Below the ceiling it changes nothing. The effects chain runs one at 48 kHz, and the mixer one
-/// at the device's rate for the sum of the stage.
+/// Below the ceiling it changes nothing. The effects chain runs one at 48 kHz with [`CEILING`], and
+/// the mixer one at the device's rate with full scale, so a mix that never clipped plays as before.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limiter {
+    ceiling: f32,
     env: f32,
     hold: u32,
     /// Frames the gain is held after a peak.
@@ -207,8 +208,9 @@ pub(crate) struct Limiter {
 }
 
 impl Limiter {
-    pub(crate) fn new(rate: u32) -> Self {
+    pub(crate) fn new(rate: u32, ceiling: f32) -> Self {
         Self {
+            ceiling,
             env: 0.0,
             hold: 0,
             hold_for: rate / HOLD_DIV,
@@ -231,14 +233,12 @@ impl Limiter {
         }
         // The envelope is never below this sample's peak, so the gain brings it to the ceiling at
         // most. The clamp only catches the last bit of rounding.
-        if self.env <= CEILING {
+        let c = self.ceiling;
+        if self.env <= c {
             (l, r)
         } else {
-            let g = CEILING / self.env;
-            (
-                (l * g).clamp(-CEILING, CEILING),
-                (r * g).clamp(-CEILING, CEILING),
-            )
+            let g = c / self.env;
+            ((l * g).clamp(-c, c), (r * g).clamp(-c, c))
         }
     }
 }
@@ -550,7 +550,7 @@ impl Chain {
             shaped: None,
             bass: [Biquad::default(); 2],
             reverb: None,
-            limiter: Limiter::new(SAMPLE_RATE),
+            limiter: Limiter::new(SAMPLE_RATE, CEILING),
             input: Input {
                 buf: Vec::with_capacity((KEEP + FORGET + 4 * FRAME_SAMPLES) * CHANNELS),
                 base: 0,
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[test]
     fn the_limiter_leaves_quiet_audio_alone_and_never_passes_the_ceiling() {
-        let mut l = Limiter::new(SAMPLE_RATE);
+        let mut l = Limiter::new(SAMPLE_RATE, CEILING);
         assert_eq!(l.run(0.5, -0.8), (0.5, -0.8));
         for x in [3.0f32, -7.0, 0.95, 100.0, -0.2] {
             let (a, b) = l.run(x, x / 2.0);
