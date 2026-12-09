@@ -336,6 +336,8 @@ pub struct AppInfoView {
     handoff: SupportByKind,
     /// Whether this build can show AudioMosh on a Discord profile.
     discord_presence: bool,
+    /// A debug build that an e2e script drives: the sky then takes the journey's events.
+    e2e: bool,
 }
 
 /// The OS the UI shows. A debug build takes another from `MOSH_E2E_OS`.
@@ -363,6 +365,8 @@ pub async fn app_info() -> Res<AppInfoView> {
         discord_share: blocking(capture::discord_share_active).await?,
         handoff: handoff::support(),
         discord_presence: crate::presence::available(),
+        e2e: cfg!(debug_assertions)
+            && std::env::var_os("MOSH_E2E_SCRIPT").is_some_and(|s| !s.is_empty()),
     })
 }
 
