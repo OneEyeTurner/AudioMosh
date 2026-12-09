@@ -209,3 +209,15 @@ export function turnToast(prev: TurnsView | null | undefined, now: TurnsView | n
   const l = label(stage.source);
   return l ? `Your turn: ${l} is on stage.` : "Your turn: your share is on stage.";
 }
+
+/** The host's toast when a member's leaving emptied the Custom sequence of this round or the next,
+ * and the room went back to In turn. A host who saves In turn itself gets none: the members of its
+ * old sequence are still in the room. When the member who leaves held the round's last turn, the
+ * round rolls in the same step, and the next round's rule is the saved change that emptied. */
+export function resetToast(prev: TurnsView | null | undefined, now: TurnsView | null | undefined, me: number, host: number): string | null {
+  if (!prev || !now || me !== host) return null;
+  const emptied = (was: Rule | null, is: Rule | null) =>
+    was !== null && was.follows === null && was.blocks.length > 0 && is?.follows === "inTurn" && was.blocks.every((b) => !now.order.includes(b.member));
+  const nextNow = now.next ?? (now.round !== prev.round ? now.rule : null);
+  return emptied(prev.rule, now.rule) || emptied(prev.next, nextNow) ? "Everyone in the sequence left, so it is In turn again." : null;
+}
