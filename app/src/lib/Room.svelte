@@ -9,6 +9,7 @@
   import Icon from "./Icon.svelte";
   import KnockCards from "./KnockCards.svelte";
   import InvitePanel from "./InvitePanel.svelte";
+  import Sequencer from "./Sequencer.svelte";
 
   // AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
   // close the reminder.
@@ -54,6 +55,8 @@
   <StatusBar />
   {#if store.dragging}<DropTarget />{/if}
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
+  <!-- The host's alone: only a host on a build that runs turns has a sequence to edit. -->
+  {#if store.sequencerOpen && store.view?.turns && store.view.host === store.view.me}<Sequencer />{/if}
 </div>
 
 <style>
