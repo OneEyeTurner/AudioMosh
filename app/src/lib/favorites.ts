@@ -1,4 +1,5 @@
 import type { NowPlayingView, SongView } from "./api";
+import type { LibraryEntry } from "./library";
 
 /** A favorite as Rust keeps it in `favorites.json`. The link a download came from stays in Rust:
  * the page sees its host, and an id that is the same only for the same link. */
@@ -80,3 +81,177 @@ export const loveKey = (s: StageSong | null, on: boolean) =>
 /** The day a favorite was made, in the user's locale. Empty when the file did not say. */
 export const favoriteDate = (atMs: number, locale?: string) =>
   atMs > 0 ? new Date(atMs).toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }) : "";
+
+/** Text as the search compares it, and for each folded character where it came from in the
+ * original. `from[i]` and `to[i]` bound the UTF-16 range that folded character `i` came from. */
+export interface SearchKey {
+  text: string;
+  from: number[];
+  to: number[];
+}
+
+/** Letters NFKD leaves whole. The search folds them by hand. */
+const SPECIAL: Record<string, string> = {
+  "ß": "ss", "ẞ": "ss", "æ": "ae", "Æ": "ae", "œ": "oe", "Œ": "oe", "ø": "o", "Ø": "o",
+  "ł": "l", "Ł": "l", "đ": "d", "Đ": "d", "ð": "d", "Ð": "d", "þ": "th", "Þ": "th", "ı": "i",
+};
+const IGNORABLE_CHAR = new RegExp(IGNORABLE.source, "u");
+const SPACE_CHAR = new RegExp(`^${SPACE.source}$`, "u");
+const MARKS = /\p{M}/gu;
+
+/** `s` folded the way `textKey` folds it, then without accents: NFKD drops the marks, and ß, æ,
+ * œ, ø, ł, đ, ð, þ and ı fold by hand. "Señor" and "senor" share a key, and so do "Cœur" and
+ * "coeur". The map lets a match be marked on the text as written. */
+export function searchKey(s: string): SearchKey {
+  let text = "";
+  const from: number[] = [];
+  const to: number[] = [];
+  let at = 0;
+  for (const ch of s) {
+    const start = at;
+    at += ch.length;
+    if (IGNORABLE_CHAR.test(ch)) continue;
+    const folded = SPACE_CHAR.test(ch) ? " " : (SPECIAL[ch] ?? ch.normalize("NFKD").replace(MARKS, "").toLowerCase());
+    // A mark with nothing to fold to belongs to the letter before it, so a match covers it.
+    if (folded === "" && to.length) to[to.length - 1] = at;
+    for (const c of folded) {
+      if (c === " " && (text === "" || text.endsWith(" "))) continue;
+      text += c;
+      from.push(start);
+      to.push(at);
+    }
+  }
+  if (text.endsWith(" ")) {
+    text = text.slice(0, -1);
+    from.pop();
+    to.pop();
+  }
+  return { text, from, to };
+}
+
+/** The words of a query, folded. Empty for a query of only spaces. */
+export const queryWords = (q: string): string[] => searchKey(q).text.split(" ").filter(Boolean);
+
+const keys = new WeakMap<FavoriteView, { title: SearchKey; artist: SearchKey }>();
+function keysOf(f: FavoriteView) {
+  let k = keys.get(f);
+  if (!k) keys.set(f, (k = { title: searchKey(f.title), artist: searchKey(f.artist) }));
+  return k;
+}
+
+/** Whether every word is in the title or the artist of the same song. No words match all. */
+export function matchesQuery(f: FavoriteView, words: string[]): boolean {
+  if (!words.length) return true;
+  const { title, artist } = keysOf(f);
+  return words.every((w) => title.text.includes(w) || artist.text.includes(w));
+}
+
+/** A run of `marks` output: `mark` is set where a query word matched. */
+export interface Segment {
+  text: string;
+  mark: boolean;
+}
+
+/** `text` in runs, with every match of a word marked. The runs cover `text` as written, with its
+ * accents and case, and join back to it. */
+export function marks(text: string, words: string[]): Segment[] {
+  if (!words.length) return [{ text, mark: false }];
+  const k = searchKey(text);
+  const spans: [number, number][] = [];
+  for (const w of words) {
+    for (let i = k.text.indexOf(w); i >= 0; i = k.text.indexOf(w, i + 1)) spans.push([k.from[i], k.to[i + w.length - 1]]);
+  }
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: Segment[] = [];
+  let at = 0;
+  for (const [a, b] of spans) {
+    // Matches that overlap or touch are one mark.
+    if (b <= at) continue;
+    const last = out[out.length - 1];
+    if (a > at) out.push({ text: text.slice(at, a), mark: false });
+    if (a <= at && last?.mark) last.text += text.slice(at, b);
+    else out.push({ text: text.slice(Math.max(a, at), b), mark: true });
+    at = b;
+  }
+  if (at < text.length) out.push({ text: text.slice(at), mark: false });
+  return out.length ? out : [{ text, mark: false }];
+}
+
+export type FavoriteSort = "newest" | "title" | "artist";
+
+const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+const SORTS: Record<FavoriteSort, (a: FavoriteView, b: FavoriteView) => number> = {
+  newest: (a, b) => b.atMs - a.atMs || collator.compare(a.title, b.title),
+  title: (a, b) => collator.compare(a.title, b.title) || b.atMs - a.atMs,
+  // A song with no artist comes last.
+  artist: (a, b) => Number(a.artist.trim() === "") - Number(b.artist.trim() === "") || collator.compare(a.artist, b.artist) || collator.compare(a.title, b.title) || b.atMs - a.atMs,
+};
+
+/** `list` in the order `by` names. Title and artist ignore case and accents and read numbers as
+ * numbers, so "Track 2" comes before "Track 10". */
+export const sortFavorites = (list: readonly FavoriteView[], by: FavoriteSort): FavoriteView[] => [...list].sort(SORTS[by]);
+
+/** The hues a cover's note icon is tinted with, in degrees. They read well on both themes. */
+const HUES = [0, 16, 30, 150, 172, 188, 204, 222, 245, 262, 280, 300, 322, 340] as const;
+
+/** The same favorite has the same hue everywhere: FNV-1a 32 of its key picks one of 14. */
+export function coverHue(key: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return HUES[h % HUES.length];
+}
+
+const songKeys = new WeakMap<object, string>();
+function songKeyOf(o: { title: string; artist: string | null }): string {
+  let k = songKeys.get(o);
+  if (k === undefined) songKeys.set(o, (k = songKey(o.title, o.artist ?? "")));
+  return k;
+}
+
+/** The library file that is the same song as `f`, or null. The file must be there, and a favorite
+ * and a download that both name a link must name the same one. A download with the favorite's own
+ * link wins over one with none. */
+export function libraryEntryFor(f: FavoriteView, entries: readonly LibraryEntry[]): LibraryEntry | null {
+  const want = songKeyOf(f);
+  let found: LibraryEntry | null = null;
+  for (const e of entries) {
+    if (e.missing || songKeyOf(e) !== want) continue;
+    if (f.link && e.linkKey) {
+      if (f.link.id === e.linkKey) return e;
+    } else found ??= e;
+  }
+  return found;
+}
+
+/** What Enter does with a favorite: queue its link, queue the library file that is the same song,
+ * or copy its name. Copy is also what a friend's live share and the lobby get. */
+export type FavoriteAction = { kind: "queueLink" } | { kind: "queueLibrary"; entry: LibraryEntry } | { kind: "copy" };
+
+export function mainAction(f: FavoriteView, entries: readonly LibraryEntry[], inRoom: boolean): FavoriteAction {
+  if (!inRoom) return { kind: "copy" };
+  if (f.link) return { kind: "queueLink" };
+  const entry = libraryEntryFor(f, entries);
+  return entry ? { kind: "queueLibrary", entry } : { kind: "copy" };
+}
+
+/** The rows to draw in a list of fixed-height rows: `start` up to but not `end`, with `overscan`
+ * more on each side. `before` and `after` are the heights the spacers keep for the rest. */
+export function visibleRange(scrollTop: number, viewportHeight: number, rowHeight: number, count: number, overscan: number) {
+  const first = Math.floor(Math.max(0, scrollTop) / rowHeight);
+  const last = Math.ceil((Math.max(0, scrollTop) + Math.max(0, viewportHeight)) / rowHeight);
+  const start = Math.min(count, Math.max(0, first - overscan));
+  const end = Math.min(count, Math.max(start, last + overscan));
+  return { start, end, before: start * rowHeight, after: (count - end) * rowHeight };
+}
+
+/** The scroll position that brings row `index` fully into view, or `scrollTop` when it is. */
+export function revealRow(index: number, scrollTop: number, viewportHeight: number, rowHeight: number): number {
+  const top = index * rowHeight;
+  if (top < scrollTop) return top;
+  const bottom = top + rowHeight;
+  return bottom > scrollTop + viewportHeight ? bottom - viewportHeight : scrollTop;
+}
