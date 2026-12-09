@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
 import type { Avatar } from "./avatar";
 import type { MarkId } from "./marks";
+import type { Saucer } from "./saucer.ts";
 import type { BubbleView, ReactionName } from "./bubbles";
 import type { FeelingName, Preview, Temperament, Tint } from "./feelings";
 import type { ToolsView, UpdateView } from "./youtube";
@@ -25,7 +26,10 @@ export interface MemberView { idx: number; name: string; peerShort: string; sour
   /** The tint around this member's bubbles: none, in your alien's color, for a member with none. */
   tint: Tint;
   /** The mark the member wears on stage, from the room's looks table; the ring when it has none. */
-  stageMark: MarkId }
+  stageMark: MarkId;
+  /** The saucer this member flies, always resolved: its pick from the looks table, else the one drawn from its alien. Each part the app does not know is drawn from the alien too (`safeSaucer`). */
+  saucer: Saucer }
+export type { Saucer };
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
@@ -101,6 +105,8 @@ export interface AppInfo {
   handoff: { apps: HandoffSupport; everything: HandoffSupport };
   /** This build can show AudioMosh on a Discord profile: it has a Discord application id. */
   discordPresence: boolean;
+  /** True only in a debug build an end-to-end script runs. The sky then listens for `mosh-e2e:swarm` and `mosh-e2e:move` on `window`. Absent or false otherwise. */
+  e2e?: boolean;
 }
 /** `knownPlayer`: a music player, whose share shows its song by default. */
 export interface AppEntry { name: string; binary: string | null; knownPlayer: boolean }
