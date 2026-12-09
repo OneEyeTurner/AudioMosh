@@ -21,8 +21,10 @@ use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
-    forget_former, join, leave, move_host, move_target, tick,
+    forget_former, join, leave, move_host, move_target, set_legacy_queue, song_over, stalled, tick,
 };
+use mosh_core::songwatch::{Seen, SongWatch, Verdict};
+use mosh_core::turns::{Phase, Slot, Turns};
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
     WireError, parse_datagram,
@@ -309,6 +311,8 @@ struct Ctx {
     host: PeerId,
     router: Arc<Router>,
     cmd: mpsc::Sender<HostCmd>,
+    /// When the actor started: the zero of the clock its turns run on.
+    started: Instant,
 }
 
 pub(crate) struct Actor {
@@ -359,6 +363,8 @@ pub(crate) struct Actor {
     pub board: Board,
     /// How far each share has played, at most one change per share every 2 s.
     pub progress: progress::Board,
+    /// Whether the song on stage is over, in round robin.
+    pub songwatch: SongWatch,
     /// Who loved the play on stage, so each member's love reaches its owner once.
     pub loves: Loves,
     /// The loves this host showed for its own plays: a second guard, as each guest owner keeps.
@@ -389,6 +395,7 @@ impl Actor {
             host: self.host,
             router: self.router.clone(),
             cmd: self.cmd_tx.clone(),
+            started: self.started,
         });
         for greeted in std::mem::take(&mut self.first) {
             tokio::spawn(enter(greeted, ctx.clone()));
@@ -444,6 +451,8 @@ impl Actor {
                     self.handle(cmd, now_ms_since(self.started));
                 }
             }
+            // A song that ends moves the stage, so the start wait below sees the new one.
+            self.watch_song(now_ms_since(self.started));
             // The stage can move without an intent: a member leaves, a wait runs out.
             self.watch_start(None, before, now_ms_since(self.started));
             self.board.retain(&self.state);
@@ -534,6 +543,38 @@ impl Actor {
             self.tell_presser(late);
         }
         self.release_avatars(now_ms);
+    }
+
+    /// In round robin, asks the song watch what became of the stage's song, and tells the room.
+    fn watch_song(&mut self, now_ms: u64) {
+        let turns = self.state.turns.as_deref();
+        let stage = turns.and(self.state.stage);
+        let verdict = match (turns, stage) {
+            (Some(t), Some(key)) => {
+                let seen = Seen {
+                    key,
+                    playing: self.board.shown().get(&key).map(|p| &**p),
+                    progress: self.progress.shown().get(&key).copied(),
+                };
+                self.songwatch.watch(
+                    Some(seen),
+                    &t.phase,
+                    &t.rule.slot,
+                    t.rule.long_song_ms,
+                    now_ms,
+                )
+            }
+            _ => self
+                .songwatch
+                .watch(None, &Phase::Idle, &Slot::Song, 0, now_ms),
+        };
+        let (Some(verdict), Some(key)) = (verdict, stage) else {
+            return;
+        };
+        match verdict {
+            Verdict::Over(how) => song_over(&mut self.state, key, how, now_ms),
+            Verdict::Stalled => stalled(&mut self.state, key, now_ms),
+        };
     }
 
     /// Starts the wait for a queue the stage moved to from `before`, if its owner has not started
@@ -1433,6 +1474,12 @@ impl Actor {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),
         };
+        // A 0.4.0 member's queue task never publishes in round robin, so its queue is no turn.
+        set_legacy_queue(
+            &mut self.state,
+            idx,
+            crate::net::version(&conn) < Version::V21,
+        );
         // Its `Hello` brought the avatar it has now, newer than any change still waiting.
         if let Some((held, pace)) = self.avatar_paces.get_mut(&idx)
             && *held == peer
@@ -1655,7 +1702,7 @@ async fn enter(greeted: Greeted, ctx: Arc<Ctx>) {
         progress: ctx.router.progress.subscribe(),
         bubbles: ctx.router.bubbles.subscribe(),
     };
-    control_writer(conn, &mut send, version, idx, watches, ctrl_rx).await;
+    control_writer(conn, &mut send, version, idx, watches, ctrl_rx, ctx.started).await;
 }
 
 /// Tells the guest it is knocking, then waits for the host's answer while watching the guest:
@@ -2069,6 +2116,7 @@ async fn write_turns(
     version: Version,
     keys: Vec<StreamKey>,
     state_rx: &mut watch::Receiver<RoomState>,
+    sent_turns: &mut TurnsSent,
     mut turn: impl FnMut(
         StreamKey,
         &mut watch::Receiver<RoomState>,
@@ -2077,12 +2125,51 @@ async fn write_turns(
     for k in keys {
         let (state, msg) = turn(k, state_rx);
         for msg in state.iter().chain(&msg) {
-            if write_msg(send, msg, version).await.is_err() {
+            if !write_with_turns(send, version, msg, sent_turns).await {
                 return false;
             }
         }
     }
     true
+}
+
+/// The turns a guest's writer last sent, to send them again only when they change.
+struct TurnsSent {
+    last: Option<Box<Turns>>,
+    /// The actor's start: `turns_at` counts from it.
+    started: Instant,
+}
+
+impl TurnsSent {
+    /// The message that brings the guest's turns to those `msg` carries, if `msg` is a state and
+    /// they differ from what the guest was sent. `Turns(None)` once when the room leaves round
+    /// robin. The time the turn on stage has run is not a change: the guest counts it itself.
+    fn after(&mut self, msg: &HostMsg) -> Option<HostMsg> {
+        let (HostMsg::Welcome { state, .. } | HostMsg::State(state)) = msg else {
+            return None;
+        };
+        if self.last == state.turns {
+            return None;
+        }
+        self.last = state.turns.clone();
+        Some(HostMsg::Turns(state.turns_at(now_ms_since(self.started))))
+    }
+}
+
+/// Writes `msg`, then the turns it brings. False once a write fails.
+async fn write_with_turns(
+    send: &mut SendStream,
+    version: Version,
+    msg: &HostMsg,
+    turns: &mut TurnsSent,
+) -> bool {
+    if write_msg(send, msg, version).await.is_err() {
+        return false;
+    }
+    match turns.after(msg) {
+        Some(t) => write_msg(send, &t, version).await.is_ok(),
+        None => true,
+    }
 }
 
 /// What a writer sends next: one message, or the songs or progress that changed.
@@ -2103,6 +2190,7 @@ async fn control_writer(
     you: MemberIdx,
     w: Watches,
     mut ctrl_rx: mpsc::Receiver<HostMsg>,
+    started: Instant,
 ) {
     let Watches {
         state: mut state_rx,
@@ -2114,7 +2202,11 @@ async fn control_writer(
         you,
         state: state_rx.borrow_and_update().clone(),
     };
-    if write_msg(send, &welcome, version).await.is_err() {
+    let mut turns_sent = TurnsSent {
+        last: None,
+        started,
+    };
+    if !write_with_turns(send, version, &welcome, &mut turns_sent).await {
         return;
     }
     // Every song that shows now follows the welcome, before anything the actor queued for this
@@ -2122,7 +2214,7 @@ async fn control_writer(
     let mut sent = Sent::new();
     let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
     let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-    if !write_turns(send, version, keys, &mut state_rx, songs).await {
+    if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, songs).await {
         return;
     }
     // Then how far each share has played, aged to now. `write_msg` drops it for a guest on
@@ -2130,7 +2222,7 @@ async fn control_writer(
     let mut told = Told::new();
     let keys = progress_to_send(&told, &progress_rx.borrow_and_update());
     let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-    if !write_turns(send, version, keys, &mut state_rx, turns).await {
+    if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, turns).await {
         return;
     }
     loop {
@@ -2166,14 +2258,14 @@ async fn control_writer(
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
                 let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-                if !write_turns(send, version, keys, &mut state_rx, songs).await {
+                if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, songs).await {
                     return;
                 }
                 continue;
             }
             Next::Progress(keys) => {
                 let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-                if !write_turns(send, version, keys, &mut state_rx, turns).await {
+                if !write_turns(send, version, keys, &mut state_rx, &mut turns_sent, turns).await {
                     return;
                 }
                 continue;
@@ -2184,7 +2276,7 @@ async fn control_writer(
             HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
             _ => None,
         };
-        if write_msg(send, &msg, version).await.is_err() {
+        if !write_with_turns(send, version, &msg, &mut turns_sent).await {
             return;
         }
         if let Some((code, reason)) = last {
@@ -2482,6 +2574,7 @@ mod tests {
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
+            started: Instant::now(),
         });
         let addr = host_ep.addr();
         tokio::spawn(async move {
@@ -2539,6 +2632,7 @@ mod tests {
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
+            started: Instant::now(),
         });
         let addr = host_ep.addr();
         let served = tokio::spawn(async move {
@@ -2603,6 +2697,7 @@ mod tests {
             host: PeerId(*host_ep.id().as_bytes()),
             router: router(PeerId(*host_ep.id().as_bytes())),
             cmd,
+            started: Instant::now(),
         });
         let addr = host_ep.addr();
         tokio::spawn(async move {
@@ -2738,6 +2833,7 @@ mod tests {
             heard: HashMap::new(),
             board: Board::default(),
             progress: Default::default(),
+            songwatch: Default::default(),
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),

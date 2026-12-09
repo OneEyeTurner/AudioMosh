@@ -1407,6 +1407,7 @@ impl Driver {
             heard: Default::default(),
             board: Default::default(),
             progress: Default::default(),
+            songwatch: Default::default(),
             loves: Default::default(),
             loved_mine: Default::default(),
             fans: Default::default(),
