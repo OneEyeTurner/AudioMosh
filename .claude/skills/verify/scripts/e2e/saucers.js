@@ -4,7 +4,8 @@
 // their aliens dance in their saucers over the room. Then rex joins, the 16th member, and pops a
 // headbang: its saucer plays it, while old is never sent it and stays. The swarm goes to the mosh
 // pit and back to Auto, dj's saucer plays a showpiece, and Motion goes to Reduced, which parks
-// every saucer, and back.
+// every saucer, and back. In flight, during the showpiece and parked, the page pins where dj's
+// alien is drawn and where it belongs, and verify.sh measures the two in a screenshot.
 // The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   // Every error the page throws, from the start: the journey counts them.
@@ -29,37 +30,35 @@
     const members = async () => (await invoke("current_room")).room.members;
     const idxOf = async (name) => (await members()).find((m) => m.name === name)?.idx;
     const art = (el) => (el.querySelector("svg") ?? el).getBoundingClientRect();
-    // How far an alien is drawn from its seat, in pixels: its box against that of an SVG rect of
-    // its size put where it belongs. The rect follows every transform of the saucer, as its paint
-    // does; WebKit's getScreenCTM does not match the paint of a CSS-transformed saucer.
-    const offSeat = (el) => {
-      const a = el.querySelector("svg.alien"), g = el.querySelector(".rider")?.firstElementChild;
-      if (!a || !g) return null;
-      const r = document.createElementNS("http://www.w3.org/2000/svg", "rect"), s = String(a.width.baseVal.value);
-      r.setAttribute("width", s);
-      r.setAttribute("height", s);
-      r.setAttribute("fill", "none");
-      g.append(r);
-      const b = a.getBoundingClientRect(), q = r.getBoundingClientRect();
-      r.remove();
-      return Math.hypot(b.left + b.width / 2 - q.left - q.width / 2, b.top + b.height / 2 - q.top - q.height / 2);
-    };
     const bankOf = (el) => {
       const deg = Number(/rotate\((-?[\d.]+)deg\)/.exec(el.querySelector("svg.ship")?.style.transform ?? "")?.[1] ?? 0);
       return Math.abs((((deg % 360) + 540) % 360) - 180);
     };
     const marked = (el) => !!el?.querySelector('[data-testid="stage-mark"]');
-    // Samples `who`'s saucer every 100 ms for `ms`: the worst offset while it wears its mark and
-    // while it does not, the steepest bank, and, as the control, the worst offset of any other.
-    const seat = async (who, ms, phase) => {
-      let on = 0, off = 0, n = 0, bank = 0, control = 0;
-      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
-        const el = saucerOf(who), d = el ? offSeat(el) : null;
-        if (d !== null && marked(el)) { on = Math.max(on, d); n++; } else if (d !== null) off = Math.max(off, d);
-        if (el) bank = Math.max(bank, bankOf(el));
-        for (const o of saucers()) if (o !== el) control = Math.max(control, offSeat(o) ?? 0);
-      }
-      await report(`SEAT phase=${phase} marked=${n} on=${on.toFixed(1)} off=${off.toFixed(1)} bank=${bank.toFixed(0)} control=${control.toFixed(1)}`);
+    // Marks where `who`'s alien is drawn and where it belongs, in colors nothing else on screen
+    // uses, and holds them while verify.sh screenshots t-seat-<phase>: a magenta dot at the centre
+    // of the alien's own SVG, and a green square around its seat, drawn in the rider. WebKit lays
+    // out HTML in a foreignObject where it belongs and may paint it elsewhere, so only the pixels
+    // tell. Waits up to 10 s for the pose `ready` asks for.
+    const pin = async (who, phase, ready) => {
+      await until(() => !!saucerOf(who) && ready(saucerOf(who)), 10000);
+      const el = saucerOf(who), a = el?.querySelector("svg.alien"), g = el?.querySelector(".rider")?.firstElementChild;
+      if (!a || !g) return report(`SEATSHOT phase=${phase} found=false`);
+      const rect = (parent, attrs) => {
+        const r = parent.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "rect"));
+        for (const [k, v] of Object.entries(attrs)) r.setAttribute(k, String(v));
+        return r;
+      };
+      const h = a.width.baseVal.value / 2;
+      const dot = rect(a, { x: 40, y: 40, width: 20, height: 20, fill: "#f0f" });
+      const square = rect(g, { x: h - 17, y: h - 17, width: 34, height: 34, fill: "none", stroke: "#0f0", "stroke-width": 6 });
+      await sleep(100);
+      const b = art(el), pad = 80;
+      await report(`SEATSHOT phase=${phase} marked=${marked(el)} move=${el.dataset.move || "-"} bank=${bankOf(el).toFixed(0)}` +
+        ` view=${innerWidth}x${innerHeight}@${devicePixelRatio} near=${[b.left - pad, b.top - pad, b.width + 2 * pad, b.height + 2 * pad].map(Math.round).join(",")}`);
+      await sleep(2500);
+      dot.remove();
+      square.remove();
     };
     // The share of saucers whose art another saucer covers by more than a tenth of the smaller of
     // the two, sampled every 100 ms for `ms`; a pair that is crashing is left out.
@@ -119,9 +118,8 @@
       " pattern=" + sky()?.dataset.pattern + " hidden=" + (sky()?.getAttribute("aria-hidden") === "true") +
       " pointer=" + getComputedStyle(sky()).pointerEvents +
       " mine=" + !!mine + " errors=" + thrown());
-    // dj, on stage, wears the ring in its saucer while it dances: verify.sh records t-dance.
+    // dj, on stage, wears its party hat in its saucer while it dances: verify.sh records t-dance.
     const dj = await idxOf("dj");
-    await seat(dj, 5000, "flight");
     // mo works in Settings: its alien hovers by the Settings button and its saucer flies on empty.
     const mo = saucers().find((el) => el.querySelector(".nm")?.textContent === "mo");
     const rider = mo?.querySelector(".rider");
@@ -170,13 +168,14 @@
     await report("MOSH pattern=" + sky()?.dataset.pattern + " rushed=" + rushed.size + " crashed=" + crashed.size + " errors=" + thrown());
     await sleep(2500); // verify.sh screenshots t-mosh
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
-    await sleep(500);
+    await pin(dj, "flight", (el) => bankOf(el) >= 6 && !el.dataset.move);
 
-    // 5. dj, on stage, plays a showpiece: its stage mark's body hides while it plays.
+    // 5. dj, on stage, plays a showpiece. Its party hat, a head mark, stays on while it plays.
     window.dispatchEvent(new CustomEvent("mosh-e2e:move", { detail: { member: dj, move: "cow" } }));
     const moved = await until(() => saucerOf(dj)?.dataset.move === "cow", 5000);
     await report("MOVE member=dj move=" + saucerOf(dj)?.dataset.move + " seen=" + moved + " errors=" + thrown());
-    await seat(dj, 1500, "move"); // verify.sh screenshots t-move
+    await sleep(1000); // verify.sh screenshots t-move
+    await pin(dj, "move", (el) => el.dataset.move === "cow");
 
     // 6. Motion: Reduced parks every saucer and runs no animation.
     await click("settings-button");
@@ -197,7 +196,8 @@
     const running = document.getAnimations().filter((a) => a.playState === "running" && sky()?.contains(a.effect?.target)).length;
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
       " held=" + held + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
-    await seat(dj, 2500, "rest"); // verify.sh screenshots t-still
+    await sleep(1500); // verify.sh screenshots t-still
+    await pin(dj, "rest", () => true);
     await click("settings-button");
     await click("settings-tab-appearance");
     await click("settings-motion-full");
