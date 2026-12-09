@@ -1231,7 +1231,8 @@ mod tests {
         /// Windows captures before the slider and the undo must go. The capture sends silence for
         /// a muted tree whatever Windows does, so a second loopback client of the player's tree,
         /// read before any undo, shows whether Windows silences a muted session itself: an app on
-        /// another output device keeps gain 1 and relies on that.
+        /// another output device keeps gain 1 and relies on that. It must hear the tone again once
+        /// the session is unmuted, since it reads nothing as silence.
         #[test]
         #[ignore = "plays a tone aloud and turns powershell down in the Volume Mixer for a few seconds: stop any screen share with audio, then run with MOSH_TEST_TONE=1 and -- --ignored --test-threads=1"]
         fn undoes_the_session_volume_and_a_mute_stays_silent() {
@@ -1254,12 +1255,16 @@ mod tests {
             let (quarter, raw_quarter) = levels(&mut cap, &mut raw, 440.0);
             session.set(1.0, true);
             let (muted, raw_muted) = levels(&mut cap, &mut raw, 440.0);
+            // An empty read is silence too, so the second client must hear the tone again once
+            // the session is unmuted: a client that stalled would pass the muted check.
+            session.set(1.0, false);
+            let (_, raw_back) = levels(&mut cap, &mut raw, 440.0);
             println!(
                 "440 Hz at session volume 1: {full:.4}, at 0.25: {quarter:.4} ({:.2} dB), muted: {muted:.5}",
                 20.0 * (quarter / full).log10()
             );
             println!(
-                "before the undo: {raw_full:.4}, at 0.25: {raw_quarter:.4} ({:.2} dB), muted: {raw_muted:.5}",
+                "before the undo: {raw_full:.4}, at 0.25: {raw_quarter:.4} ({:.2} dB), muted: {raw_muted:.5}, unmuted again: {raw_back:.4}",
                 20.0 * (raw_quarter / raw_full).log10()
             );
             assert!(full > 0.05, "the tone is missing at full volume: {full}");
@@ -1272,10 +1277,19 @@ mod tests {
                 "at session volume 0.25 the level is {:.2} of full: 0.25 means it is not undone, more than 1 that Windows captures before the session volume",
                 quarter / full
             );
+            assert!(
+                (raw_quarter / raw_full / 0.25 - 1.0).abs() < 0.12,
+                "before the undo, session volume 0.25 reads {:.2} of full, not a quarter",
+                raw_quarter / raw_full
+            );
             assert!(muted < 0.001, "a muted session leaked at {muted}");
             assert!(
                 raw_muted < 0.001,
                 "process loopback heard a muted session at {raw_muted}: Windows applies the mute after it, so a muted app on another output device reaches friends"
+            );
+            assert!(
+                raw_back > 0.05,
+                "the second client heard nothing once the session was unmuted ({raw_back}), so its muted reading proves nothing"
             );
         }
 
