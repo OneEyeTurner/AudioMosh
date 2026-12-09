@@ -23,7 +23,8 @@ export type Chatter = "off" | "rare" | "lively";
 export type RrSlot = "song" | "time";
 
 /** A look kept under a name: 1 to 24 characters, and the 19 bytes. */
-/** `saucerLook` is the 13 saucer bytes the slot was saved with, null or absent for a slot saved without a saucer. */
+/** `saucerLook` is the 13 saucer bytes the slot was saved with, null for a slot saved with the saucer drawn from the
+ * alien, and absent for one saved before the saucer look, which says nothing of the saucer. */
 export interface SavedLook { name: string; look: number[]; saucerLook?: number[] | null }
 export const SAVED_LOOK_COUNT = 3;
 export type SavedLooks = [SavedLook | null, SavedLook | null, SavedLook | null];

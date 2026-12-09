@@ -125,9 +125,23 @@ pub const MAX_LOOK_NAME: usize = 24;
 pub struct SavedLook {
     pub name: String,
     pub look: Look,
-    /// The saucer look saved with it, or None for a slot saved before the saucer look, or
-    /// without a saucer.
-    pub saucer_look: Option<SaucerLook>,
+    /// The saucer look saved with it: `Some(Some(_))` for a slot saved with a saucer of its own,
+    /// `Some(None)` (`null` in the file) for one saved with the saucer drawn from the alien, and
+    /// None (no key) for one saved before the saucer look, which says nothing of the saucer, so
+    /// wearing it keeps the one flying.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "said"
+    )]
+    pub saucer_look: Option<Option<SaucerLook>>,
+}
+
+/// A key that is there, `null` included, as `Some`; serde's `default` makes a missing one None.
+fn said<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// Which look the stage card shows. `Bars` means the style in `Settings::stage_bars`; the others
@@ -460,13 +474,20 @@ fn saved_look(v: &Value) -> Option<SavedLook> {
     let name = look_name(obj.get("name")?.as_str()?)?.to_owned();
     let bytes = look_bytes(obj.get("look")?)?;
     let look = Look::parse(&bytes, Look::from_old(Avatar::default()))?;
-    // A bad or missing saucer look leaves the saved look as it is, without one.
-    let saucer_look = obj.get("saucerLook").and_then(look_bytes).and_then(|b| {
-        SaucerLook::parse(
-            &b,
-            SaucerLook::from_old(Saucer::from_alien(&Avatar::default())),
-        )
-    });
+    // A bad saucer look leaves the saved look as it is, saying nothing of the saucer, as a
+    // missing one does.
+    let saucer_look = match obj.get("saucerLook") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => look_bytes(v)
+            .and_then(|b| {
+                SaucerLook::parse(
+                    &b,
+                    SaucerLook::from_old(Saucer::from_alien(&Avatar::default())),
+                )
+            })
+            .map(Some),
+    };
     Some(SavedLook {
         name,
         look,
@@ -918,13 +939,13 @@ mod tests {
                 Some(SavedLook {
                     name: "Party".into(),
                     look: Look::from_old(Avatar::default()),
-                    saucer_look: Some(a_saucer_look()),
+                    saucer_look: Some(Some(a_saucer_look())),
                 }),
                 None,
                 Some(SavedLook {
                     name: "Quiet".into(),
                     look: Look::from_old(Avatar::random([2; AVATAR_BYTES])),
-                    saucer_look: None,
+                    saucer_look: Some(None),
                 }),
             ],
             update_channel: Channel::Dev,
@@ -1279,18 +1300,18 @@ mod tests {
         odd[2] = 99;
         let cases = [
             (serde_json::json!({}), None),
-            (serde_json::json!({"saucerLook": sent}), Some(sent)),
-            (serde_json::json!({"saucerLook": null}), None),
+            (serde_json::json!({"saucerLook": sent}), Some(Some(sent))),
+            (serde_json::json!({"saucerLook": null}), Some(None)),
             (serde_json::json!({"saucerLook": "no"}), None),
             (serde_json::json!({"saucerLook": [256]}), None),
             (serde_json::json!({"saucerLook": vec![0; 65]}), None),
             (
                 serde_json::json!({"saucerLook": odd}),
-                Some(
+                Some(Some(
                     SaucerLook::parse(&odd, default_base)
                         .filter(|l| l.bytes()[2] == default_base.bytes()[2])
                         .unwrap(),
-                ),
+                )),
             ),
         ];
         for (extra, want) in cases {
@@ -1301,11 +1322,25 @@ mod tests {
             assert_eq!(saved.look, Look::from_old(Avatar::default()), "{extra}");
             assert_eq!(saved.saucer_look, want, "{extra}");
         }
-        // Both ways round-trip through the file.
-        let s = parse(&serde_json::to_string(&full()).unwrap()).unwrap();
-        assert_eq!(s.saved_looks, full().saved_looks);
-        assert_eq!(s.saved_looks[0].as_ref().unwrap().saucer_look, Some(sent));
-        assert_eq!(s.saved_looks[2].as_ref().unwrap().saucer_look, None);
+        // Every way round-trips through the file, and through what the app sends back.
+        let mut sent_back = full();
+        sent_back.saved_looks[1] = Some(SavedLook {
+            name: "Old".into(),
+            look: Look::from_old(Avatar::default()),
+            saucer_look: None,
+        });
+        let text = serde_json::to_string(&sent_back).unwrap();
+        assert_eq!(parse(&text).unwrap().saved_looks, sent_back.saved_looks);
+        let app: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(app.saved_looks, sent_back.saved_looks);
+        let file: Value = serde_json::from_str(&text).unwrap();
+        let slots = file["savedLooks"].as_array().unwrap();
+        assert_eq!(slots[0]["saucerLook"], serde_json::json!(sent));
+        assert!(
+            !slots[1].as_object().unwrap().contains_key("saucerLook"),
+            "an old slot says nothing"
+        );
+        assert_eq!(slots[2]["saucerLook"], Value::Null);
     }
 
     /// A settings file as 0.4.0 wrote it: no `look`, no `savedLooks`.

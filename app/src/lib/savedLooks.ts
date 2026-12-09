@@ -50,23 +50,24 @@ export interface Worn {
   saucerLook: readonly number[] | null;
 }
 
-/** Whether a place holds what is being worn: the same alien, and the same saucer or none. */
+/** Whether a place holds what is being worn: the same alien, and the same saucer or none. A place
+ * saved before the saucer look says nothing of the saucer, so any saucer goes with its alien. */
 export const isWorn = (slot: SavedLook | null, worn: Worn): boolean =>
-  slot !== null && sameBytes(slot.look, worn.look) && (slot.saucerLook ? worn.saucerLook !== null && sameBytes(slot.saucerLook, worn.saucerLook) : worn.saucerLook === null);
+  slot !== null &&
+  sameBytes(slot.look, worn.look) &&
+  (slot.saucerLook === undefined || (slot.saucerLook === null ? worn.saucerLook === null : worn.saucerLook !== null && sameBytes(slot.saucerLook, worn.saucerLook)));
 
 /** What wearing `slot` saves: its alien and the nearest 0.4.0 alien to it, and its saucer and the
- * nearest saucer an older build draws, or no saucer at all for a place saved without one, which
- * flies the saucer drawn from the alien. */
-export function wearPatch(slot: SavedLook): Pick<Settings, "avatar" | "look" | "saucer" | "saucerLook"> {
+ * nearest saucer an older build draws, or no saucer at all for a place saved with the saucer drawn
+ * from the alien. A place saved before the saucer look, or with one this build cannot read, says
+ * nothing of the saucer, so the one flying stays. */
+export function wearPatch(slot: SavedLook): Pick<Settings, "avatar" | "look"> & Partial<Pick<Settings, "saucer" | "saucerLook">> {
   const look = decode(slot.look, DEFAULT_AVATAR);
   const avatar = nearestOld(look);
-  const saucer = slot.saucerLook ? parseSaucer(slot.saucerLook, fromAlien(avatar)) : null;
-  return {
-    avatar,
-    look: encode(look),
-    saucer: saucer && nearestOldSaucer(saucer),
-    saucerLook: saucer && encodeSaucer(saucer),
-  };
+  const alien = { avatar, look: encode(look) };
+  if (slot.saucerLook === null) return { ...alien, saucer: null, saucerLook: null };
+  const saucer = slot.saucerLook && parseSaucer(slot.saucerLook, fromAlien(avatar));
+  return saucer ? { ...alien, saucer: nearestOldSaucer(saucer), saucerLook: encodeSaucer(saucer) } : alien;
 }
 
 function set(slots: SavedLooks, i: number, next: SavedLook | null): SavedLooks {
@@ -79,7 +80,7 @@ function set(slots: SavedLooks, i: number, next: SavedLook | null): SavedLooks {
 /** What is worn, kept in place `i`: under the name already there, else "Look 3". */
 export function keep(slots: SavedLooks, i: number, worn: Worn): SavedLooks {
   const { look, saucerLook } = worn;
-  return set(slots, i, { name: slots[i]?.name ?? defaultName(i), look: [...look], ...(saucerLook ? { saucerLook: [...saucerLook] } : {}) });
+  return set(slots, i, { name: slots[i]?.name ?? defaultName(i), look: [...look], saucerLook: saucerLook && [...saucerLook] });
 }
 
 /** Place `i` under a new name, or null when `raw` is not a name or nothing is kept there. */

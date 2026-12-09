@@ -57,12 +57,12 @@ test("the typed text is cut the same way and keeps its spaces", () => {
 
 test("keeping a look fills a place and leaves the others alone", () => {
   const one = keep(EMPTY, 1, alien(A));
-  assert.deepEqual(one, [null, { name: "Look 2", look: A }, null], "no saucer look is kept while the saucer is the alien's own");
+  assert.deepEqual(one, [null, { name: "Look 2", look: A, saucerLook: null }, null], "the saucer is kept as the alien's own: null");
   assert.deepEqual(EMPTY, [null, null, null], "the old slots are untouched");
   assert.notEqual(one[1].look, A, "the bytes are copied");
   // Saving over a place keeps its name.
   const named = rename(one, 1, "Party night");
-  assert.deepEqual(keep(named, 1, alien(B)), [null, { name: "Party night", look: B }, null]);
+  assert.deepEqual(keep(named, 1, alien(B)), [null, { name: "Party night", look: B, saucerLook: null }, null]);
   assert.equal(defaultName(2), "Look 3");
 });
 
@@ -76,7 +76,7 @@ test("renaming needs a good name and a kept look", () => {
 
 test("deleting empties a place, and a place that is not one changes nothing", () => {
   const slots = keep(keep(EMPTY, 0, alien(A)), 2, alien(B));
-  assert.deepEqual(remove(slots, 0), [null, null, { name: "Look 3", look: B }]);
+  assert.deepEqual(remove(slots, 0), [null, null, { name: "Look 3", look: B, saucerLook: null }]);
   assert.equal(remove(slots, 3), slots);
   assert.equal(remove(slots, -1), slots);
 });
@@ -107,15 +107,27 @@ test("wearing a place saves its alien and saucer, and the nearest an older build
   assert.equal(SAUCER_SHAPES.hull[patch.saucerLook[0]].id, "ringed");
 });
 
-test("wearing a place saved without a saucer leaves no saucer, so the alien's own flies", () => {
-  const patch = wearPatch({ name: "x", look: B });
+test("wearing a place saved with the alien's own saucer leaves no saucer, so the alien's own flies", () => {
+  const patch = wearPatch({ name: "x", look: B, saucerLook: null });
   assert.equal(patch.saucer, null);
   assert.equal(patch.saucerLook, null);
   assert.deepEqual(patch.look, B);
 });
 
-test("a saucer look a place cannot read is no saucer", () => {
-  assert.equal(wearPatch({ name: "x", look: A, saucerLook: new Array(70).fill(0) }).saucerLook, null, "more than 64 bytes");
+test("wearing a place saved before the saucer look keeps the saucer flying", () => {
+  const patch = wearPatch({ name: "x", look: B });
+  assert.deepEqual(patch.look, B);
+  assert.ok(!("saucer" in patch) && !("saucerLook" in patch), "the patch leaves both alone");
+  const settings = { ...DEFAULT_SETTINGS, saucer: nearestOldSaucer(decodeSaucer(S, fromAlien(DEFAULT_SETTINGS.avatar))), saucerLook: S };
+  const worn = { ...settings, ...patch };
+  assert.deepEqual([worn.saucer, worn.saucerLook], [settings.saucer, S]);
+  assert.ok(isWorn({ name: "x", look: B }, { look: B, saucerLook: S }), "it goes with any saucer");
+  assert.ok(isWorn({ name: "x", look: B }, { look: B, saucerLook: null }));
+});
+
+test("a saucer look a place cannot read says nothing of the saucer", () => {
+  const patch = wearPatch({ name: "x", look: A, saucerLook: new Array(70).fill(0) });
+  assert.ok(!("saucer" in patch) && !("saucerLook" in patch), "more than 64 bytes");
 });
 
 test("each button says what it does", () => {
