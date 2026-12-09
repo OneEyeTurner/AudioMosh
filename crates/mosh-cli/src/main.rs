@@ -1036,6 +1036,24 @@ mod tests {
             latency_lines(&s, &own, &mut said),
             ["latency \"bo\\u{1b}\" good 220 ms"]
         );
+        // Within `HOLD_MS` past an edge, a figure keeps its level and prints nothing.
+        let ann = |own_ms| vec![row(1, 60, Some(own_ms)), row(2, 40, Some(200))];
+        assert_eq!(
+            latency_lines(&s, &ann(590), &mut said),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            latency_lines(&s, &ann(620), &mut said),
+            ["latency \"ann\" poor 650 ms"]
+        );
+        assert_eq!(
+            latency_lines(&s, &ann(560), &mut said),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            latency_lines(&s, &ann(500), &mut said),
+            ["latency \"ann\" fair 530 ms"]
+        );
     }
 
     #[test]
