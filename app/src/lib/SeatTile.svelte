@@ -8,6 +8,7 @@
   import { AIM } from "./lasers";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
+  import StageMark from "./StageMark.svelte";
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
   import KindChip from "./KindChip.svelte";
@@ -49,7 +50,7 @@
       {/if}
       <div class="who">
         <p class="title" data-testid={seatTestId("stage-label")} title={title}><bdi>{title}</bdi></p>
-        <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
+        <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><StageMark look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} mark={store.stageMarkOf(owner)} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
         {#if hero}<StageBars />{/if}
       </div>
       {#if hero}
@@ -114,6 +115,9 @@
   .owner :global(svg) { flex: none; }
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
   .owner-alien { display: inline-block; vertical-align: -3px; margin-right: 4px; }
+  /* The owner's on-stage mark reaches about 10 px past its 16 px alien, as on the stage card: the
+     truncating line gets that much room on the sides the mark can reach. */
+  .owner .trunc { padding: 10px 0 10px 10px; margin: -10px 0 -10px -10px; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .lvl { display: flex; flex-direction: column; gap: 3px; min-width: 0; }

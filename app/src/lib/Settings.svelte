@@ -10,6 +10,7 @@
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
   import AvatarMaker from "./AvatarMaker.svelte";
+  import MarkPicker from "./MarkPicker.svelte";
   import ChatterSettings from "./ChatterSettings.svelte";
   import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
   import FavoritesSettings from "./FavoritesSettings.svelte";
@@ -154,6 +155,10 @@
             <h4 id="settings-group-laser" class="card-title">Your laser</h4>
             <LaserSettings />
           </div>
+          <div class="group" data-testid="settings-group-mark">
+            <h4 id="settings-group-mark" class="card-title">When you’re on stage</h4>
+            <MarkPicker labelledby="settings-group-mark" />
+          </div>
         {:else}{@render loading()}{/if}
       </div>
 
@@ -246,7 +251,10 @@
   .main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   .head { display: flex; align-items: center; min-height: 58px; padding: 14px 56px 12px 24px; border-bottom: 1px solid var(--border); }
   h3 { margin: 0; font-size: 17px; font-weight: 650; }
-  .panels { flex: 1; min-height: 0; overflow: auto; }
+  /* What a pane places absolutely, such as screen-reader-only text, sits in the panes and scrolls with
+     them. Against the dialog it would overflow it, and revealing a control low in a pane would scroll
+     the whole dialog past its header. */
+  .panels { flex: 1; min-height: 0; overflow: auto; position: relative; }
   .panel { padding: 18px 24px 24px; max-width: 600px; display: flex; flex-direction: column; gap: 14px; }
   .panel[hidden] { display: none; }
   .group { display: flex; flex-direction: column; gap: 14px; }

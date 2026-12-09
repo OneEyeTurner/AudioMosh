@@ -5,10 +5,10 @@
   // sways. It bobs gently along when the room has won it over (its Easy to win step) and its member
   // does not love the song. Each bubble shows the feeling it carries and the member's tint (see
   // `FeelBubble.svelte`). With reduced motion the alien stays still and a heart badge says it
-  // instead.
+  // instead. On stage it wears its mark.
   import type { MemberView } from "./api";
   import { store } from "./store.svelte";
-  import Avatar from "./Avatar.svelte";
+  import StageMark from "./StageMark.svelte";
   import Icon from "./Icon.svelte";
   import FeelBubble from "./FeelBubble.svelte";
   import ReactionPop from "./ReactionPop.svelte";
@@ -40,7 +40,7 @@
 
 <span class="talker" style:--size={`${size}px`} data-testid={`alien-${member.idx}`} data-mood={mood} data-alien={member.idx}>
   <span class="avatar" class:beamed class:talking={!!bubble} class:away={!!store.away[member.idx]} title={member.peerShort}>
-    <Avatar {look} {size} seed={member.idx} {mood} {sway} />
+    <StageMark {look} {size} seed={member.idx} {mood} {sway} mark={store.stageMarkOf(member)} ground="var(--surface-2)" />
   </span>
   {#if member.lovesCurrent}
     <span class="badge" data-testid={`fan-${member.idx}`} aria-hidden="true"><Icon name="heart" size={10} /></span>

@@ -1,0 +1,76 @@
+<script lang="ts">
+  // "When you're on stage" in Settings, Profile: one radio group of the 15 marks in four groups,
+  // each a card with a live preview of your own alien wearing it. Tab reaches the checked card and
+  // the arrow keys move and pick, as in any radio group. A pick saves at once through the settings,
+  // which also tells the room, and is said once.
+  import { store } from "./store.svelte";
+  import { decode } from "./look";
+  import { DEFAULT_MARK, GROUPS, KIND_LABEL, MARK, MARKS, markOf, type MarkId } from "./marks";
+  import StageMark from "./StageMark.svelte";
+
+  let { labelledby }: { labelledby: string } = $props();
+
+  const alien = $derived(decode(store.settings.look, store.settings.avatar));
+  const mine = $derived(markOf(store.settings.stageMark));
+  let said = $state("");
+
+  async function pick(id: MarkId) {
+    if ((await store.saveSettings({ stageMark: id })) === null) said = `Saved: ${MARK[id].name}.`;
+  }
+</script>
+
+<div class="picker" role="radiogroup" aria-labelledby={labelledby} data-testid="mark-picker">
+  {#each GROUPS as g (g.id)}
+    <h5 class="group-name" id="mark-group-{g.id}">{g.name} <small>{g.line}</small></h5>
+    <div class="cards" role="group" aria-labelledby="mark-group-{g.id}">
+      {#each MARKS.filter((m) => m.group === g.id) as m (m.id)}
+        <label class="card-pick">
+          <input
+            type="radio"
+            name="stage-mark"
+            value={m.id}
+            checked={mine === m.id}
+            aria-labelledby="mark-name-{m.id}"
+            aria-describedby="mark-line-{m.id}"
+            data-testid="mark-{m.id}"
+            onchange={() => void pick(m.id)}
+          />
+          <span class="preview"><StageMark look={alien} size={64} mark={m.id} ground="var(--surface-2)" /></span>
+          <span class="name" id="mark-name-{m.id}">{m.name}{#if m.id === DEFAULT_MARK}<span class="default"> default</span>{/if}</span>
+          <span class="line" id="mark-line-{m.id}">{m.line}</span>
+          <span class="kind" aria-hidden="true">{KIND_LABEL[m.kind]}</span>
+          <span class="check" aria-hidden="true">✓</span>
+        </label>
+      {/each}
+    </div>
+  {/each}
+</div>
+<p class="help">Everyone in the room sees this on your alien while you’re on stage. Only the choice travels.</p>
+<p class="sr-only" aria-live="polite" data-testid="mark-said">{said}</p>
+
+<style>
+  .picker { display: flex; flex-direction: column; font-size: 13px; }
+  .group-name { margin: 14px 0 8px; font-size: 13px; font-weight: 650; display: flex; gap: 8px; align-items: baseline; }
+  .group-name:first-child { margin-top: 0; }
+  .group-name small { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; }
+  .card-pick {
+    position: relative; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 12px;
+    border: 1.5px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); cursor: pointer;
+  }
+  .card-pick:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .card-pick:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .card-pick:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .card-pick input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+  .preview { display: grid; place-items: center; height: 118px; pointer-events: none; }
+  .name { font-weight: 650; }
+  .default { font-size: 11px; font-weight: 500; color: var(--muted); }
+  .line { color: var(--muted); font-size: 12.5px; }
+  .kind { align-self: flex-start; margin-top: 2px; padding: 1px 7px; border-radius: 999px; font-size: 11px; color: var(--muted); border: 1px solid var(--border); }
+  .check {
+    position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 50%;
+    background: var(--accent-strong); color: #fff; display: none; place-items: center; font-size: 12px; font-weight: 700;
+  }
+  .card-pick:has(input:checked) .check { display: grid; }
+  .help { margin-top: 10px; }
+</style>

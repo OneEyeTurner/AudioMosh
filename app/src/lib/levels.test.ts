@@ -89,9 +89,13 @@ test("reduced motion shows a calm level that ignores the levels", () => {
 });
 
 test("the page asks for levels only while the stage moves and shows", () => {
-  assert.equal(wantLevels(true, false, true, false), true);
-  assert.equal(wantLevels(false, false, true, false), false, "nothing sounds");
-  assert.equal(wantLevels(true, true, true, false), false, "reduced motion");
-  assert.equal(wantLevels(true, false, false, false), false, "window hidden");
-  assert.equal(wantLevels(true, false, true, true), false, "Settings covers the room");
+  assert.equal(wantLevels(true, false, true, false, false), true);
+  assert.equal(wantLevels(false, false, true, false, false), false, "nothing sounds");
+  assert.equal(wantLevels(true, true, true, false, false), false, "reduced motion");
+  assert.equal(wantLevels(true, false, false, false, false), false, "window hidden");
+  assert.equal(wantLevels(true, false, true, true, false), false, "Settings covers the room");
+  assert.equal(wantLevels(true, false, true, true, true), true, "Settings shows the mark picker");
+  assert.equal(wantLevels(false, false, true, true, true), false, "the picker with nothing playing");
+  assert.equal(wantLevels(true, true, true, true, true), false, "the picker with reduced motion");
+  assert.equal(wantLevels(true, false, false, true, true), false, "the picker in a hidden window");
 });

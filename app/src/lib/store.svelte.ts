@@ -23,6 +23,7 @@ import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } f
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
+import { markOf, shownMark, type MarkId } from "./marks";
 import { parseBusy, type Busy } from "./lasers";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
@@ -200,6 +201,16 @@ class RoomStore {
   seatPaused(k: KeyView): boolean {
     const np = this.view?.seats.find((s) => sameKey(k, s.key.member, s.key.source));
     return np?.kind === "live" && this.songs[keyOf(k.member, k.source)]?.paused === true;
+  }
+
+  /** The mark the room shows on `m` while it is on stage, or null when it is not. Your own mark
+   * comes from your settings, so it shows the moment you pick it. */
+  stageMarkOf(m: MemberView): MarkId | null {
+    const v = this.view;
+    // On stage: in a seat, every seat in Multi and the one stage outside it.
+    if (!v || (v.stage?.member !== m.idx && !v.seats.some((s) => s.key.member === m.idx))) return null;
+    const mine = m.idx === v.me;
+    return shownMark(mine ? markOf(this.settings.stageMark) : markOf(m.stageMark), this.settings.othersMarks, mine);
   }
 
   get output() {

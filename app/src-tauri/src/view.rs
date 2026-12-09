@@ -7,6 +7,7 @@ use mosh_core::controls::{Role, StageControls, StageKind, stage_controls};
 use mosh_core::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use mosh_core::look::Look;
 use mosh_core::looks::{Laser, Looks};
+use mosh_core::mark::StageMark;
 use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
@@ -79,6 +80,9 @@ pub struct MemberView {
     pub temperament: Option<Temperament>,
     /// How the member's bubbles are tinted, the default for one that set none.
     pub tint: Tint,
+    /// The mark the member's alien wears while it is on stage: its pick from the looks table, or
+    /// the ring for a member the table does not list or whose mark this build does not know.
+    pub stage_mark: StageMark,
     /// How the member's laser looks, the default for one that set none. A byte past the app's
     /// options draws as the first.
     pub laser: Laser,
@@ -401,8 +405,8 @@ fn seats(s: &RoomState, me: MemberIdx) -> Vec<SeatView> {
         .collect()
 }
 
-/// The room as the UI shows it. `looks` is the host's table of each member's look, temperament and
-/// tint.
+/// The room as the UI shows it. `looks` is the host's table of each member's look, temperament,
+/// tint, laser and stage mark.
 pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
     let seats = seats(s, me);
     RoomView {
@@ -443,6 +447,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 loves_current: m.loves_current,
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
+                stage_mark: looks.get(idx).map(Looks::stage_mark).unwrap_or_default(),
                 laser: looks.get(idx).map(Looks::laser).unwrap_or_default(),
             })
             .collect(),
@@ -569,6 +574,41 @@ mod tests {
     }
     use mosh_core::ids::PeerAddr;
     use mosh_core::room::{Effects, Intent, Repeat, SourceInfo, apply, join};
+
+    #[test]
+    fn each_member_wears_its_mark_from_the_table_or_the_ring() {
+        let mut s = RoomState::default();
+        let ids: Vec<MemberIdx> = (0..3u8)
+            .map(|i| {
+                join(
+                    &mut s,
+                    PeerId([i; 32]),
+                    format!("m{i}").as_str().into(),
+                    PeerAddr::default(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let hat = Looks::new(
+            StageMark::PartyHat,
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
+        let looks: LooksTable = [
+            (ids[0], hat),
+            // A newer build's mark.
+            (ids[2], Looks::from_bytes(vec![99, 1]).unwrap()),
+        ]
+        .into();
+        let v = serde_json::to_value(room_view(&s, ids[1], &looks)).unwrap();
+        let marks: Vec<&str> = (0..3)
+            .map(|i| v["members"][i]["stageMark"].as_str().unwrap())
+            .collect();
+        assert_eq!(marks, ["partyHat", "ring", "ring"]);
+        let plain = serde_json::to_value(room_view(&s, ids[1], &LooksTable::new())).unwrap();
+        assert_eq!(plain["members"][0]["stageMark"], "ring");
+    }
 
     #[test]
     fn the_view_has_the_documented_shape() {
@@ -1000,7 +1040,12 @@ mod tests {
         bytes[0] = 9;
         bytes[11] = 109;
         let worn = Look::strict(&bytes).unwrap();
-        let plain = Looks::new(Temperament::default(), Tint::default(), Laser::default());
+        let plain = Looks::new(
+            StageMark::default(),
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
         let table = LooksTable::from([(wears, plain.clone().with_alien(&worn)), (no_alien, plain)]);
         let v = room_view(&s, wears, &table);
         let look = |i: MemberIdx| v.members.iter().find(|m| m.idx == i.0).unwrap().look;

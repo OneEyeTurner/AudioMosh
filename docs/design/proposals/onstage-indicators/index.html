@@ -1,0 +1,1013 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>On-stage indicators for aliens</title>
+<!--
+  A hand-written prototype for the owner to choose from (PR #157). One file, no framework and no
+  outside requests: every alien, saucer, mark and cover is drawn here in SVG and CSS. The aliens
+  use avatar.ts's choices and Avatar.svelte's shapes, and the saucers Saucer.svelte's, both as
+  #153's review page copies them. The song is a made-up loop of stage levels in #153's shape;
+  "Hear it" plays a kick on the beat through Web Audio. Every member, song and artist is made up.
+
+  Query parameters, for screenshots: n (members), stage (a name or "nobody"), mark (your pick),
+  theme (dark, light), reduce (1), music (0), bpm, at (a frozen song position in beats).
+-->
+<style>
+  /* The app's tokens (app/src/app.css), dark first. `.ground-*` pins a theme to one cell. */
+  :root, .ground-dark {
+    --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #242a36;
+    --text: #e8eaf0; --muted: #8b93a7; --accent: #8b5cf6; --accent-strong: #7c3aed; --accent-text: #a78bfa;
+    --cyan: #22d3ee; --green: #22c55e; --green-text: #4ade80; --amber-text: #fbbf24; --red: #ef4444;
+    --live: linear-gradient(135deg, #8b5cf6, #22d3ee); --live-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(34, 211, 238, 0.12));
+    --focus: #a78bfa; --shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+    /* The marks' own colors. */
+    --sig: #22d3ee; --dust: #fde68a; --beam: #fde047; --ground: var(--surface);
+    color-scheme: dark;
+  }
+  :root[data-theme="light"], .ground-light {
+    --bg: #f4f5f9; --surface: #ffffff; --surface-2: #eef0f6; --border: #d8dce6;
+    --text: #12151c; --muted: #586178; --accent: #7c3aed; --accent-strong: #6d28d9; --accent-text: #6d28d9;
+    --cyan: #0891b2; --green: #16a34a; --green-text: #15753a; --amber-text: #92400e; --red: #dc2626;
+    --live: linear-gradient(135deg, #7c3aed, #0891b2); --live-soft: linear-gradient(135deg, rgba(124, 58, 237, 0.1), rgba(8, 145, 178, 0.08));
+    --focus: #6d28d9; --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
+    --sig: #0891b2; --dust: #d97706; --beam: #facc15; --ground: var(--surface);
+    color-scheme: light;
+  }
+  :root {
+    --radius: 14px; --radius-sm: 10px;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+    /* The beat, written by the loop (or the still pose under reduced motion). */
+    --k: 0; --e: 0; --l0: 0; --l1: 0; --l2: 0; --mc: 0.77; --ms: -0.64; --mf: 1;
+    --f0: 1; --f1: 1; --f2: 1; --c0: 1; --c1: 1; --c2: 1; --c3: 1; --c4: 1; --sp: 0; --sw: 0; --wave: -10;
+    --b0: .1; --b1: .1; --b2: .1; --b3: .1; --b4: .1; --b5: .1; --b6: .1;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  button, input, select { font: inherit; color: inherit; }
+  a { color: var(--accent-text); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  code { font: 12.5px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--surface-2); padding: 1px 4px; border-radius: 5px; }
+
+  /* ---------- The test bar: not part of the proposal ---------- */
+  .proto { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px;
+    background: #1b1530; color: #e8eaf0; border-bottom: 1px solid #3b2f63; }
+  .proto b.tb { font-weight: 650; font-size: 13px; margin-right: 4px; }
+  .proto label, .proto .grp { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #c7cbe0; }
+  .proto select, .proto input[type="range"] { accent-color: #8b5cf6; }
+  .proto select { background: #12151c; border: 1px solid #3b2f63; border-radius: 8px; padding: 2px 6px; color: #e8eaf0; }
+  .proto .chip { padding: 3px 10px; border: 1px solid #3b2f63; border-radius: 999px; background: #12151c; color: #e8eaf0; cursor: pointer; font-size: 12.5px; }
+  .proto .chip[aria-pressed="true"] { background: #8b5cf6; border-color: #8b5cf6; color: #fff; }
+  .proto output { min-width: 5.5em; font-variant-numeric: tabular-nums; color: #e8eaf0; }
+  .proto .jump { margin-left: auto; display: flex; gap: 10px; font-size: 12.5px; }
+  .proto .jump a { color: #c4b5fd; }
+
+  /* ---------- Page ---------- */
+  main { max-width: 1180px; margin: 0 auto; padding: 18px 20px 80px; }
+  h1 { font-size: 24px; margin: 8px 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 19px; margin: 40px 0 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+  h3 { font-size: 15px; margin: 18px 0 6px; }
+  p, li { max-width: 78ch; }
+  .lede { color: var(--muted); font-size: 15px; }
+  .muted { color: var(--muted); }
+  .kicker { color: var(--accent-text); font-weight: 600; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+
+  /* ---------- Avatar with its mark: the mark never moves the layout ---------- */
+  .av { position: relative; display: inline-block; flex: none; width: var(--s); height: var(--s); vertical-align: middle; }
+  .av > svg { position: relative; display: block; }
+  .av > svg.mk { position: absolute; left: calc(var(--s) * -0.6); top: calc(var(--s) * -0.6); width: calc(var(--s) * 2.2); height: calc(var(--s) * 2.2);
+    overflow: visible; pointer-events: none; }
+  .mk .acc { stroke: var(--accent); }
+  .mk .cut { fill: var(--ground); stroke: var(--ground); stroke-linejoin: round; }
+  .mk .fb { transform-box: fill-box; transform-origin: center; }
+  .mk .eqb { transform-box: fill-box; transform-origin: 50% 100%; transform: scaleY(calc(0.22 + var(--v) * 0.78)); }
+  .mk .rip { transform: scale(calc(1 + (1 - var(--k)) * 0.24)); opacity: calc(var(--k) * 0.9); }
+  .mk .neb { transform: scale(calc(0.86 + var(--e) * 0.34)); opacity: calc(0.42 + var(--e) * 0.5); }
+  .mk .neb-turn { animation: turn 22s linear infinite; }
+  .mk .pom { transform: translateY(calc(var(--k) * -7px)); }
+  .mk .tipl { transform-box: fill-box; transform-origin: 100% 40%; transform: rotate(calc(var(--sw) * 16deg)); }
+  .mk .tipr { transform-box: fill-box; transform-origin: 0% 40%; transform: rotate(calc(var(--sw) * -16deg)); }
+  .mk .stick { transform-box: fill-box; transform-origin: 50% 100%; transform: rotate(calc(var(--wave) * 1deg)); }
+  .mk .ufo { transform: translateY(calc(var(--k) * -4px)); }
+  .mk .beamlight { opacity: calc(0.3 + var(--k) * 0.35); }
+  .mk .sd { animation: rise var(--dur) linear infinite; animation-delay: var(--del); }
+  .mk .burst, .mk .conf { opacity: 0; }
+  :root[data-drop] .mk .burst { animation: burst 1.2s ease-out; }
+  :root[data-drop] .mk .conf { animation: conf 1.2s ease-out; }
+  .mk .shades { animation: land 0.75s steps(6, end) both; }
+  .mk .glint { animation: glint 4s ease-in-out infinite; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  @keyframes rise { 0% { transform: translateY(0) scale(0.6); opacity: 0; } 20% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(-58px) scale(1); opacity: 0; } }
+  @keyframes burst { 0% { opacity: 1; transform: scale(0.6); } 100% { opacity: 0; transform: scale(1.5); } }
+  @keyframes conf { 0% { opacity: 1; transform: translate(0, 0) rotate(0); } 100% { opacity: 0; transform: translate(var(--cx), var(--cy)) rotate(200deg); } }
+  @keyframes land { from { transform: translateY(-42px); } to { transform: translateY(0); } }
+  @keyframes glint { 0%, 70% { transform: translateX(-30px); } 100% { transform: translateX(80px); } }
+  /* Reduced motion: no animation anywhere; each mark shows its still pose from the still values. */
+  :root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after { animation: none !important; transition: none !important; }
+  :root[data-motion="reduce"] .mk .rip, :root[data-silent] .mk .rip { opacity: 0.5; transform: scale(1.14); }
+  :root[data-motion="reduce"] .mk .sd, :root[data-silent] .mk .sd { opacity: 1; transform: translateY(calc(var(--still) * -1px)); }
+  :root[data-motion="reduce"] .mk .glint, :root[data-silent] .mk .glint { display: none; }
+  /* A silent or paused stage: every mark holds its still pose. */
+  :root[data-silent] .mk * { animation: none !important; }
+
+  /* ---------- The room, simplified from #153 and #154 ---------- */
+  .room { position: relative; border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
+    background: radial-gradient(70% 80% at 5% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%), var(--bg); }
+  .hdr { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .logo { font-weight: 750; font-size: 16px; }
+  .logo b { color: var(--accent-text); }
+  .modechip { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 12.5px; color: var(--muted); }
+  .sky { --ground: var(--bg); position: relative; height: 168px; border-bottom: 1px dashed var(--border); }
+  .sky .lbl { position: absolute; left: 12px; top: 8px; font-size: 11.5px; color: var(--muted); }
+  .craft { position: absolute; top: 34px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .craft .bob { animation: bob 3.2s ease-in-out infinite; animation-delay: var(--del); }
+  .craft svg { display: block; }
+  svg.ship { overflow: visible; }
+  .craft .tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 85%, transparent); border: 1px solid var(--border); white-space: nowrap; }
+  .craft.away { opacity: 0.45; filter: grayscale(1); }
+  @keyframes bob { 50% { transform: translateY(-6px); } }
+  .body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 14px; padding: 14px; align-items: start; }
+  @media (max-width: 900px) { .body { grid-template-columns: 1fr; } }
+  .card { --ground: var(--surface); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; min-width: 0; }
+  .card-title { margin: 0; font-size: 13px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .stagecard .top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .turnline { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); background: var(--surface-2); white-space: nowrap; }
+  .chip-stage { background: var(--accent-strong); border-color: transparent; color: #fff; font-weight: 600; }
+  .chip-next { color: var(--accent-text); }
+  .chip-live { color: var(--green-text); }
+  .chip-old { color: var(--amber-text); }
+  .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .eqi { display: inline-flex; gap: 2px; align-items: flex-end; height: 10px; }
+  .eqi i { width: 2px; height: 10px; background: #fff; border-radius: 1px; transform-origin: bottom; }
+  .eqi i:nth-child(1) { transform: scaleY(calc(.3 + var(--l0) * .7)); }
+  .eqi i:nth-child(2) { transform: scaleY(calc(.3 + var(--l1) * .7)); }
+  .eqi i:nth-child(3) { transform: scaleY(calc(.3 + var(--l2) * .7)); }
+  .stagecard .row { display: flex; gap: 14px; margin-top: 14px; align-items: center; }
+  .stagecard .art { flex: none; width: 88px; height: 88px; border-radius: 12px; overflow: hidden; }
+  .stagecard .art svg { display: block; }
+  .swho { min-width: 0; flex: 1; }
+  .stitle { margin: 0; font-size: 17px; font-weight: 650; }
+  .stitle.idle { color: var(--muted); font-weight: 500; }
+  .sowner { margin: 3px 0 0; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+  .sprog { height: 4px; border-radius: 2px; background: var(--surface-2); margin-top: 10px; overflow: hidden; }
+  .sprog i { display: block; height: 100%; width: 38%; background: var(--live); }
+  .stime { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .bars { flex: none; display: flex; gap: 3px; align-items: flex-end; height: 34px; }
+  .bars i { width: 5px; height: 34px; border-radius: 2px; background: linear-gradient(to top, var(--accent), var(--cyan)); transform-origin: bottom; }
+  .bars.idle i { background: var(--border); transform: scaleY(0.12) !important; }
+  .src > :last-child { justify-self: end; }
+  .rows { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .src { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.3fr) 118px; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 10px; }
+  .src.on-stage { background: var(--live-soft); }
+  .src.dim { opacity: 0.6; }
+  .c-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .lines { display: flex; flex-direction: column; min-width: 0; }
+  .name { font-weight: 600; }
+  .via, .sub { font-size: 12px; color: var(--muted); }
+  .c-song { display: flex; gap: 8px; align-items: center; min-width: 0; }
+  .c-song .cov { flex: none; width: 36px; height: 36px; border-radius: 7px; overflow: hidden; }
+  .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .crown { color: var(--amber-text); font-size: 11px; margin-left: 4px; }
+  .where { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0 0; }
+  .where div { font-size: 12.5px; color: var(--muted); border-left: 3px solid var(--border); padding-left: 10px; }
+  .where b { color: var(--text); }
+
+  /* ---------- The picker, inside a Settings mock ---------- */
+  .dlg { display: grid; grid-template-columns: 170px minmax(0, 1fr); border: 1px solid var(--border); border-radius: 16px; background: var(--surface); overflow: hidden; box-shadow: var(--shadow); }
+  @media (max-width: 760px) { .dlg { grid-template-columns: 1fr; } .tabs { flex-direction: row !important; overflow-x: auto; } }
+  .tabs { display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; border-right: 1px solid var(--border); background: var(--bg); }
+  .tabs span { padding: 7px 10px; border-radius: 8px; color: var(--muted); font-size: 13.5px; }
+  .tabs span.on { background: var(--surface-2); color: var(--text); font-weight: 600; }
+  .pane { --ground: var(--surface); padding: 16px 20px 20px; min-width: 0; }
+  .pane h3 { margin-top: 4px; }
+  .maker { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted); font-size: 13px; }
+  .help { color: var(--muted); font-size: 13px; margin: 4px 0 10px; }
+  .pk-top { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); --ground: var(--surface-2); margin-bottom: 8px; }
+  .pk-top .big { padding: 20px 26px; }
+  .pk-top .seen { display: flex; gap: 22px; align-items: flex-end; flex-wrap: wrap; }
+  .pk-top figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+  .pk-top .now { font-weight: 650; font-size: 15px; }
+  .pk-top .nowline { color: var(--muted); font-size: 13px; max-width: 34ch; }
+  .pk-group { margin: 18px 0 2px; font-size: 13px; font-weight: 650; display: flex; gap: 8px; align-items: baseline; }
+  .pk-group small { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+  .pk-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 10px; margin-top: 8px; }
+  .pk { --ground: var(--surface-2); position: relative; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px 12px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--surface-2); cursor: pointer; }
+  .pk:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .pk:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .pk:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .pk input { position: absolute; opacity: 0; pointer-events: none; }
+  .pk-prev { display: grid; place-items: center; height: 118px; }
+  .pk-name { font-weight: 650; display: flex; gap: 6px; align-items: center; }
+  .pk-name .def { font-size: 11px; font-weight: 500; color: var(--muted); }
+  .pk-line { font-size: 12.5px; color: var(--muted); }
+  .pk-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+  .tag { font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .tag.beat { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+  .tag.energy { color: var(--sig); }
+  .pk-check { position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 50%; background: var(--accent-strong); color: #fff; display: none; place-items: center; font-size: 12px; font-weight: 700; }
+  .pk:has(input:checked) .pk-check { display: grid; }
+  .saved { min-height: 1.4em; font-size: 12.5px; color: var(--green-text); margin: 12px 0 0; }
+
+  /* ---------- Every option at every size ---------- */
+  .matrix-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+  table.matrix { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  .matrix th, .matrix td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+  .matrix thead th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+  .matrix td.cell { text-align: center; min-width: 54px; height: 62px; }
+  .matrix td.cell.ground-dark, .matrix td.cell.ground-light { --ground: var(--surface); background: var(--surface); }
+  .matrix td.cell.sky-cell { --ground: var(--bg); background: var(--bg); min-width: 128px; padding: 22px 16px; }
+  .matrix .nm { font-weight: 650; white-space: nowrap; }
+  .matrix .grp { color: var(--muted); font-size: 11.5px; }
+  .pass { color: var(--green-text); } .fail { color: var(--red); }
+  .ct { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  /* ---------- Spec and questions ---------- */
+  .spec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
+  @media (max-width: 900px) { .spec { grid-template-columns: 1fr; } }
+  .spec section h3 { margin-top: 14px; }
+  .spec p, .spec li { font-size: 13.5px; }
+  pre { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  table.layout { border-collapse: collapse; font-size: 12.5px; margin: 6px 0 10px; }
+  table.layout th, table.layout td { border-bottom: 1px solid var(--border); padding: 4px 14px 4px 0; text-align: left; }
+  ol.qs { padding-left: 22px; }
+  ol.qs li { margin: 10px 0; }
+  ol.qs .pick { display: block; color: var(--accent-text); margin-top: 2px; }
+</style>
+</head>
+<body>
+
+<div class="proto" role="region" aria-label="Test bar">
+  <b class="tb">Test bar</b>
+  <label>Members <select id="n">
+    <option>2</option><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option>
+  </select></label>
+  <label>On stage <select id="stage"></select></label>
+  <button class="chip" id="music" aria-pressed="true">Music on</button>
+  <label>Tempo <input type="range" id="bpm" min="70" max="170" step="1" value="122" aria-describedby="bpmv"><output id="bpmv">122 BPM</output></label>
+  <button class="chip" id="hear" aria-pressed="false">Hear it</button>
+  <span class="grp" role="group" aria-label="Theme">
+    <button class="chip" id="dark" aria-pressed="true">Dark</button><button class="chip" id="light" aria-pressed="false">Light</button>
+  </span>
+  <label><input type="checkbox" id="reduce"> Reduced motion</label>
+  <nav class="jump" aria-label="On this page"><a href="#room-h">Room</a><a href="#picker-h">Picker</a><a href="#sizes-h">Sizes</a><a href="#build-h">Wire</a><a href="#q-h">Decisions</a></nav>
+</div>
+
+<main>
+  <p class="kicker">Design record · PR #157 · built on audiomosh/23</p>
+  <h1>“I’m on stage”: a mark for every alien</h1>
+  <p class="lede">While a member is on stage, everyone in the room sees a mark on that member’s alien: in Ready to play, on the stage card’s turn line and owner line, and on the member’s saucer in the sky. Each member picks their own from 15 options in four groups. Some hold still, some move, and some follow the beat or the song’s energy. The mark is one small choice in the member’s profile, so nothing but a number travels.</p>
+  <p class="muted">Try it: pick a mark in the Settings mock below, then change who is on stage, the tempo, the theme and reduced motion in the test bar. Ada is you. Bo, Cy, Dee, Fen, Gus and Hana have picked their own. Eli runs AudioMosh 0.4.0 and shows the default.</p>
+
+  <h2 id="room-h">Where it shows</h2>
+  <p>The mark draws around or on the alien and never moves the layout: it sits in a layer of its own, up to 60% of the alien’s size beyond its edge. A mark that needs the head (a hat, shades, a mustache) finds it in the saucer’s dome too.</p>
+  <div class="room" id="room" aria-label="A room in round robin, simplified"></div>
+  <div class="where" aria-hidden="true">
+    <div><b>The sky</b>: #153’s saucer, 96 px wide with a 46 px alien up to 6 members, 82 px from 7.</div>
+    <div><b>The stage card</b>: the turn line’s 22 px alien (#154) and the owner line’s 16 px alien.</div>
+    <div><b>Ready to play</b>: the 26 px alien of the member’s row (#147, #154).</div>
+  </div>
+
+  <h2 id="picker-h">The picker: Settings, Profile, Your alien</h2>
+  <p>A new group, <b>When you’re on stage</b>, sits under the alien maker (and under #153’s “Your saucer” once that lands). Each card is a radio button with a live preview of your own alien. The top of the group shows your pick at three sizes the way friends see it. A change saves at once, like the maker’s, and the room hears it within 2 s.</p>
+  <div class="dlg" id="dlg">
+    <div class="tabs" aria-hidden="true"><span class="on">Profile</span><span>Audio</span><span>Rooms</span><span>Library</span><span>Appearance</span><span>Discord</span><span>About</span></div>
+    <div class="pane" id="pane"></div>
+  </div>
+
+  <h2 id="sizes-h">Every option at every size</h2>
+  <p>Each mark at 16, 20 and 24 px on a card in both themes, and on a saucer over the page. The four practical marks must read at 16 to 24 px and reach 3:1 against the ground in both themes. The page works the contrast out from the app’s tokens. The other groups are decoration, and their numbers are left out on purpose: the “On stage” chip and the turn line already say who is on stage in words.</p>
+  <div class="matrix-wrap"><table class="matrix" id="matrix"></table></div>
+
+  <h2 id="build-h">How it works</h2>
+  <div class="spec">
+    <section>
+      <h3>Who shows a mark</h3>
+      <p>The member whose stream <code>RoomState::stage</code> names (<code>StreamKey::member</code>). That works in every mode with no new room state: Open, Elected, Round robin and Queue. In Multi (#151) every member on stage shows their own. A paused or silent stage keeps the mark and holds it at its still pose, the one reduced motion shows, with the Mini EQ’s bars at rest as the stage bars are. The test bar’s Music off is that stage.</p>
+      <h3>The beat</h3>
+      <p>Beat and energy marks key off #153’s <code>Groove</code> (<code>groove.ts</code>), which <code>beat.svelte.ts</code> feeds the seven bands of each <code>stage://levels</code> frame that <code>stageLevels</code> takes, the frames the stage visuals read, with its own time step. It counts a kick when the bass rises well past its mean rise and measures the beat from the gaps between kicks. This page normalizes the energy as <code>(energy − 0.06) / 0.2</code>, which puts #153’s loop at about 0.3 in its quiet bars and 0.8 in its loud ones. Nothing about the beat travels: every app hears the same stage, so marks pulse together within the playout gap, about 0.25 s, as #153’s dances do. Moon orbits once a bar. The drop (<code>Groove</code>’s <code>drop</code>) makes Stardust burst and the Party hat throw confetti.</p>
+      <h3>Reduced motion</h3>
+      <p>Every mark has a still pose and runs no loop. The still poses use fixed beat values (a moon parked at the upper right, the EQ at a calm 55, 90 and 40%, all five stars lit, three sparkles). Under full motion the page runs one animation frame loop only while music plays and the window is visible. It writes about 25 numbers on the root per frame, and the marks move by transform and opacity only, with no filters.</p>
+      <h3>Accessibility</h3>
+      <p>The mark is hidden from screen readers. Who is on stage stays in words: the “On stage” chip in Ready to play and “Ada’s turn” on the stage card. The picker is one radio group: Tab reaches the checked card, the arrow keys move and pick, and each card’s name is the mark’s name with its line as the description. One polite announcement per change: “Saved: Party hat.”</p>
+    </section>
+    <section>
+      <h3>The wire</h3>
+      <p><code>mosh_core::mark::StageMark</code> is one enum of 15 unit variants, <code>Ring</code> by default. It travels as byte 0 of #160’s shared <code>mosh_core::looks::Looks</code>, a member’s looks of at most 64 bytes, in the two messages that came with <code>audiomosh/23</code>. No text, color, image, path or URL ever travels with it.</p>
+<pre>GuestMsg::Looks(Looks)                  // after every Welcome and on each change
+HostMsg::Looks(Vec&lt;(MemberIdx, Looks)&gt;)  // the host's table, at most 16</pre>
+      <p><b>One message for four PRs.</b> The saucer and the other looks share <code>Looks</code> instead of a message each. Each part has fixed positions:</p>
+      <table class="layout">
+        <thead><tr><th scope="col">Bytes</th><th scope="col">Part</th><th scope="col">Added by</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td>the stage mark</td><td>#157</td></tr>
+          <tr><td>1-5</td><td>the saucer</td><td>#153</td></tr>
+          <tr><td>6-24</td><td>the alien’s extras</td><td>#158</td></tr>
+          <tr><td>25-37</td><td>the saucer’s extras</td><td>#158</td></tr>
+          <tr><td>38-42</td><td>the temperament</td><td>#160</td></tr>
+          <tr><td>43-44</td><td>the bubble tint</td><td>#160</td></tr>
+        </tbody>
+      </table>
+      <p><b>Byte 0.</b> A missing byte 0, 255 (<code>looks::UNSET</code>, no choice), or a byte of 15 or more reads as <code>Ring</code>, so a member on an older build, one who never picked, and a newer friend’s new mark all show the Spotlight ring, and an unknown mark never ends a session. The app writes the saved mark there in every <code>Looks</code> it sends; <code>mosh</code> writes the one <code>--mark</code> names, the ring by default.</p>
+      <p><b>Parsed at the boundary.</b> A <code>Looks</code> over 64 bytes fails the frame, the only refusal. A reader takes a missing byte, 255, or a byte past a part’s options as that part’s default, and ignores the bytes past the parts it knows; a sender writes 255 for each part it does not know.</p>
+      <p><b>Relayed unchanged.</b> The host stamps the sender’s index from the connection, never from the message, keeps each member’s bytes exactly as they came, paced like the avatar (a burst of 4, then one per 2 s), and drops them when the member leaves. It sends the whole table to every member on each change and to a member after its <code>Welcome</code>. A member sends its own after every <code>Welcome</code>, so a host that takes over after fail-over hears every mark again.</p>
+      <p><b>An older friend</b> joins on <code>/22</code>, <code>/21</code> or 0.4.0’s <code>/20</code>, stays in the room, and never hears these messages. Everyone on a new build sees the ring around them while they are on stage. Their own app shows no marks.</p>
+      <h3>The file</h3>
+      <p><code>settings.json</code> gains two top-level fields, beside <code>avatar</code> because <code>avatar</code> refuses unknown keys. <code>stageMark</code> is the member’s mark by its camelCase name (<code>"partyHat"</code>), <code>"ring"</code> by default. <code>othersMarks</code> is Appearance’s <b>On-stage marks</b>: <code>"theirs"</code> (each member’s pick, the default) or <code>"ring"</code> (just the ring for everyone but you). A missing or unknown value takes its default, and the avatar and the rest of the file still load. 0.4.0 reads the file field by field and ignores both, so <code>downgrade/check.sh</code> stays green. The list of 15 is fixed now that it ships: a mark added later is a variant an older build reads, which the Persisted files rule forbids, so it would need a field of its own.</p>
+      <h3>What the build touches</h3>
+      <p><code>crates/mosh-core</code> (<code>mark.rs</code>, and byte 0 in #160’s <code>looks.rs</code>), <code>crates/mosh-cli</code> (<code>--mark</code>, and a <code>marks:</code> line naming each member’s mark), <code>app/src-tauri/src</code> (<code>settings.rs</code> and its fixture, <code>view.rs</code>, the looks the app sends), and in <code>app/src/lib</code> a pure <code>marks.ts</code> (the list, labels, groups and still poses, with a test that reads the order from <code>mark.rs</code>), <code>markArt.ts</code> (the drawings), <code>groove.ts</code> and <code>beat.svelte.ts</code> (the beat, from the levels the stage bars share), <code>StageMark.svelte</code> (wraps <code>Avatar.svelte</code>, takes the mark and the alien’s size in pixels), <code>MarkPicker.svelte</code> in Profile, the Appearance choice, and the three places above. Then <code>ARCHITECTURE.md</code> (Avatars, Looks, Settings) and verify’s journey N, which checks that another member sees the app’s pick and that a 0.4.0 guest wears the ring.</p>
+    </section>
+  </div>
+
+  <h2 id="q-h">Decisions</h2>
+  <p>The owner settled these questions before the build.</p>
+  <ol class="qs">
+    <li>Which marks ship?<span class="pick">All 15.</span></li>
+    <li>What shows for a member who never picked: a new install, a 0.4.0 friend, the <code>mosh</code> CLI?<span class="pick">The Spotlight ring, the default.</span></li>
+    <li>Where does the picker live?<span class="pick">Settings › Profile, under the alien maker.</span></li>
+    <li>May a member tone down everyone else’s marks, for a quieter room?<span class="pick">Yes, one local choice in Appearance: “On-stage marks: each member’s pick / just the ring”.</span></li>
+    <li>Should the beat marks follow the beat each app hears, rather than a shared clock?<span class="pick">Yes, the beat each app hears. Nothing about the beat travels.</span></li>
+    <li>Two messages of its own, or one message shared with #153’s saucer?<span class="pick">One shared <code>Looks</code> message, #160’s, with the mark in byte 0 (see The wire).</span></li>
+    <li>An unknown mark from a newer friend: show the default, or refuse the frame as the avatar does?<span class="pick">Show the default, the ring.</span></li>
+    <li>During one of #153’s showpiece moves, does the saucer keep its mark?<span class="pick">Body marks (rings, auras, moon, beam, badges) hide while the move plays. Head marks (hat, shades, mustache) stay.</span></li>
+    <li>On the 16 px owner line a decorative mark is only a hint (see the sizes table). Should it fall back to the ring there?<span class="pick">No. The member’s pick shows at 16 px too.</span></li>
+    <li>Does the member up next get a hint of their mark?<span class="pick">No. Only the stage shows a mark.</span></li>
+  </ol>
+</main>
+<div id="say" class="sr-only" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+/* ---------------------------------------------------------------------------------------------
+ * The alien: avatar.ts's choices and colors, and Avatar.svelte's shapes in its 100 x 100 box,
+ * as #153's review page copies them.
+ * ------------------------------------------------------------------------------------------- */
+const INK = "#1e1433";
+const SKIN = { lime: "#a3e635", mint: "#6ee7b7", aqua: "#5eead4", sky: "#7dd3fc", periwinkle: "#a5b4fc", lilac: "#c4b5fd",
+  orchid: "#e879f9", bubblegum: "#f9a8d4", coral: "#ff8a65", tangerine: "#fb923c", lemon: "#fde047", silver: "#cbd5e1" };
+const BACKDROP = { night: "#1e1b4b", nebula: "#4c1d95", deep: "#0c4a6e", forest: "#14532d", plum: "#701a75",
+  cream: "#fef3c7", dawn: "#fed7aa", rose: "#fecdd3", ice: "#e0f2fe", sand: "#f1e4c3" };
+const ALIEN_OPTIONS = { head: ["round", "egg", "bean", "bulb", "blob", "square"], eyes: ["one", "two", "three", "four"],
+  skin: Object.keys(SKIN), backdrop: Object.keys(BACKDROP), extra: ["plain", "spots", "freckles", "horn", "blush"] };
+const HEADS = {
+  round: "M50 24 A32 32 0 1 1 49.99 24 Z",
+  egg: "M50 22 C70 22 80 48 80 62 C80 80 66 90 50 90 C34 90 20 80 20 62 C20 48 30 22 50 22 Z",
+  bean: "M50 34 C74 30 88 44 86 62 C84 80 68 88 50 86 C32 88 16 80 14 62 C12 44 26 30 50 34 Z",
+  bulb: "M50 18 C76 18 88 34 86 50 C84 62 72 66 68 74 C64 84 58 90 50 90 C42 90 36 84 32 74 C28 66 16 62 14 50 C12 34 24 18 50 18 Z",
+  blob: "M50 24 C62 20 76 28 80 40 C86 50 84 60 82 68 C80 80 70 90 56 88 C48 92 36 90 28 84 C18 76 14 64 18 54 C16 42 24 30 34 28 C40 24 44 26 50 24 Z",
+  square: "M30 26 H70 Q82 26 82 38 V76 Q82 88 70 88 H30 Q18 88 18 76 V38 Q18 26 30 26 Z",
+};
+/** Where each head's top sits in the 100 box, for marks that sit on the head. */
+const HEAD_TOP = { round: 18, egg: 22, bean: 31, bulb: 18, blob: 23, square: 26 };
+const EYE_SPOTS = {
+  one: [{ x: 50, y: 50, r: 13 }],
+  two: [{ x: 38, y: 50, r: 9.5 }, { x: 62, y: 50, r: 9.5 }],
+  three: [{ x: 32, y: 53, r: 7.5 }, { x: 50, y: 45, r: 8 }, { x: 68, y: 53, r: 7.5 }],
+  four: [{ x: 28, y: 54, r: 6 }, { x: 42, y: 47, r: 6.5 }, { x: 58, y: 47, r: 6.5 }, { x: 72, y: 54, r: 6 }],
+};
+let uidCount = 0;
+const uid = () => `u${++uidCount}`;
+const f1 = (v) => (Math.round(v * 10) / 10).toString();
+
+function star(cx, cy, r, inner = 0.45) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 ? r * inner : r, t = (Math.PI / 5) * i - Math.PI / 2;
+    pts.push(`${(cx + rr * Math.cos(t)).toFixed(2)},${(cy + rr * Math.sin(t)).toFixed(2)}`);
+  }
+  return pts.join(" ");
+}
+function spiral(cx, cy, r) {
+  const pts = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = (i / 40) * Math.PI * 6, rr = (i / 40) * r;
+    pts.push(`${(cx + rr * Math.cos(t)).toFixed(2)} ${(cy + rr * Math.sin(t)).toFixed(2)}`);
+  }
+  return `M${pts.join(" L")}`;
+}
+
+/** The alien without its backdrop, as SVG markup in a 100 x 100 box. */
+function alienBody(a) {
+  const skin = SKIN[a.skin], head = HEADS[a.head], clip = uid();
+  const top = {
+    antennae: `<path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke-width="6"/><path d="M40 42 L30 11 M60 42 L70 11" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="30" cy="11" r="5.5"/><circle cx="70" cy="11" r="5.5"/>`,
+    antenna: `<path d="M50 42 L50 9" fill="none" stroke-width="6"/><path d="M50 42 L50 9" fill="none" stroke="${skin}" stroke-width="2.5"/><circle cx="50" cy="9" r="6"/>`,
+    pointyEars: `<path d="M32 58 L3 24 L42 38 Z M68 58 L97 24 L58 38 Z"/>`,
+    roundEars: `<circle cx="14" cy="46" r="12"/><circle cx="86" cy="46" r="12"/><circle cx="13" cy="46" r="5.5" fill="${INK}" fill-opacity="0.2" stroke="none"/><circle cx="87" cy="46" r="5.5" fill="${INK}" fill-opacity="0.2" stroke="none"/>`,
+    fins: `<path d="M34 44 Q35 14 50 2 Q65 14 66 44 Z"/><path d="M43 34 Q46 18 50 9 M57 34 Q54 18 50 9" fill="none" stroke-width="1.5"/>`,
+    bare: "",
+  }[a.top];
+  const extra = {
+    spots: `<g fill="${INK}" fill-opacity="0.16"><circle cx="27" cy="62" r="5"/><circle cx="74" cy="66" r="4"/><circle cx="62" cy="32" r="3.5"/><circle cx="36" cy="34" r="2.5"/><circle cx="58" cy="84" r="3"/></g>`,
+    freckles: `<g fill="${INK}" fill-opacity="0.55"><circle cx="27" cy="61" r="1.4"/><circle cx="31" cy="64" r="1.4"/><circle cx="24" cy="65" r="1.4"/><circle cx="73" cy="61" r="1.4"/><circle cx="69" cy="64" r="1.4"/><circle cx="76" cy="65" r="1.4"/></g>`,
+    blush: `<g fill="#f43f5e" fill-opacity="0.45"><ellipse cx="26" cy="64" rx="6.5" ry="3.5"/><ellipse cx="74" cy="64" rx="6.5" ry="3.5"/></g>`,
+  }[a.extra] ?? "";
+  const horn = a.extra === "horn"
+    ? `<path d="M43 41 Q47 24 50 10 Q53 24 57 41 Z" fill="#fff7ed" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round"/><path d="M45.5 33 L54.5 31 M47 25 L53 23.5" stroke="${INK}" stroke-width="1.5" stroke-linecap="round"/>`
+    : "";
+  const eyes = EYE_SPOTS[a.eyes].map((e) => {
+    if (a.look === "dot") return `<circle cx="${e.x}" cy="${e.y}" r="${e.r * 0.6}" fill="${INK}"/><circle cx="${e.x + e.r * 0.2}" cy="${e.y - e.r * 0.2}" r="${e.r * 0.18}" fill="#fff"/>`;
+    const white = `<circle cx="${e.x}" cy="${e.y}" r="${e.r}" fill="#fff" stroke="${INK}" stroke-width="2"/>`;
+    const inner = {
+      googly: `<circle cx="${e.x + e.r * 0.25}" cy="${e.y + e.r * 0.2}" r="${e.r * 0.5}" fill="${INK}"/><circle cx="${e.x + e.r * 0.38}" cy="${e.y + e.r * 0.05}" r="${e.r * 0.14}" fill="#fff"/>`,
+      sleepy: `<circle cx="${e.x}" cy="${e.y + e.r * 0.3}" r="${e.r * 0.45}" fill="${INK}"/><path d="M${e.x - e.r} ${e.y} A${e.r} ${e.r} 0 0 1 ${e.x + e.r} ${e.y} Z" fill="${skin}" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>`,
+      starry: `<polygon points="${star(e.x, e.y, e.r * 0.78)}" fill="#facc15" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round"/>`,
+      spiral: `<path d="${spiral(e.x, e.y, e.r * 0.8)}" fill="none" stroke="${INK}" stroke-width="1.6" stroke-linecap="round"/>`,
+    }[a.look];
+    return white + inner;
+  }).join("");
+  const mouth = {
+    smile: `<path d="M38 69 Q50 81 62 69" fill="none"/>`,
+    grin: `<path d="M34 67 Q50 87 66 67 Z" fill="#fff" stroke-width="2.5"/><path d="M43 69 L43.5 76 M50 69 L50 78.5 M57 69 L56.5 76" stroke-width="1.5"/>`,
+    ooh: `<ellipse cx="50" cy="73" rx="5" ry="6.5" fill="${INK}" stroke="none"/>`,
+    fangs: `<path d="M42 73.4 L44.5 80.5 L47 74.8 Z M58 73.4 L55.5 80.5 L53 74.8 Z" fill="#fff" stroke-width="1.5"/><path d="M36 70 Q50 80 64 70" fill="none"/>`,
+    tongue: `<path d="M37 67 Q50 85 63 67 Z" fill="${INK}" stroke-width="2.5"/><path d="M44 74.5 Q50 87 56 74.5 Q50 77 44 74.5 Z" fill="#fb7185" stroke="none"/>`,
+    zigzag: `<path d="M35 71 L41 66 L47 72 L53 66 L59 72 L65 66" fill="none" stroke-width="2.5"/>`,
+  }[a.mouth];
+  return `<defs><clipPath id="${clip}"><path d="${head}"/></clipPath></defs>
+    <g fill="${skin}" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">${top}</g>
+    <path d="${head}" fill="${skin}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>
+    <g clip-path="url(#${clip})">${extra}</g>${horn}<g>${eyes}</g>
+    <g stroke="${INK}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${mouth}</g>`;
+}
+
+/** The alien on its backdrop disc, as the member list and the stage card show it. */
+function alienDisc(a, size) {
+  const clip = uid();
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true"><defs><clipPath id="${clip}"><circle cx="50" cy="50" r="50"/></clipPath></defs>
+    <g clip-path="url(#${clip})"><circle cx="50" cy="50" r="50" fill="${BACKDROP[a.backdrop]}"/>${alienBody(a)}</g></svg>`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The saucer: #153's five choices and its drawing, without the showpiece props.
+ * ------------------------------------------------------------------------------------------- */
+const SAUCER = { hull: ["classic", "flat", "ringed", "pod"], paint: ["silver", "steel", "cobalt", "mint", "lilac", "peach", "cherry", "gold", "sea", "snow"],
+  lights: ["lemon", "cyan", "pink", "lime", "white", "rainbow"], dome: ["clear", "mint", "rose", "amber", "violet", "open"], trim: ["plain", "stripe", "checks", "flames", "stars"] };
+const PAINT = { silver: "#cbd5e1", steel: "#94a3b8", cobalt: "#60a5fa", mint: "#6ee7b7", lilac: "#c4b5fd", peach: "#fdba74", cherry: "#fb7185", gold: "#facc15", sea: "#2dd4bf", snow: "#f1f5f9" };
+const LIGHT = { lemon: "#fde047", cyan: "#67e8f9", pink: "#f9a8d4", lime: "#bef264", white: "#ffffff" };
+const RAINBOW = ["#f87171", "#fb923c", "#fde047", "#4ade80", "#60a5fa", "#c084fc"];
+const DOME = { clear: "#e0f2fe", mint: "#a7f3d0", rose: "#fecdd3", amber: "#fde68a", violet: "#ddd6fe" };
+const RIM = { classic: { cy: 70, rx: 54, ry: 11 }, flat: { cy: 71, rx: 58, ry: 8 }, ringed: { cy: 72, rx: 36, ry: 13 }, pod: { cy: 72, rx: 40, ry: 12 } };
+function fromAlien(a) {
+  const at = (f) => ALIEN_OPTIONS[f].indexOf(a[f]);
+  const pick = (all, i) => all[i % all.length];
+  return { hull: pick(SAUCER.hull, at("head")), paint: pick(SAUCER.paint, at("skin") + 3), lights: pick(SAUCER.lights, at("backdrop")),
+    dome: pick(SAUCER.dome.slice(0, 5), at("eyes")), trim: pick(SAUCER.trim, at("extra")) };
+}
+
+/** One alien in its saucer, in #153's 120 x 100 box, `width` px wide on screen, wearing `markId`. */
+function saucerSvg(a, s, seed, markId, width) {
+  const id = uid(), paint = PAINT[s.paint], skin = SKIN[a.skin], dome = s.dome === "open" ? null : DOME[s.dome];
+  const light = (i) => (s.lights === "rainbow" ? RAINBOW[i % RAINBOW.length] : LIGHT[s.lights]);
+  const glow = s.lights === "rainbow" ? "#c084fc" : LIGHT[s.lights];
+  const rim = RIM[s.hull], riderTop = dome ? 8 : 14;
+  const hull = {
+    classic: `<ellipse cx="60" cy="78" rx="30" ry="9" fill="${paint}" stroke-width="2.5"/><ellipse cx="60" cy="70" rx="54" ry="11" fill="${paint}" stroke-width="3"/>`,
+    flat: `<ellipse cx="60" cy="76" rx="18" ry="5" fill="${paint}" stroke-width="2.5"/><ellipse cx="60" cy="71" rx="58" ry="8" fill="${paint}" stroke-width="3"/><path d="M6 71 Q60 76 114 71" fill="none" stroke-width="1.5" stroke-opacity="0.5"/>`,
+    ringed: `<ellipse cx="60" cy="72" rx="36" ry="13" fill="${paint}" stroke-width="3"/>`,
+    pod: `<path d="M18 70 L6 82 L24 78 Z M102 70 L114 82 L96 78 Z" fill="${paint}" stroke-width="2.5"/><rect x="20" y="60" width="80" height="24" rx="12" fill="${paint}" stroke-width="3"/>`,
+  }[s.hull];
+  const trim = {
+    plain: "",
+    stripe: `<rect x="0" y="${rim.cy - 2.5}" width="120" height="5" fill="${INK}" fill-opacity="0.75"/>`,
+    checks: Array.from({ length: 14 }, (_, i) => `<rect x="${4 + i * 8}" y="${rim.cy + (i % 2 ? 0 : -4)}" width="4" height="4" fill="${INK}" fill-opacity="0.8"/>`).join(""),
+    flames: `<path d="M8 ${rim.cy + 4} q8 -12 14 -4 q4 -10 10 -2 q4 -8 10 0 q-10 10 -34 6 Z" fill="#f97316" stroke="${INK}" stroke-width="1.2"/>`,
+    stars: [[22, -3], [40, 3], [80, 3], [98, -3]].map(([x, y]) => `<circle cx="${x}" cy="${rim.cy + y}" r="2" fill="#fff" stroke="${INK}" stroke-width="0.8"/>`).join(""),
+  }[s.trim];
+  const ring = (d) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="7"/><path d="${d}" fill="none" stroke="${paint}" stroke-width="3.5"/>`;
+  const arms = [44, 76].map((x, i) => `<g transform="translate(${x} 66) rotate(${i ? -20 : 20})">
+      <path d="M0 0 L0 19" stroke="${INK}" stroke-width="7.5" stroke-linecap="round"/><path d="M0 0 L0 19" stroke="${skin}" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="0" cy="21" r="4" fill="${skin}" stroke="${INK}" stroke-width="2"/></g>`).join("");
+  const lights = Array.from({ length: 7 }, (_, i) => {
+    const t = (Math.PI * (i + 1)) / 8;
+    const x = 60 - Math.cos(t) * rim.rx * 0.82, y = rim.cy + Math.sin(t) * rim.ry * 0.45;
+    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.8" fill="${light(i)}" stroke="${INK}" stroke-width="1"/>`;
+  }).join("");
+  // The mark: head marks in the rider's box (58 units from x 31), body marks in a 100 box over the whole saucer.
+  let back = "", front = "";
+  if (markId) {
+    const m = MARKS_BY_ID[markId], unit = width / 120;
+    const head = m.anchor === "head";
+    const box = head ? `translate(31 ${riderTop}) scale(0.58)` : "translate(10 2)";
+    const drawn = m.draw({ a, size: (head ? 58 : 100) * unit, saucer: !head, id: uid() });
+    back = drawn.back ? `<g transform="${box}">${drawn.back}</g>` : "";
+    front = drawn.front ? `<g transform="${box}">${drawn.front}</g>` : "";
+  }
+  return `<svg class="ship" width="${width}" height="${width * 100 / 120}" viewBox="0 0 120 100" aria-hidden="true">
+    <defs><radialGradient id="g${id}"><stop offset="0" stop-color="${glow}"/><stop offset="1" stop-color="${glow}" stop-opacity="0"/></radialGradient></defs>
+    <g class="mk">${back}</g>
+    <ellipse cx="60" cy="91" rx="38" ry="14" fill="url(#g${id})" opacity="0.35"/>
+    ${dome ? `<ellipse cx="60" cy="54" rx="31" ry="40" fill="${dome}" fill-opacity="0.22"/>` : ""}
+    ${s.hull === "ringed" ? `<ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke="${INK}" stroke-width="7"/><ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke="${paint}" stroke-width="3.5"/>` : ""}
+    <g transform="translate(31 ${riderTop}) scale(0.58)">${alienBody(a)}</g>${arms}
+    ${dome ? `<path d="M29 66 A31 40 0 0 1 91 66" fill="none" stroke="${INK}" stroke-width="2.5"/><path d="M40 34 A24 30 0 0 1 58 21" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="3" stroke-linecap="round"/>` : ""}
+    <g stroke="${INK}" stroke-linejoin="round">${hull}</g>
+    <g clip-path="url(#r${id})">${trim}</g><clipPath id="r${id}"><ellipse cx="60" cy="${rim.cy}" rx="${rim.rx}" ry="${rim.ry}"/></clipPath>
+    ${s.hull === "ringed" ? ring("M2 72 A58 10 0 0 0 118 72") : ""}
+    ${lights}
+    <g class="mk">${front}</g>
+  </svg>`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The marks. Each draws in the 100 x 100 box of the alien's disc (or, on a saucer, a 100 box over
+ * the whole saucer or the rider's head) and returns a back layer and a front layer. `c.size` is
+ * the box's size on screen in px, so `px(c, n)` keeps a line n px thick at any size. Everything
+ * that moves reads the beat values the loop writes on the root (see `beat()`).
+ * ------------------------------------------------------------------------------------------- */
+const px = (c, n) => (n * 100) / c.size;
+const small = (c) => c.size < 30;
+/** A ring around the disc, or an ellipse around the saucer. */
+const loop = (c, grow, attrs) => c.saucer
+  ? `<ellipse cx="50" cy="50" rx="${f1(60 + grow)}" ry="${f1(42 + grow)}" ${attrs}/>`
+  : `<circle cx="50" cy="50" r="${f1(50 + grow)}" ${attrs}/>`;
+const sparkle = (x, y, r) => `M${f1(x)} ${f1(y - r)} Q${f1(x)} ${f1(y)} ${f1(x + r)} ${f1(y)} Q${f1(x)} ${f1(y)} ${f1(x)} ${f1(y + r)} Q${f1(x)} ${f1(y)} ${f1(x - r)} ${f1(y)} Q${f1(x)} ${f1(y)} ${f1(x)} ${f1(y - r)} Z`;
+const cow = (stroke) => `<g stroke="${INK}" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-8 6 v6 M-3 6 v6 M3 6 v6 M8 6 v6" stroke-width="${stroke * 1.4}"/><ellipse rx="12" ry="7.5" fill="#fff"/>
+    <circle cx="-4" cy="-2" r="2.8" fill="${INK}" stroke="none"/><circle cx="5" cy="2.5" r="2.2" fill="${INK}" stroke="none"/>
+    <path d="M11 -9 l-2 -3.5 M16 -9 l1 -3.5"/><ellipse cx="14" cy="-4" rx="5.5" ry="4.5" fill="#fff"/><ellipse cx="17" cy="-2.6" rx="2.6" ry="2" fill="#fda4af" stroke="none"/></g>`;
+
+const MARKS = [
+  /* ---- Practical: clear at 16 to 24 px, 3:1 on both themes ---- */
+  { id: "ring", group: "practical", name: "Spotlight ring", line: "A clean ring in the accent color, a hair outside the alien.", tags: ["still"], anchor: "body",
+    draw(c) {
+      const w = Math.max(px(c, 2.5), 2.2), gap = px(c, 2);
+      return { back: loop(c, gap + w / 2, `fill="none" class="acc" stroke-width="${f1(w)}"`) };
+    } },
+  { id: "star", group: "practical", name: "Headliner star", line: "A gold star pinned to the top corner, outlined so it reads on light cards too.", tags: ["still"], anchor: "body",
+    draw(c) {
+      const r = Math.max(14, px(c, 5.5)), cx = c.saucer ? 92 : 85, cy = c.saucer ? 12 : 15, pts = star(cx, cy, r, 0.48);
+      return { front: `<polygon points="${pts}" class="cut" stroke-width="${f1(px(c, 3))}"/><polygon points="${pts}" fill="#facc15" stroke="${INK}" stroke-width="${f1(Math.max(px(c, 1.2), 1.6))}" stroke-linejoin="round"/>` };
+    } },
+  { id: "eq", group: "practical", name: "Mini EQ", line: "A small badge whose three bars follow the stage, like the On stage chip.", tags: ["energy"], anchor: "body",
+    draw(c) {
+      const H = Math.max(26, px(c, 10)), W = H * 1.3, x = (c.saucer ? 96 : 100) - W * 0.58, y = (c.saucer ? 74 : 100) - H * 0.6;
+      const bw = W * 0.14, gap = W * 0.1, x0 = x + (W - (3 * bw + 2 * gap)) / 2, top = y + H * 0.2, bh = H * 0.6;
+      const bars = [0, 1, 2].map((i) => `<rect class="eqb" style="--v: var(--l${i})" x="${f1(x0 + i * (bw + gap))}" y="${f1(top)}" width="${f1(bw)}" height="${f1(bh)}" rx="${f1(bw / 2)}" fill="#fff"/>`).join("");
+      return { front: `<rect x="${f1(x)}" y="${f1(y)}" width="${f1(W)}" height="${f1(H)}" rx="${f1(H / 2)}" class="cut" stroke-width="${f1(px(c, 3))}"/>
+        <rect x="${f1(x)}" y="${f1(y)}" width="${f1(W)}" height="${f1(H)}" rx="${f1(H / 2)}" fill="var(--accent)"/>${bars}` };
+    } },
+  { id: "pulse", group: "practical", name: "Beat ring", line: "The spotlight ring, thicker on every beat, with a ripple that leaves it.", tags: ["beat"], anchor: "body",
+    draw(c) {
+      const w = Math.max(px(c, 2.5), 2.2), gap = px(c, 2), g = gap + w / 2;
+      return { back: `<g class="fb rip">${loop(c, g, `fill="none" class="acc" stroke-width="${f1(Math.max(px(c, 1.5), 1.4))}"`)}</g>
+        ${loop(c, g, `fill="none" class="acc" style="stroke-width: calc(${f1(w)}px * (1 + var(--k) * 0.8))"`)}` };
+    } },
+
+  /* ---- Thematic: space, UFO and alien ---- */
+  { id: "beam", group: "thematic", name: "Beam me up", line: "A tiny saucer hovers overhead and beams down, brighter on every kick.", tags: ["beat"], anchor: "body",
+    draw(c) {
+      const k = small(c) ? 1.35 : 1, top = c.saucer ? -26 : -14, id = c.id;
+      const ufo = `<g class="ufo"><g transform="translate(50 ${top}) scale(${k})" stroke="${INK}" stroke-width="${f1(Math.max(px(c, 1) / k, 1.5))}">
+          <ellipse cx="0" cy="-5" rx="9" ry="8" fill="#e0f2fe" fill-opacity="0.9"/><ellipse cx="0" cy="1" rx="21" ry="5.5" fill="#cbd5e1"/>
+          <circle cx="-11" cy="2" r="1.8" fill="#fde047" stroke-width="0.6"/><circle cx="0" cy="3" r="1.8" fill="#fde047" stroke-width="0.6"/><circle cx="11" cy="2" r="1.8" fill="#fde047" stroke-width="0.6"/></g></g>`;
+      const y0 = top + 6 * k, y1 = c.saucer ? 98 : 104;
+      return {
+        back: `<g opacity="${c.saucer ? 0.55 : 1}"><defs><linearGradient id="b${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--beam)" stop-opacity="0.95"/><stop offset="1" stop-color="var(--beam)" stop-opacity="0"/></linearGradient></defs>
+          <polygon class="beamlight" points="${f1(50 - 9 * k)},${f1(y0)} ${f1(50 + 9 * k)},${f1(y0)} 98,${y1} 2,${y1}" fill="url(#b${id})"/></g>`,
+        front: `<polygon class="beamlight" points="${f1(50 - 9 * k)},${f1(y0)} ${f1(50 + 9 * k)},${f1(y0)} 98,${y1} 2,${y1}" fill="url(#b${id})" opacity="0.5" style="mix-blend-mode: screen"/>${ufo}`,
+      };
+    } },
+  { id: "moon", group: "thematic", name: "Little moon", line: "A moon circles the alien once a bar, in time with the song.", tags: ["beat"], anchor: "body",
+    draw(c) {
+      const r = Math.max(small(c) ? 13 : 11, px(c, 3.6)), rx = c.saucer ? 74 : 68, ry = c.saucer ? 18 : 20, sw = f1(Math.max(px(c, 1.1), 1.4));
+      const moon = (side) => `<g style="transform: translate(calc(var(--mc) * ${rx}px), calc(var(--ms) * ${ry}px)); opacity: ${side ? "var(--mf)" : "calc(1 - var(--mf))"}">
+          <circle cx="50" cy="50" r="${f1(r)}" fill="#e2e8f0" stroke="${INK}" stroke-width="${sw}"/>
+          ${small(c) ? "" : `<circle cx="${f1(50 - r * 0.3)}" cy="${f1(50 - r * 0.2)}" r="${f1(r * 0.22)}" fill="#94a3b8"/><circle cx="${f1(50 + r * 0.35)}" cy="${f1(50 + r * 0.3)}" r="${f1(r * 0.16)}" fill="#94a3b8"/>`}</g>`;
+      const path = small(c) ? "" : `<ellipse cx="50" cy="50" rx="${rx}" ry="${ry}" fill="none" stroke="var(--muted)" stroke-opacity="0.55" stroke-width="${f1(px(c, 1))}" stroke-dasharray="${f1(px(c, 2))} ${f1(px(c, 3))}"/>`;
+      return { back: `<g transform="rotate(-16 50 50)">${path}${moon(false)}</g>`, front: `<g transform="rotate(-16 50 50)">${moon(true)}</g>` };
+    } },
+  { id: "signal", group: "thematic", name: "Transmission", line: "Radio arcs rise off the head, one wave on every beat: broadcasting to the room.", tags: ["beat"], anchor: "head",
+    draw(c) {
+      const radii = small(c) ? [16, 32] : [13, 23, 33], w = f1(Math.max(px(c, small(c) ? 2.8 : 2.2), 2.6)), cy = 8;
+      const arcs = radii.map((r, i) => {
+        const a0 = (-150 * Math.PI) / 180, a1 = (-30 * Math.PI) / 180;
+        const d = `M${f1(50 + r * Math.cos(a0))} ${f1(cy + r * Math.sin(a0))} A${r} ${r} 0 0 1 ${f1(50 + r * Math.cos(a1))} ${f1(cy + r * Math.sin(a1))}`;
+        const v = small(c) ? `var(--f${i * 2})` : `var(--f${i})`;
+        return `<path d="${d}" fill="none" stroke="var(--sig)" stroke-width="${w}" stroke-linecap="round" style="opacity: calc(0.18 + ${v} * 0.82)"/>`;
+      }).join("");
+      return { front: `<circle cx="50" cy="${cy}" r="${f1(Math.max(4, px(c, 1.6)))}" fill="var(--sig)"/>${arcs}` };
+    } },
+  { id: "stars", group: "thematic", name: "Constellation", line: "Five stars arch over the alien and light up in turn, one per beat.", tags: ["beat"], anchor: "body",
+    draw(c) {
+      const angles = small(c) ? [-145, -90, -35] : [-160, -125, -90, -55, -20], R = c.saucer ? 60 : 62, cy = c.saucer ? 56 : 54;
+      const pts = angles.map((a) => [50 + R * Math.cos((a * Math.PI) / 180), cy + R * Math.sin((a * Math.PI) / 180)]);
+      const r = Math.max(small(c) ? 15 : 9, px(c, 2.6));
+      const lines = small(c) ? "" : `<path d="M${pts.map(([x, y]) => `${f1(x)} ${f1(y)}`).join(" L")}" fill="none" stroke="var(--dust)" stroke-opacity="0.55" stroke-width="${f1(px(c, 1))}"/>`;
+      const stars = pts.map(([x, y], i) => {
+        const v = small(c) ? `var(--c${[0, 2, 4][i]})` : `var(--c${i})`;
+        return `<polygon class="fb" points="${star(x, y, r, 0.45)}" fill="#fde047" stroke="${INK}" stroke-width="${f1(Math.max(px(c, 0.9), 1.2))}" stroke-linejoin="round" style="opacity: calc(0.35 + ${v} * 0.65); transform: scale(calc(0.78 + ${v} * 0.4))"/>`;
+      }).join("");
+      return { front: lines + stars };
+    } },
+
+  /* ---- Auras ---- */
+  { id: "nebula", group: "aura", name: "Nebula", line: "A soft cloud in the alien’s own skin color that swells as the song gets louder.", tags: ["energy"], anchor: "body",
+    draw(c) {
+      const id = c.id, skin = SKIN[c.a.skin];
+      const blob = (dx, dy, r, fill) => c.saucer
+        ? `<ellipse cx="${50 + dx}" cy="${50 + dy}" rx="${f1(r * 1.02)}" ry="${f1(r * 0.72)}" fill="${fill}"/>`
+        : `<circle cx="${50 + dx}" cy="${50 + dy}" r="${r}" fill="${fill}"/>`;
+      return { back: `<defs><radialGradient id="n${id}"><stop offset="0.45" stop-color="${skin}" stop-opacity="0.85"/><stop offset="1" stop-color="${skin}" stop-opacity="0"/></radialGradient>
+          <radialGradient id="m${id}"><stop offset="0.4" stop-color="var(--accent)" stop-opacity="0.75"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></radialGradient></defs>
+        <g class="fb neb"><g class="fb neb-turn">${blob(-12, -6, 62, `url(#m${id})`)}${blob(12, 8, 64, `url(#n${id})`)}</g></g>` };
+    } },
+  { id: "plasma", group: "aura", name: "Plasma halo", line: "A crackling halo of three colors that spins faster when the song lifts.", tags: ["energy"], anchor: "body",
+    draw(c) {
+      const w = Math.max(px(c, 3.5), 3), g = px(c, 2.5) + w / 2;
+      const dash = (col, len, speed, off) => loop(c, g, `fill="none" stroke="${col}" stroke-width="${f1(w)}" stroke-linecap="round" pathLength="100" stroke-dasharray="${len} ${100 - len}" style="stroke-dashoffset: calc(var(--sp) * ${speed} + ${off})"`);
+      return { back: loop(c, g, `fill="none" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="${f1(w)}"`)
+        + dash("#e879f9", 22, 1, 0) + dash("#22d3ee", 16, -1.6, 40) + dash("#a78bfa", 26, 2.3, 70)
+        + `<g class="fb burst">${loop(c, g, `fill="none" stroke="#fff" stroke-width="${f1(w)}"`)}</g>` };
+    } },
+  { id: "dust", group: "aura", name: "Stardust", line: "Sparkles drift up around the alien, more as the song gets louder, and burst on the drop.", tags: ["energy"], anchor: "body",
+    draw(c) {
+      const spots = small(c) ? [[8, 70], [92, 62], [50, 98]] : [[4, 70], [94, 64], [20, 96], [80, 98], [-4, 40], [104, 30], [36, 104], [64, 106]];
+      const r = Math.max(small(c) ? 15 : 8, px(c, 2.4)), sx = c.saucer ? 1.15 : 1;
+      const items = spots.map(([x, y], i) => {
+        const gate = small(c) ? 1 : clamp01(1 - i * 0.12);
+        const on = `clamp(0, calc(var(--e) * 8 - ${i} + 1.5), 1)`;
+        return `<g style="opacity: ${small(c) ? 1 : on}"><path class="sd" style="--dur: ${(2.2 + (i % 3) * 0.5).toFixed(1)}s; --del: -${(i * 0.37).toFixed(2)}s; --still: ${[18, 30, 12, 24, 36, 8, 20, 28][i]}" d="${sparkle(50 + (x - 50) * sx, y, r * (0.8 + gate * 0.25))}" fill="var(--dust)" stroke="${INK}" stroke-opacity="0.5" stroke-width="${f1(Math.max(px(c, 0.6), 0.8))}"/></g>`;
+      }).join("");
+      const burst = [0, 60, 120, 180, 240, 300].map((a) => {
+        const t = (a * Math.PI) / 180;
+        return `<path d="${sparkle(50 + Math.cos(t) * 64 * sx, 50 + Math.sin(t) * 60, r)}" fill="var(--dust)"/>`;
+      }).join("");
+      return { front: items + `<g class="fb burst">${burst}</g>` };
+    } },
+
+  /* ---- Silly ---- */
+  { id: "partyHat", group: "silly", name: "Party hat", line: "A striped party hat at a jaunty angle. The pom-pom bounces on the beat; confetti at the drop.", tags: ["beat"], anchor: "head",
+    draw(c) {
+      const t = HEAD_TOP[c.a.head], base = t + 5, tip = base - 36, id = c.id, sw = f1(Math.max(px(c, 1.3), 2.4));
+      const stripes = [0, 1, 2, 3].map((i) => `<rect x="30" y="${f1(tip + 4 + i * 9)}" width="60" height="4.5" fill="#fde047" transform="rotate(-24 60 ${f1(tip + 6 + i * 9)})"/>`).join("");
+      const conf = [[-26, -18, "#f87171"], [24, -22, "#4ade80"], [-30, 6, "#60a5fa"], [30, 4, "#fde047"], [-8, -30, "#c084fc"], [10, -28, "#fb923c"]]
+        .map(([cx, cy, col]) => `<rect class="conf" x="54" y="${f1(tip - 2)}" width="5" height="3" fill="${col}" style="--cx: ${cx}px; --cy: ${cy}px"/>`).join("");
+      const hs = small(c) ? 1.5 : 1.25;
+      return { front: `<g transform="rotate(14 56 ${base}) translate(56 ${base}) scale(${hs}) translate(-56 -${base})">
+          <defs><clipPath id="h${id}"><polygon points="40,${base} 72,${base} 56,${tip}"/></clipPath></defs>
+          <polygon points="40,${base} 72,${base} 56,${tip}" fill="#f472b6"/>
+          <g clip-path="url(#h${id})">${stripes}</g>
+          <polygon points="40,${base} 72,${base} 56,${tip}" fill="none" stroke="${INK}" stroke-width="${sw}" stroke-linejoin="round"/>
+          <path d="M38 ${base} Q56 ${base + 5} 74 ${base}" fill="none" stroke="#fff" stroke-width="${sw}" stroke-linecap="round"/>
+          ${conf}
+          <g class="pom"><circle cx="56" cy="${tip - 1}" r="${f1(Math.max(6, px(c, 2)))}" fill="#fff" stroke="${INK}" stroke-width="${sw}"/></g>
+        </g>` };
+    } },
+  { id: "shades", group: "silly", name: "Cool shades", line: "Pixel sunglasses drop onto the eyes as the turn starts, and a glint crosses them now and then.", tags: ["moves"], anchor: "head",
+    draw(c) {
+      const y = c.a.eyes === "three" ? 41 : 42, id = c.id;
+      const lens = (x) => `<rect x="${x}" y="${y + 5}" width="25" height="9"/><rect x="${x + 4}" y="${y + 14}" width="17" height="4"/>`;
+      return { front: `<g class="shades" shape-rendering="crispEdges">
+          <defs><clipPath id="s${id}">${lens(22)}${lens(53)}</clipPath></defs>
+          <g fill="#0b0b12"><rect x="17" y="${y}" width="66" height="5"/>${lens(22)}${lens(53)}</g>
+          <g fill="#fff"><rect x="26" y="${y + 7}" width="4" height="3"/><rect x="30" y="${y + 10}" width="3" height="3"/><rect x="57" y="${y + 7}" width="4" height="3"/><rect x="61" y="${y + 10}" width="3" height="3"/></g>
+          <g clip-path="url(#s${id})"><g class="glint"><rect x="10" y="${y}" width="6" height="22" fill="#fff" fill-opacity="0.75" transform="skewX(-25)"/></g></g>
+        </g>` };
+    } },
+  { id: "cowFan", group: "silly", name: "Biggest fan", line: "A tiny cow cheers beside the alien, waving a glow stick on every beat.", tags: ["beat"], anchor: "body",
+    draw(c) {
+      const k = small(c) ? 2 : 1.2, at = c.saucer ? "translate(4 56)" : "translate(-8 84)", sw = f1(Math.max(px(c, 0.9) / k, 1.3));
+      return { front: `<g transform="${at} scale(${k})">${cow(sw)}
+          <g class="stick"><rect x="13" y="-34" width="4.5" height="26" rx="2.2" fill="#bef264" stroke="${INK}" stroke-width="${sw}"/><circle cx="15.2" cy="-32" r="6" fill="#bef264" fill-opacity="0.35"/></g>
+        </g>` };
+    } },
+  { id: "stache", group: "silly", name: "Fancy mustache", line: "A curly handlebar mustache whose tips flick up on every beat.", tags: ["beat"], anchor: "head",
+    draw(c) {
+      const left = "M50 60 C45 56 38 56 33 60 C30 62.5 26.5 63 24.5 60.5 C23 58.5 24.5 55.5 27 56.2 C25.6 57.6 26.6 59.6 28.6 59 C34 53 43 52 50 56.5 Z";
+      const right = left.replace(/(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)/g, (_, x, yy) => `${f1(100 - Number(x))} ${yy}`);
+      const s = small(c) ? 1.6 : 1.2;
+      return { front: `<g transform="translate(50 59) scale(${s}) translate(-50 -59)" fill="${INK}" stroke="${INK}" stroke-width="${f1(Math.max(px(c, 0.6) / s, 0.8))}" stroke-linejoin="round">
+          <path class="tipl" d="${left}"/><path class="tipr" d="${right}"/></g>` };
+    } },
+];
+const MARKS_BY_ID = Object.fromEntries(MARKS.map((m) => [m.id, m]));
+const DEFAULT_MARK = "ring";
+const GROUPS = [
+  { id: "practical", name: "Practical", line: "clear at 16 to 24 px, 3:1 on light and dark" },
+  { id: "thematic", name: "Thematic", line: "space, UFOs and aliens" },
+  { id: "aura", name: "Auras", line: "a glow that lives around the alien" },
+  { id: "silly", name: "Silly", line: "because it’s a mosh" },
+];
+const TAG = { still: "Still", moves: "Moves once", beat: "Beat", energy: "Energy" };
+
+/** An alien `size` px wide wearing `markId` (or nothing), as the list and the stage card show it. */
+function who(a, size, markId) {
+  if (!markId) return `<span class="av" style="--s:${size}px">${alienDisc(a, size)}</span>`;
+  const d = MARKS_BY_ID[markId].draw({ a, size, saucer: false, id: uid() });
+  const layer = (m) => (m ? `<svg class="mk" viewBox="-60 -60 220 220" aria-hidden="true">${m}</svg>` : "");
+  return `<span class="av" style="--s:${size}px">${layer(d.back)}${alienDisc(a, size)}${layer(d.front)}</span>`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The room: eight made-up members. Ada is you and the host. Eli runs 0.4.0.
+ * ------------------------------------------------------------------------------------------- */
+const alien = (a) => ({ head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night", ...a });
+const SEATS = [
+  { name: "Ada", you: true, host: true, avatar: alien({ head: "egg", look: "starry", mouth: "grin", top: "antenna", skin: "lilac", backdrop: "nebula" }),
+    saucer: { hull: "classic", paint: "cobalt", lights: "rainbow", dome: "clear", trim: "stars" }, song: ["Crop Circle Two-Step", "Zib Zorbular"], via: "Player", hue: 275 },
+  { name: "Bo", pick: "partyHat", avatar: alien({ head: "bean", eyes: "three", mouth: "tongue", top: "pointyEars", extra: "freckles", skin: "tangerine", backdrop: "deep" }),
+    saucer: { hull: "flat", paint: "silver", lights: "cyan", dome: "mint", trim: "flames" }, song: ["Moon Laundry", "The Dish Nebula"], via: "Queue", hue: 25 },
+  { name: "Cy", pick: "moon", avatar: alien({ head: "bulb", eyes: "one", mouth: "ooh", top: "fins", extra: "spots", skin: "aqua", backdrop: "plum" }),
+    saucer: { hull: "ringed", paint: "gold", lights: "pink", dome: "violet", trim: "plain" }, song: ["Low Orbit Lullaby", "Quasar Pigeon"], via: "Player", hue: 190 },
+  { name: "Dee", pick: "eq", avatar: alien({ head: "square", eyes: "four", look: "dot", mouth: "zigzag", top: "roundEars", extra: "blush", skin: "bubblegum", backdrop: "cream" }),
+    saucer: { hull: "pod", paint: "mint", lights: "lemon", dome: "open", trim: "checks" }, song: ["Gravity Optional", "Mx. Comet and the Tails"], via: "Browser", hue: 330 },
+  { name: "Eli", old: true, avatar: alien({ head: "blob", look: "sleepy", mouth: "fangs", top: "bare", extra: "horn", skin: "mint", backdrop: "forest" }),
+    saucer: null, song: ["Static on Channel Nine", "Plinth Avenue"], via: "Player", hue: 140 },
+  { name: "Fen", pick: "nebula", avatar: alien({ look: "spiral", skin: "coral", backdrop: "ice" }),
+    saucer: { hull: "classic", paint: "cherry", lights: "white", dome: "rose", trim: "stripe" }, song: ["Glorp Funk Interlude", "Nebuloid Six"], via: "Queue", hue: 5 },
+  { name: "Gus", pick: "cowFan", avatar: alien({ head: "egg", eyes: "three", look: "dot", mouth: "grin", top: "antenna", extra: "spots", skin: "lemon", backdrop: "rose" }),
+    saucer: { hull: "flat", paint: "lilac", lights: "lime", dome: "amber", trim: "stars" }, song: ["Saucer Parking Only", "Kip Moonbeam"], via: "Player", hue: 55 },
+  { name: "Hana", pick: "signal", avatar: alien({ head: "bean", eyes: "one", look: "starry", mouth: "tongue", top: "fins", extra: "blush", skin: "sky", backdrop: "sand" }),
+    saucer: { hull: "ringed", paint: "sea", lights: "rainbow", dome: "clear", trim: "plain" }, song: ["Beam Me Gently", "The Tractor Choir"], via: "Player", hue: 210 },
+];
+
+const S = { n: 6, stage: 0, mine: DEFAULT_MARK, music: true, bpm: 122, theme: "dark", reduce: false, hear: false, frozen: null };
+const markOf = (i) => (SEATS[i].old ? DEFAULT_MARK : SEATS[i].you ? S.mine : SEATS[i].pick);
+const onStage = (i) => S.stage === i;
+
+function cover(hue, size) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" fill="hsl(${hue} 55% 32%)"/>
+    <circle cx="28" cy="12" r="10" fill="hsl(${(hue + 50) % 360} 80% 62%)" fill-opacity="0.85"/><circle cx="12" cy="30" r="14" fill="hsl(${(hue + 300) % 360} 70% 55%)" fill-opacity="0.6"/>
+    <path d="M0 34 Q20 24 40 32 V40 H0 Z" fill="hsl(${hue} 50% 18%)" fill-opacity="0.7"/></svg>`;
+}
+
+function renderRoom() {
+  const n = S.n, st = S.stage != null && S.stage < n ? S.stage : null;
+  const width = n <= 6 ? 96 : 82;
+  const sky = SEATS.slice(0, n).map((m, i) => {
+    const x = ((i + 0.5) / n) * 100;
+    const mark = st === i ? markOf(i) : null;
+    return `<div class="craft" style="left:${x}%"><div class="bob" style="--del:-${(i * 0.43).toFixed(2)}s">${saucerSvg(m.avatar, m.saucer ?? fromAlien(m.avatar), i, mark, width)}</div>
+      <span class="tag">${esc(m.name)}${m.you ? " (you)" : ""}</span></div>`;
+  }).join("");
+  let stage;
+  if (st == null) {
+    stage = `<section class="card stagecard" aria-label="Stage"><div class="top"><h3 class="card-title">Stage</h3></div>
+      <div class="row"><div class="swho"><p class="stitle idle">Nothing on stage</p><p class="sowner">The first member in the sequence to share or queue starts a turn.</p></div><div class="bars idle">${"<i></i>".repeat(7)}</div></div></section>`;
+  } else {
+    const M = SEATS[st], mk = markOf(st);
+    stage = `<section class="card stagecard" aria-label="Stage">
+      <div class="top"><h3 class="card-title">Stage</h3><span class="turnline">${who(M.avatar, 22, mk)}${esc(M.name)}’s turn · 2:41 left</span><span class="chip">Round 3</span></div>
+      <div class="row"><div class="art">${cover(M.hue, 88)}</div>
+        <div class="swho"><p class="stitle trunc">${esc(M.song[0])}</p>
+          <p class="sowner"><span class="trunc">${esc(M.song[1])} ·</span>${who(M.avatar, 16, mk)}<span>${esc(M.name)}${M.you ? " (you)" : ""} · ${esc(M.via)}</span></p>
+          <div class="sprog"><i></i></div><div class="stime"><span>1:16 / 3:20</span><span>${M.old ? "On AudioMosh 0.4.0" : ""}</span></div></div>
+        <div class="bars${S.music ? "" : " idle"}">${[0, 1, 2, 3, 4, 5, 6].map((b) => `<i style="transform: scaleY(calc(0.08 + var(--b${b}) * 0.92))"></i>`).join("")}</div></div></section>`;
+  }
+  const next = st == null ? 0 : (st + 1) % n;
+  const rows = SEATS.slice(0, n).map((M, i) => {
+    const on = st === i;
+    const state = on ? `<span class="chip chip-stage"><span class="eqi" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>`
+      : i === next ? `<span class="chip chip-next">Next · in 2:41</span>`
+      : M.old ? `<span class="chip chip-old">On 0.4.0</span>` : M.via === "Queue" ? `<span class="chip">Queue</span>` : `<span class="chip chip-live"><i class="dot"></i>Live</span>`;
+    return `<li class="src${on ? " on-stage" : ""}">
+      <span class="c-who">${who(M.avatar, 26, on ? markOf(i) : null)}<span class="lines"><span class="name trunc">${esc(M.name)}${M.you ? " (you)" : ""}${M.host ? `<span class="crown" aria-label="host">♛</span>` : ""}</span><span class="via trunc">${esc(M.via)}</span></span></span>
+      <span class="c-song"><span class="cov">${cover(M.hue, 36)}</span><span class="lines"><span class="trunc">${esc(M.song[0])}</span><span class="sub trunc">${esc(M.song[1])}</span></span></span>
+      <span>${state}</span></li>`;
+  }).join("");
+  $("#room").innerHTML = `<div class="hdr"><span class="logo">Audio<b>Mosh</b></span><span class="modechip">Round robin · 1 song a turn</span><span style="flex:1"></span><span class="muted" style="font-size:12.5px">${n} here</span></div>
+    <div class="sky" aria-hidden="true"><span class="lbl">The sky (#153)</span>${sky}</div>
+    <div class="body">${stage}<section class="card ready" aria-label="Ready to play"><h3 class="card-title">Ready to play</h3><ul class="rows">${rows}</ul></section></div>`;
+}
+
+function renderPicker() {
+  const me = SEATS[0], m = MARKS_BY_ID[S.mine];
+  const tagHTML = (t) => `<span class="tag ${t}">${TAG[t]}</span>`;
+  const groups = GROUPS.map((g) => `<h4 class="pk-group" id="g-${g.id}">${g.name} <small>${g.line}</small></h4>
+    <div class="pk-cards" role="group" aria-labelledby="g-${g.id}">${MARKS.filter((x) => x.group === g.id).map((x) => `
+      <label class="pk"><input type="radio" name="mark" value="${x.id}" ${x.id === S.mine ? "checked" : ""} aria-labelledby="n-${x.id}" aria-describedby="d-${x.id}">
+        <span class="pk-prev">${who(me.avatar, 64, x.id)}</span>
+        <span class="pk-name" id="n-${x.id}">${esc(x.name)}${x.id === DEFAULT_MARK ? ` <span class="def">default</span>` : ""}</span>
+        <span class="pk-line" id="d-${x.id}">${esc(x.line)}</span>
+        <span class="pk-tags" aria-hidden="true">${x.tags.map(tagHTML).join("")}</span>
+        <span class="pk-check" aria-hidden="true">✓</span></label>`).join("")}</div>`).join("");
+  $("#pane").innerHTML = `<h3>Your alien</h3>
+    <div class="maker">${who(me.avatar, 44, null)}<span>The maker sits here, unchanged: Randomize, Dance, a stepper per shape and the color swatches. #153 adds “Your saucer” under it.</span></div>
+    <h3 id="pk-h" style="margin-top:22px">When you’re on stage</h3>
+    <p class="help">Everyone in the room sees this on your alien while you’re on stage: in the list, on the stage card and on your saucer.</p>
+    <div class="pk-top" aria-hidden="true">
+      <div class="big">${who(me.avatar, 88, S.mine)}</div>
+      <div><div class="now">${esc(m.name)}</div><div class="nowline">${esc(m.line)}</div>
+        <div class="seen" style="margin-top:14px">
+          <figure>${who(me.avatar, 26, S.mine)}<figcaption>In the list</figcaption></figure>
+          <figure>${who(me.avatar, 22, S.mine)}<figcaption>Turn line</figcaption></figure>
+          <figure>${who(me.avatar, 16, S.mine)}<figcaption>Owner line</figcaption></figure>
+          <figure style="--ground: var(--bg)">${saucerSvg(me.avatar, me.saucer, 0, S.mine, 96)}<figcaption>In the sky</figcaption></figure>
+        </div></div>
+    </div>
+    <div role="radiogroup" aria-labelledby="pk-h">${groups}</div>
+    <p class="saved" id="saved"></p>`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Contrast: WCAG relative luminance, from the app's tokens as listed in app.css.
+ * ------------------------------------------------------------------------------------------- */
+const THEME = {
+  dark: { bg: "#0b0d12", surface: "#12151c", surface2: "#181c25", accent: "#8b5cf6", accentStrong: "#7c3aed" },
+  light: { bg: "#f4f5f9", surface: "#ffffff", surface2: "#eef0f6", accent: "#7c3aed", accentStrong: "#6d28d9" },
+};
+function lum(hex) {
+  const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+}
+const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+/** The lowest contrast of a mark's identifying color against every ground it sits on. */
+function contrast(id, t) {
+  const T = THEME[t], grounds = [T.bg, T.surface, T.surface2];
+  const worst = (col) => Math.min(...grounds.map((g) => ratio(col, g)));
+  switch (id) {
+    case "ring": case "pulse": return { v: worst(T.accent), what: "accent ring" };
+    case "star": return t === "dark" ? { v: worst("#facc15"), what: "gold fill" } : { v: worst(INK), what: "ink outline" };
+    case "eq": return { v: Math.min(worst(T.accent), ratio("#ffffff", T.accent)), what: "badge, and bars on it" };
+    default: return null;
+  }
+}
+
+function renderMatrix() {
+  const me = SEATS[0], sizes = [16, 20, 24];
+  const head = `<thead><tr><th scope="col">Mark</th>${sizes.map((s) => `<th scope="col">${s} px, dark</th>`).join("")}${sizes.map((s) => `<th scope="col">${s} px, light</th>`).join("")}<th scope="col">Saucer</th><th scope="col">Contrast, worst ground</th></tr></thead>`;
+  const body = MARKS.map((m) => {
+    const cells = (t) => sizes.map((s) => `<td class="cell ground-${t}">${who(me.avatar, s, m.id)}</td>`).join("");
+    const c = ["dark", "light"].map((t) => [t, contrast(m.id, t)]).filter(([, x]) => x);
+    const ct = c.length ? c.map(([t, x]) => `<span class="ct ${x.v >= 3 ? "pass" : "fail"}">${t}: ${x.v.toFixed(1)}:1</span> <span class="muted">${x.what}</span>`).join("<br>") : `<span class="muted">decoration</span>`;
+    return `<tr><th scope="row"><div class="nm">${esc(m.name)}</div><div class="grp">${GROUPS.find((g) => g.id === m.group).name} · ${m.tags.map((t) => TAG[t]).join(", ")}</div></th>
+      ${cells("dark")}${cells("light")}<td class="cell sky-cell">${saucerSvg(me.avatar, me.saucer, 0, m.id, 82)}</td><td>${ct}</td></tr>`;
+  }).join("");
+  $("#matrix").innerHTML = `<caption class="sr-only">Every mark at 16, 20 and 24 px on dark and light cards and on a saucer, with contrast for the practical marks</caption>${head}<tbody>${body}</tbody>`;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The song: #153's loop of stage levels, in beats so the tempo can change mid-song. 8 quiet bars,
+ * then 8 loud ones. Seven levels from 0 to 255, bass first, as the engine's analyzer sends.
+ * ------------------------------------------------------------------------------------------- */
+function levelsAt(bt) {
+  const loud = (bt / 32) % 2 >= 1;
+  const b = bt % 1;
+  const kick = Math.exp(-b * 9) * (loud ? 1 : 0.55);
+  const half = ((bt + 1) % 2) / 2;
+  const snare = loud ? Math.exp(-half * 18) : 0;
+  const hat = Math.exp(-((bt * 2) % 1) * 14) * (loud ? 0.8 : 0.4);
+  const pad = loud ? 0.55 : 0.3, wob = 0.08 * Math.sin(bt / 1.85);
+  const bands = [kick * 0.95 + 0.1, kick * 0.8 + pad * 0.4, pad * 0.7 + wob, pad * 0.6 + snare * 0.4, snare * 0.7 + pad * 0.3, hat * 0.7 + snare * 0.3, hat * 0.8];
+  return bands.map((v) => Math.round(clamp01(v) * 255));
+}
+/** #153's Groove: the energy smoothed over time, not frames, and the drop. */
+const ENERGY_S = 0.27;
+class Groove {
+  energy = 0; at = null; quietAt = -1e9; dropAt = -1e9;
+  feed(levels, now) {
+    const all = levels.reduce((s, l) => s + l, 0) / (255 * levels.length);
+    const dt = this.at === null ? 0 : (now - this.at) / 1000;
+    this.at = now;
+    this.energy += (all - this.energy) * (1 - Math.exp(-dt / ENERGY_S));
+    if (this.energy < 0.15) this.quietAt = now;
+    const drop = this.energy > 0.19 && now - this.quietAt < 2500 && now - this.dropAt > 8000;
+    if (drop) this.dropAt = now;
+    return { energy: this.energy, drop };
+  }
+}
+
+/** The values every mark reads while music plays, from the song position in beats. */
+function beat(bt, energy, sp) {
+  const frac = bt - Math.floor(bt), n = Math.floor(bt);
+  const v = { k: Math.exp(-frac * 6), e: clamp01((energy - 0.06) / 0.2), sp };
+  const lv = levelsAt(bt);
+  v.l0 = (lv[0] + lv[1]) / 510; v.l1 = (lv[2] + lv[3] + lv[4]) / 765; v.l2 = (lv[5] + lv[6]) / 510;
+  lv.forEach((l, i) => (v[`b${i}`] = l / 255));
+  const th = (bt / 4) * 2 * Math.PI;
+  v.mc = Math.cos(th); v.ms = Math.sin(th); v.mf = v.ms > 0 ? 1 : 0;
+  // Transmission: the arcs light one after another after each beat.
+  for (let i = 0; i < 3; i++) v[`f${i}`] = frac >= i * 0.18 ? Math.exp(-(frac - i * 0.18) * 4) : 0;
+  // Constellation: one star a beat, with a short tail.
+  for (let j = 0; j < 5; j++) v[`c${j}`] = Math.exp(-((((n - j) % 5) + 5) % 5 + frac) * 1.1);
+  v.sw = v.k;
+  v.wave = 26 * Math.sin(bt * Math.PI);
+  return v;
+}
+/** The still pose: what each mark shows when nothing moves, under reduced motion and on a silent stage. */
+const STILL = { k: 0, e: 0.6, sp: 12, l0: 0.55, l1: 0.9, l2: 0.4, mc: Math.cos(-0.75), ms: Math.sin(-0.75), mf: 1, f0: 1, f1: 0.75, f2: 0.5,
+  c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, sw: 0, wave: -12, b0: 0.7, b1: 0.7, b2: 0.7, b3: 0.7, b4: 0.7, b5: 0.7, b6: 0.7 };
+/** A silent or paused stage: the still pose, with the Mini EQ's bars at rest as the stage bars are. */
+const SILENT = { ...STILL, l0: 0, l1: 0, l2: 0 };
+const root = document.documentElement;
+function write(v) { for (const [key, val] of Object.entries(v)) root.style.setProperty(`--${key}`, typeof val === "number" ? val.toFixed(3) : val); }
+
+/* ---------------------------------------------------------------------------------------------
+ * The loop: only while music plays, motion is full, the window is visible and nothing is frozen.
+ * ------------------------------------------------------------------------------------------- */
+let raf = 0, lastNow = null, beats = 8, groove = new Groove(), heard = { energy: 0, drop: false }, sp = 0, dropTimer = 0, lastBeatN = -1;
+function frame(now) {
+  const dt = lastNow == null ? 0 : Math.min(0.1, (now - lastNow) / 1000);
+  lastNow = now;
+  beats += (dt * S.bpm) / 60;
+  heard = groove.feed(levelsAt(beats), now);
+  sp = (sp + dt * (5 + clamp01((heard.energy - 0.06) / 0.2) * 28)) % 1000;
+  write(beat(beats, heard.energy, sp));
+  if (heard.drop) {
+    root.removeAttribute("data-drop"); void root.offsetWidth; root.setAttribute("data-drop", "");
+    clearTimeout(dropTimer); dropTimer = setTimeout(() => root.removeAttribute("data-drop"), 1300);
+  }
+  const bn = Math.floor(beats);
+  if (S.hear && bn !== lastBeatN) tick(bn);
+  lastBeatN = bn;
+  raf = requestAnimationFrame(frame);
+}
+function run() {
+  cancelAnimationFrame(raf); raf = 0; lastNow = null;
+  root.toggleAttribute("data-silent", !S.music);
+  if (S.reduce) { write(S.music ? STILL : SILENT); return; }
+  if (!S.music) { write(SILENT); return; }
+  if (S.frozen != null) {
+    // A frozen song position: settle the groove on the four seconds before it, then hold.
+    const g = new Groove(), step = 1000 / 30, span = 4000;
+    let h = { energy: 0 };
+    for (let t = 0; t <= span; t += step) h = g.feed(levelsAt(S.frozen - ((span - t) / 1000) * (S.bpm / 60)), t);
+    write(beat(S.frozen, h.energy, (S.frozen * 7) % 100));
+    return;
+  }
+  if (!document.hidden) raf = requestAnimationFrame(frame);
+}
+document.addEventListener("visibilitychange", run);
+
+/* "Hear it": a soft kick on each beat and a hat between, synthesized, never loaded. */
+let actx = null;
+function tick(n) {
+  if (!actx) return;
+  const t = actx.currentTime, loud = (n / 32) % 2 >= 1;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
+  g.gain.setValueAtTime(loud ? 0.5 : 0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+  o.connect(g).connect(actx.destination); o.start(t); o.stop(t + 0.2);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The test bar.
+ * ------------------------------------------------------------------------------------------- */
+const say = (text) => { $("#say").textContent = ""; setTimeout(() => ($("#say").textContent = text), 30); };
+function fillStage() {
+  const sel = $("#stage");
+  sel.innerHTML = `<option value="none">Nobody</option>` + SEATS.slice(0, S.n).map((m, i) => `<option value="${i}">${esc(m.name)}${m.you ? " (you)" : ""} · ${esc(MARKS_BY_ID[markOf(i)].name)}${m.old ? " (0.4.0)" : ""}</option>`).join("");
+  sel.value = S.stage == null ? "none" : String(S.stage);
+}
+function renderAll() { renderRoom(); renderPicker(); renderMatrix(); fillStage(); }
+function setTheme(t) {
+  S.theme = t; root.dataset.theme = t;
+  $("#dark").setAttribute("aria-pressed", String(t === "dark")); $("#light").setAttribute("aria-pressed", String(t === "light"));
+}
+function setReduce(on) {
+  S.reduce = on; root.dataset.motion = on ? "reduce" : "full"; $("#reduce").checked = on;
+  renderAll(); run();
+}
+$("#n").addEventListener("change", (e) => {
+  S.n = Number(e.target.value);
+  if (S.stage != null && S.stage >= S.n) S.stage = 0;
+  renderRoom(); fillStage();
+});
+$("#stage").addEventListener("change", (e) => {
+  S.stage = e.target.value === "none" ? null : Number(e.target.value);
+  renderRoom();
+  say(S.stage == null ? "Nobody is on stage." : `${SEATS[S.stage].name} is on stage.`);
+});
+$("#music").addEventListener("click", (e) => {
+  S.music = !S.music; e.currentTarget.setAttribute("aria-pressed", String(S.music)); e.currentTarget.textContent = S.music ? "Music on" : "Music off";
+  renderRoom(); run();
+});
+$("#bpm").addEventListener("input", (e) => { S.bpm = Number(e.target.value); $("#bpmv").textContent = `${S.bpm} BPM`; if (S.frozen != null) run(); });
+$("#hear").addEventListener("click", (e) => {
+  S.hear = !S.hear; e.currentTarget.setAttribute("aria-pressed", String(S.hear));
+  if (S.hear) { actx ??= new AudioContext(); void actx.resume(); } else void actx?.suspend();
+});
+$("#dark").addEventListener("click", () => setTheme("dark"));
+$("#light").addEventListener("click", () => setTheme("light"));
+$("#reduce").addEventListener("change", (e) => setReduce(e.target.checked));
+$("#pane").addEventListener("change", (e) => {
+  if (e.target.name !== "mark") return;
+  S.mine = e.target.value;
+  const focus = S.mine;
+  renderRoom(); renderPicker(); fillStage();
+  $(`#pane input[value="${focus}"]`)?.focus({ preventScroll: true });
+  $("#saved").textContent = `Saved: ${MARKS_BY_ID[S.mine].name}.`;
+  say(`Saved: ${MARKS_BY_ID[S.mine].name}.`);
+});
+
+/* Query parameters, for screenshots. */
+const q = new URLSearchParams(location.search);
+if (q.has("n")) S.n = Math.max(2, Math.min(8, Number(q.get("n")) || 6));
+if (q.has("stage")) { const s = q.get("stage").toLowerCase(), i = SEATS.findIndex((m) => m.name.toLowerCase() === s); S.stage = s === "nobody" ? null : i >= 0 && i < S.n ? i : 0; }
+if (q.has("mark") && MARKS_BY_ID[q.get("mark")]) S.mine = q.get("mark");
+if (q.get("music") === "0") { S.music = false; $("#music").setAttribute("aria-pressed", "false"); $("#music").textContent = "Music off"; }
+if (q.has("bpm")) { S.bpm = Math.max(70, Math.min(170, Number(q.get("bpm")) || 122)); $("#bpm").value = S.bpm; $("#bpmv").textContent = `${S.bpm} BPM`; }
+if (q.has("at")) S.frozen = Number(q.get("at")) || 0;
+$("#n").value = String(S.n);
+setTheme(q.get("theme") === "light" ? "light" : q.get("theme") === "dark" ? "dark" : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+setReduce(q.get("reduce") === "1" || (!q.has("reduce") && matchMedia("(prefers-reduced-motion: reduce)").matches));
+</script>
+</body>
+</html>

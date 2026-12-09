@@ -23,12 +23,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::avatar::Avatar;
 use crate::look::{LOOK_BYTES, Look};
+use crate::mark::StageMark;
 use crate::temper::{Finish, Step, Temperament, Tint, TintColor};
 
 /// The longest looks a peer may send.
 pub const MAX_LOOKS: usize = 64;
 /// A part with no choice.
 pub const UNSET: u8 = 255;
+/// Where the stage mark's byte is.
+pub const STAGE_MARK_AT: usize = 0;
 /// Where the alien's [`LOOK_BYTES`] start.
 pub const ALIEN_AT: usize = 6;
 /// Where the temperament's five bytes start.
@@ -62,10 +65,11 @@ impl std::fmt::Debug for Looks {
 }
 
 impl Looks {
-    /// The looks this build writes: every part this build does not set `UNSET`, then the
-    /// temperament, the tint and the laser.
-    pub fn new(temperament: Temperament, tint: Tint, laser: Laser) -> Looks {
+    /// The looks this build writes: the stage mark, every part this build does not set `UNSET`,
+    /// then the temperament, the tint and the laser.
+    pub fn new(mark: StageMark, temperament: Temperament, tint: Tint, laser: Laser) -> Looks {
         let mut bytes = vec![UNSET; WRITTEN];
+        bytes[STAGE_MARK_AT] = mark.to_byte();
         let Temperament {
             chatty,
             excitable,
@@ -116,6 +120,12 @@ impl Looks {
     /// The byte of the part at `at`: `UNSET` when the looks end before it.
     fn byte(&self, at: usize) -> u8 {
         self.0.get(at).copied().unwrap_or(UNSET)
+    }
+
+    /// The mark the alien wears on stage: the ring when its byte is missing, `UNSET` or past the
+    /// last mark, so a member on an older build, or one who never picked, shows the ring.
+    pub fn stage_mark(&self) -> StageMark {
+        StageMark::from_byte(self.byte(STAGE_MARK_AT))
     }
 
     /// The five traits, each in the middle when its byte is missing, `UNSET` or past the last step.
@@ -188,11 +198,13 @@ mod tests {
     #[test]
     fn the_layout_is_pinned() {
         let (t, tint) = some();
-        let looks = Looks::new(t, tint, LASER);
+        let looks = Looks::new(StageMark::PartyHat, t, tint, LASER);
         let bytes = looks.as_bytes();
         assert_eq!(bytes.len(), 47);
-        assert!(bytes[..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
+        assert_eq!(bytes[STAGE_MARK_AT], 11);
+        assert!(bytes[1..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
         assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3, 4, 3]);
+        assert_eq!(STAGE_MARK_AT, 0);
         assert_eq!(ALIEN_AT, 6);
         assert_eq!(ALIEN_AT + LOOK_BYTES, 25);
         assert_eq!(TEMPERAMENT_AT, 38);
@@ -205,12 +217,25 @@ mod tests {
     #[test]
     fn looks_read_back_what_was_written() {
         let (t, tint) = some();
-        let looks = Looks::new(t, tint, LASER);
-        assert_eq!(
-            (looks.temperament(), looks.tint(), looks.laser()),
-            (t, tint, LASER)
+        for mark in StageMark::ALL {
+            let looks = Looks::new(mark, t, tint, LASER);
+            assert_eq!(
+                (
+                    looks.stage_mark(),
+                    looks.temperament(),
+                    looks.tint(),
+                    looks.laser()
+                ),
+                (mark, t, tint, LASER)
+            );
+        }
+        let plain = Looks::new(
+            StageMark::default(),
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
         );
-        let plain = Looks::new(Temperament::default(), Tint::default(), Laser::default());
+        assert_eq!(plain.stage_mark(), StageMark::Ring);
         assert_eq!(plain.temperament(), Temperament::default());
         assert_eq!(plain.tint(), Tint::default());
         assert_eq!(plain.laser(), Laser::default());
@@ -219,14 +244,16 @@ mod tests {
     #[test]
     fn a_missing_unset_or_unknown_byte_is_the_default() {
         let none = Looks::default();
+        assert_eq!(none.stage_mark(), StageMark::Ring);
         assert_eq!(none.temperament(), Temperament::default());
         assert_eq!(none.tint(), Tint::default());
         assert_eq!(none.laser(), Laser::default());
         // A writer from before the tint: only the temperament is there.
         let (t, _) = some();
-        let mut short = Looks::new(t, Tint::default(), LASER).0;
+        let mut short = Looks::new(StageMark::Moon, t, Tint::default(), LASER).0;
         short.truncate(TINT_AT);
         let short = Looks(short);
+        assert_eq!(short.stage_mark(), StageMark::Moon);
         assert_eq!(short.temperament(), t);
         assert_eq!(short.tint(), Tint::default());
         assert_eq!(short.laser(), Laser::default());
@@ -237,9 +264,16 @@ mod tests {
             bytes[TINT_AT] = b;
             bytes[TINT_AT + 1] = b;
             let looks = Looks(bytes);
+            assert_eq!(looks.stage_mark(), StageMark::Ring, "{b}");
             assert_eq!(looks.temperament(), Temperament::default(), "{b}");
             assert_eq!(looks.tint(), Tint::default(), "{b}");
         }
+        // A mark byte past the 15, and a looks that is only a mark: the ring, and a mark this
+        // build knows.
+        for b in [15, 16, 99, UNSET] {
+            assert_eq!(Looks(vec![b]).stage_mark(), StageMark::Ring, "{b}");
+        }
+        assert_eq!(Looks(vec![14]).stage_mark(), StageMark::Stache);
         // A byte only the parts that have that many options know.
         let mut bytes = vec![UNSET; TINT_AT + 2];
         bytes[TINT_AT + 1] = 6;
@@ -270,7 +304,7 @@ mod tests {
     #[test]
     fn the_alien_fills_its_place_and_nothing_else() {
         let (t, tint) = some();
-        let plain = Looks::new(t, tint, LASER);
+        let plain = Looks::new(StageMark::Star, t, tint, LASER);
         let worn = plain.clone().with_alien(&an_alien());
         let (bytes, before) = (worn.as_bytes(), plain.as_bytes());
         assert_eq!(bytes.len(), before.len());
@@ -281,8 +315,13 @@ mod tests {
             &before[ALIEN_AT + LOOK_BYTES..]
         );
         assert_eq!(
-            (worn.temperament(), worn.tint(), worn.laser()),
-            (t, tint, LASER)
+            (
+                worn.stage_mark(),
+                worn.temperament(),
+                worn.tint(),
+                worn.laser()
+            ),
+            (StageMark::Star, t, tint, LASER)
         );
         let short = Looks::default().with_alien(&an_alien());
         assert_eq!(short.as_bytes().len(), ALIEN_AT + LOOK_BYTES);
@@ -293,7 +332,12 @@ mod tests {
     fn the_alien_reads_back_over_the_avatar() {
         let avatar = Avatar::default();
         let base = Look::from_old(avatar);
-        let plain = Looks::new(Temperament::default(), Tint::default(), Laser::default());
+        let plain = Looks::new(
+            StageMark::default(),
+            Temperament::default(),
+            Tint::default(),
+            Laser::default(),
+        );
         let worn = plain.clone().with_alien(&an_alien());
         assert_eq!(alien(Some(&worn), avatar), an_alien());
         assert_eq!(alien(Some(&plain), avatar), base);

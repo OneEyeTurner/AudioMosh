@@ -125,8 +125,9 @@ pub(crate) fn apply_avatar(app: &AppHandle) {
     });
 }
 
-/// Shows the room the saved look, temperament, bubble tint and laser. Like [`apply_avatar`], it runs on its
-/// own and reads the setting once it holds the room, so the latest save wins.
+/// Shows the room the saved stage mark, look, temperament, bubble tint and laser. Like
+/// [`apply_avatar`], it runs on its own and reads the setting once it holds the room, so the latest
+/// save wins.
 pub(crate) fn apply_looks(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

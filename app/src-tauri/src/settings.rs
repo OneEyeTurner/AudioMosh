@@ -11,6 +11,7 @@ use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
 use mosh_core::look::{Look, MAX_LOOK_BYTES};
 use mosh_core::looks::{Laser, Looks};
+use mosh_core::mark::StageMark;
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
@@ -76,6 +77,17 @@ pub enum BarStyle {
     Mirror,
     Peaks,
     Wave,
+}
+
+/// Whose pick the other members' aliens wear on stage here. This device's choice only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OthersMarks {
+    /// Each member's own pick.
+    #[default]
+    Theirs,
+    /// The ring for everyone else, for a quieter room. Your own mark always shows.
+    Ring,
 }
 
 /// How many looks a member can save to wear again.
@@ -179,6 +191,11 @@ pub struct Settings {
     /// broadcast AudioMosh's playback. AudioMosh cannot tell on macOS whether one is live.
     /// Closing the reminder turns this off. On by default.
     pub discord_share_reminder: bool,
+    /// The mark your alien wears while it is on stage, for everyone in the room. A field of its
+    /// own beside `avatar`, which refuses unknown keys. The ring until you pick another.
+    pub stage_mark: StageMark,
+    /// Whether the other members' aliens wear their own marks here, or just the ring.
+    pub others_marks: OthersMarks,
     /// "Show the room when I'm in a menu": while a full-screen menu covers the room, the room
     /// sees which one, never what is in it. On by default.
     pub menu_presence: bool,
@@ -222,6 +239,8 @@ impl Default for Settings {
             bubbles: true,
             room_control: false,
             discord_share_reminder: true,
+            stage_mark: StageMark::default(),
+            others_marks: OthersMarks::default(),
             menu_presence: true,
             laser_type: 0,
             laser_impact: 0,
@@ -253,14 +272,15 @@ fn cap_ok(cap: &Option<u32>) -> bool {
 }
 
 impl Settings {
-    /// What this member tells the room: the alien it wears, its temperament, its bubble tint and
-    /// its laser.
+    /// What this member tells the room: its stage mark, the alien it wears, its temperament, its
+    /// bubble tint and its laser.
     pub fn looks(&self) -> Looks {
         let laser = Laser {
             kind: self.laser_type,
             impact: self.laser_impact,
         };
-        Looks::new(self.temperament, self.bubble_tint, laser).with_alien(&self.look)
+        Looks::new(self.stage_mark, self.temperament, self.bubble_tint, laser)
+            .with_alien(&self.look)
     }
 
     /// The defaults with a random alien, as a first run or a reset gets them. The caller draws
@@ -501,6 +521,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         temperament,
         bubble_tint: read_tint(&obj),
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
+        stage_mark: field(&obj, "stageMark", |_: &StageMark| true).unwrap_or(d.stage_mark),
+        others_marks: field(&obj, "othersMarks", |_: &OthersMarks| true).unwrap_or(d.others_marks),
     };
     Some(Loaded {
         settings,
@@ -802,6 +824,8 @@ mod tests {
             bubbles: false,
             room_control: true,
             discord_share_reminder: false,
+            stage_mark: StageMark::PartyHat,
+            others_marks: OthersMarks::Ring,
             menu_presence: false,
             laser_type: 3,
             laser_impact: 5,
@@ -859,6 +883,42 @@ mod tests {
             .checked()
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_stage_mark_reads_by_name_and_anything_else_is_the_ring() {
+        let d = Settings::default();
+        assert_eq!(
+            (d.stage_mark, d.others_marks),
+            (StageMark::Ring, OthersMarks::Theirs)
+        );
+        let s = parse(r#"{"stageMark":"partyHat","othersMarks":"ring"}"#).unwrap();
+        assert_eq!(
+            (s.stage_mark, s.others_marks),
+            (StageMark::PartyHat, OthersMarks::Ring)
+        );
+        // A newer build's mark, a wrong type or a missing field: the defaults, and the avatar and
+        // the rest of the file still load.
+        let avatar = serde_json::to_string(&full().avatar).unwrap();
+        for bad in [r#""fez""#, "3", "null", r#""PartyHat""#] {
+            let text = format!(
+                r#"{{"stageMark":{bad},"othersMarks":{bad},"avatar":{avatar},"name":"Ada"}}"#
+            );
+            let loaded = super::parse(&text, Avatar::default()).unwrap();
+            assert!(!loaded.drawn, "{bad}");
+            assert_eq!(loaded.settings.avatar, full().avatar, "{bad}");
+            assert_eq!(loaded.settings.name, "Ada", "{bad}");
+            assert_eq!(loaded.settings.stage_mark, StageMark::Ring, "{bad}");
+            assert_eq!(loaded.settings.others_marks, OthersMarks::Theirs, "{bad}");
+        }
+        let missing = parse("{}").unwrap();
+        assert_eq!(
+            (missing.stage_mark, missing.others_marks),
+            (StageMark::Ring, OthersMarks::Theirs)
+        );
+        let json = serde_json::to_value(full()).unwrap();
+        assert_eq!(json["stageMark"], "partyHat");
+        assert_eq!(json["othersMarks"], "ring");
     }
 
     #[test]

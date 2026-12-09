@@ -59,7 +59,8 @@ export function barHeights(playing: boolean, reduce: boolean, bands: readonly nu
 }
 
 /** The page asks for levels only while the stage moves something and someone can see it: the
- * stage sounds, motion is allowed, the window shows and Settings does not cover the room. */
-export function wantLevels(sounding: boolean, reduce: boolean, visible: boolean, settingsOpen: boolean): boolean {
-  return sounding && !reduce && visible && !settingsOpen;
+ * stage sounds, motion is allowed and the window shows, and either Settings does not cover the room
+ * or it shows the mark picker (`markPicker`), whose previews move with the stage. */
+export function wantLevels(sounding: boolean, reduce: boolean, visible: boolean, settingsOpen: boolean, markPicker: boolean): boolean {
+  return sounding && !reduce && visible && (!settingsOpen || markPicker);
 }

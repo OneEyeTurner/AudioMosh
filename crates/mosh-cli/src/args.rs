@@ -13,6 +13,7 @@ use mosh_core::chatter::{Chatter, Feeling, Reaction, Words};
 use mosh_core::ids::{MemberIdx, SourceId, StreamKey};
 use mosh_core::look::Look;
 use mosh_core::looks::Laser;
+use mosh_core::mark::StageMark;
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
 use mosh_core::wire::{MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
@@ -169,6 +170,11 @@ pub struct Common {
     /// galaxy, invader, telescope, potion, tractorBeam or flyby. Repeatable.
     #[arg(long, value_name = "NAME", value_parser = parse_reaction)]
     pub react: Vec<Reaction>,
+    /// The mark this member's alien wears while it is on stage: ring, star, eq, pulse, beam,
+    /// moon, signal, stars, nebula, plasma, dust, partyHat, shades, cowFan or stache. The ring
+    /// by default.
+    #[arg(long, value_name = "NAME", value_parser = parse_mark)]
+    pub mark: Option<StageMark>,
     /// Tell the room this member works in a menu once joined, as the app does while one is
     /// open: other, settings, library, share, invite, sequencer or temperament.
     #[arg(long, value_name = "NAME", value_parser = parse_menu)]
@@ -296,6 +302,13 @@ pub fn parse_feel(feel: Option<&str>) -> Result<Feeling> {
     Feeling::named(name).with_context(|| {
         let names: Vec<&str> = Feeling::ALL.iter().map(|f| f.name()).collect();
         format!("--feel: expected one of {}", names.join(", "))
+    })
+}
+
+pub fn parse_mark(s: &str) -> Result<StageMark> {
+    StageMark::from_name(s).with_context(|| {
+        let names: Vec<&str> = StageMark::ALL.iter().map(|m| m.name()).collect();
+        format!("expected one of {}", names.join(", "))
     })
 }
 
@@ -508,6 +521,19 @@ mod tests {
         for bad in ["file:///etc/passwd", "ftp://example.com/a.mp3", "https://"] {
             assert!(parse_queue(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn marks_by_name() {
+        assert_eq!(parse_mark("partyHat").unwrap(), StageMark::PartyHat);
+        assert_eq!(parse_mark("ring").unwrap(), StageMark::Ring);
+        assert!(parse_mark("PartyHat").is_err());
+        assert!(parse_mark("fez").is_err());
+        let cli = Cli::try_parse_from(["mosh", "join", "-", "--mark", "cowFan"]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(common.mark, Some(StageMark::CowFan));
     }
 
     #[test]

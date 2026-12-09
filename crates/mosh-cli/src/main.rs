@@ -28,7 +28,8 @@ use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
 use mosh_engine::handoff::{self, Handoff, Journal, Policy};
 use mosh_engine::playing::{self, Watcher};
 use mosh_engine::{
-    Handover, Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity, parse_invite,
+    Handover, LooksTable, Room, RoomEvent, Session, SourceInput, bind, load_or_create_identity,
+    parse_invite,
 };
 
 /// AppKit sees players start only on the main run loop, so on macOS the CLI runs beside it.
@@ -139,10 +140,11 @@ fn me(c: &Common) -> Profile {
     Profile::new(name(c), Avatar::default())
 }
 
-/// What this member tells the room: the temperament `--chatter` sets, no tint, the laser `--laser`
-/// gives, and the alien `--look=` gives over the default avatar.
+/// What this member tells the room: the stage mark `--mark` names, the temperament `--chatter`
+/// sets, no tint, the laser `--laser` gives, and the alien `--look=` gives over the default avatar.
 fn looks_of(c: &Common) -> Looks {
     let mine = Looks::new(
+        c.mark.unwrap_or_default(),
         Temperament::from_chatter(c.chatter),
         Tint::default(),
         c.laser,
@@ -303,6 +305,20 @@ fn describe_fans(s: &RoomState) -> String {
     }
 }
 
+/// Each member's on-stage mark by name: `marks: "ada"=partyHat "bo"=ring`. A member the table
+/// does not list wears the ring. Marks are checked bytes, so only the name needs escaping.
+fn describe_marks(s: &RoomState, looks: &LooksTable) -> String {
+    let marks: Vec<String> = s
+        .members
+        .iter()
+        .map(|(who, m)| {
+            let mark = looks.get(who).map(Looks::stage_mark).unwrap_or_default();
+            format!("\"{}\"={}", m.name.escape_debug(), mark.name())
+        })
+        .collect();
+    format!("marks: {}", marks.join(" "))
+}
+
 fn host_name(s: &RoomState) -> String {
     s.members
         .get(&s.host)
@@ -438,7 +454,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // What the progress lines last said, per share.
     let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
-    let (line, mut aliens, mut fans, mut looks) = {
+    let (line, mut aliens, mut fans, mut looks, mut marks) = {
         let s = state.borrow_and_update();
         let t = table.borrow_and_update();
         (
@@ -446,12 +462,14 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
             describe_aliens(&s),
             describe_fans(&s),
             describe_looks(&s, &t),
+            describe_marks(&s, &t),
         )
     };
     eprintln!("joined as member {}: {line}", session.room().me().0);
     eprintln!("{aliens}");
     eprintln!("{fans}");
     eprintln!("{looks}");
+    eprintln!("{marks}");
     let mut loved = None;
     if c.love {
         love_new_play(session.room(), &mut loved);
@@ -535,9 +553,10 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                 },
                 r = state.changed() => {
                     if r.is_err() { break }
-                    let (line, now, now_fans, now_looks) = {
+                    let (line, now, now_fans, now_looks, now_marks) = {
                         let s = state.borrow_and_update();
-                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_looks(&s, &table.borrow()))
+                        let t = table.borrow();
+                        (describe(&s), describe_aliens(&s), describe_fans(&s), describe_looks(&s, &t), describe_marks(&s, &t))
                     };
                     eprintln!("{line}");
                     // Only when an alien changed, joined or left, so the log stays readable.
@@ -554,15 +573,27 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                         eprintln!("{now_fans}");
                         fans = now_fans;
                     }
+                    // And only when a mark changed, or a member joined or left.
+                    if now_marks != marks {
+                        eprintln!("{now_marks}");
+                        marks = now_marks;
+                    }
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
                 Some(line) = lines.recv() => command(&session, &line),
                 r = table.changed() => {
                     if r.is_err() { break }
-                    let now = describe_looks(&state.borrow(), &table.borrow_and_update());
-                    if now != looks {
-                        eprintln!("{now}");
-                        looks = now;
+                    let (now_looks, now_marks) = {
+                        let (s, t) = (state.borrow(), table.borrow_and_update());
+                        (describe_looks(&s, &t), describe_marks(&s, &t))
+                    };
+                    if now_looks != looks {
+                        eprintln!("{now_looks}");
+                        looks = now_looks;
+                    }
+                    if now_marks != marks {
+                        eprintln!("{now_marks}");
+                        marks = now_marks;
                     }
                 }
                 r = songs.changed() => {
@@ -930,6 +961,7 @@ mod tests {
         let table = [(
             MemberIdx(0),
             Looks::new(
+                mosh_core::mark::StageMark::default(),
                 Temperament::default(),
                 Tint::default(),
                 mosh_core::looks::Laser::default(),
@@ -955,6 +987,24 @@ mod tests {
             "{fans:?}"
         );
         assert!(!fans.contains(['\x1b', '\x07']), "{fans:?}");
+        // No looks: the ring. Looks from a newer build with a mark past the list: the ring too.
+        let marks = describe_marks(&s, &LooksTable::new());
+        assert!(!marks.contains(['\x1b', '\x07']), "{marks:?}");
+        assert!(
+            marks.starts_with("marks: \"") && marks.ends_with("\"=ring"),
+            "{marks:?}"
+        );
+        let mut looks = LooksTable::new();
+        looks.insert(MemberIdx(0), Looks::from_bytes(vec![200, 1]).unwrap());
+        assert!(describe_marks(&s, &looks).ends_with("\"=ring"));
+        let hat = Looks::new(
+            mosh_core::mark::StageMark::PartyHat,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        looks.insert(MemberIdx(0), hat);
+        assert!(describe_marks(&s, &looks).ends_with("\"=partyHat"));
     }
 
     #[test]

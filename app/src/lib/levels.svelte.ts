@@ -29,7 +29,10 @@ class StageLevels {
   /** The stage plays and its share is not paused. A paused share may still send silence, so it
    * rests, as an empty stage does. */
   sounding = $derived(store.stagePlaying && !store.stagePaused);
-  flowing = $derived(this.#active && wantLevels(this.sounding, this.#reduce, this.#visible, store.settingsOpen));
+  flowing = $derived(
+    this.#active &&
+      wantLevels(this.sounding, this.#reduce, this.#visible, store.settingsOpen, store.settingsOpen && store.settingsTab === "profile"),
+  );
 
   /** Returns the function that stops asking; calling it twice does nothing. */
   read(): () => void {

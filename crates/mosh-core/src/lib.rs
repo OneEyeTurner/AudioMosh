@@ -11,6 +11,7 @@ pub mod invite;
 pub mod look;
 pub mod looks;
 pub mod love;
+pub mod mark;
 pub mod migrate;
 pub mod playing;
 pub mod playout;

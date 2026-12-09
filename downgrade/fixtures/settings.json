@@ -118,6 +118,8 @@
   "bubbles": false,
   "roomControl": true,
   "discordShareReminder": false,
+  "stageMark": "partyHat",
+  "othersMarks": "ring",
   "menuPresence": false,
   "laserType": 3,
   "laserImpact": 5,

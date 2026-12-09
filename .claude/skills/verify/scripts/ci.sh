@@ -96,8 +96,8 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L, M, P and R run the app and are recorded, but their moments are their SHOTS,
-# so they have no room screenshot (-) either. M's WAV is the app's recording cut at the hand-over.
+# GIF in CLIPS. H, K, L, M, N, P and R run the app and are recorded, but their moments are their
+# SHOTS, so they have no room screenshot (-) either. M's WAV is the app's recording cut at the hand-over.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -112,6 +112,7 @@ JOURNEYS=(
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
   "M 330 m-heard.wav - the app hands the room to a mosh peer from its host menu and stays in it as a guest, and the 330 Hz it hears after the hand-over is the peer's tone"
+  "N 0 - - the app picks Party hat as its on-stage mark, draws a mosh guest's moon while its share is on stage, holds it still under reduced motion, and draws the ring on a 0.4.0 guest"
   "O 0 - o-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
   "P 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
   "Q 0 - q-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
@@ -198,6 +199,11 @@ SHOTS=(
   "M m-menu the guest's host menu in Everyone here: Make host now alone, since the guest is the next host already"
   "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
   "M m-after the app as a guest after the hand-over: Everyone here names the guest as host, no Copy invite link, the mode chip only shows the mode, and the toast says so"
+  "N n-picker Settings, Profile: When you're on stage, 15 marks in four groups on your own alien, Party hat picked"
+  "N n-room the guest's tone on stage, every popover closed: its alien wears its Little moon in Ready to play and on the stage card's owner line"
+  "N n-crew the same with Everyone here open: the guest's card wears the moon too, the app's own alien nothing"
+  "N n-still the same with Motion set to Reduced: the moon holds its still pose"
+  "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring"
   "O o-settings Settings, Profile: your alien's temperament, with Tweak temperament"
   "O o-sheet the temperament sheet over Settings after the Hype preset"
   "O o-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"

@@ -8,6 +8,7 @@
   import { updater } from "./lib/updater.svelte";
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
+  import { beat } from "./lib/beat.svelte";
   import { setMenu } from "./lib/api";
   import { openMenu } from "./lib/lasers";
   import { favorites } from "./lib/favorites.svelte";
@@ -78,7 +79,9 @@
     const stopUpdates = updater.start();
     const offTools = youtube.start();
     const offLibrary = library.start();
+    const stopBeat = beat.start();
     return () => {
+      stopBeat();
       stopUpdates();
       void off.then((f) => f());
       void offTools.then((f) => f());

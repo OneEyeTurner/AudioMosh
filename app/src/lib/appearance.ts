@@ -2,6 +2,8 @@
 // contrast arithmetic `appearance.test.ts` checks `app.css` with. `App.svelte` applies them.
 
 import type { Motion, TextSize, Theme } from "./settings";
+import { INK } from "./look.ts";
+import { GOLD } from "./markArt.ts";
 
 /** The theme `app.css` shows. System follows the system's light or dark setting. */
 export function resolveTheme(t: Theme, systemLight: boolean): "light" | "dark" {
@@ -78,5 +80,14 @@ export function contrastFails(at: string, t: Tokens, extra: Record<string, RGB> 
   for (const k of ["--accent-strong", "--accent-deep", "--red-strong"]) need(`white on ${k}`, [255, 255, 255], c(k), 4.5);
   for (const k of ["--surface", "--bg"]) need(`--amber-text on --amber-bg over ${k}`, c("--amber-text"), rgb(t["--amber-bg"], c(k)), 4.5);
   need("--accent border on --surface", c("--accent"), c("--surface"), 3);
+  // The on-stage marks that say who is on stage must read at 16 to 24 px where they sit, on the
+  // stage and on a member's row. The ring and the Mini EQ's edge are `--accent-text`, which the
+  // text rules above hold on every ground. The EQ's white bars sit on its strong accent, and the
+  // star is gold outlined in ink, whichever reads more.
+  for (const [name, bg] of Object.entries(grounds)) {
+    const star = [rgb(GOLD), rgb(INK)].reduce((a, b) => (contrast(a, bg) >= contrast(b, bg) ? a : b));
+    need(`mark star on ${name}`, star, bg, 3);
+  }
+  need("mark Mini EQ bars white on --accent-strong", [255, 255, 255], c("--accent-strong"), 3);
   return fails;
 }

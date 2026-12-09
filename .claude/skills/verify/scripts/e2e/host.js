@@ -139,10 +139,14 @@
     if (!knock) throw new Error("timeout waiting for a knock");
     const card = knock.closest('[role="group"]');
     await report("KNOCK name=" + card.querySelector("bdi").textContent.trim() + " device=" + (card.querySelector("code")?.textContent.trim().length ?? 0));
+    // A card ignores clicks for CLICK_GUARD_MS (400 ms) after the cards move, and this one just came.
+    await sleep(500);
     knock.click();
     await openIn("crew-button", "member-1", 30000);
     await report("GUEST_JOINED");
-    const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
+    // The member list draws the app's alien as the maker did, and the CLI guest's default alien.
+    // The app's share is on stage, so its alien wears a mark: read the alien, not the mark's layers.
+    const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg:not(.layer)");
     const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
     try {
       for (let i = 0; i < 50 && norm(drawn(0)) !== myAlien; i++) await sleep(100);
