@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimFor, claimLabel, myQueueOnStage, panelNote, panelTracks, spotlightFreed } from "./spotlight.ts";
+import { claimFor, claimLabel, myQueueOnStage, panelNote, panelTracks, playingTracks, spotlightFreed } from "./spotlight.ts";
 
 const Q = 255;
 // Me (1) and a friend (2). The friend shares a tone; the queue holds a track of each of us.
@@ -10,7 +10,7 @@ const view = (over = {}) => ({
   me: 1,
   mode: { kind: "open" },
   stage: null,
-  nowPlaying: null,
+  seats: [],
   members: [
     { idx: 1, sources: [] },
     { idx: 2, sources: [{ id: 0, label: "Tone" }] },
@@ -24,6 +24,17 @@ test("my queue is on stage when the stage key is mine on the queue source, in an
   assert.equal(myQueueOnStage(view({ stage: { member: 2, source: Q } })), false);
   assert.equal(myQueueOnStage(view({ stage: { member: 1, source: 0 } })), false, "a share of mine");
   assert.equal(myQueueOnStage(view({ mode: { kind: "roundRobin", turnMs: 60000 }, stage: { member: 1, source: Q } })), true);
+});
+
+test("in Multi every seated queue plays its owner's first track", () => {
+  const seats = [{ key: { member: 2, source: Q }, entry: 7 }, { key: { member: 1, source: Q }, entry: 8 }, { key: { member: 3, source: 0 }, entry: null }];
+  const multi = view({ mode: { kind: "multi" }, stage: seats[0].key, seats });
+  assert.deepEqual(playingTracks(multi), [7, 8], "in seat order, one per queue, none for a live share");
+  assert.equal(myQueueOnStage(multi), true);
+  const live = view({ mode: { kind: "multi" }, seats: [{ key: { member: 1, source: 0 }, entry: null }] });
+  assert.equal(myQueueOnStage(live), false);
+  assert.deepEqual(playingTracks(live), []);
+  assert.equal(panelNote(view({ mode: { kind: "multi" } })), "Your tracks play when you join the stage.");
 });
 
 test("the spotlight toast starts once, when an Open stage goes empty", () => {
@@ -40,12 +51,12 @@ test("the member who emptied the stage gets no toast, unless their queue ran out
   assert.equal(spotlightFreed(view({ stage: { member: 1, source: 0 } }), view()), false, "I stopped my share");
   assert.equal(spotlightFreed(view({ stage: { member: 1, source: Q } }), view()), true, "my queue ran out");
   assert.equal(spotlightFreed(view({ stage: { member: 2, source: Q } }), view()), true, "a friend's queue ran out");
-  const theirs = view({ stage: { member: 2, source: Q }, nowPlaying: { entry: 7 }, queue: [{ id: 7, owner: 2 }] });
+  const theirs = view({ stage: { member: 2, source: Q }, seats: [{ key: { member: 2, source: Q }, entry: 7 }], queue: [{ id: 7, owner: 2 }] });
   const empty = view({ queue: [] });
   assert.equal(spotlightFreed(theirs, empty, { entry: 7, kicked: null }), false, "I skipped or removed their last track");
   assert.equal(spotlightFreed(theirs, empty, { entry: 6, kicked: null }), true, "an older entry I ended is no cause");
   assert.equal(spotlightFreed(view({ stage: { member: 2, source: 0 } }), view(), { entry: null, kicked: 2 }), false, "I kicked the member on stage");
-  const mineOnStage = view({ stage: { member: 1, source: Q }, nowPlaying: { entry: 8 }, queue: [{ id: 8, owner: 1 }] });
+  const mineOnStage = view({ stage: { member: 1, source: Q }, seats: [{ key: { member: 1, source: Q }, entry: 8 }], queue: [{ id: 8, owner: 1 }] });
   assert.equal(spotlightFreed(mineOnStage, empty, { entry: 8, kicked: null }), true, "I skipped my own last track: my queue ran out");
 });
 

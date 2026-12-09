@@ -1,7 +1,7 @@
 //! A member who favorites the song on stage tells its owner, through the host.
 //!
 //! The member names the play it saw, never a title: the host knows the play's owner and title from
-//! the room state and its song board. The host forwards a love only for the play on stage now, at
+//! the room state and its song board. The host forwards a love only for a play on stage now (on any seat), at
 //! most once per member and play, never from the play's own owner, and only to that owner. A love
 //! for an owner who is away waits on the host until the owner is back. Nothing goes back to the
 //! member who loved, so it learns nothing new. The owner checks the message again against its own
@@ -45,26 +45,29 @@ pub fn song_digest(p: &Playing) -> u32 {
     h
 }
 
-/// The song the room shows for the stream on stage, if any.
-pub fn stage_song<'a>(state: &RoomState, shown: &'a Shown) -> Option<&'a Playing> {
-    shown.get(&state.stage?).map(|p| &**p)
-}
-
-/// The play on stage, given [`stage_song`]. None when nothing is on stage, when a live share shows
-/// no song, and when the queue source is on stage while the room's current track
-/// ([`RoomState::current_track`]) is not its owner's: then nothing plays that a member can name.
-/// The same rule as [`crate::controls::stage_controls`] gives the entry.
-pub fn current_play(state: &RoomState, stage_song: Option<&Playing>) -> Option<Play> {
-    let key = state.stage.filter(|k| state.is_published(*k))?;
-    if key.source == SourceId::QUEUE {
-        let track = state.current_track()?;
-        (track.owner == key.member).then_some(Play::Queued { entry: track.id })
-    } else {
-        stage_song.map(|p| Play::Live {
-            key,
-            song: song_digest(p),
+/// The plays on stage, one for each seat that has one, in seat order. A live share's play is its
+/// song, so a seat whose share shows none has no play, and a queue seat's is its owner's playing
+/// track ([`RoomState::playing_track`]). The same rule as [`crate::controls::stage_controls`]
+/// gives each seat's entry.
+pub fn stage_plays(state: &RoomState, shown: &Shown) -> Vec<Play> {
+    state
+        .stage
+        .iter()
+        .map(|seat| seat.key)
+        .filter(|k| state.is_published(*k))
+        .filter_map(|key| {
+            if key.source == SourceId::QUEUE {
+                let track = state.playing_track(key.member)?;
+                Some(Play::Queued { entry: track.id })
+            } else {
+                let song = shown.get(&key)?;
+                Some(Play::Live {
+                    key,
+                    song: song_digest(song),
+                })
+            }
         })
-    }
+        .collect()
 }
 
 /// The member whose play `play` is, while the room lists it.
@@ -120,11 +123,11 @@ impl Loves {
     pub fn take(
         &mut self,
         state: &RoomState,
-        now: Option<Play>,
+        now: &[Play],
         from: MemberIdx,
         named: Play,
     ) -> Option<MemberIdx> {
-        if now != Some(named) {
+        if !now.contains(&named) {
             return None;
         }
         let peer = state.members.get(&from)?.peer;
@@ -173,12 +176,12 @@ impl Loves {
     pub fn heard(
         &mut self,
         state: &RoomState,
-        stage_song: Option<&Playing>,
+        shown: &Shown,
         me: MemberIdx,
         by: MemberIdx,
         play: Play,
     ) -> Option<Loved> {
-        let loved = told(state, stage_song, me, by, play)?;
+        let loved = told(state, shown, me, by, play)?;
         let peer = state.members.get(&by)?.peer;
         self.first(peer, play).then_some(loved)
     }
@@ -201,12 +204,13 @@ const _: () = assert!(MAX_CHANGE_COUNTS > MAX_MEMBERS);
 /// count lasts the play, as an intent bucket outlives its member, so leaving and rejoining refills
 /// nothing, up to `MAX_CHANGE_COUNTS` devices. Past them it drops the counts of members who left,
 /// so one who left gets its changes back only after that many other devices changed their flags
-/// during the play. A flag is on exactly when its member's word names the play on stage, within
-/// [`MAX_FLAG_CHANGES`]. Pure: the caller passes [`current_play`].
+/// during the play. A flag is on exactly when its member's word names a play on stage, within
+/// [`MAX_FLAG_CHANGES`]. A play is one seat's, so in Multi the plays are the seats' and "during the
+/// play" means while the set of plays stays the same. Pure: the caller passes [`stage_plays`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Fans {
     /// None until the first [`Fans::follow`], so a new host replaces every flag it inherited.
-    play: Option<Option<Play>>,
+    plays: Option<Vec<Play>>,
     /// The play each member last said it loves. A word for a play the host does not show yet, as
     /// after a host change before the stage's song reaches it, takes effect when the play does.
     words: BTreeMap<PeerId, Play>,
@@ -219,16 +223,16 @@ impl Fans {
     /// the one the flags are for: a new play, or the first call on a new host. Returns true when
     /// that changed the state, whose epoch it then bumps. The host calls it after every change to
     /// the state or the songs, before the state goes out.
-    pub fn follow(&mut self, state: &mut RoomState, now: Option<Play>) -> bool {
-        if self.play == Some(now) {
+    pub fn follow(&mut self, state: &mut RoomState, now: &[Play]) -> bool {
+        if self.plays.as_deref() == Some(now) {
             return false;
         }
-        self.play = Some(now);
+        self.plays = Some(now.to_vec());
         self.changes.clear();
         self.forget_gone(state);
         let mut changed = false;
         for m in state.members.values_mut() {
-            let on = now.is_some() && self.words.get(&m.peer) == now.as_ref();
+            let on = self.words.get(&m.peer).is_some_and(|w| now.contains(w));
             changed |= std::mem::replace(&mut m.loves_current, on) != on;
         }
         if changed {
@@ -244,7 +248,7 @@ impl Fans {
     pub fn set(
         &mut self,
         state: &mut RoomState,
-        now: Option<Play>,
+        now: &[Play],
         from: MemberIdx,
         named: Option<Play>,
     ) -> bool {
@@ -257,7 +261,7 @@ impl Fans {
             Some(play) => self.words.insert(m.peer, play),
             None => self.words.remove(&m.peer),
         };
-        let on = named.is_some() && named == now;
+        let on = named.is_some_and(|p| now.contains(&p));
         let n = self.changes.get(&m.peer).copied().unwrap_or(0);
         if m.loves_current == on || n >= MAX_FLAG_CHANGES {
             return false;
@@ -281,24 +285,24 @@ impl Fans {
     }
 }
 
-/// The toast for the owner `me` when `by` loved `play`, given this member's [`stage_song`], or
+/// The toast for the owner `me` when `by` loved `play`, given the songs this member sees, or
 /// None when the love does not hold up against this member's view: a play that is not on stage or
 /// not mine, or a love from myself or from a member the room does not list. The name and title
 /// come from this member's own view.
 pub fn told(
     state: &RoomState,
-    stage_song: Option<&Playing>,
+    shown: &Shown,
     me: MemberIdx,
     by: MemberIdx,
     play: Play,
 ) -> Option<Loved> {
-    if current_play(state, stage_song) != Some(play) || owner(state, play) != Some(me) || by == me {
+    if !stage_plays(state, shown).contains(&play) || owner(state, play) != Some(me) || by == me {
         return None;
     }
     let name = state.members.get(&by)?.name.clone();
     let title = match play {
         Play::Queued { entry } => state.queue.iter().find(|e| e.id == entry)?.title.clone(),
-        Play::Live { .. } => stage_song?.title.clone(),
+        Play::Live { key, .. } => shown.get(&key)?.title.clone(),
     };
     Some(Loved { name, title })
 }
@@ -379,6 +383,22 @@ mod tests {
         MemberIdx(i)
     }
 
+    fn songs(s: &RoomState, song: Option<&Playing>) -> Shown {
+        let key = s.first_seat();
+        key.zip(song)
+            .map(|(k, p)| (k, Arc::new(p.clone())))
+            .into_iter()
+            .collect()
+    }
+
+    fn current_play(s: &RoomState, song: Option<&Playing>) -> Option<Play> {
+        stage_plays(s, &songs(s, song)).into_iter().next()
+    }
+
+    fn plays(now: Option<Play>) -> Vec<Play> {
+        now.into_iter().collect()
+    }
+
     #[test]
     fn a_digest_is_the_same_in_every_build() {
         assert_eq!(song_digest(&song("")), song_digest(&song("")));
@@ -409,7 +429,7 @@ mod tests {
         let mut loves = Loves::default();
         let gone = s.members[&m(1)].peer;
         away(&mut s, m(1), 20_000);
-        assert_eq!(loves.take(&s, now, m(2), play), None, "held");
+        assert_eq!(loves.take(&s, &plays(now), m(2), play), None, "held");
         leave(&mut s, m(1));
         let newcomer = join(&mut s, PeerId([7; 32]), "m7".into(), PeerAddr::default()).unwrap();
         assert_eq!(newcomer, m(1), "the lowest free index");
@@ -458,7 +478,7 @@ mod tests {
         }
         go(&mut open, 1, Intent::RemoveQueued(entry));
         go(&mut open, 1, Intent::TakeStage(key(1, SourceId::QUEUE.0)));
-        assert_eq!(open.stage, Some(key(1, SourceId::QUEUE.0)));
+        assert_eq!(open.first_seat(), Some(key(1, SourceId::QUEUE.0)));
         assert_eq!(open.queue[0].owner, m(2), "member 2's track is at the head");
         let dusk = open.queue[1].id;
         assert_eq!(
@@ -468,7 +488,7 @@ mod tests {
 
         let mut elected = queued();
         go(&mut elected, 0, Intent::SetMode(ModeKind::Elected));
-        assert_eq!(elected.stage, Some(key(1, SourceId::QUEUE.0)));
+        assert_eq!(elected.first_seat(), Some(key(1, SourceId::QUEUE.0)));
         let first = elected.queue.iter().find(|e| e.owner == m(1)).unwrap().id;
         assert_eq!(
             current_play(&elected, None),
@@ -484,31 +504,46 @@ mod tests {
         let now = current_play(&s, Some(&one));
         let play = now.unwrap();
         let mut loves = Loves::default();
-        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)), "to the owner");
-        assert_eq!(loves.take(&s, now, m(2), play), None, "once per member");
         assert_eq!(
-            loves.take(&s, now, m(0), play),
+            loves.take(&s, &plays(now), m(2), play),
+            Some(m(1)),
+            "to the owner"
+        );
+        assert_eq!(
+            loves.take(&s, &plays(now), m(2), play),
+            None,
+            "once per member"
+        );
+        assert_eq!(
+            loves.take(&s, &plays(now), m(0), play),
             Some(m(1)),
             "the host loves too"
         );
         assert_eq!(
-            loves.take(&s, now, m(1), play),
+            loves.take(&s, &plays(now), m(1), play),
             None,
             "own track: not forwarded"
         );
-        assert_eq!(loves.take(&s, now, m(9), play), None, "not in the room");
+        assert_eq!(
+            loves.take(&s, &plays(now), m(9), play),
+            None,
+            "not in the room"
+        );
 
         // The next song is a new play, and a love for the last one is dropped.
         let two = song("Two");
         let next = current_play(&s, Some(&two));
         assert_eq!(
-            loves.take(&s, next, m(2), play),
+            loves.take(&s, &plays(next), m(2), play),
             None,
             "not the play on stage"
         );
-        assert_eq!(loves.take(&s, next, m(2), next.unwrap()), Some(m(1)));
         assert_eq!(
-            loves.take(&s, None, m(0), next.unwrap()),
+            loves.take(&s, &plays(next), m(2), next.unwrap()),
+            Some(m(1))
+        );
+        assert_eq!(
+            loves.take(&s, &plays(None), m(0), next.unwrap()),
             None,
             "nothing on stage"
         );
@@ -520,11 +555,15 @@ mod tests {
         let now = current_play(&s, None);
         let play = now.unwrap();
         let mut loves = Loves::default();
-        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)));
-        assert_eq!(loves.take(&s, now, m(2), play), None);
-        assert_eq!(loves.take(&s, now, m(1), play), None, "own track");
+        assert_eq!(loves.take(&s, &plays(now), m(2), play), Some(m(1)));
+        assert_eq!(loves.take(&s, &plays(now), m(2), play), None);
+        assert_eq!(loves.take(&s, &plays(now), m(1), play), None, "own track");
         let other = Play::Queued { entry: 77 };
-        assert_eq!(loves.take(&s, now, m(0), other), None, "not on stage");
+        assert_eq!(
+            loves.take(&s, &plays(now), m(0), other),
+            None,
+            "not on stage"
+        );
     }
 
     #[test]
@@ -533,14 +572,14 @@ mod tests {
         let one = song("One");
         let now = current_play(&s, Some(&one));
         let mut loves = Loves::default();
-        assert_eq!(loves.take(&s, now, m(2), now.unwrap()), Some(m(1)));
+        assert_eq!(loves.take(&s, &plays(now), m(2), now.unwrap()), Some(m(1)));
         leave(&mut s, m(2));
-        assert_eq!(loves.take(&s, now, m(2), now.unwrap()), None);
+        assert_eq!(loves.take(&s, &plays(now), m(2), now.unwrap()), None);
         // The owner left: its play is gone from stage.
         leave(&mut s, m(1));
         let gone = current_play(&s, Some(&one));
         assert_eq!(gone, None);
-        assert_eq!(loves.take(&s, gone, m(0), now.unwrap()), None);
+        assert_eq!(loves.take(&s, &plays(gone), m(0), now.unwrap()), None);
     }
 
     #[test]
@@ -553,7 +592,7 @@ mod tests {
         away(&mut s, m(1), 20_000);
         for from in [2, 2, 3] {
             assert_eq!(
-                loves.take(&s, now, m(from), play),
+                loves.take(&s, &plays(now), m(from), play),
                 None,
                 "the owner is away"
             );
@@ -569,8 +608,12 @@ mod tests {
             "once, and not from the member who left"
         );
         assert_eq!(loves.back(&s, m(1)), [], "taken out");
-        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)), "sent now");
-        assert_eq!(loves.take(&s, now, m(2), play), None, "once");
+        assert_eq!(
+            loves.take(&s, &plays(now), m(2), play),
+            Some(m(1)),
+            "sent now"
+        );
+        assert_eq!(loves.take(&s, &plays(now), m(2), play), None, "once");
     }
 
     #[test]
@@ -583,7 +626,7 @@ mod tests {
         };
         let mut loves = Loves::default();
         for i in 0..=MAX_HELD {
-            assert_eq!(loves.take(&s, Some(play(i)), m(2), play(i)), None);
+            assert_eq!(loves.take(&s, &plays(Some(play(i))), m(2), play(i)), None);
         }
         let peer = s.members[&m(1)].peer;
         join(&mut s, peer, "m1".into(), PeerAddr::default()).unwrap();
@@ -603,33 +646,40 @@ mod tests {
             name: "m2".into(),
             title: "One".into(),
         };
-        assert_eq!(heard.heard(&s, Some(&one), m(1), m(2), play), Some(shown));
-        assert_eq!(heard.heard(&s, Some(&one), m(1), m(2), play), None, "twice");
         assert_eq!(
-            heard.heard(&s, Some(&one), m(1), m(1), play),
+            heard.heard(&s, &songs(&s, Some(&one)), m(1), m(2), play),
+            Some(shown)
+        );
+        assert_eq!(
+            heard.heard(&s, &songs(&s, Some(&one)), m(1), m(2), play),
+            None,
+            "twice"
+        );
+        assert_eq!(
+            heard.heard(&s, &songs(&s, Some(&one)), m(1), m(1), play),
             None,
             "from myself"
         );
         assert_eq!(
-            heard.heard(&s, Some(&one), m(1), m(9), play),
+            heard.heard(&s, &songs(&s, Some(&one)), m(1), m(9), play),
             None,
             "a stranger"
         );
         assert_eq!(
-            heard.heard(&s, Some(&one), m(2), m(0), play),
+            heard.heard(&s, &songs(&s, Some(&one)), m(2), m(0), play),
             None,
             "not mine"
         );
         let two = song("Two");
         assert_eq!(
-            heard.heard(&s, Some(&two), m(1), m(0), play),
+            heard.heard(&s, &songs(&s, Some(&two)), m(1), m(0), play),
             None,
             "not on stage"
         );
 
         let s = queued();
         let play = current_play(&s, None).unwrap();
-        let toast = heard.heard(&s, None, m(1), m(0), play).unwrap();
+        let toast = heard.heard(&s, &songs(&s, None), m(1), m(0), play).unwrap();
         assert_eq!((toast.name.as_str(), toast.title.as_str()), ("m0", "Night"));
     }
 
@@ -640,15 +690,19 @@ mod tests {
         let x = current_play(&s, Some(&one));
         let y = current_play(&s, Some(&two));
         let mut loves = Loves::default();
-        assert_eq!(loves.take(&s, x, m(2), x.unwrap()), Some(m(1)));
-        assert_eq!(loves.take(&s, y, m(2), x.unwrap()), None, "not on stage");
+        assert_eq!(loves.take(&s, &plays(x), m(2), x.unwrap()), Some(m(1)));
         assert_eq!(
-            loves.take(&s, y, m(2), y.unwrap()),
+            loves.take(&s, &plays(y), m(2), x.unwrap()),
+            None,
+            "not on stage"
+        );
+        assert_eq!(
+            loves.take(&s, &plays(y), m(2), y.unwrap()),
             Some(m(1)),
             "the next song"
         );
         assert_eq!(
-            loves.take(&s, x, m(2), x.unwrap()),
+            loves.take(&s, &plays(x), m(2), x.unwrap()),
             None,
             "the first song came back"
         );
@@ -656,18 +710,24 @@ mod tests {
         // The owner: a love it dropped is not kept, and one it showed is not shown again.
         let mut heard = Loves::default();
         let x = x.unwrap();
-        assert!(heard.heard(&s, Some(&one), m(1), m(2), x).is_some());
+        assert!(
+            heard
+                .heard(&s, &songs(&s, Some(&one)), m(1), m(2), x)
+                .is_some()
+        );
         assert_eq!(
-            heard.heard(&s, Some(&two), m(1), m(0), x),
+            heard.heard(&s, &songs(&s, Some(&two)), m(1), m(0), x),
             None,
             "not on stage"
         );
         assert!(
-            heard.heard(&s, Some(&one), m(1), m(0), x).is_some(),
+            heard
+                .heard(&s, &songs(&s, Some(&one)), m(1), m(0), x)
+                .is_some(),
             "the dropped love was not kept"
         );
         assert_eq!(
-            heard.heard(&s, Some(&one), m(1), m(2), x),
+            heard.heard(&s, &songs(&s, Some(&one)), m(1), m(2), x),
             None,
             "came back"
         );
@@ -681,13 +741,19 @@ mod tests {
         let play = now.unwrap();
         let mut loves = Loves::default();
         let mut heard = Loves::default();
-        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)));
-        assert!(heard.heard(&s, Some(&one), m(1), m(2), play).is_some());
+        assert_eq!(loves.take(&s, &plays(now), m(2), play), Some(m(1)));
+        assert!(
+            heard
+                .heard(&s, &songs(&s, Some(&one)), m(1), m(2), play)
+                .is_some()
+        );
         leave(&mut s, m(2));
         let newcomer = join(&mut s, PeerId([7; 32]), "m7".into(), PeerAddr::default()).unwrap();
         assert_eq!(newcomer, m(2), "the lowest free index");
-        assert_eq!(loves.take(&s, now, m(2), play), Some(m(1)));
-        let toast = heard.heard(&s, Some(&one), m(1), m(2), play).unwrap();
+        assert_eq!(loves.take(&s, &plays(now), m(2), play), Some(m(1)));
+        let toast = heard
+            .heard(&s, &songs(&s, Some(&one)), m(1), m(2), play)
+            .unwrap();
         assert_eq!(toast.name, "m7");
     }
 
@@ -711,17 +777,89 @@ mod tests {
     }
 
     #[test]
-    fn the_stage_song_is_the_one_the_room_shows_for_the_stage() {
+    fn the_play_of_a_share_is_the_song_the_room_shows_for_its_seat() {
         let s = live();
         let mut shown = Shown::new();
-        assert_eq!(stage_song(&s, &shown), None);
+        assert_eq!(stage_plays(&s, &shown), vec![]);
         shown.insert(key(2, 1), Arc::new(song("Elsewhere")));
-        assert_eq!(stage_song(&s, &shown), None);
+        assert_eq!(stage_plays(&s, &shown), vec![], "a share with no seat");
         shown.insert(key(1, 1), Arc::new(song("One")));
         assert_eq!(
-            stage_song(&s, &shown).map(|p| p.title.as_str()),
-            Some("One")
+            stage_plays(&s, &shown),
+            vec![Play::Live {
+                key: key(1, 1),
+                song: song_digest(&song("One")),
+            }]
         );
+    }
+
+    fn multi() -> (RoomState, Shown) {
+        let mut s = live();
+        go(&mut s, 0, Intent::SetMode(ModeKind::Multi));
+        let title = "Dusk".into();
+        let enqueue = Intent::Enqueue {
+            title,
+            duration_ms: None,
+        };
+        go(&mut s, 2, enqueue);
+        go(&mut s, 2, Intent::TakeStage(key(2, SourceId::QUEUE.0)));
+        publish(&mut s, 2, SourceId::QUEUE.0, SourceKind::File);
+        let mut shown = Shown::new();
+        shown.insert(key(1, 1), Arc::new(song("One")));
+        (s, shown)
+    }
+
+    #[test]
+    fn every_seat_has_a_play_and_a_love_for_any_of_them_is_forwarded() {
+        let (s, shown) = multi();
+        assert_eq!(s.stage.len(), 2);
+        let now = stage_plays(&s, &shown);
+        let (live, queued) = (now[0], now[1]);
+        assert_eq!(
+            live,
+            Play::Live {
+                key: key(1, 1),
+                song: song_digest(&song("One"))
+            }
+        );
+        assert_eq!(
+            queued,
+            Play::Queued {
+                entry: s.queue[0].id
+            }
+        );
+        let mut loves = Loves::default();
+        assert_eq!(loves.take(&s, &now, m(2), live), Some(m(1)), "the share");
+        assert_eq!(loves.take(&s, &now, m(1), queued), Some(m(2)), "the queue");
+        assert_eq!(loves.take(&s, &now, m(1), live), None, "own play");
+        let gone = [queued];
+        assert_eq!(loves.take(&s, &gone, m(0), live), None, "not on a seat");
+
+        let toast = Loves::default().heard(&s, &shown, m(1), m(0), live);
+        assert_eq!(
+            toast,
+            Some(Loved {
+                name: "m0".into(),
+                title: "One".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_flag_is_on_while_the_word_names_a_play_on_any_seat() {
+        let (mut s, shown) = multi();
+        let now = stage_plays(&s, &shown);
+        let mut fans = Fans::default();
+        fans.follow(&mut s, &now);
+        assert!(fans.set(&mut s, &now, m(0), Some(now[1])));
+        assert!(fans.set(&mut s, &now, m(2), Some(now[0])));
+        assert_eq!(flags(&s), vec![0, 2]);
+        let queue_only = &now[1..];
+        assert!(
+            fans.follow(&mut s, queue_only),
+            "the share's song left the stage"
+        );
+        assert_eq!(flags(&s), vec![0]);
     }
 
     fn flags(s: &RoomState) -> Vec<u8> {
@@ -739,26 +877,26 @@ mod tests {
         let now = current_play(&s, Some(&one));
         let mut fans = Fans::default();
         let epoch = s.epoch;
-        assert!(fans.set(&mut s, now, m(2), now));
+        assert!(fans.set(&mut s, &plays(now), m(2), now));
         assert!(
-            fans.set(&mut s, now, m(1), now),
+            fans.set(&mut s, &plays(now), m(1), now),
             "the owner may love its own song"
         );
         assert_eq!(flags(&s), [1, 2]);
         assert_eq!(s.epoch, epoch + 2);
-        assert!(!fans.set(&mut s, now, m(2), now), "no change");
-        assert!(!fans.follow(&mut s, now), "the same play");
+        assert!(!fans.set(&mut s, &plays(now), m(2), now), "no change");
+        assert!(!fans.follow(&mut s, &plays(now)), "the same play");
 
         // A flag for a song no longer on stage is dropped, and the next song clears every flag.
         let two = song("Two");
         let next = current_play(&s, Some(&two));
-        assert!(!fans.set(&mut s, next, m(0), now));
+        assert!(!fans.set(&mut s, &plays(next), m(0), now));
         assert!(flags(&s).is_empty());
         assert_eq!(s.epoch, epoch + 3, "one bump for clearing both");
-        assert!(fans.set(&mut s, next, m(0), next));
-        assert!(fans.follow(&mut s, None), "nothing on stage");
+        assert!(fans.set(&mut s, &plays(next), m(0), next));
+        assert!(fans.follow(&mut s, &plays(None)), "nothing on stage");
         assert!(flags(&s).is_empty());
-        assert!(!fans.follow(&mut s, None));
+        assert!(!fans.follow(&mut s, &plays(None)));
     }
 
     #[test]
@@ -766,23 +904,23 @@ mod tests {
         let mut s = queued();
         let now = current_play(&s, None);
         let mut fans = Fans::default();
-        assert!(!fans.set(&mut s, now, m(9), now), "not in the room");
+        assert!(!fans.set(&mut s, &plays(now), m(9), now), "not in the room");
         let mut changes = 0;
         for i in 0..10 {
             let named = (i % 2 == 0).then_some(now.unwrap());
-            changes += usize::from(fans.set(&mut s, now, m(2), named));
+            changes += usize::from(fans.set(&mut s, &plays(now), m(2), named));
         }
         assert_eq!(changes, usize::from(MAX_FLAG_CHANGES));
         assert!(flags(&s).is_empty(), "the last change it got was off");
         // Clearing needs no play on stage, and a new play gives a member its changes back.
         let mut q = queued();
         let mut fans = Fans::default();
-        assert!(!fans.set(&mut q, now, m(2), None), "already off");
+        assert!(!fans.set(&mut q, &plays(now), m(2), None), "already off");
         let other = Some(Play::Queued { entry: 99 });
-        fans.follow(&mut q, other);
-        assert!(fans.set(&mut q, other, m(2), other));
+        fans.follow(&mut q, &plays(other));
+        assert!(fans.set(&mut q, &plays(other), m(2), other));
         assert!(
-            fans.set(&mut q, other, m(2), None),
+            fans.set(&mut q, &plays(other), m(2), None),
             "off, whatever is on stage"
         );
     }
@@ -793,7 +931,7 @@ mod tests {
         let one = song("One");
         let now = current_play(&s, Some(&one));
         let mut fans = Fans::default();
-        assert!(fans.set(&mut s, now, m(2), now));
+        assert!(fans.set(&mut s, &plays(now), m(2), now));
         leave(&mut s, m(2));
         assert!(flags(&s).is_empty());
     }
@@ -805,17 +943,25 @@ mod tests {
         let now = current_play(&s, Some(&one));
         let mut fans = Fans::default();
         for i in 0..MAX_FLAG_CHANGES {
-            fans.set(&mut s, now, m(2), (i % 2 == 0).then_some(now.unwrap()));
+            fans.set(
+                &mut s,
+                &plays(now),
+                m(2),
+                (i % 2 == 0).then_some(now.unwrap()),
+            );
         }
-        assert!(!fans.set(&mut s, now, m(2), now), "out of changes");
+        assert!(!fans.set(&mut s, &plays(now), m(2), now), "out of changes");
         leave(&mut s, m(2));
         let newcomer = join(&mut s, PeerId([7; 32]), "m7".into(), PeerAddr::default()).unwrap();
         assert_eq!(newcomer, m(2));
-        assert!(fans.set(&mut s, now, m(2), now));
+        assert!(fans.set(&mut s, &plays(now), m(2), now));
         assert_eq!(flags(&s), [2]);
         // The member who left comes back within the play with no changes left.
         let back = join(&mut s, PeerId([2; 32]), "m2".into(), PeerAddr::default()).unwrap();
-        assert!(!fans.set(&mut s, now, back, now), "leaving refills nothing");
+        assert!(
+            !fans.set(&mut s, &plays(now), back, now),
+            "leaving refills nothing"
+        );
         assert_eq!(flags(&s), [2]);
     }
 
@@ -826,21 +972,26 @@ mod tests {
         let now = current_play(&s, Some(&one));
         let mut fans = Fans::default();
         for i in 0..MAX_FLAG_CHANGES {
-            fans.set(&mut s, now, m(2), (i % 2 == 0).then_some(now.unwrap()));
+            fans.set(
+                &mut s,
+                &plays(now),
+                m(2),
+                (i % 2 == 0).then_some(now.unwrap()),
+            );
         }
         for n in 0..4 * MAX_CHANGE_COUNTS as u16 {
             let mut peer = [9; 32];
             peer[..2].copy_from_slice(&n.to_le_bytes());
             let idx = join(&mut s, PeerId(peer), "visitor".into(), PeerAddr::default()).unwrap();
             assert!(
-                fans.set(&mut s, now, idx, now),
+                fans.set(&mut s, &plays(now), idx, now),
                 "device {n} turns its flag on"
             );
             leave(&mut s, idx);
         }
         assert!(fans.changes.len() <= MAX_CHANGE_COUNTS);
         assert!(
-            !fans.set(&mut s, now, m(2), now),
+            !fans.set(&mut s, &plays(now), m(2), now),
             "a member who stays keeps its count"
         );
     }
@@ -857,10 +1008,10 @@ mod tests {
             let epoch = s.epoch;
             let now = current_play(&s, shown);
             let mut fans = Fans::default();
-            assert!(fans.follow(&mut s, now), "{shown:?}");
+            assert!(fans.follow(&mut s, &plays(now)), "{shown:?}");
             assert!(flags(&s).is_empty(), "{shown:?}");
             assert_eq!(s.epoch, epoch + 1);
-            assert!(!fans.follow(&mut s, now));
+            assert!(!fans.follow(&mut s, &plays(now)));
         }
     }
 
@@ -872,32 +1023,32 @@ mod tests {
         let other = Some(Play::Queued { entry: 99 });
         let mut fans = Fans::default();
         // Said before the host shows the song, as after a host change.
-        assert!(!fans.set(&mut s, None, m(2), play));
+        assert!(!fans.set(&mut s, &plays(None), m(2), play));
         assert!(flags(&s).is_empty());
-        assert!(fans.follow(&mut s, play), "the song lands");
+        assert!(fans.follow(&mut s, &plays(play)), "the song lands");
         assert_eq!(flags(&s), [2]);
         // Another play clears it, and the song coming back brings it back.
-        assert!(fans.follow(&mut s, other));
+        assert!(fans.follow(&mut s, &plays(other)));
         assert!(flags(&s).is_empty());
-        assert!(fans.follow(&mut s, play));
+        assert!(fans.follow(&mut s, &plays(play)));
         assert_eq!(flags(&s), [2]);
         // A word for another play is no longer a word for this one.
-        assert!(fans.set(&mut s, play, m(2), other));
+        assert!(fans.set(&mut s, &plays(play), m(2), other));
         assert!(flags(&s).is_empty());
-        assert!(fans.follow(&mut s, other));
+        assert!(fans.follow(&mut s, &plays(other)));
         assert_eq!(flags(&s), [2]);
         // None takes the word back.
-        assert!(fans.set(&mut s, other, m(2), None));
-        fans.follow(&mut s, play);
-        assert!(!fans.follow(&mut s, other));
+        assert!(fans.set(&mut s, &plays(other), m(2), None));
+        fans.follow(&mut s, &plays(play));
+        assert!(!fans.follow(&mut s, &plays(other)));
         assert!(flags(&s).is_empty());
         // A member who leaves takes its word along by the next play, even when it comes back.
-        assert!(fans.set(&mut s, other, m(1), other));
+        assert!(fans.set(&mut s, &plays(other), m(1), other));
         let peer = s.members[&m(1)].peer;
         leave(&mut s, m(1));
-        fans.follow(&mut s, play);
+        fans.follow(&mut s, &plays(play));
         join(&mut s, peer, "m1".into(), PeerAddr::default()).unwrap();
-        assert!(!fans.follow(&mut s, other));
+        assert!(!fans.follow(&mut s, &plays(other)));
         assert!(flags(&s).is_empty());
     }
 }

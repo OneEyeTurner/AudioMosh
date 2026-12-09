@@ -1,14 +1,16 @@
 <script lang="ts">
   import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
-  import { MODE_LABEL, MODE_RULE, fmtTurn } from "./util";
+  import { fmtTurn } from "./util";
+  import { MODES as KINDS, MODE_LABEL, MODE_RULE } from "./modes";
   import { chipSub, letters, ruleSentence, savedRule } from "./turns";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
+  import { AIM } from "./lasers";
 
-  const ICON = { open: "stage", elected: "ballot", roundRobin: "repeat", queue: "list" } as const;
-  const MODES = (Object.keys(MODE_LABEL) as ModeKind[]).map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
+  const ICON = { open: "stage", elected: "ballot", roundRobin: "repeat", queue: "list", multi: "users" } as const;
+  const MODES = KINDS.map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
   const mode = $derived(store.view!.mode);
   const isHost = $derived(store.view!.me === store.view!.host);
   const turns = $derived(store.view!.turns);
@@ -27,7 +29,7 @@
   <Icon name={ICON[mode.kind]} size={15} /><span class="sr-only">Room mode: </span>{MODE_LABEL[mode.kind]}{#if sub}{" "}<span class="sub">{sub}</span>{/if}
 {/snippet}
 
-<span class="modebox" use:pop.box={"mode"}>
+<span class="modebox" use:pop.box={"mode"} data-aim={AIM.mode}>
   {#if isHost}
     <button class="modechip" data-pop data-testid="mode-chip" aria-expanded={open} aria-controls="mode-pop" onclick={() => pop.toggle("mode")}>
       {@render face()}<span class="chev"><Icon name="chevron" size={14} /></span>

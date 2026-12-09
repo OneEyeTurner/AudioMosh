@@ -242,6 +242,7 @@ mod tests {
     use super::*;
     use mosh_core::ids::PeerAddr;
     use mosh_core::room::{Intent, Reject, SourceInfo, apply, join};
+    use mosh_engine::LooksTable;
 
     fn turns_room(rule: TurnRule) -> (RoomState, MemberIdx, MemberIdx) {
         turns_room_at(rule, mosh_engine::turns_clock_ms())
@@ -272,7 +273,7 @@ mod tests {
     #[test]
     fn round_robin_carries_its_turns_in_the_documented_shape() {
         let (s, host, a) = turns_room(rule(Slot::Song));
-        let v = serde_json::to_value(room_view(&s, host)).unwrap();
+        let v = serde_json::to_value(room_view(&s, host, &LooksTable::new())).unwrap();
         let t = &v["turns"];
         assert_eq!(
             t["rule"],
@@ -309,7 +310,10 @@ mod tests {
             (&t["turnTimeMs"], &t["timeLeftMs"]),
             (&serde_json::Value::Null, &serde_json::Value::Null)
         );
-        assert_eq!(room_view(&s, a).turns, room_view(&s, host).turns);
+        assert_eq!(
+            room_view(&s, a, &LooksTable::new()).turns,
+            room_view(&s, host, &LooksTable::new()).turns
+        );
     }
 
     fn view_at(s: &RoomState, now_ms: u64) -> TurnsView {
@@ -353,7 +357,11 @@ mod tests {
             }),
             ago,
         );
-        let left = room_view(&s, host).turns.unwrap().time_left_ms.unwrap();
+        let left = room_view(&s, host, &LooksTable::new())
+            .turns
+            .unwrap()
+            .time_left_ms
+            .unwrap();
         assert!((49_000..=50_000).contains(&left), "{left}");
     }
 
@@ -369,7 +377,11 @@ mod tests {
         let mut guest = host_state.clone();
         guest.turns = None;
         mosh_core::room::accept_turns(&mut guest, Some(sent), mosh_engine::turns_clock_ms());
-        let left = room_view(&guest, a).turns.unwrap().time_left_ms.unwrap();
+        let left = room_view(&guest, a, &LooksTable::new())
+            .turns
+            .unwrap()
+            .time_left_ms
+            .unwrap();
         assert!((49_000..=50_000).contains(&left), "{left}");
     }
 

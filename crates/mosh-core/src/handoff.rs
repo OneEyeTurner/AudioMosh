@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::StreamKey;
 use crate::remote::{MediaAction, MediaResult};
+use crate::room::Seat;
 
 /// The stage must stay elsewhere this long before the app is silenced, so a stage that flips back
 /// within a second never touches the player.
@@ -90,12 +91,16 @@ pub enum Stage {
 }
 
 impl Stage {
-    /// `share` is the share's own stream. Its member is the local member.
-    pub fn of(stage: Option<StreamKey>, share: StreamKey) -> Stage {
-        match stage {
-            Some(k) if k == share => Stage::Mine,
-            Some(k) if k.audible_to(share.member) => Stage::Other,
-            _ => Stage::Empty,
+    /// `share` is the share's own stream. Its member is the local member. The share is on stage
+    /// when it holds a seat. Without one, the stage is elsewhere while any seat plays a stream
+    /// AudioMosh plays to this member.
+    pub fn of(stage: &[Seat], share: StreamKey) -> Stage {
+        if stage.iter().any(|s| s.key == share) {
+            Stage::Mine
+        } else if stage.iter().any(|s| s.key.audible_to(share.member)) {
+            Stage::Other
+        } else {
+            Stage::Empty
         }
     }
 }
@@ -495,19 +500,45 @@ mod tests {
     #[test]
     fn stage_of_a_share() {
         let mine = key(1, 2);
-        assert_eq!(Stage::of(Some(mine), mine), Stage::Mine);
-        assert_eq!(Stage::of(Some(key(0, 2)), mine), Stage::Other);
+        let seats = |keys: &[StreamKey]| keys.iter().copied().map(Seat::new).collect::<Vec<_>>();
+        assert_eq!(Stage::of(&seats(&[mine]), mine), Stage::Mine);
+        assert_eq!(Stage::of(&seats(&[key(0, 2)]), mine), Stage::Other);
         assert_eq!(
-            Stage::of(Some(key(1, SourceId::QUEUE.0)), mine),
+            Stage::of(&seats(&[key(1, SourceId::QUEUE.0)]), mine),
             Stage::Other,
             "my queued track plays to me, so it clashes with my app"
         );
         assert_eq!(
-            Stage::of(Some(key(1, 3)), mine),
+            Stage::of(&seats(&[key(1, 3)]), mine),
             Stage::Empty,
             "my other share never plays to me"
         );
-        assert_eq!(Stage::of(None, mine), Stage::Empty);
+        assert_eq!(Stage::of(&[], mine), Stage::Empty);
+    }
+
+    #[test]
+    fn a_share_on_any_seat_is_mine_and_one_without_a_seat_hears_the_others() {
+        let mine = key(1, 2);
+        let seats = |keys: &[StreamKey]| keys.iter().copied().map(Seat::new).collect::<Vec<_>>();
+        assert_eq!(
+            Stage::of(&seats(&[key(0, 0), mine, key(2, 0)]), mine),
+            Stage::Mine
+        );
+        assert_eq!(
+            Stage::of(&seats(&[key(0, 0), key(2, 0)]), mine),
+            Stage::Other,
+            "another seat plays and mine has none"
+        );
+        assert_eq!(
+            Stage::of(&seats(&[key(1, 3), key(2, 0)]), mine),
+            Stage::Other,
+            "my other share holds a seat, but a friend's plays too"
+        );
+        assert_eq!(
+            Stage::of(&seats(&[key(1, 3)]), mine),
+            Stage::Empty,
+            "only my other share plays"
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerAddr, SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{
-    ALPN, ALPN_20, ALPN_21, AudioHeader, FrameDecoder, GuestMsg, HostMsg, encode_datagram,
+    ALPN, ALPN_20, ALPN_21, AudioHeader, FrameDecoder, GuestMsg, HostMsg, Version, encode_datagram,
     encode_frame,
 };
 use mosh_engine::{Relays, Room, RoomTicket, bind};
@@ -129,13 +129,14 @@ impl RawGuest {
         RawGuest::join_speaking(ticket, name, ALPN_20).await
     }
 
-    /// Joins offering only `alpn`.
+    /// Joins as a build that speaks only `alpn` does. Like [`RawGuest::join_old`], it decodes
+    /// every message this build knows.
     pub async fn join_speaking(ticket: &RoomTicket, name: &str, alpn: &[u8]) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
         RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, alpn).await
     }
 
-    /// Joins as a dev build before `audiomosh/26` does, offering only `audiomosh/21`. It decodes
+    /// Joins as a dev build before `audiomosh/27` does, offering only `audiomosh/21`. It decodes
     /// as `join_old` does.
     pub async fn join_21(ticket: &RoomTicket, name: &str) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
@@ -159,7 +160,8 @@ impl RawGuest {
             avatar,
         };
         send.write_all(&encode_frame(&hello)).await.unwrap();
-        let mut dec = FrameDecoder::<HostMsg>::new();
+        let version = Version::from_alpn(alpn).expect("a version this build speaks");
+        let mut dec = FrameDecoder::<HostMsg>::speaking(version);
         let mut buf = [0u8; 4096];
         loop {
             if let Some(msg) = dec.next_msg().unwrap() {

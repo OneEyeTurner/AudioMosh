@@ -18,13 +18,15 @@ use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
 };
 use mosh_core::turns::TurnRule;
-use mosh_core::wire::{MAX_NAME_CHARS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, valid_label, valid_name};
+use mosh_core::wire::{
+    MAX_NAME_CHARS, MAX_QUEUE, MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, valid_label, valid_name,
+};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, Progress, Route, fetch};
 use mosh_engine::handoff::Handoff;
 use mosh_engine::playing::{Watcher, known_player};
 use mosh_engine::{
-    Contact, Listen, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session, SourceInput,
-    bind, load_or_create_identity, parse_invite,
+    Contact, Handover, NotListed, Output, RejoinError, Relays, Room, RoomEvent, Session,
+    SourceInput, TransferError, bind, load_or_create_identity, parse_invite,
 };
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{JoinHandle, spawn, spawn_blocking};
@@ -36,8 +38,8 @@ use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
 use crate::view::turns::RuleView;
 use crate::view::{
-    ActionName, EffectsView, KeyView, ModeName, RepeatView, RoleView, RoomView, StageKindView,
-    pressed_view, reject_text, room_view,
+    ActionName, EffectsView, KeyView, RepeatView, RoleView, RoomMode, RoomView, StageKindView,
+    pressed_view, reject_text, room_view, transfer_text,
 };
 
 pub(crate) const MAX_TEXT: usize = 256;
@@ -95,6 +97,20 @@ pub(crate) fn apply_default_gain(app: &AppHandle) {
     });
 }
 
+pub(crate) fn apply_stage_level(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            a.session.set_stage_gain(
+                app.state::<crate::settings::SettingsStore>()
+                    .get()
+                    .stage_gain(),
+            );
+        }
+    });
+}
+
 /// Shows the room the saved avatar, when it differs from the one this member last sent. Like
 /// [`apply_default_gain`], it runs on its own and reads the setting once it holds the room.
 pub(crate) fn apply_avatar(app: &AppHandle) {
@@ -109,6 +125,27 @@ pub(crate) fn apply_avatar(app: &AppHandle) {
             }
         }
     });
+}
+
+/// Shows the room the saved stage mark, look, temperament, bubble tint and laser. Like
+/// [`apply_avatar`], it runs on its own and reads the setting once it holds the room, so the latest
+/// save wins.
+pub(crate) fn apply_looks(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            send_looks(
+                &app.state::<crate::settings::SettingsStore>().get(),
+                &a.session,
+            );
+        }
+    });
+}
+
+/// Tells the room how this member's alien, bubbles and laser look, from the saved settings.
+fn send_looks(saved: &crate::settings::Settings, session: &Session) {
+    session.room().set_looks(saved.looks());
 }
 
 /// Lets every member press the keys of this member's live shares, or only the host and this
@@ -446,12 +483,22 @@ async fn enter(
     let session = Arc::new(Session::start(room, out).await.map_err(err)?);
     let saved = app.state::<crate::settings::SettingsStore>().get();
     session.set_default_gain(saved.gain());
+    session.set_stage_gain(saved.stage_gain());
     // A guest's join may have waited on its knock while Settings changed the alien. The slot was
     // empty then, so `apply_avatar` found no room to tell.
     if session.room().avatar() != saved.avatar {
         session.room().set_avatar(saved.avatar);
     }
-    let room = with_links(room_view(&session.room().state().borrow(), me), &session);
+    // The room shows this member's looks from its first moment, and a new host hears them again.
+    send_looks(&saved, &session);
+    let room = with_links(
+        room_view(
+            &session.room().state().borrow(),
+            me,
+            &session.room().looks().borrow(),
+        ),
+        &session,
+    );
     let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
     let watcher = crate::playing::start(&session);
@@ -463,6 +510,7 @@ async fn enter(
     tasks.push(crate::progress::forward(app, &session));
     tasks.push(crate::chatter::follow(app, &session));
     tasks.push(crate::presence::follow(app, &session));
+    tasks.push(crate::lasers::forward(app, &session));
     // A pending invite link lapses once the app is in a room.
     app.state::<crate::invite_link::Links>().clear();
     *slot = Some(Active {
@@ -822,7 +870,6 @@ struct VolumeView {
 pub struct Resumed {
     #[serde(flatten)]
     joined: Joined,
-    listen: ListenSpec,
     volumes: Vec<VolumeView>,
     handoff: Vec<HandoffView>,
     /// What the room's shares play, and the switch on each of this member's shares.
@@ -850,10 +897,16 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
 /// The room for a page that reloaded, songs aside.
 fn resumed(a: &Active) -> Resumed {
     let s = &a.session;
-    let room = with_links(room_view(&s.room().state().borrow(), s.room().me()), s);
+    let room = with_links(
+        room_view(
+            &s.room().state().borrow(),
+            s.room().me(),
+            &s.room().looks().borrow(),
+        ),
+        s,
+    );
     Resumed {
         joined: Joined { room },
-        listen: s.listening().into(),
         volumes: s
             .gains()
             .into_iter()
@@ -993,12 +1046,28 @@ struct Loved {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct HostChanged {
-    /// Who hosted before, or `None` when this member did and stepped down.
     from: Option<String>,
     to: String,
     to_me: bool,
-    /// The old host vanished instead of handing the room on.
-    lost: bool,
+    how: HowView,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum HowView {
+    Left,
+    Lost,
+    Stayed,
+}
+
+impl From<Handover> for HowView {
+    fn from(how: Handover) -> HowView {
+        match how {
+            Handover::Left => HowView::Left,
+            Handover::Lost => HowView::Lost,
+            Handover::Stayed => HowView::Stayed,
+        }
+    }
 }
 
 /// Names the link of my queued download on stage, for the heart, and the key of each of my
@@ -1028,13 +1097,18 @@ fn with_links(mut view: RoomView, session: &Session) -> RoomView {
 /// Sends the room as it is now, with the links and keys only this machine knows.
 fn emit_room(app: &AppHandle, session: &Session) {
     let room = session.room();
-    let view = room_view(&room.state().borrow(), room.me());
+    let view = room_view(&room.state().borrow(), room.me(), &room.looks().borrow());
     let _ = app.emit("room://state", with_links(view, session));
 }
 
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
 /// over starts with none and makes its own from the header.
-async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<String>, lost: bool) {
+async fn host_changed(
+    app: &AppHandle,
+    session: &Arc<Session>,
+    from: Option<String>,
+    how: Handover,
+) {
     let room = session.room();
     let visit = Visit::of(&room.state().borrow(), room.peer(), recent::now_ms());
     remember_while_in(app, session, visit).await;
@@ -1050,7 +1124,7 @@ async fn host_changed(app: &AppHandle, session: &Arc<Session>, from: Option<Stri
             from,
             to,
             to_me,
-            lost,
+            how: how.into(),
         },
     );
 }
@@ -1102,13 +1176,14 @@ fn forward(
         let (app, session) = (app.clone(), session.clone());
         async move {
             let mut rx = session.room().state();
+            let mut looks = session.room().looks();
             loop {
                 // A guest that follows the room to a new host can get a new index.
                 let room = session.room();
                 let (view, visit) = {
                     let s = rx.borrow_and_update();
                     (
-                        room_view(&s, room.me()),
+                        room_view(&s, room.me(), &looks.borrow_and_update()),
                         Visit::of(&s, room.peer(), recent::now_ms()),
                     )
                 };
@@ -1119,7 +1194,12 @@ fn forward(
                     kept = visit.members.clone();
                     remember_while_in(&app, &session, visit).await;
                 }
-                if rx.changed().await.is_err() {
+                // The view shows each member's looks too, so a change to them is a new view.
+                let ended = tokio::select! {
+                    r = rx.changed() => r.is_err(),
+                    r = looks.changed() => r.is_err(),
+                };
+                if ended {
                     return;
                 }
             }
@@ -1138,8 +1218,8 @@ fn forward(
                             },
                         );
                     }
-                    Some(RoomEvent::HostChanged { from, lost }) => {
-                        host_changed(&app, &session, from, lost).await;
+                    Some(RoomEvent::HostChanged { from, how }) => {
+                        host_changed(&app, &session, from, how).await;
                     }
                     Some(RoomEvent::Loved { name, title }) => {
                         let _ = app.emit("room://loved", Loved { name, title });
@@ -1577,7 +1657,19 @@ pub async fn enqueue_url(
     library: State<'_, Library>,
     url: String,
 ) -> Res<String> {
-    let page = MediaUrl::parse(&url).is_ok_and(|u| u.route() == Route::Site);
+    queue_link(&app, &state, &tools, &library, &url).await
+}
+
+/// What `enqueue_url` does, for a link the paste box or a favorite names: progress goes out as
+/// `queue://fetch`.
+pub(crate) async fn queue_link(
+    app: &AppHandle,
+    state: &AppState,
+    tools: &crate::tools::ManagedTools,
+    library: &Library,
+    url: &str,
+) -> Res<String> {
+    let page = MediaUrl::parse(url).is_ok_and(|u| u.route() == Route::Site);
     let emitter = app.clone();
     let report = move |p: FetchProgressView| {
         let _ = emitter.emit("queue://fetch", p);
@@ -1587,19 +1679,19 @@ pub async fn enqueue_url(
         .get()
         .keep_downloads;
     let links = Links {
-        library: Some(library.inner()),
+        library: Some(library),
         keep,
     };
-    let queued = enqueue_link(&state, &url, &tools.fetch_options(), links, report).await;
+    let queued = enqueue_link(state, url, &tools.fetch_options(), links, report).await;
     if queued.is_ok() {
         // The room view that listed the entry went out before the queue mapped it: send its key.
-        if let Ok(session) = current_session(&state).await {
-            emit_room(&app, &session);
+        if let Ok(session) = current_session(state).await {
+            emit_room(app, &session);
         }
     }
     // A link to a page used yt-dlp, maybe AudioMosh's: check for a newer one while nothing runs.
     if page {
-        tools.check_for_updates(&app);
+        tools.check_for_updates(app);
     }
     queued
 }
@@ -1706,38 +1798,6 @@ async fn enqueue_link(
     .map_err(|e| cause(&e))
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ListenSpec {
-    Stage,
-    Solo { member: u8, source: u8 },
-    Mix,
-}
-
-impl From<Listen> for ListenSpec {
-    fn from(l: Listen) -> Self {
-        match l {
-            Listen::Stage => ListenSpec::Stage,
-            Listen::Solo(k) => ListenSpec::Solo {
-                member: k.member.0,
-                source: k.source.0,
-            },
-            Listen::Mix => ListenSpec::Mix,
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn set_listen(state: State<'_, AppState>, listen: ListenSpec) -> Res<()> {
-    let (session, _) = current(&state).await?;
-    session.listen(match listen {
-        ListenSpec::Stage => Listen::Stage,
-        ListenSpec::Solo { member, source } => Listen::Solo(KeyView { member, source }.into()),
-        ListenSpec::Mix => Listen::Mix,
-    });
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn set_volume(state: State<'_, AppState>, member: u8, source: u8, gain: f32) -> Res<()> {
     if !gain.is_finite() || !(0.0..=MAX_GAIN).contains(&gain) {
@@ -1745,6 +1805,21 @@ pub async fn set_volume(state: State<'_, AppState>, member: u8, source: u8, gain
     }
     let (session, _) = current(&state).await?;
     session.set_gain(KeyView { member, source }.into(), gain);
+    Ok(())
+}
+
+/// Sets this device's level for the whole Multi stage, 0 to 200 percent, and keeps it in
+/// settings. It plays at once and never goes on the wire.
+#[tauri::command]
+pub async fn set_stage_level(
+    app: AppHandle,
+    store: State<'_, crate::settings::SettingsStore>,
+    level: u16,
+) -> Res<()> {
+    let mut settings = store.get();
+    settings.stage_level = u32::from(level);
+    store.set(settings)?;
+    apply_stage_level(&app);
     Ok(())
 }
 
@@ -1764,7 +1839,7 @@ pub async fn set_output(state: State<'_, AppState>, device: Option<String>) -> R
 pub enum IntentSpec {
     /// Every mode but round robin, which starts with `SetTurns`.
     SetMode {
-        mode: ModeName,
+        mode: RoomMode,
     },
     TakeStage {
         member: u8,
@@ -1792,6 +1867,17 @@ pub enum IntentSpec {
     SetEffects {
         id: u32,
         effects: EffectsView,
+    },
+    /// Multi: the seat's member or the host takes the seat off stage.
+    LeaveStage {
+        member: u8,
+        source: u8,
+    },
+    /// Multi: the seat's member or the host sets the level everyone hears, 0 to 100.
+    SetSeatLevel {
+        member: u8,
+        source: u8,
+        level: u8,
     },
     /// Host only: round robin plays `rule`, from the next round when it already does.
     SetTurns {
@@ -1848,6 +1934,17 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
             return Ok(());
         }
         IntentSpec::PassTurn => Intent::PassTurn,
+        IntentSpec::LeaveStage { member, source } => {
+            Intent::LeaveStage(KeyView { member, source }.into())
+        }
+        IntentSpec::SetSeatLevel {
+            member,
+            source,
+            level,
+        } => Intent::SetSeatLevel {
+            key: KeyView { member, source }.into(),
+            level: level.min(MAX_SEAT_LEVEL),
+        },
     };
     let (session, _) = current(&state).await?;
     session.room().intent(intent);
@@ -1858,6 +1955,27 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
 pub async fn kick(state: State<'_, AppState>, member: u8) -> Res<()> {
     let (session, _) = current(&state).await?;
     session.room().kick(MemberIdx(member)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn transfer_host(state: State<'_, AppState>, member: u8) -> Res<()> {
+    let (session, _) = current(&state).await?;
+    let (room, to) = (session.room(), MemberIdx(member));
+    let name = room
+        .state()
+        .borrow()
+        .members
+        .get(&to)
+        .map(|m| m.name.clone());
+    room.transfer(to)
+        .await
+        .map_err(|e| match e.downcast_ref::<TransferError>() {
+            Some(t) => {
+                let away = room.state().borrow().members.get(&to).map(|m| m.is_away());
+                transfer_text(t, name.as_deref(), away)
+            }
+            None => err(e),
+        })
 }
 
 #[derive(Serialize)]
@@ -2199,7 +2317,7 @@ mod tests {
         assert!(matches!(
             intent,
             IntentSpec::SetMode {
-                mode: ModeName::Queue
+                mode: RoomMode::Queue
             }
         ));
         let skip: IntentSpec = serde_json::from_str(r#"{"kind":"skip","id":7}"#).unwrap();
@@ -2246,13 +2364,32 @@ mod tests {
                 ..
             }
         ));
-        let solo: ListenSpec =
-            serde_json::from_str(r#"{"kind":"solo","member":1,"source":2}"#).unwrap();
+        let multi: IntentSpec =
+            serde_json::from_str(r#"{"kind":"setMode","mode":"multi"}"#).unwrap();
         assert!(matches!(
-            solo,
-            ListenSpec::Solo {
-                member: 1,
-                source: 2
+            multi,
+            IntentSpec::SetMode {
+                mode: RoomMode::Multi
+            }
+        ));
+        let leave: IntentSpec =
+            serde_json::from_str(r#"{"kind":"leaveStage","member":2,"source":0}"#).unwrap();
+        assert!(matches!(
+            leave,
+            IntentSpec::LeaveStage {
+                member: 2,
+                source: 0
+            }
+        ));
+        let level: IntentSpec =
+            serde_json::from_str(r#"{"kind":"setSeatLevel","member":2,"source":255,"level":40}"#)
+                .unwrap();
+        assert!(matches!(
+            level,
+            IntentSpec::SetSeatLevel {
+                member: 2,
+                source: 255,
+                level: 40
             }
         ));
     }
@@ -2552,7 +2689,11 @@ mod tests {
         assert!(session.queued_download(id + 100).is_none(), "a gone entry");
         let key = crate::favorites::link_id(&MediaUrl::parse(&link).unwrap().library_key());
         let room = with_links(
-            room_view(&host.state().borrow(), session.room().me()),
+            room_view(
+                &host.state().borrow(),
+                session.room().me(),
+                &host.looks().borrow(),
+            ),
             &session,
         );
         let keys: Vec<_> = room
@@ -2718,7 +2859,14 @@ mod tests {
         assert_eq!(session.entry_origin(first), Some(link.clone()));
         // Save every download kept it, so its row says Kept.
         let me = session.room().me();
-        let row = with_links(room_view(&session.room().state().borrow(), me), &session);
+        let row = with_links(
+            room_view(
+                &session.room().state().borrow(),
+                me,
+                &session.room().looks().borrow(),
+            ),
+            &session,
+        );
         assert!(e.link_key.is_some());
         assert_eq!(row.queue[0].keep_key, e.link_key);
         host.intent(Intent::RemoveQueued(first));

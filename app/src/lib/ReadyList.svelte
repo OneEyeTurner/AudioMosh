@@ -1,7 +1,9 @@
 <script lang="ts">
   import { store } from "./store.svelte";
-  import { MODE_LABEL, fmtTurn, findMember } from "./util";
+  import { fmtTurn, findMember } from "./util";
+  import { MODE_LABEL } from "./modes";
   import { readyRows } from "./ready";
+  import { AIM } from "./lasers";
   import { roundSummary, slotsOf, MARK_PATH } from "./turns";
   import SourceRow from "./SourceRow.svelte";
   import TurnSlots from "./TurnSlots.svelte";
@@ -29,7 +31,7 @@
     <h2 class="card-title" id="ready-title" tabindex="-1" bind:this={heading}>Ready to play</h2>
     <span class="chip num" aria-label={`${rows.length} ${rows.length === 1 ? "source" : "sources"}`}>{rows.length}</span>
     {#if turns}
-      <div class="rule" data-testid="room-mode" data-mode={mode.kind}>
+      <div class="rule" data-testid="room-mode" data-mode={mode.kind} data-aim={AIM.turns} data-opens="sequencer">
         <span class="sr-only">{MODE_LABEL[mode.kind]} mode.</span>
         <TurnStatus {turns} />
       </div>
@@ -54,6 +56,7 @@
         {#if mode.kind === "open"}Anyone can put a share or a queue on stage.
         {:else if mode.kind === "elected"}One vote each, for a share or a queue. The most voted holds the stage.
         {:else if mode.kind === "roundRobin"}Every <b class="num">{fmtTurn(mode.turnMs)}</b> the stage moves to the next member in the turn order. The numbers give the order.
+        {:else if mode.kind === "multi"}Up to four play at once. Join with your own share or queue to take a seat. The numbers give the seats.
         {:else}The stage plays the queue, each friend's songs in turn. <b>#</b> is a song's place.{/if}
       </p>
     {/if}

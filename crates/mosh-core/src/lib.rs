@@ -2,18 +2,24 @@
 #![forbid(unsafe_code)]
 
 pub mod avatar;
+pub mod busy;
 pub mod chatter;
 pub mod controls;
 pub mod handoff;
 pub mod ids;
 pub mod invite;
+pub mod look;
+pub mod looks;
 pub mod love;
+pub mod mark;
 pub mod migrate;
 pub mod playing;
 pub mod playout;
 pub mod progress;
 pub mod remote;
 pub mod room;
+pub mod shot;
 pub mod songwatch;
+pub mod temper;
 pub mod turns;
 pub mod wire;

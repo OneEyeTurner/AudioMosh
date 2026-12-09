@@ -20,6 +20,7 @@
   import { fmtDuration } from "./util";
   import Icon from "./Icon.svelte";
   import Toasts from "./Toasts.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
   let dlg: HTMLDialogElement;
   // Null once the panel closes, which a removal still in flight may outlive.
@@ -247,6 +248,7 @@
   {/if}
 
   <Toasts />
+  <MyMenuAlien />
 </dialog>
 
 <style>

@@ -49,7 +49,7 @@ fn start_turns(host: &Room, members: &[MemberIdx]) {
 }
 
 fn on_stage(k: StreamKey) -> impl FnMut(&RoomState) -> bool {
-    move |s| s.turns.is_some() && s.stage == Some(k)
+    move |s| s.turns.is_some() && s.first_seat() == Some(k)
 }
 
 fn marks_of(s: &RoomState, who: MemberIdx) -> Vec<Mark> {
@@ -79,7 +79,7 @@ async fn a_live_share_whose_progress_reaches_its_end_hands_the_turn_on() {
             .is_some_and(|t| t.on_stage() == Some(bo.me()))
     })
     .await;
-    assert_eq!(seen.stage, Some(key(bo.me(), 1)));
+    assert_eq!(seen.first_seat(), Some(key(bo.me(), 1)));
 }
 
 #[tokio::test]
@@ -93,7 +93,7 @@ async fn a_share_paused_for_30_seconds_passes_the_turn() {
     ann.set_progress(SourceId(1), Some(play(10_000, 200_000, true)))
         .unwrap();
     tokio::time::sleep(Duration::from_secs(25)).await;
-    assert_eq!(host.state().borrow().stage, Some(key(ann.me(), 1)));
+    assert_eq!(host.state().borrow().first_seat(), Some(key(ann.me(), 1)));
     let mut rx = host.state();
     let after = tokio::time::timeout(
         Duration::from_secs(10),
@@ -149,7 +149,7 @@ async fn a_queue_song_counts_once_when_it_ends() {
         let mut stages: Vec<StreamKey> = Vec::new();
         loop {
             let s = rx.borrow_and_update().clone();
-            if let Some(k) = s.stage
+            if let Some(k) = s.first_seat()
                 && stages.last() != Some(&k)
             {
                 stages.push(k);
@@ -226,7 +226,7 @@ async fn turns_reach_a_26_member_after_the_welcome_and_each_change_and_older_mem
     assert!(
         next[..at]
             .iter()
-            .any(|m| matches!(m, HostMsg::State(s) if s.stage == Some(key(bo.me(), 1)))),
+            .any(|m| matches!(m, HostMsg::State(s) if s.first_seat() == Some(key(bo.me(), 1)))),
         "the turns came before the state they match: {next:?}"
     );
     host.intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
@@ -301,7 +301,7 @@ async fn its_queue_is_no_turn_while_its_live_share_plays(
     let s = wait_state(&host, on_stage(key(old_me, 1))).await;
     assert_eq!(s.turns.as_ref().unwrap().on_stage(), Some(old_me));
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(host.state().borrow().stage, Some(key(old_me, 1)));
+    assert_eq!(host.state().borrow().first_seat(), Some(key(old_me, 1)));
     host.intent(Intent::PassTurn);
     wait_state(&host, on_stage(key(new_me, QUEUE.0))).await;
     let _ = (drain(&mut old).await, drain(&mut new).await);

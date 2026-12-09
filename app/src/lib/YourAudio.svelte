@@ -2,9 +2,10 @@
   import type { HandoffPolicy } from "./api";
   import { store } from "./store.svelte";
   import type { MyShare } from "./shares";
-  import { sameKey } from "./util";
+  import { ownNote, rowState } from "./join";
   import Icon from "./Icon.svelte";
   import HeldNote from "./HeldNote.svelte";
+  import JoinButton from "./JoinButton.svelte";
 
   const ordered = $derived([...store.shares].sort((a, b) => Number(b.state === "live") - Number(a.state === "live") || a.id - b.id));
 
@@ -27,7 +28,7 @@
 <section class="audio" aria-labelledby="audio-title">
   <div class="top">
     <h2 class="card-title" id="audio-title">Your audio</h2>
-    <button class="btn btn-primary btn-sm" data-testid="share-button" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
+    <button class="btn btn-primary btn-sm" data-testid="share-button" data-opens="share" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
   </div>
   {#if store.handoffExplain}
     <div class="explain" role="note" data-testid="handoff-explain">
@@ -46,7 +47,10 @@
       {#each ordered as s (s.id)}
         {@const h = store.handoff[s.id]}
         {@const song = s.state === "live" && store.view ? store.songFor({ member: store.view.me, source: s.id }) : undefined}
-        {@const onStage = s.state === "live" && !!store.view && sameKey(store.view.stage, store.view.me, s.id)}
+        {@const seat = s.state === "live" && store.view ? rowState(store.view, store.view.me, s.id) : null}
+        {@const onStage = !!seat?.onStage}
+        {@const multi = store.view?.mode.kind === "multi"}
+        {@const note = multi && store.view ? ownNote({ seat: seat?.seat ?? null, taken: store.view.seats.length, held: h?.held ?? "nothing", label: s.label, everything: s.kind === "system" }) : null}
         <li class="share" class:stage={onStage} data-testid={`my-share-${s.id}`} data-state={s.state}>
           <div class="row">
             <span class="kind"><Icon name={s.kind} /></span>
@@ -63,7 +67,8 @@
                 <!-- One line every live share keeps, so the row holds its height as the stage moves: on stage,
                      that you do not hear it; off stage, what the hand-off holds. A screen reader hears it change. -->
                 <span class="self muted" role="status" data-testid={`my-stage-note-${s.id}`}>
-                  {#if onStage}Not played back to you
+                  {#if multi}<span data-testid={`seat-note-${s.id}`}><bdi>{note}</bdi></span>
+                  {:else if onStage}Not played back to you
                   {:else if h && h.held !== "nothing"}
                     <span class="held" data-testid={`handoff-note-${s.id}`}><HeldNote share={s} /></span>
                   {/if}
@@ -73,6 +78,7 @@
               {/if}
             </div>
             {#if s.state === "live"}
+              {#if multi}<JoinButton member={store.view?.me ?? 0} source={s.id} label={s.label} testid={`join-share-${s.id}`} />{/if}
               <button class="btn btn-sm btn-danger" data-testid={`stop-share-${s.id}`} aria-label={`Stop sharing ${s.label}`} onclick={() => void store.stopShare(s.id)}><Icon name="stop" size={12} />Stop</button>
             {/if}
           </div>

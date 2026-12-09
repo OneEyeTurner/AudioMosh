@@ -2,10 +2,13 @@
 // field (`app/src-tauri/src/settings.rs`). This module has no Svelte or Tauri imports, so
 // `node --test` runs `settings.test.ts`.
 
-import type { Intent, ModeKind, Rule } from "./api";
+import type { Intent, Rule, StartMode } from "./api";
 import type { Avatar } from "./avatar";
+import type { MarkId, OthersMarks } from "./marks";
 import type { BarStyle } from "./bars";
 import { preset, type PresetId } from "./turns.ts";
+import type { Visual } from "./visuals.ts";
+import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
@@ -18,6 +21,14 @@ export type Chatter = "off" | "rare" | "lively";
 /** Whether a round robin slot is one song or a stretch of `turnSec`. */
 export type RrSlot = "song" | "time";
 
+/** A look kept under a name: 1 to 24 characters, and the 19 bytes. */
+export interface SavedLook { name: string; look: number[] }
+export const SAVED_LOOK_COUNT = 3;
+export type SavedLooks = [SavedLook | null, SavedLook | null, SavedLook | null];
+
+/** Which look the stage card shows: `bars`, drawn in the style `stageBars` names, or a canvas visual. */
+export type StageVisual = "bars" | Visual;
+
 /** As `get_settings` returns it. The Rust `Settings` struct, in camelCase. */
 export interface Settings {
   /** The name the lobby offers. Empty until chosen. */
@@ -26,7 +37,7 @@ export interface Settings {
   output: string | null;
   /** The volume each stream starts at, in percent. */
   volume: number;
-  hostMode: ModeKind;
+  hostMode: StartMode;
   /** The length of a time slot. */
   turnSec: number;
   /** The sequence a round robin room you host starts with. */
@@ -47,8 +58,12 @@ export interface Settings {
   albumAccent: boolean;
   motion: Motion;
   textSize: TextSize;
-  /** How the stage card draws its bars on this device. */
+  /** How the stage card draws its bars on this device, when `stageVisual` is `bars`. */
   stageBars: BarStyle;
+  /** The look of the stage card on this device: the bars in `stageBars`, or a canvas visual. A
+   * field of its own, because older builds reset a `stageBars` they do not know. Halo + Ribbons
+   * by default. `visuals.ts` joins the two into one look. */
+  stageVisual: StageVisual;
   /** Show AudioMosh on my Discord profile. Off by default. */
   discordPresence: boolean;
   /** Let Discord friends ask to join, through an invite that always asks the host first. Only
@@ -56,6 +71,15 @@ export interface Settings {
   discordJoin: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
+  /** The mark your alien wears while you are on stage. The ring by default. */
+  stageMark: MarkId;
+  /** Appearance's "On-stage marks": each member's pick, or the ring for everyone but you. */
+  othersMarks: OthersMarks;
+  /** The alien's look: 19 bytes, one per slot (`look.ts`). `avatar` keeps the nearest 0.4.0 alien
+   * to it, so an older build still shows a valid one. */
+  look: number[];
+  /** Three places to keep a look and wear it in one click. */
+  savedLooks: SavedLooks;
   /** "Get dev builds (from main)" in Settings, About, Updates. Stable by default. */
   updateChannel: UpdateChannel;
   /** "Save every download to my library": songs downloaded from links stay in the library after
@@ -66,6 +90,10 @@ export interface Settings {
   libraryCapGb: number | null;
   /** Rare by default. */
   chatter: Chatter;
+  /** How your alien behaves: five steps, 0 to 4. The middle step of each is what the app did before temperaments. The backend writes `chatter` from `temperament.chatty`. */
+  temperament: Temperament;
+  /** The finish and color around your bubbles. None, in your alien's color, by default. */
+  bubbleTint: Tint;
   /** Show typed words, quips and answers in bubbles. Reactions show either way. On by default. */
   bubbles: boolean;
   /** Let everyone in the room press Next, Previous and Play/Pause on the players I share while
@@ -75,6 +103,16 @@ export interface Settings {
    * AudioMosh's playback, since AudioMosh cannot tell there whether one is live. Closing the
    * reminder turns this off. On by default. */
   discordShareReminder: boolean;
+  /** "Show the room when I'm in a menu": while Settings, the Library, the Share sheet or Invite links
+   * cover my room, friends see my alien work at the control that opens it. Which menu, never what is
+   * in it. On by default. */
+  menuPresence: boolean;
+  /** My laser's type and impact mark, by their byte in `LASER_TYPES` and `LASER_IMPACTS`. A byte
+   * past the list reads as the first. Bolt and Soot by default. */
+  laserType: number;
+  laserImpact: number;
+  /** My level for the whole Multi stage, 0 to 200 percent, on this device only. 100 by default. */
+  stageLevel: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -96,18 +134,30 @@ export const DEFAULT_SETTINGS: Settings = {
   motion: "system",
   textSize: "normal",
   stageBars: "bars",
+  stageVisual: "haloRibbons",
   discordPresence: false,
   discordJoin: false,
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
+  stageMark: "ring",
+  othersMarks: "theirs",
+  // `fromOld(DEFAULT_AVATAR)` as bytes, which `settings.test.ts` checks.
+  look: [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200, 200, 200],
+  savedLooks: [null, null, null],
   updateChannel: "stable",
   keepDownloads: false,
   libraryCapGb: null,
   chatter: "rare",
+  temperament: DEFAULT_TEMPERAMENT,
+  bubbleTint: DEFAULT_TINT,
   bubbles: true,
   roomControl: false,
   discordShareReminder: true,
+  menuPresence: true,
+  laserType: 0,
+  laserImpact: 0,
+  stageLevel: 100,
 };
 
 export const MAX_VOLUME = 200;
@@ -124,18 +174,21 @@ export const TURN_RULE = `Turn length is ${MIN_TURN_SEC} to ${MAX_TURN_SEC} seco
  * embeddings, overrides and isolates, interlinear annotations, and direction marks. */
 const BAD_NAME_CHAR = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/u;
 
-/** A quick check before the Rust side has the last word: 1 to 32 characters, none of them
+/** A quick check before the Rust side has the last word: 1 to `max` characters, none of them
  * control or text direction characters, and something visible (`valid_name` refuses a name of
  * only Default_Ignorable_Code_Point characters and spaces). */
-export function plausibleName(name: string): boolean {
-  const n = name.trim();
+export function plausibleText(text: string, max: number): boolean {
+  const n = text.trim();
   return (
     n.length > 0 &&
-    [...n].length <= MAX_NAME_CHARS &&
+    [...n].length <= max &&
     !BAD_NAME_CHAR.test(n) &&
     n.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim().length > 0
   );
 }
+
+/** `plausibleText` for a member's name. */
+export const plausibleName = (name: string): boolean => plausibleText(name, MAX_NAME_CHARS);
 
 /** The Accent color group's choices: Album art, then the four colors. */
 export type AccentChoice = "album" | Accent;

@@ -6,7 +6,7 @@
 
 use super::*;
 
-/// What a peer before `/26` checks in every `State` and `Welcome` it reads.
+/// What 0.4.0 and the dev builds up to 0.4.1-dev.98 check in every `State` and `Welcome` they read.
 pub(crate) fn validate_state(state: &RoomState) -> Result<(), WireError> {
     use crate::room::Mode;
     if state.members.len() > MAX_MEMBERS {
@@ -67,12 +67,12 @@ pub(crate) fn validate_state(state: &RoomState) -> Result<(), WireError> {
         state.mode == Mode::Open && k.source == SourceId::QUEUE && state.has_queued(k.member)
     };
     if state
-        .stage
+        .first_seat()
         .is_some_and(|k| !state.is_published(k) && !queue_turn(k))
     {
         return Err(WireError::Limit("stage on unpublished stream"));
     }
-    if state.claimable && (state.mode != Mode::Open || state.stage.is_some()) {
+    if state.claimable && (state.mode != Mode::Open || state.first_seat().is_some()) {
         return Err(WireError::Limit(
             "only an empty Open stage is free to claim",
         ));

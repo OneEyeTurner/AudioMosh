@@ -5,10 +5,13 @@
   import { KIND_LABEL, fmtDuration } from "./util";
   import { effectsLabel, playMs } from "./effects";
   import Avatar from "./Avatar.svelte";
+  import { decode } from "./look";
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
+  import JoinButton from "./JoinButton.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
+  import { AIM } from "./lasers";
 
   let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
 
@@ -20,8 +23,7 @@
   const label = $derived(share?.label ?? "");
   const kind = $derived(share?.kind ?? "file");
   const what = $derived(row.queue ? (mine ? "your queue" : `${member.name}'s queue`) : label);
-  const solo = $derived(store.listen.kind === "solo" && store.listen.member === row.member && store.listen.source === row.source);
-  // A source you hear has its volume here, so Mix shows one on every row.
+  // The share on stage has its own volume here, outside Multi: a seat has only its seat level.
   const showVolume = $derived(!!share && store.heard(row.member, row.source));
   // What the share's player plays or holds paused, if its owner shows it.
   const song = $derived(row.queue ? undefined : store.songFor({ member: row.member, source: row.source }));
@@ -69,10 +71,11 @@
   class:out={row.notInSequence && row.state !== "stage" && row.state !== "next"}
   class:mine
   data-testid={`source-${row.member}-${row.source}`}
+  data-aim={AIM.source(row.member, row.source)}
   bind:this={rowEl}
 >
-  <div class="who">
-    {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar avatar={member.avatar} size={26} seed={member.idx} />{/if}
+  <div class="who" data-aim={first ? AIM.member(row.member) : undefined}>
+    {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar look={decode(member.look, member.avatar)} size={26} seed={member.idx} />{/if}
     <span class="lines">
       <span class="name trunc"><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
       <span class="via trunc">
@@ -123,6 +126,8 @@
       <span class="fl" aria-hidden="true">{row.mark.n === 1 ? "vote" : "votes"}</span>
     {:else if row.mark?.kind === "turn"}
       <span class="turnno num" aria-hidden="true">{row.mark.turns[0]}</span><span class="fl" data-testid={`turns-${row.member}-${row.source}`}>{row.mark.turns.length > 1 ? `Turns ${row.mark.turns.join(", ")}` : `Turn ${row.mark.turns[0]}`}</span>
+    {:else if row.mark?.kind === "seat"}
+      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl">Seat {row.mark.n}</span>
     {:else if row.mark?.kind === "place"}
       <span class="place num">#{row.mark.n}</span><span class="fl">{onStage ? "playing" : "in the queue"}</span>
     {/if}
@@ -142,18 +147,14 @@
     {#if song?.paused}<span class="chip chip-paused" data-testid={`source-paused-${row.member}-${row.source}`}>Paused</span>{/if}
   </div>
 
-  <div class="solo">
-    {#if row.solo}
-      <button class="icon-btn" data-testid={`solo-${row.member}-${row.source}`} aria-label={`Listen solo to ${label || what}`} title="Listen solo" aria-pressed={solo} onclick={() => void store.toggleSolo(row.member, row.source)}><Icon name="solo" /></button>
-    {/if}
-  </div>
-
   <div class="acts">
     <span class="play">
       {#if row.play?.kind === "take"}
         <button class="icon-btn take" data-testid={`stage-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} disabled={row.play.disabled} onclick={() => void store.takeStage(row.member, row.source)}><Icon name="stage" /></button>
       {:else if row.play?.kind === "vote"}
         <button class="icon-btn" data-testid={`vote-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} aria-pressed={row.play.pressed} disabled={row.play.disabled} onclick={() => void store.vote(row.member, row.source)}><Icon name="check" /></button>
+      {:else if row.play?.kind === "seat"}
+        <JoinButton member={row.member} source={row.source} label={row.play.name} />
       {/if}
     </span>
     <span class="fold">
@@ -171,7 +172,7 @@
         {#each songs as s, i (s.id)}
           {@const playing = i === 0 && onStage}
           {@const fx = effectsLabel(s.entry.effects)}
-          <li class="fsong" class:current={playing}>
+          <li class="fsong" class:current={playing} data-aim={AIM.row(s.id)}>
             <span class="pos num">{place(s.place)}</span>
             <span class="t trunc"><bdi>{s.entry.title}</bdi></span>
             {#if i === 0}<span class="tag">{playing ? "playing" : "up first"}</span>{/if}
@@ -179,7 +180,7 @@
             <span class="dur num">{fmtDuration(s.ms)}</span>
             {#if mine}
               <span class="tools" role="group" aria-label={`Change ${s.entry.title}`}>
-                <button class="icon-btn" data-testid={`fold-fx-${s.id}`} aria-label={`Effects for ${s.entry.title}`} aria-expanded={fxFor === s.id} aria-controls={`fold-fx-panel-${s.id}`} title="Effects" onclick={() => (fxFor = fxFor === s.id ? null : s.id)}><Icon name="sliders" size={14} /></button>
+                <button class="icon-btn" data-testid={`fold-fx-${s.id}`} data-aim={AIM.effects(s.id)} aria-label={`Effects for ${s.entry.title}`} aria-expanded={fxFor === s.id} aria-controls={`fold-fx-panel-${s.id}`} title="Effects" onclick={() => (fxFor = fxFor === s.id ? null : s.id)}><Icon name="sliders" size={14} /></button>
                 <button class="icon-btn" data-testid={`fold-remove-${s.id}`} aria-label={`Remove ${s.entry.title} from the queue`} title="Remove" onclick={() => void remove(s.id)}><Icon name="trash" size={14} /></button>
               </span>
             {/if}
@@ -195,11 +196,11 @@
 
 <style>
   .source {
-    --acts: 104px;
+    --acts: 138px;
     position: relative; display: grid; align-items: center; column-gap: 14px; row-gap: 6px; min-width: 0;
     padding: 8px 10px 8px 12px; border-radius: 12px; background: var(--row); border: 1px solid transparent;
-    grid-template-columns: 150px minmax(0, 1.3fr) minmax(0, 1fr) 132px 136px 34px var(--acts);
-    grid-template-areas: "who cover more flair state solo acts";
+    grid-template-columns: 150px minmax(0, 1.3fr) minmax(0, 1fr) 132px 136px var(--acts);
+    grid-template-areas: "who cover more flair state acts";
   }
   .source > * { min-width: 0; }
   .source.mine, .source.stage { background: var(--live-soft); }
@@ -252,9 +253,8 @@
   .eq i:nth-child(3) { animation-delay: -0.6s; }
   @keyframes eq { from { height: 2px; } to { height: 9px; } }
 
-  .solo { grid-area: solo; display: grid; justify-items: center; }
   .acts { grid-area: acts; display: grid; grid-template-columns: minmax(0, 1fr) 34px; column-gap: 2px; align-items: center; }
-  .play { display: inline-flex; justify-content: flex-end; }
+  .play { display: inline-flex; justify-content: flex-end; white-space: nowrap; }
   .fold { display: inline-grid; width: 34px; }
   .chev :global(svg) { transition: transform 0.2s; }
   .chev[aria-expanded="true"] :global(svg) { transform: rotate(180deg); }
@@ -275,15 +275,15 @@
   .tools .icon-btn { width: 26px; height: 26px; }
 
   @media (max-width: 999px) {
-    .source { --acts: 100px; column-gap: 10px; grid-template-columns: 128px minmax(0, 1.4fr) minmax(0, 0.8fr) 104px 112px 34px var(--acts); }
+    .source { --acts: 134px; column-gap: 10px; grid-template-columns: 128px minmax(0, 1.4fr) minmax(0, 0.8fr) 104px 112px var(--acts); }
     .then { display: none; }
     .songs { padding-left: 138px; }
   }
   @media (max-width: 719px) {
     .source {
-      --acts: 70px; padding: 8px 10px;
-      grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr) 82px 34px var(--acts);
-      grid-template-areas: "who flair state solo acts" "cover more more solo acts";
+      --acts: 120px; padding: 8px 10px;
+      grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr) 82px var(--acts);
+      grid-template-areas: "who flair state acts" "cover more more acts";
     }
     .who { gap: 7px; }
     .lines { flex-direction: row; align-items: baseline; gap: 6px; }

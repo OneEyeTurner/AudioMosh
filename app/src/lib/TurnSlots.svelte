@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Played } from "./api";
   import { store } from "./store.svelte";
-  import { memberColor } from "./avatar";
+  import { memberColor } from "./look";
   import { findMember } from "./util";
   import { MARK_PATH, letter, slotLabel, slotsOf } from "./turns";
   import { BAR_SLOTS } from "./sequencer";

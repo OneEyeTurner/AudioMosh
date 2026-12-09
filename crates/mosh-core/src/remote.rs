@@ -109,7 +109,7 @@ pub fn may_press(
         return Err(MediaResult::NotAllowed);
     }
     // By source, not by the kind a member claims: the queue source is a file, not a player.
-    if state.stage != Some(key) || key.source == SourceId::QUEUE {
+    if !state.on_stage(key) || key.source == SourceId::QUEUE {
         return Err(MediaResult::NotOnStage);
     }
     let sharer = state.members.get(&key.member);
@@ -355,7 +355,11 @@ mod tests {
                 guests,
             },
         );
-        assert_eq!(s.stage, Some(key(1, 0)), "Open mode stages the first share");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "Open mode stages the first share"
+        );
         s
     }
 
@@ -388,7 +392,7 @@ mod tests {
                 guests: true,
             },
         );
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         assert_eq!(
             may_press(&s, MemberIdx(0), key(2, 1), MediaAction::Next),
             Err(MediaResult::NotOnStage),
@@ -423,7 +427,7 @@ mod tests {
             0,
         )
         .unwrap();
-        assert_eq!(s.stage, Some(key(1, SourceId::QUEUE.0)));
+        assert_eq!(s.first_seat(), Some(key(1, SourceId::QUEUE.0)));
         assert_eq!(
             may_press(
                 &s,
@@ -656,5 +660,48 @@ mod tests {
         assert_eq!(second.unwrap().id, 0, "wraps");
         // An answer to an id this desk never gave reaches no one.
         assert_eq!(desk.answer(&s, MemberIdx(1), 7, MediaResult::Done), None);
+    }
+    #[test]
+    fn in_multi_a_press_goes_to_any_seat_and_not_to_a_share_without_one() {
+        use crate::room::ModeKind;
+        let mut s = room(false);
+        share(
+            &mut s,
+            2,
+            0,
+            Remote {
+                can: ALL_CAN,
+                guests: false,
+            },
+        );
+        apply(&mut s, MemberIdx(0), Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        assert_eq!(
+            may_press(&s, MemberIdx(0), key(2, 0), MediaAction::Next),
+            Err(MediaResult::NotOnStage),
+            "member 2's share was live already and has no seat"
+        );
+        apply(&mut s, MemberIdx(2), Intent::TakeStage(key(2, 0)), 0).unwrap();
+        for who in [0, 1, 2] {
+            let want = if who == 2 || who == 0 {
+                Ok(())
+            } else {
+                Err(MediaResult::NotAllowed)
+            };
+            assert_eq!(
+                may_press(&s, MemberIdx(who), key(2, 0), MediaAction::Next),
+                want,
+                "{who}"
+            );
+        }
+        assert_eq!(
+            may_press(&s, MemberIdx(0), key(1, 0), MediaAction::Next),
+            Ok(()),
+            "the first seat too"
+        );
+        apply(&mut s, MemberIdx(2), Intent::LeaveStage(key(2, 0)), 0).unwrap();
+        assert_eq!(
+            may_press(&s, MemberIdx(2), key(2, 0), MediaAction::Next),
+            Err(MediaResult::NotOnStage)
+        );
     }
 }

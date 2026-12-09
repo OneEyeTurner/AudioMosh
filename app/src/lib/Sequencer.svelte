@@ -3,7 +3,7 @@
   import type { Rule } from "./api";
   import { store } from "./store.svelte";
   import { trapTab } from "./dialog";
-  import { memberColor } from "./avatar";
+  import { decode, memberColor } from "./look";
   import { LONG_SONG_MINUTES, MAX_TURN_SEC, MIN_TURN_SEC, TURN_RULE, turnSec } from "./settings";
   import { PRESETS, letter, letters, savedRule, scheme } from "./turns";
   import {
@@ -13,6 +13,7 @@
   } from "./sequencer";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
   import TurnSlots from "./TurnSlots.svelte";
 
   const turns = $derived(store.view?.turns ?? null);
@@ -274,7 +275,7 @@
             onpointerdown={(e) => down(e, "tile", m, -1)}
             onclick={() => { if (!noClick) add(m); }}
           >
-            {#if mem}<Avatar avatar={mem.avatar} size={30} />{/if}
+            {#if mem}<Avatar look={decode(mem.look, mem.avatar)} size={30} seed={mem.idx} />{/if}
             <span class="tl"><b><span class="lt">{letter(m, order)}</span> {nameOf(m)}</b><small>{isOut ? (full ? "Waiting: sequence full" : "Not in the sequence") : `${k} block${k === 1 ? "" : "s"}`}</small></span>
           </button>
         {/each}
@@ -307,7 +308,7 @@
                     onkeydown={(e) => blockKeys(e, s.block)} onfocus={() => (cur = s.block)}
                   >
                     <span class="grip" aria-hidden="true"></span>
-                    {#if mem}<Avatar avatar={mem.avatar} size={26} />{/if}
+                    {#if mem}<Avatar look={decode(mem.look, mem.avatar)} size={26} seed={mem.idx} />{/if}
                     <b class="lt" aria-hidden="true">{letter(b.member, order)}</b>
                   </button>
                   <span class="cnt">
@@ -352,11 +353,12 @@
     <button type="button" class="btn" data-testid="seq-cancel" onclick={() => dlg.close()}>Cancel</button>
     <button type="button" class="btn btn-primary" data-testid="seq-save" disabled={!save.on} onclick={() => void submit()}>Save</button>
   </footer>
+  <MyMenuAlien />
 </dialog>
 
 {#if drag?.on}
   <div class="ghost tile" style:--c={colorOf(drag.member)} style:left="{drag.x}px" style:top="{drag.y}px" style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true">
-    {#if members.find((x) => x.idx === drag!.member)}<Avatar avatar={members.find((x) => x.idx === drag!.member)!.avatar} size={26} />{/if}
+    {#if members.find((x) => x.idx === drag!.member)}{@const m = members.find((x) => x.idx === drag!.member)!}<Avatar look={decode(m.look, m.avatar)} size={26} seed={m.idx} />{/if}
     <b class="lt">{letter(drag.member, order)}</b>
   </div>
 {/if}

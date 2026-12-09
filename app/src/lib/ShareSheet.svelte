@@ -3,6 +3,7 @@
   import type { HandoffPolicy, ShareSpec } from "./api";
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -171,7 +172,7 @@
               {#if o.reason}<span class="muted reason">{o.reason}</span>{/if}
             </label>
           {/each}
-          <p class="muted help" id="handoff-help">Your app comes back when your share is on stage again, and when you stop sharing or leave. {#if store.os === "macos" && tab === "everything"}Pause reaches Spotify and Music. Friends who listen to this share in Mix or Solo hear the pause too.{:else if store.os === "macos"}Pause reaches Spotify and Music, and mutes any other app instead. Friends who listen to this share in Mix or Solo hear a pause too, but a muted app still plays to them.{:else if store.os === "windows" && tab === "everything"}Friends who listen to this share in Mix or Solo hear the pause too.{:else}Friends who listen to this share in Mix or Solo hear the silence too.{/if}{#if tab !== "everything"} With Pause, a paused player also starts when someone picks your share for the stage.{/if}</p>
+          <p class="muted help" id="handoff-help">Your app comes back when your share is on stage again, and when you stop sharing or leave. {#if store.os === "macos" && tab === "everything"}Pause reaches Spotify and Music. Friends who hear your share hear the pause too.{:else if store.os === "macos"}Pause reaches Spotify and Music, and mutes any other app instead. Friends who hear your share hear a pause too, but a muted app still plays to them.{:else if store.os === "windows" && tab === "everything"}Friends who hear your share hear the pause too.{:else}Friends who hear your share hear the silence too.{/if}{#if tab !== "everything"} With Pause, a paused player also starts when someone picks your share for the stage.{/if}</p>
         {:else}
           <p class="muted help" id="handoff-help">Pausing or muting the shared app while someone else is on stage is not available on this system yet.</p>
         {/if}
@@ -203,6 +204,7 @@
       <button class="btn btn-primary" data-testid="share-submit" disabled={!spec || busy}>{#if busy}<span class="spinner"></span>{/if}Share</button>
     </footer>
   </form>
+  <MyMenuAlien />
 </dialog>
 
 <style>

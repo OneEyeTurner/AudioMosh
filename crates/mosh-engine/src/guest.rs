@@ -5,14 +5,16 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, TransportErrorCode};
 use iroh::{Endpoint, EndpointAddr};
-use mosh_core::chatter::Said;
+use mosh_core::busy::{Menu, RESTATE_MS};
+use mosh_core::chatter::{Feeling, Said, Say, feeling_of};
 use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
 use mosh_core::invite::{InviteToken, KNOCK_TIMEOUT_MS};
-use mosh_core::love::{self, Loves};
+use mosh_core::love::Loves;
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::Progress;
 use mosh_core::room::{Profile, Reject, RoomState, accept_turns};
+use mosh_core::shot::{Shot, Target};
 use mosh_core::wire::{
     DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version, parse_datagram,
 };
@@ -24,8 +26,10 @@ use crate::host::{
     CLOSE_KICKED, CLOSE_LEFT, CLOSE_MOVED, CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_ROOM_ENDED,
     CLOSE_UNKNOWN_INVITE,
 };
-use crate::room::Press;
-use crate::{AudioIn, Progresses, RoomEvent, RoomTicket, Timed, turns_clock_ms};
+use crate::room::{Press, Shared};
+use crate::{
+    AtWork, AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, turns_clock_ms,
+};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -291,7 +295,12 @@ pub(crate) struct Task<'a> {
     pub state_tx: &'a watch::Sender<RoomState>,
     pub playing_tx: &'a watch::Sender<Shown>,
     pub progress_tx: &'a watch::Sender<Progresses>,
-    pub bubbles_tx: &'a broadcast::Sender<Said>,
+    pub bubbles_tx: &'a broadcast::Sender<Bubble>,
+    pub looks_tx: &'a watch::Sender<LooksTable>,
+    pub shots_tx: &'a broadcast::Sender<Shot>,
+    pub at_work_tx: &'a watch::Sender<AtWork>,
+    /// For the menu this member works in, which the task says again every `RESTATE_MS`.
+    pub shared: &'a Shared,
     pub cmd_rx: mpsc::Receiver<GuestMsg>,
     pub events: &'a mpsc::Sender<RoomEvent>,
     pub presses: &'a mpsc::Sender<Press>,
@@ -306,6 +315,10 @@ impl Task<'_> {
             playing_tx,
             progress_tx,
             bubbles_tx,
+            looks_tx,
+            shots_tx,
+            at_work_tx,
+            shared,
             mut cmd_rx,
             events,
             presses,
@@ -321,6 +334,10 @@ impl Task<'_> {
         } = c;
         // Who loved my play on stage, so a host cannot show one love twice.
         let mut heard = Loves::default();
+        // The host forgets a menu nobody restates. The first restate comes a period after the
+        // one the driver queued with the link.
+        let every = Duration::from_millis(RESTATE_MS);
+        let mut restate = tokio::time::interval_at(Instant::now() + every, every);
         let end = loop {
             tokio::select! {
                 // Writes stay bounded by `stop`, so a host that withholds stream credit cannot
@@ -342,15 +359,26 @@ impl Task<'_> {
                         _ = &mut *stop => break None,
                     }
                 }
+                _ = restate.tick() => {
+                    let Some(menu) = shared.busy() else { continue };
+                    let msg = GuestMsg::Busy(Some(menu.to_byte()));
+                    tokio::select! {
+                        written = write_msg(&mut send, &msg, version) => if let Err(e) = written {
+                            break Some(lost(&conn, state_tx, e));
+                        },
+                        _ = &mut *stop => break None,
+                    }
+                }
                 // Guests serve nothing, so a dial from another member is refused at once.
                 Some(incoming) = endpoint.accept() => incoming.refuse(),
                 msg = read_msg(&mut recv, &mut dec) => match msg {
                     Ok(Some(HostMsg::State(mut s))) => {
+                        // A host that took the room back after a failed transfer sends a
+                        // higher term under the same host: an update, not a move.
                         let moved = {
                             let old = state_tx.borrow();
                             s.keep_turns_of(&old, turns_clock_ms());
-                            (s.term != old.term || s.host != old.host)
-                                .then(|| (host_name(&old), host_key(&old)))
+                            (s.host != old.host).then(|| (host_name(&old), host_key(&old)))
                         };
                         let to = s.host;
                         state_tx.send_replace(s.clone());
@@ -377,13 +405,37 @@ impl Task<'_> {
                     Ok(Some(HostMsg::Loved { by, play })) => {
                         let state = state_tx.borrow();
                         let shown = playing_tx.borrow();
-                        let song = love::stage_song(&state, &shown);
-                        if let Some(l) = heard.heard(&state, song, me, by, play) {
+                        if let Some(l) = heard.heard(&state, &shown, me, by, play) {
                             let _ = events.try_send(RoomEvent::Loved { name: l.name, title: l.title });
                         }
                     }
                     // Nobody may be listening, which is fine: a bubble is of the moment.
-                    Ok(Some(HostMsg::Said(said))) => { let _ = bubbles_tx.send(said); }
+                    Ok(Some(HostMsg::Said(said))) => {
+                        let feeling = feeling_of(&said.say, Feeling::Plain);
+                        let _ = bubbles_tx.send(Bubble { said, feeling });
+                    }
+                    Ok(Some(HostMsg::SaidFelt { id, from, words, feeling })) => {
+                        let said = Said { id, from, say: Say::Typed(words) };
+                        let _ = bubbles_tx.send(Bubble { said, feeling });
+                    }
+                    // The whole table: what the host shows replaces what this member showed.
+                    Ok(Some(HostMsg::Looks(table))) => {
+                        let table: LooksTable = table.into_iter().collect();
+                        looks_tx.send_if_modified(|shown| {
+                            let changed = *shown != table;
+                            *shown = table;
+                            changed
+                        });
+                    }
+                    // A target this build does not know is a newer host's: skipped.
+                    Ok(Some(HostMsg::Shot { from, aim })) => {
+                        if let Some(target) = Target::parse(aim) {
+                            let _ = shots_tx.send(Shot { from, target });
+                        }
+                    }
+                    Ok(Some(HostMsg::Busy(at_work))) => {
+                        show_at_work(at_work_tx, at_work);
+                    }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
                     }
@@ -408,7 +460,7 @@ impl Task<'_> {
                         // Only a host that removed us ends the stream. Its close says why.
                         let _ = tokio::time::timeout(BYE_TIMEOUT, conn.closed()).await;
                         break Some(match lost(&conn, state_tx, CLOSED) {
-                            Lost::End(GuestEnd::Lost { .. }) => {
+                            Lost::End(end) if matches!(*end, GuestEnd::Lost { .. }) => {
                                 Lost::Event(RoomEvent::Disconnected(CLOSED.into()))
                             }
                             end => end,
@@ -425,7 +477,7 @@ impl Task<'_> {
         }
         match end {
             None => GuestEnd::Done,
-            Some(Lost::End(end)) => end,
+            Some(Lost::End(end)) => *end,
             Some(Lost::Event(ev)) => {
                 let _ = events.send(ev).await;
                 GuestEnd::Done
@@ -467,9 +519,24 @@ fn show_progress(
     });
 }
 
+/// Records who the host says works in which menu, every member it names. The board right after a
+/// Welcome can name a member who joined after the state the Welcome carried; the next state brings
+/// it, and the page draws a member only once the state lists it.
+fn show_at_work(shown: &watch::Sender<AtWork>, at_work: Vec<(MemberIdx, u8)>) {
+    let now: AtWork = at_work
+        .into_iter()
+        .map(|(m, b)| (m, Menu::from_byte(b)))
+        .collect();
+    shown.send_if_modified(|a| {
+        let changed = *a != now;
+        *a = now;
+        changed
+    });
+}
+
 enum Lost {
     Event(RoomEvent),
-    End(GuestEnd),
+    End(Box<GuestEnd>),
 }
 
 fn host_name(s: &RoomState) -> String {
@@ -479,7 +546,7 @@ fn host_name(s: &RoomState) -> String {
         .unwrap_or_default()
 }
 
-fn host_key(s: &RoomState) -> Option<PeerId> {
+pub(crate) fn host_key(s: &RoomState) -> Option<PeerId> {
     s.members.get(&s.host).map(|m| m.peer)
 }
 
@@ -496,12 +563,12 @@ fn lost(conn: &Connection, state: &watch::Sender<RoomState>, e: impl std::fmt::D
     {
         let from = host_name(&trusted);
         let old_host = host_key(&trusted);
-        return Lost::End(GuestEnd::Moved {
+        return Lost::End(Box::new(GuestEnd::Moved {
             trusted,
             to,
             from,
             old_host,
-        });
+        }));
     }
     let ended = matches!(
         conn.close_reason(),
@@ -519,7 +586,7 @@ fn lost(conn: &Connection, state: &watch::Sender<RoomState>, e: impl std::fmt::D
         return Lost::Event(ended_by(conn, e));
     }
     let from = host_name(&trusted);
-    Lost::End(GuestEnd::Lost { trusted, from })
+    Lost::End(Box::new(GuestEnd::Lost { trusted, from }))
 }
 
 /// What a close with one of the codes that end the room says: kicked, the room ended for

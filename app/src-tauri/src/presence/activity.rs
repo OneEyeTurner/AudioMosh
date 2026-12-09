@@ -74,7 +74,7 @@ impl InRoom {
         let hosting = room.host == self.me;
         let plays = match room.mode {
             Mode::Queue => Plays::Queue,
-            Mode::Open | Mode::Elected | Mode::RoundRobin { .. } => Plays::Live,
+            Mode::Open | Mode::Elected | Mode::RoundRobin { .. } | Mode::Multi => Plays::Live,
         };
         // This member counts itself, and the wire format caps a room at MAX_MEMBERS.
         let members = room.members.len().clamp(1, MAX_MEMBERS);

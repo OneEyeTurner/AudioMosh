@@ -26,8 +26,40 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A PR that changes only docs/design/ has nothing for the jobs below to build or test, and each
+  # job it starts makes every other PR wait longer for a runner (docs/releasing.md, When CI waits
+  # for a runner). `code` is `false` for such a PR. The jobs that build and test run on any other
+  # value, so they run when this job fails, and where it is skipped: a push, a manual run, and a PR
+  # into another PR's branch. Such a PR keeps its checks when its base changes to main, so a skip
+  # judged against the other PR's branch would let that branch's code into main untested.
+  changes:
+    name: changes
+    if: github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch
+    # A runner label of its own, so this job does not wait behind the jobs on ubuntu-latest.
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      # The merge commit and its two parents: the base branch and the PR's head.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: List what the PR changes
+        id: diff
+        run: |
+          # The rule is the PR's own copy. A PR that breaks it fails here, and then every job runs.
+          node --test .github/scripts/test/changes.test.cjs
+          # A rename lists its old path too, so moving a file into docs/design/ still runs every job.
+          git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
+          node .github/scripts/changes.cjs "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   rust:
     name: rust (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -70,7 +102,7 @@ jobs:
         run: |
           node --test .github/scripts/test/show-and-tell.test.cjs .github/scripts/test/proof-keep.test.cjs \
             .github/scripts/test/proof-publish.test.cjs .github/scripts/test/pr-title.test.cjs \
-            .claude/skills/inflight/test/inflight.test.cjs
+            .github/scripts/test/changes.test.cjs .claude/skills/inflight/test/inflight.test.cjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -98,10 +130,26 @@ jobs:
         if: runner.os == 'Linux' && !cancelled()
         run: cargo check --release -p audiomosh-app
 
+  # A skipped matrix job reports one check under its unexpanded name, so the three required rust
+  # checks would never arrive for a PR that skips the rust job. This job reports them instead.
+  rust-skipped:
+    name: rust (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'false'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - run: echo "This PR changes only docs/design/, which no build or test reads."
+
   # A dev build can go back to the last stable release, so that release's own loaders must read
   # every file this build writes. See downgrade/check.sh and ARCHITECTURE.md, Persisted files.
   downgrade:
     name: last stable reads our files
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +176,8 @@ jobs:
   # The rust job checks the release profile, and each push to main builds release bundles in dev.yml.
   build-app:
     name: build app (ubuntu-latest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     env:
       # Panics keep file and line, and the binaries the proof job downloads stay small.
@@ -154,6 +204,8 @@ jobs:
           npm run tauri build -- --debug --no-bundle
       - name: Build mosh CLI
         run: cargo build -p mosh-cli
+      - name: Build the last stable mosh CLI
+        run: .claude/skills/verify/scripts/old-mosh.sh "$(tr -d '[:space:]' <downgrade/LAST_STABLE)" target/debug/mosh-last-stable
       - name: Build the effects proof renderer
         run: cargo build -p mosh-audio --example effects_proof
       - name: Upload binaries for the proof job
@@ -163,6 +215,7 @@ jobs:
           path: |
             target/debug/audiomosh-app
             target/debug/mosh
+            target/debug/mosh-last-stable
             target/debug/examples/effects_proof
           retention-days: 3
           if-no-files-found: error
@@ -172,8 +225,12 @@ jobs:
   proof:
     name: proof gallery
     needs: build-app
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    # Without a status function here, GitHub skips this job whenever `changes` did not succeed,
+    # which is every push to main. So the condition names the result it needs.
+    if: ${{ !cancelled() && needs.build-app.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
+    # The OCR scan reads every distinct GIF frame and grows with each clip: on 2026-12-09 main's
+    # job took 24 of the 25 minutes it had then, 14 of them in the scan.
     timeout-minutes: 40
     permissions:
       contents: write # the orphan branch `proof`, which holds the images
@@ -193,7 +250,7 @@ jobs:
           path: target/debug
       - name: Install runtime, audio and media tools
         run: |
-          chmod +x target/debug/audiomosh-app target/debug/mosh target/debug/examples/effects_proof
+          chmod +x target/debug/audiomosh-app target/debug/mosh target/debug/mosh-last-stable target/debug/examples/effects_proof
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
             libayatana-appindicator3-dev libpipewire-0.3-dev libspa-0.2-dev libopus-dev libasound2-dev \
@@ -203,16 +260,20 @@ jobs:
       # The level check must fail a friend who hears the app's volume, a leaked mute and a volume that never changed.
       # The stage check must fail a live share that takes a freed stage at once, and a track cut short.
       # The timeline check must fail a missing quip, an early or second answer, crowded bubbles and a guest that saw others.
-      - name: Test the tone, level, stage and timeline checks
+      # The CPU reading must count the app's helpers and read nothing for a process that is gone.
+      - name: Test the tone, level, stage, timeline, CPU and Multi checks
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
           python3 -I .claude/skills/verify/scripts/test_stages.py
           python3 -I .claude/skills/verify/scripts/test_timeline.py
+          python3 -I .claude/skills/verify/scripts/test_cpu.py
+          python3 -I .claude/skills/verify/scripts/test_multi.py
       - name: Run the journeys
         id: run
         run: |
           export XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-run
+          export VERIFY_MOSH_OLD=$PWD/target/debug/mosh-last-stable
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           rc=0
           dbus-run-session -- .claude/skills/verify/scripts/ci.sh || rc=$?

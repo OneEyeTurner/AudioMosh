@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { TurnsView } from "./api";
   import { store } from "./store.svelte";
-  import { memberColor } from "./avatar";
+  import { decode, memberColor } from "./look";
   import { findMember } from "./util";
   import { IDLE_LINE, PENDING_LINE, pips, statusSentence, timePct, turnWords } from "./turns";
   import { turnLeft } from "./turnclock.svelte";
@@ -23,7 +23,7 @@
   {#if now}
     <span class="pill now" style:--c={memberColor(store.view, now.idx)} aria-hidden="true">
       <small>Now</small>
-      <Avatar avatar={now.avatar} size={20} seed={now.idx} />
+      <Avatar look={decode(now.look, now.avatar)} size={20} seed={now.idx} />
       <b><span class="nm" title={now.name}><bdi>{now.name}</bdi></span>'s turn</b>
       <span class="words num" data-testid="rr-words">{turnWords(turns, left)}</span>
       {#if timed}
@@ -35,7 +35,7 @@
     {#if next}
       <span class="pill next" style:--c={memberColor(store.view, next.idx)} aria-hidden="true">
         <small>Next</small>
-        <Avatar avatar={next.avatar} size={18} seed={next.idx} />
+        <Avatar look={decode(next.look, next.avatar)} size={18} seed={next.idx} />
         <b><span class="nm" title={next.name}><bdi>{next.name}</bdi></span></b>
       </span>
     {/if}

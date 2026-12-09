@@ -16,9 +16,11 @@ use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::avatar::Avatar;
-use mosh_core::chatter::{Floor, Said, Say};
+use mosh_core::busy::{self, Menu};
+use mosh_core::chatter::{Feeling, Floor, Said, Say};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
+use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::{self, Progress};
@@ -26,24 +28,28 @@ use mosh_core::remote::{Desk, MediaAction, MediaResult, Remote};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, SourceInfo, join, move_host, promote, succession,
 };
+use mosh_core::shot::{Shot, Volley};
 use mosh_core::turns::TurnRule;
 use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion};
+use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion, host_key};
 use crate::host::{
-    AWAY_GRACE, Actor, Clock, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
+    AWAY_GRACE, Actor, Clock, Exit, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
 };
 use crate::router::{DropStats, Out, Router, Sink};
 use crate::search::{Found, Searcher};
-use crate::{RoomTicket, addr, guest};
+use crate::{LooksTable, RoomTicket, addr, guest};
 
 const AUDIO_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 16;
 /// Bubbles a slow receiver may fall behind by before it skips the oldest. The host's floor lets
 /// through a few a second at most, so this is seconds of slack.
 pub(crate) const BUBBLE_QUEUE: usize = 32;
+/// Shots a receiver may fall behind by before it skips the oldest. A room releases at most 6 at
+/// once, then 4 a second.
+pub(crate) const SHOT_QUEUE: usize = 16;
 const CMD_QUEUE: usize = 256;
 /// Presses on this member's shares that wait for the sharer's task. One more is dropped, and its
 /// member hears `NoAnswer` when the host gives up on it.
@@ -226,6 +232,41 @@ pub struct AudioIn {
     pub payload: Bytes,
 }
 
+/// Why [`Room::transfer`] left this member hosting.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TransferError {
+    /// `to` is not a connected member who is not away (`Reject::BadHeir`). Nothing changed.
+    #[error("the host refused the transfer: {0:?}")]
+    Refused(Reject),
+    /// `to` left, or did not read the state that named it host in time. This member took the
+    /// room back at a higher term, and `to` is away or gone.
+    #[error("the member did not take the room")]
+    NotTaken,
+}
+
+/// How the room changed hands, as [`RoomEvent::HostChanged`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handover {
+    /// The old host left the room and handed it to the next member in line.
+    Left,
+    /// The old host vanished, and the room found a new host without it.
+    Lost,
+    /// The old host gave the room to a member it picked, and is still in the room as a guest.
+    Stayed,
+}
+
+/// How a hand-off to `to` happened, from the state a guest got: a transfer names `to` and still
+/// lists the old host, a graceful leave does not.
+fn handover(state: &RoomState, to: MemberIdx, old_host: Option<PeerId>) -> Handover {
+    let stayed = state.host == to
+        && old_host.is_some_and(|key| state.members.values().any(|m| m.peer == key));
+    if stayed {
+        Handover::Stayed
+    } else {
+        Handover::Left
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomEvent {
     /// The host refused one of our intents.
@@ -241,11 +282,11 @@ pub enum RoomEvent {
     Ended,
     Disconnected(String),
     /// The room has a new host, which the state names and which may be us. `from` hosted before,
-    /// or `None` when we did and stepped down. `lost` is set when the old host vanished instead of
-    /// handing the room on.
+    /// or `None` when we did and gave the room away or stepped down. `how` says how the old host
+    /// went.
     HostChanged {
         from: Option<String>,
-        lost: bool,
+        how: Handover,
     },
     /// The connection to the host dropped, and this member is looking for the room.
     Reconnecting,
@@ -322,6 +363,18 @@ impl Timed {
 /// How far each share has played, for the room.
 pub type Progresses = BTreeMap<StreamKey, Timed>;
 
+/// A bubble the room shows: the host's `Said`, and the feeling it shows in. The feeling comes
+/// from the sender for typed words, from the line for a quip or an answer, and is plain for a
+/// reaction (see `mosh_core::chatter::feeling_of`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bubble {
+    pub said: Said,
+    pub feeling: Feeling,
+}
+
+/// Every member at work in a menu, in member order. See [`mosh_core::busy`].
+pub type AtWork = Vec<(MemberIdx, Menu)>;
+
 /// Where the handle sends intents, subscriptions and audio right now.
 pub(crate) enum Link {
     Host {
@@ -355,6 +408,12 @@ struct Replay {
     /// This member's last word on the play on stage it loves, said again to every host it reaches.
     /// See [`Room::love_current`].
     loves_current: Option<Play>,
+    /// This member's looks as it last set them, said again after every Welcome. `None` until it
+    /// sets some: the room then shows the defaults.
+    looks: Option<Looks>,
+    /// The menu this member works in, said again to every host it reaches. See
+    /// [`Room::set_busy`].
+    busy: Option<Menu>,
 }
 
 impl Replay {
@@ -450,6 +509,11 @@ impl Shared {
         MemberIdx(self.me.load(Relaxed))
     }
 
+    /// The menu this member works in, as it last said.
+    pub(crate) fn busy(&self) -> Option<Menu> {
+        self.replay().busy
+    }
+
     pub(crate) fn ends_on_leave(&self) -> bool {
         self.end_on_leave.load(Relaxed)
     }
@@ -468,7 +532,13 @@ pub struct Room {
     /// How far each share has played, as the host shows it to the room.
     progress: watch::Receiver<Progresses>,
     /// The bubbles the room shows, as the host lets them through.
-    bubbles: broadcast::Sender<Said>,
+    bubbles: broadcast::Sender<Bubble>,
+    /// How each member's alien and bubbles look, as the host shows them to the room.
+    looks: watch::Receiver<LooksTable>,
+    /// The room's lasers, as the host releases them.
+    shots: broadcast::Sender<Shot>,
+    /// Who works in which menu, as the host shows it.
+    at_work: watch::Receiver<AtWork>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -607,6 +677,9 @@ impl Room {
         let (playing_tx, playing_rx) = watch::channel(Shown::new());
         let (progress_tx, progress_rx) = watch::channel(Progresses::new());
         let (bubbles_tx, _) = broadcast::channel(BUBBLE_QUEUE);
+        let (looks_tx, looks_rx) = watch::channel(LooksTable::new());
+        let (shots_tx, _) = broadcast::channel(SHOT_QUEUE);
+        let (at_work_tx, at_work) = watch::channel(AtWork::new());
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -623,6 +696,9 @@ impl Room {
             playing_tx,
             progress_tx,
             bubbles_tx: bubbles_tx.clone(),
+            looks_tx,
+            shots_tx: shots_tx.clone(),
+            at_work_tx,
             gate_view,
             clock,
             audio_tx,
@@ -638,6 +714,9 @@ impl Room {
             playing: playing_rx,
             progress: progress_rx,
             bubbles: bubbles_tx,
+            looks: looks_rx,
+            shots: shots_tx,
+            at_work,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -915,10 +994,12 @@ impl Room {
         }
     }
 
-    /// Has this member's alien say `say`. The host's floor decides whether the room shows it
-    /// (see `mosh_core::chatter::Floor`); a bubble it lets through comes back on [`Room::bubbles`]
-    /// like every other. Dropped while the room is between hosts: a bubble is of the moment.
-    pub fn say(&self, say: Say) {
+    /// Has this member's alien say `say`, typed words in `feeling`. The host's floor decides
+    /// whether the room shows it (see `mosh_core::chatter::Floor`); a bubble it lets through
+    /// comes back on [`Room::bubbles`] like every other. Only typed words take a feeling: a quip
+    /// or an answer has its line's own and a reaction none. A host on an older version shows the
+    /// words plainly. Dropped while the room is between hosts: a bubble is of the moment.
+    pub fn say(&self, say: Say, feeling: Feeling) {
         let me = self.me();
         match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
             Link::Host { cmd, .. } => {
@@ -926,10 +1007,17 @@ impl Room {
                     who: me,
                     session: LOCAL_SESSION,
                     say,
+                    feeling,
                 });
             }
             Link::Guest { cmd, .. } => {
-                let _ = cmd.try_send(GuestMsg::Say(say));
+                let msg = match say {
+                    Say::Typed(words) if feeling != Feeling::Plain => {
+                        GuestMsg::SayFelt(words, feeling)
+                    }
+                    say => GuestMsg::Say(say),
+                };
+                let _ = cmd.try_send(msg);
             }
             Link::Down => {}
         }
@@ -937,8 +1025,80 @@ impl Room {
 
     /// The bubbles the room shows from now on, this member's own included. A receiver that
     /// falls more than a few behind skips the oldest.
-    pub fn bubbles(&self) -> broadcast::Receiver<Said> {
+    pub fn bubbles(&self) -> broadcast::Receiver<Bubble> {
         self.bubbles.subscribe()
+    }
+
+    /// Shows `looks` for this member from now on: its temperament and bubble tint, which every
+    /// member's app draws. The host paces changes as it does an avatar's, and every later host
+    /// hears them again. A host on an older version shows no looks, and the room draws this
+    /// member with the defaults.
+    pub fn set_looks(&self, looks: Looks) {
+        let mut replay = self.shared.replay();
+        replay.looks = Some(looks.clone());
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Looks {
+                    who: self.me(),
+                    session: LOCAL_SESSION,
+                    looks,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::Looks(looks));
+            }
+            Link::Down => {}
+        }
+    }
+
+    /// The room's lasers from now on, this member's own included: each member's change to the room
+    /// that the host applied, aimed at what changed. The host settles drags and limits a busy
+    /// room, so a shot may never come. A receiver that falls behind skips the oldest. Always
+    /// silent in a room whose host speaks no `audiomosh/25`. See [`mosh_core::shot`].
+    pub fn shots(&self) -> broadcast::Receiver<Shot> {
+        self.shots.subscribe()
+    }
+
+    /// Who works in which menu, as the host shows it, this member included, in member order. It
+    /// changes at most every 250 ms. Empty for a moment after a host change, until each member
+    /// says its menu again, and always empty in a room whose host speaks no `audiomosh/25`.
+    pub fn at_work(&self) -> watch::Receiver<AtWork> {
+        self.at_work.clone()
+    }
+
+    /// Tells the room which menu this member works in, or `None` once it closes. Peers learn the
+    /// menu and nothing inside it. The engine says it again every 20 s while a menu is open, so
+    /// the host keeps it, and to every host this member reaches. A call that changes nothing sends
+    /// nothing. A host that speaks no `audiomosh/25` hears nothing.
+    pub fn set_busy(&self, menu: Option<Menu>) {
+        let mut replay = self.shared.replay();
+        if replay.busy == menu {
+            return;
+        }
+        replay.busy = menu;
+        let me = self.me();
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Busy {
+                    who: me,
+                    session: LOCAL_SESSION,
+                    menu,
+                });
+            }
+            // A full queue drops it: an open menu goes again with the next restate, and the host
+            // forgets a closed one within `FORGET_MS`.
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::Busy(menu.map(Menu::to_byte)));
+            }
+            Link::Down => {}
+        }
+    }
+
+    /// Each member's looks as the host shows them: an entry for every member that set some, which
+    /// goes when it leaves. Empty for a moment after a host change, until each member says its
+    /// own again.
+    pub fn looks(&self) -> watch::Receiver<LooksTable> {
+        self.looks.clone()
     }
 
     /// Shows `avatar` for this member from now on. The host paces changes (see
@@ -953,11 +1113,10 @@ impl Room {
         self.shared.avatar()
     }
 
-    /// The play on stage as this member sees it, for [`Room::love`]. See [`mosh_core::love`].
-    pub fn stage_play(&self) -> Option<Play> {
-        let state = self.state.borrow();
-        let shown = self.playing.borrow();
-        love::current_play(&state, love::stage_song(&state, &shown))
+    /// The plays on stage, one per seat, as this member sees them, for [`Room::love`]. See
+    /// [`mosh_core::love`].
+    pub fn stage_plays(&self) -> Vec<Play> {
+        love::stage_plays(&self.state.borrow(), &self.playing.borrow())
     }
 
     /// Tells the owner of `play`, through the host, that this member favorited it. The host drops
@@ -1060,6 +1219,21 @@ impl Room {
 
     pub async fn next_event(&self) -> Option<RoomEvent> {
         self.events.lock().await.recv().await
+    }
+
+    /// Host only: gives the room to `to` and stays in it as a guest, with its shares, queue
+    /// entries and vote. Waits until `to` has read the state that names it host, at most two
+    /// seconds. On `Err` this member still hosts: `to` is this member, the host refused
+    /// ([`TransferError::Refused`]), or `to` did not take the room ([`TransferError::NotTaken`]).
+    /// On `Ok` this member is searching for the new host and reports [`RoomEvent::HostChanged`]
+    /// with [`Handover::Stayed`] once it joins.
+    pub async fn transfer(&self, to: MemberIdx) -> Result<()> {
+        if to == self.me() {
+            bail!("cannot hand the room to yourself");
+        }
+        let (reply, answer) = oneshot::channel();
+        self.host_cmd(HostCmd::Transfer { to, reply })?;
+        Ok(answer.await??)
     }
 
     /// Host only: remove a member and close its connection. The device must knock to come
@@ -1225,11 +1399,10 @@ enum Next {
         first: Vec<Greeted>,
     },
     Guest(Connected),
-    /// Look for the room that `trusted` describes. `from` names the host that left or was lost.
     Search {
         trusted: RoomState,
-        from: String,
-        handed_off: bool,
+        from: Option<String>,
+        how: Handover,
     },
     Done,
 }
@@ -1238,7 +1411,7 @@ enum Next {
 enum Ready {
     Host(Box<Actor>),
     Guest(Box<Connected>, mpsc::Receiver<GuestMsg>),
-    Search(RoomState, String, bool),
+    Search(Box<RoomState>, Option<String>, Handover),
     Done,
 }
 
@@ -1250,7 +1423,10 @@ struct Driver {
     state_tx: watch::Sender<RoomState>,
     playing_tx: watch::Sender<Shown>,
     progress_tx: watch::Sender<Progresses>,
-    bubbles_tx: broadcast::Sender<Said>,
+    bubbles_tx: broadcast::Sender<Bubble>,
+    looks_tx: watch::Sender<LooksTable>,
+    shots_tx: broadcast::Sender<Shot>,
+    at_work_tx: watch::Sender<AtWork>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1262,20 +1438,33 @@ struct Driver {
 impl Driver {
     async fn run(self, first: Ready, mut stop: oneshot::Receiver<()>) {
         let mut ready = first;
+        let mut closing = None;
         loop {
             let next = match ready {
                 Ready::Host(actor) => match actor.run(&mut stop).await {
-                    Some(c) => self.stepped_down(*c),
-                    None => Next::Done,
+                    Exit::SteppedDown(c) => self.stepped_down(*c),
+                    Exit::Transferred(trusted, task) => {
+                        closing = Some(task);
+                        Next::Search {
+                            trusted,
+                            from: None,
+                            how: Handover::Stayed,
+                        }
+                    }
+                    Exit::Done => Next::Done,
                 },
                 Ready::Guest(c, cmd_rx) => self.guest(*c, cmd_rx, &mut stop).await,
-                Ready::Search(trusted, from, handed_off) => {
-                    self.search(trusted, from, handed_off, &mut stop).await
+                Ready::Search(trusted, from, how) => {
+                    self.search(*trusted, from, how, &mut stop).await
                 }
                 Ready::Done => break,
             };
             self.shared.set_link(Link::Down);
             ready = self.ready(next);
+        }
+        // A leave just after a transfer must not cut off the old host's guests mid-read.
+        if let Some(task) = closing {
+            let _ = task.await;
         }
         self.endpoint.close().await;
     }
@@ -1289,11 +1478,7 @@ impl Driver {
                 changed,
                 first,
             } => Ready::Host(Box::new(self.host(state, vouched, changed, first))),
-            Next::Search {
-                trusted,
-                from,
-                handed_off,
-            } => Ready::Search(trusted, from, handed_off),
+            Next::Search { trusted, from, how } => Ready::Search(Box::new(trusted), from, how),
             Next::Guest(c) => {
                 // Each host shows its own boards, which start empty. Cleared before `replay` is
                 // taken, so a caller that holds a borrow of `playing` while it calls in cannot
@@ -1312,6 +1497,13 @@ impl Driver {
                     let _ = cmd.try_send(GuestMsg::Progress(source, Some(p)));
                 }
                 let _ = cmd.try_send(GuestMsg::LovesCurrent(replay.loves_current));
+                // Its looks follow every Welcome, which is also what tells a new host.
+                if let Some(looks) = &replay.looks {
+                    let _ = cmd.try_send(GuestMsg::Looks(looks.clone()));
+                }
+                if let Some(menu) = replay.busy {
+                    let _ = cmd.try_send(GuestMsg::Busy(Some(menu.to_byte())));
+                }
                 tokio::spawn(guest::datagram_reader(
                     c.conn.clone(),
                     self.audio_tx.clone(),
@@ -1342,6 +1534,9 @@ impl Driver {
             self.playing_tx.clone(),
             self.progress_tx.clone(),
             self.bubbles_tx.clone(),
+            self.looks_tx.clone(),
+            self.shots_tx.clone(),
+            self.at_work_tx.clone(),
         ));
         router.sinks.write().unwrap().insert(
             me,
@@ -1382,6 +1577,13 @@ impl Driver {
             session: LOCAL_SESSION,
             play: replay.loves_current,
         });
+        if let Some(looks) = &replay.looks {
+            let _ = local_tx.send(HostCmd::Looks {
+                who: me,
+                session: LOCAL_SESSION,
+                looks: looks.clone(),
+            });
+        }
         self.shared.set_link(Link::Host {
             cmd: local_tx,
             router: router.clone(),
@@ -1403,6 +1605,7 @@ impl Driver {
             next_session: LOCAL_SESSION,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            looks: Default::default(),
             floor: Floor::new(),
             gate,
             clock: self.clock.clone(),
@@ -1422,6 +1625,10 @@ impl Driver {
             loved_mine: Default::default(),
             fans: Default::default(),
             start_wait: None,
+            // Shots and menus do not outlive their host: members say their menus again.
+            volley: Volley::default(),
+            at_work: busy::Board::default(),
+            seen_tracks: Default::default(),
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.clear_boards();
@@ -1450,6 +1657,10 @@ impl Driver {
             playing_tx: &self.playing_tx,
             progress_tx: &self.progress_tx,
             bubbles_tx: &self.bubbles_tx,
+            looks_tx: &self.looks_tx,
+            shots_tx: &self.shots_tx,
+            at_work_tx: &self.at_work_tx,
+            shared: &self.shared,
             cmd_rx,
             events: &self.events,
             presses: &self.presses,
@@ -1466,13 +1677,12 @@ impl Driver {
             } => self.moved(trusted, to, from, old_host).await,
             GuestEnd::Lost { trusted, from } => Next::Search {
                 trusted,
-                from,
-                handed_off: false,
+                from: Some(from),
+                how: Handover::Lost,
             },
         }
     }
 
-    /// The host handed the room to `to`: take it over, or look for it there first.
     async fn moved(
         &self,
         mut trusted: RoomState,
@@ -1481,6 +1691,7 @@ impl Driver {
         old_host: Option<PeerId>,
     ) -> Next {
         let me = self.shared.me();
+        let how = handover(&trusted, to, old_host);
         if to == me {
             if promote_host(&mut trusted, me).is_err() {
                 return self.lost().await;
@@ -1491,7 +1702,7 @@ impl Driver {
                 vouched,
                 changed: Some(RoomEvent::HostChanged {
                     from: Some(from),
-                    lost: false,
+                    how,
                 }),
                 first: Vec::new(),
             };
@@ -1502,8 +1713,8 @@ impl Driver {
         }
         Next::Search {
             trusted,
-            from,
-            handed_off: true,
+            from: Some(from),
+            how,
         }
     }
 
@@ -1511,8 +1722,8 @@ impl Driver {
     async fn search(
         &self,
         mut trusted: RoomState,
-        from: String,
-        handed_off: bool,
+        from: Option<String>,
+        how: Handover,
         stop: &mut oneshot::Receiver<()>,
     ) -> Next {
         let me = self.shared.me();
@@ -1522,19 +1733,14 @@ impl Driver {
             me_as: &me_as,
             me,
             trusted: &trusted,
-            handed_off,
+            handed_off: how != Handover::Lost,
             events: &self.events,
         };
-        let changed = RoomEvent::HostChanged {
-            from: Some(from),
-            lost: !handed_off,
-        };
+        let changed = RoomEvent::HostChanged { from, how };
         match searcher.run(stop).await {
             Found::Joined(c) => {
-                let host_key = |s: &RoomState| s.members.get(&s.host).map(|m| m.peer);
-                let same = !handed_off
-                    && host_key(&trusted) == host_key(&c.state)
-                    && trusted.term == c.state.term;
+                // A host that took the room back after a failed transfer has a higher term.
+                let same = how == Handover::Lost && host_key(&trusted) == host_key(&c.state);
                 self.shared.me.store(c.me.0, Relaxed);
                 // The old room's songs go before the new state names its shares.
                 self.clear_boards();
@@ -1571,15 +1777,19 @@ impl Driver {
         self.state_tx.send_replace(c.state.clone());
         let _ = self.events.try_send(RoomEvent::HostChanged {
             from: None,
-            lost: true,
+            how: Handover::Lost,
         });
         Next::Guest(c)
     }
 
-    /// Forgets what the last host showed of each share: its song and its progress.
+    /// Forgets what the last host showed: each share's song and progress, every member's looks,
+    /// and who was at work.
     fn clear_boards(&self) {
         self.playing_tx.send_replace(Shown::new());
         self.progress_tx.send_replace(Progresses::new());
+        self.looks_tx.send_replace(LooksTable::new());
+        self.at_work_tx
+            .send_if_modified(|a| !std::mem::take(a).is_empty());
     }
 
     async fn lost(&self) -> Next {
@@ -1641,6 +1851,31 @@ mod tests {
         )
         .unwrap();
         (me, state)
+    }
+
+    #[test]
+    fn the_state_tells_a_transfer_from_a_leave() {
+        let (ann, mut state) = me_in(Avatar::default());
+        let bob_key = PeerId([2; 32]);
+        let bob = join(
+            &mut state,
+            bob_key,
+            Profile::new("bob", Avatar::default()),
+            PeerAddr::default(),
+        )
+        .unwrap();
+        let old = Some(PeerId([1; 32]));
+        // The state still names the old host as a member: it stayed.
+        let mut moved = state.clone();
+        moved.host = bob;
+        assert_eq!(handover(&moved, bob, old), Handover::Stayed);
+        // The old host's key is gone: it left.
+        let mut left = moved.clone();
+        left.members.remove(&ann);
+        assert_eq!(handover(&left, bob, old), Handover::Left);
+        // The state does not name `to` yet, or no old host is known: a leave.
+        assert_eq!(handover(&state, bob, old), Handover::Left);
+        assert_eq!(handover(&moved, bob, None), Handover::Left);
     }
 
     #[test]

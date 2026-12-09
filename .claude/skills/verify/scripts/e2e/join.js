@@ -35,8 +35,17 @@
     const st = await invoke("stats");
     await report("STATS " + JSON.stringify({ rx: st.packetsReceived, underruns: st.underruns, streams: st.streams.length, lost: st.streams.map((s) => s.lost) }));
     await report("UI in=" + q("stat-in").textContent.trim() + " underruns=" + q("stat-underruns").textContent.trim() + " stage=" + q("stage-card").dataset.state);
+    // A new install shows Halo + Ribbons: two canvases over the card, with ink on them while the tone
+    // plays and no bars. verify.sh takes the card's close-up of it meanwhile.
+    const first = ink();
+    const look = q("stage-card").getBoundingClientRect();
+    await report("LOOK default=" + q("stage-card").dataset.look + " canvases=" + [q("stage-visual-back"), q("stage-visual-front")].filter(Boolean).length + " bars=" + !!q("stage-eq") + " drawn=" + (first !== null && first.drawn >= 0.01) +
+      " card=" + [look.x, look.y, look.width, look.height].map((v) => Math.round(v * devicePixelRatio)).join(","));
+    await sleep(1500);
     // The stage bars follow what the app hears: the 440 Hz tone lifts the band that holds it, the
     // bass and treble bars rest on the floor, and no animation moves them.
+    await pickLook("bars");
+    await sleep(1000);
     const bars = [...q("stage-eq").children];
     const heights = bars.map((i) => Number(/scaleY\(([\d.]+)\)/.exec(i.style.transform)?.[1] ?? -1));
     const animated = bars.some((i) => getComputedStyle(i).animationName !== "none");

@@ -34,7 +34,13 @@
     if (await refuseDuringDiscordShare()) return;
     await click("settings-button");
     await click("settings-tab-profile");
-    (await wait("settings-chatter-off")).click();
+    // Chatty at Silent keeps ada's alien quiet, so no bubble covers the round bar in the shots.
+    await click("settings-temper-open");
+    await wait("temper-trait-chatty");
+    await type("temper-trait-chatty", "0");
+    for (let i = 0; i < 50 && (await invoke("get_settings")).settings.chatter !== "off"; i++) await sleep(100);
+    const sheet = q("temper-sheet");
+    if (sheet.dispatchEvent(new Event("cancel", { cancelable: true })) && sheet.open) sheet.close();
     await sleep(300);
     await click("settings-close");
     await type("name-input", "ada");

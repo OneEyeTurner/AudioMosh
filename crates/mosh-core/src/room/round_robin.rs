@@ -65,7 +65,7 @@ pub fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
 }
 
 /// What `member` plays on their turn: their queue while it has songs, else their first live
-/// share. A member before `audiomosh/26` has no queue to play: its queue task publishes nothing here.
+/// share. A member before `audiomosh/27` has no queue to play: its queue task publishes nothing here.
 pub fn turn_share(s: &RoomState, member: MemberIdx) -> Option<StreamKey> {
     if queue_plays(s, member) {
         return Some(StreamKey {
@@ -102,7 +102,9 @@ pub(super) fn round_robin_stage(s: &RoomState) -> Option<StreamKey> {
                 s.is_published(*k)
             }
     };
-    s.stage.filter(plays).or_else(|| turn_share(s, member))
+    s.first_seat()
+        .filter(plays)
+        .or_else(|| turn_share(s, member))
 }
 
 pub(super) fn step(s: &mut RoomState, event: Event) -> Step {
@@ -122,7 +124,7 @@ pub(super) fn step(s: &mut RoomState, event: Event) -> Step {
     }
     s.turns = Some(turns);
     if out.moved || song_over {
-        s.stage = None;
+        s.stage.clear();
     }
     out
 }
@@ -146,7 +148,7 @@ fn on_stage(state: &mut RoomState, key: StreamKey, event: Event, now_ms: u64) ->
     let before = state.epoch;
     let _ = transact(state, |s| {
         s.clock = Clock(now_ms);
-        if s.turns.is_some() && s.stage == Some(key) {
+        if s.turns.is_some() && s.first_seat() == Some(key) {
             if event == Event::SongOver(Over::Limit) {
                 play_out_queue_on_stage(s);
             }
@@ -170,8 +172,8 @@ pub(super) fn play_out_at_deadline(s: &mut RoomState) {
 }
 
 fn play_out_queue_on_stage(s: &mut RoomState) {
-    if s.stage.is_some_and(|k| k.source == SourceId::QUEUE)
-        && let Some(id) = s.current_track().map(|e| e.id)
+    if let Some(k) = s.first_seat().filter(|k| k.source == SourceId::QUEUE)
+        && let Some(id) = s.playing_track(k.member).map(|e| e.id)
         && let Some(at) = s.queue.iter().position(|e| e.id == id)
     {
         played_out(&mut s.queue, at);
@@ -262,11 +264,15 @@ mod tests {
         join_as(s, peer(who), name.into(), PeerAddr::default(), true).unwrap();
     }
     fn end_song(s: &mut RoomState) {
-        let e = s.current_track().cloned().expect("a song is on stage");
+        let e = s
+            .playing_tracks()
+            .next()
+            .cloned()
+            .expect("a song is on stage");
         go(s, e.owner.0, ended(e.id, e.played)).unwrap();
     }
     fn title_on_stage(s: &RoomState) -> Option<String> {
-        s.current_track().map(|e| e.title.clone())
+        s.playing_tracks().next().map(|e| e.title.clone())
     }
 
     #[test]
@@ -281,17 +287,17 @@ mod tests {
         }
         play(&mut s, row(&[(0, 2), (1, 1)]));
         assert!(matches!(s.mode, Mode::RoundRobin { .. }));
-        assert_eq!(s.stage, Some(queue_of(0)));
+        assert_eq!(s.first_seat(), Some(queue_of(0)));
         assert_eq!(title_on_stage(&s).as_deref(), Some("a1"));
 
         end_song(&mut s);
         assert_eq!(marks(&s), [vec![Ended], vec![]]);
-        assert_eq!(s.stage, Some(queue_of(0)), "A has a slot left");
+        assert_eq!(s.first_seat(), Some(queue_of(0)), "A has a slot left");
         assert_eq!(title_on_stage(&s).as_deref(), Some("a2"));
 
         end_song(&mut s);
         assert_eq!(marks(&s), [vec![Ended, Ended], vec![]]);
-        assert_eq!(s.stage, Some(queue_of(1)), "A's block is over");
+        assert_eq!(s.first_seat(), Some(queue_of(1)), "A's block is over");
         assert_eq!(title_on_stage(&s).as_deref(), Some("b1"));
 
         end_song(&mut s);
@@ -304,7 +310,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [vec![Ended, Ended], vec![Ended]]
         );
-        assert_eq!(s.stage, Some(queue_of(0)));
+        assert_eq!(s.first_seat(), Some(queue_of(0)));
         assert_eq!(title_on_stage(&s).as_deref(), Some("a3"));
         assert_eq!(
             (
@@ -328,14 +334,17 @@ mod tests {
         end_song(&mut s);
         assert_eq!(marks(&s)[0], [Ended]);
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(queue_of(0)),
             "the repeat plays in the same turn"
         );
-        assert_eq!(s.current_track().map(|e| (e.id, e.played)), Some((a, 1)));
+        assert_eq!(
+            s.playing_tracks().next().map(|e| (e.id, e.played)),
+            Some((a, 1))
+        );
         end_song(&mut s);
         assert_eq!(marks(&s)[0], [Ended, Ended]);
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
 
         let mut s = room(2);
         let a = enqueue(&mut s, 0, "a");
@@ -344,7 +353,7 @@ mod tests {
         end_song(&mut s);
         end_song(&mut s);
         assert_eq!(turns(&s).round, 2);
-        assert_eq!(s.stage, Some(queue_of(0)));
+        assert_eq!(s.first_seat(), Some(queue_of(0)));
         assert!(marks(&s)[0].is_empty());
     }
 
@@ -356,7 +365,7 @@ mod tests {
             enqueue(&mut s, who, t);
         }
         play(&mut s, row(&[(0, 2), (1, 1), (2, 1)]));
-        let on = s.current_track().unwrap().id;
+        let on = s.playing_tracks().next().unwrap().id;
         let before = s.clone();
         go(&mut s, 1, Intent::Skip(on + 99)).unwrap();
         assert_eq!(s, before);
@@ -365,24 +374,24 @@ mod tests {
         assert_eq!(title_on_stage(&s).as_deref(), Some("a2"));
         assert!(!s.queue.iter().any(|e| e.id == on), "the song is gone");
 
-        let on = s.current_track().unwrap().id;
+        let on = s.playing_tracks().next().unwrap().id;
         go(&mut s, 0, Intent::RemoveQueued(on)).unwrap();
         assert_eq!(marks(&s)[0], [Skipped, Skipped]);
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         let b2 = enqueue(&mut s, 1, "b2");
         go(&mut s, 1, Intent::RemoveQueued(b2)).unwrap();
         assert_eq!(marks(&s)[1], Vec::<Mark>::new());
 
-        let on = s.current_track().unwrap().id;
+        let on = s.playing_tracks().next().unwrap().id;
         go(&mut s, 1, Intent::RemoveQueued(on)).unwrap();
         assert_eq!(marks(&s)[1], [Skipped]);
-        assert_eq!(s.stage, Some(queue_of(2)));
-        let on = s.current_track().unwrap().id;
+        assert_eq!(s.first_seat(), Some(queue_of(2)));
+        let on = s.playing_tracks().next().unwrap().id;
         go(&mut s, 2, Intent::RemoveQueued(on)).unwrap();
         let t = turns(&s);
         assert_eq!(t.round, 2, "the round is over");
         assert_eq!(t.past[0][2].marks, [Skipped]);
-        assert_eq!(s.stage, None, "nobody has a song left");
+        assert_eq!(s.first_seat(), None, "nobody has a song left");
         assert!(matches!(t.phase, Phase::Idle));
     }
 
@@ -400,16 +409,16 @@ mod tests {
         go(&mut s, 0, Intent::SetMode(ModeKind::Elected)).unwrap();
         assert_eq!(go(&mut s, 1, Intent::PassTurn), Err(Reject::WrongMode));
         play(&mut s, row(&[(1, 2), (2, 1), (0, 1)]));
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         let before = s.clone();
         assert_eq!(go(&mut s, 2, Intent::PassTurn), Err(Reject::NotYours));
         assert_eq!(s, before, "a refusal changes nothing");
         go(&mut s, 1, Intent::PassTurn).unwrap();
         assert_eq!(marks(&s)[0], [Mark::Passed, Mark::Passed]);
-        assert_eq!(s.stage, Some(queue_of(2)));
+        assert_eq!(s.first_seat(), Some(queue_of(2)));
         go(&mut s, 0, Intent::PassTurn).unwrap();
         assert_eq!(marks(&s)[1], [Mark::Passed]);
-        assert_eq!(s.stage, Some(queue_of(0)));
+        assert_eq!(s.first_seat(), Some(queue_of(0)));
         assert_eq!(
             s.queue.iter().filter(|e| e.owner == MemberIdx(1)).count(),
             1
@@ -426,26 +435,30 @@ mod tests {
         enqueue(&mut s, 0, "a1");
         enqueue(&mut s, 1, "b1");
         play(&mut s, row(&[(0, 3), (1, 2), (2, 1)]));
-        assert_eq!(s.stage, Some(queue_of(0)), "the queue plays first");
+        assert_eq!(s.first_seat(), Some(queue_of(0)), "the queue plays first");
         end_song(&mut s);
         assert_eq!(marks(&s)[0], [Ended]);
-        assert_eq!(s.stage, Some(key(0, 1)), "then A's live share");
-        assert_eq!(s.current_track(), None);
+        assert_eq!(s.first_seat(), Some(key(0, 1)), "then A's live share");
+        assert_eq!(s.playing_tracks().next(), None);
         enqueue(&mut s, 0, "a2");
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(0, 1)),
             "the song in flight is not cut short"
         );
         assert!(song_over(&mut s, key(0, 1), Over::Ended, 10));
         assert_eq!(marks(&s)[0], [Ended, Ended]);
-        assert_eq!(s.stage, Some(queue_of(0)), "the new song, in the same turn");
+        assert_eq!(
+            s.first_seat(),
+            Some(queue_of(0)),
+            "the new song, in the same turn"
+        );
         end_song(&mut s);
         assert_eq!(marks(&s)[0], [Ended, Ended, Ended]);
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
 
         end_song(&mut s);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         assert!(song_over(&mut s, key(1, 0), Over::Ended, 20));
         let t = turns(&s);
         assert_eq!(t.round, 2);
@@ -467,7 +480,7 @@ mod tests {
             [Ended, Absent, Absent],
             "A has no more songs and no share"
         );
-        assert_eq!(s.stage, Some(queue_of(1)), "B is on stage at once");
+        assert_eq!(s.first_seat(), Some(queue_of(1)), "B is on stage at once");
     }
 
     #[test]
@@ -478,7 +491,7 @@ mod tests {
         publish(&mut s, 1, 0);
         publish(&mut s, 2, 0);
         play(&mut s, row(&[(0, 2), (1, 1), (2, 1)]));
-        assert_eq!(s.stage, Some(key(0, 1)));
+        assert_eq!(s.first_seat(), Some(key(0, 1)));
         let before = s.clone();
         assert!(!tick(&mut s, 60_000));
         assert!(
@@ -491,16 +504,16 @@ mod tests {
         assert!(!song_over(&mut s, queue_of(0), Over::Ended, 60_000));
         assert!(song_over(&mut s, key(0, 1), Over::Ended, 61_000));
         assert_eq!(marks(&s)[0], [Ended]);
-        assert_eq!(s.stage, Some(key(0, 1)));
+        assert_eq!(s.first_seat(), Some(key(0, 1)));
         assert!(stalled(&mut s, key(0, 1), 100_000));
         assert_eq!(marks(&s)[0], [Ended, Paused]);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         assert!(song_over(&mut s, key(1, 0), Over::Limit, 200_000));
         assert_eq!(marks(&s)[1], [Mark::Limit]);
-        assert_eq!(s.stage, Some(key(2, 0)));
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
         mode(&mut s, ModeKind::Open);
         let before = s.clone();
-        let stage = s.stage.unwrap();
+        let stage = s.first_seat().unwrap();
         assert!(!song_over(&mut s, stage, Over::Ended, 300_000));
         assert_eq!(s, before);
     }
@@ -513,10 +526,10 @@ mod tests {
         enqueue(&mut s, 0, "a2");
         enqueue(&mut s, 1, "b1");
         play(&mut s, row(&[(0, 2), (1, 1)]));
-        assert_eq!(s.stage, Some(queue_of(0)));
+        assert_eq!(s.first_seat(), Some(queue_of(0)));
         assert!(song_over(&mut s, queue_of(0), Over::Limit, 600_000));
         assert_eq!(marks(&s)[0], [Limit, Limit]);
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         assert_eq!(title_on_stage(&s).as_deref(), Some("b1"));
     }
 
@@ -530,7 +543,7 @@ mod tests {
         play(&mut s, row(&[(0, 1), (1, 1)]));
         assert_eq!(title_on_stage(&s).as_deref(), Some("a1"));
         assert!(song_over(&mut s, queue_of(0), Over::Limit, 600_000));
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         let a_queue: Vec<_> = s
             .queue
             .iter()
@@ -558,13 +571,13 @@ mod tests {
         publish(&mut s, 0, 2);
         publish(&mut s, 1, 0);
         play(&mut s, row(&[(0, 2), (1, 1)]));
-        assert_eq!(s.stage, Some(key(0, 1)));
+        assert_eq!(s.first_seat(), Some(key(0, 1)));
         go(&mut s, 0, Intent::Unpublish(SourceId(2))).unwrap();
-        assert_eq!(s.stage, Some(key(0, 1)));
+        assert_eq!(s.first_seat(), Some(key(0, 1)));
         assert!(marks(&s)[0].is_empty());
         go(&mut s, 0, Intent::Unpublish(SourceId(1))).unwrap();
         assert_eq!(marks(&s)[0], [Mark::Stopped, Mark::Stopped]);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
     }
 
     #[test]
@@ -582,15 +595,19 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(s.stage, Some(key(0, 0)));
+        assert_eq!(s.first_seat(), Some(key(0, 0)));
         assert!(song_over(&mut s, key(0, 0), Over::Ended, 1));
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         leave(&mut s, MemberIdx(1));
         let t = turns(&s);
         assert_eq!(t.now[1].member, None, "the leaver's block has no member");
         assert_eq!(t.now[1].marks, [Mark::Left, Mark::Left]);
         assert_eq!(t.now[3].member, None);
-        assert_eq!(s.stage, Some(key(2, 0)), "the next block starts at once");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(2, 0)),
+            "the next block starts at once"
+        );
         assert!(
             t.rule
                 .sequence
@@ -607,9 +624,9 @@ mod tests {
             publish(&mut s, who, 0);
         }
         play(&mut s, row(&[(1, 2), (2, 1), (1, 1)]));
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         away(&mut s, MemberIdx(2), 5_000);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         let old = s.epoch;
         away(&mut s, MemberIdx(1), 5_000);
         assert_eq!(s.epoch, old + 1);
@@ -617,10 +634,10 @@ mod tests {
         assert_eq!(last[0].marks, [Mark::Dropped, Mark::Dropped]);
         assert_eq!(last[1].marks, [Mark::Absent], "C is away, so skipped");
         assert_eq!(last[2].marks, [Mark::Absent], "and so is B's other block");
-        assert_eq!(s.stage, None, "nobody in the row is here");
+        assert_eq!(s.first_seat(), None, "nobody in the row is here");
         join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
         assert_eq!(turns(&s).round, 2);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
     }
 
     #[test]
@@ -639,7 +656,7 @@ mod tests {
         publish(&mut s, 2, 0);
         assert!(song_over(&mut s, key(0, 0), Over::Ended, 1));
         assert!(song_over(&mut s, key(1, 0), Over::Ended, 2));
-        assert_eq!(s.stage, Some(key(2, 0)));
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
     }
 
     #[test]
@@ -729,7 +746,7 @@ mod tests {
             .unwrap();
             assert!(matches!(s.mode, Mode::RoundRobin { .. }), "{from:?}");
             assert_eq!(turns(&s).seed, 9);
-            assert_eq!(s.stage, Some(key(1, 0)), "{from:?}");
+            assert_eq!(s.first_seat(), Some(key(1, 0)), "{from:?}");
             assert_eq!(s.fallback, None);
         }
     }
@@ -762,12 +779,12 @@ mod tests {
             [vec![Ended], vec![]],
             "the round on stage keeps its marks"
         );
-        assert_eq!(s.stage, Some(queue_of(1)), "and its order");
+        assert_eq!(s.first_seat(), Some(queue_of(1)), "and its order");
         end_song(&mut s);
         let t = turns(&s);
         assert_eq!(t.round, 2);
         assert_eq!(t.rule, saved);
-        assert_eq!(s.stage, Some(queue_of(2)), "the saved row plays now");
+        assert_eq!(s.first_seat(), Some(queue_of(2)), "the saved row plays now");
         assert_eq!(t.now.iter().map(|p| p.slots).collect::<Vec<_>>(), [1, 2]);
     }
 
@@ -783,7 +800,7 @@ mod tests {
             &(0..4).map(MemberIdx).collect::<Vec<_>>(),
         );
         assert_eq!(turns(&s).rule, want);
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         assert_eq!(
             s.mode,
             Mode::RoundRobin {
@@ -793,7 +810,7 @@ mod tests {
         );
         assert!(!tick(&mut s, 10_999));
         assert!(tick(&mut s, 11_000));
-        assert_eq!(s.stage, Some(key(2, 0)));
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
         assert_eq!(marks(&s)[1], [Mark::Cut], "the time was up");
         assert_eq!(
             s.mode,
@@ -847,7 +864,7 @@ mod tests {
         end_song(&mut s);
         end_song(&mut s);
         let kept = turns(&s).clone();
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         move_host(&mut s, MemberIdx(1)).unwrap();
         let t = turns(&s);
         assert_eq!(t.now[0].member, None, "the old host left its blocks");
@@ -875,7 +892,7 @@ mod tests {
             turn_ms: 20_000,
             next_at_ms: 777,
         };
-        s.stage = Some(key(2, 0));
+        s.stage = vec![Seat::new(key(2, 0))];
         move_host(&mut s, MemberIdx(1)).unwrap();
         promote(&mut s, MemberIdx(1), 1_000, 31_000).unwrap();
         let t = turns(&s);
@@ -894,7 +911,7 @@ mod tests {
             }
         );
         assert_eq!(
-            s.stage,
+            s.first_seat(),
             Some(key(1, 0)),
             "the new host's own turn: the others are away"
         );
@@ -920,10 +937,10 @@ mod tests {
             check_start(&mut s, wait, 100 + START_WAIT_MS - 1),
             Start::Waits
         );
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         assert_eq!(check_start(&mut s, wait, 100 + START_WAIT_MS), Start::Late);
         assert_eq!(marks(&s)[0], [Mark::Absent]);
-        assert_eq!(s.stage, Some(key(2, 0)));
+        assert_eq!(s.first_seat(), Some(key(2, 0)));
         assert_eq!(crate::wire::validate_state(&s), Ok(()));
     }
 
@@ -943,9 +960,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
         apply(&mut s, MemberIdx(1), Intent::Unpublish(SourceId(0)), 10).unwrap();
-        assert_eq!(s.stage, Some(queue_of(2)));
+        assert_eq!(s.first_seat(), Some(queue_of(2)));
         assert_eq!(marks(&s)[0], [Mark::Stopped]);
         let back: RoomState = postcard::from_bytes(&postcard::to_stdvec(&s).unwrap()).unwrap();
         assert!(!back.members[&MemberIdx(1)].legacy_queue);
@@ -961,7 +978,7 @@ mod tests {
         let t = turns(&s);
         assert_eq!(t.rule.sequence.blocks.len(), 2, "no block ×1 for C");
         assert!(t.now.iter().all(|p| p.member != Some(MemberIdx(2))));
-        assert_eq!(s.stage, None, "C has no turn");
+        assert_eq!(s.first_seat(), None, "C has no turn");
     }
 
     #[test]
@@ -1003,7 +1020,7 @@ mod tests {
         let t = turns(&state);
         assert_eq!(t.rule.sequence.follows, Some(Preset::Snake));
         assert_eq!(t.rule.long_song_ms, 7 * 60_000);
-        assert_eq!(state.stage, Some(queue_of(1)));
+        assert_eq!(state.first_seat(), Some(queue_of(1)));
         assert_eq!(title_on_stage(&state).as_deref(), Some("b2"));
     }
 
@@ -1014,9 +1031,13 @@ mod tests {
         enqueue(&mut s, 1, "b");
         publish(&mut s, 1, 0);
         go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         play(&mut s, row(&[(1, 1)]));
-        assert_eq!(s.stage, Some(key(1, 0)), "its live share is its turn");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "its live share is its turn"
+        );
     }
 
     #[test]
@@ -1025,11 +1046,15 @@ mod tests {
         enqueue(&mut s, 1, "b");
         enqueue(&mut s, 0, "a");
         play(&mut s, row(&[(1, 1), (0, 1)]));
-        assert_eq!(s.stage, Some(queue_of(1)));
+        assert_eq!(s.first_seat(), Some(queue_of(1)));
         let epoch = s.epoch;
         legacy(&mut s, 1);
         assert_eq!(s.epoch, epoch + 1, "one step, with no turn started between");
-        assert_eq!(s.stage, Some(queue_of(0)), "B has nothing to play on 0.4.0");
+        assert_eq!(
+            s.first_seat(),
+            Some(queue_of(0)),
+            "B has nothing to play on 0.4.0"
+        );
         assert_eq!(marks(&s)[0], [Mark::Absent]);
     }
 
@@ -1052,7 +1077,11 @@ mod tests {
             "B is away until it reconnects"
         );
         end_song(&mut state);
-        assert_ne!(state.stage, Some(queue_of(1)), "so its queue takes no turn");
+        assert_ne!(
+            state.first_seat(),
+            Some(queue_of(1)),
+            "so its queue takes no turn"
+        );
         let mut on_new = state.clone();
         join_as(
             &mut on_new,
@@ -1063,12 +1092,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            on_new.stage,
+            on_new.first_seat(),
             Some(queue_of(1)),
             "B back on a new build plays it"
         );
         legacy(&mut state, 1);
-        assert_ne!(state.stage, Some(queue_of(1)), "B back on 0.4.0 does not");
+        assert_ne!(
+            state.first_seat(),
+            Some(queue_of(1)),
+            "B back on 0.4.0 does not"
+        );
     }
 
     #[test]
@@ -1081,7 +1114,7 @@ mod tests {
         let t = turns(&s);
         assert_eq!(t.rule.sequence.follows, Some(Preset::Snake));
         assert_eq!(t.now.len(), 6, "each of the three members, there and back");
-        assert_eq!(s.stage, Some(key(1, 0)));
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
     }
 
     #[test]
@@ -1147,7 +1180,7 @@ mod tests {
             tick(s, now);
             let now = now + late;
             let turns = s.turns.as_deref();
-            let stage = turns.and(s.stage);
+            let stage = turns.and(s.first_seat());
             let seen = turns.zip(stage).map(|(t, key)| {
                 let seen = Seen {
                     key,
@@ -1245,7 +1278,7 @@ mod tests {
             for now in (0..=LIMIT).step_by(250) {
                 host_tick(&mut s, &mut w, None, twelve_minutes_from(0), now, 0);
             }
-            assert_eq!(s.stage, Some(key(1, 0)), "bo's turn");
+            assert_eq!(s.first_seat(), Some(key(1, 0)), "bo's turn");
             assert_eq!(marks(&s)[0], [Mark::Limit]);
             assert_eq!(titles(&s), ["a2"], "a1 counted as played");
             end_song_of_share(&mut s, LIMIT + 180_000);
@@ -1262,13 +1295,13 @@ mod tests {
             // Nine slots of ten minutes would pass the 60-minute cap on a turn.
             play(&mut s, row(&[(0, 9), (1, 1)]));
             for i in 1..=6 {
-                let e = s.current_track().cloned().expect("a song on stage");
+                let e = s.playing_tracks().next().cloned().expect("a song on stage");
                 let now = i * (LIMIT - 6_000);
                 apply(&mut s, e.owner, ended(e.id, e.played), now).unwrap();
             }
             assert_eq!(title_on_stage(&s).as_deref(), Some("a6"));
             tick(&mut s, MAX_TURN_MS);
-            assert_eq!(s.stage, Some(key(1, 0)), "bo's turn");
+            assert_eq!(s.first_seat(), Some(key(1, 0)), "bo's turn");
             assert_eq!(titles(&s), ["a6", "a7"], "a6 played 36 s, and starts over");
         }
 
@@ -1287,7 +1320,7 @@ mod tests {
             for now in (0..a1_ends).step_by(250) {
                 host_tick(&mut s, &mut w, None, None, now, 0);
             }
-            let e = s.current_track().cloned().expect("a1 on stage");
+            let e = s.playing_tracks().next().cloned().expect("a1 on stage");
             apply(&mut s, e.owner, ended(e.id, e.played), a1_ends).unwrap();
             for now in (a1_ends..a1_ends + LIMIT).step_by(250) {
                 host_tick(&mut s, &mut w, None, None, now, 0);
@@ -1298,14 +1331,49 @@ mod tests {
                 "a2 gets a limit of its own"
             );
             host_tick(&mut s, &mut w, None, None, a1_ends + LIMIT, 0);
-            assert_eq!(s.stage, Some(key(1, 0)), "bo's turn");
+            assert_eq!(s.first_seat(), Some(key(1, 0)), "bo's turn");
             assert_eq!(marks(&s)[0], [Mark::Ended, Mark::Limit]);
             assert_eq!(titles(&s), ["a3"], "a2 counted as played");
         }
 
         fn end_song_of_share(s: &mut RoomState, now: u64) {
-            let stage = s.stage.expect("a share on stage");
+            let stage = s.first_seat().expect("a share on stage");
             assert!(song_over(s, stage, Over::Ended, now));
         }
+    }
+
+    #[test]
+    fn multi_plays_no_turns_and_round_robin_starts_its_sequence_again() {
+        let mut s = room(3);
+        publish(&mut s, 1, 0);
+        publish(&mut s, 2, 0);
+        play(&mut s, row(&[(0, 1), (1, 1), (2, 1)]));
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "ada has nothing, so bo's turn"
+        );
+        go(&mut s, 0, Intent::SetMode(ModeKind::Multi)).unwrap();
+        assert_eq!(s.turns, None, "Multi plays no turns");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "the turn's stream keeps its seat"
+        );
+        assert_eq!(go(&mut s, 1, Intent::PassTurn), Err(Reject::WrongMode));
+        go(&mut s, 2, Intent::TakeStage(key(2, 0))).unwrap();
+        assert_eq!(s.stage.len(), 2);
+        play(&mut s, row(&[(2, 1), (1, 1)]));
+        assert_eq!(s.stage.len(), 1, "round robin keeps one seat");
+        assert_eq!(
+            s.first_seat(),
+            Some(key(2, 0)),
+            "the new sequence starts with cy"
+        );
+        assert!(
+            s.stage
+                .iter()
+                .all(|t| t.level == MAX_SEAT_LEVEL && t.set_by.is_none())
+        );
     }
 }

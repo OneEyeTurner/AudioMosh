@@ -1,6 +1,8 @@
 // Journey I: the app hosts, and two `mosh join` guests, bo and cy, bring their aliens. Every alien
-// draws 0 for each choice (MOSH_E2E_ROLL=0 here, --chatter-roll 0 there), so each one wants to speak
-// at every chance, and only the host's floor and each alien's own gaps keep the room quiet. The app
+// draws 400 for each choice (MOSH_E2E_ROLL=400 here, --chatter-roll 400 there), under Lively's odds
+// for a quip about a new song and for an answer and over them for any other cue, so each one wants
+// to quip at every new song and to answer every quip, and only the host's floor and each alien's
+// own gaps keep the room quiet. The app
 // queues a short tone __TRACKS__ times in Queue mode, so the song changes every few seconds.
 // A watcher logs each song change, and each bubble and reaction the room shows, with its
 // time in ms since the script started; timeline.py draws them. It never logs what a bubble says.
@@ -19,16 +21,21 @@
     if (await refuseDuringDiscordShare()) return;
     await report("LOBBY");
     await sleep(1500);
-    // Settings, Your alien: Lively quips at most once in 2 minutes, Rare once in 5.
+    // Settings, Profile, the temperament sheet: Chatty at Lively quips at most once in 2 minutes,
+    // Rare once in 5.
     await click("settings-button");
     await click("settings-tab-profile");
-    const lively = await wait("settings-chatter-lively");
-    lively.closest("fieldset").scrollIntoView({ block: "center" });
-    lively.click();
+    await click("settings-temper-open");
+    const chatty = await wait("temper-trait-chatty");
+    await type("temper-trait-chatty", "4");
     let s = (await invoke("get_settings")).settings;
     for (let i = 0; i < 50 && s.chatter !== "lively"; i++) { await sleep(100); s = (await invoke("get_settings")).settings; }
-    await report("CHATTER level=" + s.chatter + " bubbles=" + s.bubbles + " checked=" + lively.checked);
+    await report("CHATTER level=" + s.chatter + " bubbles=" + s.bubbles + " chatty=" + s.temperament.chatty + " slider=" + chatty.value);
     await sleep(2500);
+    // Escape, as the browser does it on a modal dialog: `cancel`, then close.
+    const sheet = q("temper-sheet");
+    if (sheet.dispatchEvent(new Event("cancel", { cancelable: true })) && sheet.open) sheet.close();
+    await sleep(300);
     await click("settings-close");
     await type("name-input", "ada");
     await click("host-button");

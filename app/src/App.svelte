@@ -8,11 +8,17 @@
   import { updater } from "./lib/updater.svelte";
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
+  import { beat } from "./lib/beat.svelte";
+  import { setMenu } from "./lib/api";
+  import { openMenu } from "./lib/lasers";
+  import { favorites } from "./lib/favorites.svelte";
   import Backdrop from "./lib/Backdrop.svelte";
+  import FavoritesPanel from "./lib/FavoritesPanel.svelte";
   import LibraryPanel from "./lib/LibraryPanel.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
   import Settings from "./lib/Settings.svelte";
+  import TemperSheet from "./lib/TemperSheet.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
 
@@ -62,12 +68,20 @@
       .catch(() => store.toast("Could not change the text size."));
   });
 
+  // Tells Rust which menu covers the room here, so friends see your alien at work at the control
+  // that opens it. Rust keeps it for the next room, and tells the room only while "Show the room
+  // when I'm in a menu" is on.
+  const menu = $derived(openMenu({ temperament: store.temperOpen, settings: store.settingsOpen, library: library.open, share: store.shareSheet, invite: store.invitePanel, sequencer: store.sequencerOpen }));
+  $effect(() => void setMenu(menu).catch(() => {}));
+
   onMount(() => {
     const off = store.init();
     const stopUpdates = updater.start();
     const offTools = youtube.start();
     const offLibrary = library.start();
+    const stopBeat = beat.start();
     return () => {
+      stopBeat();
       stopUpdates();
       void off.then((f) => f());
       void offTools.then((f) => f());
@@ -81,9 +95,11 @@
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>
-<!-- A modal dialog makes the page behind it inert, so Settings and the library show the toasts
-     while one is open. -->
-{#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else}<Toasts />{/if}
+<!-- A modal dialog makes the page behind it inert, so Settings, the library and the favorites
+     show the toasts while one is open. The temperament sheet opens over Settings or the room and
+     shows them itself. -->
+{#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else if favorites.open}<FavoritesPanel />{:else if !store.temperOpen}<Toasts />{/if}
+{#if store.temperOpen}<TemperSheet />{/if}
 
 <style>
   /* Above the backdrop, which sits fixed behind everything at z-index 0. */

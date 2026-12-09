@@ -4,15 +4,22 @@ import { QUEUE_SOURCE } from "./util.ts";
 export interface SpotView {
   me: number;
   mode: { kind: string };
+  /** The first seat. */
   stage: KeyView | null;
-  /** What plays now: `entry` is the queue entry on stage, as the host's `current_track` picks it. */
-  nowPlaying: { entry: number | null } | null;
+  /** Every seat: `entry` is the queue entry it plays, as the host's `playing_track` picks it. */
+  seats: { key: KeyView; entry: number | null }[];
   members: { idx: number; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number; title: string }[];
 }
 
-/** Whether my own queue holds the stage. */
+/** Every queue entry that plays now, in seat order, as the host's `playing_tracks` picks them. */
+export function playingTracks(v: SpotView): number[] {
+  return v.seats.flatMap((s) => (s.entry === null ? [] : [s.entry]));
+}
+
+/** Whether my own queue holds a seat or the stage. */
 export function myQueueOnStage(v: SpotView): boolean {
+  if (v.mode.kind === "multi") return v.seats.some((s) => s.key.member === v.me && s.key.source === QUEUE_SOURCE);
   return v.stage?.member === v.me && v.stage.source === QUEUE_SOURCE;
 }
 
@@ -31,14 +38,14 @@ export function spotlightFreed(prev: SpotView | null, next: SpotView, mine: MyEn
   const was = prev.stage;
   if (was.member === next.me) return was.source === QUEUE_SOURCE;
   if (was.member === mine.kicked) return false;
-  return was.source !== QUEUE_SOURCE || mine.entry === null || mine.entry !== (prev.nowPlaying?.entry ?? null);
+  return was.source !== QUEUE_SOURCE || mine.entry === null || mine.entry !== playingTracks(prev)[0];
 }
 
 /** What "Take the stage" does for me: my first live share, else my queue if it has tracks, else
  * the Share sheet. */
 export type Claim = { kind: "share"; source: number; label: string } | { kind: "queue" } | { kind: "sheet" };
 
-export function claimFor(v: SpotView): Claim {
+export function claimFor(v: Pick<SpotView, "me" | "members" | "queue">): Claim {
   const share = v.members.find((m) => m.idx === v.me)?.sources.find((s) => s.id !== QUEUE_SOURCE);
   if (share) return { kind: "share", source: share.id, label: share.label };
   if (v.queue.some((q) => q.owner === v.me)) return { kind: "queue" };
@@ -59,6 +66,7 @@ export function panelTracks<T extends { owner: number }>(v: { me: number; mode: 
 export function panelNote(v: SpotView): string | null {
   if (v.mode.kind === "queue") return null;
   const mine = v.queue.some((q) => q.owner === v.me);
+  if (v.mode.kind === "multi") return mine ? "Your tracks play when you join the stage." : "Queue songs, then join the stage to play them.";
   if (v.mode.kind === "open") return mine ? "Your tracks play when you take the stage." : "Queue songs, then take the stage to play them.";
   if (v.mode.kind === "elected") return mine ? "Your tracks play when your queue wins the vote." : "Queue songs, and they play when your queue wins the vote.";
   return mine ? "Your tracks play on your turn." : "Queue songs, and they play on your turn.";

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, MAX_TURN_SEC, MIN_TURN_SEC, accentChoice, accentPatch, hostIntent, hostRule, migrate, plausibleName, turnSec } from "./settings.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
+import { encode, fromOld } from "./look.ts";
 
 const ch = (...cps) => String.fromCodePoint(...cps);
 
@@ -95,16 +96,27 @@ test("the defaults match the Rust defaults", () => {
     motion: "system",
     textSize: "normal",
     stageBars: "bars",
+    stageVisual: "haloRibbons",
     discordPresence: false,
     discordJoin: false,
     // `Settings::default()`. A first run and a reset draw a random alien instead.
     avatar: DEFAULT_AVATAR,
+    stageMark: "ring",
+    othersMarks: "theirs",
+    look: encode(fromOld(DEFAULT_AVATAR)),
+    savedLooks: [null, null, null],
     updateChannel: "stable",
     keepDownloads: false,
     libraryCapGb: null,
     chatter: "rare",
+    temperament: { chatty: 2, excitable: 2, easy: 2, party: 2, sass: 2 },
+    bubbleTint: { finish: "none", color: "alien" },
     bubbles: true,
     roomControl: false,
     discordShareReminder: true,
+    menuPresence: true,
+    laserType: 0,
+    laserImpact: 0,
+    stageLevel: 100,
   });
 });

@@ -50,15 +50,40 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
+# lit <mkv>: the input options "-ss A -to B" that leave out the frames of one solid colour a
+# recording starts with before the window paints and ends with after it closes: black, or the
+# webview's blank page before it draws (#F7F5F4, then #0B0C13). A frame is solid when its luma
+# spans at most 2 levels (signalstats YMAX - YMIN). The cut keeps the first frame that is not solid
+# through the last one, whole. Prints nothing when no frame at either end is solid, when every frame
+# is, or when less than a second would be left, so a dark recording keeps every frame.
+lit() {
+  ffmpeg -nostdin -i "$1" -vf "signalstats,metadata=mode=print:file=-" -an -f null - 2>/dev/null |
+    awk '
+      /^frame:/ { n++; for (i = 1; i <= NF; i++) if ($i ~ /^pts_time:/) t[n] = substr($i, 10) }
+      /signalstats\.YMIN=/ { lo[n] = substr($0, index($0, "=") + 1) }
+      /signalstats\.YMAX=/ { hi[n] = substr($0, index($0, "=") + 1) }
+      END {
+        if (n < 2) exit
+        step = (t[n] - t[1]) / (n - 1)
+        for (i = 1; i <= n; i++) if (hi[i] - lo[i] > 2) { if (!first) first = i; last = i }
+        if (!first || (first == 1 && last == n)) exit
+        from = t[first]; to = t[last] + step
+        if (to - from >= 1) printf "-ss %s -to %.3f\n", from, to
+      }'
+}
+
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
-# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX. It never shrinks the picture, so
-# proof-scan.sh reads text at the size its canary proves. On failure it leaves no GIF behind.
+# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the solid frames at either
+# end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
+# proves. On failure it leaves no GIF behind.
 gif() {
-  local src=$1 dst=$2 fps pal=$OUT/palette.png
+  local src=$1 dst=$2 fps pal=$OUT/palette.png cut
   shift 2; [ $# -gt 0 ] || set -- 8 6 4 3 2
+  cut=$(lit "$src")
   for fps in "$@"; do
-    if ! { ffmpeg -nostdin -loglevel error -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
-      ffmpeg -nostdin -loglevel error -i "$src" -i "$pal" \
+    # $cut is unquoted on purpose: it is zero or four words.
+    if ! { ffmpeg -nostdin -loglevel error $cut -i "$src" -vf "fps=$fps,palettegen=stats_mode=diff" -y "$pal" &&
+      ffmpeg -nostdin -loglevel error $cut -i "$src" -i "$pal" \
         -lavfi "fps=$fps[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -y "$dst"; }; then
       break
     fi
@@ -71,8 +96,9 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L, M and N run the app and are recorded, but their moments are their SHOTS, so
-# they have no room screenshot (-) either.
+# GIF in CLIPS. H, K, L, M, N, P, R and S run the app and are recorded, but their moments are their
+# SHOTS, so they have no room screenshot (-) either. M's WAV is the app's recording cut at the
+# hand-over.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -86,7 +112,12 @@ JOURNEYS=(
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
-  "M 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
+  "M 330 m-heard.wav - the app hands the room to a mosh peer from its host menu and stays in it as a guest, and the 330 Hz it hears after the hand-over is the peer's tone"
+  "N 0 - - the app picks Party hat as its on-stage mark, draws a mosh guest's moon while its share is on stage, holds it still under reduced motion, and draws the ring on a 0.4.0 guest"
+  "O 0 - o-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
+  "P 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
+  "Q 0 - q-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
+  "R 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, and Your level at 50% changes only what the app hears"
   "S 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
 )
 
@@ -94,21 +125,28 @@ JOURNEYS=(
 SHOTS=(
   "A a-updates-off Settings, About: Updates: Get dev builds (from main) off, the stable channel"
   "A a-updates-on Settings, About: Updates: Get dev builds (from main) on, with how to go back to stable"
-  "A a-maker the alien maker in Settings, Profile, opened from the lobby's alien"
+  "A a-maker the alien maker in Settings, Profile, opened from the lobby's alien: a head tile picked"
+  "A a-picker the skin's hue and tone sliders, with Orchid picked from the classics"
+  "A a-saved a saved look renamed with HTML tags in its name, which show as plain text"
+  "A a-worn the saved look worn again after eight Randomize presses"
+  "A a-friend the app's alien beside the guest's, each as the member list draws its look"
+  "A a-looks-tab the temperament sheet's Looks tab in the room, wearing saved look 2"
   "A a-aliens eight aliens from Randomize, side by side"
-  "A a-solo the room listening solo to the guest's tone"
-  "A a-solo-2col the same at 860 px"
-  "A a-solo-2col-audio 860 px, with Your audio open from the top bar"
-  "A a-solo-1col the same at 640 px, top of the page"
-  "A a-solo-1col-audio 640 px, with Your audio open from the top bar"
-  "A a-solo-1col-room 640 px, scrolled to Ready to play"
+  "Q q-maker the maker beside the alien a friend on 0.4.0 sees: the nearest one 0.4.0 can draw"
+  "A a-open the room in Open mode, the app's tone on stage"
+  "A a-open-2col the same at 860 px"
+  "A a-open-2col-audio 860 px, with Your audio open from the top bar"
+  "A a-open-1col the same at 640 px, top of the page"
+  "A a-open-1col-audio 640 px, with Your audio open from the top bar"
+  "A a-open-1col-room 640 px, scrolled to Ready to play"
   "A a-settings-narrow Settings at 640 px: the categories as a row of tabs across the top"
-  "A a-mix the room in Mix"
   "A a-elected-other Elected, the guest on stage, and its queue with a vote button"
   "A a-elected-me Elected, the app's own share on stage"
   "A a-queue-other Queue, the guest's queued track on stage"
+  "B b-visual the stage card of a new install while mosh host plays 440 Hz: Halo + Ribbons, the default look"
   "B b-bars the stage card while mosh host plays 440 Hz: the bars stand at the tone's band, not a canned animation"
   "C c-progress the stage card at rest: the line above the stage bar shows how far the queued track has played, and the time left"
+  "C c-laser the Loop press: the app's alien fires its laser at the loop button, and the soot it leaves fades"
   "C c-repeat stage bar looping the track on stage"
   "C c-again queue entry set to play 3 times, after the looping track on stage"
   "C c-scrub the line opened by the keyboard on its slider, the pointer at 61%: the bubble names 0:24, and the time left counts from there"
@@ -131,7 +169,7 @@ SHOTS=(
   "D d-fans-still with reduced motion, both aliens keep still and a heart badge says they love Night Drive"
   "D d-song2 the room after mpv moved to its second track: the second cover's accent and the ground of its colors behind the room"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
-  "D d-favorites Settings, Library: Favorites listing the favorited song"
+  "D d-favorites The favorites manager, opened from the stage card, with the favorited song and its 64 px cover"
   "D d-appearance Settings, Appearance: Album art is the accent a new install picks, and the window takes the cover's color"
   "D d-hint Your audio the first time the hand-off pauses mpv, for the app's own queued track: the note that explains it"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"
@@ -146,7 +184,7 @@ SHOTS=(
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
   "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
   "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
-  "I i-settings Settings, Profile: how often your alien talks on its own, and Show speech bubbles"
+  "I i-settings the temperament sheet over Settings, Profile: Chatty at Lively, how often your alien talks on its own"
   "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
   "I i-words words typed in the say box, over the app's alien"
   "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
@@ -160,10 +198,29 @@ SHOTS=(
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
   "L l-friend the stage card while a guest's mpv share plays: the line shows how far the song has played and the time left, with no slider"
-  "M m-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage"
-  "M m-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
-  "M m-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
-  "M m-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
+  "M m-menu the guest's host menu in Everyone here: Make host now alone, since the guest is the next host already"
+  "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
+  "M m-after the app as a guest after the hand-over: Everyone here names the guest as host, no Copy invite link, the mode chip only shows the mode, and the toast says so"
+  "N n-picker Settings, Profile: When you're on stage, 15 marks in four groups on your own alien, Party hat picked"
+  "N n-room the guest's tone on stage, every popover closed: its alien wears its Little moon in Ready to play and on the stage card's owner line"
+  "N n-crew the same with Everyone here open: the guest's card wears the moon too, the app's own alien nothing"
+  "N n-still the same with Motion set to Reduced: the moon holds its still pose"
+  "N n-old a 0.4.0 guest on stage: it stays in the room and wears the Spotlight ring"
+  "O o-settings Settings, Profile: your alien's temperament, with Tweak temperament"
+  "O o-sheet the temperament sheet over Settings after the Hype preset"
+  "O o-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
+  "O o-everyone the sheet's Everyone tab: each member's title and five traits"
+  "O o-mine the app's words, excited as the say box guessed, inside its pink glow"
+  "O o-still with reduced motion, a confused bubble holds its still look"
+  "P p-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage"
+  "P p-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
+  "P p-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
+  "P p-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
+  "R r-mode the mode chip with Multi picked, and the empty Multi stage card"
+  "R r-seats two seats on stage, bo's 440 Hz and cy's 660 Hz, each seat level at 100%"
+  "R r-level bo's seat at 25% and Set by ada, the host's slider: everyone but bo hears 440 Hz 12 dB lower"
+  "R r-yours Your level at 50% in the app, and the seat levels as they were: only the app hears 6 dB less"
+  "R r-chart each recording's two tone levels over time in dBFS, with the host's two steps marked"
   "S s-sequence the sequencer before Save: ada's block moved with the keyboard and bo's raised, the letters A A BBB C and 6 of 64 slots, Custom"
   "S s-ready after Save: the chip reads the saved sequence, the status line says it plays from the next round, and round 1 plays on in order"
   "S s-marks round 2: a song that ended, Skip on one and Pass on another, in the round bar, with each member's Turn on its row"
@@ -173,6 +230,7 @@ SHOTS=(
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
 CLIPS=(
+  "C c-laser 10,8,6 the Loop press: the laser traces from the app's alien to the loop button, then the soot cools and fades"
   "C c-scrub 20,15,10 the stage card as the pointer aims across the line, the bubble naming the time under it, then a click seeks back to 30%"
   "D d-dance 8,6,4,3,2 the app hearts Night Drive: its alien cheers, then dances, beside the guest's, which loves it too"
   "D d-theme 10,8,6,4,3 the window as mpv moves to its second track: the accent and the drifting ground fade from one cover's colors to the other's"
@@ -180,6 +238,13 @@ CLIPS=(
   "G g-mirror 20,15,10 the Mirror style: each bar grows from the middle with its band"
   "G g-peaks 20,15,10 the Peaks style: a cap rides above each bar and falls slowly"
   "G g-wave 20,15,10 the Wave style: a smooth curve through the seven bands"
+  "G g-halo-ribbons 20,15,10 Halo + Ribbons, the default look: ribbons flow across the card and a ring around the cover swells with the spectrum"
+  "G g-ribbons 20,15,10 Ribbons: four ribbons flow out from behind the cover, the thick low one with the bass and the thin fast one with the treble"
+  "G g-halo 20,15,10 Halo: a ring hugs the cover and bulges with the spectrum, and the cover bumps on each beat"
+  "G g-moons 20,15,10 Moons: a moon for each band circles the cover, the louder the band the bigger and faster, passing behind and in front of it"
+  "G g-sparks 20,15,10 Sparks: each beat throws sparks off the cover, and embers rise with the volume"
+  "G g-aurora 20,15,10 Aurora: three soft fields of the cover's colors light the card from behind"
+  "G g-river 20,15,10 River: the last six seconds of the song flow right from the cover, with a line on each beat"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.
@@ -201,6 +266,8 @@ gallery() {
     case $j in
       i) add "$room.png" "room as the first song change brings a quip" ;;
       j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
+      o) add "$room.png" "a guest's words in the feeling it picked: bo's confused bubble" ;;
+      q) add "$room.png" "room with the app's alien and the default alien of a guest on 0.4.0" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
     for f in "${SHOTS[@]}"; do

@@ -32,7 +32,18 @@ test("the reactions are mosh-core's, in order, each with its own label", () => {
 
 const words = (id, from, text) => ({ id, from, auto: false, kind: "words", text });
 const quip = (id, from, text) => ({ id, from, auto: true, kind: "quip", text });
+const felt = (v, feeling) => ({ ...v, feeling });
 const react = (id, from, reaction) => ({ id, from, auto: false, kind: "react", reaction });
+
+test("a bubble keeps its feeling on the board, and an unknown one shows plain", () => {
+  let b = receive(EMPTY_BOARD, felt(words(1, 0, "hi"), "smug"), 0);
+  b = receive(b, felt(quip(2, 1, "Mm."), "chill"), 0);
+  assert.deepEqual(b.bubbles.map((s) => [s.from, s.feeling]), [[0, "smug"], [1, "chill"]]);
+  b = receive(b, felt(quip(3, 1, "Hm."), "shocked"), 0);
+  assert.equal(b.bubbles.find((s) => s.from === 1).feeling, "plain");
+  b = receive(b, words(4, 0, "no feeling field"), 0);
+  assert.equal(b.bubbles.find((s) => s.from === 0).feeling, "plain");
+});
 
 test("each alien shows its newest bubble, and every bubble goes after its time", () => {
   let b = receive(EMPTY_BOARD, words(1, 0, "hi"), 0);
@@ -102,6 +113,13 @@ test("a screen reader hears typed words always and the rest a little at a time",
   assert.equal(spoken(words(1, 2, "hi"), "ann", true), "You said: hi");
   assert.equal(spoken(quip(1, 2, "New song!"), "ann", false), "ann's alien says: New song!");
   assert.equal(spoken(react(1, 2, "tractorBeam"), "ann", false), "ann reacted: Tractor beam");
+  // A feeling is said as a word before the text, for words and for the alien's own lines.
+  assert.equal(spoken(felt(words(1, 2, "called it"), "smug"), "ann", false), "ann says, smug: called it");
+  assert.equal(spoken(felt(words(1, 2, "called it"), "smug"), "ann", true), "You said, smug: called it");
+  assert.equal(spoken(felt(quip(1, 2, "Mm."), "chill"), "bo", false), "bo's alien says, chill: Mm.");
+  assert.equal(spoken(felt(quip(1, 2, "Mm."), "wholesome"), "bo", true), "Your alien says, wholesome: Mm.");
+  assert.equal(spoken(felt(words(1, 2, "hi"), "plain"), "ann", false), "ann says: hi", "plain says nothing extra");
+  assert.equal(spoken(felt(react(1, 2, "ufo"), "plain"), "ann", false), "ann reacted: UFO");
   assert.ok(announces(words(1, 2, "hi"), 0, 1));
   assert.ok(!announces(quip(1, 2, "x"), 0, ANNOUNCE_GAP_MS - 1));
   assert.ok(announces(quip(1, 2, "x"), 0, ANNOUNCE_GAP_MS));

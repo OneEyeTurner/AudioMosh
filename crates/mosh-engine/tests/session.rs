@@ -7,6 +7,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use common::*;
+use mosh_audio::levels::Reading;
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, SourceId, StreamKey};
 use mosh_core::invite::InviteToken;
 use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind, apply, join};
@@ -138,7 +139,9 @@ async fn a_subscribe_the_full_command_queue_refused_is_sent_again() {
             0,
         )
         .unwrap();
-        let stage = state.stage.expect("Open mode stages the only stream");
+        let stage = state
+            .first_seat()
+            .expect("Open mode stages the only stream");
         let you = join(
             &mut state,
             PeerId(*conn.remote_id().as_bytes()),
@@ -237,14 +240,14 @@ fn amplitude_at_reads_a_tone_the_drift_correction_shifted() {
 }
 
 /// Waits until `levels()` passes `ok`, or fails with `what` and the last levels.
-async fn levels_reach(levels: impl Fn() -> [f32; 7], ok: impl Fn(&[f32; 7]) -> bool, what: &str) {
+async fn levels_reach(levels: impl Fn() -> Reading, ok: impl Fn(&[f32; 7]) -> bool, what: &str) {
     let r = tokio::time::timeout(WAIT, async {
-        while !ok(&levels()) {
+        while !ok(&levels().bands) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
-    assert!(r.is_ok(), "{what}: {:?}", levels());
+    assert!(r.is_ok(), "{what}: {:?}", levels().bands);
 }
 
 #[tokio::test]
@@ -265,12 +268,12 @@ async fn the_stage_levels_follow_the_stage_each_member_hears() {
     // Nothing is measured until someone shows the bars.
     tokio::time::sleep(SETTLE * 2).await;
     assert_eq!(
-        guest.stage_levels(),
+        guest.stage_levels().bands,
         [0.0; BANDS],
         "the guest measured unasked"
     );
     assert_eq!(
-        host.stage_levels(),
+        host.stage_levels().bands,
         [0.0; BANDS],
         "the host measured unasked"
     );
@@ -347,6 +350,79 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
     std::fs::remove_file(&path).unwrap();
     assert!(muted < 0.01, "gain 0 still played: {muted}");
     assert!(loud > 0.2, "gain 1 is silent: {loud}");
+}
+
+#[tokio::test]
+async fn in_multi_a_seated_stream_plays_at_its_seat_level_times_the_stage_gain() {
+    let path = wav_path("stage-gain");
+    let (host, guest, stream) = tone_pair(Output::Wav(path.clone())).await;
+    let step = SETTLE * 5;
+    guest.set_gain(stream, 0.0);
+    guest.set_stage_gain(2.0);
+    tokio::time::sleep(step).await;
+    host.room()
+        .intent(Intent::SetMode(mosh_core::room::ModeKind::Multi));
+    wait_state(guest.room(), |s| s.mode == mosh_core::room::Mode::Multi).await;
+    guest.set_stage_gain(1.0);
+    tokio::time::sleep(step).await;
+    host.room().intent(Intent::SetSeatLevel {
+        key: stream,
+        level: 50,
+    });
+    tokio::time::sleep(step).await;
+    guest.set_stage_gain(0.0);
+    tokio::time::sleep(step).await;
+    guest.set_stage_gain(2.0);
+    tokio::time::sleep(step).await;
+    host.room()
+        .intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
+    tokio::time::sleep(step).await;
+    guest.close().await;
+    host.close().await;
+    let window = |n: u32| {
+        let mut w = wavcheck::read(&path);
+        w.samples.drain(..secs_to_samples(SETTLE * (5 * n + 3)));
+        w.samples.truncate(secs_to_samples(SETTLE * 2));
+        w.amplitude_at(440.0)
+    };
+    let [open, full, half, silent, doubled, back] = [0, 1, 2, 3, 4, 5].map(window);
+    std::fs::remove_file(&path).unwrap();
+    assert!(open < 0.01, "own gain 0 outside Multi played: {open}");
+    assert!(full > 0.2, "a seat at 100% in Multi is silent: {full}");
+    let ratio = |a: f64| a / full;
+    assert!(
+        (0.4..0.6).contains(&ratio(half)),
+        "seat level 50: {}",
+        ratio(half)
+    );
+    assert!(silent < 0.01, "stage gain 0 played: {silent}");
+    assert!(
+        (0.85..1.15).contains(&ratio(doubled)),
+        "seat 50% times stage 2: {}",
+        ratio(doubled)
+    );
+    assert!(
+        back < 0.01,
+        "the stream's own gain is back outside Multi: {back}"
+    );
+}
+
+#[tokio::test]
+async fn the_stage_gain_is_local_and_stays_in_range() {
+    let (room, _ticket) = host().await;
+    let s = Session::start(room, Output::None).await.unwrap();
+    assert_eq!(s.stage_gain(), 1.0);
+    for (set, want) in [
+        (0.5, 0.5),
+        (7.0, 2.0),
+        (-1.0, 0.0),
+        (f32::NAN, 0.0),
+        (2.0, 2.0),
+    ] {
+        s.set_stage_gain(set);
+        assert_eq!(s.stage_gain(), want, "set {set}");
+    }
+    s.close().await;
 }
 
 #[tokio::test]

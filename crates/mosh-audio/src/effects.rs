@@ -44,10 +44,8 @@ const FORGET: usize = 4096;
 const HELD: usize = 3;
 /// No sample leaves a chain with any effect on louder than this. A resampler's filter and a
 /// stretcher's phases both raise a loud track's peaks, by up to 4 dB.
-const CEILING: f32 = 0.9;
-/// How long the limiter keeps its gain after a peak: longer than one cycle at 40 Hz, so a bass
-/// note does not pump within its cycle.
-const HOLD: u32 = SAMPLE_RATE / 40;
+pub(crate) const CEILING: f32 = 0.9;
+const HOLD_BASS_HZ: u32 = 40;
 /// How long a reverb may ring on after the track ends, in frames, and how quiet it must get to
 /// end sooner (-60 dBFS).
 const TAIL_FRAMES: u32 = 100;
@@ -196,29 +194,33 @@ impl Reverb {
 /// A stereo-linked peak limiter: instant attack, a hold, then a 100 ms release. While a peak would
 /// pass the ceiling it scales both channels by the same gain, so the waveform keeps its shape.
 #[derive(Debug, Clone, Copy)]
-struct Limiter {
+pub(crate) struct Limiter {
+    ceiling: f32,
     env: f32,
     hold: u32,
+    hold_frames: u32,
     release: f32,
 }
 
 impl Limiter {
-    fn new() -> Self {
+    pub(crate) fn new(rate: u32, ceiling: f32) -> Self {
         Self {
+            ceiling,
             env: 0.0,
             hold: 0,
-            release: (-1.0 / (0.1 * SAMPLE_RATE as f32)).exp(),
+            hold_frames: rate / HOLD_BASS_HZ,
+            release: (-1.0 / (0.1 * rate as f32)).exp(),
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         (self.env, self.hold) = (0.0, 0);
     }
 
-    fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
+    pub(crate) fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
         let peak = l.abs().max(r.abs());
         if peak >= self.env {
-            (self.env, self.hold) = (peak, HOLD);
+            (self.env, self.hold) = (peak, self.hold_frames);
         } else if self.hold > 0 {
             self.hold -= 1;
         } else {
@@ -226,14 +228,12 @@ impl Limiter {
         }
         // The envelope is never below this sample's peak, so the gain brings it to the ceiling at
         // most. The clamp only catches the last bit of rounding.
-        if self.env <= CEILING {
+        let c = self.ceiling;
+        if self.env <= c {
             (l, r)
         } else {
-            let g = CEILING / self.env;
-            (
-                (l * g).clamp(-CEILING, CEILING),
-                (r * g).clamp(-CEILING, CEILING),
-            )
+            let g = c / self.env;
+            ((l * g).clamp(-c, c), (r * g).clamp(-c, c))
         }
     }
 }
@@ -545,7 +545,7 @@ impl Chain {
             shaped: None,
             bass: [Biquad::default(); 2],
             reverb: None,
-            limiter: Limiter::new(),
+            limiter: Limiter::new(SAMPLE_RATE, CEILING),
             input: Input {
                 buf: Vec::with_capacity((KEEP + FORGET + 4 * FRAME_SAMPLES) * CHANNELS),
                 base: 0,
@@ -1000,7 +1000,7 @@ mod tests {
 
     #[test]
     fn the_limiter_leaves_quiet_audio_alone_and_never_passes_the_ceiling() {
-        let mut l = Limiter::new();
+        let mut l = Limiter::new(SAMPLE_RATE, CEILING);
         assert_eq!(l.run(0.5, -0.8), (0.5, -0.8));
         for x in [3.0f32, -7.0, 0.95, 100.0, -0.2] {
             let (a, b) = l.run(x, x / 2.0);

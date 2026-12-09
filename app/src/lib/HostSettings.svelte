@@ -1,14 +1,15 @@
 <script lang="ts">
-  import type { ModeKind } from "./api";
+  import type { StartMode } from "./api";
   import { store } from "./store.svelte";
   import { LONG_SONG_MINUTES, MAX_TURN_SEC, MIN_EACH, MIN_TURN_SEC, TURN_RULE, turnSec } from "./settings";
-  import { DEFAULT_AVATAR, SKIN_RGB, type Avatar as AvatarData } from "./avatar";
+  import { DEFAULT_AVATAR, type Avatar as AvatarData } from "./avatar";
+  import { fromOld, palette } from "./look";
   import { MAX_BLOCK, atMost, previewRounds, previewText } from "./sequencer";
   import { PRESETS, letterAt, unitNoun } from "./turns";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  const MODES: { kind: ModeKind; label: string }[] = [
+  const MODES: { kind: StartMode; label: string }[] = [
     { kind: "open", label: "Open" },
     { kind: "elected", label: "Elected" },
     { kind: "roundRobin", label: "Round robin" },
@@ -58,7 +59,7 @@
       class="input"
       data-testid="settings-mode"
       value={store.settings.hostMode}
-      onchange={(e) => void store.saveSettings({ hostMode: e.currentTarget.value as ModeKind })}
+      onchange={(e) => void store.saveSettings({ hostMode: e.currentTarget.value as StartMode })}
     >
       {#each MODES as m (m.kind)}<option value={m.kind}>{m.label}</option>{/each}
     </select>
@@ -142,7 +143,7 @@
           <span class="pr" aria-hidden="true">
             <small>Round {r + 1}</small>
             {#each round as b, i (i)}
-              <span class="pill" style:--c={SKIN_RGB[PREVIEW_MEMBERS[b.member].skin]}><Avatar avatar={PREVIEW_MEMBERS[b.member]} size={16} /><b>{letterAt(b.member)}{#if b.slots > 1}<i>×{b.slots}</i>{/if}</b></span>
+              <span class="pill" style:--c={palette(fromOld(PREVIEW_MEMBERS[b.member])).skin}><Avatar look={fromOld(PREVIEW_MEMBERS[b.member])} size={16} seed={b.member} /><b>{letterAt(b.member)}{#if b.slots > 1}<i>×{b.slots}</i>{/if}</b></span>
             {/each}
           </span>
         {/each}
