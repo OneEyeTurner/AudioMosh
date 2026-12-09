@@ -516,7 +516,8 @@ PY
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
-  wait_for 60 has_line "$log" KEEP_PRESSED && shot c-keep
+  wait_for 60 has_line "$log" STAGE_KEEP && shot c-stage-keep && crop_card c-stage-keep "$log" STAGE_KEEP
+  wait_for 30 has_line "$log" KEEP_PRESSED && shot c-keep
   wait_for 60 has_line "$log" LIB_KEEP && shot c-library-setting
   wait_for 60 has_line "$log" LIB_PANEL && shot c-library
   wait_for 60 has_line "$log" LIB_AGAIN && shot c-library-again
@@ -578,8 +579,10 @@ PY
   grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   grep -q '^E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep$' "$log"; check "C Library's Change in Settings link opens Settings on Library, at Save every download" $? "$(grep '^E2E LIB_KEEP_OPEN' "$log")"
+  grep -q '^E2E STAGE_KEEP first=keep state=kept pressed=true disabled=true ' "$log"
+  check "C Keep in the stage bar copies the pasted song on stage into the library and says Kept" $? "$(grep '^E2E STAGE_KEEP' "$log")"
   grep -q '^E2E KEEP_PRESSED first=keep state=kept pressed=true disabled=true$' "$log"
-  check "C Keep on a pasted link's row copies it into the library and the row says Kept" $? "$(grep '^E2E KEEP_PRESSED' "$log")"
+  check "C the song's queue row offered Keep too, and now says Kept" $? "$(grep '^E2E KEEP_PRESSED' "$log")"
   grep -q '^E2E KEEP_LISTED left=0 entries=1 file=true$' "$log"
   check "C the song left the queue and the library lists it with its file" $? "$(grep '^E2E KEEP_LISTED' "$log")"
   grep -q '^E2E KEEP_REQUEUED queued=1 ' "$log"; check "C the kept song queues from the Library panel" $? "$(grep '^E2E KEEP_REQUEUED' "$log")"
