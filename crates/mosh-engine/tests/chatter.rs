@@ -13,18 +13,24 @@ use common::*;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode, SecretKey};
 use mosh_core::chatter::{
-    AUTO_GAP_MS, BUBBLE_MS, Chatter, Cue, Quip, REPLIES, REPLY_WINDOW_MS, Reaction, Reply, Said,
-    Say, TYPED_EVERY_MS, Words,
+    AUTO_GAP_MS, BUBBLE_MS, Chatter, Cue, Feeling, Quip, REPLIES, REPLY_WINDOW_MS, Reaction, Reply,
+    Said, Say, TYPED_EVERY_MS, Words,
 };
 use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::Intent;
-use mosh_core::wire::{ALPN_20, ALPN_21, GuestMsg, HostMsg};
-use mosh_engine::{Output, Room, Session};
+use mosh_core::temper::Temperament;
+use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, GuestMsg, HostMsg};
+use mosh_engine::{Bubble, Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
 /// The next bubble `rx` hears, within `WAIT`.
-async fn next(rx: &mut broadcast::Receiver<Said>) -> Said {
+async fn next(rx: &mut broadcast::Receiver<Bubble>) -> Said {
+    next_bubble(rx).await.said
+}
+
+/// The next bubble `rx` hears with its feeling, within `WAIT`.
+async fn next_bubble(rx: &mut broadcast::Receiver<Bubble>) -> Bubble {
     tokio::time::timeout(WAIT, rx.recv())
         .await
         .expect("no bubble came")
@@ -32,7 +38,7 @@ async fn next(rx: &mut broadcast::Receiver<Said>) -> Said {
 }
 
 /// Whether `rx` hears nothing for `ms`.
-async fn quiet_for(rx: &mut broadcast::Receiver<Said>, ms: u64) -> bool {
+async fn quiet_for(rx: &mut broadcast::Receiver<Bubble>, ms: u64) -> bool {
     tokio::time::timeout(Duration::from_millis(ms), rx.recv())
         .await
         .is_err()
@@ -91,8 +97,8 @@ async fn typed_words_reach_every_member_cleaned_and_from_their_sender() {
     };
     assert_eq!((echo.from, echo.say), (raw.me, words("hello there")));
     // A guest's room handle and the host's speak the same way.
-    a.say(words("hi"));
-    h.say(Say::React(Reaction::TractorBeam));
+    a.say(words("hi"), Feeling::Plain);
+    h.say(Say::React(Reaction::TractorBeam), Feeling::Plain);
     let mut seen = vec![next(&mut ab).await, next(&mut ab).await];
     seen.sort_by_key(|s| s.from);
     let seen: Vec<_> = seen.into_iter().map(|s| (s.from, s.say)).collect();
@@ -115,14 +121,14 @@ async fn the_host_keeps_a_chatty_room_quiet() {
     // Two typed bubbles at once: the second comes before its sender's wait is over. Both waits
     // last longer than this test watches.
     const _: () = assert!(TYPED_EVERY_MS > 1_000 && AUTO_GAP_MS > 1_000);
-    a.say(words("one"));
-    a.say(words("two"));
-    a.say(quip(Cue::SongChange, 1));
+    a.say(words("one"), Feeling::Plain);
+    a.say(words("two"), Feeling::Plain);
+    a.say(quip(Cue::SongChange, 1), Feeling::Plain);
     assert_eq!(next(&mut rx).await.say, words("one"));
     let q = next(&mut rx).await;
     assert_eq!((q.from, q.say), (a.me(), quip(Cue::SongChange, 1)));
     // Another alien's quip inside the room's gap.
-    b.say(quip(Cue::Loud, 0));
+    b.say(quip(Cue::Loud, 0), Feeling::Plain);
     assert!(quiet_for(&mut rx, 1_000).await, "nothing more shows");
     assert_eq!(h.drops().bubbles_hushed, 2);
 }
@@ -134,13 +140,13 @@ async fn an_answer_shows_once_the_bubble_it_answers_has_gone() {
     let b = guest(&ticket, "bo").await;
     wait_state(&b, |s| s.members.len() == 3).await;
     let mut rx = h.bubbles();
-    a.say(quip(Cue::SongChange, 0));
+    a.say(quip(Cue::SongChange, 0), Feeling::Plain);
     let q = next(&mut rx).await;
     // Too early: the quip still shows.
-    b.say(Say::Reply(Reply::new(q.id, 0).unwrap()));
+    b.say(Say::Reply(Reply::new(q.id, 0).unwrap()), Feeling::Plain);
     assert!(quiet_for(&mut rx, 500).await);
     tokio::time::sleep(Duration::from_millis(BUBBLE_MS)).await;
-    b.say(Say::Reply(Reply::new(q.id, 7).unwrap()));
+    b.say(Say::Reply(Reply::new(q.id, 7).unwrap()), Feeling::Plain);
     let r = next(&mut rx).await;
     assert_eq!(r.from, b.me());
     let Say::Reply(reply) = r.say else {
@@ -148,7 +154,7 @@ async fn an_answer_shows_once_the_bubble_it_answers_has_gone() {
     };
     assert_eq!((reply.to(), reply.text()), (q.id, "Good pick, captain."));
     // Never an answer to an answer.
-    a.say(Say::Reply(Reply::new(r.id, 0).unwrap()));
+    a.say(Say::Reply(Reply::new(r.id, 0).unwrap()), Feeling::Plain);
     assert!(quiet_for(&mut rx, 500).await);
     assert_eq!(h.drops().bubbles_hushed, 2);
 }
@@ -201,10 +207,11 @@ fn alien_drawing(room: &Arc<Room>, level: Chatter, roll: u32) -> mpsc::Unbounded
     let (tx, rx) = mpsc::unbounded_channel();
     let room = room.clone();
     tokio::spawn(async move {
-        let show = |s: &Said| {
-            let _ = tx.send(s.clone());
+        let show = |b: &Bubble| {
+            let _ = tx.send(b.said.clone());
         };
-        mosh_engine::chatter::run(&room, || level, || roll, show).await;
+        let temper = || Temperament::from_chatter(level);
+        mosh_engine::chatter::run(&room, temper, || roll, show).await;
     });
     rx
 }
@@ -220,7 +227,7 @@ async fn an_alien_beaten_to_an_answer_keeps_it() {
     // Both always answer: ann 7.3 s after a bubble, bo at the end of the spread, 8.8 s after.
     let _on_a = alien(&a, Chatter::Lively);
     let _on_b = alien_drawing(&b, Chatter::Lively, 1_499_000);
-    h.say(words("who's there?"));
+    h.say(words("who's there?"), Feeling::Plain);
     let asked = next(&mut hears).await;
     let reply = tokio::time::timeout(
         Duration::from_millis(BUBBLE_MS + REPLY_WINDOW_MS),
@@ -228,7 +235,8 @@ async fn an_alien_beaten_to_an_answer_keeps_it() {
     )
     .await
     .expect("no answer")
-    .unwrap();
+    .unwrap()
+    .said;
     assert!(
         matches!(reply.say, Say::Reply(r) if r.to() == asked.id),
         "{reply:?}"
@@ -319,7 +327,7 @@ async fn an_alien_set_to_off_never_speaks_on_its_own() {
     let mut hs = alien(&h, Chatter::Off);
     let _on_a = alien(&a, Chatter::Off);
     h.intent(info());
-    a.say(words("anyone?"));
+    a.say(words("anyone?"), Feeling::Plain);
     assert_eq!(shown(&mut hs, WAIT).await.say, words("anyone?"));
     tokio::time::sleep(Duration::from_millis(BUBBLE_MS + 2_000)).await;
     assert!(hs.try_recv().is_err(), "no quip, no answer");
@@ -355,12 +363,15 @@ async fn past_older_guests(first: Say, answer: u16) -> ([Said; 3], [Vec<u64>; 2]
     ];
     wait_state(&b, |s| s.members.len() == 5).await;
     let mut rx = b.bubbles();
-    a.say(first);
+    a.say(first, Feeling::Plain);
     let q = next(&mut rx).await;
     tokio::time::sleep(Duration::from_millis(BUBBLE_MS)).await;
-    b.say(Say::Reply(Reply::new(q.id, answer).unwrap()));
+    b.say(
+        Say::Reply(Reply::new(q.id, answer).unwrap()),
+        Feeling::Plain,
+    );
     let r = next(&mut rx).await;
-    a.say(words("after"));
+    a.say(words("after"), Feeling::Plain);
     let w = next(&mut rx).await;
     let mut read = [Vec::new(), Vec::new()];
     for (g, ids) in older.iter_mut().zip(&mut read) {
@@ -417,9 +428,95 @@ async fn a_guest_of_an_older_host_sends_only_the_lines_it_knows() {
         let g = guest(&ticket, "ann").await;
         let mut rx = h.bubbles();
         // The host reads at `alpn`: a line past 0.4.0's would end the guest's session.
-        g.say(quip(Cue::Join, 0));
-        g.say(words("still here"));
+        g.say(quip(Cue::Join, 0), Feeling::Plain);
+        g.say(words("still here"), Feeling::Plain);
         assert_eq!(next(&mut rx).await.say, words("still here"));
+        assert!(quiet_for(&mut rx, 300).await);
+        assert!(h.state().borrow().members.contains_key(&g.me()));
+    }
+}
+
+/// Typed words in a feeling reach a `/23` member with it, a member on an older version as plain
+/// words, and the floor still counts them as the one bubble every member sends in five seconds.
+#[tokio::test]
+async fn a_felt_bubble_reaches_a_new_guest_felt_and_an_older_one_plain() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let b = guest(&ticket, "bo").await;
+    let mut new = RawGuest::join(&ticket, "v23").await;
+    let mut older = [
+        RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,
+        RawGuest::join_speaking(&ticket, "v22", ALPN_22).await,
+    ];
+    wait_state(&b, |s| s.members.len() == 6).await;
+    let (mut hb, mut bb) = (h.bubbles(), b.bubbles());
+    let sent = Words::new("so good").unwrap();
+    a.say(Say::Typed(sent.clone()), Feeling::Excited);
+    for rx in [&mut hb, &mut bb] {
+        let got = next_bubble(rx).await;
+        assert_eq!(got.said.from, a.me());
+        assert_eq!(got.said.say, Say::Typed(sent.clone()));
+        assert_eq!(got.feeling, Feeling::Excited);
+    }
+    // The host's own words carry its feeling too, and a second bubble from ann is hushed.
+    h.say(Say::Typed(sent.clone()), Feeling::Weird);
+    assert_eq!(next_bubble(&mut bb).await.feeling, Feeling::Weird);
+    a.say(words("again"), Feeling::Smug);
+    assert!(quiet_for(&mut bb, 300).await);
+    assert_eq!(h.drops().bubbles_hushed, 1);
+    // A quip shows its line's own feeling, and a reaction none.
+    h.say(quip(Cue::Loud, 0), Feeling::Chill);
+    let q = next_bubble(&mut bb).await;
+    assert_eq!(q.feeling, Quip::new(Cue::Loud, 0).unwrap().feeling());
+    h.say(Say::React(Reaction::Alien), Feeling::Chill);
+    assert_eq!(next_bubble(&mut bb).await.feeling, Feeling::Plain);
+
+    // The raw `/23` guest was sent the felt message, and each older one the plain `Said`.
+    let mut felt = None;
+    while let Some(msg) = new.next_msg().await {
+        if let HostMsg::SaidFelt { words, feeling, .. } = msg {
+            felt = Some((words, feeling));
+            break;
+        }
+    }
+    assert_eq!(felt, Some((sent.clone(), Feeling::Excited)));
+    for g in &mut older {
+        let mut plain = Vec::new();
+        let quiet = Duration::from_millis(500);
+        while let Ok(Some(msg)) = tokio::time::timeout(quiet, g.next_msg()).await {
+            match msg {
+                HostMsg::Said(Said {
+                    say: Say::Typed(w),
+                    from,
+                    ..
+                }) => plain.push((from, w)),
+                HostMsg::SaidFelt { .. } => panic!("an older guest was sent a felt bubble"),
+                _ => {}
+            }
+        }
+        assert_eq!(plain, [(a.me(), sent.clone()), (h.me(), sent.clone())]);
+        assert!(g.conn.close_reason().is_none(), "an older guest stays");
+        assert!(h.state().borrow().members.contains_key(&g.me));
+    }
+}
+
+/// A guest of a host on an older version sends its felt words as plain ones, and stays.
+#[tokio::test]
+async fn a_guest_of_an_older_host_sends_felt_words_plainly() {
+    for alpn in [ALPN_20, ALPN_21, ALPN_22] {
+        let h = Room::host(endpoint_speaking(alpn).await, "host".into())
+            .await
+            .unwrap();
+        let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
+        let g = guest(&ticket, "ann").await;
+        let mut rx = h.bubbles();
+        g.say(words("still here"), Feeling::Wholesome);
+        let got = next_bubble(&mut rx).await;
+        assert_eq!(got.said.say, words("still here"));
+        assert_eq!(got.feeling, Feeling::Plain);
+        assert!(h.state().borrow().members.contains_key(&g.me()));
+        // Its looks are not sent to a host that cannot read them.
+        g.set_looks(mosh_core::looks::Looks::default());
         assert!(quiet_for(&mut rx, 300).await);
         assert!(h.state().borrow().members.contains_key(&g.me()));
     }

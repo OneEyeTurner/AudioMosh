@@ -42,6 +42,7 @@ const COMMANDS: &[&str] = &[
     "enqueue_files",
     "say",
     "react",
+    "temper_preview",
     "update_info",
     "check_update",
     "set_handoff",

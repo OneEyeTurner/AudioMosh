@@ -13,6 +13,7 @@ use mosh_core::ids::{MemberIdx, PeerId, RoomId, SourceId};
 #[cfg(test)]
 use mosh_core::invite::InvitePolicy;
 use mosh_core::invite::fingerprint;
+use mosh_core::looks::Looks;
 use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
@@ -107,6 +108,28 @@ pub(crate) fn apply_avatar(app: &AppHandle) {
             }
         }
     });
+}
+
+/// Shows the room the saved temperament and bubble tint. Like [`apply_avatar`], it runs on its
+/// own and reads the setting once it holds the room, so the latest save wins.
+pub(crate) fn apply_looks(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(a) = state.0.lock().await.as_ref() {
+            send_looks(
+                &app.state::<crate::settings::SettingsStore>().get(),
+                &a.session,
+            );
+        }
+    });
+}
+
+/// Tells the room how this member's alien and bubbles look, from the saved settings.
+fn send_looks(saved: &crate::settings::Settings, session: &Session) {
+    session
+        .room()
+        .set_looks(Looks::new(saved.temperament, saved.bubble_tint));
 }
 
 /// Lets every member press the keys of this member's live shares, or only the host and this
@@ -449,7 +472,16 @@ async fn enter(
     if session.room().avatar() != saved.avatar {
         session.room().set_avatar(saved.avatar);
     }
-    let room = with_links(room_view(&session.room().state().borrow(), me), &session);
+    // The room shows this member's looks from its first moment, and a new host hears them again.
+    send_looks(&saved, &session);
+    let room = with_links(
+        room_view(
+            &session.room().state().borrow(),
+            me,
+            &session.room().looks().borrow(),
+        ),
+        &session,
+    );
     let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
     let watcher = crate::playing::start(&session);
@@ -848,7 +880,14 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
 /// The room for a page that reloaded, songs aside.
 fn resumed(a: &Active) -> Resumed {
     let s = &a.session;
-    let room = with_links(room_view(&s.room().state().borrow(), s.room().me()), s);
+    let room = with_links(
+        room_view(
+            &s.room().state().borrow(),
+            s.room().me(),
+            &s.room().looks().borrow(),
+        ),
+        s,
+    );
     Resumed {
         joined: Joined { room },
         listen: s.listening().into(),
@@ -1042,7 +1081,7 @@ fn with_links(mut view: RoomView, session: &Session) -> RoomView {
 /// Sends the room as it is now, with the links and keys only this machine knows.
 fn emit_room(app: &AppHandle, session: &Session) {
     let room = session.room();
-    let view = room_view(&room.state().borrow(), room.me());
+    let view = room_view(&room.state().borrow(), room.me(), &room.looks().borrow());
     let _ = app.emit("room://state", with_links(view, session));
 }
 
@@ -1121,13 +1160,14 @@ fn forward(
         let (app, session) = (app.clone(), session.clone());
         async move {
             let mut rx = session.room().state();
+            let mut looks = session.room().looks();
             loop {
                 // A guest that follows the room to a new host can get a new index.
                 let room = session.room();
                 let (view, visit) = {
                     let s = rx.borrow_and_update();
                     (
-                        room_view(&s, room.me()),
+                        room_view(&s, room.me(), &looks.borrow_and_update()),
                         Visit::of(&s, room.peer(), recent::now_ms()),
                     )
                 };
@@ -1138,7 +1178,12 @@ fn forward(
                     kept = visit.members.clone();
                     remember_while_in(&app, &session, visit).await;
                 }
-                if rx.changed().await.is_err() {
+                // The view shows each member's looks too, so a change to them is a new view.
+                let ended = tokio::select! {
+                    r = rx.changed() => r.is_err(),
+                    r = looks.changed() => r.is_err(),
+                };
+                if ended {
                     return;
                 }
             }
@@ -2578,7 +2623,11 @@ mod tests {
         assert!(session.queued_download(id + 100).is_none(), "a gone entry");
         let key = crate::favorites::link_id(&MediaUrl::parse(&link).unwrap().library_key());
         let room = with_links(
-            room_view(&host.state().borrow(), session.room().me()),
+            room_view(
+                &host.state().borrow(),
+                session.room().me(),
+                &host.looks().borrow(),
+            ),
             &session,
         );
         let keys: Vec<_> = room
@@ -2744,7 +2793,14 @@ mod tests {
         assert_eq!(session.entry_origin(first), Some(link.clone()));
         // Save every download kept it, so its row says Kept.
         let me = session.room().me();
-        let row = with_links(room_view(&session.room().state().borrow(), me), &session);
+        let row = with_links(
+            room_view(
+                &session.room().state().borrow(),
+                me,
+                &session.room().looks().borrow(),
+            ),
+            &session,
+        );
         assert!(e.link_key.is_some());
         assert_eq!(row.queue[0].keep_key, e.link_key);
         host.intent(Intent::RemoveQueued(first));

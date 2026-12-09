@@ -16,9 +16,10 @@ use bytes::Bytes;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use mosh_core::avatar::Avatar;
-use mosh_core::chatter::{Floor, Said, Say};
+use mosh_core::chatter::{Feeling, Floor, Said, Say};
 use mosh_core::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use mosh_core::invite::{Gate, InviteId, InvitePolicy, InviteToken, KnockId};
+use mosh_core::looks::Looks;
 use mosh_core::love::{self, Play};
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::{self, Progress};
@@ -36,7 +37,7 @@ use crate::host::{
 };
 use crate::router::{DropStats, Out, Router, Sink};
 use crate::search::{Found, Searcher};
-use crate::{RoomTicket, addr, guest};
+use crate::{LooksTable, RoomTicket, addr, guest};
 
 const AUDIO_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 16;
@@ -356,6 +357,15 @@ impl Timed {
 /// How far each share has played, for the room.
 pub type Progresses = BTreeMap<StreamKey, Timed>;
 
+/// A bubble the room shows: the host's `Said`, and the feeling it shows in. The feeling comes
+/// from the sender for typed words, from the line for a quip or an answer, and is plain for a
+/// reaction (see `mosh_core::chatter::feeling_of`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bubble {
+    pub said: Said,
+    pub feeling: Feeling,
+}
+
 /// Where the handle sends intents, subscriptions and audio right now.
 pub(crate) enum Link {
     Host {
@@ -389,6 +399,9 @@ struct Replay {
     /// This member's last word on the play on stage it loves, said again to every host it reaches.
     /// See [`Room::love_current`].
     loves_current: Option<Play>,
+    /// This member's looks as it last set them, said again after every Welcome. `None` until it
+    /// sets some: the room then shows the defaults.
+    looks: Option<Looks>,
 }
 
 impl Replay {
@@ -502,7 +515,9 @@ pub struct Room {
     /// How far each share has played, as the host shows it to the room.
     progress: watch::Receiver<Progresses>,
     /// The bubbles the room shows, as the host lets them through.
-    bubbles: broadcast::Sender<Said>,
+    bubbles: broadcast::Sender<Bubble>,
+    /// How each member's alien and bubbles look, as the host shows them to the room.
+    looks: watch::Receiver<LooksTable>,
     /// The invites and knocks while this member hosts. Empty otherwise.
     gate: watch::Receiver<GateView>,
     // Async mutexes so one task can receive through `&Room` while other threads call `send_audio`.
@@ -642,6 +657,7 @@ impl Room {
         let (playing_tx, playing_rx) = watch::channel(Shown::new());
         let (progress_tx, progress_rx) = watch::channel(Progresses::new());
         let (bubbles_tx, _) = broadcast::channel(BUBBLE_QUEUE);
+        let (looks_tx, looks_rx) = watch::channel(LooksTable::new());
         let (gate_view, gate) = watch::channel(GateView::default());
         let (audio_tx, audio) = mpsc::channel(AUDIO_QUEUE);
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
@@ -658,6 +674,7 @@ impl Room {
             playing_tx,
             progress_tx,
             bubbles_tx: bubbles_tx.clone(),
+            looks_tx,
             gate_view,
             clock,
             audio_tx,
@@ -673,6 +690,7 @@ impl Room {
             playing: playing_rx,
             progress: progress_rx,
             bubbles: bubbles_tx,
+            looks: looks_rx,
             gate,
             audio: audio.into(),
             events: events.into(),
@@ -941,10 +959,12 @@ impl Room {
         }
     }
 
-    /// Has this member's alien say `say`. The host's floor decides whether the room shows it
-    /// (see `mosh_core::chatter::Floor`); a bubble it lets through comes back on [`Room::bubbles`]
-    /// like every other. Dropped while the room is between hosts: a bubble is of the moment.
-    pub fn say(&self, say: Say) {
+    /// Has this member's alien say `say`, typed words in `feeling`. The host's floor decides
+    /// whether the room shows it (see `mosh_core::chatter::Floor`); a bubble it lets through
+    /// comes back on [`Room::bubbles`] like every other. Only typed words take a feeling: a quip
+    /// or an answer has its line's own and a reaction none. A host on an older version shows the
+    /// words plainly. Dropped while the room is between hosts: a bubble is of the moment.
+    pub fn say(&self, say: Say, feeling: Feeling) {
         let me = self.me();
         match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
             Link::Host { cmd, .. } => {
@@ -952,10 +972,17 @@ impl Room {
                     who: me,
                     session: LOCAL_SESSION,
                     say,
+                    feeling,
                 });
             }
             Link::Guest { cmd, .. } => {
-                let _ = cmd.try_send(GuestMsg::Say(say));
+                let msg = match say {
+                    Say::Typed(words) if feeling != Feeling::Plain => {
+                        GuestMsg::SayFelt(words, feeling)
+                    }
+                    say => GuestMsg::Say(say),
+                };
+                let _ = cmd.try_send(msg);
             }
             Link::Down => {}
         }
@@ -963,8 +990,37 @@ impl Room {
 
     /// The bubbles the room shows from now on, this member's own included. A receiver that
     /// falls more than a few behind skips the oldest.
-    pub fn bubbles(&self) -> broadcast::Receiver<Said> {
+    pub fn bubbles(&self) -> broadcast::Receiver<Bubble> {
         self.bubbles.subscribe()
+    }
+
+    /// Shows `looks` for this member from now on: its temperament and bubble tint, which every
+    /// member's app draws. The host paces changes as it does an avatar's, and every later host
+    /// hears them again. A host on an older version shows no looks, and the room draws this
+    /// member with the defaults.
+    pub fn set_looks(&self, looks: Looks) {
+        let mut replay = self.shared.replay();
+        replay.looks = Some(looks.clone());
+        match &*self.shared.link.read().unwrap_or_else(|e| e.into_inner()) {
+            Link::Host { cmd, .. } => {
+                let _ = cmd.send(HostCmd::Looks {
+                    who: self.me(),
+                    session: LOCAL_SESSION,
+                    looks,
+                });
+            }
+            Link::Guest { cmd, .. } => {
+                let _ = cmd.try_send(GuestMsg::Looks(looks));
+            }
+            Link::Down => {}
+        }
+    }
+
+    /// Each member's looks as the host shows them: an entry for every member that set some, which
+    /// goes when it leaves. Empty for a moment after a host change, until each member says its
+    /// own again.
+    pub fn looks(&self) -> watch::Receiver<LooksTable> {
+        self.looks.clone()
     }
 
     /// Shows `avatar` for this member from now on. The host paces changes (see
@@ -1286,7 +1342,8 @@ struct Driver {
     state_tx: watch::Sender<RoomState>,
     playing_tx: watch::Sender<Shown>,
     progress_tx: watch::Sender<Progresses>,
-    bubbles_tx: broadcast::Sender<Said>,
+    bubbles_tx: broadcast::Sender<Bubble>,
+    looks_tx: watch::Sender<LooksTable>,
     gate_view: watch::Sender<GateView>,
     /// The gate's clock, for every term this member hosts.
     clock: Clock,
@@ -1358,6 +1415,10 @@ impl Driver {
                     let _ = cmd.try_send(GuestMsg::Progress(source, Some(p)));
                 }
                 let _ = cmd.try_send(GuestMsg::LovesCurrent(replay.loves_current));
+                // Its looks follow every Welcome, which is also what tells a new host.
+                if let Some(looks) = &replay.looks {
+                    let _ = cmd.try_send(GuestMsg::Looks(looks.clone()));
+                }
                 tokio::spawn(guest::datagram_reader(
                     c.conn.clone(),
                     self.audio_tx.clone(),
@@ -1389,6 +1450,7 @@ impl Driver {
             self.playing_tx.clone(),
             self.progress_tx.clone(),
             self.bubbles_tx.clone(),
+            self.looks_tx.clone(),
         ));
         router.sinks.write().unwrap().insert(
             me,
@@ -1429,6 +1491,13 @@ impl Driver {
             session: LOCAL_SESSION,
             play: replay.loves_current,
         });
+        if let Some(looks) = &replay.looks {
+            let _ = local_tx.send(HostCmd::Looks {
+                who: me,
+                session: LOCAL_SESSION,
+                looks: looks.clone(),
+            });
+        }
         self.shared.set_link(Link::Host {
             cmd: local_tx,
             router: router.clone(),
@@ -1451,6 +1520,7 @@ impl Driver {
             next_session: LOCAL_SESSION,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
+            looks: Default::default(),
             floor: Floor::new(),
             gate,
             clock: self.clock.clone(),
@@ -1496,6 +1566,7 @@ impl Driver {
             playing_tx: &self.playing_tx,
             progress_tx: &self.progress_tx,
             bubbles_tx: &self.bubbles_tx,
+            looks_tx: &self.looks_tx,
             cmd_rx,
             events: &self.events,
             presses: &self.presses,
@@ -1621,10 +1692,11 @@ impl Driver {
         Next::Guest(c)
     }
 
-    /// Forgets what the last host showed of each share: its song and its progress.
+    /// Forgets what the last host showed: each share's song and progress, and every member's looks.
     fn clear_boards(&self) {
         self.playing_tx.send_replace(Shown::new());
         self.progress_tx.send_replace(Progresses::new());
+        self.looks_tx.send_replace(LooksTable::new());
     }
 
     async fn lost(&self) -> Next {

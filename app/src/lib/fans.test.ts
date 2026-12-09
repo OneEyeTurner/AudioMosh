@@ -9,6 +9,10 @@ test("an alien dances while its member loves the song on stage, cheering first",
   assert.equal(moodOf(false, true), "idle", "a cheer ends with the love");
   assert.equal(moodOf(true, true), "cheer");
   assert.equal(moodOf(true, false), "dance");
+  assert.equal(moodOf(false, false, true), "bob", "won over, it bobs along");
+  assert.equal(moodOf(true, false, true), "dance", "loving it itself beats being won over");
+  assert.equal(moodOf(true, true, true), "cheer");
+  assert.equal(moodOf(false, true, true), "bob", "a cheer ends with the love");
   assert.ok(CHEER_MS > 0 && CHEER_MS <= 2000, "a short cheer");
 });
 

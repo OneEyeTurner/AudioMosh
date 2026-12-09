@@ -13,7 +13,7 @@
 //!   or a reply to typed words) every [`AUTO_GAP_MS`], one automatic bubble per member every
 //!   [`AUTO_MEMBER_EVERY_MS`], one answer per bubble and never an answer to an answer, and never
 //!   two automatic bubbles on screen at once. Typed words wait [`TYPED_EVERY_MS`] per member.
-//! - Each member's [`Quipper`] decides when its own alien speaks, by its [`Chatter`] level: it
+//! - Each member's [`Quipper`] decides when its own alien speaks, by its [`Temperament`]: it
 //!   draws from a random value it is given, and stays quiet near another alien's quip.
 //!
 //! The module is pure: time is `now_ms`, every random draw comes in as an argument.
@@ -25,8 +25,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ids::{MemberIdx, PeerId};
+use crate::temper::Temperament;
 use crate::wire::{MAX_COUNT, Version, breaks_text, is_ignorable};
 
+#[cfg(test)]
+mod legacy;
 mod lines;
 pub mod scene;
 pub use lines::{QUIPS, REPLIES};
@@ -240,6 +243,32 @@ impl Cue {
         QUIPS[self as usize]
     }
 
+    /// How an alien of `temper` splits its quips about this cue by feeling: each feeling with
+    /// lines here, in `Feeling::ALL` order, and its share of their weight. The shares add up to one.
+    pub fn shares(self, temper: &Temperament) -> Vec<(Feeling, f64)> {
+        let weight = |f: Feeling| -> u64 {
+            let lines = self.lines().iter().filter(|l| l.0 == f).count() as u64;
+            lines * u64::from(temper.weight(f))
+        };
+        let total: u64 = Feeling::ALL.iter().map(|&f| weight(f)).sum();
+        Feeling::ALL
+            .iter()
+            .filter(|&&f| weight(f) > 0)
+            .map(|&f| (f, weight(f) as f64 / total as f64))
+            .collect()
+    }
+
+    /// One of this cue's quips, drawn with `draw` as an alien of `temper` draws when the room has
+    /// shown none of them lately.
+    pub fn sample(self, temper: &Temperament, draw: u32) -> Quip {
+        let feelings: Vec<Feeling> = self.lines().iter().map(|l| l.0).collect();
+        let line = weighted(&feelings, temper, draw);
+        Quip {
+            cue: self,
+            line: u8::try_from(line).unwrap_or(0),
+        }
+    }
+
     /// The cue's name, as serde spells it.
     pub fn name(self) -> &'static str {
         [
@@ -294,15 +323,81 @@ impl Cue {
     }
 }
 
-/// How a canned line says what it says, so a temperament can lean one way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// How a bubble says what it says: a canned line carries the one it was written in, typed words
+/// the one their sender picked, and a reaction none (`Plain`). Its byte is its wire form, and a
+/// byte this build does not know reads as `Plain`, so a newer build's feeling never fails a frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "u8", into = "u8")]
+#[repr(u8)]
 pub enum Feeling {
-    Excited,
-    Chill,
-    Smug,
-    Confused,
-    Wholesome,
-    Weird,
+    #[default]
+    Plain = 0,
+    Excited = 1,
+    Chill = 2,
+    Smug = 3,
+    Confused = 4,
+    Wholesome = 5,
+    Weird = 6,
+}
+
+impl Feeling {
+    pub const ALL: [Feeling; 7] = [
+        Feeling::Plain,
+        Feeling::Excited,
+        Feeling::Chill,
+        Feeling::Smug,
+        Feeling::Confused,
+        Feeling::Wholesome,
+        Feeling::Weird,
+    ];
+
+    /// The name the UI and the CLI use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Feeling::Plain => "plain",
+            Feeling::Excited => "excited",
+            Feeling::Chill => "chill",
+            Feeling::Smug => "smug",
+            Feeling::Confused => "confused",
+            Feeling::Wholesome => "wholesome",
+            Feeling::Weird => "weird",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Feeling> {
+        Feeling::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// Total: a byte no feeling has is `Plain`.
+    pub fn from_byte(b: u8) -> Feeling {
+        Feeling::ALL
+            .into_iter()
+            .find(|f| *f as u8 == b)
+            .unwrap_or(Feeling::Plain)
+    }
+}
+
+impl From<u8> for Feeling {
+    fn from(b: u8) -> Feeling {
+        Feeling::from_byte(b)
+    }
+}
+
+impl From<Feeling> for u8 {
+    fn from(f: Feeling) -> u8 {
+        f as u8
+    }
+}
+
+/// The feeling a bubble shows: typed words take the one their sender picked (`typed`), a quip or
+/// an answer its line's own, and a reaction none.
+pub fn feeling_of(say: &Say, typed: Feeling) -> Feeling {
+    match say {
+        Say::Typed(_) => typed,
+        Say::Quip(q) => q.feeling(),
+        Say::Reply(r) => r.feeling(),
+        Say::React(_) => Feeling::Plain,
+    }
 }
 
 /// What a canned answer suits.
@@ -583,6 +678,25 @@ fn after(last: Option<u64>, every: u64, now_ms: u64) -> bool {
     last.is_none_or(|t| now_ms >= t.saturating_add(every))
 }
 
+/// The index of one of `feelings`, drawn with `draw`, each as likely as its weight says. An item
+/// of weight `w` takes a place in each of the first `w` rounds, and every round lists the items
+/// that still have weight left, in order. So when every item weighs the same, `draw` picks
+/// `draw % feelings.len()`, as an unweighted draw does.
+fn weighted(feelings: &[Feeling], temper: &Temperament, draw: u32) -> usize {
+    let weights: Vec<u32> = feelings.iter().map(|&f| temper.weight(f)).collect();
+    let total: u64 = weights.iter().map(|&w| u64::from(w)).sum();
+    let mut at = u64::from(draw).checked_rem(total).unwrap_or(0);
+    for round in 0..weights.iter().copied().max().unwrap_or(0) {
+        let mut left = (0..weights.len()).filter(|&i| weights[i] > round);
+        let count = left.clone().count() as u64;
+        if at < count {
+            return left.nth(at as usize).unwrap_or(0);
+        }
+        at -= count;
+    }
+    0
+}
+
 /// The host's rules for what the room shows. It numbers the bubbles it lets through. A new host
 /// starts a new floor: bubbles do not outlive the host that showed them.
 #[derive(Debug, Default)]
@@ -692,8 +806,9 @@ impl Floor {
     }
 }
 
-/// How much a member's alien says on its own, a local setting. Off also hides the other aliens'
-/// quips and replies on this member's screen; typed words and reactions always show.
+/// How much a member's alien says on its own, a local setting that a [`Temperament`]'s `chatty`
+/// trait refines (see [`Temperament::from_chatter`]). Off also hides the other aliens' quips and
+/// replies on this member's screen; typed words and reactions always show.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Chatter {
@@ -701,37 +816,6 @@ pub enum Chatter {
     #[default]
     Rare,
     Lively,
-}
-
-impl Chatter {
-    /// The least time between two of this alien's own automatic bubbles.
-    fn own_every_ms(self) -> u64 {
-        match self {
-            Chatter::Off => u64::MAX,
-            Chatter::Rare => 300_000,
-            Chatter::Lively => AUTO_MEMBER_EVERY_MS,
-        }
-    }
-
-    /// The chance, per thousand, that a cue makes this alien speak.
-    fn cue_odds(self, cue: Cue) -> u32 {
-        match (self, cue.starts_song()) {
-            (Chatter::Off, _) => 0,
-            (Chatter::Rare, true) => 300,
-            (Chatter::Rare, false) => 120,
-            (Chatter::Lively, true) => 600,
-            (Chatter::Lively, false) => 300,
-        }
-    }
-
-    /// The chance, per thousand, that this alien answers another's bubble.
-    fn reply_odds(self) -> u32 {
-        match self {
-            Chatter::Off => 0,
-            Chatter::Rare => 200,
-            Chatter::Lively => 450,
-        }
-    }
 }
 
 /// When a member's own alien speaks. The app gives it every cue and every bubble the room shows,
@@ -760,6 +844,15 @@ pub const RECENT_LINES: usize = 64;
 enum Line {
     Quip(Cue, u8),
     Reply(u16),
+}
+
+impl Line {
+    fn feeling(self) -> Feeling {
+        match self {
+            Line::Quip(cue, i) => cue.lines()[usize::from(i)].0,
+            Line::Reply(i) => REPLIES[usize::from(i)].1,
+        }
+    }
 }
 
 impl Quipper {
@@ -791,17 +884,18 @@ impl Quipper {
         }
     }
 
-    /// One of `pool`, drawn with `draw`, that the room has not shown lately. When the room showed
-    /// them all, the one it showed longest ago, unless that is this alien's own last line: an
-    /// alien never says one line twice in a row.
-    fn pick(&self, pool: &[Line], draw: u32) -> Option<Line> {
+    /// One of `pool`, drawn with `draw`, that the room has not shown lately, the temperament's
+    /// feelings likelier. When the room showed them all, the one it showed longest ago, unless
+    /// that is this alien's own last line: an alien never says one line twice in a row.
+    fn pick(&self, pool: &[Line], temper: &Temperament, draw: u32) -> Option<Line> {
         let fresh: Vec<Line> = pool
             .iter()
             .filter(|l| !self.recent.contains(l))
             .copied()
             .collect();
         if !fresh.is_empty() {
-            return Some(fresh[draw as usize % fresh.len()]);
+            let feelings: Vec<Feeling> = fresh.iter().map(|l| l.feeling()).collect();
+            return Some(fresh[weighted(&feelings, temper, draw)]);
         }
         pool.iter()
             .filter(|l| Some(**l) != self.last)
@@ -809,23 +903,23 @@ impl Quipper {
             .copied()
     }
 
-    fn may_speak(&self, level: Chatter, now_ms: u64) -> bool {
-        let own = level.own_every_ms();
-        level != Chatter::Off
+    fn may_speak(&self, temper: &Temperament, now_ms: u64) -> bool {
+        let own = temper.own_every_ms();
+        !temper.silent()
             && after(self.asked_ms, own, now_ms)
             && after(self.mine_ms, own, now_ms)
             && after(self.room_ms, AUTO_GAP_MS, now_ms)
     }
 
     /// Whether this alien says something about `cue` at `now_ms`, and what.
-    pub fn cue(&mut self, level: Chatter, cue: Cue, now_ms: u64, roll: u32) -> Option<Quip> {
-        if !self.may_speak(level, now_ms) || roll % 1000 >= level.cue_odds(cue) {
+    pub fn cue(&mut self, temper: &Temperament, cue: Cue, now_ms: u64, roll: u32) -> Option<Quip> {
+        if !self.may_speak(temper, now_ms) || roll % 1000 >= temper.cue_odds(cue) {
             return None;
         }
         let pool: Vec<Line> = (0..cue.lines().len())
             .map(|i| Line::Quip(cue, i as u8))
             .collect();
-        let Some(Line::Quip(_, line)) = self.pick(&pool, roll / 1000) else {
+        let Some(Line::Quip(_, line)) = self.pick(&pool, temper, roll / 1000) else {
             return None;
         };
         let quip = Quip::new(cue, line)?;
@@ -838,7 +932,7 @@ impl Quipper {
     /// aliens, never a reply, so no chain of answers can start.
     pub fn answer(
         &mut self,
-        level: Chatter,
+        temper: &Temperament,
         me: MemberIdx,
         said: &Said,
         now_ms: u64,
@@ -849,7 +943,7 @@ impl Quipper {
             Say::Quip(q) => Some(q.cue()),
             Say::Reply(_) | Say::React(_) => return None,
         };
-        if said.from == me || roll % 1000 >= level.reply_odds() {
+        if said.from == me || roll % 1000 >= temper.reply_odds() {
             return None;
         }
         // The answer goes once the bubble has gone, after a short pause of its own.
@@ -857,8 +951,8 @@ impl Quipper {
         // A reply to typed words starts an exchange, so it must keep the room's gap. A reply to a
         // quip is part of the quip's exchange.
         let starts = fits.is_none();
-        let free = level != Chatter::Off
-            && after(self.mine_ms, level.own_every_ms(), send_ms)
+        let free = !temper.silent()
+            && after(self.mine_ms, temper.own_every_ms(), send_ms)
             && (!starts || after(self.room_ms, AUTO_GAP_MS, send_ms));
         if !free {
             return None;
@@ -880,7 +974,7 @@ impl Quipper {
         } else {
             made
         };
-        let Some(Line::Reply(line)) = self.pick(&pool, draw / 3) else {
+        let Some(Line::Reply(line)) = self.pick(&pool, temper, draw / 3) else {
             return None;
         };
         let reply = Reply::new(said.id, line)?;
@@ -892,7 +986,13 @@ impl Quipper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temper::Step;
     use proptest::prelude::*;
+
+    /// The temperament a saved [`Chatter`] level means.
+    fn tm(c: Chatter) -> Temperament {
+        Temperament::from_chatter(c)
+    }
 
     const P: PeerId = PeerId([1; 32]);
     const Q: PeerId = PeerId([2; 32]);
@@ -976,6 +1076,61 @@ mod tests {
             assert_eq!(Reaction::named(r.name()), Some(r));
         }
         assert_eq!(Reaction::named("Ufo"), None);
+    }
+
+    #[test]
+    fn a_feeling_is_one_byte_and_an_unknown_one_is_plain() {
+        for (i, f) in Feeling::ALL.into_iter().enumerate() {
+            assert_eq!(f as usize, i, "{f:?}");
+            assert_eq!(postcard::to_stdvec(&f).unwrap(), [i as u8]);
+            assert_eq!(postcard::from_bytes::<Feeling>(&[i as u8]).unwrap(), f);
+            assert_eq!(Feeling::named(f.name()), Some(f));
+        }
+        for b in [7, 8, 128, 255] {
+            assert_eq!(
+                postcard::from_bytes::<Feeling>(&[b]).unwrap(),
+                Feeling::Plain
+            );
+        }
+        let names: Vec<&str> = Feeling::ALL.iter().map(|f| f.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "plain",
+                "excited",
+                "chill",
+                "smug",
+                "confused",
+                "wholesome",
+                "weird"
+            ]
+        );
+        assert_eq!(Feeling::named("Excited"), None);
+        assert_eq!(Feeling::default(), Feeling::Plain);
+    }
+
+    #[test]
+    fn no_canned_line_is_plain() {
+        for cue in Cue::ALL {
+            assert!(cue.lines().iter().all(|l| l.0 != Feeling::Plain), "{cue:?}");
+        }
+        assert!(REPLIES.iter().all(|r| r.1 != Feeling::Plain));
+    }
+
+    #[test]
+    fn a_bubble_shows_its_senders_feeling_or_its_lines_own() {
+        let quip = Quip::new(Cue::SongChange, 0).unwrap();
+        let reply = Reply::new(3, 0).unwrap();
+        for typed in Feeling::ALL {
+            assert_eq!(feeling_of(&words("hi"), typed), typed);
+            // What the sender claimed for a line or a reaction counts for nothing.
+            assert_eq!(feeling_of(&Say::Quip(quip), typed), quip.feeling());
+            assert_eq!(feeling_of(&Say::Reply(reply), typed), reply.feeling());
+            assert_eq!(
+                feeling_of(&Say::React(Reaction::Alien), typed),
+                Feeling::Plain
+            );
+        }
     }
 
     #[test]
@@ -1152,16 +1307,19 @@ mod tests {
         let mut q = Quipper::new();
         let me = MemberIdx(1);
         for roll in [0, 1, 999, 123_456_789] {
-            assert_eq!(q.cue(Chatter::Off, Cue::SongChange, 1_000_000, roll), None);
+            assert_eq!(
+                q.cue(&tm(Chatter::Off), Cue::SongChange, 1_000_000, roll),
+                None
+            );
         }
         let theirs = Said {
             id: 4,
             from: MemberIdx(2),
             say: quip(),
         };
-        assert_eq!(q.answer(Chatter::Off, me, &theirs, 0, 0), None);
+        assert_eq!(q.answer(&tm(Chatter::Off), me, &theirs, 0, 0), None);
         // Lively with a roll of 0 always answers a quip, never a reply or a reaction or itself.
-        assert!(q.answer(Chatter::Lively, me, &theirs, 0, 0).is_some());
+        assert!(q.answer(&tm(Chatter::Lively), me, &theirs, 0, 0).is_some());
         let mut q = Quipper::new();
         for say in [reply(4), Say::React(Reaction::Ufo)] {
             let s = Said {
@@ -1169,14 +1327,14 @@ mod tests {
                 from: MemberIdx(2),
                 say,
             };
-            assert_eq!(q.answer(Chatter::Lively, me, &s, 0, 0), None);
+            assert_eq!(q.answer(&tm(Chatter::Lively), me, &s, 0, 0), None);
         }
         let mine = Said {
             id: 6,
             from: me,
             say: quip(),
         };
-        assert_eq!(q.answer(Chatter::Lively, me, &mine, 0, 0), None);
+        assert_eq!(q.answer(&tm(Chatter::Lively), me, &mine, 0, 0), None);
     }
 
     #[test]
@@ -1195,7 +1353,8 @@ mod tests {
             let (mut made, mut any) = (0, 0);
             for roll in (0..2_000_000_000u32).step_by(7_919_993) {
                 let mut q = Quipper::new();
-                if let Some((at, r)) = q.answer(Chatter::Lively, MemberIdx(1), &said, 0, roll) {
+                if let Some((at, r)) = q.answer(&tm(Chatter::Lively), MemberIdx(1), &said, 0, roll)
+                {
                     assert!(
                         (BUBBLE_MS..=BUBBLE_MS + REPLY_WINDOW_MS).contains(&at),
                         "{at}"
@@ -1229,7 +1388,7 @@ mod tests {
         for line in 1..n {
             hear(them, line, u64::from(line));
         }
-        let quip = q.cue(Chatter::Lively, cue, 400_000, 0).unwrap();
+        let quip = q.cue(&tm(Chatter::Lively), cue, 400_000, 0).unwrap();
         assert_eq!(Line::Quip(cue, 1), Line::Quip(quip.cue(), quip.line));
     }
 
@@ -1242,11 +1401,17 @@ mod tests {
             say: quip(),
         };
         q.heard(MemberIdx(1), &other, 0);
-        assert_eq!(q.cue(Chatter::Lively, Cue::Loud, AUTO_GAP_MS - 1, 0), None);
-        assert!(q.cue(Chatter::Lively, Cue::Loud, AUTO_GAP_MS, 0).is_some());
+        assert_eq!(
+            q.cue(&tm(Chatter::Lively), Cue::Loud, AUTO_GAP_MS - 1, 0),
+            None
+        );
+        assert!(
+            q.cue(&tm(Chatter::Lively), Cue::Loud, AUTO_GAP_MS, 0)
+                .is_some()
+        );
         assert_eq!(
             q.cue(
-                Chatter::Lively,
+                &tm(Chatter::Lively),
                 Cue::Loud,
                 AUTO_GAP_MS + AUTO_MEMBER_EVERY_MS - 1,
                 0
@@ -1255,7 +1420,7 @@ mod tests {
         );
         assert!(
             q.cue(
-                Chatter::Lively,
+                &tm(Chatter::Lively),
                 Cue::Loud,
                 AUTO_GAP_MS + AUTO_MEMBER_EVERY_MS,
                 0
@@ -1264,18 +1429,18 @@ mod tests {
         );
         // Rare waits longer, and a roll over the odds says nothing.
         let mut q = Quipper::new();
-        assert!(q.cue(Chatter::Rare, Cue::SongChange, 0, 0).is_some());
+        assert!(q.cue(&tm(Chatter::Rare), Cue::SongChange, 0, 0).is_some());
         assert_eq!(
-            q.cue(Chatter::Rare, Cue::SongChange, AUTO_MEMBER_EVERY_MS, 0),
+            q.cue(&tm(Chatter::Rare), Cue::SongChange, AUTO_MEMBER_EVERY_MS, 0),
             None
         );
         assert_eq!(
-            Quipper::new().cue(Chatter::Rare, Cue::SongChange, 0, 300),
+            Quipper::new().cue(&tm(Chatter::Rare), Cue::SongChange, 0, 300),
             None
         );
         assert!(
             Quipper::new()
-                .cue(Chatter::Rare, Cue::SongChange, 0, 299)
+                .cue(&tm(Chatter::Rare), Cue::SongChange, 0, 299)
                 .is_some()
         );
     }
@@ -1286,24 +1451,24 @@ mod tests {
         let (mut qa, mut qb) = (Quipper::new(), Quipper::new());
         let mut f = Floor::new();
         // A new song: both aliens quip at once, and the host shows the first to arrive.
-        let wa = qa.cue(Chatter::Rare, Cue::SongChange, 0, 0).unwrap();
-        let wb = qb.cue(Chatter::Rare, Cue::SongChange, 0, 0).unwrap();
+        let wa = qa.cue(&tm(Chatter::Rare), Cue::SongChange, 0, 0).unwrap();
+        let wb = qb.cue(&tm(Chatter::Rare), Cue::SongChange, 0, 0).unwrap();
         let shown = f.offer(a, P, Say::Quip(wa), 0).unwrap();
         assert_eq!(f.offer(b, Q, Say::Quip(wb), 5), Err(Hush::RoomBusy));
         qa.heard(a, &shown, 20);
         qb.heard(b, &shown, 20);
         // The winner does not answer itself, and the loser answers once the quip has gone.
-        assert_eq!(qa.answer(Chatter::Rare, a, &shown, 20, 0), None);
-        let (at, reply) = qb.answer(Chatter::Rare, b, &shown, 20, 0).unwrap();
+        assert_eq!(qa.answer(&tm(Chatter::Rare), a, &shown, 20, 0), None);
+        let (at, reply) = qb.answer(&tm(Chatter::Rare), b, &shown, 20, 0).unwrap();
         let answer = f.offer(b, Q, Say::Reply(reply), at).unwrap();
         qa.heard(a, &answer, at);
         qb.heard(b, &answer, at);
         // Then each keeps quiet for its own gap from when the room showed what it said.
         let (a_free, b_free) = (20 + AUTO_MEMBER_EVERY_MS, at + AUTO_MEMBER_EVERY_MS);
-        assert_eq!(qa.cue(Chatter::Lively, Cue::Loud, a_free - 1, 0), None);
-        assert_eq!(qb.cue(Chatter::Lively, Cue::Loud, b_free - 1, 0), None);
-        assert!(qa.cue(Chatter::Lively, Cue::Loud, a_free, 0).is_some());
-        assert!(qb.cue(Chatter::Lively, Cue::Loud, b_free, 0).is_some());
+        assert_eq!(qa.cue(&tm(Chatter::Lively), Cue::Loud, a_free - 1, 0), None);
+        assert_eq!(qb.cue(&tm(Chatter::Lively), Cue::Loud, b_free - 1, 0), None);
+        assert!(qa.cue(&tm(Chatter::Lively), Cue::Loud, a_free, 0).is_some());
+        assert!(qb.cue(&tm(Chatter::Lively), Cue::Loud, b_free, 0).is_some());
     }
 
     #[derive(Debug, Clone)]
@@ -1419,7 +1584,7 @@ mod tests {
                         (them, Say::Quip(Quip::new(cue, line).unwrap()), Vec::new())
                     }
                     1 => {
-                        let quip = q.cue(Chatter::Lively, cue, now, roll).expect("speaks");
+                        let quip = q.cue(&tm(Chatter::Lively), cue, now, roll).expect("speaks");
                         let pool = (0..cue.lines().len()).map(|i| Line::Quip(cue, i as u8)).collect();
                         (me, Say::Quip(quip), pool)
                     }
@@ -1427,7 +1592,7 @@ mod tests {
                         let asked = Said { id, from: them, say: words("hey") };
                         id += 1;
                         q.heard(me, &asked, now);
-                        let (at, reply) = q.answer(Chatter::Lively, me, &asked, now, roll).expect("answers");
+                        let (at, reply) = q.answer(&tm(Chatter::Lively), me, &asked, now, roll).expect("answers");
                         now = at;
                         let fit = REPLIES[usize::from(reply.line)].0;
                         let pool = (0..REPLIES.len())
@@ -1462,7 +1627,7 @@ mod tests {
             lively in any::<bool>(),
             members in 2u8..6,
         ) {
-            let level = if lively { Chatter::Lively } else { Chatter::Rare };
+            let level = tm(if lively { Chatter::Lively } else { Chatter::Rare });
             let mut f = Floor::new();
             let mut qs: Vec<Quipper> = (0..members).map(|_| Quipper::new()).collect();
             let mut now = 0u64;
@@ -1483,19 +1648,148 @@ mod tests {
                 }
                 now = until;
                 let who = MemberIdx((k % usize::from(members)) as u8);
-                let Some(quip) = qs[usize::from(who.0)].cue(level, Cue::ALL[cue], now, roll) else { continue };
+                let Some(quip) = qs[usize::from(who.0)].cue(&level, Cue::ALL[cue], now, roll) else { continue };
                 let said = f.offer(who, PeerId([who.0; 32]), Say::Quip(quip), now);
                 prop_assert!(said.is_ok(), "a quip the quipper chose was refused: {:?}", said);
                 let said = said.unwrap();
                 for (i, q) in qs.iter_mut().enumerate() {
                     let me = MemberIdx(i as u8);
                     q.heard(me, &said, now);
-                    if let Some((at, r)) = q.answer(level, me, &said, now, roll.rotate_left(i as u32 * 7)) {
+                    if let Some((at, r)) = q.answer(&level, me, &said, now, roll.rotate_left(i as u32 * 7)) {
                         pending.push((at, me, r));
                     }
                 }
             }
             prop_assert!(refused.iter().all(|h| matches!(h, Hush::Answered | Hush::NotAnswerable)), "{:?}", refused);
+        }
+
+        /// For any run of cues, bubbles and draws, an alien whose temperament is a saved
+        /// `Chatter` level decides exactly as #159's alien did at that level: the same cues
+        /// spoken, the same lines, the same answers at the same times.
+        #[test]
+        fn a_chatter_level_decides_as_it_did_before_temperaments(
+            level in prop_oneof![Just(Chatter::Off), Just(Chatter::Rare), Just(Chatter::Lively)],
+            run in proptest::collection::vec(
+                (0usize..Cue::COUNT, 0u64..200_000, any::<u32>(), 0u8..4, any::<bool>()),
+                1..300,
+            ),
+        ) {
+            let temper = Temperament::from_chatter(level);
+            let me = MemberIdx(1);
+            let (mut now, mut id) = (0u64, 0u64);
+            let (mut new, mut old) = (Quipper::new(), legacy::Legacy::default());
+            for (cue, dt, roll, from, typed) in run {
+                now += dt;
+                let cue = Cue::ALL[cue];
+                let (a, b) = (new.cue(&temper, cue, now, roll), old.cue(level, cue, now, roll));
+                prop_assert_eq!(a, b, "{:?} at {}", cue, now);
+                // The room shows what this alien said, or another's bubble.
+                id += 1;
+                let said = match a {
+                    Some(quip) => Said { id, from: me, say: Say::Quip(quip) },
+                    None if typed => Said { id, from: MemberIdx(from + 2), say: words("hi") },
+                    None => Said { id, from: MemberIdx(from + 2), say: Say::Quip(Quip::new(cue, 0).unwrap()) },
+                };
+                new.heard(me, &said, now);
+                old.heard(me, &said, now);
+                let r = roll.rotate_left(11);
+                let (a, b) = (new.answer(&temper, me, &said, now, r), old.answer(level, me, &said, now, r));
+                prop_assert_eq!(a, b, "answer to {:?} at {}", said, now);
+                if let Some((at, reply)) = a {
+                    let said = Said { id: id + 1_000_000, from: me, say: Say::Reply(reply) };
+                    new.heard(me, &said, at);
+                    old.heard(me, &said, at);
+                }
+            }
+        }
+
+        /// With every trait in the middle, the draw picks the line an unweighted draw would.
+        #[test]
+        fn a_neutral_temperament_draws_the_line_an_unweighted_draw_would(
+            cue in 0usize..Cue::COUNT,
+            shown in proptest::collection::vec(0u8..60, 0..40),
+            draw in any::<u32>(),
+        ) {
+            let cue = Cue::ALL[cue];
+            let mut q = Quipper::new();
+            for (i, line) in shown.into_iter().enumerate() {
+                let Some(quip) = Quip::new(cue, line) else { continue };
+                q.heard(MemberIdx(0), &Said { id: i as u64, from: MemberIdx(0), say: Say::Quip(quip) }, i as u64);
+            }
+            let pool: Vec<Line> = (0..cue.lines().len()).map(|i| Line::Quip(cue, i as u8)).collect();
+            let fresh: Vec<Line> = pool.iter().filter(|l| !q.recent.contains(l)).copied().collect();
+            prop_assume!(!fresh.is_empty());
+            prop_assert_eq!(
+                q.pick(&pool, &Temperament::default(), draw),
+                Some(fresh[draw as usize % fresh.len()])
+            );
+        }
+
+        /// A leaning temperament draws every line it may, and a line whose feeling it leans
+        /// toward more often than one it leans away from.
+        #[test]
+        fn a_leaning_temperament_still_draws_every_fresh_line_and_favors_its_feeling(excitable in 0u8..5) {
+            let temper = Temperament { excitable: Step::new(excitable).unwrap(), ..Temperament::default() };
+            let pool: Vec<Line> = Cue::SongChange.lines().iter().enumerate().map(|(i, _)| Line::Quip(Cue::SongChange, i as u8)).collect();
+            let q = Quipper::new();
+            let mut counts = vec![0u32; pool.len()];
+            let total: u32 = pool.iter().map(|l| temper.weight(l.feeling())).sum();
+            for draw in 0..total {
+                let drawn = q.pick(&pool, &temper, draw);
+                counts[pool.iter().position(|l| Some(*l) == drawn).unwrap()] += 1;
+            }
+            // Over one full turn of the draw, each line comes up exactly as often as it weighs.
+            for (l, n) in pool.iter().zip(&counts) {
+                prop_assert_eq!(*n, temper.weight(l.feeling()), "{:?}", l);
+            }
+        }
+    }
+
+    /// The sheet's bar and Try it show what an alien says about a new song: the shares follow
+    /// the weights, and one full turn of the draw brings each feeling up as often as its share.
+    #[test]
+    fn a_cue_splits_its_quips_by_feeling_as_the_temperament_weighs_them() {
+        let even = Temperament::default();
+        let lines = Cue::SongChange.lines();
+        let shares = Cue::SongChange.shares(&even);
+        assert!((shares.iter().map(|s| s.1).sum::<f64>() - 1.0).abs() < 1e-9);
+        for &(f, share) in &shares {
+            let n = lines.iter().filter(|l| l.0 == f).count();
+            assert!(
+                (share - n as f64 / lines.len() as f64).abs() < 1e-9,
+                "{f:?}"
+            );
+        }
+        let excited = |t: &Temperament| {
+            Cue::SongChange
+                .shares(t)
+                .into_iter()
+                .find(|s| s.0 == Feeling::Excited)
+                .map_or(0.0, |s| s.1)
+        };
+        let hyper = Temperament {
+            excitable: Step::MAX,
+            sass: Step::MIN,
+            ..even
+        };
+        let mellow = Temperament {
+            excitable: Step::MIN,
+            ..even
+        };
+        assert!(excited(&hyper) > excited(&even) && excited(&even) > excited(&mellow));
+
+        let total: u32 = lines.iter().map(|l| hyper.weight(l.0)).sum();
+        let mut drawn = [0u32; Feeling::ALL.len()];
+        for draw in 0..total {
+            let quip = Cue::SongChange.sample(&hyper, draw);
+            assert_eq!(quip.cue(), Cue::SongChange);
+            drawn[quip.feeling() as usize] += 1;
+        }
+        for (f, share) in Cue::SongChange.shares(&hyper) {
+            assert!(
+                (f64::from(drawn[f as usize]) / f64::from(total) - share).abs() < 1e-9,
+                "{f:?}"
+            );
         }
     }
 }

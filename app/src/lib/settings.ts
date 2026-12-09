@@ -5,6 +5,7 @@
 import type { Intent, ModeKind } from "./api";
 import type { Avatar } from "./avatar";
 import type { BarStyle } from "./bars";
+import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type Accent = "violet" | "blue" | "teal" | "rose";
@@ -53,6 +54,10 @@ export interface Settings {
   libraryCapGb: number | null;
   /** Rare by default. */
   chatter: Chatter;
+  /** How your alien behaves: five steps, 0 to 4. The middle step of each is what the app did before temperaments. The backend writes `chatter` from `temperament.chatty`. */
+  temperament: Temperament;
+  /** The finish and color around your bubbles. None, in your alien's color, by default. */
+  bubbleTint: Tint;
   /** Show typed words, quips and answers in bubbles. Reactions show either way. On by default. */
   bubbles: boolean;
   /** Let everyone in the room press Next, Previous and Play/Pause on the players I share while
@@ -87,6 +92,8 @@ export const DEFAULT_SETTINGS: Settings = {
   keepDownloads: false,
   libraryCapGb: null,
   chatter: "rare",
+  temperament: DEFAULT_TEMPERAMENT,
+  bubbleTint: DEFAULT_TINT,
   bubbles: true,
   roomControl: false,
   discordShareReminder: true,

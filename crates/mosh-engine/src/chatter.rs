@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use chrono::Timelike;
 use mosh_core::chatter::scene::Scene;
-use mosh_core::chatter::{Chatter, Quipper, Reply, Said, Say};
+use mosh_core::chatter::{Feeling, Quipper, Reply, Say};
+use mosh_core::temper::Temperament;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
-use crate::Room;
+use crate::{Bubble, Room};
 
 /// How often the alien looks at the room with nothing changed, for what time passing gives to say:
 /// a welcome that waited, a long song, a lull.
@@ -22,14 +23,15 @@ fn local_hour() -> u8 {
     chrono::Local::now().hour() as u8
 }
 
-/// Runs member `room`'s alien until the room closes. `level` is read at each choice, so a
+/// Runs member `room`'s alien until the room closes. `temper` is read at each choice, so a
 /// changed setting counts at once. `roll` draws a fresh random value for each choice. `show`
-/// gets every bubble the room shows, this alien's own included, in order.
+/// gets every bubble the room shows, this alien's own included, in order, with the feeling the
+/// room shows it in.
 pub async fn run(
     room: &Room,
-    mut level: impl FnMut() -> Chatter,
+    temper: impl Fn() -> Temperament,
     mut roll: impl FnMut() -> u32,
-    mut show: impl FnMut(&Said),
+    mut show: impl FnMut(&Bubble),
 ) {
     let start = Instant::now();
     let now = || start.elapsed().as_millis() as u64;
@@ -52,20 +54,21 @@ pub async fn run(
         });
         let looked = tokio::select! {
             got = bubbles.recv() => {
-                let said = match got {
-                    Ok(said) => said,
+                let bubble = match got {
+                    Ok(bubble) => bubble,
                     // A screen that fell behind skips what it missed.
                     Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => return,
                 };
                 let (t, me) = (now(), room.me());
-                quipper.heard(me, &said, t);
+                let said = &bubble.said;
+                quipper.heard(me, said, t);
                 scene.heard(t);
-                show(&said);
+                show(&bubble);
                 match &said.say {
                     // A new bubble ends the one a waiting answer was for, so the answer goes too.
                     Say::Typed(_) | Say::Quip(_) => {
-                        waiting = quipper.answer(level(), me, &said, t, roll());
+                        waiting = quipper.answer(&temper(), me, said, t, roll());
                     }
                     // Another alien answered it first, and the host keeps one answer a bubble.
                     Say::Reply(r) if waiting.is_some_and(|(_, w)| w.to() == r.to()) => {
@@ -89,7 +92,7 @@ pub async fn run(
             }
             () = tokio::time::sleep_until(due), if waiting.is_some() => {
                 if let Some((_, reply)) = waiting.take() {
-                    room.say(Say::Reply(reply));
+                    room.say(Say::Reply(reply), Feeling::Plain);
                 }
                 false
             }
@@ -104,9 +107,9 @@ pub async fn run(
                 local_hour(),
             );
             if let Some(cue) = cue
-                && let Some(quip) = quipper.cue(level(), cue, now(), roll())
+                && let Some(quip) = quipper.cue(&temper(), cue, now(), roll())
             {
-                room.say(Say::Quip(quip));
+                room.say(Say::Quip(quip), Feeling::Plain);
             }
         }
     }

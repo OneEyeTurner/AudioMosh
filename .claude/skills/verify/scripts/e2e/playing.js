@@ -145,8 +145,9 @@
     await report("SONG2 " + (await song()));
     // Second Wind is not a favorite, so its heart is empty.
     await report("HEART2 state=" + q("stage-favorite")?.dataset.state);
-    // The new song cleared both flags. mosh join loves this one too, so its alien dances again.
-    for (let i = 0; i < 100 && !(mood(0) === "idle" && loving(mood(1))); i++) await sleep(100);
+    // The new song cleared both flags. mosh join loves this one too, so its alien dances again,
+    // and the app's alien, won over by the only other member at the middle Easy to win, bobs.
+    for (let i = 0; i < 100 && !(mood(0) === "bob" && loving(mood(1))); i++) await sleep(100);
     await report(`FANS2 me=${mood(0)} guest=${mood(1)}`);
     await report("THEME2 " + (await theme(t1.accent)).line);
     // verify.sh screenshots the second song and pauses mpv: the song stays, marked paused.

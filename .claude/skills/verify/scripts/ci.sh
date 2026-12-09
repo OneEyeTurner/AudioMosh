@@ -112,6 +112,7 @@ JOURNEYS=(
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
   "M 330 m-heard.wav - the app hands the room to a mosh peer from its host menu and stays in it as a guest, and the 330 Hz it hears after the hand-over is the peer's tone"
+  "O 0 - o-feeling the app's temperament from Settings and the status bar, a guest's words in a feeling, the bubble tint, reduced motion, and a 0.4.0 guest that sees plain words"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -169,7 +170,7 @@ SHOTS=(
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
   "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
   "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"
-  "I i-settings Settings, Profile: how often your alien talks on its own, and Show speech bubbles"
+  "I i-settings the temperament sheet over Settings, Profile: Chatty at Lively, how often your alien talks on its own"
   "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
   "I i-words words typed in the say box, over the app's alien"
   "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
@@ -186,6 +187,12 @@ SHOTS=(
   "M m-menu the guest's host menu: Make host now alone, since the guest is the next host already"
   "M m-confirm Make host now's confirm: what the guest gets, what stops, and that the app stays in the room"
   "M m-after the app as a guest after the hand-over: the guest is the host, no Copy invite link, the mode buttons disabled, and the toast says so"
+  "O o-settings Settings, Profile: your alien's temperament, with Tweak temperament"
+  "O o-sheet the temperament sheet over Settings after the Hype preset"
+  "O o-tint the sheet's bubble tint: Glow in pink, with a specimen bubble for each feeling"
+  "O o-everyone the sheet's Everyone tab: each member's title and five traits"
+  "O o-mine the app's words, excited as the say box guessed, inside its pink glow"
+  "O o-still with reduced motion, a confused bubble holds its still look"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -218,6 +225,7 @@ gallery() {
     case $j in
       i) add "$room.png" "room as the first song change brings a quip" ;;
       j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
+      o) add "$room.png" "a guest's words in the feeling it picked: bo's confused bubble" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
     for f in "${SHOTS[@]}"; do

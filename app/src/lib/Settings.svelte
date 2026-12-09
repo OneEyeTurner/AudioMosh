@@ -207,7 +207,7 @@
     </div>
   </div>
 
-  <Toasts />
+  {#if !store.temperOpen}<Toasts />{/if}
 </dialog>
 
 <style>

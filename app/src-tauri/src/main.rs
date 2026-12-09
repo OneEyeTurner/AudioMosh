@@ -109,6 +109,7 @@ macro_rules! handler {
             links::open_page,
             chatter::say,
             chatter::react,
+            chatter::temper_preview,
             $($extra),*
         ]
     };
