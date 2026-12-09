@@ -40,6 +40,42 @@
     let queue = await queueNow();
     for (let i = 0; i < 100 && !queue.some((e) => e.owner === 1); i++) { await sleep(100); queue = await queueNow(); }
     await report("ORDER " + queue.map((e) => e.owner).join(","));
+    {
+      const [head, next, guest, last] = queue;
+      const ownersNow = async () => (await queueNow()).map((e) => e.owner).join(",");
+      const idsNow = async () => (await queueNow()).map((e) => e.id).join(",");
+      const want = (ids) => ids.map((e) => e.id).join(",");
+      const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      await openIn("queue-toggle", "queue-panel");
+      const headGrip = !!q("queue-grip-" + head.id);
+      const grip = await wait("queue-grip-" + guest.id);
+      grip.focus();
+      key(grip, " ");
+      await sleep(150);
+      const pressed = grip.getAttribute("aria-pressed");
+      key(grip, "ArrowUp");
+      await sleep(150);
+      const said = q("queue-said")?.textContent.trim();
+      key(grip, " ");
+      for (let i = 0; i < 50 && (await ownersNow()) !== "0,1,0,0"; i++) await sleep(100);
+      await report("MOVE head_grip=" + headGrip + " pressed=" + pressed + " said=" + said + " order=" + (await ownersNow()) +
+        " ids=" + ((await idsNow()) === want([head, guest, next, last])));
+      await invoke("room_intent", { intent: { kind: "moveQueued", id: head.id, to: last.id } });
+      const refusal = () => [...document.querySelectorAll('[data-testid="toast"]')].find((x) => x.textContent.includes("stays where it is"));
+      for (let i = 0; i < 50 && !refusal(); i++) await sleep(100);
+      await report("MOVE_REFUSED toast=" + refusal()?.querySelector(".text")?.textContent.trim() + " order=" + (await ownersNow()));
+      await report("MOVE_SHOWN");
+      await holdForShot("c-move");
+      const again = q("queue-grip-" + guest.id);
+      again.focus();
+      key(again, " ");
+      await sleep(150);
+      key(again, "ArrowDown");
+      await sleep(150);
+      key(again, " ");
+      for (let i = 0; i < 50 && (await idsNow()) !== want(queue); i++) await sleep(100);
+      await report("MOVE_BACK order=" + (await ownersNow()) + " ids=" + ((await idsNow()) === want(queue)));
+    }
     // The host may remove anyone's entry.
     const theirs = queue.find((e) => e.owner === 1);
     const removeTheirs = theirs && (await openIn("queue-toggle", "queue-remove-" + theirs.id));

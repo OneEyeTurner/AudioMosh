@@ -530,8 +530,9 @@ PY
   wait_for 60 has_file "$SECRET/c.ticket"; check "C app hosted (ticket issued)" $?
   [ -s "$SECRET/c.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/c-join.wav" "$SECRET/c.ticket" /dev/null "$OUT/c-join.err" \
-    join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 12
+    join - --name guest --identity "$SECRET/c-guest.key" --listen stage --queue "$track" --relays disabled --duration 20
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" MOVE_SHOWN && shot c-move
   wait_for 60 has_line "$log" LINE_SHOWN && shot c-progress && crop_card c-progress "$log" LINE_SHOWN
   wait_for 60 has_line "$log" LASER_ARM && rec_window c-laser
   if wait_for 30 has_line "$log" LASER_SHOWN; then
@@ -571,6 +572,12 @@ PY
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "C app sent packets" $? "$(grep '^E2E STATS' "$log")"
   grep -q '^E2E UI stage=playing queue-share=hidden' "$log"; check "C stage playing, queue source not under Your audio" $? "$(grep '^E2E UI' "$log")"
   grep -q '^E2E ORDER 0,0,1,0$' "$log"; check "C the guest's track lands behind the host's next one" $? "$(grep '^E2E ORDER' "$log")"
+  grep -q '^E2E MOVE head_grip=false pressed=true said=c-track, position 2 of 4\. order=0,1,0,0 ids=true$' "$log"
+  check "C the queue dropdown gives the head no grip, and the host's keyboard move puts the guest's entry on its own next entry's place: 0,1,0,0" $? "$(grep '^E2E MOVE ' "$log")"
+  grep -q '^E2E MOVE_REFUSED toast=The song that plays stays where it is\. order=0,1,0,0$' "$log"
+  check "C a move of the song that plays is refused in words and changes nothing" $? "$(grep '^E2E MOVE_REFUSED' "$log")"
+  grep -q '^E2E MOVE_BACK order=0,0,1,0 ids=true$' "$log"
+  check "C the guest's entry goes back to where it was" $? "$(grep '^E2E MOVE_BACK' "$log")"
   grep -q '^E2E HOST_REMOVED button=true gone=true$' "$log"; check "C the host removes the guest's entry" $? "$(grep '^E2E HOST_REMOVED' "$log")"
   grep -q '^E2E LOOP pressed=true head=loop$' "$log"; check "C Loop on the stage bar loops the track on stage" $? "$(grep '^E2E LOOP' "$log")"
   grep -q '^E2E AGAIN chip=×3 fewer=true$' "$log"; check "C Play again sets a queued entry to play 3 times" $? "$(grep '^E2E AGAIN' "$log")"
@@ -935,12 +942,15 @@ run_personal_queue() {
   local log=$OUT/h-app.log; : >"$log"
   python3 -I "$HERE/stages.py" fixture "$OUT"; check "H two test tracks, 440 and 660 Hz" $?
   local js; js=$(cat "$E2E/lib.js" "$E2E/spotlight.js")
-  printf '%s' "$js" >"$OUT/h-script.js"
+  js=${js//__ONE__/$OUT/h-one.wav}
+  printf '%s' "${js//__TWO__/$OUT/h-two.wav}" >"$OUT/h-script.js"
   rec_start h
   launch_app "wav:$OUT/h-app.wav" "$OUT/h-script.js" "$SECRET/h-app.key" "$OUT/h-app.fifo" "$OUT/h-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/h.ticket"; check "H app hosted (ticket issued)" $?
   [ -s "$SECRET/h.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  wait_for 60 has_line "$log" LIFTED && shot h-move
+  wait_for 60 has_line "$log" MOVED
   launch_mosh "wav:$OUT/h-join.wav" "$SECRET/h.ticket" /dev/null "$OUT/h-join.err" \
     join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 23 \
     --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav"
@@ -956,6 +966,16 @@ run_personal_queue() {
   check "H app exit 0" "$rc" "exit $rc"
   app_errors_to_job_log "$rc" "$OUT/h-app.err"
   check "H mosh join exit 0" "$prc" "exit $prc"
+  grep -q '^E2E QUEUED failed=0 room=a,b,c grips=3$' "$log"
+  check "H three of the app's own songs queue, and each shows a grip in its fold" $? "$(grep '^E2E QUEUED' "$log")"
+  grep -q '^E2E LIFTED pressed=true shown=c,a,b room=a,b,c focus=true label=Move <title> help=Space picks it up, the arrow keys move it, Space puts it down, Escape puts it back said=h-one, position 1 of 3\.$' "$log"
+  check "H Space picks the third song up and two ArrowUp move it to the top of the fold: the grip is pressed, named for the song and described by the keys, the preview shows it first and the room has not changed" $? "$(grep '^E2E LIFTED' "$log")"
+  grep -q '^E2E KEYS room=c,a,b shown=c,a,b pressed=false focus=true said=h-one moved to position 1 of 3\.$' "$log"
+  check "H Space puts it down: the room's queue now runs c, a, b, the grip is released and keeps the focus" $? "$(grep '^E2E KEYS' "$log")"
+  grep -q '^E2E DRAG pressed=true over=c,b,a room=c,b,a shown=c,b,a pressed_after=false$' "$log"
+  check "H a pointer drag of b onto a's row previews c, b, a, and on release the room's queue runs c, b, a" $? "$(grep '^E2E DRAG' "$log")"
+  grep -q '^E2E MOVED left=0 focus1=fold-remove-b focus2=stage-0-255$' "$log"
+  check "H the removals leave the queue empty, the focus goes to the next song's Remove, and once the fold closes it stays on the row's play button, not the page" $? "$(grep '^E2E MOVED' "$log")"
   grep -q "^E2E PICK label=Put guest's queue on stage disabled=false$" "$log"
   check "H the guest's queue row has a stage button named for the guest" $? "$(grep '^E2E PICK' "$log")"
   grep -q "^E2E TURN stage=1:255 state=playing card=h-one on=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
