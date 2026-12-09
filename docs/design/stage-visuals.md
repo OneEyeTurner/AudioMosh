@@ -61,7 +61,21 @@ The look is saved as two fields, so that 0.4.0 still reads the file (see Persist
 ## Cost
 
 - **Engine:** the beat rule adds about 0.05 to 0.1 µs to the analyzer's 4.8 to 4.9 µs per 10 ms block with sound, and nothing in silence. Measured in a release build on a 2.3 GHz Xeon, three runs each (`cargo test -p mosh-audio --release --lib levels::tests::cost -- --ignored --nocapture`).
-- **Page:** journey G plays each visual in the real app on Linux. It reports the JavaScript time of each animation frame (mean and 95th percentile), the frames per second, and the CPU of the app's process tree against the Bars.
+- **Page:** journey G plays each visual in the real app on Linux, against the generated beat, and times the JavaScript of each animation frame. Three runs in a cloud container (4 cores of a 2.3 GHz Xeon, Xvfb, software rendering, light theme) gave these. Every visual drew 61 to 62 frames a second.
+
+| Look | JavaScript per frame, mean | CPU of the app, % of one core |
+|---|---|---|
+| Bars (the baseline) | none, no canvas | 63, 80, 67 |
+| Halo + Ribbons | 1.7 to 2.1 ms | 101, 93, 119 |
+| Ribbons | 0.7 to 1.0 ms | 67, 72, 85 |
+| Halo | 1.0 to 1.3 ms | 73, 99, 92 |
+| Moons | 1.0 to 1.2 ms | 84, 92, 106 |
+| Sparks | 0.4 to 0.6 ms | 77, 86, 86 |
+| Aurora | 1.7 to 1.8 ms | 74, 84, 94 |
+| River | 0.5 ms | 73, 78, 86 |
+| Any look, reduced motion | none, one still frame | 9, 12 |
+
+The JavaScript is the painters' own work: at most 2.1 ms of a 16.7 ms frame. Most of the CPU is WebKitGTK drawing and compositing the canvases in software at 60 frames a second. A desktop with a GPU should take most of that off the CPU; no run here measured one. That reading moved by up to 26 points between runs for the same look, so journey G gates the frame time (at most 8 ms) and reports the CPU. Halo + Ribbons, the default, costs the most: 13 to 51 points of a core over the Bars in the same run, 34 on average.
 
 ## Alternatives not taken
 
