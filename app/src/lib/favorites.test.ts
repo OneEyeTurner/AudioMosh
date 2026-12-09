@@ -12,6 +12,7 @@ import {
   isRowAct,
   libraryEntryFor,
   loveKey,
+  lovedSong,
   mainAction,
   marks,
   matchesQuery,
@@ -227,4 +228,16 @@ test("a row is revealed with the least scroll", () => {
   assert.equal(revealRow(5, 0, 560, 56), 0, "already in view");
   assert.equal(revealRow(12, 0, 560, 56), 13 * 56 - 560);
   assert.equal(revealRow(2, 560, 560, 56), 112);
+});
+
+test("the loved song is the first seat's song that is a favorite, else none", () => {
+  const a = { title: "Night Drive", artist: "MOSH Test", link: null, entry: null };
+  const b = { title: "Other", artist: "Band", link: null, entry: null };
+  const list = [fav("night drive", "MOSH  TEST"), fav("other", "band")];
+  assert.equal(lovedSong(list, [b, a]), b);
+  assert.equal(lovedSong(list, [null, a, b]), a);
+  assert.equal(lovedSong([fav("night drive", "MOSH  TEST")], [b, a]), a);
+  assert.equal(lovedSong(list, [{ ...a, title: "Unsaved" }, null]), null);
+  assert.equal(lovedSong(list, []), null);
+  assert.equal(lovedSong([], [a]), null);
 });

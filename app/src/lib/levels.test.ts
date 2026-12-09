@@ -2,7 +2,7 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BARS, CALM, FLOOR, barHeights, beatStrength, isBeat, loudness, parseFrame, wantLevels } from "./levels.ts";
+import { BARS, CALM, FLOOR, barHeights, beatStrength, isBeat, loudness, parseFrame, parseSeats, wantLevels } from "./levels.ts";
 
 const frame = (bands, beats) => ({ bands, beats });
 const quiet = Array(BARS).fill(0);
@@ -98,4 +98,32 @@ test("the page asks for levels only while the stage moves and shows", () => {
   assert.equal(wantLevels(false, false, true, true, true), false, "the picker with nothing playing");
   assert.equal(wantLevels(true, true, true, true, true), false, "the picker with reduced motion");
   assert.equal(wantLevels(true, false, false, true, true), false, "the picker in a hidden window");
+});
+
+test("parseSeats reads each seat's member, source and seven bands from 0 to 1 by its key", () => {
+  const seats = parseSeats([
+    [1, 0, 255, 51, 0, 0, 0, 0, 0],
+    [3, 2, 0, 0, 0, 0, 0, 0, 255],
+  ]);
+  assert.deepEqual([...seats.keys()], ["1:0", "3:2"]);
+  assert.deepEqual(seats.get("1:0"), [1, 0.2, 0, 0, 0, 0, 0]);
+  assert.deepEqual(seats.get("3:2"), [0, 0, 0, 0, 0, 0, 1]);
+  assert.equal(parseSeats([]).size, 0);
+});
+
+test("parseSeats holds bytes to 0 to 255", () => {
+  assert.deepEqual(parseSeats([[0, 0, 300, -5, 0, 0, 0, 0, 0]]).get("0:0"), [1, 0, 0, 0, 0, 0, 0]);
+});
+
+test("parseSeats refuses what is not a seats frame", () => {
+  const ok = [0, 0, 1, 2, 3, 4, 5, 6, 7];
+  assert.equal(parseSeats(null), null);
+  assert.equal(parseSeats({ length: 1 }), null);
+  assert.equal(parseSeats([ok, ok, ok, ok, ok]), null);
+  assert.equal(parseSeats([ok.slice(0, 8)]), null);
+  assert.equal(parseSeats([[...ok, 9]]), null);
+  assert.equal(parseSeats([[0, 0, 1, 2, 3, 4, 5, 6, NaN]]), null);
+  assert.equal(parseSeats([[0, 0, 1, 2, 3, 4, 5, 6, "7"]]), null);
+  assert.equal(parseSeats([ok, "seat"]), null);
+  assert.notEqual(parseSeats([ok, ok, ok, ok]), null);
 });

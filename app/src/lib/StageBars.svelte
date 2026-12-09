@@ -4,11 +4,17 @@
   import { stageLevels } from "./levels.svelte";
   import { BARS, IDLE, barHeights } from "./levels";
   import { STILL, capsFalling, holdPeaks, wavePath } from "./bars";
-  import { LOOK_LABEL, isVisual, lookOf, lookPatch, nextLook } from "./visuals.ts";
+  import { isVisual, lookOf, seatLook } from "./visuals.ts";
+  import type { KeyView } from "./api";
+  import { keyOf } from "./util";
+  import LookButton from "./LookButton.svelte";
+
+  let { seat }: { seat?: KeyView } = $props();
 
   // The bars are DOM, not canvas, so every journey reads their heights the same way.
-  const look = $derived(lookOf(store.settings));
+  const look = $derived(seat ? seatLook(lookOf(store.settings)) : lookOf(store.settings));
   const style = $derived(isVisual(look) ? null : look);
+  const id = $derived(seat ? keyOf(seat.member, seat.source) : null);
   const showsBars = $derived(style !== null);
 
   // Nothing asks for levels while a visual shows.
@@ -27,12 +33,12 @@
     };
   });
 
-  const sounding = $derived(stageLevels.sounding);
-  const label = $derived(`Stage visual: ${LOOK_LABEL[look]}`);
+  const sounding = $derived(seat ? store.seatSounding(seat) : stageLevels.sounding);
+  const bands = $derived(seat ? stageLevels.bandsOf(seat) : (stageLevels.frame?.bands ?? null));
   // Reduced motion holds the style's own still frame instead of the calm level every style shares.
   const heights = $derived.by(() => {
     if (!style) return null;
-    const h = barHeights(sounding, reduce, stageLevels.frame?.bands ?? null);
+    const h = barHeights(sounding, reduce, bands);
     return h && reduce ? [...STILL[style].heights] : h;
   });
 
@@ -68,9 +74,9 @@
   const curve = $derived(wavePath(heights ?? Array<number>(BARS).fill(IDLE), W, H));
 </script>
 
-<div class="stage-bars" class:float={!style} data-testid="stage-look" data-look={look} data-on={sounding}>
+<div class="stage-bars" class:float={!style} data-testid={id ? `seat-look-${id}` : "stage-look"} data-look={look} data-on={sounding}>
   {#if style}
-    <div class="eq" class:on={sounding} data-style={style} aria-hidden="true" data-testid="stage-eq">
+    <div class="eq" class:on={sounding} data-style={style} aria-hidden="true" data-testid={id ? `seat-eq-${id}` : "stage-eq"}>
       {#if style === "wave"}
         <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none">
           <defs>
@@ -80,7 +86,7 @@
             </linearGradient>
           </defs>
           <path class="fill" d="{curve} V{H} H0 Z" fill="url(#wave-ink)" />
-          <path class="line" d={curve} fill="none" stroke="url(#wave-ink)" data-testid="stage-wave" />
+          <path class="line" d={curve} fill="none" stroke="url(#wave-ink)" data-testid={id ? `seat-wave-${id}` : "stage-wave"} />
         </svg>
       {:else}
         {#each { length: BARS }, i}<i style:transform={heights ? `scaleY(${heights[i].toFixed(3)})` : null}></i>{/each}
@@ -88,25 +94,17 @@
       {/if}
     </div>
   {/if}
-  <button type="button" class="icon-btn style-btn" aria-label={label} title="{label}. Press for the next one." data-testid="stage-bars-style" onclick={() => void store.saveSettings(lookPatch(nextLook(look)))}>
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-      {#if style === "bars"}<path d="M3 13V8 M8 13V3 M13 13V6" />
-      {:else if style === "mirror"}<path d="M3 10V6 M8 13V3 M13 11V5" />
-      {:else if style === "peaks"}<path d="M3 13V9 M8 13V6 M13 13V10 M2 6h2 M7 3h2 M12 7h2" stroke-width="1.6" />
-      {:else if style === "wave"}<path d="M1.5 9c2-5 3.5-5 5.5 0s3.5 5 5.5 0" />
-      {:else}<circle cx="8" cy="8" r="2.5" stroke-width="1.8" /><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke-width="1.8" />{/if}
-    </svg>
-  </button>
+  {#if !seat}<LookButton />{/if}
 </div>
 
 <style>
   /* Under the title and artist, so the title keeps the row's width. */
-  .stage-bars { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }
+  .stage-bars { display: flex; align-items: flex-end; gap: 8px; margin-top: var(--bars-gap, 10px); }
   /* Idle: short gray bars. Playing: full-height bars scaled to the stage's levels about 30 times a
      second; the short transition smooths the steps between frames, and reduced motion drops it. In a
      narrow card the bars give up width, down to 64 px, and the style button keeps its own: at the
      narrowest three-column window, 1000 px, the strip has 103 px. */
-  .eq { --eq-h: 40px; position: relative; display: flex; align-items: flex-end; gap: 4px; height: var(--eq-h); flex: 0 1 132px; min-width: 64px; }
+  .eq { --eq-h: var(--bars-h, 40px); position: relative; display: flex; align-items: flex-end; gap: 4px; height: var(--eq-h); flex: 0 1 132px; min-width: 64px; }
   .eq i { flex: 1; height: 12%; border-radius: 3px; background: var(--border); transform-origin: bottom; }
   .eq.on i { background: linear-gradient(0deg, var(--mood-1), var(--mood-2)); height: 100%; transition: transform 70ms linear; }
   .eq[data-style="mirror"] { align-items: center; }
@@ -122,6 +120,4 @@
   .eq.on .fill { fill: url(#wave-ink); fill-opacity: 0.3; }
   /* A visual has no bars: its button floats at the row's bottom right (`StageCard` positions the row). */
   .stage-bars.float { position: absolute; right: 0; bottom: 0; margin: 0; }
-  .style-btn { flex: none; width: 26px; height: 22px; }
-  .style-btn:focus-visible { outline-offset: 0; }
 </style>

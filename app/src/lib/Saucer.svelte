@@ -2,7 +2,6 @@
   // One alien in its saucer, in a 120 x 100 box. `apply` writes each frame's `Pose` through attributes and
   // the CSSOM, which the app's CSP allows, and only what changed. A move's props, such as Triple Clone's
   // copies, exist only while the move plays: a `<use>` restyles with everything it copies.
-  import Avatar from "./Avatar.svelte";
   import StageMark from "./StageMark.svelte";
   import type { Mood } from "./avatar";
   import { INK, palette, type Look } from "./look";
@@ -199,11 +198,7 @@
     <g bind:this={hide}>
       <g bind:this={rider} class="rider" class:out>
         <g transform="translate(31 {art.riderTop})">
-          {#if mark}
-            <foreignObject width="58" height="58" overflow="visible"><StageMark {look} size={58} {seed} {mark} ground="var(--surface)" bare /></foreignObject>
-          {:else}
-            <Avatar {look} size={58} {seed} {mood} bare />
-          {/if}
+          <StageMark {look} size={58} {seed} {mark} {mood} ground="var(--surface)" bare svg />
         </g>
         {#each [44, 76] as x, i (x)}
           <g transform="translate({x} 66)">

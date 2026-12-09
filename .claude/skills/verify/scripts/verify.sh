@@ -1795,28 +1795,59 @@ run_app_meets_old() {
 # host, drags bo's seat level to 25%, then drags Your level to 50%, each held for 5 s or more.
 # multi.py cuts the three recordings at the times the app reports and checks each tone's level.
 run_multi_stage() {
-  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only"
+  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only, a seat leaves, two queues join with hearts and bars on each seat, and Everyone here badges the stage"
   local log=$OUT/r-app.log; : >"$log"
-  cat "$E2E/lib.js" "$E2E/multi.js" >"$OUT/r-script.js"
+  mkdir -p "$OUT/r-songs"
+  python3 - "$OUT/r-songs" <<'PY'
+import sys, wave, numpy as np
+for name, hz in [("Low tide", 150), ("High wire", 3000)]:
+    t = np.arange(48000 * 70) / 48000
+    x = (0.4 * np.sin(2 * np.pi * hz * t) * 32767).astype("<i2")
+    with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
+  local cpu_s=3
+  local js; js=$(cat "$E2E/lib.js" "$E2E/multi.js"); js=${js//__CPU_WINDOW_S__/$cpu_s}; printf '%s' "${js//__HIGH__/$OUT/r-songs/High wire.wav}" >"$OUT/r-script.js"
   rec_start r
-  launch_app "wav:$OUT/r-app.wav" "$OUT/r-script.js" "$SECRET/r-app.key" "$OUT/r-app.fifo" "$OUT/r-app.err"
+  APP_TIMEOUT=220 launch_app "wav:$OUT/r-app.wav" "$OUT/r-script.js" "$SECRET/r-app.key" "$OUT/r-app.fifo" "$OUT/r-app.err"
   local app=$LAUNCHED
   wait_for 90 has_line "$log" MODE && shot r-mode
   wait_for 60 has_file "$SECRET/r.ticket"; check "R app hosted (ticket issued)" $?
   [ -s "$SECRET/r.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
-    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 100
-  local bo=$LAUNCHED cy=
+    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 220
+  local bo=$LAUNCHED cy= dee= eve= clipping=
+  local -A cpu=()
+  wait_for 90 has_line "$log" "CPU_ONE " && cpu[one]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
+  wait_for 30 has_line "$log" "CPU_ONE_STILL " && cpu[one_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait_for 60 has_line "$log" BO_SEAT
   launch_mosh "wav:$OUT/r-cy.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-cy.err" \
-    join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 100
+    join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 220
   cy=$LAUNCHED
   wait_for 60 has_line "$log" "SEATS " && shot r-seats
   wait_for 30 has_line "$log" "LEVEL " && shot r-level
   wait_for 30 has_line "$log" "YOURS " && shot r-yours
+  if wait_for 30 has_line "$log" LEAVE_START; then clip r-leave 4 & clipping=$!; fi
+  wait_for 30 has_line "$log" "LEFT "
+  launch_mosh none "$SECRET/r.ticket" /dev/null "$OUT/r-dee.err" \
+    join - --name dee --identity "$SECRET/r-dee.key" --listen stage --relays disabled --duration 220 \
+    --queue "$OUT/r-songs/Low tide.wav" --play-queue
+  dee=$LAUNCHED
+  if wait_for 60 has_line "$log" "THREE "; then
+    clip r-bars 4 &
+    shot r-three
+    wait $! 2>/dev/null
+  fi
+  wait_for 30 has_line "$log" "BADGES " && shot r-badges
+  launch_mosh none "$SECRET/r.ticket" /dev/null "$OUT/r-eve.err" \
+    join - --name eve --identity "$SECRET/r-eve.key" --publish tone:1400 --listen stage --relays disabled --duration 220
+  eve=$LAUNCHED
+  wait_for 60 has_line "$log" "CPU_FOUR " && cpu[four]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
+  wait_for 30 has_line "$log" "CPU_FOUR_STILL " && cpu[four_still]=$(python3 "$HERE/cpu.py" "$app" "$cpu_s")
   wait "$app"; local rc=$?
   rec_stop
-  kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
+  [ -n "$clipping" ] && wait "$clipping" 2>/dev/null
+  kill -INT "$bo" "$cy" "$dee" "$eve" 2>/dev/null; wait "$bo" "$cy" "$dee" "$eve" 2>/dev/null
   sleep 0.5
   check "R app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MODE mode=multi chip=Multi · 0 of 4 empty=Multi: up to 4 play at once\. Join with your audio\. seats=0$' "$log"
@@ -1829,6 +1860,21 @@ run_multi_stage() {
   check "R the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
   grep -q '^E2E YOURS saved=50 shows=50% seats=25,100 by=Set by ada$' "$log"
   check "R Your level at 50% is saved on this device and leaves the room's seat levels alone" $? "$(grep '^E2E YOURS' "$log")"
+  grep -q '^E2E CPU_ONE seats=1 on=true$' "$log" && grep -q '^E2E CPU_FOUR seats=4 on=true,true,true,true$' "$log"
+  check "R the bars move on one seat, then on each of four" $? "$(grep -E '^E2E CPU_(ONE|FOUR) ' "$log" | paste -sd '|' -)"
+  local c; for c in one one_still four four_still; do [[ ${cpu[$c]:-} =~ ^[0-9.]+$ ]] || cpu[$c]=; done
+  [ -n "${cpu[one]}" ] && [ -n "${cpu[one_still]}" ] && [ -n "${cpu[four]}" ] && [ -n "${cpu[four_still]}" ]
+  check "R the app's CPU, percent of one core over $cpu_s s" $? "one seat: ${cpu[one]:-?} with bars, ${cpu[one_still]:-?} under reduced motion; four seats: ${cpu[four]:-?} with bars, ${cpu[four_still]:-?} under reduced motion"
+  grep -q '^E2E LEFT gone=true seats=1 shrank=true outro=true said=cy left the stage\. ' "$log"
+  check "R the host takes cy off the stage, cy's tile shrinks and fades out before it goes, and a screen reader hears that cy left" $? "$(grep '^E2E LEFT' "$log" | cut -c1-400)"
+  grep -q '^E2E THREE chip=Multi · 3 of 4 seats=3 layout=c3 .* owners=bo,dee,ada (you) on=true,true,true bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]* hearts=[0-9:]*:none,[0-9:]*:true:Favorite Low tide,[0-9:]*:false:Favorite High wire said=You joined the stage\.$' "$log"
+  check "R three seats, bo's tone, dee's queue and the app's queue: each seat's bars stand at its own band, 3, 1 and 5, each seat with a song has a heart, dee's pressed, and a screen reader hears the app join" $? "$(grep '^E2E THREE' "$log")"
+  grep -q '^fans: "ada"$' "$OUT/r-dee.err"
+  check "R dee sees the app love its song on the second seat" $? "$(grep '^fans:' "$OUT/r-dee.err" | head -3 | paste -sd '|' -)"
+  grep -q '^E2E BADGES on=0,1,3 read=On stage members=0:ada,1:bo,2:cy,3:dee$' "$log"
+  check "R Everyone here badges ada, bo and dee, on stage, and not cy, whose seat left" $? "$(grep '^E2E BADGES' "$log")"
+  grep -q '^E2E FOUR chip=Multi · 4 of 4 seats=4 .* bars=[0-9:]*:3:[0-9.]*,[0-9:]*:1:[0-9.]*,[0-9:]*:5:[0-9.]*,[0-9:]*:4:[0-9.]*$' "$log"
+  check "R eve's 1400 Hz takes the last seat, and its bars stand at band 4" $? "$(grep '^E2E FOUR' "$log")"
   local r line
   r=$(python3 -I "$HERE/multi.py" "$log" "$OUT/r-app.wav" "$OUT/r-bo.wav" "$OUT/r-cy.wav" "$OUT/r-chart.png" 2>&1)
   while IFS= read -r line; do say "R $line"; done < <(grep '^level ' <<<"$r")
@@ -1943,11 +1989,12 @@ PY
 }
 
 # T: the saucers. The app picks its saucer on the maker's Saucer tab in Settings, hosts, and 15 `mosh
-# join` guests make a room of 16: dj puts a beat on stage from its queue, 12 more of this build, each
+# join` guests make a room of 16: dj, in a party hat, puts a beat on stage from its queue, 12 more of this build, each
 # in a different full saucer look that `saucer-looks.mjs` makes, and old, the last stable release's
 # `mosh` on audiomosh/20, which sends none, love it and dance, and rex pops a headbang last. The page
 # checks the room holds and draws every look, then draws them as a dev.124 build does, forces the mosh
 # pit and a showpiece through its debug-only e2e events, and parks the saucers under Motion: Reduced.
+# In flight, during the showpiece and parked, seat.py finds where dj's alien is drawn and its seat.
 run_app_flies_saucers() {
   say "--- T: the app picks its saucer, then 16 different saucers swarm over the room to a beat, drawn from their looks and as dev.124 draws them, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
   local log=$OUT/t-app.log; : >"$log"
@@ -2017,8 +2064,12 @@ run_app_flies_saucers() {
   wait_for 30 has_line "$log" "OLDVIEW " && shot t-old-view
   wait_for 30 has_line "$log" MOSHING && rec_window t-mosh
   wait_for 30 has_line "$log" "MOSH " && { rec_window_stop; shot t-mosh; }
+  wait_for 30 has_line "$log" "SEATSHOT phase=flight" && shot t-seat-flight
+  wait_for 30 has_line "$log" "SEATSHOT phase=out" && shot t-seat-out
   wait_for 30 has_line "$log" MOVE && shot t-move
+  wait_for 30 has_line "$log" "SEATSHOT phase=move" && shot t-seat-move
   wait_for 30 has_line "$log" STILL && shot t-still
+  wait_for 30 has_line "$log" "SEATSHOT phase=rest" && shot t-seat-rest
   wait "$app"; local rc=$?
   rec_stop
   local old_alive=1; kill -0 "$old" 2>/dev/null && old_alive=0
@@ -2066,6 +2117,25 @@ run_app_flies_saucers() {
   check "T dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
   grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 trails=1[0-9] trailRunning=0 crowded=0\.0% errors=0$' "$log"
   check "T with Motion set to Reduced all 16 saucers park apart and hold still, their trails stay and run no animation" $? "$(grep '^E2E STILL' "$log")"
+  # The page pinned dj's alien and its seat in each shot (e2e/saucers.js); seat.py finds both. Out
+  # at work in a menu, the rider's alien hides with its mark, and no dot shows in the whole window.
+  local p pinned px seated=0 says=()
+  for p in flight out move rest; do
+    pinned=$(grep -m1 "^E2E SEATSHOT phase=$p " "$log")
+    px=$(python3 -I "$HERE/seat.py" "$OUT/t-seat-$p.png" "$(grep -o 'view=[^ ]*' <<<"$pinned" | cut -d= -f2)" \
+      "$(grep -o 'near=[^ ]*' <<<"$pinned" | cut -d= -f2)" 2>&1)
+    says+=("$p: $(grep -o 'marked=.* rider=[0-9.]*' <<<"$pinned") $px")
+    grep -q 'marked=true' <<<"$pinned" || seated=1
+    case $p in
+      out) grep -q ' rider=0 ' <<<"$pinned" && grep -q '^alien=none ' <<<"$px" || seated=1 ;;
+      *) grep -q ' rider=1 ' <<<"$pinned" && grep -qE ' off=[0-2]\.[0-9]$' <<<"$px" || seated=1 ;;
+    esac
+    case $p in
+      flight) grep -qE 'move=- tilt=([6-9]|[1-9][0-9]+) ' <<<"$pinned" || seated=1 ;;
+      move) grep -q 'move=cow ' <<<"$pinned" || seated=1 ;;
+    esac
+  done
+  check "T dj's alien, in its party hat, is drawn in its dome, within 3 px, tilted in flight, during Cow Lift and parked, and hides when it is out at work in a menu" "$seated" "${says[*]}"
   grep -qE '^E2E OLD here=true saucer=true hull=[a-z]+ errors=0$' "$log"
   check "T old is still in the room, in a saucer drawn from its alien" $? "$(grep '^E2E OLD here' "$log")"
   if [ "$old_built" = 0 ]; then

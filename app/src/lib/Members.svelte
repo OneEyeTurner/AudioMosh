@@ -7,6 +7,7 @@
   import { findMember } from "./util";
   import { tick } from "svelte";
   import { hostMenuItems, nextHostTitle, transferConfirmLines } from "./transfer";
+  import { holdsStage } from "./seats";
 
   const v = $derived(store.view!);
   let confirming = $state<number | null>(null);
@@ -98,6 +99,7 @@
           <span class="name trunc"><TagDot look={m.look} avatar={m.avatar} /><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
+          {#if holdsStage(v, m.idx)}<span class="chip chip-stage" role="img" aria-label="On stage" title="On stage" data-testid={`on-stage-${m.idx}`}><span class="chip-eq" aria-hidden="true"><i></i><i></i><i></i></span></span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}
           {#if m.idx === v.nextHost}<span class="chip" data-testid={`next-host-${m.idx}`} title={nextHostTitle(v.me, v.host, m.idx, findMember(v, v.host)?.name ?? "the host")}>Next host</span>{/if}
           {#if hosting && m.idx !== v.me}

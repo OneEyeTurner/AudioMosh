@@ -1046,6 +1046,7 @@ mod tests {
                     away_until: None,
                     avatar: Default::default(),
                     loves_current: false,
+                    loves_seat: None,
                     legacy_queue: false,
                 },
             )]
