@@ -3,7 +3,7 @@
 //!
 //! The sharer [`encode`]s whatever its player handed over. A receiver [`reencode`]s what a peer
 //! sent before any image decoder of the platform reads it. Both decode with the pure Rust `image`
-//! crate under explicit limits. [`fetch`] takes art from an `https` URL that the sharer's own
+//! crate under explicit limits. A favorite keeps a [`cover`] of the art: a small square JPEG. [`fetch`] takes art from an `https` URL that the sharer's own
 //! player named, never one a peer sent.
 
 use std::io::Cursor;
@@ -21,6 +21,12 @@ const MAX_SOURCE_SIDE: u32 = 4096;
 const MAX_DECODE_ALLOC: u64 = 96 * 1024 * 1024;
 /// JPEG qualities to try, best first, until the art fits [`MAX_ART_BYTES`].
 const QUALITIES: [u8; 6] = [85, 75, 65, 55, 45, 40];
+/// A favorite's cover is this many pixels a side.
+pub const COVER_SIDE: u16 = 64;
+/// The most bytes a cover file may hold.
+pub const MAX_COVER_BYTES: usize = 4 * 1024;
+/// JPEG qualities to try, best first, until the cover fits [`MAX_COVER_BYTES`].
+const COVER_QUALITIES: [u8; 4] = [80, 70, 60, 50];
 /// The most an art download may bring.
 pub const MAX_FETCH_BYTES: usize = 2 * 1024 * 1024;
 /// An art download that takes longer, redirects included, is given up on.
@@ -80,6 +86,30 @@ pub fn reencode(art: &Art) -> Option<Art> {
         u32::from(MAX_ART_SIDE),
         &[ImageFormat::Jpeg],
     )?)
+}
+
+/// A favorite's cover from room art: the art cut to a centred square, scaled to [`COVER_SIDE`]
+/// with Lanczos3 and encoded again by AudioMosh as a JPEG of at most [`MAX_COVER_BYTES`]. It
+/// decodes with the limits [`reencode`] uses. `None` when the art does not decode, or no quality
+/// fits.
+pub fn cover(art: &Art) -> Option<Vec<u8>> {
+    let side = u32::from(COVER_SIDE);
+    let img = decode(&art.0, u32::from(MAX_ART_SIDE), &[ImageFormat::Jpeg])?
+        .resize_to_fill(side, side, FilterType::Lanczos3)
+        .to_rgb8();
+    COVER_QUALITIES.iter().find_map(|&quality| {
+        let mut out = Vec::new();
+        JpegEncoder::new_with_quality(&mut out, quality)
+            .encode_image(&img)
+            .ok()?;
+        (out.len() <= MAX_COVER_BYTES).then_some(out)
+    })
+}
+
+/// Whether `bytes` are a cover this build could have written: at most [`MAX_COVER_BYTES`] and a
+/// JPEG of [`COVER_SIDE`] pixels a side. The cover folder keeps nothing else.
+pub fn is_cover(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_COVER_BYTES && jpeg_size(bytes) == Some((COVER_SIDE, COVER_SIDE))
 }
 
 /// Follows a redirect only to `https`, at most [`MAX_REDIRECTS`] times.
@@ -239,6 +269,38 @@ mod tests {
         assert_eq!(reencode(&Art(png(&picture(64, 64)))), None);
         assert_eq!(reencode(&Art(jpeg(&picture(129, 64), 80))), None);
         assert_eq!(reencode(&Art(b"\xFF\xD8\xFF\xD9".to_vec())), None);
+    }
+
+    #[test]
+    fn a_cover_is_a_small_square_jpeg_whatever_the_art_shape() {
+        for (w, h) in [(128, 128), (128, 72), (40, 90)] {
+            let art = Art(jpeg(&picture(w, h), 85));
+            let cover = cover(&art).unwrap();
+            assert_eq!(jpeg_size(&cover), Some((64, 64)), "{w}x{h}");
+            assert!(cover.len() <= MAX_COVER_BYTES, "{w}x{h}: {}", cover.len());
+            assert!(is_cover(&cover));
+        }
+    }
+
+    #[test]
+    fn what_is_not_room_art_makes_no_cover() {
+        assert_eq!(cover(&Art(png(&picture(64, 64)))), None, "a PNG");
+        assert_eq!(cover(&Art(b"\xFF\xD8\xFF\xE0garbage".to_vec())), None);
+        assert_eq!(cover(&Art(Vec::new())), None);
+        assert_eq!(cover(&Art(jpeg(&picture(129, 64), 80))), None, "too wide");
+    }
+
+    #[test]
+    fn only_a_small_64_px_jpeg_is_a_cover() {
+        let good = jpeg(&picture(64, 64), 50);
+        assert!(good.len() <= MAX_COVER_BYTES && is_cover(&good));
+        assert!(!is_cover(&jpeg(&picture(128, 128), 50)), "128 px");
+        assert!(!is_cover(&jpeg(&picture(64, 48), 50)), "not square");
+        let mut padded = good.clone();
+        padded.resize(MAX_COVER_BYTES + 1, 0);
+        assert!(!is_cover(&padded), "over the cap");
+        assert!(!is_cover(&png(&picture(64, 64))), "a PNG");
+        assert!(!is_cover(b"garbage") && !is_cover(b""));
     }
 
     #[test]
