@@ -115,6 +115,7 @@ SHOTS=(
   "C c-youtube queue panel offering Enable YouTube links, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings, Library: YouTube links, showing the installed yt-dlp and Deno"
+  "C c-keep the queue after Keep on a pasted link's row: the bookmark is filled, the song is in the library"
   "C c-library-setting Settings, Library: Downloads: Save every download, off by default, turned on, and the limit"
   "C c-library the Library panel with a saved download and a local file, their sizes and the total"
   "C c-library-again the queue after Queue in the Library panel and a second paste of the saved link, with no download"
