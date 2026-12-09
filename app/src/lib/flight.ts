@@ -54,6 +54,8 @@ export const MAX_SPEED = 150;
 export const RUSH_SPEED = 360;
 /** The gap kept around a saucer's art and tag. Inside it a gentle push parts two saucers; past it a hard one does. */
 export const PAD = 5;
+/** How near a control a saucer's art and tag come before the control pushes it away. */
+const REACH = 14;
 export const MARGIN = 10;
 const PHI = 2.39996;
 
@@ -74,6 +76,9 @@ export function openSky(b: Rect, panels: readonly Rect[], r: number, cell = 24):
 
 export const inRect = (x: number, y: number, k: Rect, px: number, py: number): boolean =>
   x > k.x - px && x < k.x + k.w + px && y > k.y - py && y < k.y + k.h + py;
+
+/** Whether a saucer's art or name tag lies on the control kept clear in `k`: the room fades such a saucer. */
+export const covers = (c: Craft, k: Rect): boolean => inRect(c.x, c.y + c.foot.dy, k, c.foot.hw - PAD, c.foot.hh - PAD);
 
 /** The swarm's middle, which the drifting patterns circle: it moves from gap to gap. */
 export interface Swarm { x: number; y: number; tx: number; ty: number; until: number; n: number }
@@ -350,19 +355,21 @@ export function step(crafts: Craft[], dt: number, now: number, w: World): void {
       const s = to.get(c)!;
       let tx = s.x, ty = s.y;
       for (const k of w.keep) {
-        if (!inRect(tx, ty, k, c.foot.hw, c.foot.hh)) continue;
-        const sides = [[tx - k.x + c.foot.hw, -1, 0], [k.x + k.w - tx + c.foot.hw, 1, 0], [ty - k.y + c.foot.hh, 0, -1], [k.y + k.h - ty + c.foot.hh, 0, 1]].sort((p, q) => p[0] - q[0]);
+        const my = ty + c.foot.dy;
+        if (!inRect(tx, my, k, c.foot.hw, c.foot.hh)) continue;
+        const sides = [[tx - k.x + c.foot.hw, -1, 0], [k.x + k.w - tx + c.foot.hw, 1, 0], [my - k.y + c.foot.hh, 0, -1], [k.y + k.h - my + c.foot.hh, 0, 1]].sort((p, q) => p[0] - q[0]);
         tx += sides[0][1] * (sides[0][0] + 4); ty += sides[0][2] * (sides[0][0] + 4);
       }
       const dx = tx - c.x, dy = ty - c.y, d = Math.hypot(dx, dy) || 1, speed = Math.min(MAX_SPEED, d * 1.6);
       ax = (s.vx + (dx / d) * speed - c.vx) * 3;
       ay = (s.vy + (dy / d) * speed - c.vy) * 3;
       for (const k of w.keep) {
-        const nx = Math.max(k.x, Math.min(c.x, k.x + k.w)), ny = Math.max(k.y, Math.min(c.y, k.y + k.h));
-        const ex = c.x - nx, ey = c.y - ny, e = Math.hypot(ex, ey), reach = c.r + 14;
-        if (e >= reach) continue;
-        if (e === 0) { ay += (c.y < k.y + k.h / 2 ? -1 : 1) * 300; continue; }
-        const push = (1 - e / reach) * 700;
+        const ox = c.x - (k.x + k.w / 2), oy = c.y + c.foot.dy - (k.y + k.h / 2);
+        const gx = Math.abs(ox) - k.w / 2 - (c.foot.hw - PAD), gy = Math.abs(oy) - k.h / 2 - (c.foot.hh - PAD);
+        if (gx <= 0 && gy <= 0) { if (gx > gy) ax += Math.sign(ox) * 700; else ay += Math.sign(oy) * 700; continue; }
+        const ex = Math.max(gx, 0) * Math.sign(ox), ey = Math.max(gy, 0) * Math.sign(oy), e = Math.hypot(ex, ey);
+        if (e >= REACH) continue;
+        const push = (1 - e / REACH) * 700;
         ax += (ex / e) * push; ay += (ey / e) * push;
       }
     }

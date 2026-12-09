@@ -4,7 +4,7 @@ When a member's click changes the room, their alien shoots a laser at the thing 
 
 Status: built. On 2026-12-09 the owner answered the four questions (see Decisions), then signed off on the rest: "I sign off on all the alien shoot lazer changes it makes, just finish the work and get it in with what it thinks is cool." The first round was a prototype in `docs/design/proposals/action-lasers/`, removed with the build; the Decisions section says where the build differs from it. ARCHITECTURE.md (Action lasers, Menu presence) holds the rules as built.
 
-#153's sky is not on main yet, so the build draws each laser from the shooter's alien wherever the room shows it: its avatar in the members list, or its flying alien while it is at a menu. Once #153 lands, its saucers carry the same `data-alien` mark and become the origin.
+Each laser starts at the shooter's alien wherever the room shows it: the alien at work while the member is at a menu, else the first that shows, in page order, of its avatar in Everyone here, the alien on its first row in Ready to play and its saucer in #153's sky, which all carry `data-alien`. With none of them on screen it starts at the Everyone here button, which carries `data-aliens`.
 
 ## Screens
 
@@ -40,9 +40,9 @@ A shot means the host changed the room because a member asked. The host's `room:
 | Kick, confirmed | Member card (host) | shot where they were | `member:<idx>` | tap |
 | Admit a knock | Knock card (host) | shot | `member:<idx>` | tap |
 | Make host now (#155) | Host menu (host) | shot | `member:<idx>` | tap |
-| Join, Swap in, Leave a seat, take someone off (#151) | Seat tile, source row (Multi) | shot | `seat:<n>` | tap |
-| Seat level (#151) | Seat tile slider | shot | `seat:<n>` | drag |
-| Save the sequence, Pass (#154) | Sequencer, Ready to play | shot | `turns` | tap |
+| Join, Swap in, Leave a seat, take someone off (#151) | Seat tile, source row (Multi) | shot | `seat:<member>/<source>` | tap |
+| Seat level (#151) | Seat tile slider | shot | `seat:<member>/<source>` | drag |
+| Save the sequence, Pass (#154) | Sequencer, Ready to play | shot | `turns:sequence`, `turns:pass` | tap |
 
 These are shared, but fire no shot, because the change already shows on the member's own alien or in a message:
 
@@ -79,7 +79,7 @@ impl Target {
 }
 ```
 
-The seats of Multi (#151) and the turns of the Sequencer (#154) are not on main. Each adds its target as a new kind at the end when it lands. The app parses the `Aim` at the boundary. A shot with an unknown kind or an arg out of range is ignored, so a newer host can add targets an older app skips. In the app each target maps to one `data-aim` attribute, such as `data-aim="queue-row:42"`. The id names the thing, never a position on one screen, so every screen aims at its own copy of it.
+The seats of Multi (#151) and the turns of the Sequencer (#154) came later, each as a new kind at the end. The app parses the `Aim` at the boundary. A shot with an unknown kind or an arg out of range is ignored, so a newer host can add targets an older app skips. In the app each target maps to one `data-aim` attribute, such as `data-aim="queue-row:42"`. The id names the thing, never a position on one screen, so every screen aims at its own copy of it.
 
 ### When the target is hidden
 
@@ -88,7 +88,7 @@ The rule is the nearest visible container. The shot's job is to say who changed 
 1. The element itself, when any part of it is in view.
 2. A row scrolled out of its list lands on the list's edge on the side where the row is.
 3. A row this layout does not show lands on its owner's card. Open mode shows only your own queue, so another member's new song lands on their card.
-4. A removed row or a kicked member keeps its last box for 2 s, so the shot lands where it was.
+4. A removed row, a kicked member or a left seat keeps its last box for 2 s, so the shot lands where it was.
 5. A card below the window sends the beam to the window's edge, with no scorch.
 
 ## Where shots come from
@@ -97,6 +97,8 @@ Only the host makes shots, and only from changes it applied:
 
 - After `room::apply(state, from, intent, now_ms)` returns `Ok` and the epoch moved, the host calls `shot::of_intent(&state, from, &intent)`. `from` is the index the host stamped from the connection, never a byte the peer sent.
 - When a sharer answers `Done` to a press the host's `Desk` passed on, the host fires `Key(action)` from the member who pressed.
+- When the host kicks a member or admits a knock, it fires `Member(idx)` at that member, from the host.
+- When `transfer` accepts Make host now, `hand_over` fires `Member(to)` at the member who takes over, from the host, just before it sends the move.
 - When the current queued track's owner sends a `Progress` on the same track at the same rate that lands more than #144's `DRIFT_MS` (1.5 s) from where the last one predicts, the host fires `Seek`. #144 sends a queued track's position only when it starts, when its speed changes and after a seek, so this is the seek.
 
 A peer never sends "I shot". A peer that wants a shot has to change the room, and the host checks that change like any other.
@@ -133,7 +135,7 @@ Measured in the first-round prototype:
 
 ## Menu presence
 
-Six menus cover the room, and each counts: Settings, Library, the Share sheet, Invite links, the Sequencer (#154) and Temperament (#160). The first four are on main. While one is open, friends see the member's alien fly to the control that opens that menu on their own screen, such as the settings button or the Library button, hover beside it and interface with it: a cyan scan cone, a sweeping line, circuit traces and blinking nodes. Its tag names the menu, such as "gus · Library". When the menu closes, the alien flies home. On the member's own screen, their alien sits on top of the open menu and scans it.
+Seven menus cover the room, and each counts: Settings, Library, the Share sheet, Invite links, the Sequencer (#154), Temperament (#160) and Favorites (#169), which friends see at the settings button it opens from. While one is open, friends see the member's alien fly to the control that opens that menu on their own screen, such as the settings button or the Library button, hover beside it and interface with it: a cyan scan cone, a sweeping line, circuit traces and blinking nodes. Its tag names the menu, such as "gus · Library". When the menu closes, the alien flies home. On the member's own screen, their alien sits on top of the open menu and scans it.
 
 - Peers see which menu, as one byte, and nothing inside it.
 - A new setting, "Show the room when I'm in a menu", on by default, turns it off. The app then sends no menu at all.
@@ -143,7 +145,7 @@ Six menus cover the room, and each counts: Settings, Library, the Share sheet, I
 
 ```rust
 // crates/mosh-core/src/busy.rs
-pub enum Menu { Other, Settings, Library, Share, Invite, Sequencer, Temperament }   // a byte; an unknown one reads as Other
+pub enum Menu { Other, Settings, Library, Share, Invite, Sequencer, Temperament, Favorites }   // a byte; an unknown one reads as Other
 
 impl Board {
     pub fn set(&mut self, who: MemberIdx, menu: Option<Menu>, now_ms: u64);
@@ -173,7 +175,7 @@ The first round planned to ride `/21`. No release has shipped `/21`, but main pu
 
 - **Color.** A white core in a violet glow: core `#faf5ff`, glow `#c084fc`, edge `#a855f7`; `#ffffff`, `#9333ea` and `#7e22ce` in the light theme. Never red, amber or green, which mean status. A dark casing under the core keeps the beam visible over violet controls, such as the volume slider in the default accent.
 - **Scorch.** Soot that cools from hot violet to grey and fades in 1.6 s. 12 at most; the oldest goes first.
-- **Layer.** One fixed SVG over the room with `pointer-events: none`. Nothing in the layout moves.
+- **Layer.** One fixed SVG over the room, its header and the header's popovers, such as Everyone here, with `pointer-events: none`. Toasts and the Say box's hints stay on top. Nothing in the layout moves.
 - **Busy rooms.** 6 beams on screen at most; a seventh ends the oldest.
 - **Still.** The alien stays where it is. The shot traces across the screen from the alien to the target with a cubic ease-out and no overshoot, 220 to 420 ms by distance. The traced path stays until impact, then fades over 220 ms.
 - **Your own laser.** You see it. It comes back from the host like everyone's, so it confirms the room took your change.

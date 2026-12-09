@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  CALM_OF, PAD, PATTERNS, RUSH, assign, crashes, footprint, newCraft, newWorld, openSky, orderFor, parking, part,
+  CALM_OF, PAD, PATTERNS, RUSH, assign, covers, crashes, footprint, newCraft, newWorld, openSky, orderFor, parking, part,
   patternById, rushes, scaleFor, sizeWorld, step, touching,
 } from "./flight.ts";
 import { makeRoll } from "./roll.ts";
@@ -273,4 +273,49 @@ test("open sky is the room's grid minus what the panels cover", () => {
   const panel = { x: 100, y: 0, w: 200, h: 300 };
   const some = openSky(b, [panel], 30, 24);
   assert.ok(some.length < all.length && some.every((p) => p.x < 100 || p.x > 300));
+});
+
+/** One saucer under a name tag 120 px wide, held to a slot at (640, `slotY`), beside one control kept clear. */
+function held(slotY, keep, from) {
+  const world = newWorld(roll, { x: 0, y: 0, w: 1280, h: 860 });
+  world.keep = [keep];
+  world.form.pattern = { id: "held", name: "", emote: "", what: "", odds: () => 0, layout: (list) => list.map(() => ({ x: 640, y: slotY })) };
+  const c = newCraft(0, from.x, from.y);
+  sizeWorld(world, [c], () => 120);
+  return { world, crafts: [c] };
+}
+
+/** How far the saucer's art and name tag reach into the control kept clear: 0 when they stay off it. */
+const into = (c, k) => {
+  const w = Math.min(c.x + c.foot.hw - PAD, k.x + k.w) - Math.max(c.x - c.foot.hw + PAD, k.x);
+  const h = Math.min(c.y + c.foot.bottom, k.y + k.h) - Math.max(c.y + c.foot.top, k.y);
+  return w > 0 && h > 0 ? Math.min(w, h) : 0;
+};
+
+test("a saucer whose slot sits just above a control rests with its name tag off the control", () => {
+  const k = scaleFor(1), hh = footprint(k, 120).hh, keep = { x: 520, y: 400 + hh + 1, w: 240, h: 40 };
+  const r = held(400, keep, { x: 640, y: 400 });
+  fly(r, 6);
+  assert.equal(into(r.crafts[0], keep), 0, `the name tag rests ${into(r.crafts[0], keep).toFixed(1)} px into the control`);
+});
+
+test("a saucer held off a control on its way to a slot past it holds its name tag off the control", () => {
+  const keep = { x: 560, y: 440, w: 160, h: 40 }, r = held(520, keep, { x: 640, y: 300 });
+  fly(r, 3);
+  let worst = 0, low = 0;
+  fly(r, 3, () => { worst = Math.max(worst, into(r.crafts[0], keep)); low = Math.max(low, r.crafts[0].y); }, { from: 3000 });
+  assert.ok(low < keep.y, "the saucer crossed the control");
+  assert.equal(worst, 0, `the name tag hangs ${worst.toFixed(1)} px into the control`);
+});
+
+test("a saucer fades when its name tag alone lies on a control, and not once the tag clears it", () => {
+  const c = newCraft(0, 640, 400);
+  sizeWorld(newWorld(roll, { x: 0, y: 0, w: 1280, h: 860 }), [c], () => 120);
+  const tag = 400 + 50 * scaleFor(1) + 2;
+  // Under the art, where only the name tag reaches: more than 0.6 r below the middle, which the fade read before.
+  assert.ok(covers(c, { x: 600, y: tag + 3, w: 80, h: 10 }));
+  // Beside the art, where only the tag's end reaches.
+  assert.ok(covers(c, { x: 640 + 50, y: tag + 3, w: 30, h: 10 }));
+  assert.ok(!covers(c, { x: 600, y: 400 + c.foot.bottom + 1, w: 80, h: 10 }));
+  assert.ok(!covers(c, { x: 640 + 61, y: tag + 3, w: 30, h: 10 }));
 });

@@ -49,8 +49,9 @@ jobs:
       - name: List what the PR changes
         id: diff
         run: |
-          # The rule is the base branch's copy, so a PR cannot change what decides whether its own
-          # jobs run. A PR that edits the rule runs every job; its edit decides from the next PR on.
+          # The rule is the base branch's copy, so a PR's edit to the rule cannot skip its own jobs:
+          # a PR that edits the rule runs every job, and its edit decides from the next PR on. A PR
+          # runs its own ci.yml, though, so an edit to this file can still skip them; review that.
           # A base without the rule, or a rule that fails, fails this job, and then every job runs.
           git show HEAD^1:.github/scripts/changes.cjs >"$RUNNER_TEMP/changes.cjs"
           # A rename lists its old path too, so moving a file into docs/design/ still runs every job.
@@ -283,6 +284,7 @@ jobs:
         run: |
           python3 -I .claude/skills/verify/scripts/test_tone.py
           python3 -I .claude/skills/verify/scripts/test_levels.py
+          python3 -I .claude/skills/verify/scripts/test_beat.py
           python3 -I .claude/skills/verify/scripts/test_stages.py
           python3 -I .claude/skills/verify/scripts/test_timeline.py
           python3 -I .claude/skills/verify/scripts/test_cpu.py

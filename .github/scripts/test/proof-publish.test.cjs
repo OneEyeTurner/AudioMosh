@@ -30,16 +30,26 @@ for (let i = 2; i < args.length; i++) {
 const [p, q = ""] = args[1].split("?");
 const parts = p.split("/");
 let out;
+// A closed PR closed at closed_at, or long ago, and last updated then.
+const pull = (n, pr) => {
+  const st = pr.state || "closed";
+  const closed_at = st === "closed" ? pr.closed_at || "2026-01-01T00:00:00Z" : null;
+  return { number: +n, body: pr.body, head: { sha: pr.head }, state: st, closed_at, updated_at: closed_at || "2026-01-01T00:00:00Z" };
+};
 if (parts[3] === "pulls" && parts.length === 4) {
   const page = +/(?:^|&)page=([0-9]+)/.exec(q)[1];
   const size = state.pageSize || 100;
-  out = Object.entries(state.open).map(([n, body]) => ({ number: +n, body })).slice((page - 1) * size, page * size);
+  if (/(?:^|&)state=closed(?:&|$)/.test(q)) {
+    if (state.listFail) { console.error("gh: Server Error (HTTP 502)"); process.exit(1); }
+    out = Object.entries(state.pulls).map(([n, pr]) => pull(n, pr)).filter((pr) => pr.state === "closed")
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice((page - 1) * size, page * size);
+  } else out = Object.entries(state.open).map(([n, body]) => ({ number: +n, body })).slice((page - 1) * size, page * size);
 } else if (parts[3] === "pulls") {
   const n = parts[4];
   if ((state.fail || []).includes(n)) { console.error("gh: Server Error (HTTP 502)"); process.exit(1); }
   const pr = state.pulls[n];
   if (!pr) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
-  out = { number: +n, body: pr.body, head: { sha: pr.head }, state: pr.state || "closed" };
+  out = pull(n, pr);
 } else if (parts[3] === "commits") out = { sha: state.main };
 else if (parts[3] === "issues" && method === "GET") out = [];
 else if (parts[3] === "issues") out = { html_url: "https://example.invalid/comment" };
@@ -156,5 +166,42 @@ test("a stale open list or an unread body prunes nothing; a gone PR links nothin
   const left = new Set(branch().map((x) => x.split("/")[0]));
   assert.ok(!left.has("pr-90") && !left.has("pr-91") && left.has("pr-92") && left.has("pr-93"));
   assert.match(log(), /pulls\/91/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a PR merged before its gallery published keeps its declared shots for 48 hours, then what its body links", { skip: !has("jq") || !has("git") }, () => {
+  const { tmp, state, publish, branch, log, clearLog } = rig();
+  const A = sha("a"), M = sha("c"), M2 = sha("d");
+  const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString().replace(/\.[0-9]{3}Z$/, "Z");
+  const gallery = (files) => files.filter((p) => p.startsWith("pr-85/aaaaaaa/"));
+
+  // #85 merged 5 minutes ago. Its show block names two shots, and its body has no image yet. Its gallery
+  // publishes after the merge.
+  const declared = "## Show and tell\n\nThe bars.\n\n```show\nb-bars: the bars at the tone's band\nc.webm: the whole journey\n```\n";
+  const kept = ["pr-85/aaaaaaa/b-bars.png", "pr-85/aaaaaaa/c.webm", "pr-85/aaaaaaa/proof.json"];
+  state({ open: {}, pulls: { 85: { head: A, body: declared, closed_at: ago(5 / 60) } }, main: M });
+  publish(A, "85");
+  assert.equal(gallery(branch()).length, 5);
+  // main's next publish keeps the declared shots, and writes no KEPT, so the body is read again next
+  // time. It reads the body from the list of recently closed PRs, with no call for #85 alone.
+  clearLog();
+  publish(M, "");
+  assert.deepEqual(gallery(branch()), kept);
+  assert.ok(!branch().includes("pr-85/KEPT"));
+  assert.match(log(), /pulls\?state=closed/);
+  assert.ok(!log().includes("pulls/85"));
+  // Without the list, #85 is asked for on its own, and keeps the same files.
+  clearLog();
+  state({ open: {}, pulls: { 85: { head: A, body: declared, closed_at: ago(1) } }, listFail: true, main: M });
+  publish(M, "");
+  assert.deepEqual(gallery(branch()), kept);
+  assert.match(log(), /pulls\/85 /);
+
+  // Its author links one image. Past 48 hours it is off the list, and the publish reads its body once
+  // into KEPT.
+  const linked = declared + `<img src="${RAW}/pr-85/aaaaaaa/b-bars.png" width="400">`;
+  state({ open: {}, pulls: { 85: { head: A, body: linked, closed_at: ago(49) } }, main: M2 });
+  publish(M2, "");
+  assert.deepEqual(branch().filter((p) => p.startsWith("pr-85/")), ["pr-85/KEPT", "pr-85/aaaaaaa/b-bars.png"]);
   fs.rmSync(tmp, { recursive: true, force: true });
 });

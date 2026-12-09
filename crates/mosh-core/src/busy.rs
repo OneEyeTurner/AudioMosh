@@ -31,11 +31,12 @@ pub enum Menu {
     Invite = 4,
     Sequencer = 5,
     Temperament = 6,
+    Favorites = 7,
 }
 
 impl Menu {
     /// Every menu, in byte order.
-    pub const ALL: [Menu; 7] = [
+    pub const ALL: [Menu; 8] = [
         Menu::Other,
         Menu::Settings,
         Menu::Library,
@@ -43,6 +44,7 @@ impl Menu {
         Menu::Invite,
         Menu::Sequencer,
         Menu::Temperament,
+        Menu::Favorites,
     ];
 
     pub fn from_byte(b: u8) -> Menu {
@@ -66,6 +68,7 @@ impl Menu {
             Menu::Invite => "invite",
             Menu::Sequencer => "sequencer",
             Menu::Temperament => "temperament",
+            Menu::Favorites => "favorites",
         }
     }
 
@@ -156,7 +159,7 @@ mod tests {
             assert_eq!(Menu::from_byte(b as u8), menu);
             assert_eq!(Menu::from_name(menu.name()), Some(menu));
         }
-        assert_eq!(Menu::from_byte(7), Menu::Other);
+        assert_eq!(Menu::from_byte(8), Menu::Other);
         assert_eq!(Menu::from_byte(u8::MAX), Menu::Other);
         assert_eq!(Menu::from_name("Settings"), None);
         assert_eq!(Menu::from_name("queue"), None);
