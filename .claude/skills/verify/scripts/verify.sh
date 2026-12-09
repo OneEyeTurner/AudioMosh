@@ -47,6 +47,12 @@ check() { # check <name> <0|1 pass> [detail]
   if [ "$2" = 0 ]; then say "PASS $1${3:+: $3}"; else say "FAIL $1${3:+: $3}"; FAILS=$((FAILS + 1)); fi
 }
 
+app_errors() { # app_errors <rc> <app stderr>: after an app that failed or timed out, its panics and errors
+  # go to the job's log only. The report is published, and an app log line may hold a local path.
+  [ "$1" = 0 ] && return 0
+  grep -E 'panicked|ERROR|WARN' "$2" 2>/dev/null | tail -n 20 | sed 's/^/  app: /' >&2
+}
+
 cleanup() {
   local p
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
@@ -900,6 +906,7 @@ run_personal_queue() {
   wait "$peer"; local prc=$?
   sleep 0.5
   check "H app exit 0" "$rc" "exit $rc"
+  app_errors "$rc" "$OUT/h-app.err"
   check "H mosh join exit 0" "$prc" "exit $prc"
   grep -q "^E2E PICK label=Put guest's queue on stage disabled=false$" "$log"
   check "H the guest's queue row has a stage button named for the guest" $? "$(grep '^E2E PICK' "$log")"
@@ -933,17 +940,18 @@ run_elected_queue() {
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
   [ -s "$SECRET/l.ticket" ] || { kill "$app" 2>/dev/null; return; }
-  # The guest joins first, so it is member 1, and bo second, member 2.
+  # The guest joins first, so it is member 1. bo joins once the app has shot the tie, so the tie is
+  # the guest's vote against the app's own, and bo is member 2.
   launch_mosh "wav:$OUT/l-join.wav" "$SECRET/l.ticket" /dev/null "$OUT/l-join.err" \
     join - --name guest --identity "$SECRET/l-guest.key" --listen stage --relays disabled --duration 30 \
     --publish tone:392 --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --vote queue
   local peer=$LAUNCHED
   wait_for 30 grep -q '^joined as member 1' "$OUT/l-join.err"
+  wait_for 60 has_line "$log" TIE && shot l-tie
   launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-bo.err" \
     join - --name bo --identity "$SECRET/l-bo.key" --listen stage --relays disabled --duration 30 \
     --publish tone:330 --vote 0:0
   local bo=$LAUNCHED
-  wait_for 60 has_line "$log" TIE && shot l-tie
   wait_for 60 has_line "$log" WON && shot l-won
   wait_for 60 has_line "$log" FELL && shot l-fell
   wait "$app"; local rc=$?
@@ -952,12 +960,13 @@ run_elected_queue() {
   wait "$bo"; local brc=$?
   sleep 0.5
   check "L app exit 0" "$rc" "exit $rc"
+  app_errors "$rc" "$OUT/l-app.err"
   check "L mosh join guest exit 0" "$prc" "exit $prc"
   check "L mosh join bo exit 0" "$brc" "exit $brc"
   grep -q '^E2E ELECTED mode=elected stage=0:0 rule=elected$' "$log"
   check "L the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
-  grep -q "^E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=4$" "$log"
-  check "L one vote each for the guest's queue and ada's share: the share on stage keeps it, and four rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
+  grep -q "^E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=3$" "$log"
+  check "L one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
   grep -q '^E2E WON stage=1:255 state=playing queue=2 pressed=true tally=2 votes$' "$log"
   check "L the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
   grep -q '^E2E FELL stage=0:0 myvote=1:255 queued=0 row=false share=1 vote$' "$log"

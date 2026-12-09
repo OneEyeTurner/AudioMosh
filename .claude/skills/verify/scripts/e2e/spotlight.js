@@ -73,11 +73,12 @@
     button.click();
     for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     await report("CLAIMED stage=" + (await stageOf()) + " toast=" + count() + " focus=" + document.activeElement?.id);
-    await sleep(2500); // verify.sh screenshots h-claimed
+    // The timeline ends with the claim, so it is out before the guest leaves.
     sampling = false;
     await sampler;
     timeline.push([Math.round(performance.now() - t0), "end"]);
     await report("TIMELINE " + JSON.stringify(timeline));
+    await sleep(2500); // verify.sh screenshots h-claimed
     // stay until the peer's recording ends, so the app is still sending while it records
     for (let i = 0; i < 300 && crewCount() > 1; i++) await sleep(100);
     await report("EXIT 0");

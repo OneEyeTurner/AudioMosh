@@ -156,7 +156,7 @@ SHOTS=(
   "K k-reminder a room on macOS: the Discord reminder under the header, with its close button"
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
-  "L l-tie Elected: Ready to play's rows line up, the guest's share and queue, bo's share and the app's; one vote each for the guest's queue and the app's share, which keeps the stage"
+  "L l-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage"
   "L l-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
   "L l-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
   "L l-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
