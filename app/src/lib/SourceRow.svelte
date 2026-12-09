@@ -1,71 +1,286 @@
 <script lang="ts">
-  import type { MemberView, SourceView } from "./api";
+  import { tick } from "svelte";
+  import type { Row } from "./ready";
   import { store } from "./store.svelte";
-  import { QUEUE_SOURCE, sameKey } from "./util";
+  import { KIND_LABEL, fmtDuration } from "./util";
+  import { effectsLabel, playMs } from "./effects";
+  import Avatar from "./Avatar.svelte";
+  import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
+  import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
-  let { member, source, next }: { member: MemberView; source: SourceView; next?: string } = $props();
+  let { row, first, heading }: { row: Row; first: boolean; heading: HTMLElement | undefined } = $props();
 
   const view = $derived(store.view!);
+  const member = $derived(view.members.find((m) => m.idx === row.member)!);
+  const share = $derived(member.sources.find((s) => s.id === row.source));
   const mine = $derived(member.idx === view.me);
-  const published = $derived(member.sources.some((s) => s.id === source.id));
-  const onStage = $derived(sameKey(view.stage, member.idx, source.id));
-  const myVote = $derived(view.members.find((m) => m.idx === view.me)?.vote);
-  const voted = $derived(sameKey(myVote, member.idx, source.id));
-  const solo = $derived(store.listen.kind === "solo" && store.listen.member === member.idx && store.listen.source === source.id);
-  const mode = $derived(view.mode.kind);
-  const votes = $derived(view.members.filter((m) => sameKey(m.vote, member.idx, source.id)).length);
+  const onStage = $derived(row.state === "stage");
+  const label = $derived(share?.label ?? "");
+  const kind = $derived(share?.kind ?? "file");
+  const what = $derived(row.queue ? (mine ? "your queue" : `${member.name}'s queue`) : label);
+  const solo = $derived(store.listen.kind === "solo" && store.listen.member === row.member && store.listen.source === row.source);
   // A source you hear has its volume here, so Mix shows one on every row.
-  const showVolume = $derived(published && store.heard(member.idx, source.id));
+  const showVolume = $derived(!!share && store.heard(row.member, row.source));
   // What the share's player plays or holds paused, if its owner shows it.
-  const song = $derived(store.songFor({ member: member.idx, source: source.id }));
+  const song = $derived(row.queue ? undefined : store.songFor({ member: row.member, source: row.source }));
+
+  const songs = $derived(
+    row.tracks.flatMap((t) => {
+      const entry = view.queue.find((e) => e.id === t.id);
+      return entry ? [{ ...t, entry, ms: entry.durationMs === null ? null : playMs(entry.durationMs, entry.effects) }] : [];
+    }),
+  );
+  const lengths = $derived(songs.map((s) => s.ms));
+  const total = $derived(lengths.includes(null) ? null : (lengths as number[]).reduce((a, b) => a + b, 0));
+  const inRoom = $derived(view.mode.kind === "queue");
+  const place = (n: number) => (inRoom ? `#${n}` : `${n}`);
+  const then = $derived(songs.slice(1, 3));
+  const foldable = $derived(songs.length > 1);
+
+  let open = $state(false);
+  let fxFor = $state<number | null>(null);
+  $effect(() => {
+    if (!foldable) open = false;
+  });
+  $effect(() => {
+    if (fxFor !== null && !songs.some((s) => s.id === fxFor)) fxFor = null;
+  });
+
+  let rowEl: HTMLLIElement;
+  async function remove(id: number) {
+    const at = songs.findIndex((s) => s.id === id);
+    const stays = songs.length - 1 >= 2;
+    const neighbour = songs[at + 1] ?? songs[at - 1];
+    void store.intent({ kind: "removeQueued", id });
+    if (stays && neighbour) rowEl.querySelector<HTMLElement>(`[data-testid="fold-remove-${neighbour.id}"]`)?.focus();
+    else {
+      await tick();
+      (rowEl.querySelector<HTMLElement>(".acts button:not(:disabled)") ?? heading)?.focus();
+    }
+  }
 </script>
 
-<li class="source" class:stage={onStage} data-testid={`source-${member.idx}-${source.id}`}>
-  <div class="line">
-    <span class="kind" title={source.kind}><Icon name={source.kind} /></span>
-    <span class="label trunc"><bdi>{source.label}</bdi></span>
-    {#if onStage}<span class="sr-only">On stage</span>{/if}
-    <span class="actions">
-      <!-- Only its owner puts a queue on stage. -->
-      {#if mode === "open" && (source.id !== QUEUE_SOURCE || mine)}
-        <button class="icon-btn" data-testid={`stage-${member.idx}-${source.id}`} aria-label={source.id === QUEUE_SOURCE ? "Put your queue on stage" : `Put ${source.label} on stage`} title="Put on stage" disabled={onStage} onclick={() => void store.takeStage(member.idx, source.id)}><Icon name="stage" /></button>
-      {:else if mode === "elected"}
-        <span class="votes num" class:none={!votes} data-testid={`tally-${member.idx}-${source.id}`}>{votes}<span class="sr-only">{votes === 1 ? " vote" : " votes"}</span></span>
-        <button class="icon-btn" data-testid={`vote-${member.idx}-${source.id}`} aria-label={`Vote for ${source.label}`} title={voted ? "Remove vote" : "Vote"} aria-pressed={voted} onclick={() => void store.vote(member.idx, source.id)}><Icon name="check" /></button>
+<li
+  class="source"
+  class:stage={onStage}
+  class:next={row.state === "next"}
+  class:mine
+  data-testid={`source-${row.member}-${row.source}`}
+  bind:this={rowEl}
+>
+  <div class="who">
+    {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar avatar={member.avatar} size={26} seed={member.idx} />{/if}
+    <span class="lines">
+      <span class="name trunc"><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
+      <span class="via trunc">
+        <Icon name={row.queue ? "file" : kind} size={12} />
+        {#if row.queue}{mine ? "Your queue" : "Queue"}{:else}<bdi>{label}</bdi>{/if}
+      </span>
+    </span>
+  </div>
+
+  <div class="cover" data-testid={song ? `source-song-${row.member}-${row.source}` : undefined}>
+    {#if row.queue}
+      <span class="art tile qstack" class:many={songs.length > 1}><Icon name="file" size={20} /></span>
+      {#if songs[0]}
+        <span class="text">
+          <span class="title trunc" data-testid={`source-next-${row.member}-${row.source}`}><bdi>{songs[0].entry.title}</bdi></span>
+          <span class="sub trunc">{onStage ? "Playing" : "Up first"} · <span class="num">{fmtDuration(songs[0].ms)}</span></span>
+        </span>
       {/if}
-      {#if !mine && published}
-        <button class="icon-btn" data-testid={`solo-${member.idx}-${source.id}`} aria-label={`Listen solo to ${source.label}`} title="Listen solo" aria-pressed={solo} onclick={() => void store.toggleSolo(member.idx, source.id)}><Icon name="solo" /></button>
+    {:else}
+      {#if song?.art}
+        <img class="art" class:art-paused={song.paused} src={song.art} alt="" width="44" height="44" />
+      {:else}
+        <span class="art tile"><Icon name={kind} size={20} /></span>
+      {/if}
+      <span class="text song">
+        {#if song}
+          <span class="title trunc" class:muted={song.paused}><bdi>{song.title}</bdi></span>{#if song.artist}<span class="sr-only">{" · "}</span><span class="sub trunc"><bdi>{song.artist}</bdi></span>{/if}
+        {:else}
+          <span class="title trunc"><bdi>{label}</bdi></span>
+          <span class="sub trunc">{KIND_LABEL[kind]}</span>
+        {/if}
+      </span>
+    {/if}
+  </div>
+
+  <div class="more">
+    {#if row.queue}
+      <span class="count num">{songs.length === 1 ? "1 song" : `${songs.length} songs`}{total === null ? "" : ` · ${fmtDuration(total)}`}</span>
+      {#if then.length && !open}
+        <span class="then trunc">Then {#each then as s, i (s.id)}{#if i}{" · "}{/if}{#if inRoom}<span class="num">#{s.place}</span>{" "}{/if}<bdi>{s.entry.title}</bdi>{/each}</span>
+      {/if}
+    {/if}
+  </div>
+
+  <div class="flair">
+    {#if row.mark?.kind === "votes"}
+      <span class="votes num" class:none={!row.mark.n} data-testid={`tally-${row.member}-${row.source}`}>{row.mark.n}<span class="sr-only">{row.mark.n === 1 ? " vote" : " votes"}</span></span>
+      <span class="fl" aria-hidden="true">{row.mark.n === 1 ? "vote" : "votes"}</span>
+    {:else if row.mark?.kind === "turn"}
+      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl">Turn {row.mark.n}</span>
+    {:else if row.mark?.kind === "place"}
+      <span class="place num">#{row.mark.n}</span><span class="fl">{onStage ? "playing" : "in the queue"}</span>
+    {/if}
+  </div>
+
+  <div class="state">
+    {#if row.state === "stage"}
+      <span class="chip chip-stage"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>
+    {:else if row.state === "next"}
+      <span class="chip chip-next">Next</span>
+    {:else if row.state === "live" && !song?.paused}
+      <span class="chip chip-live"><i class="dot live"></i>Live</span>
+    {/if}
+    {#if song?.paused}<span class="chip chip-paused" data-testid={`source-paused-${row.member}-${row.source}`}>Paused</span>{/if}
+  </div>
+
+  <div class="solo">
+    {#if row.solo}
+      <button class="icon-btn" data-testid={`solo-${row.member}-${row.source}`} aria-label={`Listen solo to ${label || what}`} title="Listen solo" aria-pressed={solo} onclick={() => void store.toggleSolo(row.member, row.source)}><Icon name="solo" /></button>
+    {/if}
+  </div>
+
+  <div class="acts">
+    <span class="play">
+      {#if row.play?.kind === "take"}
+        <button class="icon-btn take" data-testid={`stage-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} disabled={row.play.disabled} onclick={() => void store.takeStage(row.member, row.source)}><Icon name="stage" /></button>
+      {:else if row.play?.kind === "vote"}
+        <button class="icon-btn" data-testid={`vote-${row.member}-${row.source}`} aria-label={row.play.name} title={row.play.title} aria-pressed={row.play.pressed} disabled={row.play.disabled} onclick={() => void store.vote(row.member, row.source)}><Icon name="check" /></button>
+      {/if}
+    </span>
+    <span class="fold">
+      {#if foldable}
+        <button class="icon-btn chev" data-testid={`fold-${row.member}-${row.source}`} aria-expanded={open} aria-controls={`songs-${row.member}-${row.source}`} aria-label={`Every song in ${what}, ${songs.length}`} title={open ? "Hide the songs" : "Show every song"} onclick={() => (open = !open)}><Icon name="chevron" /></button>
       {/if}
     </span>
   </div>
-  {#if song}
-    <div class="songline" data-testid={`source-song-${member.idx}-${source.id}`}>
-      {#if song.art}<img class="art" class:art-paused={song.paused} src={song.art} alt="" width="28" height="28" />{/if}
-      <span class="song trunc" class:muted={song.paused}><bdi>{song.title}</bdi>{#if song.artist}{" · "}<bdi>{song.artist}</bdi>{/if}</span>
-      {#if song.paused}<span class="chip chip-paused" data-testid={`source-paused-${member.idx}-${source.id}`}>Paused</span>{/if}
+
+  {#if showVolume}<div class="foot"><VolumeSlider member={row.member} source={row.source} label={`${member.name} ${label || "queue"}`} /></div>{/if}
+
+  {#if open}
+    <div class="foot songs">
+      <ol id={`songs-${row.member}-${row.source}`} aria-label={`${what[0].toUpperCase()}${what.slice(1)}, ${songs.length} songs`}>
+        {#each songs as s, i (s.id)}
+          {@const playing = i === 0 && onStage}
+          {@const fx = effectsLabel(s.entry.effects)}
+          <li class="fsong" class:current={playing}>
+            <span class="pos num">{place(s.place)}</span>
+            <span class="t trunc"><bdi>{s.entry.title}</bdi></span>
+            {#if i === 0}<span class="tag">{playing ? "playing" : "up first"}</span>{/if}
+            {#if fx}<span class="chip fxchip" aria-hidden="true"><Icon name="sliders" size={11} /><span class="trunc">{fx}</span></span>{/if}
+            <span class="dur num">{fmtDuration(s.ms)}</span>
+            {#if mine}
+              <span class="tools" role="group" aria-label={`Change ${s.entry.title}`}>
+                <button class="icon-btn" data-testid={`fold-fx-${s.id}`} aria-label={`Effects for ${s.entry.title}`} aria-expanded={fxFor === s.id} aria-controls={`fold-fx-panel-${s.id}`} title="Effects" onclick={() => (fxFor = fxFor === s.id ? null : s.id)}><Icon name="sliders" size={14} /></button>
+                <button class="icon-btn" data-testid={`fold-remove-${s.id}`} aria-label={`Remove ${s.entry.title} from the queue`} title="Remove" onclick={() => void remove(s.id)}><Icon name="trash" size={14} /></button>
+              </span>
+            {/if}
+            {#if fxFor === s.id}
+              <EffectsPanel id={s.id} effects={s.entry.effects} title={s.entry.title} panelId={`fold-fx-panel-${s.id}`} testid={`fold-fx-panel-${s.id}`} />
+            {/if}
+          </li>
+        {/each}
+      </ol>
     </div>
   {/if}
-  {#if next}
-    <div class="songline" data-testid={`source-next-${member.idx}-${source.id}`}><span class="song trunc muted">Next: <bdi>{next}</bdi></span></div>
-  {/if}
-  {#if showVolume}<div class="volline"><VolumeSlider member={member.idx} source={source.id} label={`${member.name} ${source.label}`} /></div>{/if}
 </li>
 
 <style>
-  .source { padding: 4px 6px; border-radius: 8px; position: relative; }
-  .source.stage::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--live); }
-  .line { display: flex; align-items: center; gap: 8px; min-height: 30px; }
-  .kind { color: var(--muted); display: inline-grid; flex: none; }
-  .stage .kind { color: var(--accent-text); }
-  .label { flex: 1; font-size: 13px; }
-  .actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-  .votes { min-width: 2ch; padding-right: 4px; text-align: right; font-size: 13px; font-weight: 600; }
-  .votes.none { color: var(--muted); font-weight: 400; }
-  .volline { display: flex; padding: 0 0 4px 24px; }
-  .songline { display: flex; align-items: center; gap: 8px; padding: 0 0 4px 24px; min-width: 0; }
-  .songline .art { width: 28px; height: 28px; flex: none; border-radius: 4px; object-fit: cover; background: var(--surface-2); }
-  .song { flex: 1; min-width: 0; font-size: 12px; }
-  .songline .chip { flex: none; }
+  .source {
+    --acts: 104px;
+    position: relative; display: grid; align-items: center; column-gap: 14px; row-gap: 6px; min-width: 0;
+    padding: 8px 10px 8px 12px; border-radius: 12px; background: var(--row); border: 1px solid transparent;
+    grid-template-columns: 150px minmax(0, 1.3fr) minmax(0, 1fr) 132px 136px 34px var(--acts);
+    grid-template-areas: "who cover more flair state solo acts";
+  }
+  .source > * { min-width: 0; }
+  .source.mine, .source.stage { background: var(--live-soft); }
+  .source.stage { box-shadow: 0 0 20px -8px var(--accent); }
+  .source.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
+  .source.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
+
+  .who { grid-area: who; display: flex; align-items: center; gap: 9px; }
+  .lines, .text, .more { display: flex; flex-direction: column; min-width: 0; }
+  .name { font-weight: 600; font-size: 13px; }
+  .crown { color: var(--amber-text); margin-left: 3px; vertical-align: -1px; }
+  .via { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+  .via :global(svg) { flex: none; }
+
+  .cover { grid-area: cover; display: flex; align-items: center; gap: 10px; }
+  .art { flex: none; width: 44px; height: 44px; border-radius: 8px; object-fit: cover; background: var(--surface); }
+  .tile { display: inline-grid; place-items: center; color: var(--muted); border: 1px solid var(--hairline); }
+  .qstack { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
+  .qstack.many { box-shadow: 4px -4px 0 -1px color-mix(in srgb, var(--accent) 35%, var(--surface)), 8px -8px 0 -2px color-mix(in srgb, var(--accent) 18%, var(--surface)); margin-right: 8px; }
+  .text { flex: 1; }
+  .title { font-weight: 600; font-size: 13.5px; }
+  .sub { font-size: 12px; color: var(--muted); }
+
+  .more { grid-area: more; font-size: 12px; color: var(--muted); gap: 1px; }
+  .then { color: var(--text); opacity: 0.8; }
+
+  .flair { grid-area: flair; display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+  .stage .fl, .next .fl { color: var(--accent-text); font-weight: 600; }
+  .votes { font-size: 16px; font-weight: 700; color: var(--text); min-width: 2ch; text-align: right; }
+  .votes.none { color: var(--muted); font-weight: 500; }
+  .place { font-size: 16px; font-weight: 700; color: var(--text); }
+  .turnno {
+    width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
+    font-size: 10.5px; font-weight: 700; background: transparent; border: 1px solid var(--hairline); color: var(--muted);
+  }
+  .stage .turnno { background: var(--live); color: #fff; border-color: transparent; }
+  .next .turnno { border-color: var(--accent); color: var(--accent-text); }
+
+  .state { grid-area: state; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .state .chip { white-space: nowrap; }
+  .chip-stage { color: #fff; border-color: transparent; background: var(--live); }
+  .chip-next { color: var(--accent-text); border-color: var(--accent); background: transparent; }
+  .chip-live { color: var(--green-text); border-color: color-mix(in srgb, var(--green) 50%, transparent); background: transparent; }
+  .eq { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
+  .eq i { width: 2px; background: currentColor; border-radius: 1px; height: 4px; animation: eq 0.9s ease-in-out infinite alternate; }
+  .eq i:nth-child(2) { animation-delay: -0.3s; }
+  .eq i:nth-child(3) { animation-delay: -0.6s; }
+  @keyframes eq { from { height: 2px; } to { height: 9px; } }
+
+  .solo { grid-area: solo; display: grid; justify-items: center; }
+  .acts { grid-area: acts; display: grid; grid-template-columns: minmax(0, 1fr) 34px; column-gap: 2px; align-items: center; }
+  .play { display: inline-flex; justify-content: flex-end; }
+  .fold { display: inline-grid; width: 34px; }
+  .chev :global(svg) { transition: transform 0.2s; }
+  .chev[aria-expanded="true"] :global(svg) { transform: rotate(180deg); }
+  .take:not(:disabled) { color: var(--text); }
+
+  .foot { grid-column: 1 / -1; }
+  .songs { border-top: 1px solid var(--hairline); padding: 6px 0 2px 164px; }
+  .songs ol { display: flex; flex-direction: column; gap: 1px; max-width: 640px; font-size: 12.5px; }
+  .fsong { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 34px; padding: 3px 6px; border-radius: 8px; position: relative; }
+  .fsong.current { background: var(--live-soft); }
+  .pos { min-width: 3ch; text-align: right; font-weight: 600; font-size: 11.5px; color: var(--muted); flex: none; }
+  .t { flex: 1; min-width: 0; }
+  .tag { font-size: 11px; color: var(--accent-text); flex: none; }
+  .current .tag { color: var(--green-text); }
+  .fxchip { flex: none; max-width: 22ch; min-width: 0; color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+  .dur { font-size: 12px; color: var(--muted); flex: none; }
+  .tools { display: inline-flex; flex: none; }
+  .tools .icon-btn { width: 26px; height: 26px; }
+
+  @media (max-width: 999px) {
+    .source { --acts: 100px; column-gap: 10px; grid-template-columns: 128px minmax(0, 1.4fr) minmax(0, 0.8fr) 104px 112px 34px var(--acts); }
+    .then { display: none; }
+    .songs { padding-left: 138px; }
+  }
+  @media (max-width: 719px) {
+    .source {
+      --acts: 70px; padding: 8px 10px;
+      grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr) 82px 34px var(--acts);
+      grid-template-areas: "who flair state solo acts" "cover more more solo acts";
+    }
+    .who { gap: 7px; }
+    .lines { flex-direction: row; align-items: baseline; gap: 6px; }
+    .name { flex: none; max-width: 60%; }
+    .songs { padding-left: 0; }
+  }
 </style>

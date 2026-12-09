@@ -21,8 +21,8 @@ use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
-    Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
-    move_host, move_target, tick, transfer,
+    Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
+    forget_former, join, leave, move_host, move_target, tick, transfer,
 };
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
@@ -382,6 +382,7 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
+    pub start_wait: Option<StartWait>,
 }
 
 type TransferReply = oneshot::Sender<Result<(), TransferError>>;
@@ -433,7 +434,9 @@ impl Actor {
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
+        self.watch_start(None, None, now_ms_since(self.started));
         let ending = loop {
+            let before = self.state.stage;
             let mut handing = None;
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
@@ -481,6 +484,7 @@ impl Actor {
                     break Ending::Transferred(to, closing);
                 }
             }
+            self.watch_start(None, before, now_ms_since(self.started));
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
             self.looks.retain(&self.state);
@@ -572,11 +576,42 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+        self.check_start(now_ms);
         for late in self.desk.expire(&self.state, now_ms) {
             self.tell_presser(late);
         }
         self.release_avatars(now_ms);
         self.looks.release(&self.state, now_ms);
+    }
+
+    fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
+        let stage = self.state.stage;
+        if stage != before && self.start_wait.is_none_or(|w| Some(w.key) != stage) {
+            self.start_wait = StartWait::after_move(&self.state, by, before, now_ms);
+        }
+    }
+
+    fn version_of(&self, who: MemberIdx) -> Version {
+        match self.router.sinks.read().unwrap().get(&who).map(|s| &s.out) {
+            Some(Out::Conn(c)) => crate::net::version(c),
+            _ => Version::NEWEST,
+        }
+    }
+
+    fn check_start(&mut self, now_ms: u64) {
+        let Some(wait) = self.start_wait else {
+            return;
+        };
+        match check_start(&mut self.state, wait, now_ms) {
+            Start::Waits => {}
+            Start::Over => self.start_wait = None,
+            Start::Late => {
+                self.start_wait = None;
+                if let Some(by) = wait.by {
+                    self.reject(by, Reject::UnknownStream(wait.key));
+                }
+            }
+        }
     }
 
     /// Passes a press the desk let through to its sharer only: this member's own sharer task, or
@@ -1100,8 +1135,18 @@ impl Actor {
                     },
                     intent => intent,
                 };
-                if let Err(reject) = apply(&mut self.state, who, intent, now_ms) {
-                    self.reject(who, reject);
+                // An app before `audiomosh/24` plays no queue in Elected, so its queue takes no
+                // vote.
+                if let Intent::Vote(Some(k)) = intent
+                    && k.source == SourceId::QUEUE
+                    && self.version_of(k.member) < Version::V24
+                {
+                    return self.reject(who, Reject::UnknownStream(k));
+                }
+                let before = self.state.stage;
+                match apply(&mut self.state, who, intent, now_ms) {
+                    Err(reject) => self.reject(who, reject),
+                    Ok(()) => self.watch_start(Some(who), before, now_ms),
                 }
             }
             HostCmd::Subscribe { who, session, keys } => {
@@ -2923,6 +2968,7 @@ mod tests {
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),
+            start_wait: None,
         }
     }
 
