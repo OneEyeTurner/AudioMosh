@@ -17,7 +17,8 @@ export interface ReadyView {
   queueNext: KeyView | null;
 }
 
-export type RowMark = { kind: "votes"; n: number } | { kind: "turn"; turns: number[] } | { kind: "place"; n: number } | { kind: "seat"; n: number } | null;
+export interface Votes { kind: "votes"; n: number; voters: number[]; share: number; tiesStage: boolean }
+export type RowMark = Votes | { kind: "turn"; turns: number[] } | { kind: "place"; n: number } | { kind: "seat"; n: number } | null;
 export type State = "stage" | "next" | "live" | null;
 /** Why a row off stage and not Next waits: its member is away; in round robin, plays only from the
  * next round, is out of the sequence, or is a share that plays after the member's queue. */
@@ -68,6 +69,15 @@ export function noSong(kind: string, label: string, mine: boolean): { title: str
   return { title: kind === "system" ? `Everything on ${mine ? "your" : "their"} computer` : label, sub: "No song shown" };
 }
 
+export function wonWords(v: Pick<ReadyView, "me" | "members">, k: KeyView): string {
+  const m = v.members.find((x) => x.idx === k.member);
+  if (!m) return "";
+  const mine = m.idx === v.me;
+  const label = m.sources.find((s) => s.id === k.source)?.label;
+  const what = k.source === QUEUE_SOURCE || !label ? (mine ? "Your queue" : `${m.name}'s queue`) : mine ? `Your ${label}` : `${m.name}'s ${label}`;
+  return `${what} has the most votes and is on stage.`;
+}
+
 function rotation(v: ReadyView): KeyView[] {
   const out: KeyView[] = [];
   for (const m of [...v.members].sort((a, b) => a.idx - b.idx)) {
@@ -78,9 +88,39 @@ function rotation(v: ReadyView): KeyView[] {
   return out;
 }
 
-function nextKey(v: ReadyView): KeyView | null {
+function canWin(v: ReadyView, k: KeyView): boolean {
+  const m = v.members.find((x) => x.idx === k.member);
+  if (!m) return false;
+  const published = m.sources.some((s) => s.id === k.source);
+  if (k.source !== QUEUE_SOURCE) return published;
+  return v.queue.some((e) => e.owner === k.member) && (!m.away || published);
+}
+
+function tally(v: ReadyView): Map<string, { key: KeyView; n: number }> {
+  const out = new Map<string, { key: KeyView; n: number }>();
+  for (const m of v.members) {
+    if (!m.vote || !canWin(v, m.vote)) continue;
+    const id = `${m.vote.member}:${m.vote.source}`;
+    out.set(id, { key: m.vote, n: (out.get(id)?.n ?? 0) + 1 });
+  }
+  return out;
+}
+
+function runnerUp(v: ReadyView, counted: Map<string, { key: KeyView; n: number }>): KeyView | null {
+  let best: { key: KeyView; n: number } | null = null;
+  for (const c of counted.values()) {
+    if (sameKey(v.stage, c.key.member, c.key.source)) continue;
+    const ahead = !best || c.n > best.n || (c.n === best.n && (c.key.member - best.key.member || c.key.source - best.key.source) < 0);
+    if (ahead) best = c;
+  }
+  return v.stage && best ? best.key : null;
+}
+
+function nextKey(v: ReadyView, counted: Map<string, { key: KeyView; n: number }>): KeyView | null {
   let next: KeyView | null = null;
-  if (v.turns) {
+  if (v.mode.kind === "elected") {
+    next = runnerUp(v, counted);
+  } else if (v.turns) {
     next = v.turns.nextKey;
   } else if (v.mode.kind === "roundRobin" && v.stage) {
     const turns = rotation(v);
@@ -131,8 +171,11 @@ export function readyRows(v: ReadyView, left = 0): Row[] {
   // A 0.4.0 host sends no turns: its rotation is the old display, and its round robin plays no queue.
   const oldRoundRobin = mode === "roundRobin" && !turns;
   const legacy = oldRoundRobin ? rotation(v) : [];
-  const next = nextKey(v);
+  const counted = mode === "elected" ? tally(v) : new Map<string, { key: KeyView; n: number }>();
+  const next = nextKey(v, counted);
   const starting = startingOwner(v);
+  const cast = v.members.filter((x) => x.vote).length;
+  const stageVotes = v.stage ? (counted.get(`${v.stage.member}:${v.stage.source}`)?.n ?? 0) : 0;
   const rows: Row[] = [];
   for (const m of v.members) {
     const mine = m.idx === v.me;
@@ -164,7 +207,12 @@ export function readyRows(v: ReadyView, left = 0): Row[] {
         play = { kind: "seat", name: what };
       }
       let mark: RowMark = null;
-      if (mode === "elected") mark = { kind: "votes", n: v.members.filter((x) => sameKey(x.vote, m.idx, s.id)).length };
+      if (mode === "elected") {
+        const voters = v.members.filter((x) => sameKey(x.vote, m.idx, s.id)).map((x) => x.idx);
+        const n = counted.get(`${m.idx}:${s.id}`)?.n ?? 0;
+        const tiesStage = !!v.stage && !onStage && n > 0 && n === stageVotes;
+        mark = { kind: "votes", n: voters.length, voters, share: cast ? voters.length / cast : 0, tiesStage };
+      }
       else if (mode === "roundRobin") {
         if (turns) {
           const ns = turnNumbers(turns, m.idx);

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noSong, readyRows, seatWords, splitWaiting, startingOwner } from "./ready.ts";
+import { noSong, readyRows, seatWords, splitWaiting, startingOwner, wonWords } from "./ready.ts";
 
 const Q = 255;
 const view = (over = {}) => ({
@@ -62,12 +62,44 @@ test("Elected: each row counts its votes, and my vote shows pressed", () => {
   const votes = { 0: { member: 1, source: 0 }, 1: { member: 1, source: 0 }, 2: { member: 3, source: Q } };
   const v = view({ mode: { kind: "elected" }, members: view().members.map((m) => ({ ...m, vote: votes[m.idx] ?? null })) });
   const rows = readyRows(v);
-  assert.deepEqual(at(rows, 1, 0).mark, { kind: "votes", n: 2 });
-  assert.deepEqual(at(rows, 3, Q).mark, { kind: "votes", n: 1 });
-  assert.deepEqual(at(rows, 2, 0).mark, { kind: "votes", n: 0 });
+  assert.deepEqual(at(rows, 1, 0).mark, { kind: "votes", n: 2, voters: [0, 1], share: 2 / 3, tiesStage: false });
+  assert.deepEqual(at(rows, 3, Q).mark, { kind: "votes", n: 1, voters: [2], share: 1 / 3, tiesStage: false });
+  assert.deepEqual(at(rows, 2, 0).mark, { kind: "votes", n: 0, voters: [], share: 0, tiesStage: false });
   assert.deepEqual(at(rows, 1, 0).play, { kind: "vote", pressed: true, disabled: false, name: "Vote for Spotify", title: "Remove vote" });
   assert.deepEqual(at(rows, 0, Q).play, { kind: "vote", pressed: false, disabled: false, name: "Vote for your queue", title: "Vote" });
-  assert.ok(rows.every((r) => r.state !== "next"), "no Next in Elected");
+  assert.ok(rows.every((r) => r.state !== "next" && !r.mark.tiesStage), "no stage: nothing is the runner-up");
+});
+
+const elected = (stage, votes, patch = {}) =>
+  withMembers(patch)(view({ mode: { kind: "elected" }, stage, members: view().members.map((m) => ({ ...m, vote: votes[m.idx] ?? null })) }));
+
+test("Elected: the runner-up says Next, and one more vote takes it once it ties the stage", () => {
+  const behind = readyRows(elected({ member: 1, source: 0 }, { 0: { member: 1, source: 0 }, 1: { member: 1, source: 0 }, 2: { member: 3, source: Q } }));
+  assert.equal(at(behind, 3, Q).state, "next", "the most votes after the stage's");
+  assert.equal(at(behind, 3, Q).mark.tiesStage, false, "one vote behind needs two to win: a tie keeps the stage");
+  assert.equal(at(behind, 2, 0).state, "live", "no votes: not the runner-up");
+  const tied = readyRows(elected({ member: 1, source: 0 }, { 0: { member: 1, source: 0 }, 1: { member: 1, source: 0 }, 2: { member: 2, source: 1 }, 3: { member: 2, source: 1 } }));
+  assert.equal(at(tied, 2, 1).state, "next");
+  assert.equal(at(tied, 2, 1).mark.tiesStage, true);
+  assert.equal(at(tied, 1, 0).mark.tiesStage, false, "the stage needs nothing");
+  const alone = readyRows(elected({ member: 1, source: 0 }, { 2: { member: 1, source: 0 } }));
+  assert.ok(alone.every((r) => r.state !== "next" && !r.mark.tiesStage), "nothing else has a vote: no runner-up");
+});
+
+test("Elected: runners-up with the same votes go in the host's order, member then source", () => {
+  const rows = readyRows(elected({ member: 1, source: 0 }, { 0: { member: 3, source: Q }, 1: { member: 2, source: 1 }, 2: { member: 2, source: 0 }, 3: { member: 1, source: 0 } }));
+  assert.deepEqual(rows.filter((r) => r.state === "next").map((r) => `${r.member}:${r.source}`), ["2:0"]);
+  assert.deepEqual(rows.filter((r) => r.mark.tiesStage).map((r) => `${r.member}:${r.source}`), ["2:0", "2:1", "3:255"], "a tie keeps the stage: each needs one more");
+});
+
+test("Elected: a vote for a queue that cannot play shows, and counts for nothing", () => {
+  const votes = { 0: { member: 2, source: 0 }, 2: { member: 3, source: Q } };
+  const rows = readyRows(elected({ member: 2, source: 0 }, votes, { 3: { away: true } }));
+  assert.deepEqual(at(rows, 3, Q).mark, { kind: "votes", n: 1, voters: [2], share: 1 / 2, tiesStage: false }, "Di is away and her queue has not started");
+  assert.notEqual(at(rows, 3, Q).state, "next");
+  const started = readyRows(elected({ member: 2, source: 0 }, votes, { 3: { away: true, sources: [{ id: Q, label: "Queue" }] } }));
+  assert.equal(at(started, 3, Q).state, "next", "a queue that plays keeps its votes while its owner is away");
+  assert.equal(at(started, 3, Q).mark.tiesStage, true);
 });
 
 test("Round robin with no turns (a 0.4.0 host): a turn for each member with a live share, Next after the stage, wrapping", () => {
@@ -362,4 +394,12 @@ test("no other mode sets a row aside", () => {
     const rows = readyRows(view({ mode: { kind }, seats: [] }));
     assert.deepEqual(splitWaiting(rows, kind, 4), { active: rows, waiting: [], title: "" }, kind);
   }
+});
+
+test("the Elected win names whose source holds the stage", () => {
+  const v = withMembers({ 0: { sources: [{ id: 0, label: "Spotify" }] } })(view());
+  assert.equal(wonWords(v, { member: 2, source: 1 }), "Cy's mpv has the most votes and is on stage.");
+  assert.equal(wonWords(v, { member: 3, source: Q }), "Di's queue has the most votes and is on stage.");
+  assert.equal(wonWords(v, { member: 0, source: 0 }), "Your Spotify has the most votes and is on stage.");
+  assert.equal(wonWords(v, { member: 0, source: Q }), "Your queue has the most votes and is on stage.");
 });

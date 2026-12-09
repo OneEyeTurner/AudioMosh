@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { TAG_WORD, noSong, seatWords, type Row } from "./ready";
   import { store } from "./store.svelte";
   import { fmtDuration } from "./util";
@@ -15,10 +15,11 @@
   import VolumeSlider from "./VolumeSlider.svelte";
   import { AIM } from "./lasers";
   import { pop } from "./popovers.svelte";
+  import { motion } from "./motion.svelte";
   import { Reorder } from "./reorder.svelte";
   import { MOVE_SINCE, pinned, targets as moveTargets } from "./reorder";
 
-  let { row, first, heading, marked = false }: { row: Row; first: boolean; heading: HTMLElement | undefined; marked?: boolean } = $props();
+  let { row, first, heading, marked = false, won = false }: { row: Row; first: boolean; heading: HTMLElement | undefined; marked?: boolean; won?: boolean } = $props();
 
   const view = $derived(store.view!);
   const member = $derived(view.members.find((m) => m.idx === row.member)!);
@@ -72,6 +73,25 @@
     if (fxFor !== null && !songs.some((s) => s.id === fxFor)) fxFor = null;
   });
 
+  const votes = $derived(row.mark?.kind === "votes" ? row.mark : null);
+  const voterKey = $derived(votes ? votes.voters.join(",") : "");
+  const voterNames = $derived((votes?.voters ?? []).map((i) => view.members.find((m) => m.idx === i)?.name ?? "").filter(Boolean));
+  let arrived = $state<number[]>([]);
+  let plus = $state<{ n: number } | null>(null);
+  let seen: number[] | null = null;
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const now = voterKey ? voterKey.split(",").map(Number) : [];
+    const fresh = seen ? now.filter((i) => !seen!.includes(i)) : [];
+    seen = now;
+    if (!fresh.length) return;
+    arrived = fresh;
+    plus = { n: fresh.length };
+    clearTimeout(settle);
+    settle = setTimeout(() => ((arrived = []), (plus = null)), 1000);
+  });
+  onDestroy(() => clearTimeout(settle));
+
   let rowEl: HTMLLIElement;
   async function remove(id: number) {
     const at = songs.findIndex((s) => s.id === id);
@@ -93,6 +113,7 @@
   class:out={row.tag === "out"}
   class:mine
   class:picked={marked}
+  class:won
   tabindex="-1"
   data-testid={`source-${row.member}-${row.source}`}
   data-aim={AIM.source(row.member, row.source)}
@@ -146,8 +167,17 @@
 
   <div class="flair">
     {#if row.mark?.kind === "votes"}
-      <span class="votes num" class:none={!row.mark.n} data-testid={`tally-${row.member}-${row.source}`}>{row.mark.n}<span class="sr-only">{row.mark.n === 1 ? " vote" : " votes"}</span></span>
-      <span class="fl" aria-hidden="true">{row.mark.n === 1 ? "vote" : "votes"}</span>
+      <span class="count">
+        <span class="votes num" class:none={!row.mark.n} data-testid={`tally-${row.member}-${row.source}`}>{row.mark.n}<span class="sr-only">{row.mark.n === 1 ? " vote" : " votes"}</span></span>
+        {#if plus && !motion.reduce}{#key plus}<span class="plus1 num" aria-hidden="true">+{plus.n}</span>{/key}{/if}
+      </span>
+      <span class="voters" role="img" aria-label={voterNames.length ? `Voted by ${voterNames.join(", ")}` : "No votes yet"} data-testid={`voters-${row.member}-${row.source}`}>
+        {#each row.mark.voters.slice(0, 3) as idx (idx)}
+          {@const vm = view.members.find((m) => m.idx === idx)}
+          {#if vm}<span class="voter" class:fresh={arrived.includes(idx)}><Avatar look={decode(vm.look, vm.avatar)} size={16} seed={vm.idx} /></span>{/if}
+        {/each}
+      </span>
+      <span class="share" aria-hidden="true"><i style:width={`${row.mark.share * 100}%`}></i></span>
     {:else if row.mark?.kind === "turn"}
       <span class="turnno num" aria-hidden="true">{row.mark.turns[0]}</span><span class="fl" data-testid={`turns-${row.member}-${row.source}`}>{row.mark.turns.length > 1 ? `Turns ${row.mark.turns.join(", ")}` : `Turn ${row.mark.turns[0]}`}</span>
     {:else if row.mark?.kind === "seat"}
@@ -169,6 +199,7 @@
     {:else if row.state === "live" && !song?.paused && !row.tag}
       <span class="chip chip-live"><i class="dot live"></i>Live</span>
     {/if}
+    {#if votes?.tiesStage}<span class="hint" data-testid={`one-more-${row.member}-${row.source}`}>One more vote takes it</span>{/if}
     {#if row.tag}<span class="chip" class:chip-out={row.tag === "out" || row.tag === "nextRound"} class:chip-away={row.tag === "away"} data-tag={row.tag} data-testid={`note-${row.member}-${row.source}`}>{TAG_WORD[row.tag]}</span>{/if}
     {#if song?.paused}<span class="chip chip-paused" data-testid={`source-paused-${row.member}-${row.source}`}>Paused</span>{/if}
   </div>
@@ -253,6 +284,13 @@
   .source:focus { outline: none; }
   .source.picked:focus { outline: 2px solid var(--accent); }
   .source.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
+  .source.won { animation: won 1.1s ease-out; }
+  @keyframes won {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent); transform: scale(1); }
+    20% { transform: scale(1.015); }
+    100% { box-shadow: 0 0 0 14px transparent; transform: scale(1); }
+  }
+  :global(:root[data-motion="reduce"]) .source.won { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .who { grid-area: who; display: flex; align-items: center; gap: 9px; }
   .lines, .text, .more { display: flex; flex-direction: column; min-width: 0; }
@@ -277,6 +315,22 @@
   .stage .fl, .next .fl { color: var(--accent-text); font-weight: 600; }
   .votes { font-size: 16px; font-weight: 700; color: var(--text); min-width: 2ch; text-align: right; }
   .votes.none { color: var(--muted); font-weight: 500; }
+  .count { position: relative; flex: none; }
+  .plus1 { position: absolute; left: 50%; top: -6px; font-weight: 800; font-size: 13px; color: var(--accent-text); pointer-events: none; animation: plus1 0.9s ease-out forwards; }
+  @keyframes plus1 {
+    from { opacity: 0; transform: translate(-50%, 4px) scale(0.8); }
+    25% { opacity: 1; transform: translate(-50%, -6px) scale(1.15); }
+    to { opacity: 0; transform: translate(-50%, -22px) scale(1); }
+  }
+  .voters { display: inline-flex; flex: none; }
+  .voter { display: inline-flex; margin-left: -4px; border-radius: 50%; box-shadow: 0 0 0 2px var(--row); }
+  .voter:first-child { margin-left: 0; }
+  .voter.fresh { animation: drop 0.5s cubic-bezier(0.3, 1.6, 0.5, 1); }
+  @keyframes drop { from { transform: scale(0) translateY(-8px); } to { transform: none; } }
+  :global(:root[data-motion="reduce"]) .voter.fresh { box-shadow: 0 0 0 2px var(--accent); }
+  .share { flex: 1; min-width: 16px; height: 4px; border-radius: 2px; background: var(--hairline); overflow: hidden; }
+  .share i { display: block; height: 100%; border-radius: 2px; background: var(--live); transition: width 0.5s cubic-bezier(0.3, 0.7, 0.2, 1); }
+  .hint { font-size: 11.5px; color: var(--accent-text); line-height: 1.25; }
   .place { font-size: 16px; font-weight: 700; color: var(--text); }
   .turnno {
     width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
@@ -333,5 +387,6 @@
     .lines { flex-direction: row; align-items: baseline; gap: 6px; }
     .name { flex: none; max-width: 60%; }
     .songs { padding-left: 0; }
+    .share { display: none; }
   }
 </style>
