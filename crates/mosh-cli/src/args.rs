@@ -150,7 +150,7 @@ pub struct Common {
     pub feel: Option<String>,
     /// A reaction to pop over this member's alien once joined: alien, ufo, planet, comet,
     /// galaxy, invader, telescope, potion, tractorBeam, flyby, headbang, dizzy or hype. Repeatable.
-    /// The last three reach only members on `audiomosh/25` or newer.
+    /// The last three reach only members on `audiomosh/28` or newer.
     #[arg(long, value_name = "NAME", value_parser = parse_reaction)]
     pub react: Vec<Reaction>,
     /// The mark this member's alien wears while it is on stage: ring, star, eq, pulse, beam,

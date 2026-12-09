@@ -21,7 +21,7 @@ use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/25";
+pub const ALPN: &[u8] = b"audiomosh/28";
 /// The protocol of the builds with felt words and looks, which this build still speaks: it
 /// differs only in the messages and reactions it lacks (see [`Message::since`]).
 pub const ALPN_23: &[u8] = b"audiomosh/23";
@@ -49,18 +49,19 @@ pub enum Version {
     V22,
     /// `audiomosh/23`: felt words and looks (see [`GuestMsg::SayFelt`], [`GuestMsg::Looks`]).
     V23,
-    /// `audiomosh/25`: the reactions headbang, dizzy and hype (see
-    /// [`crate::chatter::Reaction::since`]). There is no `/24`: that number is held.
-    V25,
+    /// `audiomosh/28`: the reactions headbang, dizzy and hype (see
+    /// [`crate::chatter::Reaction::since`]). There is no `/24` to `/27` yet: the PRs that hold those
+    /// numbers land them on `main`.
+    V28,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V25;
+    pub const NEWEST: Version = Version::V28;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V25),
+            ALPN => Some(Version::V28),
             ALPN_23 => Some(Version::V23),
             ALPN_22 => Some(Version::V22),
             ALPN_21 => Some(Version::V21),
@@ -1608,7 +1609,7 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/25".as_slice(),
+            b"audiomosh/28".as_slice(),
             b"audiomosh/23",
             b"audiomosh/22",
             b"audiomosh/21",
@@ -1616,17 +1617,19 @@ mod tests {
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V25));
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V28));
         assert_eq!(Version::from_alpn(ALPN_23), Some(Version::V23));
         assert_eq!(Version::from_alpn(ALPN_22), Some(Version::V22));
         assert_eq!(Version::from_alpn(ALPN_21), Some(Version::V21));
         assert_eq!(Version::from_alpn(ALPN_20), Some(Version::V20));
         assert!(Version::V20 < Version::V21 && Version::V21 < Version::V22);
-        assert!(Version::V22 < Version::V23 && Version::V23 < Version::V25);
+        assert!(Version::V22 < Version::V23 && Version::V23 < Version::V28);
         for other in [
             &b"audiomosh/19"[..],
             b"audiomosh/24",
-            b"audiomosh/26",
+            b"audiomosh/25",
+            b"audiomosh/27",
+            b"audiomosh/29",
             b"audiomosh/2",
             b"",
         ] {
@@ -1732,10 +1735,10 @@ mod tests {
         assert_eq!(old, 26 + 14, "0.4.0's quips and answers");
     }
 
-    /// The reactions past 0.4.0's go only to a peer on `/25`: never encoded for `/20` to `/23`,
+    /// The reactions past 0.4.0's go only to a peer on `/28`: never encoded for `/20` to `/23`,
     /// refused when a peer sends one there, and the ten before them keep their bytes.
     #[test]
-    fn a_reaction_past_0_4_0s_goes_only_to_a_peer_on_25() {
+    fn a_reaction_past_0_4_0s_goes_only_to_a_peer_on_28() {
         use crate::chatter::Reaction;
         let from = MemberIdx(1);
         let mut new = 0;
@@ -1745,7 +1748,7 @@ mod tests {
             new += usize::from(is_new);
             assert_eq!(
                 say.since(),
-                if is_new { Version::V25 } else { Version::V20 }
+                if is_new { Version::V28 } else { Version::V20 }
             );
             // 0.4.0's `Say::React`, then the reaction's index.
             assert_eq!(postcard::to_stdvec(&say).unwrap(), [3, r as u8], "{r:?}");
@@ -1780,14 +1783,14 @@ mod tests {
                 assert_eq!(d.next_msg(), want, "{r:?} {v:?}");
             }
             assert_eq!(
-                encode_frame_for(&guest, Version::V25),
+                encode_frame_for(&guest, Version::V28),
                 Some(encode_frame(&guest))
             );
             assert_eq!(
-                encode_frame_for(&host, Version::V25),
+                encode_frame_for(&host, Version::V28),
                 Some(encode_frame(&host))
             );
-            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V25);
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V28);
             d.push(&encode_frame(&host));
             assert_eq!(d.next_msg(), Ok(Some(host)));
         }

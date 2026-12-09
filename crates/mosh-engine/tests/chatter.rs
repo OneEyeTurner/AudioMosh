@@ -515,7 +515,7 @@ async fn reactions_sent(g: &mut RawGuest) -> Vec<Reaction> {
     seen
 }
 
-/// The reactions past 0.4.0's reach a `/25` member and no one on an older version, who still see
+/// The reactions past 0.4.0's reach a `/28` member and no one on an older version, who still see
 /// the reactions they know and stay.
 #[tokio::test]
 async fn a_new_reaction_reaches_a_25_member_and_no_older_one() {
@@ -550,7 +550,7 @@ async fn a_new_reaction_reaches_a_25_member_and_no_older_one() {
     }
 }
 
-/// A guest sends a new reaction only to a host on `/25`: an older host is never sent one, which
+/// A guest sends a new reaction only to a host on `/28`: an older host is never sent one, which
 /// would end the guest's session.
 #[tokio::test]
 async fn a_guest_of_an_older_host_sends_only_the_reactions_it_knows() {

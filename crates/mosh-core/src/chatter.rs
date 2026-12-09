@@ -524,11 +524,11 @@ pub enum Reaction {
     TractorBeam,
     /// A saucer that zips past: animated.
     Flyby,
-    /// The alien's head bangs to the beat. Since `audiomosh/25`.
+    /// The alien's head bangs to the beat. Since `audiomosh/28`.
     Headbang,
-    /// The alien reels, stars circling its head. Since `audiomosh/25`.
+    /// The alien reels, stars circling its head. Since `audiomosh/28`.
     Dizzy,
-    /// The alien jumps up and cheers. Since `audiomosh/25`.
+    /// The alien jumps up and cheers. Since `audiomosh/28`.
     Hype,
 }
 
@@ -563,7 +563,7 @@ impl Reaction {
             | Reaction::Potion
             | Reaction::TractorBeam
             | Reaction::Flyby => Version::V20,
-            Reaction::Headbang | Reaction::Dizzy | Reaction::Hype => Version::V25,
+            Reaction::Headbang | Reaction::Dizzy | Reaction::Hype => Version::V28,
         }
     }
 
@@ -1098,9 +1098,9 @@ mod tests {
     }
 
     /// The ten reactions of 0.4.0 keep their indexes, so their bytes never change, and the three
-    /// after them are the only ones a build before `audiomosh/25` does not know.
+    /// after them are the only ones a build before `audiomosh/28` does not know.
     #[test]
-    fn reactions_keep_their_bytes_and_the_new_ones_need_25() {
+    fn reactions_keep_their_bytes_and_the_new_ones_need_28() {
         let old = [
             "alien",
             "ufo",
@@ -1122,7 +1122,7 @@ mod tests {
             let r = Reaction::named(name).unwrap();
             assert_eq!(postcard::to_stdvec(&r).unwrap(), [10 + i as u8], "{name}");
             assert_eq!(serde_json::to_value(r).unwrap(), name);
-            assert_eq!(Say::React(r).since(), Version::V25, "{name}");
+            assert_eq!(Say::React(r).since(), Version::V28, "{name}");
         }
         assert_eq!(Reaction::ALL.len(), 13);
     }
