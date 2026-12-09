@@ -239,7 +239,7 @@ impl Favorites {
             eprintln!("mosh: {n}");
         }
         let covers = match (&read.path, covers) {
-            (Some(file), Some(covers)) => covers_folder(covers, file),
+            (Some(file), Some(covers)) => unlinked_covers_beside(covers, file),
             _ => None,
         };
         if let Some(dir) = covers.as_deref().filter(|_| read.may_sweep) {
@@ -503,15 +503,13 @@ fn already(list: &[Favorite], f: &Favorite) -> bool {
         .any(|x| x.matches(&f.title, &f.artist, f.url.as_deref()))
 }
 
-/// `covers` when Rust may write and delete in it: a folder beside `file`, or none yet. A link, or
-/// a folder anywhere else, turns covers off, so nothing Rust deletes is outside the app's folder.
-fn covers_folder(covers: PathBuf, file: &Path) -> Option<PathBuf> {
+fn unlinked_covers_beside(covers: PathBuf, file: &Path) -> Option<PathBuf> {
     let beside = covers.parent().is_some() && covers.parent() == file.parent();
-    let real = match std::fs::symlink_metadata(&covers) {
+    let dir_or_absent = match std::fs::symlink_metadata(&covers) {
         Ok(meta) => meta.is_dir(),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
-    if beside && real {
+    if beside && dir_or_absent {
         return Some(covers);
     }
     eprintln!(
@@ -1626,7 +1624,6 @@ mod tests {
         );
     }
 
-    /// Every path under `dir`, files and folders, relative and sorted, without following links.
     fn tree(dir: &Path) -> Vec<String> {
         let mut out = Vec::new();
         let mut todo = vec![dir.to_path_buf()];
@@ -1643,8 +1640,7 @@ mod tests {
         out
     }
 
-    /// A folder outside the app's own, holding what a sweep would delete in a covers folder.
-    fn outside(d: &Dir) -> PathBuf {
+    fn sweep_bait(d: &Dir) -> PathBuf {
         let out = d.0.join("outside");
         std::fs::create_dir_all(out.join("sub")).unwrap();
         std::fs::write(out.join("notes.txt"), b"mine").unwrap();
@@ -1657,7 +1653,7 @@ mod tests {
     #[test]
     fn a_covers_folder_that_is_a_link_is_refused_and_nothing_outside_is_removed() {
         let d = dir("covers-link");
-        let out = outside(&d);
+        let out = sweep_bait(&d);
         let before = tree(&out);
         let covers = d.0.join(COVERS);
         std::os::unix::fs::symlink(&out, &covers).unwrap();
@@ -1678,7 +1674,7 @@ mod tests {
     #[test]
     fn a_covers_folder_that_is_not_beside_the_file_is_refused() {
         let d = dir("covers-elsewhere");
-        let out = outside(&d);
+        let out = sweep_bait(&d);
         let before = tree(&out);
         let store = Favorites::load(Some(d.0.join("app").join(FILE)), Some(out.clone()), 1);
         assert_eq!(tree(&out), before);
