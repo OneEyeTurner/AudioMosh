@@ -53,8 +53,6 @@ export function nextLook(look: Look): Look {
 export interface Shape {
   /** It rings the cover, so the row gains 10 px above and below and the cover moves 8 px in. */
   ring: boolean;
-  /** It draws the glow behind the cover itself, so the cover's own blur goes. */
-  ownGlow: boolean;
   /** It runs under the title, so the title moves up and the row's lower half is the visual's. */
   under: boolean;
   /** It bumps the cover with a transform on each beat. */
@@ -75,12 +73,12 @@ export const PARTS: Record<Visual, readonly Part[]> = {
 };
 
 const PART_SHAPE: Record<Part, Shape> = {
-  ribbons: { ring: false, ownGlow: false, under: true, thump: false },
-  halo: { ring: true, ownGlow: true, under: false, thump: true },
-  moons: { ring: true, ownGlow: false, under: false, thump: false },
-  sparks: { ring: true, ownGlow: true, under: false, thump: false },
-  aurora: { ring: false, ownGlow: true, under: false, thump: false },
-  river: { ring: false, ownGlow: false, under: true, thump: false },
+  ribbons: { ring: false, under: true, thump: false },
+  halo: { ring: true, under: false, thump: true },
+  moons: { ring: true, under: false, thump: false },
+  sparks: { ring: true, under: false, thump: false },
+  aurora: { ring: false, under: false, thump: false },
+  river: { ring: false, under: true, thump: false },
 };
 
 const SHAPES = VISUALS.map((v): [Visual, Shape] => [
@@ -88,11 +86,10 @@ const SHAPES = VISUALS.map((v): [Visual, Shape] => [
   PARTS[v].reduce<Shape>(
     (all, p) => ({
       ring: all.ring || PART_SHAPE[p].ring,
-      ownGlow: all.ownGlow || PART_SHAPE[p].ownGlow,
       under: all.under || PART_SHAPE[p].under,
       thump: all.thump || PART_SHAPE[p].thump,
     }),
-    { ring: false, ownGlow: false, under: false, thump: false },
+    { ring: false, under: false, thump: false },
   ),
 ]);
 export const SHAPE = Object.fromEntries(SHAPES) as Record<Visual, Shape>;

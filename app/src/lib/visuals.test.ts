@@ -59,15 +59,15 @@ test("a look is a visual exactly when it is not a bar style", () => {
 test("every visual says what room it needs on the card", () => {
   assert.deepEqual(Object.keys(SHAPE).sort(), [...VISUALS].sort());
   // What the owner signed off on for each visual.
-  assert.deepEqual(SHAPE.ribbons, { ring: false, ownGlow: false, under: true, thump: false });
-  assert.deepEqual(SHAPE.halo, { ring: true, ownGlow: true, under: false, thump: true });
-  assert.deepEqual(SHAPE.moons, { ring: true, ownGlow: false, under: false, thump: false });
-  assert.deepEqual(SHAPE.sparks, { ring: true, ownGlow: true, under: false, thump: false });
-  assert.deepEqual(SHAPE.aurora, { ring: false, ownGlow: true, under: false, thump: false });
-  assert.deepEqual(SHAPE.river, { ring: false, ownGlow: false, under: true, thump: false });
+  assert.deepEqual(SHAPE.ribbons, { ring: false, under: true, thump: false });
+  assert.deepEqual(SHAPE.halo, { ring: true, under: false, thump: true });
+  assert.deepEqual(SHAPE.moons, { ring: true, under: false, thump: false });
+  assert.deepEqual(SHAPE.sparks, { ring: true, under: false, thump: false });
+  assert.deepEqual(SHAPE.aurora, { ring: false, under: false, thump: false });
+  assert.deepEqual(SHAPE.river, { ring: false, under: true, thump: false });
 });
 
 test("Halo + Ribbons needs what each of its parts needs", () => {
   assert.deepEqual(PARTS.haloRibbons, ["ribbons", "halo"], "the ribbons go behind the halo");
-  assert.deepEqual(SHAPE.haloRibbons, { ring: true, ownGlow: true, under: true, thump: true });
+  assert.deepEqual(SHAPE.haloRibbons, { ring: true, under: true, thump: true });
 });

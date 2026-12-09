@@ -1,0 +1,36 @@
+// Run with `npm test` (node --test). Node strips the types, so this file uses no TypeScript-only
+// syntax and imports with the .ts extension. The app's tsconfig leaves it out.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { UPDATES_PER_SECOND, drift } from "./drift.ts";
+
+test("time 0 is one fixed frame, the still one reduced motion shows", () => {
+  assert.deepEqual(drift(0), drift(0));
+  assert.equal(drift(0).length, 4);
+});
+
+test("the fields keep to the window while they drift", () => {
+  const anchors = [[0.18, 0.2], [0.84, 0.24], [0.22, 0.86], [0.8, 0.82]];
+  for (let t = 0; t < 3600; t += 7) {
+    drift(t).forEach((d, i) => {
+      const [x, y] = [anchors[i][0] + d.dx, anchors[i][1] + d.dy];
+      assert.ok(x > 0 && x < 1 && y > 0 && y < 1, `field ${i} at ${t} s: ${x.toFixed(2)}, ${y.toFixed(2)}`);
+      assert.ok(d.scale > 0.8 && d.scale < 1.2, `field ${i} size at ${t} s`);
+    });
+  }
+});
+
+test("the fields move slowly: no field crosses a tenth of the window in a second", () => {
+  const step = 1 / UPDATES_PER_SECOND;
+  for (let t = 0; t < 600; t += 3.3) {
+    const [a, b] = [drift(t), drift(t + step)];
+    a.forEach((d, i) => assert.ok(Math.hypot(b[i].dx - d.dx, b[i].dy - d.dy) * UPDATES_PER_SECOND < 0.1, `field ${i} at ${t} s`));
+  }
+});
+
+test("each field's own swing repeats on its period, and the four periods differ", () => {
+  // Field 0 swings in x with a period of 61 s.
+  for (const t of [0, 10, 33.3]) assert.ok(Math.abs(drift(t)[0].dx - drift(t + 61)[0].dx) < 1e-9);
+  assert.notEqual(drift(10)[0].dx, drift(10 + 47)[0].dx);
+  assert.notDeepEqual(drift(5), drift(5 + 61));
+});

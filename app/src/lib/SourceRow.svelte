@@ -55,7 +55,6 @@
 
 <style>
   .source { padding: 4px 6px; border-radius: 8px; position: relative; }
-  .source.stage { background: var(--live-soft); }
   .source.stage::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--live); }
   .line { display: flex; align-items: center; gap: 8px; min-height: 30px; }
   .kind { color: var(--muted); display: inline-grid; flex: none; }

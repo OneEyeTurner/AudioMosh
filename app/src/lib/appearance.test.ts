@@ -37,7 +37,7 @@ test("app.css has a rule for every accent in both themes", () => {
     for (const accent of ACCENTS.slice(1)) {
       const rule = RULES.find((r) => r.attrs.accent === accent && (theme === "dark" ? !r.attrs.theme : r.attrs.theme === theme));
       assert.ok(rule, `${theme} ${accent}`);
-      for (const k of ["--accent", "--accent-strong", "--accent-deep", "--accent-text", "--focus", "--live", "--live-soft"]) assert.ok(rule.props[k], `${theme} ${accent} ${k}`);
+      for (const k of ["--accent", "--accent-strong", "--accent-deep", "--accent-text", "--focus", "--live"]) assert.ok(rule.props[k], `${theme} ${accent} ${k}`);
     }
   }
   // Each combination differs from violet in its own theme.
