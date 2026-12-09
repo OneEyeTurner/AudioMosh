@@ -3433,6 +3433,41 @@ mod tests {
         assert!(actor.lost.is_empty(), "a device that is back is not probed");
     }
 
+    /// A device that reconnects keeps its index, and its old connection's reader may still queue
+    /// a report: the host takes a guest's own delay only from the session that holds the index.
+    #[tokio::test]
+    async fn an_own_delay_from_a_guests_previous_session_is_dropped() {
+        let mut actor = actor().await;
+        let open = InviteToken([1; 16]);
+        actor
+            .gate
+            .create(open, InvitePolicy::OPEN, None, 0)
+            .unwrap();
+        let guest = bind(SecretKey::generate(), Relays::Disabled).await.unwrap();
+        let mut sessions = Vec::new();
+        for _ in 0..2 {
+            let (a, answer) = arrival(&actor, &guest, open).await;
+            actor.arrive(a);
+            let Ok(Answer::Joined(who, session)) = answer.await else {
+                panic!("the device did not join");
+            };
+            sessions.push((who, session));
+        }
+        let [(who, before), (again, now)] = sessions[..] else {
+            unreachable!()
+        };
+        assert_eq!(again, who, "the device keeps its index");
+        actor.delays.rtt(who, 40);
+        let own = |session, ms| HostCmd::OwnDelay { who, session, ms };
+        actor.handle(own(now, 120), 0);
+        actor.handle(own(before, 900), 0);
+        let held = latency::Delay {
+            rtt_ms: 40,
+            own_ms: Some(120),
+        };
+        assert_eq!(actor.delays.table(), [(who, held)]);
+    }
+
     #[tokio::test]
     async fn kicking_a_member_who_is_away_removes_it_and_takes_its_vouch() {
         let mut actor = actor().await;
