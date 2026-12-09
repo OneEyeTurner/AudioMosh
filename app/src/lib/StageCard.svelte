@@ -8,6 +8,7 @@
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
   import FavoriteButton from "./FavoriteButton.svelte";
+  import FavoritesButton from "./FavoritesButton.svelte";
   import { queueNote } from "./notice";
   import ListenControl from "./ListenControl.svelte";
   import ListenNote from "./ListenNote.svelte";
@@ -73,6 +74,7 @@
         </span>
       {/if}
       <FavoriteButton />
+      <FavoritesButton />
     </div>
   </div>
   {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}

@@ -8,7 +8,9 @@
   import { updater } from "./lib/updater.svelte";
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
+  import { favorites } from "./lib/favorites.svelte";
   import Backdrop from "./lib/Backdrop.svelte";
+  import FavoritesPanel from "./lib/FavoritesPanel.svelte";
   import LibraryPanel from "./lib/LibraryPanel.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
@@ -81,9 +83,9 @@
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
 </div>
-<!-- A modal dialog makes the page behind it inert, so Settings and the library show the toasts
-     while one is open. -->
-{#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else}<Toasts />{/if}
+<!-- A modal dialog makes the page behind it inert, so Settings, the library and the favorites
+     show the toasts while one is open. -->
+{#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else if favorites.open}<FavoritesPanel />{:else}<Toasts />{/if}
 
 <style>
   /* Above the backdrop, which sits fixed behind everything at z-index 0. */

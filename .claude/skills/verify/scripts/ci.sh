@@ -155,7 +155,7 @@ SHOTS=(
   "D d-fans-still with reduced motion, both aliens keep still and a heart badge says they love Night Drive"
   "D d-song2 the room after mpv moved to its second track: the second cover's accent and the ground of its colors behind the room"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
-  "D d-favorites Settings, Library: Favorites listing the favorited song"
+  "D d-favorites The favorites manager, opened from the stage card, with the favorited song and its 64 px cover"
   "D d-appearance Settings, Appearance: Album art is the accent a new install picks, and the window takes the cover's color"
   "D d-hint Your audio the first time the hand-off pauses mpv, for the app's own queued track: the note that explains it"
   "E e-levels level a friend hears (purple) and the app's own output (grey), in dBFS, at each app volume"

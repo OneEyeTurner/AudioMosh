@@ -100,6 +100,12 @@ macro_rules! handler {
             favorites::add_favorite,
             favorites::remove_favorites,
             favorites::set_loves_current,
+            favorites::favorite_covers,
+            favorites::queue_favorite,
+            favorites::open_favorite_link,
+            favorites::copy_favorites,
+            favorites::undo_remove_favorites,
+            favorites::forget_removed_favorites,
             links::open_page,
             chatter::say,
             chatter::react,
@@ -153,6 +159,7 @@ fn main() {
             app.manage(store);
             app.manage(favorites::Favorites::load(
                 favorites::path(app.handle()),
+                favorites::covers_path(app.handle()),
                 now,
             ));
             // Friends' rooms the user chose in Discord fill the join form, as links do.
