@@ -19,17 +19,10 @@ pub struct Listing {
 }
 
 impl From<Result<Vec<(AppInfo, bool)>, ControlError>> for Listing {
+    /// A listing read in one part.
     fn from(read: Result<Vec<(AppInfo, bool)>, ControlError>) -> Listing {
-        match read {
-            Ok(streams) => Listing {
-                streams,
-                unread: None,
-            },
-            Err(e) => Listing {
-                streams: Vec::new(),
-                unread: Some(e),
-            },
-        }
+        let (streams, unread) = gather([read]);
+        Listing { streams, unread }
     }
 }
 
@@ -38,6 +31,23 @@ impl Listing {
     fn whole(self) -> Result<Vec<(AppInfo, bool)>, ControlError> {
         self.unread.map_or(Ok(self.streams), Err)
     }
+}
+
+/// A listing read in parts, such as one per output device on Windows: what every part that was
+/// read holds, and the error of the first part that was not. That error makes the listing
+/// `unread`, so an unmute does not report done while the part left out may hold the mute.
+pub fn gather<T, E>(parts: impl IntoIterator<Item = Result<Vec<T>, E>>) -> (Vec<T>, Option<E>) {
+    let mut read = Vec::new();
+    let mut unread = None;
+    for part in parts {
+        match part {
+            Ok(items) => read.extend(items),
+            Err(e) => {
+                unread.get_or_insert(e);
+            }
+        }
+    }
+    (read, unread)
 }
 
 /// What the hand-off needs from the audio server.
@@ -196,19 +206,17 @@ mod tests {
     }
 
     impl Mixer for Fake {
+        /// Each stream on an output device of its own, gathered as Windows gathers its devices.
         fn streams(&self) -> Listing {
             let unreadable = self.unreadable.borrow();
-            let (unread, streams): (Vec<_>, Vec<_>) = self
-                .streams
-                .borrow()
-                .iter()
-                .cloned()
-                .partition(|(a, _)| unreadable.contains(&a.node));
-            Listing {
-                streams,
-                unread: (!unread.is_empty())
-                    .then(|| ControlError::Backend("a device cannot be read".into())),
-            }
+            let (streams, unread) = gather(self.streams.borrow().iter().map(|s| {
+                if unreadable.contains(&s.0.node) {
+                    Err(ControlError::Backend("a device cannot be read".into()))
+                } else {
+                    Ok(vec![s.clone()])
+                }
+            }));
+            Listing { streams, unread }
         }
         fn set_mute(&self, changes: &[(u32, bool)]) -> Result<(), ControlError> {
             for &(n, m) in changes {
@@ -347,7 +355,8 @@ mod tests {
         assert!(!f.muted(1) && !f.muted(2));
     }
 
-    /// Windows: an output device that cannot be read keeps the mute it holds, and only that one.
+    /// Windows: an output device that cannot be read keeps the mute it holds, and only that one,
+    /// until a retry reads it. The engine keeps the journal entry while the unmute fails.
     #[test]
     fn an_unmute_reaches_every_device_it_can_read_and_reports_the_other() {
         let f = Fake::with(&[(1, "Spotify", false), (2, "Spotify", false)]);
@@ -359,6 +368,9 @@ mod tests {
             unmuted.is_err(),
             "the other device may still hold the mute, so it is tried again"
         );
+        f.unreadable.borrow_mut().clear();
+        assert_eq!(unmute(&f, &m, OWN).unwrap(), 2, "the retry reads both");
+        assert!(!f.muted(2), "the retry unmutes the other device");
     }
 
     #[test]

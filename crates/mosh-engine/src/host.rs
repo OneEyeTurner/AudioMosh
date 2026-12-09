@@ -1485,7 +1485,7 @@ impl Actor {
             idx,
             Sink {
                 out: Out::Conn(conn),
-                ctrl: Some(ctrl),
+                ctrl: Some(ctrl.clone()),
                 subs: Default::default(),
                 session,
             },
@@ -1498,9 +1498,24 @@ impl Actor {
         }
         // The Welcome is built from the watch, so it must already list the new member.
         self.publish();
-        // Loves held while it was away. Its writer sends them after the Welcome and the songs.
-        for (who, play) in self.loves.back(&self.state, idx) {
-            self.love(who, play);
+        // Loves held while it was away, each taken now as a new love. A task sends them as its
+        // writer drains its channel, after the Welcome and the songs, so none needs a free slot
+        // before the writer starts.
+        let now = self.stage_play();
+        let mut loved = Vec::new();
+        for (by, play) in self.loves.back(&self.state, idx) {
+            if self.loves.take(&self.state, now, by, play).is_some() {
+                loved.push(HostMsg::Loved { by, play });
+            }
+        }
+        if !loved.is_empty() {
+            tokio::spawn(async move {
+                for msg in loved {
+                    if ctrl.send(msg).await.is_err() {
+                        return;
+                    }
+                }
+            });
         }
         Answer::Joined(idx, session)
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to D, G, H and J against a `mosh` peer, E and F between
+#   run     doctor, build, then journeys A to D, G, H, J, L and M against a `mosh` peer, E and F between
 #           two `mosh` peers, I between the app and two `mosh` peers, and K with the app alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
@@ -931,54 +931,54 @@ run_personal_queue() {
   fi
 }
 
-# Run L: Elected mode. A queue that wins the vote plays, then the stage falls to the next most voted.
+# Run M: Elected mode. A queue that wins the vote plays, then the stage falls to the next most voted.
 run_elected_queue() {
-  say "--- L: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted"
-  local log=$OUT/l-app.log; : >"$log"
-  python3 -I "$HERE/stages.py" fixture "$OUT"; check "L two test tracks, 440 and 660 Hz" $?
+  say "--- M: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted"
+  local log=$OUT/m-app.log; : >"$log"
+  python3 -I "$HERE/stages.py" fixture "$OUT"; check "M two test tracks, 440 and 660 Hz" $?
   local js; js=$(cat "$E2E/lib.js" "$E2E/elected.js")
-  printf '%s' "$js" >"$OUT/l-script.js"
-  rec_start l
-  launch_app "wav:$OUT/l-app.wav" "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  printf '%s' "$js" >"$OUT/m-script.js"
+  rec_start m
+  launch_app "wav:$OUT/m-app.wav" "$OUT/m-script.js" "$SECRET/m-app.key" "$OUT/m-app.fifo" "$OUT/m-app.err"
   local app=$LAUNCHED
-  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
-  [ -s "$SECRET/l.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  wait_for 60 has_file "$SECRET/m.ticket"; check "M app hosted (ticket issued)" $?
+  [ -s "$SECRET/m.ticket" ] || { kill "$app" 2>/dev/null; return; }
   # The guest joins first, so it is member 1. bo joins once the app has shot the tie, so the tie is
   # the guest's vote against the app's own, and bo is member 2.
-  launch_mosh "wav:$OUT/l-join.wav" "$SECRET/l.ticket" /dev/null "$OUT/l-join.err" \
-    join - --name guest --identity "$SECRET/l-guest.key" --listen stage --relays disabled --duration 30 \
+  launch_mosh "wav:$OUT/m-join.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-join.err" \
+    join - --name guest --identity "$SECRET/m-guest.key" --listen stage --relays disabled --duration 30 \
     --publish tone:392 --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --vote queue
   local peer=$LAUNCHED
-  wait_for 30 grep -q '^joined as member 1' "$OUT/l-join.err"
-  wait_for 60 has_line "$log" TIE && shot l-tie
-  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-bo.err" \
-    join - --name bo --identity "$SECRET/l-bo.key" --listen stage --relays disabled --duration 30 \
+  wait_for 30 grep -q '^joined as member 1' "$OUT/m-join.err"
+  wait_for 60 has_line "$log" TIE && shot m-tie
+  launch_mosh none "$SECRET/m.ticket" /dev/null "$OUT/m-bo.err" \
+    join - --name bo --identity "$SECRET/m-bo.key" --listen stage --relays disabled --duration 30 \
     --publish tone:330 --vote 0:0
   local bo=$LAUNCHED
-  wait_for 60 has_line "$log" WON && shot l-won
-  wait_for 60 has_line "$log" FELL && shot l-fell
+  wait_for 60 has_line "$log" WON && shot m-won
+  wait_for 60 has_line "$log" FELL && shot m-fell
   wait "$app"; local rc=$?
   rec_stop
   wait "$peer"; local prc=$?
   wait "$bo"; local brc=$?
   sleep 0.5
-  check "L app exit 0" "$rc" "exit $rc"
-  app_errors "$rc" "$OUT/l-app.err"
-  check "L mosh join guest exit 0" "$prc" "exit $prc"
-  check "L mosh join bo exit 0" "$brc" "exit $brc"
+  check "M app exit 0" "$rc" "exit $rc"
+  app_errors "$rc" "$OUT/m-app.err"
+  check "M mosh join guest exit 0" "$prc" "exit $prc"
+  check "M mosh join bo exit 0" "$brc" "exit $brc"
   grep -q '^E2E ELECTED mode=elected stage=0:0 rule=elected$' "$log"
-  check "L the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
+  check "M the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
   grep -q "^E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=3$" "$log"
-  check "L one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
+  check "M one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
   grep -q '^E2E WON stage=1:255 state=playing queue=2 pressed=true tally=2 votes$' "$log"
-  check "L the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
+  check "M the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
   grep -q '^E2E FELL stage=0:0 myvote=1:255 queued=0 row=false share=1 vote$' "$log"
-  check "L the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed" $? "$(grep '^E2E FELL' "$log")"
-  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/l-timeline.json"
+  check "M the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed" $? "$(grep '^E2E FELL' "$log")"
+  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/m-timeline.json"
   local r
-  r=$(python3 -I "$HERE/stages.py" elected "$OUT/l-timeline.json" "$OUT/l-join.wav" "$OUT/l-stages.png" 2>&1)
+  r=$(python3 -I "$HERE/stages.py" elected "$OUT/m-timeline.json" "$OUT/m-join.wav" "$OUT/m-stages.png" 2>&1)
   grep -q '^ok=1$' <<<"$r"
-  check "L the stage went ada, the guest's queue, ada, and the guest heard both tracks in full, then ada" $? "$(head -n1 <<<"$r")"
+  check "M the stage went ada, the guest's queue, ada, and the guest heard both tracks in full, then ada" $? "$(head -n1 <<<"$r")"
 }
 
 # Run M: round robin turns follow the song. The app hosts as ada, bo and cy join with queues of short
@@ -986,85 +986,85 @@ run_elected_queue() {
 # it: the songs end on their own, the app presses Skip on one and Pass on another. dee joins mid-round
 # and leaves before its block. Nothing is recorded: the proof is the bar, the rows and the host's log.
 run_turns() {
-  say "--- M: round robin follows the song: a custom sequence, a skip and a pass, a member who joins and leaves"
-  local log=$OUT/m-app.log began=$SECONDS; : >"$log"
+  say "--- N: round robin follows the song: a custom sequence, a skip and a pass, a member who joins and leaves"
+  local log=$OUT/n-app.log began=$SECONDS; : >"$log"
   python3 - "$OUT" <<'PY'
 import sys, wave, numpy as np
 # name, seconds, Hz: ada's first song holds the stage while the app builds the sequence.
-for name, secs, hz in [("m-long", 10, 440), ("m-short", 3, 523), ("m-bo", 3, 392), ("m-cy", 3, 330), ("m-cy-long", 10, 294), ("m-dee", 3, 262)]:
+for name, secs, hz in [("n-long", 10, 440), ("n-short", 3, 523), ("n-bo", 3, 392), ("n-cy", 3, 330), ("n-cy-long", 10, 294), ("n-dee", 3, 262)]:
     t = np.arange(48000 * secs) / 48000
     x = (0.4 * np.sin(2 * np.pi * hz * t) * np.minimum(1, (secs - t) * 20) * 32767).astype("<i2")
     with wave.open(f"{sys.argv[1]}/{name}.wav", "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
 PY
-  local js; js=$(cat "$E2E/lib.js" "$E2E/turns.js"); js=${js//__LONG__/$OUT/m-long.wav}; js=${js//__SHORT__/$OUT/m-short.wav}
-  printf '%s' "$js" >"$OUT/m-script.js"
+  local js; js=$(cat "$E2E/lib.js" "$E2E/turns.js"); js=${js//__LONG__/$OUT/n-long.wav}; js=${js//__SHORT__/$OUT/n-short.wav}
+  printf '%s' "$js" >"$OUT/n-script.js"
   rec_start m
-  APP_TIMEOUT=100 launch_app none "$OUT/m-script.js" "$SECRET/m-app.key" "$OUT/m-app.fifo" "$OUT/m-app.err"
+  APP_TIMEOUT=100 launch_app none "$OUT/n-script.js" "$SECRET/n-app.key" "$OUT/n-app.fifo" "$OUT/n-app.err"
   local app=$LAUNCHED
-  wait_for 60 has_file "$SECRET/m.ticket"; check "M app hosted (ticket issued)" $?
-  [ -s "$SECRET/m.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  wait_for 60 has_file "$SECRET/n.ticket"; check "N app hosted (ticket issued)" $?
+  [ -s "$SECRET/n.ticket" ] || { kill "$app" 2>/dev/null; return; }
   # bo is member 1 and cy member 2, so the letters read A ada, B bo, C cy.
-  launch_mosh none "$SECRET/m.ticket" /dev/null "$OUT/m-bo.err" \
-    join - --name bo --identity "$SECRET/m-bo.key" --listen stage --relays disabled --duration 120 \
-    --queue "$OUT/m-bo.wav" --queue "$OUT/m-bo.wav" --queue "$OUT/m-bo.wav"
+  launch_mosh none "$SECRET/n.ticket" /dev/null "$OUT/n-bo.err" \
+    join - --name bo --identity "$SECRET/n-bo.key" --listen stage --relays disabled --duration 120 \
+    --queue "$OUT/n-bo.wav" --queue "$OUT/n-bo.wav" --queue "$OUT/n-bo.wav"
   local bo=$LAUNCHED
-  wait_for 30 grep -q '^joined as member 1' "$OUT/m-bo.err"
-  launch_mosh none "$SECRET/m.ticket" /dev/null "$OUT/m-cy.err" \
-    join - --name cy --identity "$SECRET/m-cy.key" --listen stage --relays disabled --duration 120 \
-    --queue "$OUT/m-cy.wav" --queue "$OUT/m-cy-long.wav"
+  wait_for 30 grep -q '^joined as member 1' "$OUT/n-bo.err"
+  launch_mosh none "$SECRET/n.ticket" /dev/null "$OUT/n-cy.err" \
+    join - --name cy --identity "$SECRET/n-cy.key" --listen stage --relays disabled --duration 120 \
+    --queue "$OUT/n-cy.wav" --queue "$OUT/n-cy-long.wav"
   local cy=$LAUNCHED dee=
-  wait_for 60 has_line "$log" SEQ_BUILT && shot m-sequence
-  wait_for 30 has_line "$log" SAVED && shot m-ready
-  wait_for 60 has_line "$log" PASSED && shot m-marks
-  launch_mosh none "$SECRET/m.ticket" /dev/null "$OUT/m-dee.err" \
-    join - --name dee --identity "$SECRET/m-dee.key" --listen stage --relays disabled --duration 120 \
-    --queue "$OUT/m-dee.wav"
+  wait_for 60 has_line "$log" SEQ_BUILT && shot n-sequence
+  wait_for 30 has_line "$log" SAVED && shot n-ready
+  wait_for 60 has_line "$log" PASSED && shot n-marks
+  launch_mosh none "$SECRET/n.ticket" /dev/null "$OUT/n-dee.err" \
+    join - --name dee --identity "$SECRET/n-dee.key" --listen stage --relays disabled --duration 120 \
+    --queue "$OUT/n-dee.wav"
   dee=$LAUNCHED
-  wait_for 60 has_line "$log" JOINED && shot m-join
+  wait_for 60 has_line "$log" JOINED && shot n-join
   kill -INT "$dee" 2>/dev/null
-  wait_for 60 has_line "$log" LEFT && shot m-leave
+  wait_for 60 has_line "$log" LEFT && shot n-leave
   wait "$app"; local rc=$?
   rec_stop
   wait "$dee"; local drc=$?
   kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
   sleep 0.5
-  check "M app exit 0" "$rc" "exit $rc"
-  app_errors "$rc" "$OUT/m-app.err"
-  check "M mosh join dee left cleanly" "$drc" "exit $drc"
-  grep -q '^E2E MEMBERS 0:ada,1:bo,2:cy queues=5,3,2$' "$log"; check "M ada, bo and cy joined with their queues" $? "$(grep '^E2E MEMBERS' "$log")"
+  check "N app exit 0" "$rc" "exit $rc"
+  app_errors "$rc" "$OUT/n-app.err"
+  check "N mosh join dee left cleanly" "$drc" "exit $drc"
+  grep -q '^E2E MEMBERS 0:ada,1:bo,2:cy queues=5,3,2$' "$log"; check "N ada, bo and cy joined with their queues" $? "$(grep '^E2E MEMBERS' "$log")"
   grep -q '^E2E ROUND1 round=1 slots=ada:now bo:plan cy:plan chip=Round robin · ABAB · 1 song status=Round 1\. ada.s turn, song 1 of 1\. Next: bo\. turns=0=Turn 1 1=Turn 2 2=Turn 3 3=-$' "$log"
-  check "M Round robin starts in turn: three slots, the chip reads ABAB, and each row shows its turn" $? "$(grep '^E2E ROUND1' "$log")"
+  check "N Round robin starts in turn: three slots, the chip reads ABAB, and each row shows its turn" $? "$(grep '^E2E ROUND1' "$log")"
   grep -q '^E2E SEQ_BUILT added=A B C A moved=A A B C letters=A A BBB C kind=Custom count=6 of 64 slots save=true$' "$log"
-  check "M the sequencer adds a block, the keyboard moves it, + raises bo's, and the letters read A A BBB C, 6 of 64 slots, Custom" $? "$(grep '^E2E SEQ_BUILT' "$log")"
+  check "N the sequencer adds a block, the keyboard moves it, + raises bo's, and the letters read A A BBB C, 6 of 64 slots, Custom" $? "$(grep '^E2E SEQ_BUILT' "$log")"
   grep -qE '^E2E SEQ_BOX body=([3-9][0-9]{2}|[0-9]{4,}) dialog=[0-9]+ row=true window=720$' "$log"
-  check "M the sequencer's body keeps its height at the 720 px window, so the letters, tray and row all show" $? "$(grep '^E2E SEQ_BOX' "$log")"
+  check "N the sequencer's body keeps its height at the 720 px window, so the letters, tray and row all show" $? "$(grep '^E2E SEQ_BOX' "$log")"
   grep -q '^E2E SEQ_HEARD Added ada, 1 song, place 4 of 4\. | Picked up ada, 1 song, place 4 of 4\. | ada, place 3 of 4\. | ada, place 2 of 4\. | Dropped ada at place 2 of 4\. | bo, 2 songs\. | bo, 3 songs\.$' "$log"
-  check "M each step of the sequencer is announced: add, pick up, move, drop and +" $? "$(grep '^E2E SEQ_HEARD' "$log")"
+  check "N each step of the sequencer is announced: add, pick up, move, drop and +" $? "$(grep '^E2E SEQ_HEARD' "$log")"
   grep -q '^E2E SAVED round=1 chip=Round robin · A A BBB C · 1 song note=The saved sequence plays from the next round\. .* slots=ada:now bo:plan cy:plan ' "$log"
-  check "M Save keeps round 1 as it was, the chip reads the saved sequence, and the status line says it plays from the next round" $? "$(grep '^E2E SAVED' "$log")"
-  grep -q 'focus=seq-open ' "$log"; check "M closing the sequencer gives focus back to Sequence" $? "$(grep '^E2E SAVED' "$log" | grep -o 'focus=[^ ]*')"
+  check "N Save keeps round 1 as it was, the chip reads the saved sequence, and the status line says it plays from the next round" $? "$(grep '^E2E SAVED' "$log")"
+  grep -q 'focus=seq-open ' "$log"; check "N closing the sequencer gives focus back to Sequence" $? "$(grep '^E2E SAVED' "$log" | grep -o 'focus=[^ ]*')"
   grep -q '^E2E ROUND2 slots=ada:now ada:plan bo:plan bo:plan bo:plan cy:plan chip=.*A A BBB C · 1 song note=none turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=-' "$log"
-  check "M round 2 plays the saved sequence: six slots, and the rows show Turns 1, 2 for ada, 3 for bo and 4 for cy" $? "$(grep '^E2E ROUND2' "$log")"
+  check "N round 2 plays the saved sequence: six slots, and the rows show Turns 1, 2 for ada, 3 for bo and 4 for cy" $? "$(grep '^E2E ROUND2' "$log")"
   grep -q '^E2E SKIPPED slots=ada:ended ada:skipped bo:now bo:plan bo:plan cy:plan skip=true$' "$log"
-  check "M a song that ends takes the check, and Skip on the next takes the skip mark" $? "$(grep '^E2E SKIPPED' "$log")"
+  check "N a song that ends takes the check, and Skip on the next takes the skip mark" $? "$(grep '^E2E SKIPPED' "$log")"
   grep -q '^E2E PASSED slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now dee:plan' "$log" ||
     grep -q '^E2E PASSED slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now status=' "$log"
-  check "M Pass on bo's second song gives its slot and the rest of its block the pass mark, and cy's turn starts" $? "$(grep '^E2E PASSED' "$log")"
+  check "N Pass on bo's second song gives its slot and the rest of its block the pass mark, and cy's turn starts" $? "$(grep '^E2E PASSED' "$log")"
   grep -q '^E2E JOINED slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now dee:plan turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=Turn 5 ' "$log"
-  check "M dee joins mid-round: a block at the end of the round, and its row reads Turn 5" $? "$(grep '^E2E JOINED' "$log")"
+  check "N dee joins mid-round: a block at the end of the round, and its row reads Turn 5" $? "$(grep '^E2E JOINED' "$log")"
   grep -q '^E2E LEFT slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now gone:left turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- cy=cy:now stage=2:255 round=2$' "$log"
-  check "M dee leaves before its block: its slot goes grey with the eject mark, its row is gone, and cy's turn goes on" $? "$(grep '^E2E LEFT' "$log")"
+  check "N dee leaves before its block: its slot goes grey with the eject mark, its row is gone, and cy's turn goes on" $? "$(grep '^E2E LEFT' "$log")"
   # The stage moved when each song ended, not on a timer: ada's 10 s song held it for about 10 s, then
   # bo, cy, ada, bo and cy took it in order. The guests' logs name the stage too.
-  sed -n 's/^E2E STAGES //p' "$log" >"$OUT/m-stages.json"
-  jq -e '[.[:6][] | .[1]] == ["0:255","1:255","2:255","0:255","1:255","2:255"] and (.[1][0] > 8500 and .[1][0] < 11000) and (.[2][0] - .[1][0] > 2500 and .[2][0] - .[1][0] < 4500) and (.[3][0] - .[2][0] > 2500 and .[3][0] - .[2][0] < 4500)' "$OUT/m-stages.json" >/dev/null
-  check "M the stage went ada, bo, cy, ada, bo, cy, each turn as long as its songs: ada's 10 s song held it for 10 s, bo's and cy's 3 s songs for 3 s each" $? "$(cat "$OUT/m-stages.json")"
+  sed -n 's/^E2E STAGES //p' "$log" >"$OUT/n-stages.json"
+  jq -e '[.[:6][] | .[1]] == ["0:255","1:255","2:255","0:255","1:255","2:255"] and (.[1][0] > 8500 and .[1][0] < 11000) and (.[2][0] - .[1][0] > 2500 and .[2][0] - .[1][0] < 4500) and (.[3][0] - .[2][0] > 2500 and .[3][0] - .[2][0] < 4500)' "$OUT/n-stages.json" >/dev/null
+  check "N the stage went ada, bo, cy, ada, bo, cy, each turn as long as its songs: ada's 10 s song held it for 10 s, bo's and cy's 3 s songs for 3 s each" $? "$(cat "$OUT/n-stages.json")"
   local order
-  order=$(grep -o 'stage [a-z]*:255' "$OUT/m-bo.err" | awk '{print $2}' | uniq | head -n 6 | paste -sd, -)
+  order=$(grep -o 'stage [a-z]*:255' "$OUT/n-bo.err" | awk '{print $2}' | uniq | head -n 6 | paste -sd, -)
   [ "$order" = "ada:255,bo:255,cy:255,ada:255,bo:255,cy:255" ]
-  check "M the guests saw the same order in their logs" $? "$order"
-  say "M ran in $((SECONDS - began)) s"
+  check "N the guests saw the same order in their logs" $? "$order"
+  say "N ran in $((SECONDS - began)) s"
 }
 
 # Run F: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
@@ -1434,6 +1434,81 @@ PY
   grep -q '^same=1 ' <<<"$r"; check "I both guests saw the same words, quips and answers as the app" $? "$(grep '^same=' <<<"$r")"
 }
 
+# Run L: the app hosts in Open mode, and a `mosh join --publish app:mpv --show-playing` guest, dee, shares
+# mpv, silent and into a null sink, and takes the empty stage. A second guest, eve, listens. A guest's
+# share is not the app's own track, so the app's line must show how far mpv has played, and its time
+# left, with no slider. verify.sh reads mpv's own position and length over its IPC socket and holds the
+# app's line, and eve's `progress` lines, against them.
+run_app_shows_friend_progress() {
+  media_sink L || return
+  local sink=$MEDIA_SINK
+  say "--- L: a guest shares mpv, the app and mosh join show how far it has played"
+  local log=$OUT/l-app.log; : >"$log"
+  rm -r -f -- "$OUT/l-media" && mkdir -p "$OUT/l-media" &&
+    ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=330:duration=200 \
+      -metadata title="Friend Song" -metadata artist="Mosh Test" -c:a flac "$OUT/l-media/track.flac"
+  check "L media fixture" $?
+  wait_for 10 null_sink "$sink"; check "L $sink is a null sink" $?
+  [ -s "$OUT/l-media/track.flac" ] && null_sink "$sink" || return
+  local ipc=$MPV_DIR/l-ipc
+  launch_player "$sink" "$ipc" "$OUT/l-mpv.log" "$OUT/l-media/track.flac"
+  local player=$LAUNCHED
+  wait_for 20 test -S "$ipc"
+  cat "$E2E/lib.js" "$E2E/friend.js" >"$OUT/l-script.js"
+  rec_start l
+  launch_app none "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" LOBBY && shot l-lobby
+  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
+  [ -s "$SECRET/l.ticket" ] || { kill "$app" "$player" 2>/dev/null; rec_stop; return; }
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-dee.err" \
+    join - --name dee --identity "$SECRET/l-dee.key" --publish app:mpv --show-playing --relays disabled --duration 60
+  local dee=$LAUNCHED
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-eve.err" \
+    join - --name eve --identity "$SECRET/l-eve.key" --listen stage --relays disabled --duration 60
+  local eve=$LAUNCHED
+  # mpv's position and length when the app reports its line, and its position when eve prints dee's
+  # progress, each to within the 0.2 s poll. The host sends a share's progress when it starts, then only
+  # when it changes, so eve prints one line, a moment after it joins.
+  local pos= dur= pos2= last= end=$((SECONDS + 60))
+  local snap=
+  while [ $SECONDS -lt $end ] && { [ -z "$pos" ] || [ -z "$last" ]; }; do
+    if [ -z "$last" ] && grep -q '^progress dee/0 [0-9]' "$OUT/l-eve.err"; then
+      pos2=$(mpv_get "$ipc" time-pos)
+      last=$(grep '^progress dee/0 [0-9]' "$OUT/l-eve.err" | head -n1)
+    fi
+    if [ -z "$pos" ] && has_line "$log" FRIEND; then
+      pos=$(mpv_get "$ipc" time-pos); dur=$(mpv_get "$ipc" duration); snap=1
+    fi
+    sleep 0.2
+  done
+  # The screenshot waits until both are read, as it takes a second.
+  [ -n "$snap" ] && shot l-friend && crop_card l-friend "$log" FRIEND
+  wait "$app"; local rc=$?
+  rec_stop
+  kill "$dee" "$eve" "$player" 2>/dev/null; wait "$dee" "$eve" "$player" 2>/dev/null
+  check "L app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E GUESTS_JOINED' "$log"; check "L both guests joined the app's room" $?
+  local friend; friend=$(grep '^E2E FRIEND ' "$log")
+  grep -q '^E2E FRIEND line=true seek=false thumb=false ' <<<"$friend"
+  check "L dee's share on stage shows the line, with no slider, which only a track's owner gets" $? "$friend"
+  local left length
+  left=$(sed -nE 's/.* left=([0-9]+) .*/\1/p' <<<"$friend"); length=$(sed -nE 's/.* length=([0-9]+) .*/\1/p' <<<"$friend")
+  # The line's time left is the whole length less mpv's position, to the second the page rounds to and the 2 s allowed.
+  awk -v l="${left:-x}" -v d="${dur:-x}" -v p="${pos:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && p + 0 > 0 && (d - p - l <= 2 && l - (d - p) <= 2)) }'
+  check "L the app's line stands where mpv is, within 2 s" $? "time left ${left:-?} s, mpv ${dur:-?} s long at ${pos:-?} s"
+  awk -v l="${length:-x}" -v d="${dur:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && (l - d <= 1 && d - l <= 1)) }'
+  check "L the app's line has mpv's length, within 1 s" $? "line ${length:-?} s, mpv ${dur:-?} s"
+  grep -q '^E2E FRIEND_RUN down=true ' "$log"; check "L the app's time left counts down as mpv plays" $? "$(grep '^E2E FRIEND_RUN' "$log")"
+  local at len
+  at=$(sed -nE 's#^progress dee/0 ([0-9]+):([0-9]{2}) of ([0-9]+):([0-9]{2}) playing$#\1 \2#p' <<<"$last" | awk '{ print $1 * 60 + $2 }')
+  len=$(sed -nE 's#^progress dee/0 ([0-9]+):([0-9]{2}) of ([0-9]+):([0-9]{2}) playing$#\3 \4#p' <<<"$last" | awk '{ print $1 * 60 + $2 }')
+  awk -v a="${at:-x}" -v p="${pos2:-x}" 'BEGIN { exit !(a ~ /^[0-9]+$/ && p + 0 > 0 && (a - p <= 2 && p - a <= 2)) }'
+  check "L mosh join's progress line for dee stands where mpv is, within 2 s" $? "line '${last:-none}', mpv at ${pos2:-?} s"
+  awk -v l="${len:-x}" -v d="${dur:-x}" 'BEGIN { exit !(l ~ /^[0-9]+$/ && d + 0 > 150 && (l - d <= 1 && d - l <= 1)) }'
+  check "L mosh join's progress line has mpv's length, within 1 s" $? "line ${len:-?} s, mpv ${dur:-?} s"
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -1481,10 +1556,11 @@ run_app_volume
 run_cli_presses_next
 run_app_follows_beat
 run_personal_queue
-run_elected_queue
 run_app_chatters
 run_app_offers_keys
 run_app_closes_reminder
+run_app_shows_friend_progress
+run_elected_queue
 run_turns
 rec_stop
 

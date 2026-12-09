@@ -155,7 +155,7 @@ From the top:
 - `mosh_core::turns` holds the rule, the rounds and the marks as a small state machine; `mosh_core::songwatch` is the host's pure view of the song on stage and says when a song is over or the player stalled. Time is `now_ms`, and Shuffle's seed is an argument the host's engine draws once.
 - The host's engine feeds the song watch every loop, and sends the turns to each `/21` member in a message of their own after each room state. `RoomState`'s bytes stay 0.4.0's: its `Mode::RoundRobin { turn_ms, next_at_ms }` carries the current turn's limit and deadline, so a 0.4.0 member sees a plain round robin with the right member on stage. A 0.4.0 member who becomes host runs its own timed turns until a newer host takes over.
 - The app reads the turns from the room view: `TurnStatus.svelte` (the status line), `TurnSlots.svelte` (the round bar and the sequencer's lanes), `Sequencer.svelte` (the dialog), and the turn marks in `ReadyList.svelte` and `SourceRow.svelte`. Saving the sequencer sends one `SetTurns`.
-- `mosh host --turns` hosts a song-following round robin from the command line, and the verify skill's journey M builds a sequence, plays a round with a skip and a pass, and has a member join and leave.
+- `mosh host --turns` hosts a song-following round robin from the command line, and the verify skill's journey N builds a sequence, plays a round with a skip and a pass, and has a member join and leave.
 
 ## `settings.json`
 

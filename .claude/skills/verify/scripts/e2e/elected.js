@@ -1,4 +1,4 @@
-// L: a queue wins the vote in Elected mode, then falls to the next vote. The app (ada) hosts,
+// M: a queue wins the vote in Elected mode, then falls to the next vote. The app (ada) hosts,
 // shares a 523 Hz tone, which takes the empty stage, switches to Elected mode and votes for its
 // share. A `mosh join` guest queues two short tones, shares a 392 Hz tone and votes for its own
 // queue: one vote each, and the share on stage keeps it. Once the app reports the tie, verify.sh
@@ -57,7 +57,7 @@
       " label=" + vote.getAttribute("aria-label") + " pressed=" + vote.getAttribute("aria-pressed") +
       " tally=" + q("tally-1-255")?.textContent.trim() + " rows=" + [...document.querySelectorAll('[data-testid^="source-"]')].filter((e) => /^source-\d+-\d+$/.test(e.dataset.testid)).length);
     q("stage-card")?.closest(".body")?.scrollTo(0, 0);
-    await sleep(2500); // verify.sh screenshots l-tie, then starts bo (member 2), who votes for ada's share
+    await sleep(2500); // verify.sh screenshots m-tie, then starts bo (member 2), who votes for ada's share
     for (let i = 0; i < 600 && !(tallyOf(r, 0, 0) === 2 && r.members.length === 3); i++) { await sleep(100); r = await room(); }
     vote.click();
     for (let i = 0; i < 300 && (await stageOf()) !== "1:255"; i++) await sleep(100);
@@ -66,14 +66,14 @@
     r = await room();
     await report("WON stage=" + (await stageOf()) + " state=" + q("stage-card")?.dataset.state + " queue=" + tallyOf(r, 1, 255) +
       " pressed=" + q("vote-1-255")?.getAttribute("aria-pressed") + " tally=" + q("tally-1-255")?.textContent.trim());
-    await sleep(2500); // verify.sh screenshots l-won
+    await sleep(2500); // verify.sh screenshots m-won
     for (let i = 0; i < 300 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     for (let i = 0; i < 30 && q("source-1-255"); i++) await sleep(100);
     r = await room();
     const mine = r.members.find((m) => m.idx === r.me)?.vote;
     await report("FELL stage=" + (await stageOf()) + " myvote=" + (mine ? mine.member + ":" + mine.source : "none") +
       " queued=" + r.queue.length + " row=" + !!q("source-1-255") + " share=" + q("tally-0-0")?.textContent.trim());
-    await sleep(2500); // verify.sh screenshots l-fell
+    await sleep(2500); // verify.sh screenshots m-fell
     sampling.abort();
     await sampler;
     timeline.push([Math.round(performance.now() - t0), "end"]);
