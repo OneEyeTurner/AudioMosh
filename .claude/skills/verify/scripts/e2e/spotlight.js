@@ -25,10 +25,12 @@
     // Who holds the stage, each change with its time in ms, from the share on.
     const t0 = performance.now();
     const timeline = [];
-    let sampling = true;
+    // An abort signal, not a `let` flag: WebKitGTK 2.52's DFG JIT kept reading the flag as true
+    // after it was cleared, so the sampler never stopped and TIMELINE never came.
+    const sampling = new AbortController();
     const sampler = (async () => {
       let last = null;
-      while (sampling) {
+      while (!sampling.signal.aborted) {
         const s = await stageOf();
         if (s !== last) { timeline.push([Math.round(performance.now() - t0), s]); last = s; }
         await sleep(50);
@@ -74,7 +76,7 @@
     for (let i = 0; i < 100 && (await stageOf()) !== "0:0"; i++) await sleep(100);
     await report("CLAIMED stage=" + (await stageOf()) + " toast=" + count() + " focus=" + document.activeElement?.id);
     // The timeline ends with the claim, so it is out before the guest leaves.
-    sampling = false;
+    sampling.abort();
     await sampler;
     timeline.push([Math.round(performance.now() - t0), "end"]);
     await report("TIMELINE " + JSON.stringify(timeline));

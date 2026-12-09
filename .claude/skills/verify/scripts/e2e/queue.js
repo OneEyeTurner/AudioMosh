@@ -146,9 +146,11 @@
     // what it was. A sampler watches the fill every 50 ms for a jump until the length changes. The
     // time left over the share still to play is the length it counts against, before and after.
     const was = { f: played(), left: leftS(), max: heardMs() };
-    let sampling = true, step = 0;
+    // An abort signal, not a `let` flag: WebKitGTK 2.52's DFG JIT can keep reading the flag as true.
+    const sampling = new AbortController();
+    let step = 0;
     const sampler = (async () => {
-      for (let prev = was.f; sampling; await sleep(50)) {
+      for (let prev = was.f; !sampling.signal.aborted; await sleep(50)) {
         const f = played();
         if (Number.isNaN(f)) continue;
         step = Math.max(step, Math.abs(f - prev));
@@ -160,7 +162,7 @@
     for (let i = 0; i < 50 && chip("stage-effects") !== "Nightcore"; i++) await sleep(100);
     for (let i = 0; i < 50 && heardMs() === was.max; i++) await sleep(100);
     await sleep(300);
-    sampling = false;
+    sampling.abort();
     await sampler;
     const now = { f: played(), left: leftS(), max: heardMs() };
     const fits = (s) => Math.abs(s.left / (1 - s.f) - s.max / 1000) <= 3;
@@ -283,20 +285,25 @@
     await wait("youtube-enable");
     await report("YT_OFFER_AGAIN");
     // The Keep button. Save every download is still off, so the pasted song is a temporary
-    // download: its row offers Keep, Keep copies it into the library and the row says Kept.
+    // download. It plays at once, so its row and the stage bar both offer Keep. Keep in the stage
+    // bar copies it into the library, and both say Kept.
     const queueSize = async () => (await queueNow()).length;
     await type("queue-link-input", "__KEEP_LINK__");
     await click("queue-link-add");
     for (let i = 0; i < 300 && (await queueSize()) === 0; i++) await sleep(100);
     const mine = (await queueNow())[0];
-    const keepBtn = await openIn("queue-toggle", "queue-keep-" + mine.id, 10000);
-    const keepFirst = keepBtn.dataset.state;
-    await click("queue-keep-" + mine.id);
-    for (let i = 0; i < 100 && q("queue-keep-" + mine.id)?.dataset.state !== "kept"; i++) await sleep(100);
-    const keepAfter = q("queue-keep-" + mine.id);
+    // The queue's list drops down from its bar: read its Keep, and shut it before the stage's Keep.
+    const keepFirst = (await openIn("queue-toggle", "queue-keep-" + mine.id, 10000)).dataset.state;
+    await closeIn("queue-toggle");
+    const stageFirst = (await wait("stage-keep", 10000)).dataset.state;
+    q("stage-card").scrollIntoView({ block: "center" });
+    await click("stage-keep");
+    for (let i = 0; i < 100 && q("stage-keep")?.dataset.state !== "kept"; i++) await sleep(100);
+    const pressed = (b) => "state=" + b?.dataset.state + " pressed=" + b?.getAttribute("aria-pressed") + " disabled=" + b?.getAttribute("aria-disabled");
+    await shown("STAGE_KEEP first=" + stageFirst + " " + pressed(q("stage-keep")) + " " + cardAt());
+    await openIn("queue-toggle", "queue-keep-" + mine.id);
     q("queue-panel").scrollIntoView({ block: "center" });
-    await report("KEEP_PRESSED first=" + keepFirst + " state=" + keepAfter?.dataset.state + " pressed=" + keepAfter?.getAttribute("aria-pressed") + " disabled=" + keepAfter?.getAttribute("aria-disabled"));
-    await sleep(2500); // verify.sh screenshots the queue after KEEP_PRESSED
+    await shown("KEEP_PRESSED first=" + keepFirst + " " + pressed(q("queue-keep-" + mine.id)));
     // The song ends and leaves the queue. The library holds it, its file there.
     for (let i = 0; i < 300 && (await queueSize()) > 0; i++) await sleep(100);
     const held = (await invoke("library_list")).entries;
