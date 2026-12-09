@@ -10,9 +10,11 @@ With the setting "Show AudioMosh on my Discord profile" on, a member's Discord p
 
 It never shows the room ticket, the room secret, an address, names or track titles. The setting is off until each member turns it on. A host can also turn on **Let Discord friends ask to join** (below), which swaps the button for Discord's own **Ask to Join**. `ARCHITECTURE.md` (Discord Rich Presence) has the design.
 
-Presence needs a Discord application. Until its id is in the code, builds hide the setting and never talk to Discord.
+Presence needs a Discord application. Its id, `1579251998383939636`, is `DISCORD_APP_ID` in `app/src-tauri/src/presence/mod.rs`, so every build shows the setting. A build whose id is not a Discord id hides the setting and never talks to Discord.
 
 ## Once: create the Discord application
+
+The owner did this once, for the id above. The steps stay for a new application.
 
 1. Open the Discord Developer Portal at `https://discord.com/developers/applications` and sign in.
 2. Click **New Application**, name it `AudioMosh`, accept the terms and click **Create**. Discord shows this name in bold on profiles ("Playing AudioMosh").
@@ -25,7 +27,7 @@ Presence needs a Discord application. Until its id is in the code, builds hide t
    pub const DISCORD_APP_ID: &str = "123456789012345678";
    ```
 
-7. Merge that through a PR. The next release shows the setting, and so do dev builds of `main` (Get dev builds in Settings, About, Updates, once that ships).
+7. Merge that through a PR. The next release shows the setting, and so do dev builds of `main` (Get dev builds in Settings, About, Updates).
 
 The app needs nothing else: no secret, no OAuth, no redirect URL. **Rich Presence Invite Image** is optional: Discord shows it when someone sends an invite to join in a chat. `docs/discord-logo.png` works there too.
 
@@ -62,7 +64,7 @@ What Discord gets: the join code alone, which is a `mosh2` ticket with the host'
 
 **What the local socket can do.** From Discord's own client library (`discord-rpc`), whose protocol the app speaks: `SET_ACTIVITY` takes `secrets.join` (at most 128 bytes) beside a `party` with an id and a size; `SUBSCRIBE` to `ACTIVITY_JOIN` brings the join secret when the user clicks Join on a friend's profile or invite, and to `ACTIVITY_JOIN_REQUEST` brings the user id of a friend who asks; `SEND_ACTIVITY_JOIN_INVITE` and `CLOSE_ACTIVITY_JOIN_REQUEST` answer a request. Discord opens an app that is not running through the scheme `discord-<application id>://`, and hands the secret over only once the app connects and subscribes, so the app waits 60 s for it. No Social SDK is needed for this: the hand test below (Test Ask to Join by hand) passed on 2026-12-08 with AudioMosh 0.3.0, so Discord still honours join secrets from the local socket. If a later Discord client stops showing **Ask to Join**, the Social SDK is the next step. Not documented: whether Discord shows custom buttons beside a join secret, so the app sends no button while it offers a code.
 
-**The scheme.** Both builds register `discord-1579251998383939636`, and the one installed or started last owns it on Linux, as on Windows and macOS. Release and Dev share the Discord application, so a friend with both gets the join in the one that owns the scheme. A link with that scheme carries nothing, so anyone who opens one only makes the app ask Discord for a join code for a minute.
+**The scheme.** The app registers `discord-1579251998383939636`, and on Linux the copy installed or started last owns it, as on Windows and macOS. Since P33 (#98) there is one app, with dev builds as a setting, so no second app competes for the scheme. A link with that scheme carries nothing, so anyone who opens one only makes the app ask Discord for a join code for a minute.
 
 ### Test Ask to Join by hand
 

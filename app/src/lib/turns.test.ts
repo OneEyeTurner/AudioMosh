@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   PRESETS, chipSub, countdown, letter, letterAt, letters, pips, preset, presetOf, roundSummary, ruleSentence, scheme, slotLabel, slotOf, slotWords, slotsOf,
-  songs, stageLine, statusSentence, timeLeft, timePct, turnToast, turnWords, unitNoun,
+  resetToast, songs, stageLine, statusSentence, timeLeft, timePct, turnToast, turnWords, unitNoun,
 } from "./turns.ts";
 
 const played = (member, slots = 1, marks = []) => ({ member, slots, marks });
@@ -129,6 +129,24 @@ test("turnToast: only when the turn becomes mine, and it says what plays", () =>
   assert.equal(turnToast(before, turns({ onStage: 2 }), 0, { member: 2, source: 0 }, label), null, "not my turn");
   assert.equal(turnToast(null, mine, 0, { member: 0, source: 255 }, label), null, "a first view is no edge");
   assert.equal(turnToast(before, mine, 0, null, label), null);
+});
+
+test("resetToast: the host hears when the last member of its sequence leaves", () => {
+  const said = "Everyone in the sequence left, so it is In turn again.";
+  const custom = rule({ follows: null, blocks: [block(1, 2), block(2)] });
+  const inTurn = rule({ blocks: [block(0)] });
+  const before = turns({ rule: custom, order: [0, 1, 2] });
+  const left = turns({ rule: inTurn, order: [0] });
+  assert.equal(resetToast(before, left, 0, 0), said);
+  assert.equal(resetToast(before, left, 1, 0), null, "a guest gets none");
+  assert.equal(resetToast(before, turns({ rule: inTurn, order: [0, 1, 2] }), 0, 0), null, "the host saved In turn itself");
+  assert.equal(resetToast(before, turns({ rule: rule({ follows: null, blocks: [block(1, 2)] }), order: [0, 1] }), 0, 0), null, "one member of the sequence is still here");
+  assert.equal(resetToast(turns({ next: custom, order: [0, 1, 2] }), turns({ next: inTurn, order: [0] }), 0, 0), said, "the saved change for next round emptied");
+  assert.equal(resetToast(turns({ round: 1, next: custom, order: [0, 1, 2] }), turns({ round: 2, rule: inTurn, next: null, order: [0] }), 0, 0), said, "the saved change emptied as the round rolled");
+  assert.equal(resetToast(turns({ round: 1, next: custom, order: [0, 1, 2] }), turns({ round: 2, rule: custom, next: null, order: [0, 1, 2] }), 0, 0), null, "the round rolled into the saved change");
+  assert.equal(resetToast(left, left, 0, 0), null, "edge only");
+  assert.equal(resetToast(null, left, 0, 0), null, "a first view is no edge");
+  assert.equal(resetToast(before, null, 0, 0), null, "the room left round robin");
 });
 
 const order = [0, 1, 2, 3, 4];
