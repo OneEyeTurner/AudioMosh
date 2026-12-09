@@ -602,7 +602,9 @@ pub fn promote(
             return Err(Reject::NotInRoom);
         }
         s.clock = Clock(now_ms);
-        // First, so that nothing below settles the turn against the old host's clock.
+        // A 0.4.0 host's round robin has no turns yet: it plays In turn from here on.
+        ensure_turns(s);
+        // Before anything below steps the turn against the old host's clock.
         if let Some(turns) = &mut s.turns {
             turns.restart_clock(now_ms);
         }
@@ -1025,7 +1027,6 @@ impl RoomState {
 /// holds the stage ([`queue_stage`]). Only Queue keeps a `fallback`. An heir who left, or who
 /// became the host, is cleared.
 fn repair(s: &mut RoomState) {
-    ensure_turns(s);
     if s.heir
         .is_some_and(|h| h == s.host || !s.members.contains_key(&h))
     {
@@ -1075,8 +1076,9 @@ enum Next {
     RoundRobin(Box<Turns>),
 }
 
-/// The one writer of `mode` and `turns`, so the two never part: round robin carries its turns, and
-/// every other mode carries none. `Mode::RoundRobin` shows the turn on stage as 0.4.0 reads it,
+/// The one writer of `mode`, which writes `turns` with it so the two never part: round robin
+/// carries its turns, and every other mode carries none. (`step` moves the turns of the mode that
+/// holds them, and a guest takes the host's through `accept_turns` and `keep_turns_of`.) `Mode::RoundRobin` shows the turn on stage as 0.4.0 reads it,
 /// its time limit and its deadline on the host's clock, which are `u64::MAX` while the stage is
 /// idle.
 fn set_mode(s: &mut RoomState, next: Next) {
@@ -1112,8 +1114,9 @@ fn idle_turn_ms(rule: &TurnRule) -> u64 {
 }
 
 /// Makes `turns` and `mode` agree: turns follow round robin and no other mode, and the mode's
-/// numbers follow the turns. A state whose round robin has none, which a 0.4.0 host sends, plays
-/// In turn with time slots of its `turn_ms`.
+/// numbers follow the turns. [`repair`] ends with it. A state whose round robin has none, which a
+/// 0.4.0 host sends, plays In turn with time slots of its `turn_ms`: [`promote`], the one way such
+/// a state becomes a host's, converts it first.
 fn ensure_turns(s: &mut RoomState) {
     match (s.mode, s.turns.take()) {
         (Mode::RoundRobin { .. }, Some(turns)) => set_mode(s, Next::RoundRobin(turns)),
