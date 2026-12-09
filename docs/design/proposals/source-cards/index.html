@@ -780,7 +780,10 @@ function allSources() {
 /** Who holds the stage while your own share waits, as YourAudio.svelte's held note names it. */
 function holder() {
   const mineK = { m: S.me, s: "live" };
-  if (!LIVE[S.me] || S.handoff === "off" || S.mode === "multi" || onStage(mineK) || !S.stage) return null;
+  if (!LIVE[S.me] || S.handoff === "off" || onStage(mineK)) return null;
+  // In Multi an unseated share is off stage while any seat plays.
+  if (S.mode === "multi") return S.seats.length ? "others" : null;
+  if (!S.stage) return null;
   return S.stage.m === S.me ? "queue" : nameOf(S.stage.m);
 }
 
@@ -856,7 +859,8 @@ function modeControl() {
     ${open ? `<div class="pop modepop" id="modepop" role="group" aria-label="Room mode">${group("one", "One at a time", ROOM_MODES)}${group("all", "Everyone at once", ["multi"], `<span class="tag" aria-hidden="true">#151</span>`)}</div>` : ""}</span>`;
 }
 
-const heldText = (L, who) => `${L.kind === "system" ? "Your players" : `<bdi>${esc(L.label)}</bdi>`} ${S.handoff === "mute" ? "muted" : "paused"} ${who === "queue" ? "while your queued song plays" : `while <bdi>${esc(who)}</bdi> is on stage`}`;
+const heldBy = (L) => `${L.kind === "system" ? "Your players" : `<bdi>${esc(L.label)}</bdi>`} ${S.handoff === "mute" ? "muted" : "paused"}`;
+const heldText = (L, who) => `${heldBy(L)} ${who === "queue" ? "while your queued song plays" : who === "others" ? "while others are on stage" : `while <bdi>${esc(who)}</bdi> is on stage`}`;
 /** Your audio as a bar: what you share, what it plays, and what the hand-off holds. */
 function audioBar() {
   const L = LIVE[S.me];
@@ -864,7 +868,7 @@ function audioBar() {
   const mk = { m: S.me, s: "live" }, open = S.pop === "audio", on = onStage(mk), who = holder();
   const multi = S.mode === "multi", seat = S.seats.findIndex((x) => keq(x, mk)) + 1;
   const full = multi && !on && S.seats.length >= 4 && !S.seats.some((x) => x.m === S.me);
-  const l2 = on ? `<span class="l2 stage trunc">${multi ? `Seat ${seat} of 4` : "On stage"} · not played back to you</span>` : who ? `<span class="l2 held trunc">${heldText(L, who)}</span>` : full ? `<span class="l2">Live · Stage full</span>` : `<span class="l2">Live</span>`;
+  const l2 = on ? `<span class="l2 stage trunc">${multi ? `Seat ${seat} of 4` : "On stage"} · not played back to you</span>` : who ? `<span class="l2 held trunc">${full ? `${heldBy(L)} · Stage full` : heldText(L, who)}</span>` : full ? `<span class="l2">Live · Stage full</span>` : `<span class="l2">Live</span>`;
   const join = multi && !on && !full ? actionFor(mk, ":a") : "";
   const art = L.song ? cover(L.song.seed, 30, L.song.paused ? "art-paused" : "") : icon(L.kind, 16);
   return `<div class="myaudio"><div class="aubar live ${on ? "onstage" : ""}">
