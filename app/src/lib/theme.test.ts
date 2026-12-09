@@ -2,9 +2,9 @@
 // syntax and imports with the .ts extension. The app's tsconfig leaves it out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contrastFails, rgb } from "./appearance.ts";
-import { GROUNDS, albumTokens, fromHsl, palette, paletteOf } from "./theme.ts";
-import { THEMES, tokens } from "./css.test-util.ts";
+import { contrast, contrastFails, luminance, rgb } from "./appearance.ts";
+import { AMBER_WASH, GRAIN, LAYERS, artFrom, artOf, fromHsl, look, palette } from "./theme.ts";
+import { ACCENTS, THEMES, tokens } from "./css.test-util.ts";
 
 /** RGBA bytes of `n` pixels of one color. */
 const fill = (c, n = 16) => Array.from({ length: n }, () => [...c, 255]).flat();
@@ -43,47 +43,216 @@ test("gray, dark or empty art lends no palette", () => {
   assert.equal(palette(fill([255, 0, 0], 1).slice(0, 3)), null);
 });
 
-test("a read that throws, as a tainted canvas does, lends no palette", () => {
-  assert.equal(paletteOf(() => { throw new DOMException("tainted", "SecurityError"); }), null);
-  assert.ok(paletteOf(() => fill([0, 200, 0])));
+test("a cover's swatches are its colors, heaviest first, each where its pixels sit", () => {
+  // Left half red, right half blue, on a 4 by 4 sample.
+  const px = [];
+  for (let i = 0; i < 16; i++) px.push(...(i % 4 < 2 ? [255, 0, 0, 255] : [0, 0, 255, 255]));
+  const art = artOf(px);
+  assert.equal(art.swatches.length, 2);
+  const [red, blue] = art.swatches[0].color[0] === 255 ? art.swatches : [...art.swatches].reverse();
+  assert.deepEqual(red.color, [255, 0, 0]);
+  assert.deepEqual(blue.color, [0, 0, 255]);
+  assert.equal(red.weight + blue.weight, 1);
+  assert.ok(red.x < 0.5 && blue.x > 0.5, "the centroids keep the sides");
+  // Three red pixels to one blue: the red leads.
+  const lopsided = artOf([...fill([255, 0, 0], 12), ...fill([0, 0, 255], 4)]);
+  assert.deepEqual(lopsided.swatches[0].color, [255, 0, 0]);
+  assert.equal(lopsided.swatches[0].weight, 0.75);
+  assert.ok(near(hueOf(art.palette.primary), 0) <= 2 || near(hueOf(art.palette.primary), 240) <= 2);
 });
 
-test("the tokens keep the cover's hue and fill every one app.css gives an accent", () => {
-  const p = palette(fill([0, 200, 60]));
+test("a gray cover still lends swatches, with no palette", () => {
+  const art = artOf([...fill([40, 40, 40], 8), ...fill([200, 200, 200], 8)]);
+  assert.equal(art.swatches.length, 2);
+  assert.equal(art.palette, null);
+});
+
+test("pixels that are not opaque lend nothing, and an empty cover has no art", () => {
+  assert.equal(artOf([]), null);
+  assert.equal(artOf(Array.from({ length: 16 }, () => [255, 0, 0, 0]).flat()), null);
+  const half = artOf([...fill([255, 0, 0], 8), ...Array.from({ length: 8 }, () => [0, 0, 255, 10]).flat()]);
+  assert.equal(half.swatches.length, 1, "the see-through half is left out");
+  assert.deepEqual(half.swatches[0].color, [255, 0, 0]);
+});
+
+test("a read that throws, as a tainted canvas does, lends no art", () => {
+  assert.equal(artFrom(() => { throw new DOMException("tainted", "SecurityError"); }), null);
+  assert.ok(artFrom(() => fill([0, 200, 0])));
+});
+
+// ---- Generated covers ------------------------------------------------------------------------
+
+/** A small seeded generator (mulberry32), so a failure names a cover that can be rebuilt. */
+function seeded(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const SIDE = 32;
+/** A 32 by 32 cover from a function of its pixel's place. */
+const cover = (color) => Array.from({ length: SIDE * SIDE }, (_, i) => [...color(i % SIDE, Math.floor(i / SIDE)), 255]).flat();
+const KINDS = {
+  gray: (r) => { const v = Math.round(r() * 255); return cover(() => [v, v, v]); },
+  "near black": (r) => { const v = Math.round(r() * 14); return cover((x) => [v, v, v + (x % 2)]); },
+  "near white": (r) => { const v = 245 + Math.round(r() * 10); return cover((x, y) => [v, v, v - ((x + y) % 3)]); },
+  pale: (r) => { const h = r() * 360; return cover((x) => fromHsl(h + x, 0.25 + r() * 0.2, 0.86 + r() * 0.1)); },
+  "vivid one hue": (r) => { const h = r() * 360; const s = 0.7 + r() * 0.3; return cover((x, y) => fromHsl(h + (x - y) / 4, s, 0.25 + 0.5 * ((x + y) / 62))); },
+  "two hue clash": (r) => { const h = r() * 360; const l = 0.3 + r() * 0.4; return cover((x) => fromHsl(x < SIDE / 2 ? h : h + 150 + r() * 60, 1, l)); },
+  noise: (r) => cover(() => [Math.floor(r() * 256), Math.floor(r() * 256), Math.floor(r() * 256)]),
+  "red stamp on paper": (r) => { const paper = [235 + Math.round(r() * 15), 225 + Math.round(r() * 15), 200 + Math.round(r() * 20)]; return cover((x, y) => ((x - 16) ** 2 + (y - 16) ** 2 < 49 ? [200 + Math.round(r() * 40), 20, 30] : paper)); },
+};
+const PER_KIND = 40;
+const covers = Object.entries(KINDS).flatMap(([kind, make], k) => Array.from({ length: PER_KIND }, (_, i) => ({ name: `${kind} #${i}`, art: artOf(make(seeded(k * 1000 + i + 1))) })));
+
+/** The ratio of a color against both corners of a look, whichever is worse. */
+const worst = (c, corners) => Math.min(contrast(c, corners.hi), contrast(c, corners.lo));
+
+/** The looks a cover gives, in both themes. The tokens are laid over `app.css`'s, as the page shows them. */
+function* coverLooks() {
   for (const theme of THEMES) {
-    const t = albumTokens(p, theme);
-    for (const k of ["--accent", "--accent-strong", "--accent-deep", "--accent-text", "--focus", "--live", "--live-soft", "--glow", "--mood-1", "--mood-2"]) assert.ok(t[k], `${theme} ${k}`);
-    assert.ok(near(hueOf(rgb(t["--accent"])), hueOf(p.primary)) <= 6, theme);
+    for (const { name, art } of covers) yield { at: `${name} ${theme}`, theme, l: look(art, theme), base: tokens(theme, "violet") };
   }
-});
-
-test("the grounds the album's tokens are checked on are the ones app.css gives each theme", () => {
+}
+/** The default ground, which Album art off and a stage with no cover show, under each named accent. */
+function* defaultLooks() {
   for (const theme of THEMES) {
-    const t = tokens(theme, "violet");
-    assert.deepEqual(GROUNDS[theme], { bg: t["--bg"], surface: t["--surface"], surface2: t["--surface-2"] }, theme);
+    for (const accent of ACCENTS.slice(1)) yield { at: `default ${theme} ${accent}`, theme, l: look(null, theme), base: tokens(theme, accent) };
+    yield { at: `default ${theme} violet`, theme, l: look(null, theme), base: tokens(theme, "violet") };
   }
-});
+}
 
-/** Every theme token with the album's accent tokens on top, as the page shows it. */
-const shown = (palette, theme) => ({ ...tokens(theme, "violet"), ...albumTokens(palette, theme) });
+/** What each token must reach against both corners, as the room draws it. */
+const RULES_ON_CORNERS = { "--text": 7, "--muted": 4.5, "--accent-text": 4.5, "--focus": 3, "--green-text": 4.5, "--red-text": 4.5, "--amber-text": 4.5 };
 
-test("any palette meets the AA rules of app.css's accents, in both themes", () => {
-  // Hues every 10 degrees, from gray to pure, black to white, each with a second color from
-  // another corner of the wheel, a pale one and a dark one among them.
-  const levels = [0.04, 0.1, 0.3, 0.5, 0.7, 0.9, 0.98];
-  const sats = [0, 0.05, 0.3, 0.6, 0.9, 1];
+test("every generated cover reads in both themes, and so does every named accent on the default ground", () => {
   const fails = [];
   let n = 0;
-  for (let h = 0; h < 360; h += 10) {
-    for (const s of sats) {
-      for (const l of levels) {
-        const k = n++;
-        const secondary = fromHsl((h + 120 + (k % 7) * 20) % 360, sats[k % sats.length], levels[(k * 3) % levels.length]);
-        const p = { primary: fromHsl(h, s, l), secondary };
-        for (const theme of THEMES) fails.push(...contrastFails(`h${h} s${s} l${l} ${theme}`, shown(p, theme)));
-      }
+  for (const { at, l, base } of [...coverLooks(), ...defaultLooks()]) {
+    n++;
+    const shown = { ...base, ...l.tokens };
+    fails.push(...contrastFails(at, shown, l.corners));
+    for (const [k, min] of Object.entries(RULES_ON_CORNERS)) {
+      const r = worst(rgb(shown[k]), l.corners);
+      if (r < min) fails.push(`${at} ${k}: ${r.toFixed(2)} < ${min}`);
     }
   }
-  assert.ok(n > 1500);
-  assert.deepEqual(fails, []);
+  assert.ok(n > 400);
+  assert.deepEqual(fails.slice(0, 10), []);
+});
+
+test("text, muted text and the status colors also hold AA under a hovered control on a row", () => {
+  const fails = [];
+  for (const { at, l, base } of [...coverLooks(), ...defaultLooks()]) {
+    const shown = { ...base, ...l.tokens };
+    for (const k of ["--text", "--muted", "--green-text", "--red-text", "--amber-text"]) {
+      const r = worst(rgb(shown[k]), l.pressed);
+      if (r < 4.5) fails.push(`${at} ${k}: ${r.toFixed(2)} < 4.5`);
+    }
+  }
+  assert.deepEqual(fails.slice(0, 10), []);
+});
+
+test("a cover's own accent holds against its ground", () => {
+  const fails = [];
+  for (const { at, l } of coverLooks()) {
+    const accent = worst(rgb(l.tokens["--accent"]), l.corners);
+    if (accent < 3) fails.push(`${at} --accent: ${accent.toFixed(2)} < 3`);
+    for (const k of ["--accent-strong", "--accent-deep"]) {
+      const r = contrast([255, 255, 255], rgb(l.tokens[k]));
+      if (r < 4.5) fails.push(`${at} white on ${k}: ${r.toFixed(2)} < 4.5`);
+    }
+  }
+  assert.deepEqual(fails.slice(0, 10), []);
+});
+
+test("every generated cover really does have colors to lend, so the property test is not empty", () => {
+  assert.ok(covers.every((c) => c.art), "every kind gives art");
+  assert.ok(covers.filter((c) => c.art.palette).length > covers.length / 4, "a good share have a vivid hue");
+  assert.ok(covers.filter((c) => !c.art.palette).length > 20, "and some are gray, dark or pale");
+});
+
+test("every ground color sits inside the theme's band", () => {
+  const bands = { dark: [0.006, 0.06], light: [0.62, 0.86] };
+  const out = [];
+  for (const { at, theme, l } of coverLooks()) {
+    for (const f of [{ color: l.ground.base }, ...l.ground.fields]) {
+      const y = luminance(f.color);
+      if (y < bands[theme][0] - 0.005 || y > bands[theme][1] + 0.005) out.push(`${at}: ${y.toFixed(4)}`);
+    }
+  }
+  assert.deepEqual(out.slice(0, 10), []);
+});
+
+test("a cover's fields keep their anchors, grow with their share and are never louder than opaque", () => {
+  const { ground } = look(covers[0].art, "dark");
+  assert.deepEqual(ground.fields.map((f) => [f.x, f.y]), [[0.18, 0.2], [0.84, 0.24], [0.22, 0.86], [0.8, 0.82]]);
+  for (const f of ground.fields) assert.ok(f.alpha > 0 && f.alpha <= 1 && f.size >= 0.5 && f.size <= 1.5);
+  // A one-color cover repeats its heaviest swatch on every anchor.
+  const flat = look(artOf(fill([200, 40, 40], 64)), "dark").ground;
+  assert.equal(new Set(flat.fields.map((f) => f.color.join())).size, 1);
+  assert.deepEqual(flat.fields[0].color, flat.base);
+  assert.equal(flat.fields[0].size, 1.5);
+});
+
+test("no cover and a cover that fails to read give the default ground, with no accent of its own", () => {
+  for (const theme of THEMES) {
+    const none = look(null, theme);
+    assert.deepEqual(look(artFrom(() => { throw new Error("tainted"); }), theme), none, `${theme} unreadable`);
+    assert.equal(none.tokens["--accent"], undefined, "the accent stays with app.css");
+    assert.equal(none.ground.fields.length, 4);
+    // The default ground is the app's own: dark navy in the dark theme, pale in the light one.
+    assert.equal(luminance(none.ground.base) < 0.05, theme === "dark", theme);
+  }
+});
+
+test("a cover gives its own ground and the accent tokens app.css has for a named accent", () => {
+  const art = covers.find((c) => c.name === "vivid one hue #0").art;
+  for (const theme of THEMES) {
+    const album = look(art, theme);
+    assert.notDeepEqual(album.ground, look(null, theme).ground);
+    for (const k of ["--accent", "--accent-strong", "--accent-deep", "--accent-text", "--focus", "--live", "--mood-1", "--mood-2"]) assert.ok(album.tokens[k], `${theme} ${k}`);
+    assert.ok(near(hueOf(rgb(album.tokens["--accent"])), hueOf(art.palette.primary)) <= 8, theme);
+  }
+  // A gray cover has no vivid hue, so its accent is violet's.
+  const gray = look(covers.find((c) => c.name === "gray #0").art, "dark");
+  assert.ok(near(hueOf(rgb(gray.tokens["--accent"])), 262) <= 6);
+});
+
+test("the root takes the ground's colors for the stage's visuals to read", () => {
+  const { tokens: t, ground } = look(covers[3].art, "dark");
+  for (const k of ["--ground-base", "--ground-1", "--ground-2", "--ground-3", "--ground-4", "--bg", "--surface", "--surface-2", "--border", "--mood-1", "--mood-2"]) assert.match(t[k], /^#[0-9a-f]{6}$/, k);
+  assert.equal(t["--bg"], t["--ground-base"]);
+  assert.equal(t["--ground-1"], "#" + ground.fields[0].color.map((v) => v.toString(16).padStart(2, "0")).join(""));
+});
+
+test("the layers app.css draws over the ground are the ones the contrast proof allows for", () => {
+  const alpha = (v) => Number(v.match(/rgba\(255, 255, 255, ([\d.]+)\)/)[1]);
+  for (const theme of THEMES) {
+    const t = tokens(theme, "violet");
+    assert.equal(alpha(t["--row"]), LAYERS[theme].row, `${theme} --row`);
+    assert.equal(alpha(t["--control-hover"]), LAYERS[theme].controlHover, `${theme} --control-hover`);
+    // Every other layer is no deeper than the one the proof counts in its place.
+    assert.ok(alpha(t["--control"]) <= LAYERS[theme].controlHover, `${theme} --control`);
+    if (theme === "light") assert.ok(alpha(t["--field"]) <= LAYERS.light.row, "the field is no deeper than a row");
+    for (const stop of t["--live-soft"].match(/rgba\([^)]+\)/g)) assert.ok(alpha(stop) <= LAYERS[theme].row, `${theme} --live-soft`);
+  }
+  assert.equal(GRAIN, 0.025);
+});
+
+test("the amber wash the contrast proof settles over is app.css's --amber-bg", () => {
+  for (const theme of THEMES) {
+    const [, r, g, b, a] = tokens(theme, "violet")["--amber-bg"].match(/rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/).map(Number);
+    assert.deepEqual({ color: [r, g, b], alpha: a }, AMBER_WASH[theme], theme);
+  }
+});
+
+test("the first-paint grounds in app.css read too, and so does every named accent on them", () => {
+  for (const theme of THEMES) {
+    for (const accent of ACCENTS) assert.deepEqual(contrastFails(`${theme} ${accent}`, tokens(theme, accent)), []);
+  }
 });

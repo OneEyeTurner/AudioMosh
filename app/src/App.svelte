@@ -4,7 +4,7 @@
   import { store } from "./lib/store.svelte";
   import { ZOOM, resolveMotion, resolveTheme } from "./lib/appearance";
   import { album } from "./lib/album.svelte";
-  import { albumTokens } from "./lib/theme";
+  import { look } from "./lib/theme";
   import { updater } from "./lib/updater.svelte";
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
@@ -30,23 +30,25 @@
       reduceQuery.removeEventListener("change", onReduce);
     };
   });
-  // The root's custom properties the album sets, so the next run can take back the ones it no
-  // longer sets. This effect is the only writer of them.
-  let albumSet: string[] = [];
+  // The room's look: the ground the backdrop paints, and the color tokens that sit on it. With Album
+  // art off, or no cover on stage, it is the default ground.
+  const theme = $derived(resolveTheme(store.settings.theme, systemLight));
+  const motion = $derived(resolveMotion(store.settings.motion, systemReduce));
+  const room = $derived(look(store.settings.albumAccent ? album.art : null, theme));
+  // The root's custom properties the look sets, so the next run can take back the ones it no longer
+  // sets (a cover's accent when the cover goes). This effect is the only writer of them.
+  let lookSet: string[] = [];
   $effect(() => {
     const root = document.documentElement;
-    const theme = resolveTheme(store.settings.theme, systemLight);
     root.dataset.theme = theme;
     // Album art shows violet until a cover with color is on stage.
     root.dataset.accent = store.settings.albumAccent ? "violet" : store.settings.accent;
-    root.dataset.motion = resolveMotion(store.settings.motion, systemReduce);
-    // With Album art and a cover that has color, the cover's tokens replace violet's. Otherwise
-    // `app.css` shows the accent's own.
-    const tokens = store.settings.albumAccent && album.palette ? albumTokens(album.palette, theme) : {};
-    for (const k of albumSet) if (!(k in tokens)) root.style.removeProperty(k);
+    root.dataset.motion = motion;
+    const tokens = room.tokens;
+    for (const k of lookSet) if (!(k in tokens)) root.style.removeProperty(k);
     for (const [k, v] of Object.entries(tokens)) root.style.setProperty(k, v);
-    albumSet = Object.keys(tokens);
-    if (albumSet.length) root.dataset.mood = "album";
+    lookSet = Object.keys(tokens);
+    if (store.settings.albumAccent && album.art?.palette) root.dataset.mood = "album";
     else delete root.dataset.mood;
   });
   const zoom = $derived(ZOOM[store.settings.textSize]);
