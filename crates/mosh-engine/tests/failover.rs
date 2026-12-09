@@ -14,7 +14,7 @@ use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::{Intent, RoomState};
 use mosh_core::wire::{ALPN, FrameDecoder, GuestMsg, HostMsg, encode_frame};
-use mosh_engine::{Room, RoomEvent, RoomTicket};
+use mosh_engine::{Handover, Room, RoomEvent, RoomTicket};
 use tokio::sync::{mpsc, oneshot};
 
 /// The design's 13 to 15 s bound for a killed host, plus a second for a loaded runner.
@@ -213,7 +213,7 @@ async fn a_killed_host_fails_over_to_the_oldest_guest() {
             seen.last(),
             Some(&RoomEvent::HostChanged {
                 from: Some("host".into()),
-                lost: true
+                how: Handover::Lost
             })
         );
     }
@@ -277,7 +277,7 @@ async fn an_old_host_that_comes_back_steps_down_and_joins_as_a_guest() {
         seen.last(),
         Some(&RoomEvent::HostChanged {
             from: None,
-            lost: true
+            how: Handover::Lost
         })
     );
 }

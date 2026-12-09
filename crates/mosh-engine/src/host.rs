@@ -20,7 +20,7 @@ use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
-    move_host, move_target, tick,
+    move_host, move_target, tick, transfer,
 };
 use mosh_core::wire::{
     ALPN, FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER,
@@ -229,6 +229,12 @@ pub(crate) enum HostCmd {
         session: u64,
     },
     Kick(MemberIdx),
+    /// Give the room to `to` and stay in it as a guest. The reply is the reducer's answer, sent
+    /// before the host stops hosting.
+    Transfer {
+        to: MemberIdx,
+        reply: oneshot::Sender<Result<(), Reject>>,
+    },
     Invite {
         policy: InvitePolicy,
         label: Option<String>,
@@ -355,6 +361,18 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
+    /// Set once a `Transfer` applied: this host stops hosting and gives the room to this member.
+    pub transferring: Option<MemberIdx>,
+}
+
+/// How a host's run ended.
+pub(crate) enum Exit {
+    /// It lost every guest and joined a host that outranks it.
+    Joined(Box<Connected>),
+    /// It gave the room to a member and stays in it: the state names the new host.
+    Transferred(RoomState),
+    /// It left, or ended the room.
+    Done,
 }
 
 /// When the host last heard a guest's connection: the datagrams it had received by then.
@@ -367,9 +385,10 @@ pub(crate) struct Heard {
 impl Actor {
     /// Runs until `stop` fires or its sender goes. Then the host hands the room to the next member
     /// in line, or ends it for everyone when the handle asked for that or nobody can take over.
-    /// Returns the room this host joined instead when it lost every guest and found a host that
-    /// outranks it.
-    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Option<Box<Connected>> {
+    /// A `Transfer` stops it too, and it gives the room to the member the command named. Returns
+    /// the room this host joined instead when it lost every guest and found a host that outranks
+    /// it, or the state a transfer left.
+    pub async fn run(mut self, stop: &mut oneshot::Receiver<()>) -> Exit {
         self.publish_gate();
         let ctx = Arc::new(Ctx {
             door: self.door.subscribe(),
@@ -434,6 +453,9 @@ impl Actor {
             self.publish();
             self.publish_playing();
             self.publish_gate();
+            if self.transferring.is_some() {
+                break None;
+            }
         };
         probed_rx.close();
         while let Ok(probed) = probed_rx.try_recv() {
@@ -441,9 +463,13 @@ impl Actor {
                 c.conn.close(CLOSE_LEFT.into(), b"left");
             }
         }
-        let moved = match (&joined, self.shared.ends_on_leave()) {
-            (Some(_), _) | (None, true) => None,
-            (None, false) => self.hand_off().await,
+        let moved = match (&joined, self.transferring, self.shared.ends_on_leave()) {
+            (_, Some(to), _) => {
+                self.hand_over(to).await;
+                Some(to)
+            }
+            (Some(_), ..) | (None, None, true) => None,
+            (None, None, false) => self.hand_off().await,
         };
         if moved.is_none() && joined.is_none() {
             self.end().await;
@@ -475,7 +501,11 @@ impl Actor {
         }
         // This member no longer hosts, so it has no invites or knocks to show.
         self.gate_view.send_replace(GateView::default());
-        joined
+        match (joined, self.transferring) {
+            (_, Some(_)) => Exit::Transferred(self.state.clone()),
+            (Some(c), None) => Exit::Joined(c),
+            (None, None) => Exit::Done,
+        }
     }
 
     /// Whether no guest is connected: this host lost the room, or has not been found yet.
@@ -736,6 +766,44 @@ impl Actor {
             }
         }
         Some(to)
+    }
+
+    /// Gives the room to `to` after `transfer` named it and stays a member. The state that names
+    /// `to` goes out first, and `to` closes its connection once it has read it and started to
+    /// host, so this returns one hop before it dials `to`. Every other guest gets up to
+    /// `MOVE_WAIT` to read the state and close, in a task of its own, so the slowest of them does
+    /// not delay this member. A close from this side could discard a state a guest has not read.
+    /// A guest still open after that is closed with `CLOSE_MOVED` and `to`'s index.
+    async fn hand_over(&mut self, to: MemberIdx) {
+        let (new_host, others): (Vec<_>, Vec<_>) = self
+            .router
+            .sinks
+            .read()
+            .unwrap()
+            .iter()
+            .filter_map(|(who, s)| match &s.out {
+                Out::Conn(c) => Some((*who, c.clone())),
+                Out::Local(_) => None,
+            })
+            .partition(|(who, _)| *who == to);
+        self.publish();
+        let deadline = tokio::time::Instant::now() + MOVE_WAIT;
+        tokio::spawn(async move {
+            for (_, c) in &others {
+                let _ = tokio::time::timeout_at(deadline, c.closed()).await;
+            }
+            for (_, c) in &others {
+                if c.close_reason().is_none() {
+                    c.close(CLOSE_MOVED.into(), &[to.0]);
+                }
+            }
+        });
+        for (_, c) in &new_host {
+            let _ = tokio::time::timeout_at(deadline, c.closed()).await;
+            if c.close_reason().is_none() {
+                c.close(CLOSE_MOVED.into(), &[to.0]);
+            }
+        }
     }
 
     /// States are ordered by (term, epoch): a new host's epoch can be lower than its last host's.
@@ -1040,6 +1108,13 @@ impl Actor {
                         conn.close(0u32.into(), b"lost");
                     }
                 }
+            }
+            HostCmd::Transfer { to, reply } => {
+                let done = transfer(&mut self.state, to);
+                if done.is_ok() {
+                    self.transferring = Some(to);
+                }
+                let _ = reply.send(done);
             }
             HostCmd::Kick(who) => {
                 if who == self.me {
@@ -2460,6 +2535,7 @@ mod tests {
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),
+            transferring: None,
         }
     }
 
