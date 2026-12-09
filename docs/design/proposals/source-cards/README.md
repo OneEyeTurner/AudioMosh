@@ -22,10 +22,13 @@ Every control keeps its accessible name, and each popover keeps a plain keyboard
 
 ## Round robin turns
 
-The owner asked for turns that end with the song, for swap patterns such as ABAB, ABBA and AAABBB, and for cadences set in Settings. The "Round robin turns that follow the song" session owns those rules, including the earlier "Round robin plays a member's queue on their turn". This proposal keeps only the page's side:
+The owner asked for turns that end with the song, for swap patterns such as ABAB, ABBA and AAABBB, and for cadences set in Settings. #154 ("Round robin turns that follow the song") owns those rules, including the earlier "Round robin plays a member's queue on their turn". Its spec is `docs/design/proposals/round-robin-turns/README.md` on its branch. This proposal keeps only the page's side:
 
-- Each card shows its place in the turn order, the next one says Next, and the playing one can say how many songs are left in the turn. The order, who is next and the songs left come from that session's view; the prototype fakes one order to show where they sit.
-- The open mode chip keeps a slot under Round robin for that session's pattern control. Its shape is agreed with that session; today the slot holds the turn length.
+- Turns go by member, and `ModeView::RoundRobin` sends `order` (member indices), `at`, `next`, `skipped`, `song`, `songsLeft`, `turnLeftMs` and `overtime`. Both of a member's cards carry the member's number. The card that plays first on their turn, the queue if it has songs, gets Next.
+- With Songs turns the card on stage says "song 2 of 3" and has no draining bar, and the next card says "Next · in 2 songs", then "Next · after this song" on the last song. With Time turns the card keeps the bar and "Next · 0:24", then "Next · after this song" while `overtime`.
+- #154 owns the whole sub-row under Round robin in the open mode chip: the order (ABAB, ABBA, Shuffle), "Turn ends after" Songs or Time, a letter preview, "Applies from the next turn", and Pass for the host. The collapsed chip reads "Round robin · ABBA · 2 songs". Below 1000 px it drops the turn length, and below 720 px it shows the mode's name only; screen readers always hear the whole text.
+
+The prototype fakes one order to show where these sit.
 
 ## Moving a song
 
