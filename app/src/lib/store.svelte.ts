@@ -421,17 +421,6 @@ class RoomStore {
     }
   }
 
-  /** Settings' remove button. Resolves false when it failed, after a toast. */
-  async removeFavorite(key: string): Promise<boolean> {
-    try {
-      this.favorites = await api.removeFavorites([key]);
-      return true;
-    } catch (e) {
-      this.#fail(e);
-      return false;
-    }
-  }
-
   /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
    * room or the user typing sets it. */
   #show(s: Settings) {
@@ -501,8 +490,8 @@ class RoomStore {
   }
 
   /** A toast with an action stays until it is dismissed or its offer ends, so its button has no
-   * time limit. */
-  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
+   * time limit. Returns its id, for `dismissToast`. */
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction): number {
     const id = ++this.#toastId;
     // At most four others at once, and the spotlight offer never makes way for them.
     const others = this.toasts.filter((t) => t.kind !== "spotlight");
@@ -510,6 +499,7 @@ class RoomStore {
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
+    return id;
   }
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
@@ -1214,13 +1204,21 @@ class RoomStore {
     localStorage.setItem(HANDOFF_EXPLAINED_KEY, "1");
   }
   /** Resolves true once the link is queued. */
-  async enqueueUrl(url: string): Promise<boolean> {
+  enqueueUrl(url: string): Promise<boolean> {
+    return this.#fetch(() => api.enqueueUrl(url));
+  }
+  /** Queues a favorite's own link. It shares the paste box's progress, Cancel and answer, so one
+   * link downloads at a time. Resolves true once it is queued. */
+  queueFavorite(key: string): Promise<boolean> {
+    return this.#fetch(() => api.queueFavorite(key));
+  }
+  async #fetch(run: () => Promise<string>): Promise<boolean> {
     if (this.fetching) return false;
     const seq = ++this.#fetchSeq;
     this.fetching = { title: null, bytes: 0 };
     this.linkError = this.linkAdded = "";
     try {
-      const title = await api.enqueueUrl(url);
+      const title = await run();
       if (seq !== this.#fetchSeq) return false;
       this.linkAdded = title;
       return true;
