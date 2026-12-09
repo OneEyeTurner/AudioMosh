@@ -10,6 +10,7 @@
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
   import AvatarMaker from "./AvatarMaker.svelte";
+  import MarkPicker from "./MarkPicker.svelte";
   import ChatterSettings from "./ChatterSettings.svelte";
   import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
   import FavoritesSettings from "./FavoritesSettings.svelte";
@@ -145,6 +146,10 @@
             <h4 id="settings-group-alien" class="card-title">Your alien</h4>
             <AvatarMaker />
             <ChatterSettings />
+          </div>
+          <div class="group" data-testid="settings-group-mark">
+            <h4 id="settings-group-mark" class="card-title">When you’re on stage</h4>
+            <MarkPicker labelledby="settings-group-mark" />
           </div>
         {:else}{@render loading()}{/if}
       </div>

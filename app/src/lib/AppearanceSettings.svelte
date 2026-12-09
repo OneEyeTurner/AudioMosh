@@ -2,6 +2,7 @@
   import { store } from "./store.svelte";
   import { accentChoice, accentPatch } from "./settings";
   import type { AccentChoice, Motion, Settings, TextSize, Theme } from "./settings";
+  import type { OthersMarks } from "./marks";
 
   type Choice<T> = { value: T; label: string };
   const THEMES: Choice<Theme>[] = [
@@ -26,12 +27,18 @@
     { value: "large", label: "Large" },
   ];
 
-  type Key = "theme" | "accent" | "motion" | "textSize";
+  const MARKS: Choice<OthersMarks>[] = [
+    { value: "theirs", label: "Each member's pick" },
+    { value: "ring", label: "Just the ring" },
+  ];
+
+  type Key = "theme" | "accent" | "motion" | "textSize" | "othersMarks";
   const GROUPS: { key: Key; legend: string; help?: string; choices: Choice<string>[] }[] = [
     { key: "theme", legend: "Theme", help: "System follows your computer's light or dark setting.", choices: THEMES },
     { key: "accent", legend: "Accent color", help: "Album art takes the color from the cover of the song on stage. With no cover, or a gray one, it shows violet.", choices: ACCENTS },
     { key: "motion", legend: "Motion", help: "Reduced stops animations. System follows your computer's setting.", choices: MOTIONS },
     { key: "textSize", legend: "Text size", help: "Large scales the whole window up.", choices: SIZES },
+    { key: "othersMarks", legend: "On-stage marks", help: "Your own mark always shows. Reduced motion holds every mark still.", choices: MARKS },
   ];
 
   // Album art is a field of its own beside the color, so older builds still read the color.
