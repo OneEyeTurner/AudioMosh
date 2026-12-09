@@ -79,6 +79,13 @@ pub fn owner(state: &RoomState, play: Play) -> Option<MemberIdx> {
     state.members.contains_key(&who).then_some(who)
 }
 
+/// The seat `play` holds: its owner's, one seat per member.
+fn seat_of(state: &RoomState, play: Play) -> Option<StreamKey> {
+    owner(state, play)
+        .and_then(|o| state.seat_of(o))
+        .map(|s| s.key)
+}
+
 /// How many loves a [`Loves`] keeps. Past it, it forgets the oldest first.
 pub const MAX_LOVES_KEPT: usize = 1024;
 
@@ -206,7 +213,11 @@ const _: () = assert!(MAX_CHANGE_COUNTS > MAX_MEMBERS);
 /// so one who left gets its changes back only after that many other devices changed their flags
 /// during the play. A flag is on exactly when its member's word names a play on stage, within
 /// [`MAX_FLAG_CHANGES`]. A play is one seat's, so in Multi the plays are the seats' and "during the
-/// play" means while the set of plays stays the same. Pure: the caller passes [`stage_plays`].
+/// play" means while the set of plays stays the same. Each flag that is on names its seat in
+/// [`Member::loves_seat`], and a change of seat counts as a change. Pure: the caller passes
+/// [`stage_plays`].
+///
+/// [`Member::loves_seat`]: crate::room::Member::loves_seat
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Fans {
     /// None until the first [`Fans::follow`], so a new host replaces every flag it inherited.
@@ -230,10 +241,18 @@ impl Fans {
         self.plays = Some(now.to_vec());
         self.changes.clear();
         self.forget_gone(state);
+        let flags: Vec<(bool, Option<StreamKey>)> = state
+            .members
+            .values()
+            .map(|m| {
+                let word = self.words.get(&m.peer).filter(|w| now.contains(w));
+                (word.is_some(), word.and_then(|w| seat_of(state, *w)))
+            })
+            .collect();
         let mut changed = false;
-        for m in state.members.values_mut() {
-            let on = self.words.get(&m.peer).is_some_and(|w| now.contains(w));
+        for (m, (on, seat)) in state.members.values_mut().zip(flags) {
             changed |= std::mem::replace(&mut m.loves_current, on) != on;
+            changed |= std::mem::replace(&mut m.loves_seat, seat) != seat;
         }
         if changed {
             state.epoch = state.epoch.saturating_add(1);
@@ -243,8 +262,8 @@ impl Fans {
 
     /// `from` says it loves `named`, or with None that it loves nothing on stage. Keeps the word
     /// for a member the room lists, and sets its flag to whether the word names the play on stage,
-    /// at most [`MAX_FLAG_CHANGES`] times per play. Returns true when the flag changed, and bumps
-    /// the epoch then.
+    /// at most [`MAX_FLAG_CHANGES`] times per play, and its seat with it. Returns true when the
+    /// flag or its seat changed, and bumps the epoch then.
     pub fn set(
         &mut self,
         state: &mut RoomState,
@@ -254,6 +273,8 @@ impl Fans {
     ) -> bool {
         self.follow(state, now);
         self.forget_gone(state);
+        let on = named.is_some_and(|p| now.contains(&p));
+        let seat = named.filter(|_| on).and_then(|p| seat_of(state, p));
         let Some(m) = state.members.get_mut(&from) else {
             return false;
         };
@@ -261,12 +282,12 @@ impl Fans {
             Some(play) => self.words.insert(m.peer, play),
             None => self.words.remove(&m.peer),
         };
-        let on = named.is_some_and(|p| now.contains(&p));
         let n = self.changes.get(&m.peer).copied().unwrap_or(0);
-        if m.loves_current == on || n >= MAX_FLAG_CHANGES {
+        if (m.loves_current, m.loves_seat) == (on, seat) || n >= MAX_FLAG_CHANGES {
             return false;
         }
         m.loves_current = on;
+        m.loves_seat = seat;
         let peer = m.peer;
         if self.changes.len() >= MAX_CHANGE_COUNTS && !self.changes.contains_key(&peer) {
             self.changes
@@ -854,12 +875,27 @@ mod tests {
         assert!(fans.set(&mut s, &now, m(0), Some(now[1])));
         assert!(fans.set(&mut s, &now, m(2), Some(now[0])));
         assert_eq!(flags(&s), vec![0, 2]);
+        let seat = |s: &RoomState, i| s.members[&m(i)].loves_seat;
+        assert_eq!(seat(&s, 0), Some(key(2, SourceId::QUEUE.0)));
+        assert_eq!(seat(&s, 2), Some(key(1, 1)));
+        let epoch = s.epoch;
+        assert!(
+            fans.set(&mut s, &now, m(2), Some(now[1])),
+            "the same flag on another seat"
+        );
+        assert_eq!(
+            (flags(&s), seat(&s, 2)),
+            (vec![0, 2], Some(key(2, SourceId::QUEUE.0)))
+        );
+        assert_eq!(s.epoch, epoch + 1);
+        assert!(fans.set(&mut s, &now, m(2), Some(now[0])));
         let queue_only = &now[1..];
         assert!(
             fans.follow(&mut s, queue_only),
             "the share's song left the stage"
         );
         assert_eq!(flags(&s), vec![0]);
+        assert_eq!(seat(&s, 2), None);
     }
 
     fn flags(s: &RoomState) -> Vec<u8> {
