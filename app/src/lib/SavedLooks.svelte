@@ -83,9 +83,11 @@
   }
 
   /** A click outside the open place closes its menu. The path is read from the event, since the
-   * button that was clicked may already have left the page. */
+   * button that was clicked may already have left the page. It finds the place by its index, which
+   * the page holds before the click that opened the menu, so that click never closes it. */
   function outside(e: MouseEvent) {
-    if (menu && !e.composedPath().some((n) => n instanceof Element && n.matches(".slot-wrap.open"))) menu = null;
+    const at = menu?.i;
+    if (at !== undefined && !e.composedPath().some((n) => n instanceof HTMLElement && n.dataset.slot === String(at))) menu = null;
   }
 
   /** Up and Down walk a menu's items. */
@@ -109,7 +111,7 @@
   {#each { length: SAVED_LOOK_COUNT } as _, i (i)}
     {@const slot = slots[i] as SavedLook | null}
     {@const here = menu?.i === i}
-    <div class="slot-wrap" class:open={here}>
+    <div class="slot-wrap" data-slot={i}>
       {#if slot}
         {@const on = isWorn(slot, worn)}
         <button type="button" class="slot" class:wearing={on} data-testid="saved-look-{i}" aria-label={wearLabel(i, slot, on)} onclick={() => wear(i)}>
