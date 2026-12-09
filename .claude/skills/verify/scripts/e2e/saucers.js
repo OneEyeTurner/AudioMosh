@@ -104,14 +104,14 @@
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "wave" }));
     await until(() => sky()?.dataset.pattern === "wave", 10000);
     const trail = [];
-    await until(() => {
+    const settled = await until(() => {
       const now = Date.now(), xs = saucers().map((el) => { const b = art(el); return b.left + b.width / 2; });
       trail.push({ now, xs });
       while (trail[0].now < now - 1000) trail.shift();
       const then = trail[0];
       return now - then.now >= 900 && then.xs.length === xs.length && xs.every((x, i) => Math.abs(x - then.xs[i]) <= 10);
     }, 10000);
-    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " crowded=" + (await crowding(3000)) + "%");
+    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " crowded=" + (await crowding(3000)) + "%");
     await sleep(300); // verify.sh screenshots t-swarm
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
 

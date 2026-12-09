@@ -189,7 +189,7 @@ SHOTS=(
   "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
   "I i-words words typed in the say box, over the app's alien"
   "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
-  "I i-beam the tractor beam lifting the app's alien"
+  "I i-beam the tractor beam shining from the app's saucer"
   "I i-timeline every song change and every bubble and reaction the room showed, over time, with the measured count"
   "J j-pressed the stage bar right after the app pressed Next on mpv, its key showing the tick"
   "J j-song2 the stage bar on mpv's second track, now offering Previous, Play/Pause and Next"

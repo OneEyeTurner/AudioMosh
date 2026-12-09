@@ -77,7 +77,7 @@
       data-member={m.idx}
       data-alien={m.idx}
     >
-      <Saucer bind:this={ship[m.idx]} look={decode(m.look, m.avatar)} saucer={safeSaucer(m.saucer, safe(m.avatar))} seed={m.idx} mark={stageMark(m)} />
+      <Saucer bind:this={ship[m.idx]} look={decode(m.look, m.avatar)} saucer={safeSaucer(m.saucer, safe(m.avatar))} seed={m.idx} mark={stageMark(m)} out={!!store.away[m.idx]} />
       <span bind:this={tag[m.idx]} class="tag" class:me={m.idx === me}>
         <span class="nm"><bdi>{m.name}</bdi></span>
         {#if m.idx === host}<span class="host"><Icon name="crown" size={10} /></span>{/if}

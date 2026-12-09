@@ -57,8 +57,6 @@
       </main>
     </div>
   </div>
-  <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). -->
-  <p class="sr-only" aria-live="polite" data-testid="bubble-said">{store.bubbleSaid}</p>
   <StatusBar />
   {#if store.dragging}<DropTarget />{/if}
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}

@@ -15,8 +15,10 @@
     /** Staggers the lights and the blink, so a row of saucers does not flash in step. */
     seed?: number;
     mark?: MarkId | null;
+    /** The alien is out at work in a menu (`MenuPresence`), so the dome flies empty. */
+    out?: boolean;
   }
-  let { look, saucer, seed = 0, mark = null }: Props = $props();
+  let { look, saucer, seed = 0, mark = null, out = false }: Props = $props();
 
   const uid = $props.id();
   const paint = $derived(PAINT_RGB[saucer.paint]);
@@ -194,7 +196,7 @@
       <ellipse cx="60" cy="72" rx="58" ry="10" fill="none" stroke={paint} stroke-width="3.5" />
     {/if}
     <g bind:this={hide}>
-      <g bind:this={rider}>
+      <g bind:this={rider} class="rider" class:out>
         <g transform="translate(31 {riderTop})">
           {#if mark}
             <foreignObject width="58" height="58" overflow="visible"><StageMark {look} size={58} {seed} {mark} ground="var(--surface)" bare /></foreignObject>
@@ -282,5 +284,8 @@
   .ship { position: absolute; inset: 0; width: 120px; height: 100px; overflow: visible; transform-origin: 60px 70px; }
   .light { animation: chase 1.2s steps(2, jump-none) infinite; }
   @keyframes chase { 50% { fill-opacity: 0.35; } }
+  .rider { transition: opacity 0.25s; }
+  .rider.out { opacity: 0; }
   :global(:root[data-motion="reduce"]) .light { animation: none; }
+  :global(:root[data-motion="reduce"]) .rider { transition: none; }
 </style>

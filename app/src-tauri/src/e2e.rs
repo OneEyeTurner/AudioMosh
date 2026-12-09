@@ -13,7 +13,7 @@
 //! - `MOSH_E2E_OS=<linux|macos|windows>`: `app_info` tells the UI it runs on that OS, so a Linux
 //!   run can show what macOS shows. `discord_share` still checks this machine.
 //! - `app_info` reports `e2e: true` while `MOSH_E2E_SCRIPT` is set, and only then does the sky take
-//!   the script's `mosh-e2e:swarm` and `mosh-e2e:move` events (journey S).
+//!   the script's `mosh-e2e:swarm` and `mosh-e2e:move` events (journey T).
 
 use std::io::Write;
 use std::path::PathBuf;

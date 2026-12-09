@@ -420,7 +420,7 @@ fn seats(s: &RoomState, me: MemberIdx) -> Vec<SeatView> {
 }
 
 /// The room as the UI shows it. `looks` is the host's table of each member's look, temperament,
-/// tint, laser and stage mark, and `host_speaks` is `Room::host_speaks`.
+/// tint, laser, stage mark and saucer, and `host_speaks` is `Room::host_speaks`.
 pub fn room_view(
     s: &RoomState,
     me: MemberIdx,

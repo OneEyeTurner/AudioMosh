@@ -39,7 +39,6 @@
     color: var(--muted); background: var(--bar); border-top: 1px solid transparent;
   }
   .item { display: inline-flex; align-items: center; gap: 6px; }
-  /* A small basis, so the bar stays one line while the say box fits; it grows to 480 px. */
   .temper { padding: 0 11px 0 4px; color: var(--text); }
   .temper[aria-expanded="true"] { border-color: var(--accent); }
   /* In a narrow window only the face shows; the button keeps its name for screen readers. */
