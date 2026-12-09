@@ -35,7 +35,9 @@
     for (let i = 0; i < 50 && (await saved()) !== "stable"; i++) await sleep(100);
     await report("UPDATES_RESET dev=" + q("update-dev").checked + " saved=" + (await saved()));
     await click("settings-close");
-    const shown = async (line) => { await report(line); await sleep(2500); };
+    // verify.sh shoots the window when the line lands, so the line waits until the webview has painted.
+    const painted = () => Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), sleep(1000)]);
+    const shown = async (line) => { await painted(); await report(line); await sleep(2500); };
     // An alien's SVG without its ids and Svelte's empty anchors, so two drawings of one alien compare equal.
     const norm = (svg) => svg.innerHTML.replace(/<!--.*?-->/g, "").replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
     const enlarged = (svg, tag) => {

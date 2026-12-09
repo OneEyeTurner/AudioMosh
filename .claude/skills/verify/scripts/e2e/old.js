@@ -1,3 +1,4 @@
+// The TICKET line carries the room secret. verify.sh strips it from stdout before anything is stored.
 (async () => {
   try {
     await wait("name-input");

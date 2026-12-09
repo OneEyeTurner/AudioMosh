@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
 use mosh_core::look::{Look, MAX_LOOK_BYTES};
+use mosh_core::looks::Looks;
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
@@ -216,6 +217,11 @@ fn cap_ok(cap: &Option<u32>) -> bool {
 }
 
 impl Settings {
+    /// What this member tells the room: the alien it wears, its temperament and its bubble tint.
+    pub fn looks(&self) -> Looks {
+        Looks::new(self.temperament, self.bubble_tint).with_alien(&self.look)
+    }
+
     /// The defaults with a random alien, as a first run or a reset gets them. The caller draws
     /// the bytes.
     pub fn fresh(random: [u8; AVATAR_BYTES]) -> Settings {
@@ -727,6 +733,19 @@ mod tests {
             room_control: true,
             discord_share_reminder: false,
         }
+    }
+
+    #[test]
+    fn the_room_hears_the_saved_alien_temperament_and_tint() {
+        let saved = full();
+        assert_ne!(saved.look, Look::from_old(saved.avatar));
+        let sent = saved.looks();
+        assert_eq!(
+            mosh_core::looks::alien(Some(&sent), saved.avatar),
+            saved.look
+        );
+        assert_eq!(sent.temperament(), saved.temperament);
+        assert_eq!(sent.tint(), saved.bubble_tint);
     }
 
     #[test]

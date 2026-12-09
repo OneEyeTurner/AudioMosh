@@ -173,7 +173,7 @@
   <div class="grab" aria-hidden="true"></div>
   <div class="head">
     <h2 id="temper-title">Temperament</h2>
-    <div class="tabs" role="tablist" aria-label="Whose temperament">
+    <div class="tabs" role="tablist" aria-label="Temperament and looks">
       {#each TABS as t (t.id)}
         <button
           type="button"
@@ -297,7 +297,7 @@
         <div class="looks">
           <Avatar {look} size={64} label="Your alien" />
           <SavedLooks compact say={(text) => (said = text)} />
-          <p class="help">Make your alien and save up to three looks in Settings, Profile. Wear one here in a click, and the room sees it at once.</p>
+          <p class="help">Make your alien and save up to three looks in Settings, Profile. Wear one here in a click, and the room sees it. A room hosted on an older AudioMosh shows the nearest alien that version can draw.</p>
         </div>
       {:else if t.id === "everyone"}
         <div class="room">

@@ -138,6 +138,16 @@ fn me(c: &Common) -> Profile {
     Profile::new(name(c), Avatar::default())
 }
 
+/// What this member tells the room: the temperament `--chatter` sets, no tint, and the alien
+/// `--look=` gives over the default avatar.
+fn looks_of(c: &Common) -> Looks {
+    let mine = Looks::new(Temperament::from_chatter(c.chatter), Tint::default());
+    match &c.look {
+        Some(look) => mine.with_alien(look),
+        None => mine,
+    }
+}
+
 fn name(c: &Common) -> String {
     c.name.clone().unwrap_or_else(|| {
         std::env::var("USER")
@@ -411,12 +421,7 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
     // The alien and the words borrow the room, so they end before the session closes.
     let outcome = {
         let room = session.room();
-        // The room's Everyone tab shows the temperament `--chatter` sets, with no tint.
-        let mine = Looks::new(Temperament::from_chatter(c.chatter), Tint::default());
-        room.set_looks(match &c.look {
-            Some(look) => mine.with_alien(look),
-            None => mine,
-        });
+        room.set_looks(looks_of(&c));
         let roll = c.chatter_roll.map_or_else(
             || Box::new(rand::random) as Box<dyn FnMut() -> u32 + Send>,
             |r| Box::new(move || r),
@@ -716,8 +721,39 @@ async fn stop_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
     use mosh_core::ids::{MemberIdx, PeerId, StreamKey};
     use mosh_core::room::Member;
+
+    #[test]
+    fn join_tells_the_room_its_look_and_chatter() {
+        let common = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Join { common, .. } => common,
+            _ => panic!("not a join"),
+        };
+        let avatar = Avatar::default();
+        let worn = common(&[
+            "mosh",
+            "join",
+            "-",
+            "--chatter",
+            "lively",
+            "--look=12,1,5,3,7,2,3,5,4,2,3,28,150,60,90,120,170,10,199",
+        ]);
+        let sent = looks_of(&worn);
+        assert_eq!(
+            mosh_core::looks::alien(Some(&sent), avatar),
+            worn.look.unwrap()
+        );
+        assert_ne!(worn.look.unwrap(), mosh_core::look::Look::from_old(avatar));
+        assert_eq!(sent.temperament(), Temperament::from_chatter(worn.chatter));
+        assert_eq!(sent.tint(), Tint::default());
+        let plain = common(&["mosh", "join", "-"]);
+        assert_eq!(
+            mosh_core::looks::alien(Some(&looks_of(&plain)), avatar),
+            mosh_core::look::Look::from_old(avatar)
+        );
+    }
 
     #[test]
     fn peer_names_cannot_drive_the_terminal() {

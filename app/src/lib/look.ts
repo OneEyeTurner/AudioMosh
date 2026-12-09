@@ -1,3 +1,4 @@
+// This module has no Svelte or Tauri imports, so `node --test` runs `look.test.ts`.
 import { safe, type Avatar } from "./avatar.ts";
 
 /** The outline and the face. Every body color keeps it readable: see `LADDERS`. */
