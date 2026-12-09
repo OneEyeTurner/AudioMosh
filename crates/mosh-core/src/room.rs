@@ -933,12 +933,9 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// The host's engine says the song on stage is over: `key` is a live share whose song watch saw
 /// it end, change or run past the long-song limit. It acts only when `key` is the stage in round
 /// robin, and returns whether anything changed. A queue's songs end through the room's own
-/// intents (`TrackEnded`, `Skip`, `RemoveQueued`), so for a queue only the limit counts here, and
-/// it plays the song out as `TrackEnded` does.
+/// intents (`TrackEnded`, `Skip`, `RemoveQueued`), and the watch says only the limit of one, which
+/// plays the song out as `TrackEnded` does.
 pub fn song_over(state: &mut RoomState, key: StreamKey, how: Over, now_ms: u64) -> bool {
-    if key.source == SourceId::QUEUE && how != Over::Limit {
-        return false;
-    }
     on_stage(state, key, Event::SongOver(how), now_ms)
 }
 
@@ -4067,7 +4064,7 @@ mod tests {
         }
 
         #[test]
-        fn a_queue_on_stage_takes_only_the_limit_from_the_engine() {
+        fn a_queue_on_stage_ends_its_block_at_the_limit() {
             use Mark::Limit;
             let mut s = room(2);
             enqueue(&mut s, 0, "a1");
@@ -4075,13 +4072,6 @@ mod tests {
             enqueue(&mut s, 1, "b1");
             play(&mut s, row(&[(0, 2), (1, 1)]));
             assert_eq!(s.stage, Some(queue_of(0)));
-            let before = s.clone();
-            // The song's end and its skip are the room's own events: TrackEnded, Skip and
-            // RemoveQueued. An engine that says so too must not end a second slot.
-            for how in [Over::Ended, Over::Skipped] {
-                assert!(!song_over(&mut s, queue_of(0), how, 5_000), "{how:?}");
-                assert_eq!(s, before, "{how:?}");
-            }
             // A song that has played to the limit ends the block, and the song with it.
             assert!(song_over(&mut s, queue_of(0), Over::Limit, 600_000));
             assert_eq!(marks(&s)[0], [Limit, Limit]);
