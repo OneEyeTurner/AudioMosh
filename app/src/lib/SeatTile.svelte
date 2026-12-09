@@ -6,6 +6,7 @@
   import { iso } from "./notice";
   import { seatLevelNote, seatLevelWhy, setByText } from "./seats";
   import { AIM } from "./lasers";
+  import { cubicIn } from "svelte/easing";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import StageMark from "./StageMark.svelte";
@@ -29,6 +30,12 @@
   const playing = $derived(store.seatPlaying(seat.key));
   const paused = $derived(store.seatPaused(seat.key));
   const shown = $derived(store.seatDraft[id] ?? seat.level);
+  // A tile shrinks out in 180 ms, as it grew in. The hero, and any seat under reduced motion, goes at once.
+  const shrink = (_node: Element) => ({
+    duration: hero || document.documentElement.dataset.motion === "reduce" ? 0 : 180,
+    easing: cubicIn,
+    css: (t: number) => `transform: scale(${0.94 + 0.06 * t}); opacity: ${t}`,
+  });
   const note = $derived(seatLevelNote(ownLive));
   // The song the heart favorites: the seat's own, so every seat with one shows its heart.
   const favSong = $derived(store.songOf(seat));
@@ -40,8 +47,10 @@
   {/if}
 {/snippet}
 
-{#if owner}
-  <div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh"]} data-testid={`seat-${id}`} data-seat={number} data-aim={AIM.seat(seat.key.member, seat.key.source)}>
+<!-- The root is not inside a block of its own, so `out:shrink`, a local transition, plays when the
+     card drops the seat and not when the whole stage goes. -->
+  <div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh", !owner && "ghost"]} out:shrink data-testid={`seat-${id}`} data-seat={number} data-aim={AIM.seat(seat.key.member, seat.key.source)}>
+  {#if owner}
     <span class="seatno num" aria-hidden="true">{number}</span>
     <div class="row">
       {#if song?.art}
@@ -93,13 +102,14 @@
       />
       {#if setBy}<span class="by" data-testid={seatTestId("seat-set-by")}>{setByText(setBy.name)}</span>{/if}
     </div>
+  {/if}
   </div>
-{/if}
 
 <style>
   .seat { display: flex; flex-direction: column; gap: 12px; min-width: 0; position: relative; }
   .tile { gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
   .tile.mine { border-color: var(--accent); }
+  .ghost { display: none; }
   .tile.fresh { animation: grow 0.18s ease-out; }
   :global(:root[data-motion="reduce"]) .tile.fresh { animation: flash 1.5s linear; }
   @keyframes grow { from { transform: scale(0.94); opacity: 0; } }
