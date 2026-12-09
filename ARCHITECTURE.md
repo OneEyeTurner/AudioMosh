@@ -485,7 +485,7 @@ A reader takes a missing byte, 255 (`UNSET`), or a byte past a part's options as
 
 **The saucer's data.** `MemberView.saucer` is always a whole saucer, `{"hull":"classic","paint":"silver","lights":"lemon","dome":"clear","trim":"plain"}`: the member's looks' parts, or `Saucer::from_alien` of its avatar for every part the table lacks, or for a member it does not list (`view.rs`). The settings keep the member's own pick as `saucer`, an object of the same shape or `null` (see Settings, Saucer). The `mosh` CLI sends none, so its alien flies `from_alien`.
 
-**The saucer.** The on-stage member's mark rides its alien in the saucer, drawn on the bare rider (`StageMark` with `bare` and `svg`). There `StageMark` draws the two layers and the alien in SVG alone, inside the saucer's own SVG, because WebKit draws HTML in a `<foreignObject>` without the saucer's transforms, and the alien would sit apart from its banking, scaling hull. Body marks hide while that saucer plays a showpiece, and head marks stay on (`sky.markShows`, see Saucers).
+**The saucer.** The on-stage member's mark rides its alien in the saucer, drawn on the bare rider (`StageMark` with `bare` and `svg`). There `StageMark` draws the two layers and the alien in SVG alone, inside the saucer's own SVG. WebKit lays out HTML in a `<foreignObject>` where it belongs but paints it without the saucer's transforms and opacity: the alien would sit apart from its banking, scaling hull, and would still show while its dome flies empty. Body marks hide while that saucer plays a showpiece, and head marks stay on (`sky.markShows`, see Saucers).
 
 ## Speech bubbles
 
