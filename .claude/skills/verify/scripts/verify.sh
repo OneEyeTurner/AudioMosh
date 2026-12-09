@@ -2206,6 +2206,7 @@ run_app_flies_saucers() {
   wait_for 30 has_line "$log" MOVE && shot t-move
   wait_for 30 has_line "$log" "SEATSHOT phase=move" && shot t-seat-move
   wait_for 30 has_line "$log" STILL && shot t-still
+  wait_for 30 has_line "$log" FOCUS && shot t-still-focus
   wait_for 30 has_line "$log" "SEATSHOT phase=rest" && shot t-seat-rest
   wait "$app"; local rc=$?
   rec_stop
@@ -2229,6 +2230,8 @@ run_app_flies_saucers() {
   check "T dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
   grep -qE '^E2E STILL motion=reduce still=true saucers=16 steady=1[2-6] held=true running=0 crowded=0\.0% errors=0$' "$log"
   check "T with Motion set to Reduced all 16 saucers park apart and run no animation, and at least 12 with no showpiece or reaction hold still" $? "$(grep '^E2E STILL' "$log")"
+  grep -qE '^E2E FOCUS member=[0-9]+ focused=true clear=true opacity=0\.12 middle=false errors=0$' "$log" && grep -qE '^E2E UNFOCUS member=[0-9]+ clear=false$' "$log"
+  check "T parked under reduced motion, a saucer dims to 0.12 while a focused control lies under its name tag alone, and clears once it goes" $? "$(grep -E '^E2E (UN)?FOCUS' "$log" | tr '\n' ' ')"
   # The page pinned dj's alien and its seat in each shot (e2e/saucers.js); seat.py finds both. Out
   # at work in a menu, the rider's alien hides with its mark: no dot shows in the whole window, and
   # the blue square drawn over the seat outside the rider shows the dome is in the shot.

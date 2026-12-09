@@ -231,6 +231,28 @@
     await report("STILL motion=" + root.dataset.motion + " still=" + sky()?.dataset.still + " saucers=" + saucers().length +
       " steady=" + steady.length + " held=" + held + " running=" + running + " crowded=" + (await crowding(500)) + "% errors=" + thrown() + shifted);
     await sleep(1500); // verify.sh screenshots t-still
+    // A parked saucer dims while a focused control lies under its name tag alone. No control of the
+    // room lies under a parked tag, so a small button goes there, clear of the saucer's middle, and
+    // takes the focus. The tag hangs 50k + 2 px below the middle, at 70 + 30k + 2 px in the craft.
+    const parked = saucers().filter((el) => +el.dataset.member !== dj && !["over", "clear", "away"].some((c) => el.classList.contains(c)));
+    const lit = parked.at(-1), tag = lit.querySelector(".tag"), t = tag.getBoundingClientRect();
+    const k = (parseFloat(tag.style.top) - 72) / 30, r = 50 * k, cx = t.left + t.width / 2, cy = t.top - 50 * k - 2;
+    const button = document.createElement("button");
+    button.setAttribute("aria-label", "test control");
+    Object.assign(button.style, { position: "fixed", left: `${cx - 20}px`, top: `${t.top + t.height / 2 - 7}px`, width: "40px", height: "14px",
+      zIndex: "29", padding: "0", background: "#fff", border: "2px solid #2370cd", borderRadius: "4px" });
+    sky().parentElement.append(button);
+    button.focus();
+    await sleep(400); // the still loop reads the keep-outs every 120 ms
+    // The fade before #212 tested only the middle, within 0.8 r and 0.6 r of the control plus 8 px.
+    const b = button.getBoundingClientRect();
+    const middle = cx > b.left - 8 - 0.8 * r && cx < b.right + 8 + 0.8 * r && cy > b.top - 8 - 0.6 * r && cy < b.bottom + 8 + 0.6 * r;
+    await report("FOCUS member=" + lit.dataset.member + " focused=" + (document.activeElement === button) + " clear=" + lit.classList.contains("clear") +
+      " opacity=" + getComputedStyle(lit).opacity + " middle=" + middle + " errors=" + thrown());
+    await sleep(1500); // verify.sh screenshots t-still-focus
+    button.remove();
+    await sleep(400);
+    await report("UNFOCUS member=" + lit.dataset.member + " clear=" + lit.classList.contains("clear"));
     await pin(dj, "rest", calm);
     await click("settings-button");
     await click("settings-tab-appearance");
