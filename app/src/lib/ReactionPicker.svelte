@@ -1,8 +1,8 @@
 <script lang="ts">
-  // The reactions, as a toolbar of buttons in two rows. Arrow keys move between them, Home and
-  // End go to the first and last, and Escape closes the picker; the owner puts focus back on its
-  // button.
-  import { REACTIONS, type ReactionName } from "./bubbles";
+  // The reactions, as a toolbar of buttons in rows of five, opening upward from the React button
+  // in the status bar. Arrow keys move between them, Home and End go to the first and last, and
+  // Escape closes the picker; the owner puts focus back on its button. The two scenes come last.
+  import { PICKER_ORDER, reactionInfo, type ReactionName } from "./bubbles";
 
   let { id, onpick, onclose }: { id: string; onpick: (r: ReactionName) => void; onclose: () => void } = $props();
 
@@ -15,7 +15,7 @@
   });
 
   function key(e: KeyboardEvent) {
-    const last = REACTIONS.length - 1;
+    const last = PICKER_ORDER.length - 1;
     const to = {
       ArrowRight: Math.min(last, at + 1),
       ArrowLeft: Math.max(0, at - 1),
@@ -36,8 +36,9 @@
   }
 </script>
 
-<div {id} class="picker" role="toolbar" aria-label="Reactions" data-testid="reaction-picker" tabindex="-1" onkeydown={key}>
-  {#each REACTIONS as r, i (r.name)}
+<div {id} class="picker" role="toolbar" aria-label="Reactions" data-testid="reaction-picker" data-keepout tabindex="-1" onkeydown={key}>
+  {#each PICKER_ORDER as name, i (name)}
+    {@const r = reactionInfo(name)}
     <button
       type="button"
       class="react"
@@ -59,7 +60,7 @@
 
 <style>
   .picker {
-    position: absolute; z-index: 5; right: 0; top: calc(100% + 6px);
+    position: absolute; z-index: 40; right: 0; bottom: calc(100% + 6px);
     display: grid; grid-template-columns: repeat(5, 34px); gap: 4px; padding: 6px;
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
     box-shadow: var(--shadow);

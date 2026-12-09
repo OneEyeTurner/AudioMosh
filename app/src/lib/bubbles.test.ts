@@ -9,6 +9,7 @@ import {
   clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk,
 } from "./bubbles.ts";
+import { DEFAULT_AVATAR as ALIEN } from "./avatar.ts";
 
 const RUST = readFileSync(new URL("../../../crates/mosh-core/src/chatter.rs", import.meta.url), "utf8");
 const rustConst = (name) => Number(RUST.match(new RegExp(`pub const ${name}: \\w+ = ([0-9_]+);`))[1].replaceAll("_", ""));
@@ -147,12 +148,12 @@ test("a screen reader hears typed words always and the rest a little at a time",
 });
 
 test("the chat history keeps the last 50 lines, a reaction as its emoji and name", () => {
-  const w = lineOf(words(1, 2, "hello"), "ann", 1000);
-  assert.deepEqual(w, { id: w.id, from: 2, name: "ann", text: "hello", at: 1000, auto: false });
-  assert.equal(lineOf(react(1, 2, "headbang"), "ann", 5).text, "\u{1F918} Headbang");
-  assert.equal(lineOf(quip(1, 2, "New song!"), "ann", 5).auto, true);
+  const w = lineOf(words(1, 2, "hello"), "ann", ALIEN, 1000);
+  assert.deepEqual(w, { id: w.id, from: 2, name: "ann", avatar: ALIEN, text: "hello", at: 1000, auto: false });
+  assert.equal(lineOf(react(1, 2, "headbang"), "ann", ALIEN, 5).text, "\u{1F918} Headbang");
+  assert.equal(lineOf(quip(1, 2, "New song!"), "ann", ALIEN, 5).auto, true);
   let log = [];
-  for (let i = 0; i < LOG_MAX + 20; i++) log = addLine(log, lineOf(words(i, 2, `line ${i}`), "ann", i));
+  for (let i = 0; i < LOG_MAX + 20; i++) log = addLine(log, lineOf(words(i, 2, `line ${i}`), "ann", ALIEN, i));
   assert.equal(log.length, LOG_MAX);
   assert.equal(log[0].text, "line 20");
   assert.equal(log.at(-1).text, `line ${LOG_MAX + 19}`);

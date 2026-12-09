@@ -293,8 +293,8 @@ class RoomStore {
         this.#armBoard();
         const from = findMember(v, b.from);
         if (from) {
-          this.chat = addLine(this.chat, lineOf(b, from.name, Date.now()));
-          if (!this.chatOpen) this.unread++;
+          this.chat = addLine(this.chat, lineOf(b, from.name, from.avatar, Date.now()));
+          if (!this.chatOpen && b.from !== v.me) this.unread++;
         }
         if (from && announces(b, this.#heardAt, now)) {
           this.bubbleSaid = relive(this.bubbleSaid, spoken(b, from.name, b.from === v.me));

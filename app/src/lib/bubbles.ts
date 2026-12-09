@@ -2,6 +2,7 @@
 // sends what the host would drop. The rules live in `mosh_core::chatter`; this module has no
 // Svelte or Tauri imports, so `node --test` runs `bubbles.test.ts`.
 import { feelingInfo, safeFeeling, type FeelingName } from "./feelings.ts";
+import type { Avatar } from "./avatar.ts";
 
 export type ReactionName =
   | "alien"
@@ -237,6 +238,8 @@ export interface ChatLine {
   id: number;
   from: number;
   name: string;
+  /** The speaker's alien as it was then, so a member who left keeps theirs in the history. */
+  avatar: Avatar;
   text: string;
   /** Wall-clock ms, for the time beside the line. */
   at: number;
@@ -244,10 +247,10 @@ export interface ChatLine {
   auto: boolean;
 }
 
-/** The history line for `v`, said by `name` at wall-clock `at`. */
-export function lineOf(v: BubbleView, name: string, at: number): ChatLine {
+/** The history line for `v`, said by `name` with `avatar` at wall-clock `at`. */
+export function lineOf(v: BubbleView, name: string, avatar: Avatar, at: number): ChatLine {
   const text = v.kind === "react" ? `${reactionInfo(v.reaction).emoji} ${reactionInfo(v.reaction).label}` : v.text;
-  return { id: v.id, from: v.from, name, text, at, auto: v.auto };
+  return { id: v.id, from: v.from, name, avatar, text, at, auto: v.auto };
 }
 
 /** `log` with `line` last, keeping the newest `LOG_MAX`. */

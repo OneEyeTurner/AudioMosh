@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "./store.svelte";
   import Avatar from "./Avatar.svelte";
+  import ChatBar from "./ChatBar.svelte";
 
   const hosting = $derived(store.view?.me === store.view?.host);
   const d = $derived(store.drops);
@@ -15,7 +16,8 @@
   <span class="item">Out <b data-testid="stat-out">{Math.round(store.outPps)}</b> pkt/s</span>
   <span class="item" class:warn={store.underruns > 0}>Underruns <b data-testid="stat-underruns">{store.underruns}</b></span>
   <span class="item" class:warn={store.dropsTotal > 0} title={detail}>Host drops <b data-testid="stat-drops">{store.dropsTotal}</b></span>
-  <!-- At the right end, clear of anything pinned to the bottom left. -->
+  <!-- At the right end, clear of anything pinned to the bottom left: the chat box, then Temperament. -->
+  <ChatBar />
   <button
     type="button"
     class="btn btn-sm temper"
