@@ -62,7 +62,6 @@ impl<E: Ears> Drop for Listening<'_, E> {
     }
 }
 
-/// What `reading` gives the ear: the mean of the bands, and the beat count.
 fn heard(reading: &Reading) -> Heard {
     Heard {
         level: reading.bands.iter().sum::<f32>() / BANDS as f32,

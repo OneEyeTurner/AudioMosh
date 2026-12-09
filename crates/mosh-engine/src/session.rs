@@ -447,7 +447,6 @@ struct Measure {
 }
 
 impl Measure {
-    /// Whether anyone asks.
     fn on(self) -> bool {
         self.bars || self.alien
     }
@@ -1157,7 +1156,6 @@ async fn follow(
                     sink.set_gain(*k, gain_for(&state, *k, own, default, stage_gain));
                 }
             }
-            // The stage is measured only while this member hears it and the bars or the alien ask.
             let measuring = measure.borrow_and_update().on();
             let stage = state
                 .first_seat()

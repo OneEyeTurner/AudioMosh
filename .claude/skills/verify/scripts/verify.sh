@@ -1340,10 +1340,6 @@ run_app_follows_beat() {
   launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
     host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 150
   local host=$LAUNCHED
-  # The sound cues: the app's alien, at roll 0 and its default temperament, says Quiet as the beat
-  # hushes (40 to 75 s). `bo`, a guest with a Lively alien at roll 0, joins once the room shows that
-  # line, so it hears the hush from its start and the app's alien has spent its turn, and says Loud
-  # when the beat comes back. The host has no alien: its stderr prints every bubble with its cue.
   local bo= quiet_at= loud_at= quiet_id= loud_id= quiet_shot= loud_shot=
   # When the host's queue started the beat, to within the 0.3 s poll: a late guest's line must show
   # how far it has played since.
@@ -1361,9 +1357,6 @@ run_app_follows_beat() {
   local app=$LAUNCHED
   # The id and speaker of the first `quip <cue>` bubble that the host's stderr printed.
   cue_line() { sed -n "s/^bubble \([0-9]*\) from \"\(.*\)\": quip $1 .*/\1 \2/p" "$OUT/g-host.err" | head -n1; }
-  # Run between the journey's waits, so that nothing it does waits on the page's steps: notes when
-  # the host first prints each sound cue, in seconds of the beat; launches bo after Quiet; and
-  # screenshots the window as soon as the app's page shows each cue's bubble, which stays 7 s.
   g_tick() {
     local l
     if [ -z "$quiet_id" ] && l=$(cue_line quiet) && [ -n "$l" ]; then
@@ -1379,7 +1372,6 @@ run_app_follows_beat() {
     if [ -n "$quiet_id" ] && [ -z "$quiet_shot" ] && has_line "$log" "BUBBLE id=$quiet_id "; then quiet_shot=1; shot g-quiet; fi
     if [ -n "$loud_id" ] && [ -z "$loud_shot" ] && has_line "$log" "BUBBLE id=$loud_id "; then loud_shot=1; shot g-loud; fi
   }
-  # Every wait below ticks, so the cues are caught while the page works through its steps.
   g_wait() { local end=$((SECONDS + $1)); shift; while [ $SECONDS -lt $end ]; do "$@" && return 0; g_tick; sleep 0.3; done; return 1; }
   # The CPU of the app and its helpers, in percent of one core, while the card shows each look and the
   # page reads nothing: the bars first, as the baseline, then the visuals, then reduced motion.
@@ -1403,7 +1395,6 @@ run_app_follows_beat() {
     fi
   done
   g_wait 90 has_line "$log" "REDUCED_START " && cpu[reduced]=$(python3 "$HERE/cpu.py" "$app" 2)
-  # Until the page ends: bo's Loud comes about 80 to 90 s into the beat, inside the steps above.
   while kill -0 "$app" 2>/dev/null; do g_tick; sleep 0.3; done
   wait "$app"; local rc=$?
   g_tick
@@ -1482,8 +1473,6 @@ run_app_follows_beat() {
   [ -n "$c" ] && [ -n "${cpu[river]:-}" ] && awk -v a="$c" -v b="${cpu[river]}" 'BEGIN { exit !(a <= b + 5) }'
   check "G a still picture under reduced motion costs no more than the river flowing" $? "reduced ${c:-no reading}%, the river ${cpu[river]:-no reading}%"
   grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
-  # The sound cues, read from the host's stderr, which prints every bubble with its cue. Times are
-  # seconds of the beat, to within a tick (the page's CPU readings hold the journey up to 2 s).
   local ql ll qn ln; ql=$(cue_line quiet); ll=$(cue_line loud); qn=${ql#* }; ln=${ll#* }
   [ -n "$ql" ] && awk -v t="${quiet_at:-0}" 'BEGIN { exit !(t >= 40 && t <= 75) }'
   check "G an alien says Quiet while the beat is hushed, 40 to 75 s in" $? "quip quiet ${ql:+from $qn }at ${quiet_at:-never} s"

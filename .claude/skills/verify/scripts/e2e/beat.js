@@ -6,10 +6,8 @@
 // then through the seven canvas visuals, each with 2.5 s of quiet for verify.sh's CPU reading and
 // close-up and 3 s of its canvases read every 40 ms; then once more through all eleven looks with
 // reduced motion, each of which must hold one still frame. verify.sh records a close-up of each.
-// From the join on, a watcher reports each bubble the room shows (`BUBBLE id=<n> from=<member> kind=<kind>`),
-// which is how verify.sh knows the room showed the quiet and the loud line the aliens say as the
-// beat is hushed, and when to screenshot them (`g-quiet`, `g-loud`). The bubble's id is the one the
-// host's log prints with its cue. The watcher changes no step.
+// From the join on, a watcher reports each bubble the room shows
+// (`BUBBLE id=<n> from=<member> kind=<kind>`).
 // verify.sh replaces __TICKET__ in a private copy that it deletes after the run.
 (async () => {
   try {

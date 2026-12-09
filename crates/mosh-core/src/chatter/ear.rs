@@ -71,7 +71,6 @@ impl Ear {
             .map_or(0, |t| now_ms.saturating_sub(t).min(GAP_MS));
         let onsets = self.last_beats.map_or(0, |b| {
             let d = u32::from(heard.beats.wrapping_sub(b));
-            // More than the beat can give in that time is a restart of the count.
             if u64::from(d) > dt / ONSET_MS + 1 {
                 0
             } else {
@@ -117,7 +116,6 @@ impl Ear {
         let paced = span >= PACE_MS;
         let per_min = u64::from(count) * 60_000;
         let ready = [
-            // A passage comes before a pace when both are ready.
             (Cue::Loud, loud),
             (Cue::Quiet, quiet),
             (Cue::Fast, paced && per_min >= FAST_PER_MIN * span),
@@ -191,7 +189,6 @@ mod tests {
     #[test]
     fn a_steady_song_says_nothing() {
         let mut rig = Rig::default();
-        // Long enough for the beat count to wrap more than once.
         rig.play(600, 0.5, 100);
         assert_eq!(rig.said(), []);
     }
@@ -222,7 +219,6 @@ mod tests {
         rig.play(5, 0.2, 100).play(10, 0.9, 240);
         assert!(rig.now < SETTLE_MS);
         assert_eq!(rig.said(), []);
-        // The same song, a rest in the middle counting no time.
         let mut rest = Rig::default();
         rest.play(10, 0.2, 240).play(60, 0.0, 0).play(9, 0.9, 240);
         assert_eq!(rest.said(), []);
@@ -233,7 +229,6 @@ mod tests {
         let mut rig = Rig::default();
         rig.play(30, 0.5, 100).play(120, 0.0, 0).play(60, 0.5, 100);
         assert_eq!(rig.said(), []);
-        // A silence inside a loud hold neither counts nor breaks it.
         let mut held = Rig::default();
         held.play(30, 0.4, 100)
             .play(2, 0.8, 100)
@@ -291,7 +286,6 @@ mod tests {
     fn a_long_gap_between_readings_counts_at_most_the_gap() {
         let mut ear = Ear::default();
         let mut hear = |level, now| ear.hear(Heard { level, beats: 0 }, now);
-        // Ten readings an hour apart are ten seconds of song, short of the settle time.
         let first: Vec<_> = (0..10).filter_map(|i| hear(0.3, i * 3_600_000)).collect();
         let loud: Vec<_> = (10..15).filter_map(|i| hear(0.9, i * 3_600_000)).collect();
         assert_eq!((first, loud), (vec![], vec![]));

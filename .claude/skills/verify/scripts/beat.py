@@ -4,14 +4,9 @@
   beat.py make <wav> [--hush <from>:<to>]
       Writes the beat: 180 s of 48 kHz mono. A kick, a mid hit and a hi-hat fall on a 125 ms grid
       in a fixed random pattern, and every fifth 2 s bar rests, so the bars must also fall.
-      With --hush, journey G's aliens hear a quiet part and then a loud one. The pattern is the
-      same, and a steady bed of noise joins it in four bands it leaves bare (the analyzer's bands
-      1, 2, 4 and 5, each clear of its edges, with the lowest band, which counts the onsets, and
-      the mid and treble bars' bands left alone), gated off in the rests. The pattern alone sounds in
-      so few bands that the mean of the seven band levels is about 0.17, and no hush could take
-      0.25 off it. Seconds <from> to <to> then play 16 dB down, with 100 ms raised-cosine fades at
-      both ends: the mean falls by about 0.27, from about 0.42 to 0.15 for journey G's 40:75, and keeps above the 0.05
-      that the engine's ear counts as sound. test_beat.py measures it.
+      With --hush, the pattern is the same, and a steady bed of noise joins it in four bands it
+      leaves bare (the analyzer's bands 1, 2, 4 and 5), gated off in the rests. Seconds <from> to
+      <to> then play 16 dB down, with 100 ms raised-cosine fades at both ends.
   beat.py check <wav> <log> [<chart.png>]
       Reads the bar heights from the app's `E2E BEATS` lines and the input's band levels from the
       WAV the app recorded. Finds the offset where they line up best, then prints one line of
@@ -44,12 +39,12 @@ HOP_S = 0.01
 WINDOW_S = 0.05
 SHOWN = [(0, "Bass bar", "20–88 Hz"), (3, "Mid bar", "426–937 Hz"), (6, "Treble bar", "4.5–16 kHz")]
 PASS_R = 0.8
-SECONDS = 180  # the beat's length: C's and G's late guests read 3:00 on the line
-HUSH_DB = -16.0  # the hushed span's gain; the mean band level falls by more than 0.25 (test_beat.py)
-BED_DB = -11.0  # the bed's level in each band it fills, before the hush, in the analyzer's dB
-BED_GAIN = 1.0  # calibrated against input_levels: each band of the bed reads BED_DB there
-BED_BANDS = [(125, 175), (260, 360), (1150, 1850), (2400, 3600)]  # Hz, inside the analyzer's bands 1, 2, 4 and 5, clear of their edges
-HUSH_FADE_S = 0.1  # a fade this slow puts no click in the band levels for the engine to count as an onset
+SECONDS = 180
+HUSH_DB = -16.0
+BED_DB = -11.0
+BED_GAIN = 1.0
+BED_BANDS = [(125, 175), (260, 360), (1150, 1850), (2400, 3600)]
+HUSH_FADE_S = 0.1
 
 
 def hush_gain(n, hush):
@@ -59,24 +54,24 @@ def hush_gain(n, hush):
     fade = round(HUSH_FADE_S * RATE)
     low = 10 ** (HUSH_DB / 20)
     g[a:b] = low
-    ramp = 0.5 + 0.5 * np.cos(np.pi * np.arange(fade) / fade)  # 1 down to 0
+    ramp = 0.5 + 0.5 * np.cos(np.pi * np.arange(fade) / fade)
     g[a - fade : a] = low + (1 - low) * ramp
     g[b : b + fade] = low + (1 - low) * (1 - ramp)
     return g
 
 
 def bed(n):
-    """Steady noise in BED_BANDS at BED_DB per band, off in the pattern's rests, as `n` floats."""
+    """Steady noise in BED_BANDS, off in the pattern's rests, as `n` floats."""
     rng = np.random.default_rng(11)
     spec = np.fft.rfft(rng.standard_normal(n))
     f = np.fft.rfftfreq(n, 1 / RATE)
     shape = np.zeros_like(f)
-    for lo, hi in BED_BANDS:  # the same power in each band, whatever its width
+    for lo, hi in BED_BANDS:
         shape[(f >= lo) & (f < hi)] = 1 / np.sqrt(hi - lo)
     noise = np.fft.irfft(spec * shape, n)
     noise *= 10 ** (BED_DB / 20) * BED_GAIN / noise.std()
     gate, step, edge = np.ones(n), RATE // 8, RATE // 20
-    ramp = 0.5 + 0.5 * np.cos(np.pi * np.arange(edge) / edge)  # 1 down to 0
+    ramp = 0.5 + 0.5 * np.cos(np.pi * np.arange(edge) / edge)
     for k in range(n // step - 8):
         if (k // 16) % 5 == 4:
             a, b = k * step, (k + 1) * step

@@ -1090,7 +1090,6 @@ mod tests {
             assert_eq!(w.at(start + 3 * LULL_MS), Some(Cue::Lull));
         }
 
-        /// A share on air with its song shown, then a quiet half minute and a loud passage.
         fn playing() -> Watch {
             let mut w = Watch::new(2);
             w.share(0, 0);

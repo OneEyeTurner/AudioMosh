@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for beat.py's hush: run `python3 -I test_beat.py`. Needs numpy.
-
-Journey G plays the hushed beat so that two aliens hear a quiet part and a loud one, and journey T
-plays the plain beat. The plain beat must not change, the hush must be deep enough for the engine's
-ear, and it must put no click in the band levels, which the ear would count as an onset.
-"""
+"""Tests for beat.py's hush: run `python3 -I test_beat.py`. Needs numpy."""
 import hashlib
 import os
 import subprocess
@@ -22,9 +17,8 @@ from tone import read_wav  # noqa: E402
 
 BEAT_PY = os.path.join(HERE, "beat.py")
 HUSH = (40, 75)
-SILENT = 0.05  # a reading below this is silence to the engine's ear: it counts no time
-FRAME = 100  # frames a second
-# sha256 of the WAV that `beat.py make` wrote before --hush existed.
+SILENT = 0.05
+FRAME = 100
 PLAIN_SHA256 = "f6584b662a257f1c2a88962e1d6d1d46c208f36b8e235255fed13a0f05bcc8e4"
 
 
@@ -63,14 +57,11 @@ class Hush(unittest.TestCase):
         self.assertGreaterEqual(after - hushed, 0.25, f"after {after:.3f}, hushed {hushed:.3f}")
 
     def test_the_hushed_span_still_counts_as_sound_to_the_ear(self):
-        # Silence counts no time, so a hush the ear read as silence could never hold.
         span = self.levels.mean(axis=1)[round(42 * FRAME) : round(73 * FRAME)]
         self.assertGreaterEqual(float((span >= SILENT).mean()), 0.7)
         self.assertGreaterEqual(float(np.median(span[span >= SILENT])), 0.1)
 
     def test_the_bars_bands_keep_the_beats_shape_before_the_hush(self):
-        # Bass 0, mid 3 and treble 6 follow the pattern as before, which G still checks, and the
-        # bed leaves the lowest band alone, which counts the onsets.
         plain = beat.input_levels(self.plain[: 40 * beat.RATE], beat.RATE)
         hushed = self.levels[: len(plain)]
         for band in (0, 3, 6):
@@ -79,12 +70,9 @@ class Hush(unittest.TestCase):
             self.assertLessEqual(float(np.abs(plain[:, band] - hushed[:, band]).max()), 0.05, f"band {band}")
 
     def test_the_rests_still_fall_to_the_floor_in_every_band(self):
-        # The 2 s rest at 8 to 10 s: every band at 0 from 0.3 s after it starts.
         self.assertEqual(float(self.levels[round(8.3 * FRAME) : round(9.9 * FRAME)].max()), 0.0)
 
     def test_the_hush_puts_no_click_in_any_band(self):
-        # Around each edge the bands move no faster than the plain beat's own hits do, and a
-        # click would be a spike in one frame.
         plain = beat.input_levels(self.plain, beat.RATE)
         for edge in HUSH:
             a, b = round((edge - 0.5) * FRAME), round((edge + 0.6) * FRAME)
