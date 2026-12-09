@@ -442,6 +442,7 @@ mod tests {
             }),
             (0u32..6).prop_map(Intent::RemoveQueued),
             (0u32..6).prop_map(Intent::Skip),
+            (0u32..6, 0u32..6).prop_map(|(id, to)| Intent::MoveQueued { id, to }),
             (0u32..6, 0u32..2).prop_map(|(id, play)| Intent::TrackEnded { id, play }),
             (0u32..6, prop_oneof![Just(Repeat::Off), Just(Repeat::Loop)])
                 .prop_map(|(id, repeat)| Intent::SetRepeat { id, repeat }),
