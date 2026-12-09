@@ -315,6 +315,107 @@ async fn the_stage_levels_follow_the_stage_each_member_hears() {
     std::fs::remove_file(path).unwrap();
 }
 
+async fn seats_reach(session: &Session, ok: impl Fn(&[(StreamKey, [f32; 7])]) -> bool, what: &str) {
+    let r = tokio::time::timeout(WAIT, async {
+        while !ok(&session.seat_levels()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(r.is_ok(), "{what}: {:?}", session.seat_levels());
+}
+
+#[tokio::test]
+async fn in_multi_each_seat_shows_its_own_levels_and_my_own_share_reads_from_its_tap() {
+    use mosh_audio::levels::BANDS;
+    use mosh_core::room::{Mode, ModeKind};
+    let bass = |l: &[f32; 7]| l[0] > 0.9 && l[BANDS - 1] < 0.05;
+    let treble = |l: &[f32; 7]| l[BANDS - 1] > 0.9 && l[0] < 0.05;
+    let (host_room, ticket) = host().await;
+    host_room.intent(Intent::SetMode(ModeKind::Multi));
+    wait_state(&host_room, |s| s.mode == Mode::Multi).await;
+    let host = Session::start(host_room, Output::None).await.unwrap();
+    let (ann_wav, listener_wav) = (wav_path("seats-ann"), wav_path("seats-listener"));
+    let ann = Session::start(guest(&ticket, "ann").await, Output::Wav(ann_wav.clone()))
+        .await
+        .unwrap();
+    let ka = key(ann.room().me(), 1);
+    ann.publish(SourceId(1), label("bass"), SourceInput::Tone { hz: 60.0 })
+        .await
+        .unwrap();
+    wait_state(host.room(), |s| s.on_stage(ka)).await;
+    let bo = Session::start(guest(&ticket, "bo").await, Output::None)
+        .await
+        .unwrap();
+    let kb = key(bo.room().me(), 1);
+    bo.publish(
+        SourceId(1),
+        label("treble"),
+        SourceInput::Tone { hz: 5_000.0 },
+    )
+    .await
+    .unwrap();
+    wait_state(host.room(), |s| s.on_stage(kb)).await;
+    let listener = Session::start(
+        guest(&ticket, "lis").await,
+        Output::Wav(listener_wav.clone()),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(SETTLE * 2).await;
+    assert!(
+        listener
+            .seat_levels()
+            .iter()
+            .all(|(_, l)| *l == [0.0; BANDS]),
+        "the listener measured unasked: {:?}",
+        listener.seat_levels()
+    );
+    for s in [&ann, &bo, &listener] {
+        s.measure_stage(true);
+    }
+    seats_reach(
+        &listener,
+        |s| {
+            matches!(s, [(a, first), (b, second)] if *a == ka && *b == kb && bass(first) && treble(second))
+        },
+        "the listener hears 60 Hz on seat 0 and 5 kHz on seat 1",
+    )
+    .await;
+    seats_reach(
+        &ann,
+        |s| matches!(s, [(_, first), (_, second)] if bass(first) && treble(second)),
+        "ann reads her own seat from her tap and Bo's from her mixer",
+    )
+    .await;
+    seats_reach(
+        &bo,
+        |s| matches!(s, [_, (k, second)] if *k == kb && treble(second)),
+        "bo reads his own seat from his tap",
+    )
+    .await;
+    ann.unpublish(SourceId(1)).await.unwrap();
+    seats_reach(
+        &listener,
+        |s| matches!(s, [(k, first)] if *k == kb && treble(first)),
+        "bo's levels moved up to seat 0",
+    )
+    .await;
+    listener.measure_stage(false);
+    seats_reach(
+        &listener,
+        |s| s.iter().all(|(_, l)| *l == [0.0; BANDS]),
+        "the listener no longer asked",
+    )
+    .await;
+    for s in [ann, bo, listener] {
+        s.close().await;
+    }
+    host.close().await;
+    std::fs::remove_file(ann_wav).unwrap();
+    std::fs::remove_file(listener_wav).unwrap();
+}
+
 #[tokio::test]
 async fn output_none_subscribes_to_nothing() {
     let (host, guest, _) = tone_pair(Output::None).await;

@@ -11,6 +11,12 @@ export function hostMenuItems(m: { idx: number; name: string; away: boolean }, h
   return m.idx === heir ? [{ kind: "now", ...state }] : [{ kind: "now", ...state }, { kind: "next", ...state }];
 }
 
+/** The Next host chip's title, for whoever reads it: the host, the next host itself or anyone else. */
+export function nextHostTitle(me: number, host: number, next: number, hostName: string): string {
+  if (me === host) return "Hosts the room when you leave";
+  return `${me === next ? "You host" : "Hosts"} the room when ${iso(hostName)} leaves`;
+}
+
 export function transferConfirmLines(to: string, waiting: string[], askToJoin: boolean): string[] {
   const lines = [
     `${iso(to)} gets the host's controls: the mode, Kick, invite links and the next host.`,

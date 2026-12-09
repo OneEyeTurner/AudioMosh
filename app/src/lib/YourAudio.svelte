@@ -2,7 +2,7 @@
   import type { HandoffPolicy } from "./api";
   import { store } from "./store.svelte";
   import type { MyShare } from "./shares";
-  import { ownNote, rowState } from "./join";
+  import { otherSeat, ownNote, rowState } from "./join";
   import Icon from "./Icon.svelte";
   import HeldNote from "./HeldNote.svelte";
   import JoinButton from "./JoinButton.svelte";
@@ -50,7 +50,7 @@
         {@const seat = s.state === "live" && store.view ? rowState(store.view, store.view.me, s.id) : null}
         {@const onStage = !!seat?.onStage}
         {@const multi = store.view?.mode.kind === "multi"}
-        {@const note = multi && store.view ? ownNote({ seat: seat?.seat ?? null, taken: store.view.seats.length, held: h?.held ?? "nothing", label: s.label, everything: s.kind === "system" }) : null}
+        {@const note = multi && store.view ? ownNote({ seat: seat?.seat ?? null, other: otherSeat(store.view, s.id), taken: store.view.seats.length, held: h?.held ?? "nothing", label: s.label, everything: s.kind === "system" }) : null}
         <li class="share" class:stage={onStage} data-testid={`my-share-${s.id}`} data-state={s.state}>
           <div class="row">
             <span class="kind"><Icon name={s.kind} /></span>

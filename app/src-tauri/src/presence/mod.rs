@@ -194,10 +194,11 @@ pub struct RoomGuard {
 }
 
 impl RoomGuard {
-    /// Takes the head count and the mode from a new snapshot of this room.
-    pub fn follow(&self, room: &RoomState) {
+    /// Takes the role, the head count and the mode from a new snapshot of this room, where this
+    /// member is `me`.
+    pub fn follow(&self, me: MemberIdx, room: &RoomState) {
         self.tx.send_if_modified(|i| match &mut i.room {
-            Some(r) if r.party() == self.party => r.follow(room),
+            Some(r) if r.party() == self.party => r.follow(me, room),
             _ => false,
         });
     }
@@ -324,7 +325,8 @@ async fn follow_room(room: &Room, presence: &Presence, offering: Offering) {
         }
         tokio::select! {
             changed = state.changed() => match changed {
-                Ok(()) => guard.follow(&state.borrow_and_update()),
+                // The room stores a new index before the snapshot that names it.
+                Ok(()) => guard.follow(room.me(), &state.borrow_and_update()),
                 Err(_) => break,
             },
             changed = inputs.changed() => if changed.is_err() { break },
@@ -697,11 +699,11 @@ mod tests {
         assert_eq!(size(&first), serde_json::json!([2, 16]));
         assert_eq!(first["state"], "Hosting · Live");
         // Three changes inside one gap go out as one update, the newest.
-        guard.follow(&room(3));
-        guard.follow(&room(4));
+        guard.follow(HOST, &room(3));
+        guard.follow(HOST, &room(4));
         let mut queue = room(4);
         apply(&mut queue, HOST, Intent::SetMode(ModeKind::Queue), 0).unwrap();
-        guard.follow(&queue);
+        guard.follow(HOST, &queue);
         let next = peer.activity().await;
         // Without the gap it would come within milliseconds.
         assert!(
@@ -813,7 +815,7 @@ mod tests {
         peer.refuse().await;
         // Not again on its own, even after the gap has passed.
         assert!(peer.try_read(FAST.gap * 2).await.is_none());
-        guard.follow(&room(3));
+        guard.follow(HOST, &room(3));
         assert_eq!(size(&peer.activity().await), serde_json::json!([3, 16]));
         close_with(&p, &mut peer).await;
     }
