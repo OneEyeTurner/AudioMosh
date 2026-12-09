@@ -8,6 +8,12 @@ Today a round robin turn is a timer. Every `turn_ms` the stage moves to the next
 
 Status: built in #154. The owner signed off on 2026-12-09: the bar's ticks are 1 px gaps, the bar is one row, the status line is B (Now and Next pills), and questions 1 to 13 keep my picks (see Decisions). `ARCHITECTURE.md`, Round robin turns, holds the rules as built, the wire and the limits; this note keeps the design and why.
 
+The same room before and after, a host's view: bo's song is on stage in round 3 of a Snake sequence.
+
+| Before: every minute the stage moves, mid-song | After: the stage moves when the song ends |
+|---|---|
+| ![Round robin as a timer: a turn length in seconds, turn numbers, and no queue rows](round-robin-turns/before-room.webp) | ![Round robin that follows the song: ABBA on the chip, the Round, Now and Next line, the round's slots with ada's marked ended, and each member's turns](round-robin-turns/after-room.webp) |
+
 ## Words
 
 - A **slot** is one song, or one stretch of time when the host picks time slots.
