@@ -9,12 +9,15 @@
   import EffectsPanel from "./EffectsPanel.svelte";
   import { LABELS, keyId, pressStatus, type MediaKey } from "./presses";
   import Icon from "./Icon.svelte";
+  import KindChip from "./KindChip.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
   // Draws only what `np.can` allows. Later controls arrive as new flags in `can`, and a control
   // here for each.
   // `song` is what a live share's player plays, if its owner shows it.
-  let { np, song, ownerName }: { np: NowPlayingView; song?: SongView; ownerName: string } = $props();
+  // `compact`: the seat draws the Live or Queued chip in its own row, so the bar draws only what else it
+  // holds, and nothing when that is nothing.
+  let { np, song, ownerName, compact = false }: { np: NowPlayingView; song?: SongView; ownerName: string; compact?: boolean } = $props();
   /** What the controls name: the song, else the queue entry's title or the share's label. */
   const named = $derived(song?.title ?? np.title);
 
@@ -118,8 +121,12 @@
   const mine = $derived(store.press?.key === keyId(np.key) ? store.press : null);
   const waiting = $derived(store.press?.state === "waiting");
   const status = $derived(pressStatus(store.press, np.key));
+  const more = $derived(
+    !!(prog && length) || !!repeatChip || !!fxLabel || !!(song && !own) || (!prog && length !== null) || keys.length > 0 || np.can.effects || np.can.repeat || np.can.skip || hearing,
+  );
 </script>
 
+{#if !compact || more}
 <div class="bar" class:lined={!!prog} role="group" aria-label="Stage controls" data-testid="stage-bar">
   {#if prog && length}
     <!-- The divider is the line. Pointer over it, or the keyboard on its slider, opens it into a
@@ -168,10 +175,7 @@
       </div>
     </div>
   {/if}
-  <span class="chip kind" class:live data-testid="stage-kind">
-    {#if live}<i class="dot live" aria-hidden="true"></i>Live<span class="sr-only"> share by <bdi>{ownerName}</bdi></span>
-    {:else}<Icon name="file" size={11} />Queued<span class="sr-only"> track from <bdi>{ownerName}</bdi></span>{/if}
-  </span>
+  {#if !compact}<KindChip {live} {ownerName} />{/if}
   {#if repeatChip}
     <span class="chip repeat" data-testid="stage-repeat"><Icon name="repeat" size={11} /><span aria-hidden="true">{repeatChip}</span><span class="sr-only">{repeatWords(np.repeat)}</span></span>
   {/if}
@@ -262,17 +266,16 @@
     {/key}
   {/if}
 </div>
+{/if}
 
 <style>
   /* 12px padding plus a 28px small button and its border, so the bar keeps its height with no Skip. */
   .bar { position: relative; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); min-height: 41px; }
   /* With a progress the line takes the divider's place. */
   .bar.lined { border-top-color: transparent; }
-  .kind, .repeat, .fxwrap { flex: none; }
+  .repeat, .fxwrap { flex: none; }
   .repeat, .effects { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
   .loop[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
-  .kind.live { color: var(--green-text); border-color: var(--green); }
-  .kind .dot { width: 6px; height: 6px; }
   .song { flex: 1 1 160px; min-width: 0; font-size: 12px; }
   .time { font-size: 12px; }
   .end { display: flex; align-items: center; gap: 12px; margin-left: auto; min-width: 0; }

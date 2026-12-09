@@ -8,13 +8,16 @@
   import Avatar from "./Avatar.svelte";
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
+  import KindChip from "./KindChip.svelte";
   import FavoriteButton from "./FavoriteButton.svelte";
   import LevelSlider from "./LevelSlider.svelte";
 
   // One stream on stage. `hero` is today's stage card: a cover beside the title, the bars and the
   // state. A tile in Multi is the same in less room. `multi` adds the seat's level and Leave.
   // Outside Multi it is today's card as it was, and `testid` keeps each handle the page has always had.
-  let { seat, hero, multi, number, cover, fresh = false }: { seat: SeatView; hero: boolean; multi: boolean; number: number; cover: number; fresh?: boolean } = $props();
+  // `compact`: one short row for a narrow card. The chip and Leave join the title's row, and the
+  // seat level is one line under it.
+  let { seat, hero, multi, number, cover, compact = false, fresh = false }: { seat: SeatView; hero: boolean; multi: boolean; number: number; cover: number; compact?: boolean; fresh?: boolean } = $props();
 
   const v = $derived(store.view!);
   const id = $derived(keyOf(seat.key.member, seat.key.source));
@@ -35,8 +38,14 @@
   const first = $derived(v.stage !== null && v.stage.member === seat.key.member && v.stage.source === seat.key.source);
 </script>
 
+{#snippet leave()}
+  {#if seat.canLeave}
+    <button class="btn btn-sm leave" data-testid={tid("seat-leave")} aria-label={mine ? `Leave the stage with ${title}` : `Take ${owner?.name} off the stage`} onclick={() => void store.leaveStage(seat.key)}><Icon name="leave" size={14} />{mine ? "Leave" : "Take off"}</button>
+  {/if}
+{/snippet}
+
 {#if owner}
-  <div class={["seat", hero ? "hero" : "tile", multi && "multi", mine && "mine", fresh && "fresh"]} data-testid={multi ? `seat-${id}` : undefined} data-seat={number}>
+  <div class={["seat", hero ? "hero" : "tile", multi && "multi", compact && "compact", mine && "mine", fresh && "fresh"]} data-testid={multi ? `seat-${id}` : undefined} data-seat={number}>
     {#if multi}<span class="seatno num" aria-hidden="true">{number}</span>{/if}
     <div class="row">
       {#if song?.art}
@@ -62,15 +71,17 @@
           {#if first}<FavoriteButton />{/if}
         </div>
       {/if}
+      {#if compact}
+        <KindChip live={seat.kind === "live"} ownerName={owner.name} />
+        {@render leave()}
+      {/if}
     </div>
-    <StageBar np={seat} {song} ownerName={owner.name} />
+    <StageBar np={seat} {song} ownerName={owner.name} {compact} />
     {#if multi}
       <div class="lvl" title={seat.canLevel ? undefined : seatLevelWhy(iso(owner.name))}>
-        <span class="lvlhead">
-          <Icon name="users" size={13} /><b>Seat level</b><span class="muted">· {note}</span>
-          {#if seat.canLeave}
-            <button class="btn btn-sm leave" data-testid={tid("seat-leave")} aria-label={mine ? `Leave the stage with ${title}` : `Take ${owner.name} off the stage`} onclick={() => void store.leaveStage(seat.key)}><Icon name="leave" size={14} />{mine ? "Leave" : "Take off"}</button>
-          {/if}
+        <span class="lvlhead" title={compact ? note : undefined}>
+          <Icon name="users" size={13} /><b>Seat level</b><span class={["muted", compact && "sr-only"]}>· {note}</span>
+          {#if !compact}{@render leave()}{/if}
         </span>
         <LevelSlider
           tone="shared"
@@ -117,6 +128,16 @@
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .state.live { color: var(--green-text); }
   .lvl { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .compact { gap: 6px; padding: 8px 10px; }
+  .compact .row { gap: 10px; }
+  .compact .title { font-size: 15px; }
+  /* The number marks the cover's corner, where the Leave button would sit if it stood at the right. */
+  .compact .seatno { top: 4px; left: 4px; right: auto; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); border: 1px solid var(--border); z-index: 1; }
+  .compact .lvl { flex-direction: row; align-items: center; gap: 8px; }
+  .compact .lvlhead { flex: none; }
+  .compact .by { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .compact .lvl :global(.level) { min-width: 96px; }
+  .compact .leave { flex: none; }
   .lvlhead { display: flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--cyan); min-width: 0; }
   .lvlhead .muted { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lvlhead .leave { margin-left: auto; flex: none; }

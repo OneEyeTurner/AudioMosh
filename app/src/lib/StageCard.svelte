@@ -67,7 +67,7 @@
       {#if seats.length}
         <div class="seats" data-layout={layout.hero ? "hero" : `c${layout.columns}`} data-testid="stage-seats">
           {#each seats as seat, i (keyOf(seat.key.member, seat.key.source))}
-            <SeatTile {seat} hero={layout.hero} multi number={i + 1} cover={layout.cover} fresh={!known.has(keyOf(seat.key.member, seat.key.source))} />
+            <SeatTile {seat} hero={layout.hero} multi number={i + 1} cover={layout.cover} compact={layout.compact} fresh={!known.has(keyOf(seat.key.member, seat.key.source))} />
           {/each}
         </div>
       {:else}
