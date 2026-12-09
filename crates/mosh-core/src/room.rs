@@ -3163,6 +3163,23 @@ mod tests {
     }
 
     #[test]
+    fn an_elected_stage_stays_when_the_votes_left_point_at_an_away_queue() {
+        let mut s = room(4);
+        mode(&mut s, ModeKind::Elected);
+        publish(&mut s, 1, 0);
+        enqueue(&mut s, 1, "b");
+        go(&mut s, 0, Intent::Vote(Some(key(1, 0)))).unwrap();
+        go(&mut s, 3, Intent::Vote(Some(queue_of(1)))).unwrap();
+        assert_eq!(s.first_seat(), Some(key(1, 0)));
+        promote(&mut s, MemberIdx(2), 0, 1_000).unwrap();
+        assert_eq!(
+            s.first_seat(),
+            Some(key(1, 0)),
+            "m0's vote went with it, and m3's is for the queue of m1, who is away"
+        );
+    }
+
+    #[test]
     fn a_host_change_remembers_the_old_host_until_it_joins_again() {
         let mut s = room(3);
         move_host(&mut s, MemberIdx(1)).unwrap();
