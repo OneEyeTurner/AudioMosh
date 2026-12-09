@@ -1,5 +1,8 @@
 // The stage's sound as pure functions. `levels.svelte.ts` owns the one subscription and applies them.
 
+import { MAX_STAGE } from "./seats.ts";
+import { keyOf } from "./util.ts";
+
 export const BARS = 7;
 /** The height of an idle bar, as a share of the full height. `StageBars.svelte` styles idle bars to match. */
 export const IDLE = 0.12;
@@ -26,6 +29,21 @@ export function parseFrame(payload: unknown): Frame | null {
     bytes.push(Math.min(255, Math.max(0, v)));
   }
   return { bands: bytes.slice(0, BARS).map((b) => b / 255), beats: Math.round(bytes[BARS]) };
+}
+
+/** The seats in a `stage://seats` payload, each seat's seven bands from 0 to 1 by `keyOf(member,
+ * source)`, or null when it is not one: an array of at most `MAX_STAGE` entries, each exactly nine
+ * finite numbers, the member, the source and the seven band bytes. Each byte is held to 0 to 255. */
+export function parseSeats(payload: unknown): ReadonlyMap<string, number[]> | null {
+  if (!Array.isArray(payload) || payload.length > MAX_STAGE) return null;
+  const seats = new Map<string, number[]>();
+  for (const entry of payload) {
+    if (!Array.isArray(entry) || entry.length !== BARS + 2) return null;
+    if (!entry.every((v) => typeof v === "number" && Number.isFinite(v))) return null;
+    const bands = entry.slice(2).map((b: number) => Math.min(255, Math.max(0, b)) / 255);
+    seats.set(keyOf(entry[0], entry[1]), bands);
+  }
+  return seats;
 }
 
 /** Whether `next` holds a beat: its counter differs from the frame before it, and it carries

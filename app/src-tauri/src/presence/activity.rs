@@ -32,7 +32,6 @@ pub enum Plays {
 pub struct InRoom {
     party: u128,
     joined_ms: u64,
-    me: MemberIdx,
     /// The host can change while the room lives, so each snapshot says.
     hosting: bool,
     plays: Plays,
@@ -59,19 +58,19 @@ impl InRoom {
         let mut r = Self {
             party,
             joined_ms,
-            me,
             hosting: false,
             plays: Plays::Live,
             members: 1,
             join: None,
         };
-        r.follow(room);
+        r.follow(me, room);
         r
     }
 
     /// Takes the role, the head count and the mode from a new snapshot. True when one changed.
-    pub fn follow(&mut self, room: &RoomState) -> bool {
-        let hosting = room.host == self.me;
+    /// `me` is this member's index now: a member that rejoins can come back under another one.
+    pub fn follow(&mut self, me: MemberIdx, room: &RoomState) -> bool {
+        let hosting = room.host == me;
         let plays = match room.mode {
             Mode::Queue => Plays::Queue,
             Mode::Open | Mode::Elected | Mode::RoundRobin { .. } | Mode::Multi => Plays::Live,
@@ -307,20 +306,43 @@ mod tests {
         let state = |r: &InRoom| json(&activity(true, false, Some(r)).unwrap())["state"].clone();
         assert_eq!(state(&r), "Listening · Live");
         apply(&mut s, HOST, Intent::SetMode(ModeKind::Queue), 0).unwrap();
-        assert!(r.follow(&s));
+        assert!(r.follow(guest, &s));
         assert_eq!(state(&r), "Listening · Queue");
         let host = InRoom::new(PARTY, JOINED, HOST, &s);
         assert_eq!(state(&host), "Hosting · Queue");
         // Elected and round robin play live shares too.
         apply(&mut s, HOST, Intent::SetMode(ModeKind::Elected), 0).unwrap();
-        assert!(r.follow(&s));
+        assert!(r.follow(guest, &s));
         assert_eq!(state(&r), "Listening · Live");
         let rr = ModeKind::RoundRobin { turn_ms: 60_000 };
         apply(&mut s, HOST, Intent::SetMode(rr), 0).unwrap();
-        assert!(!r.follow(&s), "round robin is still live");
+        assert!(!r.follow(guest, &s), "round robin is still live");
         // The host hands the room to the guest, which hosts from then on.
         move_host(&mut s, guest).unwrap();
-        assert!(r.follow(&s));
+        assert!(r.follow(guest, &s));
+        assert_eq!(state(&r), "Hosting · Live");
+    }
+
+    #[test]
+    fn a_member_back_under_a_new_index_hosts_only_when_the_room_names_that_index() {
+        // The guest joined at 1, lost its link, and came back at 3 while another member took 1.
+        let (mut s, guest) = room();
+        let mut r = InRoom::new(PARTY, JOINED, guest, &s);
+        let state = |r: &InRoom| json(&activity(true, false, Some(r)).unwrap())["state"].clone();
+        let mut add =
+            |n: u8, name: &str| join(&mut s, PeerId([n; 32]), name.into(), PeerAddr::default());
+        add(0x21, "ann").unwrap();
+        let back = add(0x22, "back").unwrap();
+        assert_eq!(back, MemberIdx(3));
+        move_host(&mut s, guest).unwrap();
+        r.follow(back, &s);
+        assert_eq!(
+            state(&r),
+            "Listening · Live",
+            "index 1 hosts, and it is not this member"
+        );
+        move_host(&mut s, back).unwrap();
+        assert!(r.follow(back, &s));
         assert_eq!(state(&r), "Hosting · Live");
     }
 
@@ -338,7 +360,7 @@ mod tests {
             PeerAddr::default(),
         )
         .unwrap();
-        assert!(r.follow(&s));
+        assert!(r.follow(guest, &s));
         assert_eq!(size(&r), serde_json::json!([3, 16]));
         // A snapshot that changes only names, labels or the queue changes nothing shown.
         let song = Intent::Enqueue {
@@ -346,7 +368,7 @@ mod tests {
             duration_ms: None,
         };
         apply(&mut s, guest, song, 0).unwrap();
-        assert!(!r.follow(&s));
+        assert!(!r.follow(guest, &s));
     }
 
     #[test]

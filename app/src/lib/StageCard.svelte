@@ -8,6 +8,7 @@
   import StageMark from "./StageMark.svelte";
   import StageBar from "./StageBar.svelte";
   import StageBars from "./StageBars.svelte";
+  import LookButton from "./LookButton.svelte";
   import StageVisual from "./StageVisual.svelte";
   import { SHAPE, isVisual, lookOf } from "./visuals.ts";
   import FavoriteButton from "./FavoriteButton.svelte";
@@ -102,7 +103,7 @@
     <div class="mix" role="group" aria-labelledby="mix-name" data-testid="stage-mix">
       <div class="mixhead">
         <Icon name="users" size={15} /><b id="mix-name">Stage mix</b><span class="muted">Each seat's level is shared: everyone hears the same mix</span>
-        {#if seats.length > 1}<span class="bars"><StageBars /></span>{/if}
+        <span class="bars"><LookButton /></span>
       </div>
       {#if seats.length}
         <div class="seats" data-layout={layout.hero ? "hero" : `c${layout.columns}`} data-testid="stage-seats">
@@ -148,13 +149,14 @@
             {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
           </span>
         {/if}
-        <FavoriteButton />
+        <FavoriteButton song={store.stageSong} />
         <FavoritesButton />
       </div>
     </div>
     {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
     {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
   {/if}
+  <p class="sr-only" aria-live="polite" data-testid="stage-said">{store.stageSaid}</p>
 </section>
 
 <style>

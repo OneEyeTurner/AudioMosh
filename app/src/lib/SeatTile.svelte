@@ -6,6 +6,7 @@
   import { iso } from "./notice";
   import { seatLevelNote, seatLevelWhy, setByText } from "./seats";
   import { AIM } from "./lasers";
+  import { cubicIn } from "svelte/easing";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import StageMark from "./StageMark.svelte";
@@ -29,8 +30,14 @@
   const playing = $derived(store.seatPlaying(seat.key));
   const paused = $derived(store.seatPaused(seat.key));
   const shown = $derived(store.seatDraft[id] ?? seat.level);
+  // It reads the class it was drawn with: by the time it leaves, `hero` already follows the seats left.
+  const shrink = (node: Element) => ({
+    duration: node.classList.contains("hero") || document.documentElement.dataset.motion === "reduce" ? 0 : 180,
+    easing: cubicIn,
+    css: (t: number) => `transform: scale(${0.94 + 0.06 * t}); opacity: ${t}`,
+  });
   const note = $derived(seatLevelNote(ownLive));
-  const first = $derived(v.stage !== null && v.stage.member === seat.key.member && v.stage.source === seat.key.source);
+  const favSong = $derived(store.songOf(seat));
 </script>
 
 {#snippet leave()}
@@ -39,8 +46,10 @@
   {/if}
 {/snippet}
 
-{#if owner}
-  <div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh"]} data-testid={`seat-${id}`} data-seat={number} data-aim={AIM.seat(seat.key.member, seat.key.source)}>
+<!-- The root is not inside a block of its own, so `out:shrink`, a local transition, plays when the
+     card drops the seat and not when the whole stage goes. -->
+<div class={["seat", hero ? "hero" : "tile", compact && "compact", mine && "mine", fresh && "fresh", !owner && "ghost"]} out:shrink data-testid={`seat-${id}`} data-seat={number} data-aim={AIM.seat(seat.key.member, seat.key.source)}>
+  {#if owner}
     <span class="seatno num" aria-hidden="true">{number}</span>
     <div class="row">
       {#if song?.art}
@@ -51,7 +60,10 @@
       <div class="who">
         <p class="title" data-testid={seatTestId("stage-label")} title={title}><bdi>{title}</bdi></p>
         <p class="owner muted" data-testid={seatTestId("stage-owner")}><Icon name={seat.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid={seatTestId("stage-artist")}>{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><StageMark look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} mark={store.stageMarkOf(owner)} /></span><bdi>{owner.name}</bdi>{#if mine}{" (you)"}{/if}</span></p>
-        {#if hero}<StageBars />{/if}
+        <div class="under">
+          <StageBars seat={seat.key} />
+          {#if !hero}<FavoriteButton song={favSong} testid={seatTestId("stage-favorite")} />{/if}
+        </div>
       </div>
       {#if hero}
         <div class="side">
@@ -62,7 +74,7 @@
               {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
             </span>
           {/if}
-          {#if first}<FavoriteButton />{/if}
+          <FavoriteButton song={favSong} testid={seatTestId("stage-favorite")} />
         </div>
       {/if}
       {#if compact}
@@ -89,13 +101,14 @@
       />
       {#if setBy}<span class="by" data-testid={seatTestId("seat-set-by")}>{setByText(setBy.name)}</span>{/if}
     </div>
-  </div>
-{/if}
+  {/if}
+</div>
 
 <style>
   .seat { display: flex; flex-direction: column; gap: 12px; min-width: 0; position: relative; }
   .tile { gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
   .tile.mine { border-color: var(--accent); }
+  .ghost { display: none; }
   .tile.fresh { animation: grow 0.18s ease-out; }
   :global(:root[data-motion="reduce"]) .tile.fresh { animation: flash 1.5s linear; }
   @keyframes grow { from { transform: scale(0.94); opacity: 0; } }
@@ -103,6 +116,9 @@
   .seatno { position: absolute; top: 8px; right: 10px; font-size: 11px; color: var(--muted); }
   .row { display: flex; align-items: center; gap: 18px; min-width: 0; }
   .tile .row { gap: 10px; }
+  .tile { --bars-h: 28px; --bars-gap: 6px; --fav-size: 28px; --fav-icon: 18px; }
+  .compact { --bars-h: 18px; --bars-gap: 4px; --fav-size: 22px; --fav-icon: 16px; }
+  .under { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-width: 0; }
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile .title { font-size: 16px; }

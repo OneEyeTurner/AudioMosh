@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostMenuItems, transferConfirmLines } from "./transfer.ts";
+import { hostMenuItems, nextHostTitle, transferConfirmLines } from "./transfer.ts";
 import { iso } from "./notice.ts";
 
 const bo = { idx: 2, name: "Bo", away: false };
@@ -25,6 +25,12 @@ test("an away heir offers only a disabled Make host now", () => {
   const items = hostMenuItems({ ...bo, away: true }, 2);
   assert.equal(items.length, 1);
   assert.equal(items[0].disabled, true);
+});
+
+test("the Next host chip's title fits the host, the next host and everyone else", () => {
+  assert.equal(nextHostTitle(0, 0, 2, "Ada"), "Hosts the room when you leave");
+  assert.equal(nextHostTitle(2, 0, 2, "Ada"), `You host the room when ${iso("Ada")} leaves`);
+  assert.equal(nextHostTitle(1, 0, 2, "Ada"), `Hosts the room when ${iso("Ada")} leaves`);
 });
 
 test("the confirm names what moves and what stays", () => {

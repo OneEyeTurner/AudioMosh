@@ -56,5 +56,9 @@ export const setByText = (name: string) => `Set by ${name}`;
 /** A seat level or Your level as the slider shows it. */
 export const percent = (n: number) => `${n}%`;
 
+/** Whether `member` is on stage: in a seat, every seat in Multi and the one stage outside it. */
+export const holdsStage = (v: { stage: { member: number } | null; seats: readonly { key: { member: number } }[] }, member: number) =>
+  v.stage?.member === member || v.seats.some((s) => s.key.member === member);
+
 /** The empty stage's second line in Multi. */
 export const EMPTY_MULTI = `Multi: up to ${MAX_STAGE} play at once. Join with your audio.`;

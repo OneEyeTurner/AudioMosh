@@ -24,7 +24,7 @@ No wire change. The feature is local to each client and reads only the room stat
 - While something is held, the share shows a note: "Spotify paused while Ada is on stage", or "muted".
 - The first time the feature acts, "Your audio" explains it once: what was paused, when it comes back, and where to turn it off. It remembers that it explained.
 - *Pause* falls back to a mute when no player of the app can be paused. The note says which happened.
-- An off-stage pause or mute also silences the share for friends who listen to it in Mix or Solo. The share sheet says so in one line.
+- An off-stage pause or mute also silences the share for anyone who listens to it off the stage. Since Multi (#151) the app always plays the stage, so only a `mosh` command-line listener with `--listen solo:<member>:<source>` or `--listen mix` can hear that silence. The share sheet does not mention it.
 
 ## When: the stage, seen from one share
 
