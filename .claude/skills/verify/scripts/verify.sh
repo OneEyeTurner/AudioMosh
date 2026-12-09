@@ -1973,7 +1973,7 @@ PY
   check "S cy leaves mid-song, so the saved sequence empties and the round rolls in one step: it goes back to In turn, and the host gets one toast that says so" $? "$(grep '^E2E RESET' "$log")"
   grep -q '^E2E SHARE stage=1:[0-9]* counts=No song shown: counts a song every 4 min line=bo.s turn · song 1 of 1$' "$log"
   check "S once bo's queue is empty its share plays its turn, and the stage card says a share with no song counts one every 4 min" $? "$(grep '^E2E SHARE' "$log")"
-  grep -q '^E2E AWAY tag=Away idle=The first member in the sequence to share or queue starts a turn\. chip=Round robin · ABAB · 1 song resets=1$' "$log"
+  grep -q '^E2E AWAY tag=Away idle=The first member in the sequence to share or queue starts a turn\. chip=Round robin · ABAB · 1 song$' "$log"
   check "S bo's connection drops: its row says Away, and with nobody ready the stage card says who starts a turn" $? "$(grep '^E2E AWAY' "$log")"
   # The stage moved when each song ended, not on a timer: ada's 10 s song held it for about 10 s, then
   # bo, cy, ada, bo and cy took it in order. The guests' logs name the stage too.

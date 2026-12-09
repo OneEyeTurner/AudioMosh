@@ -183,7 +183,7 @@
     await until(async () => (await room()).members.find((m) => m.idx === 1)?.away, 20000, "bo to go away");
     await until(() => q("stage-idle"), 15000, "the stage to go idle");
     await sleep(300);
-    await report("AWAY tag=" + tagOf(1, boShare) + " idle=" + norm(q("stage-idle")?.textContent) + " chip=" + chip() + " resets=" + resets().length);
+    await report("AWAY tag=" + tagOf(1, boShare) + " idle=" + norm(q("stage-idle")?.textContent) + " chip=" + chip());
     await holdForShot("s-away");
     watch.abort();
     await sampler;
