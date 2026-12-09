@@ -13,18 +13,23 @@ export type ReactionName =
   | "telescope"
   | "potion"
   | "tractorBeam"
-  | "flyby";
+  | "flyby"
+  | "headbang"
+  | "dizzy"
+  | "hype";
 
 export interface ReactionInfo {
   name: ReactionName;
   emoji: string;
   /** What the picker's button and a screen reader say. */
   label: string;
-  /** Drawn as a scene over the alien, not as an emoji that floats up. */
+  /** A scene the saucer plays with its own beam or trail, not a motion of the alien with its emoji as a badge. */
   scene: boolean;
 }
 
-/** `mosh_core::chatter::Reaction::ALL`, in order. */
+/** `mosh_core::chatter::Reaction::ALL`, in wire order: the three that came with `audiomosh/25` go
+ * after the first ten, so every byte an older build knows keeps its place. The picker shows them
+ * in `PICKER_ORDER`. */
 export const REACTIONS: readonly ReactionInfo[] = [
   { name: "alien", emoji: "👽", label: "Alien", scene: false },
   { name: "ufo", emoji: "🛸", label: "UFO", scene: false },
@@ -36,6 +41,14 @@ export const REACTIONS: readonly ReactionInfo[] = [
   { name: "potion", emoji: "🧪", label: "Potion", scene: false },
   { name: "tractorBeam", emoji: "🛸", label: "Tractor beam", scene: true },
   { name: "flyby", emoji: "🛸", label: "Saucer flyby", scene: true },
+  { name: "headbang", emoji: "🤘", label: "Headbang", scene: false },
+  { name: "dizzy", emoji: "😵\u200D💫", label: "Dizzy", scene: false },
+  { name: "hype", emoji: "🙌", label: "Hype", scene: false },
+];
+
+/** The reactions in the order the picker lists them: the emoji ones, the three new ones, then the two scenes. */
+export const PICKER_ORDER: readonly ReactionName[] = [
+  "alien", "ufo", "planet", "comet", "galaxy", "invader", "telescope", "potion", "headbang", "dizzy", "hype", "tractorBeam", "flyby",
 ];
 
 export const reactionInfo = (name: ReactionName): ReactionInfo => REACTIONS.find((r) => r.name === name) ?? REACTIONS[0];

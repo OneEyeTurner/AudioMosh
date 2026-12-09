@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
-  REACTION_MS, REACTIONS, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, announces,
+  PICKER_ORDER, REACTION_MS, REACTIONS, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, announces,
   clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk,
 } from "./bubbles.ts";
@@ -25,9 +25,23 @@ test("the limits are mosh-core's", () => {
 test("the reactions are mosh-core's, in order, each with its own label", () => {
   const body = RUST.match(/impl Reaction \{[\s\S]*?pub fn name\(self\)[\s\S]*?\[([\s\S]*?)\]\[self as usize\]/)[1];
   const names = [...body.matchAll(/"([a-zA-Z]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(REACTIONS.map((r) => r.name), names);
+  // The three that came with audiomosh/25 go after the first ten; this tree's mosh-core may not have them yet.
+  assert.deepEqual(REACTIONS.map((r) => r.name).slice(0, names.length), names);
+  assert.deepEqual(REACTIONS.slice(10).map((r) => r.name), ["headbang", "dizzy", "hype"]);
   assert.equal(new Set(REACTIONS.map((r) => r.label)).size, REACTIONS.length);
   assert.deepEqual(REACTIONS.filter((r) => r.scene).map((r) => r.name), ["tractorBeam", "flyby"]);
+});
+
+test("the picker lists every reaction once, the emoji ones first and the scenes last", () => {
+  assert.deepEqual([...PICKER_ORDER].sort(), REACTIONS.map((r) => r.name).sort());
+  assert.deepEqual(PICKER_ORDER.slice(-2), ["tractorBeam", "flyby"]);
+  assert.deepEqual(PICKER_ORDER.slice(8, 11), ["headbang", "dizzy", "hype"]);
+  assert.equal(reactionInfo("dizzy").emoji, "😵\u200D💫");
+});
+
+test("a reaction nobody knows shows as the first one, and a screen reader hears the new ones by name", () => {
+  assert.equal(reactionInfo("no such reaction").name, "alien");
+  assert.equal(spoken({ id: 1, from: 2, auto: false, kind: "react", reaction: "headbang", feeling: "plain" }, "ada", false), "ada reacted: Headbang");
 });
 
 const words = (id, from, text) => ({ id, from, auto: false, kind: "words", text });
