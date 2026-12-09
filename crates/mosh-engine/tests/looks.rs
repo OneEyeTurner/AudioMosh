@@ -1,13 +1,15 @@
 //! Looks on real loopback endpoints: every member's temperament and tint reach every member on
-//! `audiomosh/23`, an entry goes when its member leaves, a new host hears them all again, a
-//! peer on an older version is never sent a table, and a mark this build does not know is relayed
-//! byte for byte.
+//! `audiomosh/23`, an entry goes when its member leaves, a new host hears them all again, every
+//! member's looks carry over a host change until it restates them, a peer on an older version is
+//! never sent a table, and a mark this build does not know is relayed byte for byte.
 
 mod common;
 
 use std::time::Duration;
 
 use common::*;
+use mosh_core::ids::{MemberIdx, PeerId};
+use mosh_core::invite::InvitePolicy;
 use mosh_core::looks::{Laser, Looks, MAX_LOOKS};
 use mosh_core::mark::StageMark;
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
@@ -115,6 +117,158 @@ async fn a_new_host_hears_every_members_looks_again() {
     // A change reaches the new host and the other member.
     b.set_looks(looks(2, Finish::None));
     wait_looks(&a, |t| t.get(&bi) == Some(&looks(2, Finish::None))).await;
+}
+
+/// A room of the host, ann, bo and a raw member that never follows a host change, so it never
+/// restates its looks to a new host. Each member's looks show to all three rooms.
+struct Silent {
+    h: Room,
+    a: Room,
+    b: Room,
+    raw: RawGuest,
+    /// The raw member's key, which keeps its looks across a host change.
+    raw_peer: PeerId,
+    want: LooksTable,
+}
+
+async fn a_room_with_a_silent_member() -> Silent {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let b = guest(&ticket, "bo").await;
+    let mut raw = RawGuest::join(&ticket, "raw").await;
+    wait_state(&b, |s| s.members.len() == 4).await;
+    h.set_looks(looks(0, Finish::Shine));
+    a.set_looks(looks(4, Finish::Glow));
+    b.set_looks(looks(1, Finish::Outline));
+    raw.send_msg(&GuestMsg::Looks(looks(2, Finish::None))).await;
+    let want: LooksTable = [
+        (h.me(), looks(0, Finish::Shine)),
+        (a.me(), looks(4, Finish::Glow)),
+        (b.me(), looks(1, Finish::Outline)),
+        (raw.me, looks(2, Finish::None)),
+    ]
+    .into();
+    for r in [&h, &a, &b] {
+        wait_looks(r, |t| *t == want).await;
+    }
+    let raw_peer = h.state().borrow().members[&raw.me].peer;
+    Silent {
+        h,
+        a,
+        b,
+        raw,
+        raw_peer,
+        want,
+    }
+}
+
+/// The index `room`'s state gives `peer`.
+fn index_of(room: &Room, peer: PeerId) -> MemberIdx {
+    let state = room.state().borrow().clone();
+    let found = state.members.iter().find(|(_, m)| m.peer == peer);
+    *found.expect("the peer is a member").0
+}
+
+#[tokio::test]
+async fn a_member_that_has_not_restated_keeps_its_looks_over_a_host_change() {
+    let Silent {
+        h,
+        a,
+        b,
+        raw: _raw,
+        raw_peer,
+        want,
+    } = a_room_with_a_silent_member().await;
+    let ai = a.me();
+    h.transfer(ai).await.unwrap();
+    // The raw member never tells ann its looks, yet every room shows them under the index its
+    // state gives the raw member's key.
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.host == ai).await;
+        let at = index_of(r, raw_peer);
+        let t = wait_looks(r, |t| *t == want).await;
+        assert_eq!(t[&at], looks(2, Finish::None));
+    }
+}
+
+#[tokio::test]
+async fn the_new_hosts_entry_wins_over_the_carried_one() {
+    let Silent {
+        h,
+        a,
+        b,
+        raw: _raw,
+        want,
+        ..
+    } = a_room_with_a_silent_member().await;
+    let (ai, bi) = (a.me(), b.me());
+    h.transfer(ai).await.unwrap();
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.host == ai).await;
+    }
+    // Bo tells the new host other looks: they replace the ones carried over.
+    b.set_looks(looks(3, Finish::None));
+    let mut want = want;
+    want.insert(bi, looks(3, Finish::None));
+    for r in [&a, &b, &h] {
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
+}
+
+#[tokio::test]
+async fn a_member_that_left_during_the_change_shows_nothing() {
+    let Silent {
+        h, a, b, raw, want, ..
+    } = a_room_with_a_silent_member().await;
+    let (hi, ai) = (h.me(), a.me());
+    // The host leaves as it hands over: its looks do not carry over.
+    h.leave().await;
+    let mut want = want;
+    want.remove(&hi);
+    for r in [&a, &b] {
+        wait_state(r, |s| s.host == ai && !s.members.contains_key(&hi)).await;
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
+    // A carried entry goes with its member.
+    a.kick(raw.me).unwrap();
+    want.remove(&raw.me);
+    for r in [&a, &b] {
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
+}
+
+#[tokio::test]
+async fn a_new_member_at_a_reused_index_shows_nothing_until_it_sends_looks() {
+    let Silent {
+        h, a, b, raw, want, ..
+    } = a_room_with_a_silent_member().await;
+    let ai = a.me();
+    h.transfer(ai).await.unwrap();
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.host == ai).await;
+        wait_looks(r, |t| *t == want).await;
+    }
+    let freed = raw.me;
+    a.kick(freed).unwrap();
+    let mut want = want;
+    want.remove(&freed);
+    for r in [&a, &b, &h] {
+        wait_looks(r, |t| *t == want).await;
+    }
+    // A newcomer takes the freed index and inherits nothing.
+    let (_, ticket) = a.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let mut new = RawGuest::join(&ticket, "new").await;
+    assert_eq!(new.me, freed);
+    for r in [&a, &b, &h] {
+        wait_state(r, |s| s.members.contains_key(&freed)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(*r.looks().borrow(), want, "nothing for the newcomer yet");
+    }
+    new.send_msg(&GuestMsg::Looks(looks(3, Finish::Glow))).await;
+    want.insert(freed, looks(3, Finish::Glow));
+    for r in [&a, &b, &h] {
+        assert_eq!(wait_looks(r, |t| *t == want).await, want);
+    }
 }
 
 #[tokio::test]
