@@ -449,7 +449,8 @@
   header h2:focus { outline: none; }
   header .sub { flex: 1; font-size: 14px; }
   header .icon-btn { align-self: center; }
-  .body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 16px; padding: 16px 18px; }
+  /* `flex: 1` would make the body's basis 0 inside a dialog whose height is only capped, and WebKit then collapses it. */
+  .body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 16px; padding: 16px 18px; }
   footer { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
   .foot { flex: 1; color: var(--muted); font-size: 13px; }
   .foot.bad { color: var(--amber-text); }
