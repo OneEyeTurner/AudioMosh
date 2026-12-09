@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """beat.py: journey G's beat, and the check that the stage bars follow it.
 
-  beat.py make <wav>
-      Writes the beat: 150 s of 48 kHz mono, longer than the 120 s the host plays it, so it never
-      ends under the journey. A kick, a mid hit and a hi-hat fall on a 125 ms grid
+  beat.py make <wav> [--hush <from>:<to>]
+      Writes the beat: 180 s of 48 kHz mono. A kick, a mid hit and a hi-hat fall on a 125 ms grid
       in a fixed random pattern, and every fifth 2 s bar rests, so the bars must also fall.
+      With --hush, journey G's aliens hear a quiet part and then a loud one. The pattern is the
+      same, and a steady bed of noise joins it in four bands it leaves bare (the analyzer's bands
+      1, 2, 4 and 5, each clear of its edges, with the lowest band, which counts the onsets, and
+      the mid and treble bars' bands left alone), gated off in the rests. The pattern alone sounds in
+      so few bands that the mean of the seven band levels is about 0.17, and no hush could take
+      0.25 off it. Seconds <from> to <to> then play 16 dB down, with 100 ms raised-cosine fades at
+      both ends: the mean falls by about 0.27, from about 0.42 to 0.15, and keeps above the 0.05
+      that the engine's ear counts as sound. test_beat.py measures it.
   beat.py check <wav> <log> [<chart.png>]
       Reads the bar heights from the app's `E2E BEATS` lines and the input's band levels from the
       WAV the app recorded. Finds the offset where they line up best, then prints one line of
@@ -37,10 +44,52 @@ HOP_S = 0.01
 WINDOW_S = 0.05
 SHOWN = [(0, "Bass bar", "20–88 Hz"), (3, "Mid bar", "426–937 Hz"), (6, "Treble bar", "4.5–16 kHz")]
 PASS_R = 0.8
-SECONDS = 180  # the beat's length; verify.sh's G host runs 150 s of it
+SECONDS = 180  # the beat's length: C's and G's late guests read 3:00 on the line
+HUSH_DB = -16.0  # the hushed span's gain; the mean band level falls by more than 0.25 (test_beat.py)
+BED_DB = -11.0  # the bed's level in each band it fills, before the hush, in the analyzer's dB
+BED_GAIN = 1.0  # calibrated against input_levels: each band of the bed reads BED_DB there
+BED_BANDS = [(125, 175), (260, 360), (1150, 1850), (2400, 3600)]  # Hz, inside the analyzer's bands 1, 2, 4 and 5, clear of their edges
+HUSH_FADE_S = 0.1  # a fade this slow puts no click in the band levels for the engine to count as an onset
 
 
-def make(path):
+def hush_gain(n, hush):
+    """The gain of each of `n` samples, 1 but for the span `hush` = (from, to) in seconds and its fades."""
+    g = np.ones(n)
+    a, b = (round(t * RATE) for t in hush)
+    fade = round(HUSH_FADE_S * RATE)
+    low = 10 ** (HUSH_DB / 20)
+    g[a:b] = low
+    ramp = 0.5 + 0.5 * np.cos(np.pi * np.arange(fade) / fade)  # 1 down to 0
+    g[a - fade : a] = low + (1 - low) * ramp
+    g[b : b + fade] = low + (1 - low) * (1 - ramp)
+    return g
+
+
+def bed(n):
+    """Steady noise in BED_BANDS at BED_DB per band, off in the pattern's rests, as `n` floats."""
+    rng = np.random.default_rng(11)
+    spec = np.fft.rfft(rng.standard_normal(n))
+    f = np.fft.rfftfreq(n, 1 / RATE)
+    shape = np.zeros_like(f)
+    for lo, hi in BED_BANDS:  # the same power in each band, whatever its width
+        shape[(f >= lo) & (f < hi)] = 1 / np.sqrt(hi - lo)
+    noise = np.fft.irfft(spec * shape, n)
+    noise *= 10 ** (BED_DB / 20) * BED_GAIN / noise.std()
+    gate, step, edge = np.ones(n), RATE // 8, RATE // 20
+    ramp = 0.5 + 0.5 * np.cos(np.pi * np.arange(edge) / edge)  # 1 down to 0
+    for k in range(n // step - 8):
+        if (k // 16) % 5 == 4:
+            a, b = k * step, (k + 1) * step
+            gate[a:b] = 0
+            if k % 16 == 0:
+                gate[a - edge : a] = ramp
+            if k % 16 == 15:
+                gate[b : b + edge] = 1 - ramp
+    return noise * gate
+
+
+def render(hush=None):
+    """The beat as floats in [-1, 1]; `hush` is (from, to) in seconds, or None for the plain beat."""
     rng = np.random.default_rng(7)
     n, step = RATE * SECONDS, RATE // 8
 
@@ -66,9 +115,18 @@ def make(path):
         for sound, p, d in ((kick, 0.3, draw[0]), (mid, 0.2, draw[1]), (hat, 0.35, draw[2])):
             if d < p:
                 x[k * step : k * step + len(sound)] += sound
+    if hush is not None:
+        x += bed(n)
     x *= 0.9 / np.abs(x).max()
+    if hush is not None:
+        x *= hush_gain(n, hush)
+    return x
+
+
+def make(path, hush=None):
     import wave
 
+    x = render(hush)
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -188,6 +246,13 @@ def check(wav, log, out=None):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "make":
         make(sys.argv[2])
+        return 0
+    if len(sys.argv) == 5 and sys.argv[1] == "make" and sys.argv[3] == "--hush":
+        m = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)", sys.argv[4])
+        if not m or not HUSH_FADE_S <= float(m[1]) < float(m[2]) <= SECONDS - HUSH_FADE_S:
+            print(f"beat.py: --hush wants <from>:<to> seconds with room for a fade each side, inside the {SECONDS} s", file=sys.stderr)
+            return 2
+        make(sys.argv[2], (float(m[1]), float(m[2])))
         return 0
     if len(sys.argv) in (4, 5) and sys.argv[1] == "check":
         return check(*sys.argv[2:])
