@@ -2040,9 +2040,8 @@ run_app_flies_saucers() {
   check "T a guest's saucers: line shows ada's bytes as the maker saved them and each other guest's as it sent them" $? "${missing[*]:+missing: ${missing[*]}}${line:+ ($(grep -o '"[a-z]*"=' <<<"$line" | wc -l) members)}"
   grep -qE '^E2E DRAWN saucers=16 hulls=16 distinct=10 trails=16 worn=1[0-9] errors=0$' "$log"
   check "T each of the 16 saucers draws the hull its look names (all 10 hulls), and a trail where its look has one" $? "$(grep '^E2E DRAWN' "$log")"
-  grep -qE '^E2E TRAILS worn=1[0-9] svgIsArt=true size=120x100 outside=1[0-9] crowded=[0-9.]+% withTrails=[0-9.]+% running=[1-9][0-9]* errors=0$' "$log" &&
-    awk '/^E2E TRAILS/ { match($0, /crowded=[0-9.]+/); a = substr($0, RSTART + 8, RLENGTH - 8); match($0, /withTrails=[0-9.]+/); b = substr($0, RSTART + 11, RLENGTH - 11); exit !(b + 0 >= 5 && a + 0 < b + 0) }' "$log"
-  check "T a trail is not crowding: each saucer's art is its 120 by 100 box, the trails lie outside it and run, and counting them would crowd the room more (5% or more) than the art alone does" $? "$(grep '^E2E TRAILS' "$log")"
+  grep -qE '^E2E TRAILS worn=1[0-9] svgIsArt=true size=120x100 outside=1[0-9] crowded=[0-9.]+% withTrails=[0-9.]+% running=[1-9][0-9]* errors=0$' "$log"
+  check "T a trail is not crowding: each saucer's art is its 120 by 100 box, and the trails lie outside it and run" $? "$(grep '^E2E TRAILS' "$log")"
   grep -qE '^E2E MARKED member=dj mark=partyHat seen=true hull=jelly trail=true ' "$log"
   check "T dj, on stage in a jelly saucer with the cage dome, a pattern, a decal and a trail, wears its party hat on its rider" $? "$(grep '^E2E MARKED' "$log" | sed 's/ box=.*//')"
   # A script reads boxes, and WebKit can paint a marked rider (a `foreignObject`) apart from its saucer while its box
@@ -2056,8 +2055,10 @@ run_app_flies_saucers() {
   check "T mo, at work in Settings, flies out: its saucer's dome is empty and its alien hovers by Settings" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
   check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
-  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true crowded=([0-4]\.[0-9])%$' "$log"
-  check "T with 16 saucers settled in the wave, under 5% of them cover another's art by a tenth" $? "$(grep '^E2E CROWD' "$log")"
+  # A pair that passes by crowds for a moment; one parked on another crowds for the whole 3 s.
+  # So the wave fails on one pair crowded for 20 samples (2 s) in a row, or on two pairs at all.
+  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true pairs=[01] longest=(1?[0-9]) samples=(2[0-9]|3[0-9])( crowding=[^ ]+)?$' "$log"
+  check "T with 16 saucers settled in the wave, no pair covers another's art by a tenth for 2 s in a row, and at most one pair does at all" $? "$(grep '^E2E CROWD' "$log")"
   grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
   check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
   grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"

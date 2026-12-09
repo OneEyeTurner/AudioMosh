@@ -49,25 +49,44 @@
     const HULL_IDS = ["classic", "flat", "ringed", "pod", "bell", "stacked", "wedge", "teacup", "jelly", "orb"];
     const hullOf = (el) => HULLS[Number(el.querySelector("clipPath ellipse")?.getAttribute("rx"))];
     const trailRunning = () => document.getAnimations().filter((a) => a.playState === "running" && trailWorn().some((el) => trailBox(el).contains(a.effect?.target))).length;
-    // The share of saucers whose art another saucer covers by more than a tenth of the smaller of
-    // the two, sampled every 100 ms for `ms`; a pair that is crashing is left out.
+    // Whether two saucers crowd: one covers the other by more than a tenth of the smaller of the
+    // two. A pair that is crashing is left out.
+    const covers = (a, b) => {
+      if (a.crash && b.crash) return false;
+      const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+      const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+      const small = Math.min(a.box.width * a.box.height, b.box.width * b.box.height);
+      return w > 0 && h > 0 && (w * h) / small > 0.1;
+    };
+    const sample = (boxOf) => saucers().map((el) => ({ id: el.dataset.member, box: boxOf(el), crash: el.dataset.crash === "true" }));
+    // The share of saucers another saucer crowds, sampled every 100 ms for `ms`.
     const crowding = async (ms, boxOf = art) => {
       let crowded = 0, seen = 0;
       for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
-        const all = saucers().map((el) => ({ box: boxOf(el), crash: el.dataset.crash === "true" }));
-        for (const a of all) {
-          seen++;
-          const hit = all.some((b) => {
-            if (a === b || (a.crash && b.crash)) return false;
-            const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
-            const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
-            const small = Math.min(a.box.width * a.box.height, b.box.width * b.box.height);
-            return w > 0 && h > 0 && (w * h) / small > 0.1;
-          });
-          if (hit) crowded++;
-        }
+        const all = sample(boxOf);
+        seen += all.length;
+        crowded += all.filter((a) => all.some((b) => a !== b && covers(a, b))).length;
       }
       return seen ? ((100 * crowded) / seen).toFixed(1) : "none";
+    };
+    // The pairs that crowd, sampled every 100 ms for `ms`: how many pairs ever do, and the most
+    // samples in a row any one pair stays crowded. A pair that passes by crowds for a moment; a pair
+    // parked on each other crowds every sample.
+    const crowdedPairs = async (ms) => {
+      const ever = new Set(), run = new Map();
+      let longest = 0, samples = 0;
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+        samples++;
+        const all = sample(art), now = new Set();
+        for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (covers(all[i], all[j])) now.add(all[i].id + "+" + all[j].id);
+        for (const k of [...run.keys()]) if (!now.has(k)) run.delete(k);
+        for (const k of now) {
+          ever.add(k);
+          run.set(k, (run.get(k) ?? 0) + 1);
+          longest = Math.max(longest, run.get(k));
+        }
+      }
+      return "pairs=" + ever.size + " longest=" + longest + " samples=" + samples + (ever.size ? " crowding=" + [...ever].join(",") : "");
     };
 
     // 1. Settings, Profile, the maker's Saucer tab. Each pick is a radio focused and checked, as an
@@ -156,7 +175,7 @@
     }, 10000);
     // Who still moved sideways in the last second, so an unsettled wave names the saucers that kept drifting.
     const drifting = settled ? "" : " drifting=" + saucers().map((el, i) => (trail[0].xs[i] !== undefined && Math.abs(art(el).left + art(el).width / 2 - trail[0].xs[i]) > 10 ? `m${el.dataset.member}/${el.dataset.move || "-"}/${el.dataset.react || "-"}` : null)).filter(Boolean).join(",");
-    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " crowded=" + (await crowding(3000)) + "%" + drifting);
+    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " " + (await crowdedPairs(3000)) + drifting);
     await sleep(300); // verify.sh screenshots t-swarm
 
     // The room holds every look as it was sent, and draws it. `current_room` carries each member's
@@ -184,8 +203,8 @@
     });
     await report("DRAWN saucers=" + drawn.length + " hulls=" + drawn.filter((d) => d.hull === d.want).length + " distinct=" + new Set(drawn.map((d) => d.hull)).size +
       " trails=" + drawn.filter((d) => d.trail === d.wants).length + " worn=" + drawn.filter((d) => d.trail).length + " errors=" + thrown());
-    // A trail leaves the art box and is not crowding: the art is the 120 x 100 box, the trail lies
-    // outside it, and counting the trail as part of a saucer would crowd most of the room.
+    // A trail leaves the art box and is not crowding: the art is the 120 x 100 box and the trail
+    // lies outside it. `withTrails` says what counting the trail as part of a saucer would cost.
     const worn = trailWorn();
     const px = (el) => { const c = getComputedStyle(el.querySelector("svg")); return Math.round(parseFloat(c.width)) + "x" + Math.round(parseFloat(c.height)); };
     await report("TRAILS worn=" + worn.length + " svgIsArt=" + saucers().every((el) => el.querySelector("svg") === el.querySelector("svg.ship")) +
