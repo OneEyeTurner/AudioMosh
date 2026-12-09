@@ -746,11 +746,13 @@ async fn effects_change_while_the_track_plays() {
 #[tokio::test]
 async fn the_room_hears_a_live_share_again_after_the_last_track() {
     let mut frozen = Vec::new();
-    for _ in 0..3 {
+    for run in 1..=3 {
         let discounted = share_back_after_the_last_track().await;
         if discounted.is_empty() {
             return;
         }
+        // A later run can panic on a real fault; this says what the runs before it discounted.
+        eprintln!("run {run} passed only with a freeze discounted: {discounted:#?}");
         frozen.push(discounted);
     }
     panic!("every run passed only with a freeze discounted: {frozen:#?}");
