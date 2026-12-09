@@ -37,7 +37,7 @@ A wins because room state has one owner and one write path (intent to host, host
 
 A's costs, accepted for now:
 
-- The host's upload carries every forwarded stream. One 128 kbps stream to 7 listeners is about 1.1 Mbps with overhead. Four streams in mix mode to 7 listeners is about 4.2 Mbps.
+- The host's upload carries every forwarded stream. One 128 kbps stream to 7 listeners is about 1.1 Mbps with overhead. Four seats of a Multi stage to 7 listeners is about 4.2 Mbps, the most the stage carries (`MAX_STAGE`).
 - The host's machine carries the room. A host that leaves hands the room to the next member in line, who becomes the host (see Host migration). A host that crashes or loses its network is noticed within about 9 s, and the room fails over to the next member in line.
 
 The host is also a member. Its own sources and its own playback attach to its router through in-process channels, so the router has one code path for local and remote members.
@@ -159,7 +159,7 @@ A repeat never takes a friend's turn. When a repeating entry's play ends, it goe
 
 Every mutation goes through `join`, `leave`, `apply`, `tick`, `move_host`, `promote` or `forget_former`, and each one that changes state increments `epoch`. Removing a source or member clears any votes that point at it, and a stage that pointed at it is recomputed by the mode rules above: Open moves it to another published stream, unless a queue on stage ran out (then it stays empty and `claimable`), Multi drops the seats whose stream is gone and fills none, RoundRobin to another published stream, Elected to the vote winner, Queue to the head's queue source, or, with an empty queue, to the fallback or another live share. It clears when the mode finds no published stream.
 
-Solo and mix are local. A listener's subscription set decides what the host forwards to it: by default the stage, every seat that is audible to it, in solo one chosen stream, in mix several. A member never hears its own live sources, and the host never forwards them back even if asked. The queue source is the one exception: whoever queued a track subscribes to it, and the host forwards it back, so the owner hears the track with the same delay as the rest of the room (`StreamKey::audible_to`). Per-stream volume is local too, except that in Multi a seated stream plays at its seat's level times the listener's stage gain.
+The host decides how the room listens, through the mode: the app always listens to the stage, every seat that is audible to it. A listener's subscription set decides what the host forwards to it. The `mosh` CLI keeps `--listen solo` (one chosen stream) and `--listen mix` (every stream) as test levers; the app has no Listen control. A member never hears its own live sources, and the host never forwards them back even if asked. The queue source is the one exception: whoever queued a track subscribes to it, and the host forwards it back, so the owner hears the track with the same delay as the rest of the room (`StreamKey::audible_to`). Per-stream volume is local too, except that in Multi a seated stream plays at its seat's level times the listener's stage gain.
 
 ## Wire protocol
 
