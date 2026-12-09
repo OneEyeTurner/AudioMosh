@@ -139,6 +139,19 @@ pub enum Phase {
     Finishing { since_ms: u64, skipped: bool },
 }
 
+impl Phase {
+    /// When the turn on stage started, or for time slots, when its first slot did. A turn that
+    /// follows another starts later, so this tells turns apart.
+    pub fn since_ms(&self) -> Option<u64> {
+        match *self {
+            Phase::Idle => None,
+            Phase::Songs { since_ms }
+            | Phase::Timed { since_ms, .. }
+            | Phase::Finishing { since_ms, .. } => Some(since_ms),
+        }
+    }
+}
+
 /// Round robin as it plays: the rule, the round on stage and the rounds before it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turns {
@@ -555,12 +568,7 @@ impl Turns {
     /// When the turn on stage started on the host's clock, or for time slots, when its first slot
     /// did.
     pub fn since_ms(&self) -> Option<u64> {
-        match self.phase {
-            Phase::Idle => None,
-            Phase::Songs { since_ms }
-            | Phase::Timed { since_ms, .. }
-            | Phase::Finishing { since_ms, .. } => Some(since_ms),
-        }
+        self.phase.since_ms()
     }
 
     /// When the turn on stage must end, on the host's clock. With song slots it is the block's

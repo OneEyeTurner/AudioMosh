@@ -4,7 +4,8 @@
 //! `docs/design/proposals/round-robin-turns/README.md`, "When a song is over".
 //!
 //! The watch keeps what it saw of the stage alone: the stage's key, the song, when it began, and
-//! how long the player has been paused. A new stage, or no stage, starts it afresh, and a song
+//! how long the player has been paused. A new stage, or no stage, starts it afresh (a new turn on
+//! the same stage restarts the pause and the limit), and a song
 //! that begins on a stage starts its clock when the watch first sees it. It counts a song once:
 //! after a verdict for a song it says nothing more about that song, until another begins.
 //!
@@ -53,6 +54,9 @@ pub struct SongWatch {
 #[derive(Debug)]
 struct Stage {
     key: StreamKey,
+    /// The turn the watch reads it for ([`Phase::since_ms`]). A member with two blocks in a row
+    /// keeps the stage, so a new turn starts the pause and the limit afresh.
+    turn: Option<u64>,
     song: Song,
     pause: Pause,
 }
@@ -67,8 +71,11 @@ struct Song {
     /// The host's `now_ms` when the watch saw this song begin.
     since_ms: u64,
     /// Said what became of this song already (it ended, or hit the long-song limit, or a silent
-    /// song was counted in a turn that waits for it). It says no more until the song changes.
+    /// song was counted in a turn that waits for it). It says no more until the song changes, or,
+    /// for the limit, until another turn starts.
     counted: bool,
+    /// `counted` is the long-song limit's.
+    limited: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,9 +143,14 @@ impl SongWatch {
             }
         };
         if self.stage.as_ref().is_none_or(|s| s.key != seen.key) {
-            self.stage = Some(Stage::begin(&seen, now_ms));
+            self.stage = Some(Stage::begin(&seen, phase, now_ms));
         }
         let stage = self.stage.as_mut()?;
+        if stage.turn != phase.since_ms() {
+            stage.turn = phase.since_ms();
+            stage.pause = Pause::Running;
+            stage.song.unlimit();
+        }
         stage.pause.track(paused(&seen), now_ms);
         let live = seen.key.source != SourceId::QUEUE;
         let over = stage
@@ -150,11 +162,12 @@ impl SongWatch {
 }
 
 impl Stage {
-    fn begin(seen: &Seen<'_>, now_ms: u64) -> Stage {
+    fn begin(seen: &Seen<'_>, phase: &Phase, now_ms: u64) -> Stage {
         let mut pause = Pause::Running;
         pause.track(paused(seen), now_ms);
         Stage {
             key: seen.key,
+            turn: phase.since_ms(),
             song: Song::begin(seen, now_ms),
             pause,
         }
@@ -205,6 +218,15 @@ impl Song {
             play: seen.progress,
             since_ms: now_ms,
             counted: false,
+            limited: false,
+        }
+    }
+
+    /// Another turn starts on the same song: the limit says again if the song is still over it.
+    fn unlimit(&mut self) {
+        if self.limited {
+            self.limited = false;
+            self.counted = false;
         }
     }
 
@@ -319,6 +341,7 @@ impl Song {
             return None;
         }
         self.counted = true;
+        self.limited = true;
         Some(Over::Limit)
     }
 
@@ -431,6 +454,40 @@ mod tests {
 
     fn songs(w: &mut SongWatch, s: Option<Seen<'_>>, now: u64) -> Option<Verdict> {
         w.watch(s, &SONGS, &Slot::Song, LONG, now)
+    }
+
+    /// `Songs` of the turn that started at `since_ms`.
+    fn turn(w: &mut SongWatch, s: Option<Seen<'_>>, since_ms: u64, now: u64) -> Option<Verdict> {
+        w.watch(s, &Phase::Songs { since_ms }, &Slot::Song, LONG, now)
+    }
+
+    #[test]
+    fn a_member_with_two_blocks_in_a_row_stalls_in_each() {
+        let mut w = SongWatch::new();
+        let a = song("A", "x", true);
+        let seen = || seen(share(), Some(&a), None);
+        // The first block starts at 0, the second, the same member's, when the stall ends it.
+        assert_eq!(turn(&mut w, seen(), 0, 0), None);
+        assert_eq!(turn(&mut w, seen(), 0, 29_999), None);
+        assert_eq!(turn(&mut w, seen(), 0, 30_000), Some(Verdict::Stalled));
+        assert_eq!(turn(&mut w, seen(), 30_000, 30_000), None);
+        assert_eq!(turn(&mut w, seen(), 30_000, 59_999), None);
+        assert_eq!(turn(&mut w, seen(), 30_000, 60_000), Some(Verdict::Stalled));
+        assert_eq!(turn(&mut w, seen(), 30_000, 90_000), None, "once per pause");
+    }
+
+    #[test]
+    fn a_song_over_the_limit_ends_each_block_it_plays_in() {
+        let mut w = SongWatch::new();
+        let a = song("A", "x", false);
+        let seen = || seen(share(), Some(&a), None);
+        assert_eq!(turn(&mut w, seen(), 0, 0), None);
+        assert_eq!(turn(&mut w, seen(), 0, u64::from(LONG)), over(Over::Limit));
+        assert_eq!(turn(&mut w, seen(), 0, u64::from(LONG) + 250), None);
+        // The same song goes on in the member's next block, past the limit already.
+        let next = u64::from(LONG) + 500;
+        assert_eq!(turn(&mut w, seen(), next, next), over(Over::Limit));
+        assert_eq!(turn(&mut w, seen(), next, next + 250), None);
     }
 
     #[test]
