@@ -2,6 +2,7 @@
 // sends what the host would drop. The rules live in `mosh_core::chatter`; this module has no
 // Svelte or Tauri imports, so `node --test` runs `bubbles.test.ts`.
 import { feelingInfo, safeFeeling, type FeelingName } from "./feelings.ts";
+import type { Look } from "./look.ts";
 
 export type ReactionName =
   | "alien"
@@ -13,32 +14,53 @@ export type ReactionName =
   | "telescope"
   | "potion"
   | "tractorBeam"
-  | "flyby";
+  | "flyby"
+  | "headbang"
+  | "dizzy"
+  | "hype";
 
 export interface ReactionInfo {
   name: ReactionName;
   emoji: string;
   /** What the picker's button and a screen reader say. */
   label: string;
-  /** Drawn as a scene over the alien, not as an emoji that floats up. */
+  /** A scene the saucer plays with its own beam or trail, not a motion of the alien with its emoji as a badge. */
   scene: boolean;
+  /** The protocol it came with (`mosh_core::chatter::Reaction::since`): a host that speaks an older one drops it. */
+  since: number;
 }
 
-/** `mosh_core::chatter::Reaction::ALL`, in order. */
+/** `mosh_core::chatter::Reaction::ALL`, in wire order: the three that came with `audiomosh/28` go
+ * after the first ten, so every byte an older build knows keeps its place. The picker shows them
+ * in `PICKER_ORDER`. */
 export const REACTIONS: readonly ReactionInfo[] = [
-  { name: "alien", emoji: "👽", label: "Alien", scene: false },
-  { name: "ufo", emoji: "🛸", label: "UFO", scene: false },
-  { name: "planet", emoji: "🪐", label: "Planet", scene: false },
-  { name: "comet", emoji: "☄\uFE0F", label: "Comet", scene: false },
-  { name: "galaxy", emoji: "🌌", label: "Galaxy", scene: false },
-  { name: "invader", emoji: "👾", label: "Space invader", scene: false },
-  { name: "telescope", emoji: "🔭", label: "Telescope", scene: false },
-  { name: "potion", emoji: "🧪", label: "Potion", scene: false },
-  { name: "tractorBeam", emoji: "🛸", label: "Tractor beam", scene: true },
-  { name: "flyby", emoji: "🛸", label: "Saucer flyby", scene: true },
+  { name: "alien", emoji: "👽", label: "Alien", scene: false, since: 20 },
+  { name: "ufo", emoji: "🛸", label: "UFO", scene: false, since: 20 },
+  { name: "planet", emoji: "🪐", label: "Planet", scene: false, since: 20 },
+  { name: "comet", emoji: "☄\uFE0F", label: "Comet", scene: false, since: 20 },
+  { name: "galaxy", emoji: "🌌", label: "Galaxy", scene: false, since: 20 },
+  { name: "invader", emoji: "👾", label: "Space invader", scene: false, since: 20 },
+  { name: "telescope", emoji: "🔭", label: "Telescope", scene: false, since: 20 },
+  { name: "potion", emoji: "🧪", label: "Potion", scene: false, since: 20 },
+  { name: "tractorBeam", emoji: "🛸", label: "Tractor beam", scene: true, since: 20 },
+  { name: "flyby", emoji: "🛸", label: "Saucer flyby", scene: true, since: 20 },
+  { name: "headbang", emoji: "🤘", label: "Headbang", scene: false, since: 28 },
+  { name: "dizzy", emoji: "😵\u200D💫", label: "Dizzy", scene: false, since: 28 },
+  { name: "hype", emoji: "🙌", label: "Hype", scene: false, since: 28 },
+];
+
+export const PICKER_ORDER: readonly ReactionName[] = [
+  "alien", "ufo", "planet", "comet", "galaxy", "invader", "telescope", "potion", "headbang", "dizzy", "hype", "tractorBeam", "flyby",
 ];
 
 export const reactionInfo = (name: ReactionName): ReactionInfo => REACTIONS.find((r) => r.name === name) ?? REACTIONS[0];
+
+/** Why the host cannot show `name`, when `hostSpeaks` (`RoomView.hostSpeaks`) is older than the
+ * reaction; null when it can. */
+export function hostCantShow(name: ReactionName, hostSpeaks: number): string | null {
+  const r = reactionInfo(name);
+  return r.since > hostSpeaks ? `Your host's AudioMosh is older, so it can't show ${r.label}.` : null;
+}
 
 /** As the `room://bubble` event carries it. Text is plain: show it isolated, never as markup. */
 export type BubbleView = { id: number; from: number; auto: boolean; /** The feeling it shows: `plain` for a reaction and for an older peer's words. */ feeling: FeelingName } & (
@@ -215,3 +237,30 @@ export function relive(shown: string, text: string): string {
 export function announces(v: BubbleView, lastAt: number | null, now: number): boolean {
   return v.kind === "words" || lastAt === null || now - lastAt >= ANNOUNCE_GAP_MS;
 }
+
+export const LOG_MAX = 50;
+
+/** One line of the chat history: who said it or reacted, and what. A reaction is its emoji and name. */
+export interface ChatLine {
+  /** This window's count of lines, the key the history lists them by. A bubble's id is not: a new
+   * host counts ids from 0 again. */
+  seq: number;
+  from: number;
+  name: string;
+  /** The speaker's alien as it was then, so a member who left keeps theirs in the history. */
+  look: Look;
+  text: string;
+  /** Wall-clock ms, for the time beside the line. */
+  at: number;
+  /** An alien's own quip or answer, not typed by anyone. */
+  auto: boolean;
+}
+
+export function lineOf(v: BubbleView, name: string, look: Look, at: number): Omit<ChatLine, "seq"> {
+  const text = v.kind === "react" ? `${reactionInfo(v.reaction).emoji} ${reactionInfo(v.reaction).label}` : v.text;
+  return { from: v.from, name, look, text, at, auto: v.auto };
+}
+
+/** `log` with `line` last, keeping the newest `LOG_MAX`. */
+export const addLine = (log: readonly ChatLine[], line: Omit<ChatLine, "seq">): ChatLine[] =>
+  [...log, { ...line, seq: (log.at(-1)?.seq ?? 0) + 1 }].slice(-LOG_MAX);

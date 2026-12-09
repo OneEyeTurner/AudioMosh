@@ -1,9 +1,4 @@
 <script lang="ts">
-  // What you type for your alien to say, and the reactions it can pop. It sits in the status bar
-  // under the room. The store keeps the host's limits, so it never sends what the host
-  // would drop, and says how long to wait instead. Beside the input, a chip shows the feeling the
-  // words will carry: a guess from what you type ("auto"), or the one you picked from its menu,
-  // which holds until the words are sent.
   import { store } from "./store.svelte";
   import { MAX_WORDS, clean, graphemes, type ReactionName } from "./bubbles";
   import ReactionPicker from "./ReactionPicker.svelte";
@@ -130,9 +125,9 @@
       data-testid="react-open"
       onclick={() => (picking ? close() : (picking = true))}
     ><span aria-hidden="true">👽</span></button>
-    {#if picking}<ReactionPicker id={PICKER_ID} onpick={pick} onclose={close} />{/if}
+    {#if picking && store.view}<ReactionPicker id={PICKER_ID} hostSpeaks={store.view.hostSpeaks} onpick={pick} onclose={close} />{/if}
   </span>
-  <!-- The feeling, beside the words it goes with. -->
+  <!-- The feeling, after React; in a narrow bar only its glyph shows. -->
   <div class="feel-line">
     <button
       bind:this={chip}
@@ -186,19 +181,20 @@
       {/each}
     </div>
   {/if}
-  <p id="say-hint" class="hint" class:err={over} data-testid="say-count">{#if count > MAX_WORDS - 10}{count} of {MAX_WORDS} characters{/if}</p>
-  <!-- Present while empty, so a screen reader hears the reason when it comes. -->
-  <p class="hint err" role="status" data-testid="say-error">{store.sayError}</p>
+  <div class="hints">
+    <p id="say-hint" class="hint" class:err={over} data-testid="say-count">{#if count > MAX_WORDS - 10}{count} of {MAX_WORDS} characters{/if}</p>
+    <!-- Present while empty, so a screen reader hears the reason when it comes. -->
+    <p class="hint err" role="status" data-testid="say-error">{store.sayError}</p>
+  </div>
 </form>
 
 <style>
-  .say { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .react-wrap :global(.picker) { top: auto; bottom: calc(100% + 6px); }
+  .say { position: relative; display: flex; align-items: center; gap: 6px; flex: 0 1 460px; min-width: 0; }
   .feel-chip {
     display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 6px; flex: none;
     background: transparent; color: var(--text); border: 1px solid var(--hairline); border-radius: 999px; font-size: 12px;
   }
-  .feel-line { display: flex; }
+  .feel-line { flex: none; display: flex; }
   .feel-chip:hover { background: var(--control); }
   .feel-chip[aria-expanded="true"] { border-color: var(--hue); }
   .g { display: inline-grid; width: 16px; height: 16px; place-items: center; color: var(--hue); }
@@ -211,11 +207,17 @@
   .menu-title { padding: 4px 8px; font-size: 12px; color: var(--muted); }
   .row { display: flex; align-items: center; gap: 9px; padding: 6px 9px; font-size: 13px; }
   .input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; font-size: 13px; }
-  .send { padding: 0 9px; }
+  .send { flex: none; padding: 0 9px; }
   .react { width: 30px; padding: 0; font-size: 15px; }
-  .react-wrap { position: relative; display: flex; }
-  .hint { flex-basis: 100%; min-height: 0; font-size: 12px; color: var(--muted); }
+  .react-wrap { position: relative; flex: none; display: flex; }
+  /* Over the bar, never in it, so a long refusal does not make the bar taller. */
+  .hints { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 40; display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
+  .hint {
+    margin: 0; padding: 4px 9px; font-size: 12px; color: var(--muted);
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow);
+  }
   .hint:empty { display: none; }
-  .hint[role="status"]:empty { display: block; height: 0; }
+  .hint[role="status"]:empty { display: block; height: 0; padding: 0; border: 0; box-shadow: none; }
   .hint.err { color: var(--red-text); }
+  @media (max-width: 760px) { .feel-chip .label, .feel-chip .auto { display: none; } .feel-chip { padding: 0 6px; } }
 </style>

@@ -215,7 +215,7 @@
 <p class="sr-only" aria-live="polite" data-testid="laser-said">{said}</p>
 
 <style>
-  .lasers { position: fixed; inset: 0; z-index: 30; pointer-events: none; overflow: hidden; }
+  .lasers { position: fixed; inset: 0; z-index: 32; pointer-events: none; overflow: hidden; }
   .sky { position: absolute; inset: 0; overflow: visible; }
   /* Reduced motion: a dashed outline round the target, with who changed it. */
   .outline {

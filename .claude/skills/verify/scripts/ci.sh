@@ -119,6 +119,7 @@ JOURNEYS=(
   "Q 0 - q-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
   "R 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, and Your level at 50% changes only what the app hears"
   "S 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
+  "T 0 - t-swarm the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -188,7 +189,7 @@ SHOTS=(
   "I i-reply another alien answers the quip once it has gone, in a dashed bubble"
   "I i-words words typed in the say box, over the app's alien"
   "I i-picker the reaction picker, reached by keyboard: End, then Left, is the tractor beam"
-  "I i-beam the tractor beam lifting the app's alien"
+  "I i-beam the tractor beam shining from the app's saucer"
   "I i-timeline every song change and every bubble and reaction the room showed, over time, with the measured count"
   "J j-pressed the stage bar right after the app pressed Next on mpv, its key showing the tick"
   "J j-song2 the stage bar on mpv's second track, now offering Previous, Play/Pause and Next"
@@ -226,6 +227,11 @@ SHOTS=(
   "S s-marks round 2: a song that ended, Skip on one and Pass on another, in the round bar, with each member's Turn on its row"
   "S s-join dee joined mid-round: a block at the end of the round, and a Turn mark on its row"
   "S s-leave dee left before its block: its slot is grey with the eject mark, its row is gone, and cy's turn plays on"
+  "T t-maker Settings, Profile: Your saucer, a ringed cherry saucer with rainbow lights picked"
+  "T t-react rex, the 16th member, pops a headbang: its alien bangs its head in its saucer, horns up"
+  "T t-mosh the swarm forced to the mosh pit: saucers rush each other with speed lines and bounce off"
+  "T t-move dj, on stage, plays Cow Lift: its saucer beams up a cow, and its stage mark's body hides"
+  "T t-still Motion set to Reduced: all 16 saucers parked apart, still"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
@@ -245,6 +251,9 @@ CLIPS=(
   "G g-sparks 20,15,10 Sparks: each beat throws sparks off the cover, and embers rise with the volume"
   "G g-aurora 20,15,10 Aurora: three soft fields of the cover's colors light the card from behind"
   "G g-river 20,15,10 River: the last six seconds of the song flow right from the cover, with a line on each beat"
+  "T t-dance 8,6,4,3,2 15 saucers over the room while the beat plays: the guests' aliens dance in their saucers"
+  "T t-react 8,6,4,3,2 rex joins as the 16th member and pops a headbang"
+  "T t-mosh 8,6,4,3,2 the mosh pit: saucers rush each other and crash"
 )
 
 # add <file> <caption>: list a gallery file in the journey's `files`, if it was made.

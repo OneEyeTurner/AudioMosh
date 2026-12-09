@@ -242,6 +242,7 @@ mod tests {
     use super::*;
     use mosh_core::ids::PeerAddr;
     use mosh_core::room::{Intent, Reject, SourceInfo, apply, join};
+    use mosh_core::wire::Version;
     use mosh_engine::LooksTable;
 
     fn turns_room(rule: TurnRule) -> (RoomState, MemberIdx, MemberIdx) {
@@ -273,7 +274,8 @@ mod tests {
     #[test]
     fn round_robin_carries_its_turns_in_the_documented_shape() {
         let (s, host, a) = turns_room(rule(Slot::Song));
-        let v = serde_json::to_value(room_view(&s, host, &LooksTable::new())).unwrap();
+        let v =
+            serde_json::to_value(room_view(&s, host, &LooksTable::new(), Version::NEWEST)).unwrap();
         let t = &v["turns"];
         assert_eq!(
             t["rule"],
@@ -311,8 +313,8 @@ mod tests {
             (&serde_json::Value::Null, &serde_json::Value::Null)
         );
         assert_eq!(
-            room_view(&s, a, &LooksTable::new()).turns,
-            room_view(&s, host, &LooksTable::new()).turns
+            room_view(&s, a, &LooksTable::new(), Version::NEWEST).turns,
+            room_view(&s, host, &LooksTable::new(), Version::NEWEST).turns
         );
     }
 
@@ -357,7 +359,7 @@ mod tests {
             }),
             ago,
         );
-        let left = room_view(&s, host, &LooksTable::new())
+        let left = room_view(&s, host, &LooksTable::new(), Version::NEWEST)
             .turns
             .unwrap()
             .time_left_ms
@@ -377,7 +379,7 @@ mod tests {
         let mut guest = host_state.clone();
         guest.turns = None;
         mosh_core::room::accept_turns(&mut guest, Some(sent), mosh_engine::turns_clock_ms());
-        let left = room_view(&guest, a, &LooksTable::new())
+        let left = room_view(&guest, a, &LooksTable::new(), Version::NEWEST)
             .turns
             .unwrap()
             .time_left_ms

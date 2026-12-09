@@ -4,11 +4,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
-  REACTION_MS, REACTIONS, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, announces,
+  ANNOUNCE_GAP_MS, BUBBLE_MS, EMPTY_BOARD, LOG_MAX, FRESH_LIMITS, MAX_GRAPHEME_CHARS, MAX_POPS, MAX_WORDS,
+  PICKER_ORDER, REACTION_MS, REACTIONS, hostCantShow, reactionInfo, REACT_BURST, REACT_EVERY_MS, TYPED_EVERY_MS, TYPED_MARGIN_MS, addLine, announces, lineOf,
   clean, expire, graphemes, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk,
 } from "./bubbles.ts";
+import { DEFAULT_AVATAR } from "./avatar.ts";
+import { fromOld } from "./look.ts";
+
+const ALIEN = fromOld(DEFAULT_AVATAR);
 
 const RUST = readFileSync(new URL("../../../crates/mosh-core/src/chatter.rs", import.meta.url), "utf8");
 const rustConst = (name) => Number(RUST.match(new RegExp(`pub const ${name}: \\w+ = ([0-9_]+);`))[1].replaceAll("_", ""));
@@ -26,8 +30,39 @@ test("the reactions are mosh-core's, in order, each with its own label", () => {
   const body = RUST.match(/impl Reaction \{[\s\S]*?pub fn name\(self\)[\s\S]*?\[([\s\S]*?)\]\[self as usize\]/)[1];
   const names = [...body.matchAll(/"([a-zA-Z]+)"/g)].map((m) => m[1]);
   assert.deepEqual(REACTIONS.map((r) => r.name), names);
+  assert.deepEqual(REACTIONS.slice(10).map((r) => r.name), ["headbang", "dizzy", "hype"]);
   assert.equal(new Set(REACTIONS.map((r) => r.label)).size, REACTIONS.length);
   assert.deepEqual(REACTIONS.filter((r) => r.scene).map((r) => r.name), ["tractorBeam", "flyby"]);
+});
+
+test("the picker lists every reaction once, the emoji ones first and the scenes last", () => {
+  assert.deepEqual([...PICKER_ORDER].sort(), REACTIONS.map((r) => r.name).sort());
+  assert.deepEqual(PICKER_ORDER.slice(-2), ["tractorBeam", "flyby"]);
+  assert.deepEqual(PICKER_ORDER.slice(8, 11), ["headbang", "dizzy", "hype"]);
+  assert.equal(reactionInfo("dizzy").emoji, "😵\u200D💫");
+});
+
+test("each reaction came with mosh-core's protocol for it", () => {
+  const body = RUST.match(/pub fn since\(self\) -> Version \{\s*match self \{([\s\S]*?)\n {8}\}/)[1];
+  const since = {};
+  for (const arm of body.split(/,\s*\n/)) {
+    const v = /Version::V(\d+)/.exec(arm);
+    for (const m of arm.matchAll(/Reaction::([A-Za-z]+)/g)) since[m[1][0].toLowerCase() + m[1].slice(1)] = Number(v[1]);
+  }
+  assert.deepEqual(Object.fromEntries(REACTIONS.map((r) => [r.name, r.since])), since);
+});
+
+test("a guest of a host on audiomosh/23 has headbang, dizzy and hype dimmed, each saying why", () => {
+  const dimmed = PICKER_ORDER.filter((name) => hostCantShow(name, 23));
+  assert.deepEqual(dimmed, ["headbang", "dizzy", "hype"]);
+  assert.equal(hostCantShow("hype", 23), "Your host's AudioMosh is older, so it can't show Hype.");
+  assert.deepEqual(PICKER_ORDER.filter((name) => hostCantShow(name, 20)), dimmed);
+  assert.deepEqual(PICKER_ORDER.filter((name) => hostCantShow(name, 28)), []);
+});
+
+test("a reaction nobody knows shows as the first one, and a screen reader hears the new ones by name", () => {
+  assert.equal(reactionInfo("no such reaction").name, "alien");
+  assert.equal(spoken({ id: 1, from: 2, auto: false, kind: "react", reaction: "headbang", feeling: "plain" }, "ada", false), "ada reacted: Headbang");
 });
 
 const words = (id, from, text) => ({ id, from, auto: false, kind: "words", text });
@@ -130,4 +165,22 @@ test("a screen reader hears typed words always and the rest a little at a time",
   assert.notEqual(twice, once);
   assert.notEqual(relive(twice, "ann says: hi"), twice);
   assert.equal(twice.trim(), "ann says: hi");
+});
+
+test("the chat history keeps the last 50 lines, a reaction as its emoji and name", () => {
+  const w = lineOf(words(1, 2, "hello"), "ann", ALIEN, 1000);
+  assert.deepEqual(w, { from: 2, name: "ann", look: ALIEN, text: "hello", at: 1000, auto: false });
+  assert.equal(lineOf(react(1, 2, "headbang"), "ann", ALIEN, 5).text, "\u{1F918} Headbang");
+  assert.equal(lineOf(quip(1, 2, "New song!"), "ann", ALIEN, 5).auto, true);
+  let log = [];
+  for (let i = 0; i < LOG_MAX + 20; i++) log = addLine(log, lineOf(words(i, 2, `line ${i}`), "ann", ALIEN, i));
+  assert.equal(log.length, LOG_MAX);
+  assert.equal(log[0].text, "line 20");
+  assert.equal(log.at(-1).text, `line ${LOG_MAX + 19}`);
+});
+
+test("a new host's bubbles count ids from 0 again, and the history still lists every line once", () => {
+  let log = [];
+  for (const id of [0, 1, 2, 0, 1]) log = addLine(log, lineOf(words(id, 2, `id ${id}`), "ann", ALIEN, 0));
+  assert.deepEqual(log.map((l) => l.seq), [1, 2, 3, 4, 5]);
 });

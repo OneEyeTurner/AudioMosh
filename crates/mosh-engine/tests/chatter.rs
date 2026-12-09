@@ -20,7 +20,10 @@ use mosh_core::ids::SourceId;
 use mosh_core::invite::InvitePolicy;
 use mosh_core::room::Intent;
 use mosh_core::temper::Temperament;
-use mosh_core::wire::{ALPN_20, ALPN_21, ALPN_22, GuestMsg, HostMsg};
+use mosh_core::wire::{
+    ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, ALPN_26, ALPN_27, GuestMsg, HostMsg,
+    Version,
+};
 use mosh_engine::{Bubble, Output, Room, Session};
 use tokio::sync::{broadcast, mpsc};
 
@@ -498,6 +501,105 @@ async fn a_felt_bubble_reaches_a_new_guest_felt_and_an_older_one_plain() {
         assert!(g.conn.close_reason().is_none(), "an older guest stays");
         assert!(h.state().borrow().members.contains_key(&g.me));
     }
+}
+
+/// The reactions a raw guest is sent, until it hears nothing for half a second.
+async fn reactions_sent(g: &mut RawGuest) -> Vec<Reaction> {
+    let quiet = Duration::from_millis(500);
+    let mut seen = Vec::new();
+    while let Ok(Some(msg)) = tokio::time::timeout(quiet, g.next_msg()).await {
+        if let HostMsg::Said(Said {
+            say: Say::React(r), ..
+        }) = msg
+        {
+            seen.push(r);
+        }
+    }
+    seen
+}
+
+/// The reactions past 0.4.0's reach a `/28` member and no one on an older version, who still see
+/// the reactions they know and stay.
+#[tokio::test]
+async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    assert_eq!(a.host_speaks(), Version::V28);
+    let mut new = RawGuest::join(&ticket, "v28").await;
+    let mut older = [
+        RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,
+        RawGuest::join_speaking(&ticket, "v22", ALPN_22).await,
+        RawGuest::join_speaking(&ticket, "v23", ALPN_23).await,
+        RawGuest::join_speaking(&ticket, "v24", ALPN_24).await,
+        RawGuest::join_speaking(&ticket, "v25", ALPN_25).await,
+        RawGuest::join_speaking(&ticket, "v26", ALPN_26).await,
+        RawGuest::join_speaking(&ticket, "v27", ALPN_27).await,
+    ];
+    wait_state(&a, |s| s.members.len() == 10).await;
+    let mut ha = a.bubbles();
+    h.say(Say::React(Reaction::Headbang), Feeling::Plain);
+    assert_eq!(
+        next_bubble(&mut ha).await.said.say,
+        Say::React(Reaction::Headbang)
+    );
+    h.say(Say::React(Reaction::Ufo), Feeling::Plain);
+    assert_eq!(
+        next_bubble(&mut ha).await.said.say,
+        Say::React(Reaction::Ufo)
+    );
+    assert_eq!(
+        reactions_sent(&mut new).await,
+        [Reaction::Headbang, Reaction::Ufo]
+    );
+    for g in &mut older {
+        assert_eq!(reactions_sent(g).await, [Reaction::Ufo]);
+        assert!(g.conn.close_reason().is_none(), "an older guest stays");
+        assert!(h.state().borrow().members.contains_key(&g.me));
+    }
+}
+
+/// A guest sends a new reaction only to a host on `/28`: an older host is never sent one, which
+/// would end the guest's session.
+#[tokio::test]
+async fn a_guest_of_an_older_host_knows_it_and_sends_only_the_reactions_it_knows() {
+    for alpn in [
+        ALPN_20, ALPN_21, ALPN_22, ALPN_23, ALPN_24, ALPN_25, ALPN_26, ALPN_27,
+    ] {
+        let h = Room::host(endpoint_speaking(alpn).await, "host".into())
+            .await
+            .unwrap();
+        let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
+        let g = guest(&ticket, "ann").await;
+        // What the page reads to dim the reactions the host cannot show.
+        assert_eq!(Some(g.host_speaks()), Version::from_alpn(alpn));
+        assert_eq!(h.host_speaks(), Version::NEWEST);
+        let mut rx = h.bubbles();
+        for r in [Reaction::Headbang, Reaction::Dizzy, Reaction::Hype] {
+            g.say(Say::React(r), Feeling::Plain);
+        }
+        g.say(Say::React(Reaction::Ufo), Feeling::Plain);
+        assert_eq!(
+            next_bubble(&mut rx).await.said.say,
+            Say::React(Reaction::Ufo)
+        );
+        assert!(quiet_for(&mut rx, 300).await);
+        assert!(h.state().borrow().members.contains_key(&g.me()));
+    }
+}
+
+/// The state a guest shows changes again once its link to the host is up. A view drawn when the
+/// state arrived read the newest protocol, and draws again with the host's.
+#[tokio::test]
+async fn a_guest_shows_its_state_again_once_its_link_speaks_23() {
+    let h = Room::host(endpoint_speaking(ALPN_23).await, "host".into())
+        .await
+        .unwrap();
+    let (_, ticket) = h.invite(InvitePolicy::OPEN, None).await.unwrap();
+    let g = guest(&ticket, "ann").await;
+    // Read before the room's own task first runs, so no later message from the host can stand in
+    // for the change.
+    assert!(g.state().has_changed().unwrap());
+    assert_eq!(g.host_speaks(), Version::V23);
 }
 
 /// A guest of a host on an older version sends its felt words as plain ones, and stays.

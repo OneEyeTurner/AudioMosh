@@ -362,6 +362,8 @@ pub struct AppInfoView {
     handoff: SupportByKind,
     /// Whether this build can show AudioMosh on a Discord profile.
     discord_presence: bool,
+    /// A debug build that an e2e script drives: the sky then takes the journey's events.
+    e2e: bool,
 }
 
 /// The OS the UI shows. A debug build takes another from `MOSH_E2E_OS`.
@@ -389,6 +391,8 @@ pub async fn app_info() -> Res<AppInfoView> {
         discord_share: blocking(capture::discord_share_active).await?,
         handoff: handoff::support(),
         discord_presence: crate::presence::available(),
+        e2e: cfg!(debug_assertions)
+            && std::env::var_os("MOSH_E2E_SCRIPT").is_some_and(|s| !s.is_empty()),
     })
 }
 
@@ -496,6 +500,7 @@ async fn enter(
             &session.room().state().borrow(),
             me,
             &session.room().looks().borrow(),
+            session.room().host_speaks(),
         ),
         &session,
     );
@@ -902,6 +907,7 @@ fn resumed(a: &Active) -> Resumed {
             &s.room().state().borrow(),
             s.room().me(),
             &s.room().looks().borrow(),
+            s.room().host_speaks(),
         ),
         s,
     );
@@ -1097,7 +1103,12 @@ fn with_links(mut view: RoomView, session: &Session) -> RoomView {
 /// Sends the room as it is now, with the links and keys only this machine knows.
 fn emit_room(app: &AppHandle, session: &Session) {
     let room = session.room();
-    let view = room_view(&room.state().borrow(), room.me(), &room.looks().borrow());
+    let view = room_view(
+        &room.state().borrow(),
+        room.me(),
+        &room.looks().borrow(),
+        room.host_speaks(),
+    );
     let _ = app.emit("room://state", with_links(view, session));
 }
 
@@ -1183,7 +1194,12 @@ fn forward(
                 let (view, visit) = {
                     let s = rx.borrow_and_update();
                     (
-                        room_view(&s, room.me(), &looks.borrow_and_update()),
+                        room_view(
+                            &s,
+                            room.me(),
+                            &looks.borrow_and_update(),
+                            room.host_speaks(),
+                        ),
                         Visit::of(&s, room.peer(), recent::now_ms()),
                     )
                 };
@@ -2693,6 +2709,7 @@ mod tests {
                 &host.state().borrow(),
                 session.room().me(),
                 &host.looks().borrow(),
+                session.room().host_speaks(),
             ),
             &session,
         );
@@ -2864,6 +2881,7 @@ mod tests {
                 &session.room().state().borrow(),
                 me,
                 &session.room().looks().borrow(),
+                session.room().host_speaks(),
             ),
             &session,
         );

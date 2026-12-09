@@ -524,10 +524,16 @@ pub enum Reaction {
     TractorBeam,
     /// A saucer that zips past: animated.
     Flyby,
+    /// The alien's head bangs to the beat. Since `audiomosh/28`.
+    Headbang,
+    /// The alien reels, stars circling its head. Since `audiomosh/28`.
+    Dizzy,
+    /// The alien jumps up and cheers. Since `audiomosh/28`.
+    Hype,
 }
 
 impl Reaction {
-    pub const ALL: [Reaction; 10] = [
+    pub const ALL: [Reaction; 13] = [
         Reaction::Alien,
         Reaction::Ufo,
         Reaction::Planet,
@@ -538,7 +544,28 @@ impl Reaction {
         Reaction::Potion,
         Reaction::TractorBeam,
         Reaction::Flyby,
+        Reaction::Headbang,
+        Reaction::Dizzy,
+        Reaction::Hype,
     ];
+
+    /// The first version that knows this reaction. A reaction keeps its index for good, and a
+    /// peer on an older version never gets one it does not know (see [`Say::since`]).
+    pub fn since(self) -> Version {
+        match self {
+            Reaction::Alien
+            | Reaction::Ufo
+            | Reaction::Planet
+            | Reaction::Comet
+            | Reaction::Galaxy
+            | Reaction::Invader
+            | Reaction::Telescope
+            | Reaction::Potion
+            | Reaction::TractorBeam
+            | Reaction::Flyby => Version::V20,
+            Reaction::Headbang | Reaction::Dizzy | Reaction::Hype => Version::V28,
+        }
+    }
 
     /// The reaction's name, as serde spells it.
     pub fn name(self) -> &'static str {
@@ -553,6 +580,9 @@ impl Reaction {
             "potion",
             "tractorBeam",
             "flyby",
+            "headbang",
+            "dizzy",
+            "hype",
         ][self as usize]
     }
 
@@ -582,7 +612,8 @@ impl Say {
     /// gets one (see [`crate::wire::Message::since`]).
     pub fn since(&self) -> Version {
         let known = match self {
-            Say::Typed(_) | Say::React(_) => true,
+            Say::Typed(_) => true,
+            Say::React(r) => return r.since(),
             Say::Quip(q) => lines::V20_QUIPS
                 .get(q.cue as usize)
                 .is_some_and(|&n| usize::from(q.line) < n),
@@ -1066,6 +1097,36 @@ mod tests {
         assert!(Words::new(&format!("a{}", "\u{301}\u{316}".repeat(255))).is_none());
     }
 
+    /// The ten reactions of 0.4.0 keep their indexes, so their bytes never change, and the three
+    /// after them are the only ones a build before `audiomosh/28` does not know.
+    #[test]
+    fn reactions_keep_their_bytes_and_the_new_ones_need_28() {
+        let old = [
+            "alien",
+            "ufo",
+            "planet",
+            "comet",
+            "galaxy",
+            "invader",
+            "telescope",
+            "potion",
+            "tractorBeam",
+            "flyby",
+        ];
+        for (i, name) in old.into_iter().enumerate() {
+            let r = Reaction::named(name).unwrap();
+            assert_eq!(postcard::to_stdvec(&r).unwrap(), [i as u8], "{name}");
+            assert_eq!(Say::React(r).since(), Version::V20, "{name}");
+        }
+        for (i, name) in ["headbang", "dizzy", "hype"].into_iter().enumerate() {
+            let r = Reaction::named(name).unwrap();
+            assert_eq!(postcard::to_stdvec(&r).unwrap(), [10 + i as u8], "{name}");
+            assert_eq!(serde_json::to_value(r).unwrap(), name);
+            assert_eq!(Say::React(r).since(), Version::V28, "{name}");
+        }
+        assert_eq!(Reaction::ALL.len(), 13);
+    }
+
     #[test]
     fn names_are_what_serde_writes() {
         for c in Cue::ALL {
@@ -1170,7 +1231,7 @@ mod tests {
         let raw = postcard::to_stdvec(&(MAX_COUNT + 1, 0u16)).unwrap();
         assert!(postcard::from_bytes::<Reply>(&raw).is_err());
         assert!(Reply::new(MAX_COUNT, 0).is_some());
-        assert!(postcard::from_bytes::<Reaction>(&[10]).is_err());
+        assert!(postcard::from_bytes::<Reaction>(&[13]).is_err());
         // Every good one comes back as it went.
         for cue in Cue::ALL {
             for line in 0..cue.lines().len() as u8 {

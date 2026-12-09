@@ -10,6 +10,7 @@
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AudioSettings from "./AudioSettings.svelte";
   import AvatarMaker from "./AvatarMaker.svelte";
+  import SaucerMaker from "./SaucerMaker.svelte";
   import MarkPicker from "./MarkPicker.svelte";
   import ChatterSettings from "./ChatterSettings.svelte";
   import DiscordReminderSetting from "./DiscordReminderSetting.svelte";
@@ -154,6 +155,10 @@
           <div class="group" role="group" aria-labelledby="settings-group-laser">
             <h4 id="settings-group-laser" class="card-title">Your laser</h4>
             <LaserSettings />
+          </div>
+          <div class="group" role="group" aria-labelledby="settings-group-saucer">
+            <h4 id="settings-group-saucer" class="card-title">Your saucer</h4>
+            <SaucerMaker />
           </div>
           <div class="group" data-testid="settings-group-mark">
             <h4 id="settings-group-mark" class="card-title">When you’re on stage</h4>

@@ -26,10 +26,13 @@ use crate::turns::{TurnRule, TurnsAt};
 pub mod v20;
 
 /// The newest protocol version, which this build offers first.
-pub const ALPN: &[u8] = b"audiomosh/27";
+pub const ALPN: &[u8] = b"audiomosh/28";
+/// The protocol of the builds with round robin, which this build still speaks: it differs only in
+/// the reactions it lacks (see [`crate::chatter::Say::since`]).
+pub const ALPN_27: &[u8] = b"audiomosh/27";
 /// The protocol of the builds with Multi, which this build still speaks: it differs only in the
-/// messages it lacks (see [`Message::since`]), and sees a round robin stage on a queue only once
-/// the queue starts (see [`state_for`]).
+/// messages and reactions it lacks (see [`Message::since`]), and sees a round robin stage on a
+/// queue only once the queue starts (see [`state_for`]).
 pub const ALPN_26: &[u8] = b"audiomosh/26";
 /// The protocol of the builds with action lasers and menu presence, which this build still speaks:
 /// it differs in the messages it lacks (see [`Message::since`]) and gets the room in 0.4.0's layout
@@ -52,8 +55,8 @@ pub const ALPN_21: &[u8] = b"audiomosh/21";
 /// The protocol of AudioMosh 0.4.0, which this build still speaks.
 pub const ALPN_20: &[u8] = b"audiomosh/20";
 /// Every protocol this build speaks, newest first: the order an accepting endpoint prefers.
-pub const ALPNS: [&[u8]; 8] = [
-    ALPN, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
+pub const ALPNS: [&[u8]; 9] = [
+    ALPN, ALPN_27, ALPN_26, ALPN_25, ALPN_24, ALPN_23, ALPN_22, ALPN_21, ALPN_20,
 ];
 
 /// A protocol version this build speaks. A connection speaks the one its ALPN negotiated, and
@@ -76,15 +79,19 @@ pub enum Version {
     V26,
     /// `audiomosh/27`: round robin turns that follow the song.
     V27,
+    /// `audiomosh/28`: the reactions headbang, dizzy and hype (see
+    /// [`crate::chatter::Reaction::since`]).
+    V28,
 }
 
 impl Version {
-    pub const NEWEST: Version = Version::V27;
+    pub const NEWEST: Version = Version::V28;
 
     /// The version a negotiated ALPN names, or `None` for one this build does not speak.
     pub fn from_alpn(alpn: &[u8]) -> Option<Version> {
         match alpn {
-            ALPN => Some(Version::V27),
+            ALPN => Some(Version::V28),
+            ALPN_27 => Some(Version::V27),
             ALPN_26 => Some(Version::V26),
             ALPN_25 => Some(Version::V25),
             ALPN_24 => Some(Version::V24),
@@ -93,6 +100,21 @@ impl Version {
             ALPN_21 => Some(Version::V21),
             ALPN_20 => Some(Version::V20),
             _ => None,
+        }
+    }
+
+    /// The number its ALPN ends in: 28 for `audiomosh/28`.
+    pub fn number(self) -> u16 {
+        match self {
+            Version::V20 => 20,
+            Version::V21 => 21,
+            Version::V22 => 22,
+            Version::V23 => 23,
+            Version::V24 => 24,
+            Version::V25 => 25,
+            Version::V26 => 26,
+            Version::V27 => 27,
+            Version::V28 => 28,
         }
     }
 }
@@ -1403,6 +1425,7 @@ mod tests {
             GuestMsg::SayFelt(Words::new("hm").unwrap(), Feeling::Plain),
             GuestMsg::Looks(Looks::new(
                 StageMark::PartyHat,
+                None,
                 Temperament::default(),
                 Tint::default(),
                 Laser::default(),
@@ -1415,6 +1438,7 @@ mod tests {
     fn felt_host_msgs() -> Vec<HostMsg> {
         let looks = Looks::new(
             StageMark::Moon,
+            None,
             Temperament::default(),
             Tint::default(),
             Laser::default(),
@@ -1967,7 +1991,8 @@ mod tests {
     #[test]
     fn each_alpn_names_its_version_and_the_newest_comes_first() {
         let alpns = [
-            b"audiomosh/27".as_slice(),
+            b"audiomosh/28".as_slice(),
+            b"audiomosh/27",
             b"audiomosh/26",
             b"audiomosh/25",
             b"audiomosh/24",
@@ -1978,8 +2003,8 @@ mod tests {
         ];
         assert_eq!(ALPNS, alpns);
         assert_eq!(Version::from_alpn(ALPN), Some(Version::NEWEST));
-        assert_eq!(Version::NEWEST, Version::V27);
-        assert_eq!(Version::from_alpn(ALPN), Some(Version::V27));
+        assert_eq!(Version::NEWEST, Version::V28);
+        assert_eq!(Version::from_alpn(ALPN), Some(Version::V28));
         assert_eq!(Version::from_alpn(ALPN_26), Some(Version::V26));
         assert_eq!(Version::from_alpn(ALPN_25), Some(Version::V25));
         assert_eq!(Version::from_alpn(ALPN_24), Some(Version::V24));
@@ -1993,8 +2018,16 @@ mod tests {
             Version::V24 < Version::V25
                 && Version::V25 < Version::V26
                 && Version::V26 < Version::V27
+                && Version::V27 < Version::V28
         );
-        for other in [&b"audiomosh/19"[..], b"audiomosh/28", b"audiomosh/2", b""] {
+        for alpn in ALPNS {
+            let number = std::str::from_utf8(&alpn[b"audiomosh/".len()..]).unwrap();
+            assert_eq!(
+                Version::from_alpn(alpn).unwrap().number().to_string(),
+                number
+            );
+        }
+        for other in [&b"audiomosh/19"[..], b"audiomosh/29", b"audiomosh/2", b""] {
             assert_eq!(Version::from_alpn(other), None);
         }
     }
@@ -2649,6 +2682,68 @@ mod tests {
             );
         }
         assert_eq!(old, 26 + 14, "0.4.0's quips and answers");
+    }
+
+    /// The reactions past 0.4.0's go only to a peer on `/28`: never encoded for `/20` to `/27`,
+    /// refused when a peer sends one there, and the ten before them keep their bytes.
+    #[test]
+    fn a_reaction_past_0_4_0s_goes_only_to_a_peer_on_28() {
+        use crate::chatter::Reaction;
+        let from = MemberIdx(1);
+        let mut new = 0;
+        for r in Reaction::ALL {
+            let say = Say::React(r);
+            let is_new = matches!(r.name(), "headbang" | "dizzy" | "hype");
+            new += usize::from(is_new);
+            assert_eq!(
+                say.since(),
+                if is_new { Version::V28 } else { Version::V20 }
+            );
+            // 0.4.0's `Say::React`, then the reaction's index.
+            assert_eq!(postcard::to_stdvec(&say).unwrap(), [3, r as u8], "{r:?}");
+            let guest = GuestMsg::Say(say.clone());
+            let host = HostMsg::Said(Said {
+                id: 9,
+                from,
+                say: say.clone(),
+            });
+            for v in spoken(..Version::V28) {
+                assert_eq!(
+                    encode_frame_for(&guest, v).is_some(),
+                    !is_new,
+                    "{r:?} {v:?}"
+                );
+                assert_eq!(encode_frame_for(&host, v).is_some(), !is_new, "{r:?} {v:?}");
+                let mut d = FrameDecoder::<HostMsg>::speaking(v);
+                d.push(&encode_frame(&host));
+                let want = if is_new {
+                    Err(WireError::TooNew)
+                } else {
+                    Ok(Some(host.clone()))
+                };
+                assert_eq!(d.next_msg(), want, "{r:?} {v:?}");
+                let mut d = FrameDecoder::<GuestMsg>::speaking(v);
+                d.push(&encode_frame(&guest));
+                let want = if is_new {
+                    Err(WireError::TooNew)
+                } else {
+                    Ok(Some(guest.clone()))
+                };
+                assert_eq!(d.next_msg(), want, "{r:?} {v:?}");
+            }
+            assert_eq!(
+                encode_frame_for(&guest, Version::V28),
+                Some(encode_frame(&guest))
+            );
+            assert_eq!(
+                encode_frame_for(&host, Version::V28),
+                Some(encode_frame(&host))
+            );
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V28);
+            d.push(&encode_frame(&host));
+            assert_eq!(d.next_msg(), Ok(Some(host)));
+        }
+        assert_eq!(new, 3);
     }
 
     /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.

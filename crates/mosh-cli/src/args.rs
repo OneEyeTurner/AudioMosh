@@ -176,7 +176,8 @@ pub struct Common {
     #[arg(long, value_name = "NAME", require_equals = true)]
     pub feel: Option<String>,
     /// A reaction to pop over this member's alien once joined: alien, ufo, planet, comet,
-    /// galaxy, invader, telescope, potion, tractorBeam or flyby. Repeatable.
+    /// galaxy, invader, telescope, potion, tractorBeam, flyby, headbang, dizzy or hype. Repeatable.
+    /// The last three reach only members on `audiomosh/28` or newer.
     #[arg(long, value_name = "NAME", value_parser = parse_reaction)]
     pub react: Vec<Reaction>,
     /// The mark this member's alien wears while it is on stage: ring, star, eq, pulse, beam,
@@ -711,7 +712,31 @@ mod tests {
             Reaction::TractorBeam
         );
         let e = parse_reaction("beam").unwrap_err().to_string();
-        assert!(e.contains("ufo") && e.contains("flyby"), "{e}");
+        assert!(
+            e.contains("ufo") && e.contains("flyby") && e.contains("hype"),
+            "{e}"
+        );
+        // Every reaction can be sent, the three past 0.4.0's included.
+        for r in Reaction::ALL {
+            assert_eq!(parse_reaction(r.name()).unwrap(), r);
+        }
+        let cli = Cli::try_parse_from([
+            "mosh",
+            "join",
+            "-",
+            "--react",
+            "headbang",
+            "--react",
+            "dizzy",
+            "--react=hype",
+        ]);
+        let Cmd::Join { common, .. } = cli.unwrap().cmd else {
+            panic!("not a join")
+        };
+        assert_eq!(
+            common.react,
+            vec![Reaction::Headbang, Reaction::Dizzy, Reaction::Hype]
+        );
         let cli = Cli::try_parse_from(["mosh", "join", "-", "--say=hi", "--react", "ufo"]);
         let Cmd::Join { common, .. } = cli.unwrap().cmd else {
             panic!("not a join")

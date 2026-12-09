@@ -26,9 +26,17 @@ class Beat {
   still = $derived(this.reduce || !this.sounding);
   /** The song just dropped: the marks that burst at the drop do. */
   dropping = $state(false);
+  /** When the song last dropped, on `performance.now()`, or -Infinity. The sky reads it for the mood and the drop's flip. Not reactive. */
+  dropAt = -Infinity;
   /** How many marks that move are on the page. */
   #moving = $state(0);
   #groove = new Groove();
+
+  /** What the groove has heard so far: its energy, its beat period and its beat position. The sky
+   * reads it every frame, so it is not reactive. A page that stops asking for levels starts a new one. */
+  get groove(): Groove {
+    return this.#groove;
+  }
 
   /** A `StageMark` showing a mark that moves counts itself while it shows; call the result when it
    * stops. It runs inside the mark's effect, so it must not read the count it writes: that effect
@@ -53,6 +61,8 @@ class Beat {
     const stopEffects = $effect.root(() => {
       $effect(() => {
         const onVisible = () => (this.visible = document.visibilityState === "visible");
+        onVisible();
+        this.reduce = root.dataset.motion === "reduce";
         document.addEventListener("visibilitychange", onVisible);
         const motion = new MutationObserver(() => (this.reduce = root.dataset.motion === "reduce"));
         motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
@@ -68,11 +78,13 @@ class Beat {
         if (!frame) {
           this.levels = null;
           this.#groove = new Groove();
+          this.dropAt = -Infinity;
           return;
         }
         const l = frame.bands.map((b) => Math.round(b * 255));
         this.levels = l;
         if (this.#groove.feed(l, performance.now()).drop) {
+          this.dropAt = performance.now();
           this.dropping = true;
           clearTimeout(dropTimer);
           dropTimer = setTimeout(() => (this.dropping = false), DROP_MS);

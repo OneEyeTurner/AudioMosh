@@ -18,6 +18,7 @@ pub mod playout;
 pub mod progress;
 pub mod remote;
 pub mod room;
+pub mod saucer;
 pub mod shot;
 pub mod songwatch;
 pub mod temper;

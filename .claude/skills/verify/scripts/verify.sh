@@ -2,9 +2,10 @@
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
 #   run     doctor, build, then journeys A to D, G, H, J, L and P against a `mosh` peer, E and F between
-#           two `mosh` peers, I, N and R between the app and two `mosh` peers, K with the app alone, M
-#           as the app hands the room to a `mosh` peer, O against this build's `mosh` and the last
-#           stable one, and Q against the last stable `mosh` alone. Default.
+#           two `mosh` peers, I, N and R between the app and two `mosh` peers, S between the app and three,
+#           T between the app and 15, K with the app alone, M as the app hands the room to a `mosh`
+#           peer, O against this build's `mosh` and the last stable one, and Q against the last stable
+#           `mosh` alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -1501,10 +1502,10 @@ PY
   grep -q '^E2E WORDS shown=true cleared=true bdi=true$' "$log"; check "I words typed in the say box show over the app's alien, in <bdi>" $? "$(grep '^E2E WORDS' "$log")"
   grep -q '^E2E PICKER first=react-alien focus=react-tractorBeam expanded=true$' "$log"
   check "I the picker opens on its first reaction, and End then Left reach the tractor beam" $? "$(grep '^E2E PICKER' "$log")"
-  grep -q '^E2E BEAM lifted=true picker=false focus=react-open$' "$log"
-  check "I the tractor beam lifts the app's alien, and focus goes back to the React button" $? "$(grep '^E2E BEAM' "$log")"
-  grep -q '^E2E POP .* from=1 reaction=ufo$' "$log" && grep -q '^E2E POP .* from=2 reaction=flyby$' "$log"
-  check "I the guests' reactions pop over their aliens" $?
+  grep -q '^E2E BEAM react=tractorBeam picker=false focus=react-open$' "$log"
+  check "I the app's saucer shines its tractor beam, and focus goes back to the React button" $? "$(grep '^E2E BEAM' "$log")"
+  grep -q '^E2E POP .* from=1 reaction=ufo$' "$log" && grep -q '^E2E REACTED .* from=2 reaction=flyby$' "$log"
+  check "I the guests' reactions show: bo's ufo pops over its alien, and cy's flyby plays on its saucer" $?
   local bo_pops
   bo_pops=$(grep '^E2E POP .* from=1 ' "$log" | sed 's/.*reaction=//' | paste -sd, -)
   [ "$bo_pops" = "ufo,planet,comet" ]
@@ -1922,6 +1923,96 @@ PY
   say "S ran in $((SECONDS - began)) s"
 }
 
+# T: the saucers. The app picks its saucer in Settings, hosts, and 15 `mosh join` guests make a room
+# of 16: dj puts a beat on stage from its queue, eleven more and old, the last stable release's
+# `mosh` on audiomosh/20, love it and dance, and rex pops a headbang last. The page forces the mosh
+# pit and a showpiece through its debug-only e2e events, then parks the saucers under Motion: Reduced.
+run_app_flies_saucers() {
+  say "--- T: the app picks its saucer, then 16 saucers swarm over the room to a beat, with a guest's headbang, the mosh pit, a showpiece, reduced motion and a 0.4.0 guest"
+  local log=$OUT/t-app.log; : >"$log"
+  local old_built=1; build_last_stable && old_built=0
+  if [ -z "$CI_MODE" ]; then
+    check "T the last stable release's mosh is built" "$old_built" "$MOSH_OLD (build log: $OUT/last-stable.log)"
+  elif [ "$old_built" != 0 ]; then
+    say "T CI has no last stable mosh: old runs this build, and the 0.4.0 check is skipped"
+  fi
+  local beat=$OUT/t-beat.wav
+  python3 "$HERE/beat.py" make "$beat"; check "T beat fixture" $?
+  cat "$E2E/lib.js" "$E2E/saucers.js" >"$OUT/t-script.js"
+  rec_start t
+  APP_TIMEOUT=240 launch_app "wav:$OUT/t-app.wav" "$OUT/t-script.js" "$SECRET/t-app.key" "$OUT/t-app.fifo" "$OUT/t-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_line "$log" MAKER && shot t-maker
+  grep -q '"hull": "ringed"' "$SECRET/t-app.key.settings.json" 2>/dev/null
+  check "T settings.json holds the saucer" $? "$(tr -d '\n ' <"$SECRET/t-app.key.settings.json" 2>/dev/null | grep -o '"saucer":{[^}]*}')"
+  wait_for 60 has_file "$SECRET/t.ticket"; check "T app hosted (ticket issued)" $?
+  [ -s "$SECRET/t.ticket" ] || { kill "$app" 2>/dev/null; rec_stop; return; }
+  local guests=() g
+  launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-dj.err" \
+    join - --name dj --identity "$SECRET/t-dj.key" --relays disabled --duration 200 --listen solo:0:0 --love --queue "$beat" --play-queue
+  guests+=("$LAUNCHED")
+  for g in bo cy di ed fe gu hu io ju ko lu; do
+    launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-$g.err" \
+      join - --name "$g" --identity "$SECRET/t-$g.key" --relays disabled --duration 200 --listen solo:0:0 --love
+    guests+=("$LAUNCHED")
+  done
+  # mo works in Settings the whole time, so a member's alien is out of its saucer at every step.
+  launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-mo.err" \
+    join - --name mo --identity "$SECRET/t-mo.key" --relays disabled --duration 200 --listen solo:0:0 --love --menu settings
+  guests+=("$LAUNCHED")
+  local old=
+  if [ "$old_built" = 0 ]; then
+    "$MOSH_OLD" join - --name old --identity "$SECRET/t-old.key" --relays disabled --duration 200 --output none \
+      --listen solo:0:0 --love <"$SECRET/t.ticket" >/dev/null 2>"$OUT/t-old.err" &
+    old=$!; PIDS+=("$old")
+  else
+    launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-old.err" \
+      join - --name old --identity "$SECRET/t-old.key" --relays disabled --duration 200 --listen solo:0:0 --love
+    old=$LAUNCHED
+  fi
+  wait_for 120 has_line "$log" SWARM && rec_window t-dance
+  wait_for 30 has_line "$log" READY_REX
+  rec_window_stop; rec_window t-react
+  launch_mosh none "$SECRET/t.ticket" /dev/null "$OUT/t-rex.err" \
+    join - --name rex --identity "$SECRET/t-rex.key" --relays disabled --duration 200 --listen solo:0:0 --love --react headbang
+  guests+=("$LAUNCHED")
+  wait_for 60 has_line "$log" REACT && shot t-react
+  sleep 3; rec_window_stop
+  wait_for 30 has_line "$log" CROWD && shot t-swarm
+  wait_for 30 has_line "$log" MOSHING && rec_window t-mosh
+  wait_for 30 has_line "$log" "MOSH " && { rec_window_stop; shot t-mosh; }
+  wait_for 30 has_line "$log" MOVE && shot t-move
+  wait_for 30 has_line "$log" STILL && shot t-still
+  wait "$app"; local rc=$?
+  rec_stop
+  local old_alive=1; kill -0 "$old" 2>/dev/null && old_alive=0
+  kill -INT "${guests[@]}" "$old" 2>/dev/null; wait "${guests[@]}" "$old" 2>/dev/null
+  sleep 0.5
+  check "T app exit 0" "$rc" "exit $rc"
+  grep -q '^E2E MAKER saved=ringed/cherry/rainbow focus=true said="Saved: [^"]*" randomize=true errors=0$' "$log"
+  check "T the saucer maker saves each pick at once, keeps the focus on it and says it, and the page throws nothing" $? "$(grep '^E2E MAKER' "$log")"
+  grep -q '^E2E SWARM saucers=15 dancing=1[0-9] pattern=[a-z]* hidden=true pointer=none mine=true errors=0$' "$log"
+  check "T 15 saucers fly, the guests' aliens dance, the sky takes no pointer and is hidden from screen readers" $? "$(grep '^E2E SWARM' "$log")"
+  grep -qE '^E2E MENU member=[0-9]+ out=true opacity=0 presence=true others-out=0$' "$log"
+  check "T mo, at work in Settings, flies out: its saucer's dome is empty and its alien hovers by Settings" $? "$(grep '^E2E MENU' "$log")"
+  grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
+  check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
+  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true crowded=([0-4]\.[0-9])%$' "$log"
+  check "T with 16 saucers settled in the wave, under 5% of them cover another's art by a tenth" $? "$(grep '^E2E CROWD' "$log")"
+  grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
+  check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
+  grep -q '^E2E MOVE member=dj move=cow seen=true errors=0$' "$log"
+  check "T dj's saucer plays Cow Lift" $? "$(grep '^E2E MOVE' "$log")"
+  grep -qE '^E2E STILL motion=reduce still=true saucers=16 held=true running=0 crowded=0\.0% errors=0$' "$log"
+  check "T with Motion set to Reduced all 16 saucers park apart, hold still and run no animation" $? "$(grep '^E2E STILL' "$log")"
+  grep -qE '^E2E OLD here=true saucer=true hull=[a-z]+ errors=0$' "$log"
+  check "T old is still in the room, in a saucer drawn from its alien" $? "$(grep '^E2E OLD' "$log")"
+  if [ "$old_built" = 0 ]; then
+    [ "$old_alive" = 0 ] && ! grep -qiE 'protocol|refused|error' "$OUT/t-old.err"
+    check "T the guest on 0.4.0 stays in the room through the headbang it is never sent" $? "$(grep -iE 'protocol|refused|error|left' "$OUT/t-old.err" | head -n1)"
+  fi
+}
+
 mode=${1:-run}
 case $mode in doctor | run) ;; *) echo "usage: verify.sh [doctor|run]" >&2; exit 2 ;; esac
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -1943,7 +2034,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join n-app o-app p-app q-app r-app s-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app m-join n-app o-app p-app q-app r-app s-app t-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1967,6 +2058,7 @@ strip "$SECRET/p.ticket" "$OUT/p-app.log" <"$OUT/p-app.fifo" & PIDS+=($!)
 strip "$SECRET/q.ticket" "$OUT/q-app.log" <"$OUT/q-app.fifo" & PIDS+=($!)
 strip "$SECRET/r.ticket" "$OUT/r-app.log" <"$OUT/r-app.fifo" & PIDS+=($!)
 strip "$SECRET/s.ticket" "$OUT/s-app.log" <"$OUT/s-app.fifo" & PIDS+=($!)
+strip "$SECRET/t.ticket" "$OUT/t-app.log" <"$OUT/t-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1987,6 +2079,7 @@ run_elected_queue
 run_app_meets_old
 run_multi_stage
 run_turns
+run_app_flies_saucers
 rec_stop
 
 cleanup

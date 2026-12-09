@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::avatar::Avatar;
 use crate::look::{LOOK_BYTES, Look};
 use crate::mark::StageMark;
+use crate::saucer::Saucer;
 use crate::temper::{Finish, Step, Temperament, Tint, TintColor};
 
 /// The longest looks a peer may send.
@@ -32,6 +33,8 @@ pub const MAX_LOOKS: usize = 64;
 pub const UNSET: u8 = 255;
 /// Where the stage mark's byte is.
 pub const STAGE_MARK_AT: usize = 0;
+/// Where the saucer's five bytes start: hull, paint, lights, dome, trim.
+pub const SAUCER_AT: usize = 1;
 /// Where the alien's [`LOOK_BYTES`] start.
 pub const ALIEN_AT: usize = 6;
 /// Where the temperament's five bytes start.
@@ -65,11 +68,21 @@ impl std::fmt::Debug for Looks {
 }
 
 impl Looks {
-    /// The looks this build writes: the stage mark, every part this build does not set `UNSET`,
-    /// then the temperament, the tint and the laser.
-    pub fn new(mark: StageMark, temperament: Temperament, tint: Tint, laser: Laser) -> Looks {
+    /// The looks this build writes: the stage mark, the saucer, every part this build does not
+    /// set `UNSET`, then the temperament, the tint and the laser. A `None` saucer leaves its five
+    /// bytes `UNSET`, so every screen flies the saucer of the member's alien.
+    pub fn new(
+        mark: StageMark,
+        saucer: Option<Saucer>,
+        temperament: Temperament,
+        tint: Tint,
+        laser: Laser,
+    ) -> Looks {
         let mut bytes = vec![UNSET; WRITTEN];
         bytes[STAGE_MARK_AT] = mark.to_byte();
+        if let Some(saucer) = saucer {
+            bytes[SAUCER_AT..SAUCER_AT + Saucer::BYTES].copy_from_slice(&saucer.to_bytes());
+        }
         let Temperament {
             chatty,
             excitable,
@@ -128,6 +141,18 @@ impl Looks {
         StageMark::from_byte(self.byte(STAGE_MARK_AT))
     }
 
+    /// The saucer this member flies: each part its byte names, and the part `avatar`'s
+    /// [`Saucer::from_alien`] gives when its byte is missing, `UNSET` or past the part's options.
+    /// So a member on an older build, one who never picked and one who picked some parts all get
+    /// a whole saucer, the same on every screen.
+    pub fn saucer(&self, avatar: &Avatar) -> Saucer {
+        let mut bytes = [UNSET; Saucer::BYTES];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = self.byte(SAUCER_AT + i);
+        }
+        Saucer::from_bytes_or(bytes, Saucer::from_alien(avatar))
+    }
+
     /// The five traits, each in the middle when its byte is missing, `UNSET` or past the last step.
     pub fn temperament(&self) -> Temperament {
         let step = |i: usize| Step::from_byte(self.byte(TEMPERAMENT_AT + i));
@@ -177,6 +202,8 @@ pub fn alien(looks: Option<&Looks>, avatar: Avatar) -> Look {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::avatar::{Backdrop, Head};
+    use crate::saucer::{Dome, Hull, Lights, Paint, Trim};
 
     const LASER: Laser = Laser { kind: 4, impact: 3 };
 
@@ -198,11 +225,12 @@ mod tests {
     #[test]
     fn the_layout_is_pinned() {
         let (t, tint) = some();
-        let looks = Looks::new(StageMark::PartyHat, t, tint, LASER);
+        let looks = Looks::new(StageMark::PartyHat, None, t, tint, LASER);
         let bytes = looks.as_bytes();
         assert_eq!(bytes.len(), 47);
         assert_eq!(bytes[STAGE_MARK_AT], 11);
         assert!(bytes[1..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
+        assert_eq!(SAUCER_AT, 1);
         assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3, 4, 3]);
         assert_eq!(STAGE_MARK_AT, 0);
         assert_eq!(ALIEN_AT, 6);
@@ -218,7 +246,7 @@ mod tests {
     fn looks_read_back_what_was_written() {
         let (t, tint) = some();
         for mark in StageMark::ALL {
-            let looks = Looks::new(mark, t, tint, LASER);
+            let looks = Looks::new(mark, None, t, tint, LASER);
             assert_eq!(
                 (
                     looks.stage_mark(),
@@ -231,6 +259,7 @@ mod tests {
         }
         let plain = Looks::new(
             StageMark::default(),
+            None,
             Temperament::default(),
             Tint::default(),
             Laser::default(),
@@ -250,7 +279,7 @@ mod tests {
         assert_eq!(none.laser(), Laser::default());
         // A writer from before the tint: only the temperament is there.
         let (t, _) = some();
-        let mut short = Looks::new(StageMark::Moon, t, Tint::default(), LASER).0;
+        let mut short = Looks::new(StageMark::Moon, None, t, Tint::default(), LASER).0;
         short.truncate(TINT_AT);
         let short = Looks(short);
         assert_eq!(short.stage_mark(), StageMark::Moon);
@@ -304,7 +333,7 @@ mod tests {
     #[test]
     fn the_alien_fills_its_place_and_nothing_else() {
         let (t, tint) = some();
-        let plain = Looks::new(StageMark::Star, t, tint, LASER);
+        let plain = Looks::new(StageMark::Star, None, t, tint, LASER);
         let worn = plain.clone().with_alien(&an_alien());
         let (bytes, before) = (worn.as_bytes(), plain.as_bytes());
         assert_eq!(bytes.len(), before.len());
@@ -334,6 +363,7 @@ mod tests {
         let base = Look::from_old(avatar);
         let plain = Looks::new(
             StageMark::default(),
+            None,
             Temperament::default(),
             Tint::default(),
             Laser::default(),
@@ -359,6 +389,95 @@ mod tests {
     #[test]
     fn unset_names_no_option_of_any_alien_part() {
         assert!(crate::look::SLOTS.iter().all(|s| !s.names(UNSET)));
+    }
+
+    fn flown() -> Saucer {
+        Saucer {
+            hull: Hull::Ringed,
+            paint: Paint::Gold,
+            lights: Lights::Rainbow,
+            dome: Dome::Open,
+            trim: Trim::Stars,
+        }
+    }
+
+    #[test]
+    fn a_saucer_takes_bytes_1_to_5_and_nothing_else() {
+        let (t, tint) = some();
+        let with = Looks::new(StageMark::Moon, Some(flown()), t, tint, LASER);
+        let without = Looks::new(StageMark::Moon, None, t, tint, LASER);
+        assert_eq!(&with.as_bytes()[1..6], &[2, 7, 5, 5, 4]);
+        assert_eq!(&without.as_bytes()[1..6], &[UNSET; 5]);
+        assert_eq!(with.as_bytes().len(), without.as_bytes().len());
+        assert_eq!(with.as_bytes()[..1], without.as_bytes()[..1]);
+        assert_eq!(with.as_bytes()[6..], without.as_bytes()[6..]);
+        assert_eq!(
+            (with.stage_mark(), with.temperament(), with.tint()),
+            (StageMark::Moon, t, tint)
+        );
+        assert_eq!(with.saucer(&Avatar::default()), flown());
+    }
+
+    #[test]
+    fn a_saucer_that_was_not_sent_is_the_aliens() {
+        let alien = Avatar {
+            head: Head::Bulb,
+            backdrop: Backdrop::Plum,
+            ..Avatar::default()
+        };
+        let from_alien = Saucer::from_alien(&alien);
+        let unset = Looks::new(
+            StageMark::Ring,
+            None,
+            Temperament::default(),
+            Tint::default(),
+            LASER,
+        );
+        assert_eq!(unset.saucer(&alien), from_alien);
+        assert_eq!(Looks::default().saucer(&alien), from_alien);
+        assert_eq!(
+            Looks::from_bytes(vec![3]).unwrap().saucer(&alien),
+            from_alien
+        );
+        // The alien decides, so two aliens fly two saucers.
+        assert_ne!(
+            Looks::default().saucer(&alien),
+            Looks::default().saucer(&Avatar::default())
+        );
+    }
+
+    /// A saucer comes whole, a part at a time: a part whose byte is missing, `UNSET` or past its
+    /// options is the alien's, and the others are the member's.
+    #[test]
+    fn a_saucer_falls_back_part_by_part() {
+        let alien = Avatar::default();
+        let fallback = Saucer::from_alien(&alien).to_bytes();
+        let sent = flown().to_bytes();
+        for part in 0..5 {
+            for bad in [UNSET, 6, 10, 200] {
+                let mut bytes = vec![UNSET; TINT_AT + 2];
+                bytes[SAUCER_AT..SAUCER_AT + 5].copy_from_slice(&sent);
+                bytes[SAUCER_AT + part] = bad;
+                let got = Looks::from_bytes(bytes).unwrap().saucer(&alien).to_bytes();
+                // Past its options for this part: Dome and Lights have six, the rest fewer.
+                let options = [4, 10, 6, 6, 5][part];
+                let mut want = sent;
+                if usize::from(bad) >= options {
+                    want[part] = fallback[part];
+                } else {
+                    want[part] = bad;
+                }
+                assert_eq!(got, want, "part {part} byte {bad}");
+            }
+            // Looks that end inside the saucer.
+            let mut short = sent.to_vec();
+            short.insert(0, 0);
+            short.truncate(1 + part);
+            let got = Looks::from_bytes(short).unwrap().saucer(&alien).to_bytes();
+            let mut want = fallback;
+            want[..part].copy_from_slice(&sent[..part]);
+            assert_eq!(got, want, "ends after {part} parts");
+        }
     }
 
     #[test]

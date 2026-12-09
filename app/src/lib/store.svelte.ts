@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -16,8 +16,8 @@ import { SEAT_LEVEL_MS, throttle, type Throttled } from "./throttle";
 import { heard, type Heard } from "./progress";
 import { settleShare, syncShares, type MyShare, type ShareHandoff } from "./shares";
 import {
-  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
-  typedWait, wordsOk, type Board, type Limits, type ReactionName,
+  EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, addLine, announces, expire, hostCantShow, lineOf, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
+  typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
 import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
@@ -26,6 +26,7 @@ import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelin
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
 import { markOf, shownMark, type MarkId } from "./marks";
 import { parseBusy, type Busy } from "./lasers";
+import { decode } from "./look";
 
 /** A button on a toast; the toast closes after it runs. `aria` says what a press does, and is read
  * when the toast renders, so the name follows the room. */
@@ -91,6 +92,8 @@ class RoomStore {
   settingsReady = $state(false);
   outputDevices = $state<string[]>([]);
   os = $state("");
+  /** What the build says of itself, or null before it answers. */
+  appInfo = $state<AppInfo | null>(null);
   lobbyError = $state("");
   lobbyNotice = $state("");
   lobbyDetail = $state("");
@@ -146,6 +149,12 @@ class RoomStore {
   bubbleSaid = $state("");
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
+  /** The room's chat history, newest last (`addLine` keeps `LOG_MAX`). */
+  chat = $state<ChatLine[]>([]);
+  /** How many lines came since the history was last open. */
+  unread = $state(0);
+  /** The chat history is open. */
+  chatOpen = $state(false);
   /** Members at work in a menu that covers their room, as the host last said. Which menu, never
    * what is in it. */
   busy = $state<Busy[]>([]);
@@ -305,6 +314,10 @@ class RoomStore {
         this.board = receive(expire(this.board, now), b, now);
         this.#armBoard();
         const from = findMember(v, b.from);
+        if (from) {
+          this.chat = addLine(this.chat, lineOf(b, from.name, decode(from.look, from.avatar), Date.now()));
+          if (!this.chatOpen && b.from !== v.me) this.unread++;
+        }
         if (from && announces(b, this.#heardAt, now)) {
           this.bubbleSaid = relive(this.bubbleSaid, spoken(b, from.name, b.from === v.me));
           this.#heardAt = now;
@@ -364,6 +377,7 @@ class RoomStore {
     });
     api.appInfo().then(
       (info) => {
+        this.appInfo = info;
         this.os = info.os;
         this.discord = info.discordShare;
         this.presenceAvailable = info.discordPresence;
@@ -812,6 +826,9 @@ class RoomStore {
     clearTimeout(this.#boardTimer);
     this.board = EMPTY_BOARD;
     this.bubbleSaid = this.sayError = "";
+    this.chat = [];
+    this.unread = 0;
+    this.chatOpen = false;
     this.busy = [];
     this.away = {};
     this.#heardAt = null;
@@ -856,8 +873,14 @@ class RoomStore {
     }
   }
 
-  /** Pops `reaction` over your alien. False, with the reason in `sayError`, when it cannot yet. */
+  /** Pops `reaction` over your alien. False, with the reason in `sayError`, when it cannot yet, or
+   * when the host speaks a protocol too old to show it: that one uses up no reaction. */
   async react(reaction: ReactionName): Promise<boolean> {
+    const cant = this.view && hostCantShow(reaction, this.view.hostSpeaks);
+    if (cant) {
+      this.sayError = cant;
+      return false;
+    }
     const now = performance.now();
     const next = reacted(this.#limits, now);
     if (!next) {

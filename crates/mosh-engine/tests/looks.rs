@@ -23,6 +23,7 @@ fn looks(chatty: u8, finish: Finish) -> Looks {
     };
     Looks::new(
         StageMark::ALL[usize::from(chatty)],
+        None,
         t,
         Tint {
             finish,

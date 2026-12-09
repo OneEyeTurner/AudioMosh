@@ -149,6 +149,7 @@ fn me(c: &Common) -> Profile {
 fn looks_of(c: &Common) -> Looks {
     let mine = Looks::new(
         c.mark.unwrap_or_default(),
+        None,
         Temperament::from_chatter(c.chatter),
         Tint::default(),
         c.laser,
@@ -967,6 +968,7 @@ mod tests {
             MemberIdx(0),
             Looks::new(
                 mosh_core::mark::StageMark::default(),
+                None,
                 Temperament::default(),
                 Tint::default(),
                 mosh_core::looks::Laser::default(),
@@ -1004,6 +1006,7 @@ mod tests {
         assert!(describe_marks(&s, &looks).ends_with("\"=ring"));
         let hat = Looks::new(
             mosh_core::mark::StageMark::PartyHat,
+            None,
             Default::default(),
             Default::default(),
             Default::default(),

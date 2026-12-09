@@ -21,8 +21,10 @@
     label?: string;
     /** Staggers the idle blink, so a list of aliens does not blink in step. */
     seed?: number;
+    /** The alien alone, with no backdrop disc: a rider in a saucer's dome. */
+    bare?: boolean;
   }
-  let { look, size = 32, mood = "idle", sway = 1, label, seed = 0 }: Props = $props();
+  let { look, size = 32, mood = "idle", sway = 1, label, seed = 0, bare = false }: Props = $props();
 
   const uid = $props.id();
   const p = $derived(palette(look));
@@ -165,21 +167,23 @@
     <clipPath id="{uid}-disc"><circle cx="50" cy="50" r="50" /></clipPath>
     <clipPath id="{uid}-head"><path d={head.d} /></clipPath>
   </defs>
-  <g clip-path="url(#{uid}-disc)">
-    <circle cx="50" cy="50" r="50" fill={p.backdrop} />
-    {#if size >= 32}
-      {#if look.sky === "stars"}
-        <g fill={p.sky}>
-          {#each SKY_STARS as [x, y, r], i (i)}<polygon points={star(x, y, r, 0.35, 4)} />{/each}
-        </g>
-      {:else if look.sky === "rays"}
-        <g fill={p.sky}>{#each rays as d, i (i)}<path {d} />{/each}</g>
-      {:else if look.sky === "rings"}
-        <g fill="none" stroke={p.sky} stroke-width="4"><circle cx="50" cy="50" r="38" /><circle cx="50" cy="50" r="46" /></g>
-      {:else if look.sky === "bubbles"}
-        <g fill={p.sky}>
-          {#each SKY_BUBBLES as [cx, cy, r], i (i)}<circle {cx} {cy} {r} />{/each}
-        </g>
+  <g clip-path={bare ? undefined : `url(#${uid}-disc)`}>
+    {#if !bare}
+      <circle cx="50" cy="50" r="50" fill={p.backdrop} />
+      {#if size >= 32}
+        {#if look.sky === "stars"}
+          <g fill={p.sky}>
+            {#each SKY_STARS as [x, y, r], i (i)}<polygon points={star(x, y, r, 0.35, 4)} />{/each}
+          </g>
+        {:else if look.sky === "rays"}
+          <g fill={p.sky}>{#each rays as d, i (i)}<path {d} />{/each}</g>
+        {:else if look.sky === "rings"}
+          <g fill="none" stroke={p.sky} stroke-width="4"><circle cx="50" cy="50" r="38" /><circle cx="50" cy="50" r="46" /></g>
+        {:else if look.sky === "bubbles"}
+          <g fill={p.sky}>
+            {#each SKY_BUBBLES as [cx, cy, r], i (i)}<circle {cx} {cy} {r} />{/each}
+          </g>
+        {/if}
       {/if}
     {/if}
     <g class="body">

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
 import type { Avatar } from "./avatar";
 import type { MarkId } from "./marks";
+import type { Saucer } from "./saucer.ts";
 import type { BubbleView, ReactionName } from "./bubbles";
 import type { FeelingName, Preview, Temperament, Tint } from "./feelings";
 import type { ToolsView, UpdateView } from "./youtube";
@@ -32,8 +33,11 @@ export interface MemberView { idx: number; name: string; peerShort: string; sour
   tint: Tint;
   /** The mark the member wears on stage, from the room's looks table; the ring when it has none. */
   stageMark: MarkId;
+  /** The saucer this member flies, always resolved: its pick from the looks table, else the one drawn from its alien. Each part the app does not know is drawn from the alien too (`safeSaucer`). */
+  saucer: Saucer;
   /** The bytes of this member's laser type and impact, 0 and 0 for a member with none. `lasers.ts` names them. */
   laser: Laser }
+export type { Saucer };
 export interface Laser { kind: number; impact: number }
 export type ModeView =
   | { kind: "open" }
@@ -142,6 +146,8 @@ export interface RoomView {
   seats: SeatView[];
   /** The link id of my own queued download on stage, never the link. */
   stageLink: string | null;
+  /** The protocol my link to the host speaks, as its ALPN's number: 28 for `audiomosh/28`. */
+  hostSpeaks: number;
   /** Null for any mode but round robin, and for a round robin a 0.4.0 host runs. */
   turns: TurnsView | null;
 }
@@ -169,6 +175,8 @@ export interface AppInfo {
   handoff: { apps: HandoffSupport; everything: HandoffSupport };
   /** This build can show AudioMosh on a Discord profile: it has a Discord application id. */
   discordPresence: boolean;
+  /** True only in a debug build an end-to-end script runs. Absent or false otherwise. */
+  e2e?: boolean;
 }
 /** `knownPlayer`: a music player, whose share shows its song by default. */
 export interface AppEntry { name: string; binary: string | null; knownPlayer: boolean }

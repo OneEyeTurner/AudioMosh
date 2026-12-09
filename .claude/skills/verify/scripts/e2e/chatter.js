@@ -55,7 +55,15 @@
         seen.add("p" + p.dataset.id);
         void report(`POP t=${at()} id=${p.dataset.id} from=${p.dataset.testid.slice(4)} reaction=${p.dataset.reaction}`);
       }
+      // A scene, such as the flyby, plays on the sender's saucer and pops no badge.
+      for (const s of document.querySelectorAll('[data-testid="saucer"][data-member]')) {
+        const r = s.dataset.react ?? "";
+        if (r === (playing.get(s.dataset.member) ?? "")) continue;
+        playing.set(s.dataset.member, r);
+        if (r) void report(`REACTED t=${at()} from=${s.dataset.member} reaction=${r}`);
+      }
     };
+    const playing = new Map();
     timers.push(setInterval(look, 100));
     // What the stage plays, every 250 ms: in Queue mode, the head of the queue. A new head is a new
     // song, and no head after one is an empty stage.
@@ -104,13 +112,13 @@
     key("ArrowLeft");
     await report("PICKER first=" + first + " focus=" + document.activeElement?.dataset.testid + " expanded=" + q("react-open").getAttribute("aria-expanded"));
     await sleep(2500);
-    // The beam once the words have gone, so the shot shows it alone, and the shot once the
-    // saucer is in place, from 0.65 s to 2 s into its 2.6 s.
+    // The beam once the words have gone, so the shot shows it alone.
     await until(() => !shown('[data-testid="bubble-0"]'), 9000);
     document.activeElement.click();
-    await until(() => shown('[data-testid="pop-0"][data-reaction="tractorBeam"]'), 5000);
+    const mine = () => document.querySelector('[data-testid="saucer"][data-member="0"]');
+    await until(() => mine()?.dataset.react === "tractorBeam", 5000);
     await sleep(700);
-    await report("BEAM lifted=" + !!document.querySelector('[data-testid^="source-0-"] .avatar.beamed, [data-testid="member-0"] .avatar.beamed') + " picker=" + !!q("reaction-picker") + " focus=" + document.activeElement?.dataset.testid);
+    await report("BEAM react=" + mine()?.dataset.react + " picker=" + !!q("reaction-picker") + " focus=" + document.activeElement?.dataset.testid);
     await sleep(3000);
     await click("react-open");
     await click("react-comet");

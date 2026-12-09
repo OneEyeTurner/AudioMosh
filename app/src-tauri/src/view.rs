@@ -12,7 +12,9 @@ use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
 };
+use mosh_core::saucer::Saucer;
 use mosh_core::temper::{Temperament, Tint};
+use mosh_core::wire::Version;
 use mosh_engine::LooksTable;
 use mosh_engine::TransferError;
 use serde::{Deserialize, Serialize};
@@ -87,6 +89,9 @@ pub struct MemberView {
     /// The mark the member's alien wears while it is on stage: its pick from the looks table, or
     /// the ring for a member the table does not list or whose mark this build does not know.
     pub stage_mark: StageMark,
+    /// The saucer the member's alien flies, always whole: its looks' parts, and its alien's own
+    /// for each part the looks leave out, or all of them for a member the table does not list.
+    pub saucer: Saucer,
     /// How the member's laser looks, the default for one that set none. A byte past the app's
     /// options draws as the first.
     pub laser: Laser,
@@ -344,6 +349,9 @@ pub struct RoomView {
     /// When the stage plays my queued download: its link's id (`favorites::link_id`), so the
     /// stage card's heart tells two links with one title apart. Never the link itself.
     pub stage_link: Option<String>,
+    /// The protocol this member's link to the host speaks, as its ALPN's number: 28 for
+    /// `audiomosh/28`. The reaction picker dims what an older host cannot show.
+    pub host_speaks: u16,
     /// `Some` exactly while the room's round robin plays turns (an `audiomosh/27` host).
     pub turns: Option<TurnsView>,
 }
@@ -412,8 +420,13 @@ fn seats(s: &RoomState, me: MemberIdx) -> Vec<SeatView> {
 }
 
 /// The room as the UI shows it. `looks` is the host's table of each member's look, temperament,
-/// tint, laser and stage mark.
-pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
+/// tint, laser, stage mark and saucer, and `host_speaks` is `Room::host_speaks`.
+pub fn room_view(
+    s: &RoomState,
+    me: MemberIdx,
+    looks: &LooksTable,
+    host_speaks: Version,
+) -> RoomView {
     let seats = seats(s, me);
     RoomView {
         me: me.0,
@@ -454,6 +467,10 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
                 stage_mark: looks.get(idx).map(Looks::stage_mark).unwrap_or_default(),
+                saucer: looks
+                    .get(idx)
+                    .map(|l| l.saucer(&m.avatar))
+                    .unwrap_or_else(|| Saucer::from_alien(&m.avatar)),
                 laser: looks.get(idx).map(Looks::laser).unwrap_or_default(),
             })
             .collect(),
@@ -473,6 +490,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
         now_playing: seats.first().map(|seat| seat.playing.clone()),
         seats,
         stage_link: None,
+        host_speaks: host_speaks.number(),
         turns: s
             .turns
             .as_ref()
@@ -596,6 +614,7 @@ mod tests {
             .collect();
         let hat = Looks::new(
             StageMark::PartyHat,
+            None,
             Temperament::default(),
             Tint::default(),
             Laser::default(),
@@ -606,13 +625,95 @@ mod tests {
             (ids[2], Looks::from_bytes(vec![99, 1]).unwrap()),
         ]
         .into();
-        let v = serde_json::to_value(room_view(&s, ids[1], &looks)).unwrap();
+        let v = serde_json::to_value(room_view(&s, ids[1], &looks, Version::NEWEST)).unwrap();
         let marks: Vec<&str> = (0..3)
             .map(|i| v["members"][i]["stageMark"].as_str().unwrap())
             .collect();
         assert_eq!(marks, ["partyHat", "ring", "ring"]);
-        let plain = serde_json::to_value(room_view(&s, ids[1], &LooksTable::new())).unwrap();
+        let plain =
+            serde_json::to_value(room_view(&s, ids[1], &LooksTable::new(), Version::NEWEST))
+                .unwrap();
         assert_eq!(plain["members"][0]["stageMark"], "ring");
+    }
+
+    /// A member's saucer is whole in every case: sent, partly sent, none sent, or no looks at all.
+    #[test]
+    fn each_member_flies_its_saucer_or_its_aliens() {
+        use mosh_core::avatar::{Head, Skin};
+        use mosh_core::saucer::{Dome, Hull, Lights, Paint, Trim};
+        let mut s = RoomState::default();
+        let ids: Vec<MemberIdx> = (0..4u8)
+            .map(|i| {
+                join(
+                    &mut s,
+                    PeerId([i; 32]),
+                    format!("m{i}").as_str().into(),
+                    PeerAddr::default(),
+                )
+                .unwrap()
+            })
+            .collect();
+        for (i, id) in ids.iter().enumerate() {
+            let m = s.members.get_mut(id).unwrap();
+            m.avatar = Avatar {
+                head: Head::ALL[i],
+                skin: Skin::ALL[i * 2],
+                ..Avatar::default()
+            };
+        }
+        let picked = Saucer {
+            hull: Hull::Pod,
+            paint: Paint::Cherry,
+            lights: Lights::White,
+            dome: Dome::Violet,
+            trim: Trim::Checks,
+        };
+        let temper = (Temperament::default(), Tint::default());
+        // Only the hull and the paint are sent: the rest are the alien's.
+        let mut part = vec![mosh_core::looks::UNSET; 6];
+        part[1] = Hull::Flat.to_byte();
+        part[2] = Paint::Mint.to_byte();
+        let looks: LooksTable = [
+            (
+                ids[0],
+                Looks::new(
+                    StageMark::Ring,
+                    Some(picked),
+                    temper.0,
+                    temper.1,
+                    Laser::default(),
+                ),
+            ),
+            (ids[1], Looks::from_bytes(part).unwrap()),
+            (
+                ids[2],
+                Looks::new(StageMark::Ring, None, temper.0, temper.1, Laser::default()),
+            ),
+        ]
+        .into();
+        let v = serde_json::to_value(room_view(&s, ids[0], &looks, Version::NEWEST)).unwrap();
+        let saucer = |i: usize| v["members"][i]["saucer"].clone();
+        let alien = |i: usize| s.members[&ids[i]].avatar;
+        assert_eq!(
+            saucer(0),
+            serde_json::json!({
+                "hull": "pod", "paint": "cherry", "lights": "white", "dome": "violet",
+                "trim": "checks",
+            })
+        );
+        let mut mixed = Saucer::from_alien(&alien(1));
+        mixed.hull = Hull::Flat;
+        mixed.paint = Paint::Mint;
+        assert_eq!(saucer(1), serde_json::to_value(mixed).unwrap());
+        // No saucer sent, and a member the table does not list: the alien's.
+        for i in [2, 3] {
+            assert_eq!(
+                saucer(i),
+                serde_json::to_value(Saucer::from_alien(&alien(i))).unwrap(),
+                "member {i}"
+            );
+        }
+        assert_ne!(saucer(2), saucer(3));
     }
 
     #[test]
@@ -645,7 +746,10 @@ mod tests {
             0,
         )
         .unwrap();
-        let v = serde_json::to_value(room_view(&s, guest, &LooksTable::new())).unwrap();
+        // A guest of a host on `audiomosh/23`: the page dims the reactions that came later.
+        let v =
+            serde_json::to_value(room_view(&s, guest, &LooksTable::new(), Version::V23)).unwrap();
+        assert_eq!(v["hostSpeaks"], 23);
         assert_eq!((v["me"].as_u64(), v["host"].as_u64()), (Some(1), Some(0)));
         assert_eq!(
             (v["nextHost"].as_u64(), v["heir"].as_u64()),
@@ -680,7 +784,7 @@ mod tests {
             })
         );
         assert_eq!(
-            room_view(&s, host, &LooksTable::new())
+            room_view(&s, host, &LooksTable::new(), Version::NEWEST)
                 .now_playing
                 .unwrap()
                 .role,
@@ -719,7 +823,9 @@ mod tests {
             remote: Default::default(),
         };
         apply(&mut s, guest, Intent::Publish(SourceId::QUEUE, info), 0).unwrap();
-        let np = room_view(&s, host, &LooksTable::new()).now_playing.unwrap();
+        let np = room_view(&s, host, &LooksTable::new(), Version::NEWEST)
+            .now_playing
+            .unwrap();
         assert_eq!(np.kind, StageKindView::Queued);
         assert_eq!((np.title, np.duration_ms), (title, duration_ms));
         assert_eq!(np.entry, Some(s.queue[0].id));
@@ -736,12 +842,18 @@ mod tests {
                 play_pause: false,
             }
         );
-        let mine = room_view(&s, guest, &LooksTable::new())
+        let mine = room_view(&s, guest, &LooksTable::new(), Version::NEWEST)
             .now_playing
             .unwrap();
         assert!(mine.can.seek, "the owner moves its own track");
         assert_eq!(
-            room_view(&RoomState::default(), host, &LooksTable::new()).now_playing,
+            room_view(
+                &RoomState::default(),
+                host,
+                &LooksTable::new(),
+                Version::NEWEST
+            )
+            .now_playing,
             None
         );
     }
@@ -785,12 +897,15 @@ mod tests {
         apply(&mut s, host, Intent::SetEffects { id, effects }, 0).unwrap();
         assert_eq!(s.first_seat(), share, "the share keeps the stage");
         for me in [host, guest] {
-            let np = room_view(&s, me, &LooksTable::new()).now_playing.unwrap();
+            let np = room_view(&s, me, &LooksTable::new(), Version::NEWEST)
+                .now_playing
+                .unwrap();
             assert_eq!((np.kind, np.entry), (StageKindView::Live, None));
             assert_eq!(np.effects, Effects::NONE.into());
             assert!(!np.can.effects);
         }
-        let v = serde_json::to_value(room_view(&s, host, &LooksTable::new())).unwrap();
+        let v =
+            serde_json::to_value(room_view(&s, host, &LooksTable::new(), Version::NEWEST)).unwrap();
         assert_eq!(v["queue"][0]["effects"]["pitch"], 2);
     }
 
@@ -826,7 +941,8 @@ mod tests {
         apply(&mut s, guest, set(b, Repeat::Times(2)), 0).unwrap();
         let ended = Intent::TrackEnded { id: a, play: 0 };
         apply(&mut s, guest, ended, 0).unwrap();
-        let v = serde_json::to_value(room_view(&s, other, &LooksTable::new())).unwrap();
+        let v = serde_json::to_value(room_view(&s, other, &LooksTable::new(), Version::NEWEST))
+            .unwrap();
         assert_eq!(v["queue"][0]["repeat"], serde_json::json!({"kind": "loop"}));
         assert_eq!(
             v["queue"][1]["repeat"],
@@ -844,7 +960,7 @@ mod tests {
         );
         for who in [host, guest] {
             assert!(
-                room_view(&s, who, &LooksTable::new())
+                room_view(&s, who, &LooksTable::new(), Version::NEWEST)
                     .now_playing
                     .unwrap()
                     .can
@@ -896,7 +1012,8 @@ mod tests {
             0,
         )
         .unwrap();
-        let v = serde_json::to_value(room_view(&s, other, &LooksTable::new())).unwrap();
+        let v = serde_json::to_value(room_view(&s, other, &LooksTable::new(), Version::NEWEST))
+            .unwrap();
         let shown = serde_json::json!({"speed": 85, "pitch": null, "bassDb": 0, "reverb": 40});
         assert_eq!(v["queue"][0]["effects"], shown);
         assert_eq!(v["nowPlaying"]["effects"], shown);
@@ -906,7 +1023,7 @@ mod tests {
         );
         for who in [host, guest] {
             assert!(
-                room_view(&s, who, &LooksTable::new())
+                room_view(&s, who, &LooksTable::new(), Version::NEWEST)
                     .now_playing
                     .unwrap()
                     .can
@@ -950,7 +1067,7 @@ mod tests {
         )
         .unwrap();
         let keys = |s: &RoomState, who| {
-            let c = room_view(s, who, &LooksTable::new())
+            let c = room_view(s, who, &LooksTable::new(), Version::NEWEST)
                 .now_playing
                 .unwrap()
                 .can;
@@ -962,7 +1079,8 @@ mod tests {
         info.remote.guests = true;
         apply(&mut s, sharer, Intent::Publish(SourceId(0), info), 0).unwrap();
         assert_eq!(keys(&s, guest), (true, false, true));
-        let v = serde_json::to_value(room_view(&s, guest, &LooksTable::new())).unwrap();
+        let v = serde_json::to_value(room_view(&s, guest, &LooksTable::new(), Version::NEWEST))
+            .unwrap();
         assert_eq!(v["nowPlaying"]["can"]["playPause"], true);
     }
 
@@ -1022,8 +1140,17 @@ mod tests {
     fn a_mode_without_turns_has_none() {
         let mut s = RoomState::default();
         join(&mut s, PeerId([9; 32]), "h".into(), PeerAddr::default()).unwrap();
-        assert_eq!(room_view(&s, MemberIdx(0), &LooksTable::new()).turns, None);
-        let v = serde_json::to_value(room_view(&s, MemberIdx(0), &LooksTable::new())).unwrap();
+        assert_eq!(
+            room_view(&s, MemberIdx(0), &LooksTable::new(), Version::NEWEST).turns,
+            None
+        );
+        let v = serde_json::to_value(room_view(
+            &s,
+            MemberIdx(0),
+            &LooksTable::new(),
+            Version::NEWEST,
+        ))
+        .unwrap();
         assert_eq!(v["turns"], serde_json::Value::Null);
     }
 
@@ -1034,7 +1161,7 @@ mod tests {
         let a = join(&mut s, PeerId([1; 32]), "a".into(), PeerAddr::default()).unwrap();
         let b = join(&mut s, PeerId([2; 32]), "b".into(), PeerAddr::default()).unwrap();
         mosh_core::room::move_host(&mut s, a).unwrap();
-        let v = room_view(&s, b, &LooksTable::new());
+        let v = room_view(&s, b, &LooksTable::new(), Version::NEWEST);
         assert_eq!((v.host, v.next_host, v.term), (a.0, Some(b.0), 1));
         assert!(v.members.iter().all(|m| m.idx != 0), "the old host is gone");
     }
@@ -1056,12 +1183,13 @@ mod tests {
         let worn = Look::strict(&bytes).unwrap();
         let plain = Looks::new(
             StageMark::default(),
+            None,
             Temperament::default(),
             Tint::default(),
             Laser::default(),
         );
         let table = LooksTable::from([(wears, plain.clone().with_alien(&worn)), (no_alien, plain)]);
-        let v = room_view(&s, wears, &table);
+        let v = room_view(&s, wears, &table, Version::NEWEST);
         let look = |i: MemberIdx| v.members.iter().find(|m| m.idx == i.0).unwrap().look;
         assert_eq!(look(wears), worn);
         for m in [no_alien, no_looks] {
@@ -1106,7 +1234,7 @@ mod tests {
             0,
         )
         .unwrap();
-        let v = room_view(&s, ada, &LooksTable::new());
+        let v = room_view(&s, ada, &LooksTable::new(), Version::NEWEST);
         assert_eq!(v.mode, ModeView::Multi);
         let seats: Vec<_> = v
             .seats
@@ -1122,7 +1250,7 @@ mod tests {
         );
         assert_eq!(v.stage, Some(key(ada).into()), "the first seat");
         assert_eq!(v.now_playing.as_ref(), Some(&v.seats[0].playing));
-        let host_sees = room_view(&s, host, &LooksTable::new());
+        let host_sees = room_view(&s, host, &LooksTable::new(), Version::NEWEST);
         assert!(host_sees.seats.iter().all(|x| x.can_level && x.can_leave));
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["seats"][1]["setBy"], host.0);
@@ -1133,9 +1261,14 @@ mod tests {
             "the stream's fields are flat"
         );
         assert!(
-            room_view(&RoomState::default(), host, &LooksTable::new())
-                .seats
-                .is_empty()
+            room_view(
+                &RoomState::default(),
+                host,
+                &LooksTable::new(),
+                Version::NEWEST
+            )
+            .seats
+            .is_empty()
         );
     }
 
@@ -1149,7 +1282,7 @@ mod tests {
             remote: Default::default(),
         };
         apply(&mut s, host, Intent::Publish(SourceId(0), info), 0).unwrap();
-        let v = room_view(&s, host, &LooksTable::new());
+        let v = room_view(&s, host, &LooksTable::new(), Version::NEWEST);
         assert_eq!(v.seats.len(), 1);
         let seat = &v.seats[0];
         assert_eq!(

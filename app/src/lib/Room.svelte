@@ -9,6 +9,7 @@
   import Icon from "./Icon.svelte";
   import KnockCards from "./KnockCards.svelte";
   import InvitePanel from "./InvitePanel.svelte";
+  import Sky from "./Sky.svelte";
   import Lasers from "./Lasers.svelte";
   import MenuPresence from "./MenuPresence.svelte";
   import Sequencer from "./Sequencer.svelte";
@@ -56,17 +57,16 @@
       </main>
     </div>
   </div>
-  <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). -->
-  <p class="sr-only" aria-live="polite" data-testid="bubble-said">{store.bubbleSaid}</p>
   <StatusBar />
   {#if store.dragging}<DropTarget />{/if}
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
+  <Sky />
   <!-- The host's alone: only a host on a build that runs turns has a sequence to edit. -->
   {#if store.sequencerOpen && store.view?.turns && store.view.host === store.view.me}<Sequencer />{/if}
 </div>
 
 <style>
-  .room { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .room { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .banner {
     display: flex; align-items: center; gap: 10px; padding: 8px 16px; font-size: 13px;
     background: var(--amber-bg); color: var(--amber-text); border-bottom: 1px solid var(--amber);
