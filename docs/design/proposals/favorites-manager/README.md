@@ -1,21 +1,22 @@
 # Favorites search and manager
 
-The owner asked for a clear button in the room that opens a clean favorites manager with search. They also asked for a small cover for each favorite, with a neat icon when no art exists, "something not too large for size reasons". This folder holds the design, for sign-off before the build.
+The owner asked for a clear button in the room that opens a clean favorites manager with search. They also asked for a small cover for each favorite, with a neat icon when no art exists, "something not too large for size reasons". This folder held the design for sign-off. The owner signed it off on 2026-12-09 ("favorites looks good") and moved the button to the stage card. The decisions below are final.
 
 Open `index.html` in a browser. The switches on the left change where the button sits, the layout, the icon for a song with no cover, the cover file size, the theme, the motion, the window width, how many favorites there are, and whether you are in a room. Every song, artist and cover is made up. The page makes no outside request.
 
-## Picks
+## Decisions
 
-| Decision | Options in the prototype | Pick | Why |
+| Decision | Options in the prototype | Decided | Why |
 |---|---|---|---|
-| Button | Top bar, queue panel, stage card | Top bar, beside the gear | It is always in the same place, with or without a song on stage. The lobby gets the same button beside Library and the gear. The queue panel already holds four buttons and wraps at 420 px (`shots/button-queue-narrow.webp`). The stage card's version is easy to miss. |
+| Button | Top bar, queue panel, stage card | The stage card, under the heart. In the lobby, which has no stage card, beside Library | The owner's choice. It sits beside the heart that adds a favorite, so adding and finding favorites live together. This was the one change from the picks, which had the top bar. |
 | Layout | Compact, list, grid | List | Two lines show the artist and where the song came from. The 40 px cover reads well from a 64 px file. The grid needs 128 px files for sharp covers, which doubles the size. |
 | No cover | Note, vinyl, bars | Note | It reads as music even at 28 px, and it is the app's own `file` icon. The vinyl label shrinks to a dot at 40 px. The bars look like the stage meter, which means "playing now". |
 | Cover file | 64 px, 128 px | 64 px JPEG, quality 80, 4 KiB cap | 1.8 KB typical and 3.3 KB at most for 12 test covers. 500 covers take at most 2 MiB. |
+| Rows drawn | All, visible | Only the visible rows | 6 ms a keystroke instead of 143 ms with 500 favorites. |
 
 ## The button
 
-The button is an icon button beside the gear, with the tooltip **Favorites**. Its icon is three lines and a small heart, so it does not read as the stage card's heart, which saves the song on stage. Saving a song bumps the button once, and the toast shows the saved cover. With reduced motion the button does not move.
+The button is an icon button on the stage card, under the heart, with the tooltip **All your favorites**. It shows whenever you are in a room, with or without a song on stage. Its icon is three lines and a small heart, so it does not read as the heart itself, which saves the song on stage. The lobby has the same button beside Library.
 
 ## The manager
 
@@ -126,19 +127,19 @@ The build follows in the same PR once the owner signs off. It is expected to tou
 
 The prototype is deleted once the build is done.
 
-## Open questions
+## Answers to the open questions
 
-Each question has a pick. The build follows the pick unless the owner says otherwise.
+The owner kept every pick but the button's place.
 
-1. **Where does the button go?** Pick: the top bar beside the gear, and the lobby beside Library.
-2. **Which layout?** Pick: the list. The grid needs 128 px files.
-3. **Which icon for a song with no cover?** Pick: the note.
-4. **What does Settings > Favorites show?** Pick: the count and an **Open Favorites** button, in place of its own list, so the manager is the only place to manage favorites.
-5. **What does Enter do for a song that cannot be queued?** Pick: copy "title by artist". Doing nothing would be the other choice.
-6. **How far back does Undo go?** Pick: the last removal only, with a 10-second toast and Ctrl+Z while the manager is open.
-7. **Should Open link stay?** Pick: yes. Rust opens the user's own link by key, and the webview gets no opener permission.
-8. **How do covers reach the webview?** Pick: one call when the manager opens. Fetching only the drawn rows would carry less but adds a cache that must track scrolling.
-9. **Does the manager remember the sort?** Pick: yes, until the app closes. It is not saved in `settings.json`.
+1. **Where does the button go?** The stage card, under the heart. The lobby has it beside Library.
+2. **Which layout?** The list.
+3. **Which icon for a song with no cover?** The note.
+4. **What does Settings > Favorites show?** The count and an **Open Favorites** button, in place of its own list, so the manager is the only place to manage favorites.
+5. **What does Enter do for a song that cannot be queued?** It copies "title by artist".
+6. **How far back does Undo go?** The last removal only, with a 10-second toast and Ctrl+Z while the manager is open.
+7. **Should Open link stay?** Yes. Rust opens only the user's own saved link, by key, and the webview gets no opener permission.
+8. **How do covers reach the webview?** In one call when the manager opens.
+9. **Does the manager remember the sort?** Yes, until the app closes. It is not saved in `settings.json`.
 
 ## Rerun the evidence
 

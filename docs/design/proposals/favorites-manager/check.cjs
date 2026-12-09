@@ -11,7 +11,7 @@ const assert = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 
   const n0 = (await S()).n; assert(n0 === 499, `seeded ${n0} favorites (500 with Night Pool)`);
   await p.click('#stage-heart'); assert((await S()).n === 500, 'heart adds Night Pool');
   assert((await p.evaluate(() => proto.S.favs[0].title)) === 'Night Pool', 'Night Pool is newest');
-  await p.click('#open-top'); let s = await S();
+  await p.click('#open-stage'); let s = await S();
   assert(s.open && s.focus === 'fm-q', 'opening focuses the search');
   assert(s.active === 0, 'the first row is active, for Enter');
   assert((await p.locator('.fm .row').count()) < 40, `only visible rows drawn (${await p.locator('.fm .row').count()})`);
@@ -30,9 +30,9 @@ const assert = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 
   await p.keyboard.press('Escape'); s = await S(); assert(s.sel === 0 && s.open, 'Esc clears the selection next');
   await p.keyboard.press('g'); s = await S(); assert(s.focus === 'fm-q' && s.q === 'g', 'typing in the list searches');
   await p.keyboard.press('Escape'); await p.keyboard.press('Escape'); s = await S();
-  assert(!s.open && s.focus === 'open-top', 'Esc closes and focus returns to the button ' + JSON.stringify(s));
+  assert(!s.open && s.focus === 'open-stage', 'Esc closes and focus returns to the button ' + JSON.stringify(s));
   // Tab stays in the dialog.
-  await p.click('#open-top');
+  await p.click('#open-stage');
   for (let k = 0; k < 12; k++) await p.keyboard.press('Tab');
   assert(await p.evaluate(() => !!document.activeElement.closest('.fm')), 'Tab stays in the dialog');
   // End reaches the last song through the window.

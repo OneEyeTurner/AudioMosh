@@ -22,7 +22,7 @@ body { background: #07080b; color: #d7dae3; font: 13px/1.45 Inter, ui-sans-serif
 #review label:has(input:checked) { background: #2b1f52; border-color: #7c3aed; color: #fff; }
 #review label:has(input:focus-visible) { outline: 2px solid #a78bfa; }
 #review input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
-#review .pick::after { content: "pick"; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #c4b5fd; margin-left: 2px; }
+#review .pick::after { content: "decided"; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #c4b5fd; margin-left: 2px; }
 #review button.go { padding: 8px 12px; border-radius: 999px; border: 0; background: #7c3aed; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
 #review dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; color: #8a90a2; }
 #review dt { color: #d7dae3; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; }
@@ -310,9 +310,9 @@ mark { background: color-mix(in srgb, var(--accent) 38%, transparent); color: in
   </div>
   <button type="button" class="go" id="go">Open favorites</button>
   <fieldset data-key="place"><legend>Button</legend><div class="opts">
-    <label class="pick"><input type="radio" name="place" value="top">Top bar</label>
+    <label><input type="radio" name="place" value="top">Top bar</label>
     <label><input type="radio" name="place" value="queue">Queue panel</label>
-    <label><input type="radio" name="place" value="stage">Stage card</label>
+    <label class="pick"><input type="radio" name="place" value="stage">Stage card</label>
   </div></fieldset>
   <fieldset data-key="layout"><legend>Layout</legend><div class="opts">
     <label><input type="radio" name="layout" value="compact">Compact</label>
@@ -608,7 +608,7 @@ const bytesOf = (url) => (url ? Math.round(((url.length - url.indexOf(",") - 1) 
 
 // ---------------------------------------------------------------- state
 const S = {
-  place: "top", layout: "list", ph: "note", thumb: "64", theme: "dark", motion: "full", width: "wide", data: "full", room: "in", rows: "window", tileH: null,
+  place: "stage", layout: "list", ph: "note", thumb: "64", theme: "dark", motion: "full", width: "wide", data: "full", room: "in", rows: "window", tileH: null,
   open: false, favs: [], query: "", sort: "newest", shown: [], active: -1, selected: new Set(), anchor: -1, kb: false, undo: null, opener: null,
 };
 const $ = (s, el = document) => el.querySelector(s);
