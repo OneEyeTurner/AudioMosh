@@ -91,28 +91,33 @@ pub const MAX_LOVES_KEPT: usize = 1024;
 /// How many loves for owners who are away a [`Loves`] holds. Past it, it drops the oldest first.
 const MAX_HELD: usize = 64;
 
-/// Which member loved which play: one love per member and play, whatever plays come between, so a
-/// member who takes the stage away and gives it back cannot love the same play again. The host
-/// keeps one to forward, and each owner one to show. A member is its peer, not its index, which a
-/// member who joins later may take. It keeps at most [`MAX_LOVES_KEPT`] loves and forgets the
+/// Which member loved which owner's play: one love per member, owner and play, whatever plays come
+/// between, so a member who takes the stage away and gives it back cannot love the same play again.
+/// The host keeps one to forward, and each owner one to show. A member is its peer, not its index,
+/// which a member who joins later may take. A play names its owner by index, so each love keeps
+/// the owner's peer too: a love for an owner who left is not one for the member who takes its index
+/// and plays the same song. It keeps at most [`MAX_LOVES_KEPT`] loves and forgets the
 /// oldest first. Each love it keeps was for a play on stage when it came, so forgetting one takes
 /// that many newer loves over many plays, and an owner keeps only loves of its own plays. The host
 /// also holds up to `MAX_HELD` loves for owners who are away, until each is back ([`Loves::back`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Loves {
-    kept: BTreeSet<(PeerId, Play)>,
-    order: VecDeque<(PeerId, Play)>,
-    /// Loves for an owner who is away, oldest first, by peer: the owner, the sender and the play.
+    /// Each love by peer: the owner, the sender and the play.
+    kept: BTreeSet<(PeerId, PeerId, Play)>,
+    /// The loves in `kept`, oldest first.
+    order: VecDeque<(PeerId, PeerId, Play)>,
+    /// Loves for an owner who is away, oldest first, by peer as in `kept`.
     held: VecDeque<(PeerId, PeerId, Play)>,
 }
 
 impl Loves {
-    /// Keeps `who`'s love for `play`. True the first time, false when it is kept already.
-    fn first(&mut self, who: PeerId, play: Play) -> bool {
-        if !self.kept.insert((who, play)) {
+    /// Keeps `who`'s love for `owner`'s `play`. True the first time, false when it is kept already.
+    fn first(&mut self, owner: PeerId, who: PeerId, play: Play) -> bool {
+        let love = (owner, who, play);
+        if !self.kept.insert(love) {
             return false;
         }
-        self.order.push_back((who, play));
+        self.order.push_back(love);
         if self.order.len() > MAX_LOVES_KEPT
             && let Some(old) = self.order.pop_front()
         {
@@ -149,7 +154,7 @@ impl Loves {
             }
             return None;
         }
-        self.first(peer, named).then_some(to)
+        self.first(o.peer, peer, named).then_some(to)
     }
 
     /// The host: `who` is back. Takes out the loves held for it while it was away, oldest first,
@@ -177,12 +182,16 @@ impl Loves {
     }
 
     /// The host: the members whose love for `play` it keeps, oldest first, by their index now.
-    /// It leaves out a sender the room no longer lists.
+    /// Only loves for the play's owner now count, and none while the room does not list it. It
+    /// leaves out a sender the room no longer lists.
     pub fn senders(&self, state: &RoomState, play: Play) -> Vec<MemberIdx> {
+        let Some(to) = owner(state, play).and_then(|o| state.members.get(&o)) else {
+            return Vec::new();
+        };
         self.order
             .iter()
-            .filter(|(_, p)| *p == play)
-            .filter_map(|(peer, _)| {
+            .filter(|&&(o, _, p)| o == to.peer && p == play)
+            .filter_map(|(_, peer, _)| {
                 let (idx, _) = state.members.iter().find(|(_, m)| m.peer == *peer)?;
                 Some(*idx)
             })
@@ -201,8 +210,9 @@ impl Loves {
         play: Play,
     ) -> Option<Loved> {
         let loved = told(state, shown, me, by, play)?;
+        let mine = state.members.get(&me)?.peer;
         let peer = state.members.get(&by)?.peer;
-        self.first(peer, play).then_some(loved)
+        self.first(mine, peer, play).then_some(loved)
     }
 }
 
@@ -498,6 +508,34 @@ mod tests {
         let back = join(&mut s, PeerId([2; 32]), "m2".into(), PeerAddr::default()).unwrap();
         assert_eq!(loves.senders(&s, play), [three, back, m(0)]);
         assert_eq!(loves.senders(&s, Play::Queued { entry: 9 }), []);
+    }
+
+    /// A love kept for an owner who left is not one for the member who takes its index and plays
+    /// the same song from the same share: the host says none of it again to the newcomer, and the
+    /// sender may love the newcomer's song.
+    #[test]
+    fn a_love_kept_for_an_owner_who_left_is_not_one_for_the_newcomer_at_its_index() {
+        let mut s = live();
+        let one = song("One");
+        let now = current_play(&s, Some(&one));
+        let play = now.unwrap();
+        let mut loves = Loves::default();
+        assert_eq!(loves.take(&s, &plays(now), m(2), play), Some(m(1)));
+        assert_eq!(loves.senders(&s, play), [m(2)]);
+        leave(&mut s, m(1));
+        assert_eq!(loves.senders(&s, play), [], "no owner");
+        let newcomer = join(&mut s, PeerId([9; 32]), "m9".into(), PeerAddr::default()).unwrap();
+        assert_eq!(newcomer, m(1), "the lowest free index");
+        publish(&mut s, 1, 1, SourceKind::System);
+        go(&mut s, 1, Intent::TakeStage(key(1, 1)));
+        assert_eq!(current_play(&s, Some(&one)), now, "the same play");
+        assert_eq!(loves.senders(&s, play), [], "not a love for the newcomer");
+        assert_eq!(
+            loves.take(&s, &plays(now), m(2), play),
+            Some(m(1)),
+            "a first love for the newcomer's song"
+        );
+        assert_eq!(loves.senders(&s, play), [m(2)]);
     }
 
     #[test]
@@ -816,18 +854,18 @@ mod tests {
     #[test]
     fn loves_forget_the_oldest_past_the_limit() {
         let mut loves = Loves::default();
-        let p = PeerId([1; 32]);
+        let (o, p) = (PeerId([0; 32]), PeerId([1; 32]));
         let entry = |e: usize| Play::Queued { entry: e as u32 };
         for e in 0..=MAX_LOVES_KEPT {
-            assert!(loves.first(p, entry(e)));
+            assert!(loves.first(o, p, entry(e)));
         }
         assert_eq!(
             (loves.kept.len(), loves.order.len()),
             (MAX_LOVES_KEPT, MAX_LOVES_KEPT)
         );
-        assert!(loves.first(p, entry(0)), "the oldest was forgotten");
+        assert!(loves.first(o, p, entry(0)), "the oldest was forgotten");
         assert!(
-            !loves.first(p, entry(MAX_LOVES_KEPT)),
+            !loves.first(o, p, entry(MAX_LOVES_KEPT)),
             "a newer one is kept"
         );
     }

@@ -18,19 +18,6 @@ use mosh_engine::{Handover, Output, Room, RoomEvent, Session, SourceInput};
 const FAIL_OVER: Duration = Duration::from_secs(16);
 const LONG: Duration = Duration::from_secs(40);
 
-async fn wait_within(
-    room: &Room,
-    within: Duration,
-    mut pred: impl FnMut(&RoomState) -> bool,
-) -> RoomState {
-    let mut rx = room.state();
-    tokio::time::timeout(within, rx.wait_for(|s| pred(s)))
-        .await
-        .expect("state never matched")
-        .unwrap()
-        .clone()
-}
-
 /// The events up to and including the first that `pred` picks, within `within`.
 async fn events_until(
     room: &Room,
