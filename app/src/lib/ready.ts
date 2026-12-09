@@ -45,6 +45,18 @@ export interface Row {
   tracks: Track[];
   note: string | null;
   tag: Tag;
+  /** On stage, and its owner's app has not started it yet. */
+  starting: boolean;
+}
+
+/** The member whose queue holds the stage while their app has not published it: the queue is picked, and its owner's
+ * app starts it as it follows the stage. The host gives it `START_WAIT_MS` and else gives the stage back, so the
+ * row and the stage card say "Starting…" until the source shows. Multi seats start on their owners' own Join. */
+export function startingOwner(v: Pick<ReadyView, "mode" | "stage" | "members">): number | null {
+  const at = v.stage;
+  if (v.mode.kind === "multi" || !at || at.source !== QUEUE_SOURCE) return null;
+  const owner = v.members.find((m) => m.idx === at.member);
+  return owner && !owner.away && !owner.sources.some((s) => s.id === QUEUE_SOURCE) ? owner.idx : null;
 }
 
 /** The Multi row's mark: "Seat 2 of 4". */
@@ -120,6 +132,7 @@ export function readyRows(v: ReadyView, left = 0): Row[] {
   const oldRoundRobin = mode === "roundRobin" && !turns;
   const legacy = oldRoundRobin ? rotation(v) : [];
   const next = nextKey(v);
+  const starting = startingOwner(v);
   const rows: Row[] = [];
   for (const m of v.members) {
     const mine = m.idx === v.me;
@@ -175,7 +188,7 @@ export function readyRows(v: ReadyView, left = 0): Row[] {
       const tracks = queue
         ? owned.map((e, i) => ({ id: e.id, place: mode === "queue" ? v.queue.indexOf(e) + 1 : i + 1 }))
         : [];
-      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, tracks, note, tag });
+      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, tracks, note, tag, starting: queue && onStage && starting === m.idx });
     }
   }
   return rows;

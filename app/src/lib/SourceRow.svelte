@@ -155,7 +155,9 @@
   </div>
 
   <div class="state">
-    {#if row.state === "stage"}
+    {#if row.starting}
+      <span class="chip chip-next" data-testid={`starting-${row.member}-${row.source}`} title={`Waiting for ${member.name}'s app to start it`}>Starting…<span class="sr-only">, waiting for {mine ? "your" : `${member.name}'s`} app to start the queue</span></span>
+    {:else if row.state === "stage"}
       <span class="chip chip-stage"><span class="chip-eq" aria-hidden="true"><i></i><i></i><i></i></span>On stage</span>
       {#if row.note}<span class="note num" data-testid={`note-${row.member}-${row.source}`}>{row.note}</span>{/if}
     {:else if row.state === "next"}

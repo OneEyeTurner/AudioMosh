@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noSong, readyRows, seatWords } from "./ready.ts";
+import { noSong, readyRows, seatWords, startingOwner } from "./ready.ts";
 
 const Q = 255;
 const view = (over = {}) => ({
@@ -323,4 +323,20 @@ test("a row with no song says whose computer it shows, and that no song shows", 
 
 test("a Multi seat says how many there are", () => {
   assert.equal(seatWords(2), "Seat 2 of 4");
+});
+
+test("a queue on stage that its owner has not published is starting, until the source shows", () => {
+  const onStage = view({ stage: { member: 3, source: Q } });
+  assert.equal(startingOwner(onStage), 3);
+  assert.deepEqual(readyRows(onStage).filter((r) => r.starting).map((r) => `${r.member}:${r.source}`), ["3:255"]);
+  const started = withMembers({ 3: { sources: [{ id: Q, label: "Queue" }] } })(onStage);
+  assert.equal(startingOwner(started), null, "published: playing");
+  assert.ok(readyRows(started).every((r) => !r.starting));
+  assert.equal(startingOwner(view({ stage: { member: 1, source: 0 } })), null, "a share is never starting");
+  assert.equal(startingOwner(view()), null, "nothing on stage");
+});
+
+test("an owner who is away, and Multi's seats, are not starting", () => {
+  assert.equal(startingOwner(withMembers({ 3: { away: true } })(view({ stage: { member: 3, source: Q } }))), null);
+  assert.equal(startingOwner(view({ mode: { kind: "multi" }, stage: { member: 3, source: Q } })), null);
 });
