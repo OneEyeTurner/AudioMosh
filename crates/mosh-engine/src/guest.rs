@@ -13,7 +13,7 @@ use mosh_core::love::Loves;
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::Progress;
-use mosh_core::room::{Profile, Reject, RoomState};
+use mosh_core::room::{Profile, Reject, RoomState, accept_turns};
 use mosh_core::shot::{Shot, Target};
 use mosh_core::wire::{
     DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version, parse_datagram,
@@ -27,7 +27,9 @@ use crate::host::{
     CLOSE_UNKNOWN_INVITE,
 };
 use crate::room::{Press, Shared};
-use crate::{AtWork, AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed};
+use crate::{
+    AtWork, AudioIn, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, turns_clock_ms,
+};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -370,11 +372,12 @@ impl Task<'_> {
                 // Guests serve nothing, so a dial from another member is refused at once.
                 Some(incoming) = endpoint.accept() => incoming.refuse(),
                 msg = read_msg(&mut recv, &mut dec) => match msg {
-                    Ok(Some(HostMsg::State(s))) => {
+                    Ok(Some(HostMsg::State(mut s))) => {
                         // A host that took the room back after a failed transfer sends a
                         // higher term under the same host: an update, not a move.
                         let moved = {
                             let old = state_tx.borrow();
+                            s.keep_turns_of(&old, turns_clock_ms());
                             (s.host != old.host).then(|| (host_name(&old), host_key(&old)))
                         };
                         let to = s.host;
@@ -436,6 +439,9 @@ impl Task<'_> {
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
                     }
+                    Ok(Some(HostMsg::Turns(turns))) => {
+                        state_tx.send_if_modified(|s| accept_turns(s, turns, turns_clock_ms()));
+                    }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     // Full, it is dropped, and the host answers `NoAnswer` when it gives up.
                     Ok(Some(HostMsg::Press { id, from, source, action })) => {
@@ -454,7 +460,7 @@ impl Task<'_> {
                         // Only a host that removed us ends the stream. Its close says why.
                         let _ = tokio::time::timeout(BYE_TIMEOUT, conn.closed()).await;
                         break Some(match lost(&conn, state_tx, CLOSED) {
-                            Lost::End(GuestEnd::Lost { .. }) => {
+                            Lost::End(end) if matches!(*end, GuestEnd::Lost { .. }) => {
                                 Lost::Event(RoomEvent::Disconnected(CLOSED.into()))
                             }
                             end => end,
@@ -471,7 +477,7 @@ impl Task<'_> {
         }
         match end {
             None => GuestEnd::Done,
-            Some(Lost::End(end)) => end,
+            Some(Lost::End(end)) => *end,
             Some(Lost::Event(ev)) => {
                 let _ = events.send(ev).await;
                 GuestEnd::Done
@@ -530,7 +536,7 @@ fn show_at_work(shown: &watch::Sender<AtWork>, at_work: Vec<(MemberIdx, u8)>) {
 
 enum Lost {
     Event(RoomEvent),
-    End(GuestEnd),
+    End(Box<GuestEnd>),
 }
 
 fn host_name(s: &RoomState) -> String {
@@ -557,12 +563,12 @@ fn lost(conn: &Connection, state: &watch::Sender<RoomState>, e: impl std::fmt::D
     {
         let from = host_name(&trusted);
         let old_host = host_key(&trusted);
-        return Lost::End(GuestEnd::Moved {
+        return Lost::End(Box::new(GuestEnd::Moved {
             trusted,
             to,
             from,
             old_host,
-        });
+        }));
     }
     let ended = matches!(
         conn.close_reason(),
@@ -580,7 +586,7 @@ fn lost(conn: &Connection, state: &watch::Sender<RoomState>, e: impl std::fmt::D
         return Lost::Event(ended_by(conn, e));
     }
     let from = host_name(&trusted);
-    Lost::End(GuestEnd::Lost { trusted, from })
+    Lost::End(Box::new(GuestEnd::Lost { trusted, from }))
 }
 
 /// What a close with one of the codes that end the room says: kicked, the room ended for

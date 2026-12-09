@@ -7,6 +7,7 @@ const view = (over = {}) => ({
   me: 0,
   mode: { kind: "open" },
   stage: null,
+  turns: null,
   members: [
     { idx: 0, name: "Ada", away: false, vote: null, sources: [] },
     { idx: 1, name: "Bo", away: false, vote: null, sources: [{ id: 0, label: "Spotify" }] },
@@ -68,18 +69,19 @@ test("Elected: each row counts its votes, and my vote shows pressed", () => {
   assert.ok(rows.every((r) => r.state !== "next"), "no Next in Elected");
 });
 
-test("Round robin: a turn for each member with a live share, Next after the stage, wrapping", () => {
+test("Round robin with no turns (a 0.4.0 host): a turn for each member with a live share, Next after the stage, wrapping", () => {
   const rr = { kind: "roundRobin", turnMs: 30000 };
   let rows = readyRows(view({ mode: rr, stage: { member: 1, source: 0 } }));
-  assert.deepEqual(ids(rows), ["1:0", "2:0", "2:1"], "Round robin plays no queue");
-  assert.deepEqual(rows.map((r) => r.mark), [{ kind: "turn", n: 1 }, { kind: "turn", n: 2 }, null], "the lowest share takes a member's turn");
-  assert.deepEqual(rows.map((r) => r.state), ["stage", "next", "live"]);
+  const shares = rows.filter((r) => !r.queue);
+  assert.deepEqual(shares.map((r) => r.mark), [{ kind: "turn", turns: [1] }, { kind: "turn", turns: [2] }, null], "the lowest share takes a member's turn");
+  assert.deepEqual(shares.map((r) => r.state), ["stage", "next", "live"]);
   assert.ok(rows.every((r) => r.play === null), "no buttons in Round robin");
+  assert.ok(rows.every((r) => !r.queue), "a 0.4.0 host's round robin plays no queue, so it lists none");
   rows = readyRows(view({ mode: rr, stage: { member: 2, source: 0 } }));
-  assert.deepEqual(rows.map((r) => r.state), ["next", "stage", "live"], "after the last member the turn wraps to the first");
+  assert.deepEqual(rows.filter((r) => !r.queue).map((r) => r.state), ["next", "stage", "live"], "after the last member the turn wraps to the first");
 });
 
-test("Round robin leaves an away member out of the turns, as the host does", () => {
+test("Round robin leaves an away member out of the turns, as the host does (a 0.4.0 host)", () => {
   const rr = { kind: "roundRobin", turnMs: 30000 };
   const rows = readyRows(withMembers({ 2: { away: true } })(view({ mode: rr, stage: { member: 1, source: 0 } })));
   assert.equal(at(rows, 2, 0).mark, null);
@@ -133,4 +135,156 @@ test("Multi: every seat is on stage with its number, and only my own sources get
   assert.deepEqual(at(rows, 0, 2).play, { kind: "seat", name: "Firefox" });
   assert.deepEqual(at(rows, 0, Q).play, { kind: "seat", name: "your queue" });
   assert.equal(at(rows, 1, 0).play, null, "a friend's source has no button");
+});
+
+const block = (member, slots = 1) => ({ member, slots });
+const played = (member, slots = 1, marks = []) => ({ member, slots, marks });
+const song = { kind: "song" };
+const rule = (blocks, over = {}) => ({ blocks, follows: null, each: 1, shuffle: false, slot: song, longSongMs: 600_000, ...over });
+const turnsOf = (now, over = {}) => ({
+  rule: rule(now.filter((p) => p.member !== null).map((p) => block(p.member, p.slots))),
+  next: null,
+  round: 1,
+  now,
+  at: 0,
+  past: [],
+  order: [0, 1, 2, 3],
+  onStage: now[0]?.member ?? null,
+  nextKey: null,
+  marked: 0,
+  slotsLeft: now[0]?.slots ?? 0,
+  phase: "playing",
+  turnTimeMs: null,
+  timeLeftMs: null,
+  ...over,
+});
+const key = (member, source = Q) => ({ member, source });
+const rrView = (turns, over = {}) => view({ mode: { kind: "roundRobin", turnMs: 30000 }, turns, ...over });
+
+test("Round robin with turns: a row shows the turn number, and a member with two blocks both", () => {
+  const t = turnsOf([played(0), played(1), played(2), played(0)], { nextKey: key(1) });
+  const rows = readyRows(rrView(t, { stage: { member: 0, source: Q } }));
+  assert.deepEqual(at(rows, 0, Q).mark, { kind: "turn", turns: [1, 4] });
+  assert.deepEqual(at(rows, 1, 0).mark, { kind: "turn", turns: [2] });
+  assert.deepEqual(at(rows, 2, 1).mark, { kind: "turn", turns: [3] }, "every row of a member carries their turns");
+  assert.deepEqual(at(rows, 2, 0).mark, at(rows, 2, 1).mark);
+});
+
+test("Round robin with turns: a member with a queue and a share has both rows with the same turns", () => {
+  const t = turnsOf([played(1), played(2)]);
+  const rows = readyRows(rrView(t));
+  assert.deepEqual(at(rows, 1, 0).mark, { kind: "turn", turns: [1] });
+  assert.deepEqual(at(rows, 1, Q).mark, { kind: "turn", turns: [1] });
+});
+
+test("Round robin with turns: the count skips blocks of members who left", () => {
+  const t = turnsOf([played(null, 1, ["left"]), played(1), played(null, 2, ["ended", "left"]), played(2)]);
+  const rows = readyRows(rrView(t));
+  assert.deepEqual(at(rows, 1, 0).mark.turns, [1]);
+  assert.deepEqual(at(rows, 2, 0).mark.turns, [2]);
+});
+
+test("Round robin with turns: a played block still shows its turn", () => {
+  const t = turnsOf([played(0, 1, ["ended"]), played(1)], { at: 1, onStage: 1, nextKey: key(0) });
+  const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.deepEqual(at(rows, 0, Q).mark, { kind: "turn", turns: [1] });
+});
+
+test("Round robin with turns: the row on stage says song 2 of 3", () => {
+  const t = turnsOf([played(1, 3, ["ended"]), played(2)], { onStage: 1, marked: 1, slotsLeft: 2, nextKey: key(2, 0) });
+  const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 1, 0).state, "stage");
+  assert.equal(at(rows, 1, 0).note, "song 2 of 3");
+  assert.equal(at(rows, 1, Q).note, null, "the member's other row says nothing");
+  assert.equal(at(rows, 1, Q).state, null);
+});
+
+test("Round robin with turns: Next is after this song on the last song, else in N songs", () => {
+  let t = turnsOf([played(1, 2, ["ended"]), played(2)], { onStage: 1, marked: 1, slotsLeft: 1, nextKey: key(2, 0) });
+  let rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 2, 0).state, "next");
+  assert.equal(at(rows, 2, 0).note, "after this song");
+  t = turnsOf([played(1, 3), played(2)], { onStage: 1, marked: 0, slotsLeft: 3, nextKey: key(2, 0) });
+  rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 2, 0).note, "in 3 songs");
+  t = turnsOf([played(1, 3, ["ended"]), played(2)], { onStage: 1, marked: 1, slotsLeft: 2, nextKey: key(2, 0) });
+  rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 2, 0).note, "in 2 songs");
+});
+
+test("Round robin with turns: Next is the stream the host picked, a queue with songs or a share", () => {
+  const stage = { member: 2, source: 0 };
+  let t = turnsOf([played(2), played(1)], { onStage: 2, nextKey: key(1) });
+  let rows = readyRows(rrView(t, { stage }));
+  assert.equal(at(rows, 1, Q).state, "next", "Bo has songs queued");
+  assert.equal(at(rows, 1, 0).state, "live");
+  assert.equal(at(rows, 1, 0).note, null);
+  t = turnsOf([played(2), played(1)], { onStage: 2, nextKey: key(1, 0) });
+  rows = readyRows(rrView(t, { stage }));
+  assert.equal(at(rows, 1, 0).state, "next", "the stream the host picked");
+  assert.equal(at(rows, 1, 0).note, "after this song");
+  assert.equal(at(rows, 1, Q).state, null, "the queue row is not Next");
+  t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0) });
+  rows = readyRows(rrView(t, { stage: { member: 1, source: Q } }));
+  assert.equal(at(rows, 2, 0).state, "next", "the lowest share of a member with two");
+  assert.equal(at(rows, 2, 1).state, "live");
+});
+
+test("Round robin with turns: nobody is next when nobody else is ready", () => {
+  const t = turnsOf([played(1)], { onStage: 1, nextKey: null });
+  const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.ok(rows.every((r) => r.state !== "next"));
+});
+
+test("Round robin with turns: a member with no block is not in the sequence", () => {
+  const t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0) });
+  const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 3, Q).notInSequence, true);
+  assert.equal(at(rows, 3, Q).mark, null);
+  assert.equal(at(rows, 0, Q).notInSequence, true);
+  assert.equal(at(rows, 1, Q).notInSequence, false, "a member in the sequence is in");
+  assert.equal(at(rows, 1, Q).note, null, "a member in the sequence says nothing off stage");
+});
+
+test("Round robin with turns: a saved change counts at once, and a member added to it is in", () => {
+  const t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0), next: rule([block(1), block(2), block(3)]) });
+  const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 3, Q).notInSequence, false);
+});
+
+test("Round robin with turns: a queue row exists, and the stage row can be a queue", () => {
+  const t = turnsOf([played(3), played(1)], { onStage: 3, nextKey: key(1) });
+  const rows = readyRows(rrView(t, { stage: { member: 3, source: Q } }));
+  assert.ok(at(rows, 3, Q), "Round robin with turns plays queues");
+  assert.equal(at(rows, 3, Q).state, "stage");
+  assert.equal(at(rows, 3, Q).note, "song 1 of 1");
+  assert.ok(rows.every((r) => r.play === null));
+});
+
+test("Round robin with time slots: the stage row names a slot only past the first, Next waits for the turn", () => {
+  const timed = { kind: "time", ms: 30000, cut: false };
+  let t = turnsOf([played(1, 2), played(2)], { onStage: 1, nextKey: key(2, 0), slotsLeft: 2, rule: rule([block(1, 2), block(2)], { slot: timed }) });
+  let rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 1, 0).note, "slot 1 of 2");
+  assert.equal(at(rows, 2, 0).note, "after this turn");
+  t = { ...t, phase: "finishing" };
+  rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 2, 0).note, "after this song");
+  t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0), rule: rule([block(1), block(2)], { slot: timed }) });
+  rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 1, 0).note, null, "a single timed slot has no count");
+});
+
+test("Round robin with turns: an idle stage has no note on the rows", () => {
+  const t = turnsOf([played(1), played(2)], { onStage: null, phase: "idle", nextKey: null });
+  const rows = readyRows(rrView(t));
+  assert.equal(at(rows, 1, 0).state, "live");
+  assert.equal(at(rows, 1, 0).note, null);
+  assert.deepEqual(at(rows, 1, 0).mark, { kind: "turn", turns: [1] });
+});
+
+test("no turns, no notes: the other modes and a 0.4.0 host's round robin carry none", () => {
+  for (const r of [readyRows(view()), readyRows(view({ mode: { kind: "queue" } })), readyRows(view({ mode: { kind: "roundRobin", turnMs: 30000 }, turns: null }))]) {
+    assert.ok(r.every((x) => x.note === null));
+  }
 });

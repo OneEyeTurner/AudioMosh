@@ -238,6 +238,55 @@ fn queued_files_play_in_order() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+#[ignore = "15 s, spawns three processes"]
+fn round_robin_follows_the_song() {
+    let dir = std::env::temp_dir().join(format!("mosh-turns-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let host = start_host(&dir, "disabled", &["--turns", "in-turn"]);
+    let mut guests = Vec::new();
+    for (name, hz) in [("ann", 440.0), ("bo", 660.0)] {
+        let track = dir.join(format!("{name}.wav"));
+        wavcheck::write_tone(&track, hz, TRACK_SECS);
+        let (ticket_in, mut ticket_out) = std::io::pipe().unwrap();
+        writeln!(ticket_out, "{}", host.ticket).unwrap();
+        drop(ticket_out);
+        guests.push(KillOnDrop(
+            mosh(&dir.join(name))
+                .args(["join", "-", "--name", name, "--output", "none"])
+                .args(["--queue", track.to_str().unwrap()])
+                .args(["--duration", "11", "--relays", "disabled"])
+                .stdin(ticket_in)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+    }
+    for g in &mut guests {
+        assert!(g.0.wait().unwrap().success());
+    }
+    let log = stop_host(host);
+    let mut stages: Vec<&str> = Vec::new();
+    for line in log.lines() {
+        let Some((_, stage)) = line.rsplit_once(", stage ") else {
+            continue;
+        };
+        if stage != "none" && stages.last() != Some(&stage) {
+            stages.push(stage);
+        }
+    }
+    println!("{log}");
+    assert_eq!(stages.len(), 2, "{stages:?}");
+    assert!(stages.iter().all(|s| s.ends_with(":255")), "{stages:?}");
+    assert_ne!(stages[0], stages[1], "{stages:?}");
+    assert!(
+        log.contains("RoundRobin"),
+        "the host never played round robin"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn lines_of(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let err = child.stderr.take().unwrap();

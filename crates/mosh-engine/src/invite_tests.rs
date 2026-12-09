@@ -532,6 +532,113 @@ async fn a_second_knocking_is_a_protocol_error() {
 }
 
 #[tokio::test]
+async fn a_guest_keeps_the_turns_the_host_sent_and_counts_their_time_on_its_own_clock() {
+    use crate::ctl::{read_msg, write_msg};
+    use mosh_core::ids::{PeerAddr, SourceId};
+    use mosh_core::room::{Intent, Mode, ModeKind, SourceInfo, SourceKind, apply, join as add};
+    use mosh_core::wire::{FrameDecoder, GuestMsg, HostMsg, Version};
+
+    let key = SecretKey::generate();
+    let mut state = RoomState::default();
+    let host = add(
+        &mut state,
+        PeerId([9; 32]),
+        "host".into(),
+        PeerAddr::default(),
+    )
+    .unwrap();
+    let me = add(&mut state, peer(&key), "ann".into(), PeerAddr::default()).unwrap();
+    let info = SourceInfo {
+        label: "Spotify".into(),
+        kind: SourceKind::Apps,
+        remote: Default::default(),
+    };
+    apply(&mut state, host, Intent::Publish(SourceId(0), info), 1_000).unwrap();
+    let turn_ms = 30 * MINUTE;
+    let mode = Intent::SetMode(ModeKind::RoundRobin { turn_ms });
+    apply(&mut state, host, mode, 1_000).unwrap();
+    let turns = state.turns.as_ref().unwrap();
+    let since = turns.since_ms().expect("a turn plays");
+    let sent = state.turns_at(since + 5 * MINUTE).unwrap();
+    assert_eq!(u64::from(sent.ran_ms), 5 * MINUTE);
+
+    let fake = endpoint(&SecretKey::generate()).await;
+    let ticket = RoomTicket {
+        addr: fake.addr(),
+        invite: InviteToken([1; 16]),
+    };
+    let (to_send, mut next) = tokio::sync::mpsc::unbounded_channel::<HostMsg>();
+    let welcome = HostMsg::Welcome {
+        you: me,
+        state: state.clone(),
+    };
+    let served = tokio::spawn(async move {
+        let conn = fake
+            .accept()
+            .await
+            .unwrap()
+            .accept()
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let mut dec = FrameDecoder::<GuestMsg>::new();
+        read_msg(&mut recv, &mut dec).await.unwrap();
+        write_msg(&mut send, &welcome, Version::NEWEST)
+            .await
+            .unwrap();
+        while let Some(m) = next.recv().await {
+            write_msg(&mut send, &m, Version::NEWEST).await.unwrap();
+        }
+        (fake, conn)
+    });
+    let room = tokio::time::timeout(WAIT, join(&key, &ticket, "ann"))
+        .await
+        .expect("the join never ended")
+        .unwrap();
+    assert!(matches!(
+        room.state().borrow().mode,
+        Mode::RoundRobin { .. }
+    ));
+    assert_eq!(
+        room.state().borrow().turns,
+        None,
+        "a state carries no turns"
+    );
+
+    to_send.send(HostMsg::Turns(Some(sent.clone()))).unwrap();
+    let got = wait_state(&room, |s| s.turns.is_some()).await;
+    let held = got.turns.as_ref().unwrap();
+    let left = held.deadline_ms().unwrap() - crate::turns_clock_ms();
+    let most = turn_ms - 5 * MINUTE;
+    assert!(
+        (most - WAIT.as_millis() as u64..=most).contains(&left),
+        "{left}"
+    );
+
+    let song = Intent::Enqueue {
+        title: "song".into(),
+        duration_ms: None,
+    };
+    apply(&mut state, host, song.clone(), 2_000).unwrap();
+    to_send.send(HostMsg::State(state.clone())).unwrap();
+    let kept = wait_state(&room, |s| s.epoch == state.epoch).await;
+    assert_eq!(kept.turns, got.turns);
+
+    apply(&mut state, host, Intent::SetMode(ModeKind::Open), 3_000).unwrap();
+    to_send.send(HostMsg::State(state.clone())).unwrap();
+    wait_state(&room, |s| s.mode == Mode::Open).await;
+    to_send.send(HostMsg::Turns(Some(sent))).unwrap();
+    apply(&mut state, host, song, 4_000).unwrap();
+    to_send.send(HostMsg::State(state.clone())).unwrap();
+    let open = wait_state(&room, |s| s.epoch == state.epoch).await;
+    assert_eq!(open.turns, None);
+
+    drop(to_send);
+    let _held = served.await.unwrap();
+}
+
+#[tokio::test]
 async fn copy_link_hands_out_a_live_link_again_until_a_quarter_of_its_life_is_left() {
     let (clock, read) = TestClock::new();
     let host = host_at(read, vec![]).await;

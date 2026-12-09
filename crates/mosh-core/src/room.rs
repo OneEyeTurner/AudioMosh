@@ -8,6 +8,10 @@
 //! Multi mode holds while it has a track, before its owner publishes the queue source
 //! ([`StartWait`] bounds how long), and a vote for a queue stays while its owner is in the room.
 //!
+//! Round robin plays [`Turns`]: the room feeds them its events, and the stage follows the member on
+//! turn. `RoomState::turns` is `Some` exactly while the mode is round robin, and `set_mode` is the
+//! one place that writes the mode and the turns together.
+//!
 //! The state names its host. A host change keeps every member's index and raises `term`.
 
 use std::collections::BTreeMap;
@@ -18,6 +22,13 @@ use thiserror::Error;
 use crate::avatar::Avatar;
 use crate::ids::{MemberIdx, PeerAddr, PeerId, RoomId, SourceId, StreamKey};
 use crate::remote::Remote;
+use crate::turns::{Event, MAX_SEQUENCE_SLOTS, Over, Slot, Step, TurnRule, Turns, TurnsAt};
+mod round_robin;
+pub use round_robin::{accept_turns, roster, song_over, stalled, turn_share};
+use round_robin::{
+    ensure_turns, live_share, play_out_at_deadline, play_rule, round_robin_stage, step,
+};
+
 use crate::wire::{
     MAX_BASS_DB, MAX_FORMER, MAX_MEMBERS, MAX_PITCH, MAX_QUEUE, MAX_REPEAT, MAX_REVERB,
     MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, MAX_STAGE, MAX_TITLE_CHARS, MAX_TURN_MS, MIN_TURN_MS,
@@ -59,6 +70,11 @@ pub struct Member {
     /// The song on stage is one of this member's favorites. The host sets it at the member's word
     /// for the play on stage and clears it when the play changes. See [`crate::love::Fans`].
     pub loves_current: bool,
+    /// The member speaks a version before `audiomosh/27`, whose queue task never publishes in
+    /// round robin: its queue is not a turn to play, its live shares still are. The host's engine sets it when the
+    /// member joins ([`join_as`]); the state's bytes never carry it.
+    #[serde(skip)]
+    pub legacy_queue: bool,
 }
 
 impl Member {
@@ -264,7 +280,31 @@ pub struct RoomState {
     /// after them lets them back in on their keys, so an old host that comes back after two host
     /// changes can still join. A key leaves the list when it joins again.
     pub former: Vec<PeerId>,
+    /// Round robin as it plays: the sequence, the round on stage and the marks. `Some` exactly
+    /// while the mode is round robin (the reducer keeps it so), and `Mode::RoundRobin`'s numbers
+    /// follow it: the view of the turn on stage a peer before `audiomosh/27` gets. The state's bytes
+    /// do not carry it: it travels in [`crate::wire::HostMsg::Turns`], to the peers that speak
+    /// `audiomosh/27`.
+    #[serde(skip)]
+    pub turns: Option<Box<Turns>>,
+    /// The host's clock at the last call that carried one. [`join`], [`leave`] and [`away`] carry
+    /// none, so a turn they start takes this one, at most a tick old.
+    #[serde(skip)]
+    pub clock: Clock,
 }
+
+/// A reading of the host's clock. Never makes two states differ, so a tick that changes nothing
+/// else leaves the epoch alone.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Clock(pub u64);
+
+impl PartialEq for Clock {
+    fn eq(&self, _: &Clock) -> bool {
+        true
+    }
+}
+
+impl Eq for Clock {}
 
 impl RoomState {
     pub fn is_published(&self, key: StreamKey) -> bool {
@@ -301,24 +341,27 @@ impl RoomState {
 
     /// The queue entry that plays now for `owner`, or as soon as `owner` publishes the queue
     /// source. In Queue mode it is the head of the room's queue, if `owner` owns it. In Open,
-    /// Elected and Multi each member's queue is their own: while `owner`'s queue holds a seat, it
-    /// is `owner`'s first entry. In Round robin nothing plays.
+    /// Elected, Multi and Round robin each member's queue is their own: while `owner`'s queue
+    /// holds a seat, it is `owner`'s first entry. In Round robin a queue holds the stage on its
+    /// owner's turn.
     pub fn playing_track(&self, owner: MemberIdx) -> Option<&QueueEntry> {
         match self.mode {
             Mode::Queue => self.queue.first().filter(|e| e.owner == owner),
-            Mode::Open | Mode::Elected | Mode::Multi => {
+            Mode::Open | Mode::Elected | Mode::Multi | Mode::RoundRobin { .. } => {
                 self.seat_of(owner)
                     .filter(|s| s.key.source == SourceId::QUEUE)?;
                 self.queue.iter().find(|e| e.owner == owner)
             }
-            Mode::RoundRobin { .. } => None,
         }
     }
 
     /// Every entry that plays now: at most one outside Multi, one per seated queue in Multi.
     pub fn playing_tracks(&self) -> impl Iterator<Item = &QueueEntry> {
         let head = self.queue.first().filter(|_| self.mode == Mode::Queue);
-        let seated = matches!(self.mode, Mode::Open | Mode::Elected | Mode::Multi);
+        let seated = matches!(
+            self.mode,
+            Mode::Open | Mode::Elected | Mode::Multi | Mode::RoundRobin { .. }
+        );
         head.into_iter().chain(
             self.stage
                 .iter()
@@ -391,6 +434,15 @@ pub enum Intent {
         key: StreamKey,
         level: u8,
     },
+    /// Host only, and only on `audiomosh/27`: round robin plays `rule`. Outside round robin it
+    /// enters it; in round robin the rule plays from the next round. The host's engine draws
+    /// `seed`, the random value Shuffle needs, and the reducer only takes it.
+    SetTurns {
+        rule: TurnRule,
+        seed: u64,
+    },
+    /// The member on turn or the host ends the turn, in round robin. Only on `audiomosh/27`.
+    PassTurn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -452,6 +504,8 @@ pub enum Reject {
     StageFull,
     #[error("that stream has no seat on stage")]
     NotSeated,
+    #[error("those turns do not fit the room")]
+    BadTurns,
 }
 
 /// Runs `f` as one atomic step: roll back on `Err`, bump `epoch` iff the state changed.
@@ -484,6 +538,20 @@ pub fn join(
     profile: Profile,
     addr: PeerAddr,
 ) -> Result<MemberIdx, Reject> {
+    join_as(state, peer, profile, addr, false)
+}
+
+/// [`join`] for a member that speaks a version before `audiomosh/27` when `legacy_queue` is set,
+/// whose queue task never publishes in round robin: its queue is no turn to play, its live shares still are. It is
+/// part of the join, so no turn starts on that queue before the room knows. The host reads it off
+/// the connection at every join; the state's bytes never carry it.
+pub fn join_as(
+    state: &mut RoomState,
+    peer: PeerId,
+    profile: Profile,
+    addr: PeerAddr,
+    legacy_queue: bool,
+) -> Result<MemberIdx, Reject> {
     let Profile { name, avatar } = profile;
     let name = name.trim();
     if !valid_name(name) {
@@ -503,7 +571,7 @@ pub fn join(
             m.addr = addr;
             m.away_until = None;
             m.avatar = avatar;
-            // A member back from away can be picked for an empty stage again.
+            m.legacy_queue = legacy_queue;
             repair(s);
             return Ok(idx);
         }
@@ -526,9 +594,11 @@ pub fn join(
                 away_until: None,
                 avatar,
                 loves_current: false,
+                legacy_queue,
             },
         );
         s.next_join = s.next_join.saturating_add(1);
+        step(s, Event::Joined(idx));
         repair(s);
         Ok(idx)
     })
@@ -549,6 +619,7 @@ pub fn leave(state: &mut RoomState, who: MemberIdx) {
 fn remove(s: &mut RoomState, who: MemberIdx) {
     s.members.remove(&who);
     s.queue.retain(|e| e.owner != who);
+    step(s, Event::Left(who));
     repair(s);
 }
 
@@ -624,9 +695,10 @@ pub fn transfer(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
 
 /// `me` starts hosting `state` at `now_ms` on its own clock. Nobody is connected to it yet, so
 /// every other member is away until it reconnects or `away_until` passes. A round-robin turn
-/// restarts, because `next_at_ms` was on the old host's clock. When the state still names another
-/// host (that host vanished instead of handing off), the old host is removed, its key kept in
-/// `former`, and `term` rises.
+/// restarts its clock, because its deadline was on the old host's clock, and keeps its turns. A
+/// state from a 0.4.0 host holds none: they start as In turn with time slots of its `turn_ms`.
+/// When the state still names another host (that host vanished instead of handing off), the old
+/// host is removed, its key kept in `former`, and `term` rises.
 pub fn promote(
     state: &mut RoomState,
     me: MemberIdx,
@@ -637,6 +709,12 @@ pub fn promote(
         if !s.members.contains_key(&me) {
             return Err(Reject::NotInRoom);
         }
+        s.clock = Clock(now_ms);
+        // A 0.4.0 host's round robin has no turns yet: it plays In turn from here on.
+        ensure_turns(s);
+        if let Some(turns) = &mut s.turns {
+            turns.restart_clock(now_ms);
+        }
         if s.host != me {
             let old = std::mem::replace(&mut s.host, me);
             s.term = s.term.saturating_add(1);
@@ -644,12 +722,6 @@ pub fn promote(
         }
         for (&i, m) in s.members.iter_mut() {
             m.away_until = (i != me).then_some(away_until);
-        }
-        if let Mode::RoundRobin { turn_ms, .. } = s.mode {
-            s.mode = Mode::RoundRobin {
-                turn_ms,
-                next_at_ms: now_ms.saturating_add(turn_ms),
-            };
         }
         repair(s);
         Ok(())
@@ -673,6 +745,7 @@ pub fn apply(
     now_ms: u64,
 ) -> Result<(), Reject> {
     transact(state, |s| {
+        s.clock = Clock(now_ms);
         let member = s.members.get_mut(&from).ok_or(Reject::NotInRoom)?;
         match intent {
             Intent::Publish(id, info) => {
@@ -704,33 +777,41 @@ pub fn apply(
                 }
             }
             Intent::Unpublish(id) => {
+                let key = StreamKey {
+                    member: from,
+                    source: id,
+                };
                 member
                     .sources
                     .remove(&id)
-                    .ok_or(Reject::UnknownStream(StreamKey {
-                        member: from,
-                        source: id,
-                    }))?;
+                    .ok_or(Reject::UnknownStream(key))?;
+                if s.first_seat() == Some(key) {
+                    step(s, Event::Stopped);
+                }
             }
             Intent::SetMode(kind) => {
                 if from != s.host {
                     return Err(Reject::NotHost);
                 }
-                s.mode = match kind {
-                    ModeKind::Open => Mode::Open,
-                    ModeKind::Elected => Mode::Elected,
-                    ModeKind::Queue => Mode::Queue,
-                    ModeKind::Multi => Mode::Multi,
+                match kind {
+                    ModeKind::Open => set_mode(s, Next::Open),
+                    ModeKind::Elected => set_mode(s, Next::Elected),
+                    ModeKind::Queue => set_mode(s, Next::Queue),
+                    ModeKind::Multi => set_mode(s, Next::Multi),
+                    // 0.4.0's round robin: one timed turn for each member, cut when the time is up.
                     ModeKind::RoundRobin { turn_ms } => {
                         if !(MIN_TURN_MS..=MAX_TURN_MS).contains(&turn_ms) {
                             return Err(Reject::BadTurn);
                         }
-                        Mode::RoundRobin {
-                            turn_ms,
-                            next_at_ms: now_ms.saturating_add(turn_ms),
-                        }
+                        let slot = Slot::Time {
+                            ms: turn_ms,
+                            cut: true,
+                        };
+                        let rule = TurnRule::in_turn(slot, &member_ids(s));
+                        let seed = s.turns.as_ref().map_or(0, |t| t.seed);
+                        play_rule(s, rule, seed);
                     }
-                };
+                }
             }
             Intent::TakeStage(key) => {
                 match s.mode {
@@ -800,17 +881,18 @@ pub fn apply(
                 if s.queue[at].owner != from && from != s.host {
                     return Err(Reject::NotYours);
                 }
+                let playing = s.playing_tracks().any(|e| e.id == id);
                 s.queue.remove(at);
+                if playing {
+                    step(s, Event::SongOver(Over::Skipped));
+                }
             }
             // A Skip that crossed a TrackEnded or another Skip names a gone head, so it is a no-op.
             Intent::Skip(id) => {
-                // In RoundRobin nothing plays, so the head is only the next entry waiting. In Open,
-                // Elected and Multi a member's queue plays while it holds a seat.
-                if matches!(s.mode, Mode::RoundRobin { .. }) {
-                    return Err(Reject::WrongMode);
-                }
+                // In Open, Elected, Multi and RoundRobin a member's queue plays while it holds a seat.
                 if s.playing_tracks().any(|e| e.id == id) {
                     s.queue.retain(|e| e.id != id);
+                    step(s, Event::SongOver(Over::Skipped));
                 }
             }
             // Stale ends arrive after skips, and a resent end after its entry played again, so
@@ -820,12 +902,8 @@ pub fn apply(
                     .is_some_and(|e| e.id == id && e.played == play)
                     && let Some(at) = s.queue.iter().position(|e| e.id == id)
                 {
-                    let mut ended = s.queue.remove(at);
-                    if let Some(left) = ended.repeat.after_play() {
-                        ended.repeat = left;
-                        ended.played = ended.played.wrapping_add(1);
-                        play_again(&mut s.queue, ended);
-                    }
+                    played_out(&mut s.queue, at);
+                    step(s, Event::SongOver(Over::Ended));
                 }
             }
             Intent::SetRepeat { id, repeat } => {
@@ -860,6 +938,21 @@ pub fn apply(
                 s.heir = heir;
             }
             Intent::SetAvatar(avatar) => member.avatar = avatar,
+            Intent::SetTurns { rule, seed } => {
+                if from != s.host {
+                    return Err(Reject::NotHost);
+                }
+                let members = member_ids(s);
+                rule.check(&members).map_err(|_| Reject::BadTurns)?;
+                play_rule(s, rule, seed);
+            }
+            Intent::PassTurn => {
+                let turns = s.turns.as_ref().ok_or(Reject::WrongMode)?;
+                if from != s.host && turns.on_stage() != Some(from) {
+                    return Err(Reject::NotYours);
+                }
+                step(s, Event::Pass);
+            }
         }
         repair(s);
         Ok(())
@@ -913,6 +1006,15 @@ fn fair_slot(queue: &[QueueEntry], owner: MemberIdx) -> usize {
     queue.len()
 }
 
+fn played_out(queue: &mut Vec<QueueEntry>, at: usize) {
+    let mut ended = queue.remove(at);
+    if let Some(left) = ended.repeat.after_play() {
+        ended.repeat = left;
+        ended.played = ended.played.wrapping_add(1);
+        play_again(queue, ended);
+    }
+}
+
 /// Puts an entry that ended and repeats back in as its owner's next track, without taking a
 /// friend's turn. It goes where a new entry of its owner would go, then the owner's entries shift
 /// one slot of the owner's along, so it takes the owner's first slot, the new head included when
@@ -940,6 +1042,10 @@ pub fn away(state: &mut RoomState, who: MemberIdx, until: u64) {
         // The heir stays, so every member keeps the same line. A hand-off skips it while away.
         if let Some(m) = s.members.get_mut(&who) {
             m.away_until = Some(until);
+            if s.turns.is_some() {
+                step(s, Event::Dropped(who));
+                repair(s);
+            }
         }
         Ok(())
     });
@@ -955,28 +1061,14 @@ pub fn expired(state: &RoomState, now_ms: u64) -> Vec<MemberIdx> {
         .collect()
 }
 
-/// Advances round robin and removes members who stayed away past their `away_until`. Returns
-/// whether the state changed.
+/// Advances round robin's turns and removes members who stayed away past their `away_until`.
+/// Returns whether the state changed.
 pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
     let before = state.epoch;
     let _ = transact(state, |s| {
+        s.clock = Clock(now_ms);
         for who in expired(s, now_ms) {
             remove(s, who);
-        }
-        if let Mode::RoundRobin {
-            turn_ms,
-            next_at_ms,
-        } = s.mode
-            && now_ms >= next_at_ms
-        {
-            s.stage = rr_next(s, s.first_seat().map(|k| k.member))
-                .map(Seat::new)
-                .into_iter()
-                .collect();
-            s.mode = Mode::RoundRobin {
-                turn_ms,
-                next_at_ms: now_ms.saturating_add(turn_ms),
-            };
         }
         repair(s);
         Ok(())
@@ -993,11 +1085,10 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// and `claimable` instead. Elected takes the plurality winner among the streams that can win
 /// ([`RoomState::can_win`]), so a queue that runs out passes the stage to the next most voted; a
 /// tie keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
-/// votes keeps a stage that can win. RoundRobin keeps a published non-queue stage, else picks
-/// the next publisher. Queue follows the head's queue source, and with an empty queue a live share
-/// holds the stage ([`queue_stage`]). Multi drops the seats whose stream is gone, keeps the order
-/// and fills none. Only Queue keeps a `fallback`. An heir who left, or who became the host, is
-/// cleared. Outside Multi at most the first seat stays, at full level.
+/// votes keeps a stage that can win. Queue follows the head's queue source, and with an empty
+/// queue a live share holds the stage ([`queue_stage`]). Multi drops the seats whose stream is
+/// gone, keeps the order and fills none. Only Queue keeps a `fallback`. An heir who left, or who
+/// became the host, is cleared. Outside Multi at most the first seat stays, at full level.
 fn repair(s: &mut RoomState) {
     if s.heir
         .is_some_and(|h| h == s.host || !s.members.contains_key(&h))
@@ -1023,7 +1114,6 @@ fn repair(s: &mut RoomState) {
         return;
     }
     let first = s.first_seat();
-    let pivot = first.map(|k| k.member);
     let current = first.filter(|k| s.is_published(*k));
     let (stage, fallback) = match s.mode {
         Mode::Open => {
@@ -1032,12 +1122,11 @@ fn repair(s: &mut RoomState) {
             (stage, None)
         }
         Mode::Elected => (elect(s, first.filter(|k| s.can_win(*k))), None),
-        Mode::RoundRobin { .. } => (
-            current
-                .filter(|k| k.source != SourceId::QUEUE)
-                .or_else(|| rr_next(s, pivot)),
-            None,
-        ),
+        Mode::RoundRobin { .. } => {
+            play_out_at_deadline(s);
+            step(s, Event::Tick);
+            (round_robin_stage(s), None)
+        }
         Mode::Queue => queue_stage(s, current),
         Mode::Multi => unreachable!("Multi returned above"),
     };
@@ -1046,6 +1135,31 @@ fn repair(s: &mut RoomState) {
     }
     s.stage = stage.map(Seat::new).into_iter().collect();
     s.fallback = fallback;
+    ensure_turns(s);
+}
+
+enum Next {
+    Open,
+    Elected,
+    Queue,
+    Multi,
+    RoundRobin(Box<Turns>),
+}
+
+fn set_mode(s: &mut RoomState, next: Next) {
+    let (mode, turns) = match next {
+        Next::Open => (Mode::Open, None),
+        Next::Elected => (Mode::Elected, None),
+        Next::Queue => (Mode::Queue, None),
+        Next::Multi => (Mode::Multi, None),
+        Next::RoundRobin(turns) => (round_robin::mode_of(&turns), Some(turns)),
+    };
+    s.mode = mode;
+    s.turns = turns;
+}
+
+fn member_ids(s: &RoomState) -> Vec<MemberIdx> {
+    s.members.keys().copied().collect()
 }
 
 fn keep_seats(s: &mut RoomState) {
@@ -1065,7 +1179,7 @@ fn open_stage(s: &RoomState, first: Option<StreamKey>) -> (Option<StreamKey>, bo
     match first.filter(|k| s.can_seat(*k)) {
         Some(k) => (Some(k), false),
         None if s.claimable || first.is_some_and(|k| k.source == SourceId::QUEUE) => (None, true),
-        None => (rr_next(s, None), false),
+        None => (first_live_share(s), false),
     }
 }
 
@@ -1119,7 +1233,8 @@ pub enum Start {
 /// Ends `wait` once its queue started or lost the stage, or the room turned to Multi. Once it is
 /// due, the stage goes back to what held it before, if that plays, and else an Open stage is left
 /// free to claim. A stage whose stream went meanwhile goes where the mode sends it. In Elected the
-/// votes for the queue go too, so the tally moves on from it.
+/// votes for the queue go too, so the tally moves on from it. In round robin the turn passes, as
+/// if its member had nothing to play.
 pub fn check_start(state: &mut RoomState, wait: StartWait, now_ms: u64) -> Start {
     if state.mode == Mode::Multi
         || state.first_seat() != Some(wait.key)
@@ -1131,18 +1246,23 @@ pub fn check_start(state: &mut RoomState, wait: StartWait, now_ms: u64) -> Start
         return Start::Waits;
     }
     let _ = transact(state, |s| {
-        if s.mode == Mode::Elected {
-            for m in s.members.values_mut() {
-                m.vote = m.vote.filter(|v| *v != wait.key);
+        s.clock = Clock(now_ms);
+        if s.turns.is_some() {
+            step(s, Event::Empty);
+        } else {
+            if s.mode == Mode::Elected {
+                for m in s.members.values_mut() {
+                    m.vote = m.vote.filter(|v| *v != wait.key);
+                }
             }
+            s.stage = wait
+                .before
+                .filter(|b| s.is_published(*b))
+                .map(Seat::new)
+                .into_iter()
+                .collect();
+            s.claimable = s.stage.is_empty();
         }
-        s.stage = wait
-            .before
-            .filter(|b| s.is_published(*b))
-            .map(Seat::new)
-            .into_iter()
-            .collect();
-        s.claimable = s.stage.is_empty();
         repair(s);
         Ok(())
     });
@@ -1167,7 +1287,7 @@ fn queue_stage(
     let stage = match head {
         Some(h) if s.is_published(h) => Some(h),
         Some(_) => live,
-        None => fallback.or_else(|| rr_next(s, None)),
+        None => fallback.or_else(|| first_live_share(s)),
     };
     (
         stage,
@@ -1199,46 +1319,31 @@ fn elect(s: &RoomState, current: Option<StreamKey>) -> Option<StreamKey> {
         .or_else(|| tally.keys().copied().find(leads))
 }
 
-/// Lowest non-queue stream of the first publisher after `after`, wrapping around. Members who are
-/// away are skipped, so a new pick never lands on a friend who may not come back.
-fn rr_next(s: &RoomState, after: Option<MemberIdx>) -> Option<StreamKey> {
-    let streams: Vec<StreamKey> = s
-        .members
+fn first_live_share(s: &RoomState) -> Option<StreamKey> {
+    s.members
         .iter()
         .filter(|(_, m)| !m.is_away())
-        .filter_map(|(&member, m)| {
-            let source = m
-                .sources
-                .keys()
-                .copied()
-                .find(|id| *id != SourceId::QUEUE)?;
-            Some(StreamKey { member, source })
-        })
-        .collect();
-    streams
-        .iter()
-        .find(|k| after.is_none_or(|a| k.member > a))
-        .or(streams.first())
-        .copied()
+        .find_map(|(&member, _)| live_share(s, member))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::turns::{Block, Preset, Sequence};
     use proptest::prelude::*;
 
-    const T: u64 = 10_000;
+    pub(super) const T: u64 = 10_000;
 
-    fn peer(n: u8) -> PeerId {
+    pub(super) fn peer(n: u8) -> PeerId {
         PeerId([n; 32])
     }
-    fn key(m: u8, s: u8) -> StreamKey {
+    pub(super) fn key(m: u8, s: u8) -> StreamKey {
         StreamKey {
             member: MemberIdx(m),
             source: SourceId(s),
         }
     }
-    fn info(label: &str) -> SourceInfo {
+    pub(super) fn info(label: &str) -> SourceInfo {
         SourceInfo {
             label: label.into(),
             kind: SourceKind::Apps,
@@ -1246,14 +1351,14 @@ mod tests {
         }
     }
     /// A room with members 0..n named m0.., in `Open` mode.
-    fn room(n: u8) -> RoomState {
+    pub(super) fn room(n: u8) -> RoomState {
         let mut s = RoomState::default();
         for i in 0..n {
             join(&mut s, peer(i), format!("m{i}").into(), PeerAddr::default()).unwrap();
         }
         s
     }
-    fn publish(s: &mut RoomState, who: u8, src: u8) {
+    pub(super) fn publish(s: &mut RoomState, who: u8, src: u8) {
         apply(
             s,
             MemberIdx(who),
@@ -1262,38 +1367,43 @@ mod tests {
         )
         .unwrap();
     }
-    fn go(s: &mut RoomState, who: u8, i: Intent) -> Result<(), Reject> {
+    pub(super) fn go(s: &mut RoomState, who: u8, i: Intent) -> Result<(), Reject> {
         apply(s, MemberIdx(who), i, 0)
     }
-    fn mode(s: &mut RoomState, k: ModeKind) {
+    pub(super) fn mode(s: &mut RoomState, k: ModeKind) {
         go(s, 0, Intent::SetMode(k)).unwrap();
     }
-    fn ended(id: u32, play: u32) -> Intent {
+    pub(super) fn ended(id: u32, play: u32) -> Intent {
         Intent::TrackEnded { id, play }
     }
-    fn set_repeat(s: &mut RoomState, who: u8, id: u32, repeat: Repeat) -> Result<(), Reject> {
+    pub(super) fn set_repeat(
+        s: &mut RoomState,
+        who: u8,
+        id: u32,
+        repeat: Repeat,
+    ) -> Result<(), Reject> {
         go(s, who, Intent::SetRepeat { id, repeat })
     }
     /// The head's owner ends its current play.
-    fn end_head(s: &mut RoomState) {
+    pub(super) fn end_head(s: &mut RoomState) {
         let e = s.queue[0].clone();
         go(s, e.owner.0, ended(e.id, e.played)).unwrap();
     }
-    fn track(title: &str) -> Intent {
+    pub(super) fn track(title: &str) -> Intent {
         Intent::Enqueue {
             title: title.into(),
             duration_ms: None,
         }
     }
-    fn enqueue(s: &mut RoomState, who: u8, title: &str) -> u32 {
+    pub(super) fn enqueue(s: &mut RoomState, who: u8, title: &str) -> u32 {
         let id = s.next_queue_id;
         go(s, who, track(title)).unwrap();
         id
     }
-    fn ids(s: &RoomState) -> Vec<u32> {
+    pub(super) fn ids(s: &RoomState) -> Vec<u32> {
         s.queue.iter().map(|e| e.id).collect()
     }
-    fn rr() -> ModeKind {
+    pub(super) fn rr() -> ModeKind {
         ModeKind::RoundRobin { turn_ms: T }
     }
 
@@ -1646,6 +1756,8 @@ mod tests {
             );
         }
         for turn_ms in [T, 3_600_000] {
+            let mut s = room(2);
+            publish(&mut s, 1, 0);
             apply(
                 &mut s,
                 MemberIdx(0),
@@ -2121,10 +2233,17 @@ mod tests {
         leave(&mut s, MemberIdx(2));
         assert_eq!(s.first_seat(), None);
         assert!(
-            tick(&mut s, 100_000),
-            "deadline moves even with no one to rotate to"
+            !tick(&mut s, 100_000),
+            "an idle stage has no deadline to pass"
         );
         assert_eq!(s.first_seat(), None);
+        assert!(matches!(
+            s.mode,
+            Mode::RoundRobin {
+                next_at_ms: u64::MAX,
+                ..
+            }
+        ));
         assert!(!tick(&mut room(1), 1_000_000), "other modes ignore tick");
     }
 
@@ -2323,12 +2442,8 @@ mod tests {
 
     #[test]
     fn other_modes_keep_their_stage_and_hold_no_fallback() {
-        // Open and round robin move a stale stage to a live share. Elected with no votes empties it.
-        let repick = [Some(key(1, 0)), None, Some(key(1, 0))];
-        for (k, want) in [ModeKind::Open, ModeKind::Elected, rr()]
-            .into_iter()
-            .zip(repick)
-        {
+        let repick = [Some(key(1, 0)), None];
+        for (k, want) in [ModeKind::Open, ModeKind::Elected].into_iter().zip(repick) {
             let mut s = room(3);
             publish(&mut s, 1, 0);
             publish(&mut s, 2, 0);
@@ -2642,17 +2757,17 @@ mod tests {
     #[test]
     fn skip_only_where_a_queue_plays() {
         let mut s = room(2);
-        enqueue(&mut s, 1, "a");
-        mode(&mut s, rr());
-        let before = s.clone();
-        let skip = Intent::Skip(s.queue[0].id);
-        assert_eq!(go(&mut s, 0, skip.clone()), Err(Reject::WrongMode));
-        assert_eq!(s, before);
-
+        let a = enqueue(&mut s, 1, "a");
+        let b = enqueue(&mut s, 1, "b");
         mode(&mut s, ModeKind::Elected);
         let before = s.clone();
-        go(&mut s, 0, skip).unwrap();
+        go(&mut s, 0, Intent::Skip(a)).unwrap();
         assert_eq!(s, before);
+
+        mode(&mut s, rr());
+        assert_eq!(s.first_seat(), Some(key(1, SourceId::QUEUE.0)));
+        go(&mut s, 0, Intent::Skip(a)).unwrap();
+        assert_eq!(ids(&s), [b]);
     }
 
     #[test]
@@ -2694,7 +2809,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_queue_mode_drops_the_queue_stage() {
+    fn leaving_queue_mode_keeps_a_queue_that_plays_in_round_robin() {
         let mut s = room(1);
         publish(&mut s, 0, 255);
         enqueue(&mut s, 0, "t");
@@ -2703,8 +2818,15 @@ mod tests {
         mode(&mut s, rr());
         assert_eq!(
             s.first_seat(),
+            Some(key(0, 255)),
+            "a queue plays on its owner's turn"
+        );
+        assert_eq!(s.fallback, None);
+        go(&mut s, 0, Intent::Skip(0)).unwrap();
+        assert_eq!(
+            s.first_seat(),
             None,
-            "queue sources are not on the rotation"
+            "an empty queue passes the turn: nobody is left"
         );
     }
 
@@ -3613,7 +3735,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_a_first_seat_that_is_a_queue_stays_in_open_and_leaves_round_robin() {
+    fn multi_a_first_seat_that_is_a_queue_stays_in_open_and_plays_its_turn_in_round_robin() {
         let mut s = room(3);
         publish(&mut s, 2, 0);
         mode(&mut s, ModeKind::Multi);
@@ -3630,8 +3752,8 @@ mod tests {
         mode(&mut first_queue, rr());
         assert_eq!(
             first_queue.first_seat(),
-            Some(key(2, 0)),
-            "queue sources are not on the rotation"
+            Some(queue_of(1)),
+            "ada has nothing to play, so bo's queue plays the first turn"
         );
     }
 
@@ -3808,6 +3930,8 @@ mod tests {
         CheckStart,
         /// The owner of the current track ends its play.
         EndCurrent,
+        SongOver(Over),
+        Stalled,
         TakeShare(u8),
         OnSeat {
             member: u8,
@@ -3844,6 +3968,46 @@ mod tests {
             })
     }
 
+    fn arb_rule() -> impl Strategy<Value = TurnRule> {
+        let block = (
+            0u8..5,
+            prop_oneof![8 => 1u8..=9, 1 => Just(0u8), 1 => Just(10u8)],
+        )
+            .prop_map(|(m, slots)| Block {
+                member: MemberIdx(m),
+                slots,
+            });
+        let preset = prop_oneof![
+            Just(None),
+            Just(Some(Preset::InTurn)),
+            Just(Some(Preset::Snake))
+        ];
+        let slot = prop_oneof![
+            Just(Slot::Song),
+            (9_000u64..70_000, any::<bool>()).prop_map(|(ms, cut)| Slot::Time { ms, cut }),
+        ];
+        (
+            proptest::collection::vec(block, 0..6),
+            preset,
+            1u8..=9,
+            any::<bool>(),
+            slot,
+            prop_oneof![9 => 300_000u32..=1_800_000, 1 => Just(1u32)],
+        )
+            .prop_map(
+                |(blocks, follows, each, shuffle, slot, long_song_ms)| TurnRule {
+                    sequence: Sequence {
+                        blocks,
+                        follows,
+                        each,
+                        shuffle,
+                    },
+                    slot,
+                    long_song_ms,
+                },
+            )
+    }
+
     fn arb_intent() -> impl Strategy<Value = Intent> {
         let src = prop_oneof![0u8..3, Just(255u8)].prop_map(SourceId);
         let title = "[a-z]{0,3}";
@@ -3875,6 +4039,8 @@ mod tests {
             (0u32..6, arb_effects()).prop_map(|(id, effects)| Intent::SetEffects { id, effects }),
             proptest::option::of((0u8..5).prop_map(MemberIdx)).prop_map(Intent::SetHeir),
             any::<[u8; 8]>().prop_map(|r| Intent::SetAvatar(Avatar::random(r))),
+            (arb_rule(), any::<u64>()).prop_map(|(rule, seed)| Intent::SetTurns { rule, seed }),
+            Just(Intent::PassTurn),
         ]
     }
 
@@ -3892,6 +4058,9 @@ mod tests {
             (0u8..5, 0u8..5).prop_map(|(by, m)| Op::VoteQueue(by, m)),
             Just(Op::CheckStart),
             Just(Op::EndCurrent),
+            prop_oneof![Just(Over::Ended), Just(Over::Skipped), Just(Over::Limit)]
+                .prop_map(Op::SongOver),
+            Just(Op::Stalled),
             (0u8..5).prop_map(Op::TakeShare),
             (
                 0u8..5,
@@ -3907,6 +4076,49 @@ mod tests {
         (0u64..12_000, op)
     }
 
+    fn arb_round_robin_ops() -> impl Strategy<Value = Vec<(u64, Op)>> {
+        let share = (0u8..4, prop_oneof![0u8..3, Just(255u8)]);
+        let op = prop_oneof![
+            4 => share.clone().prop_map(|(m, i)| Op::Apply(m, Intent::Publish(SourceId(i), info("x")))),
+            2 => share.prop_map(|(m, i)| Op::Apply(m, Intent::Unpublish(SourceId(i)))),
+            4 => (0u8..4).prop_map(|m| Op::Apply(m, track("t"))),
+            3 => Just(Op::EndCurrent),
+            2 => (0u8..4, 0u32..8).prop_map(|(m, id)| Op::Apply(m, Intent::Skip(id))),
+            2 => (0u8..4, 0u32..8).prop_map(|(m, id)| Op::Apply(m, Intent::RemoveQueued(id))),
+            2 => (0u8..4, 0u32..8, arb_repeat()).prop_map(|(m, id, repeat)| Op::Apply(m, Intent::SetRepeat { id, repeat })),
+            2 => (0u8..4).prop_map(|m| Op::Apply(m, Intent::PassTurn)),
+            3 => prop_oneof![Just(Over::Ended), Just(Over::Skipped), Just(Over::Limit)].prop_map(Op::SongOver),
+            1 => Just(Op::Stalled),
+            3 => Just(Op::Tick),
+            1 => Just(Op::CheckStart),
+            2 => (0u8..4).prop_map(Op::Away),
+            1 => (0u8..4).prop_map(Op::Leave),
+            2 => (0u8..8, "[a-z]{1,2}").prop_map(|(p, n)| Op::Join(p, n)),
+            3 => (arb_rule(), any::<u64>()).prop_map(|(rule, seed)| Op::Apply(0, Intent::SetTurns { rule, seed })),
+            1 => (9_000u64..20_000).prop_map(|turn_ms| Op::Apply(0, Intent::SetMode(ModeKind::RoundRobin { turn_ms }))),
+            1 => arb_intent().prop_map(|i| Op::Apply(0, i)),
+            1 => (0u8..4).prop_map(Op::MoveHost),
+            1 => (0u8..4).prop_map(Op::Transfer),
+            1 => (0u8..4).prop_map(Op::Promote),
+        ];
+        proptest::collection::vec((0u64..12_000, op), 1..120).prop_map(|rest| {
+            let start = [
+                Op::Join(0, "a".into()),
+                Op::Join(1, "b".into()),
+                Op::Join(2, "c".into()),
+                Op::Apply(0, Intent::SetMode(ModeKind::RoundRobin { turn_ms: 10_000 })),
+            ];
+            start.into_iter().map(|op| (0, op)).chain(rest).collect()
+        })
+    }
+
+    fn arb_ops() -> impl Strategy<Value = Vec<(u64, Op)>> {
+        prop_oneof![
+            proptest::collection::vec(arb_op(), 1..120),
+            arb_round_robin_ops(),
+        ]
+    }
+
     fn seat_rules(
         before: &RoomState,
         s: &RoomState,
@@ -3914,8 +4126,10 @@ mod tests {
         sets_level: bool,
     ) -> Result<(), TestCaseError> {
         let turn = |k: StreamKey| {
-            matches!(s.mode, Mode::Open | Mode::Elected | Mode::Multi)
-                && k.source == SourceId::QUEUE
+            matches!(
+                s.mode,
+                Mode::Open | Mode::Elected | Mode::Multi | Mode::RoundRobin { .. }
+            ) && k.source == SourceId::QUEUE
                 && s.has_queued(k.member)
         };
         prop_assert!(s.stage.iter().all(|t| s.is_published(t.key) || turn(t.key)));
@@ -4050,7 +4264,48 @@ mod tests {
                 away(s, MemberIdx(m), now + 5_000);
                 true
             }
+            Op::SongOver(how) => {
+                if let Some(k) = s.first_seat() {
+                    song_over(s, k, how, now);
+                }
+                true
+            }
+            Op::Stalled => {
+                if let Some(k) = s.first_seat() {
+                    stalled(s, k, now);
+                }
+                true
+            }
         }
+    }
+
+    /// Checks what each link before `/27` decodes, by the rules of the build at its far end. Below
+    /// `/26` the link sends each receiver 0.4.0's layout (`wire/v20.rs`), where Multi shows as Open,
+    /// and 0.4.0 and the `/21` to `/23` builds check it by `old_rules`, as `/24` and `/25` do
+    /// outside Elected, which they widened. `/26` reads this layout, and outside Multi and Elected
+    /// its rules are `old_rules` too.
+    pub(super) fn links_decode(s: &RoomState) -> Result<(), String> {
+        use crate::wire::{Version, old_rules, spoken, state_for, v20::RoomState20};
+        let elected_part = s.mode == Mode::Elected
+            || s.members
+                .values()
+                .any(|m| m.vote.is_some_and(|k| !s.is_published(k)));
+        for v in spoken(..Version::V26) {
+            if v >= Version::V24 && elected_part {
+                continue;
+            }
+            let old = state_for(s, v);
+            for receiver in old.members.keys().copied().map(Some).chain([None]) {
+                let shown = RoomState20::of(&old, receiver).into_state();
+                old_rules::validate_state(&shown)
+                    .map_err(|e| format!("{v:?} to {receiver:?}: {e:?}"))?;
+            }
+        }
+        if s.mode != Mode::Multi && !elected_part {
+            old_rules::validate_state(&state_for(s, Version::V26))
+                .map_err(|e| format!("V26: {e:?}"))?;
+        }
+        Ok(())
     }
 
     fn shown_to_0_4_0(s: &RoomState) -> Result<(), TestCaseError> {
@@ -4066,7 +4321,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn invariants_hold_after_every_step(ops in proptest::collection::vec(arb_op(), 1..120)) {
+        fn invariants_hold_after_every_step(ops in arb_ops()) {
             let mut s = RoomState::default();
             let mut now = 0u64;
             let mut wait: Option<StartWait> = None;
@@ -4127,7 +4382,7 @@ mod tests {
                     }
                     (Some(Start::Late), Some(w)) => {
                         prop_assert!(now >= w.due_ms);
-                        prop_assert!(s.first_seat() != Some(w.key), "the stage left the queue");
+                        prop_assert!(s.turns.is_some() || s.first_seat() != Some(w.key), "the stage left the queue");
                         let back = w.before.filter(|b| s.is_published(*b));
                         if s.mode == Mode::Open {
                             if let Some(b) = back {
@@ -4152,7 +4407,7 @@ mod tests {
                 prop_assert!(!s.claimable || (s.mode == Mode::Open && s.first_seat().is_none()));
                 if s.mode == Mode::Open {
                     if s.first_seat().is_none() && !s.claimable {
-                        prop_assert_eq!(rr_next(&s, None), None, "an empty stage that is not free fills");
+                        prop_assert_eq!(first_live_share(&s), None, "an empty stage that is not free fills");
                     }
                     if before.claimable && s.first_seat().is_some() {
                         prop_assert!(claimer, "a free stage filled by itself");
@@ -4162,8 +4417,19 @@ mod tests {
                         prop_assert!(s.claimable, "a queue that ran out left a stage that fills");
                     }
                 }
-                if matches!(s.mode, Mode::Open | Mode::Elected) {
+                if matches!(s.mode, Mode::Open | Mode::Elected | Mode::RoundRobin { .. }) {
                     prop_assert_eq!(s.playing_tracks().next().is_some(), s.first_seat().is_some_and(|k| k.source == SourceId::QUEUE));
+                }
+                prop_assert_eq!(s.turns.is_some(), matches!(s.mode, Mode::RoundRobin { .. }));
+                if let (Mode::RoundRobin { turn_ms, next_at_ms }, Some(t)) = (s.mode, &s.turns) {
+                    let (limit, deadline) = match (t.turn_ms(), t.deadline_ms()) {
+                        (Some(limit), Some(at)) => (limit, at),
+                        _ => (round_robin::idle_turn_ms(&t.rule), u64::MAX),
+                    };
+                    prop_assert_eq!((turn_ms, next_at_ms), (limit.clamp(MIN_TURN_MS, MAX_TURN_MS), deadline));
+                    prop_assert_eq!(t.check(&member_ids(&s)), Ok(()));
+                    prop_assert_eq!(s.first_seat().map(|k| k.member), t.on_stage(), "the stage follows the turn");
+                    prop_assert!(t.on_stage().is_none_or(|m| turn_share(&s, m).is_some()));
                 }
                 // The fallback is a published live share, held only in Queue mode, and it is the
                 // stage whenever a live share holds the stage there.
@@ -4208,6 +4474,7 @@ mod tests {
                         prop_assert!(old.stage.iter().all(|t| old.is_published(t.key) || queue_turn(t.key)));
                         prop_assert_eq!(crate::wire::validate_state(&old), Ok(()));
                     }
+                    prop_assert_eq!(links_decode(&s), Ok(()));
                 }
                 // Effects stay in range, start off, and change only through SetEffects, so a
                 // repeat keeps them.
@@ -4355,7 +4622,11 @@ mod tests {
             transfer(&mut transferred, to).unwrap();
 
             prop_assert_eq!(&transferred.members[&old], &s.members[&old], "the old host keeps everything");
-            prop_assert_eq!(over_the_wire(&transferred), transferred.clone());
+            // Round robin's turns travel in `HostMsg::Turns`, and a guest keeps them beside the
+            // state.
+            let mut got = over_the_wire(&transferred);
+            got.keep_turns_of(&transferred, now);
+            prop_assert_eq!(got, transferred.clone());
 
             let mut without_old = transferred.clone();
             leave(&mut without_old, old);

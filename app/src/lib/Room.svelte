@@ -12,6 +12,7 @@
   import Sky from "./Sky.svelte";
   import Lasers from "./Lasers.svelte";
   import MenuPresence from "./MenuPresence.svelte";
+  import Sequencer from "./Sequencer.svelte";
 
   // AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
   // close the reminder.
@@ -62,6 +63,8 @@
   {#if store.dragging}<DropTarget />{/if}
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
   <Sky />
+  <!-- The host's alone: only a host on a build that runs turns has a sequence to edit. -->
+  {#if store.sequencerOpen && store.view?.turns && store.view.host === store.view.me}<Sequencer />{/if}
 </div>
 
 <style>

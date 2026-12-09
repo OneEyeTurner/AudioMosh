@@ -5,6 +5,7 @@
 
 import type { Laser, NowPlayingView, RoomView } from "./api";
 import { LABELS, type MediaKey } from "./presses.ts";
+import { chipSub } from "./turns.ts";
 import { MODE_LABEL } from "./modes.ts";
 import { QUEUE_SOURCE, findMember, fmtElapsed } from "./util.ts";
 
@@ -206,7 +207,8 @@ export type Aim =
   | { kind: "source"; member: number; source: number }
   | { kind: "seat"; member: number; source: number }
   | { kind: "member"; idx: number }
-  | { kind: "key"; action: MediaKey };
+  | { kind: "key"; action: MediaKey }
+  | { kind: "turns"; pass: boolean };
 
 const KEY_WORD: Record<MediaKey, string> = { previous: "previous", playPause: "play-pause", next: "next" };
 const WORD_KEY = Object.fromEntries(Object.entries(KEY_WORD).map(([k, w]) => [w, k])) as Record<string, MediaKey>;
@@ -222,6 +224,7 @@ export const AIM = {
   stageBar: "stage-bar",
   members: "members",
   queue: "queue",
+  turns: "turns",
   repeat: (id: number) => `repeat:${id}`,
   effects: (id: number) => `effects:${id}`,
   row: (id: number) => `queue-row:${id}`,
@@ -282,6 +285,8 @@ export function parseAim(s: string): Aim | null {
       const action = Object.hasOwn(WORD_KEY, arg) ? WORD_KEY[arg] : undefined;
       return action ? { kind, action } : null;
     }
+    case "turns":
+      return arg === "sequence" || arg === "pass" ? { kind, pass: arg === "pass" } : null;
     default:
       return null;
   }
@@ -306,6 +311,8 @@ export function aimId(a: Aim): string {
       return AIM.member(a.idx);
     case "key":
       return AIM.key(a.action);
+    case "turns":
+      return AIM.turns;
     default:
       return a.kind;
   }
@@ -339,6 +346,8 @@ export function chain(a: Aim, from: number, view: Pick<RoomView, "queue" | "nowP
       return [aimId(a), AIM.member(a.member), AIM.members];
     case "member":
       return [aimId(a), AIM.members];
+    case "turns":
+      return [aimId(a), AIM.stage];
     case "seat":
       return [aimId(a), AIM.stage];
     default:
@@ -388,13 +397,14 @@ export function parseBusy(raw: unknown): Busy[] {
 
 /** The menu that covers the room here, or null. Only one modal is open at a time; Settings opens
  * over the rest. */
-export function openMenu(open: { temperament: boolean; settings: boolean; library: boolean; share: boolean; invite: boolean }): MenuName | null {
+export function openMenu(open: { temperament: boolean; settings: boolean; library: boolean; share: boolean; invite: boolean; sequencer: boolean }): MenuName | null {
   // The Temperament sheet can open over Settings, so it comes first.
   if (open.temperament) return "temperament";
   if (open.settings) return "settings";
   if (open.library) return "library";
   if (open.share) return "share";
   if (open.invite) return "invite";
+  if (open.sequencer) return "sequencer";
   return null;
 }
 
@@ -461,9 +471,10 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
   const title = (id: number) => entry(id)?.title ?? w.titles.get(id) ?? "a song";
   switch (a.kind) {
     case "mode":
-      return view.mode.kind === "roundRobin"
-        ? `${who} set the room to Round robin, ${Math.round(view.mode.turnMs / 1000)} s turns`
-        : `${who} set the room to ${MODE_LABEL[view.mode.kind]} mode`;
+      if (view.mode.kind !== "roundRobin") return `${who} set the room to ${MODE_LABEL[view.mode.kind]} mode`;
+      return view.turns
+        ? `${who} set the room to Round robin, ${chipSub(view.turns)}`
+        : `${who} set the room to Round robin, ${Math.round(view.mode.turnMs / 1000)} s turns`;
     case "stage":
       if (view.mode.kind === "multi") return `${who} changed who is on stage`;
       return view.nowPlaying ? `${who} put ${view.nowPlaying.title} on stage` : `${who} cleared the stage`;
@@ -514,5 +525,7 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
       const owner = view.nowPlaying && view.mode.kind !== "multi" ? name(view.nowPlaying.key.member) : null;
       return `${who} pressed ${LABELS[a.action]}${owner ? ` on ${owner}'s player` : ""}`;
     }
+    case "turns":
+      return a.pass ? `${who} passed the turn` : `${who} changed the sequence`;
   }
 }

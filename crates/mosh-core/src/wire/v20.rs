@@ -133,6 +133,8 @@ impl RoomState20 {
             next_queue_id: self.next_queue_id,
             next_join: self.next_join,
             former: self.former,
+            turns: None,
+            clock: Default::default(),
         }
     }
 }

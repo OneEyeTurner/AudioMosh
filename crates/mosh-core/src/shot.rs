@@ -66,6 +66,8 @@ pub enum Target {
     Key(MediaAction),
     /// A seat on a Multi stage, by the stream on it.
     Seat(StreamKey),
+    /// Round robin's turns, in Ready to play: a saved sequence, or a pass.
+    Turns { pass: bool },
 }
 
 /// A [`Target`] on the wire: a kind and one number. Kinds are bytes that never change meaning;
@@ -89,6 +91,7 @@ mod kind {
     pub const MEMBER: u8 = 8;
     pub const KEY: u8 = 9;
     pub const SEAT: u8 = 10;
+    pub const TURNS: u8 = 11;
 }
 
 /// A stream's argument: its member's byte, then its source's.
@@ -128,6 +131,7 @@ impl Target {
                     .expect("every key is listed");
                 (kind::KEY, at as u32)
             }
+            Target::Turns { pass } => (kind::TURNS, u32::from(pass)),
         };
         Aim { kind, arg }
     }
@@ -150,6 +154,7 @@ impl Target {
             kind::SEAT => Target::Seat(arg_key(arg)?),
             kind::MEMBER => Target::Member(MemberIdx(u8::try_from(arg).ok()?)),
             kind::KEY => Target::Key(*KEYS.get(usize::try_from(arg).ok()?)?),
+            kind::TURNS if arg <= 1 => Target::Turns { pass: arg == 1 },
             _ => return None,
         })
     }
@@ -179,6 +184,8 @@ impl fmt::Display for Target {
             Target::Key(MediaAction::Previous) => f.write_str("key:previous"),
             Target::Key(MediaAction::PlayPause) => f.write_str("key:play-pause"),
             Target::Key(MediaAction::Next) => f.write_str("key:next"),
+            Target::Turns { pass: false } => f.write_str("turns:sequence"),
+            Target::Turns { pass: true } => f.write_str("turns:pass"),
         }
     }
 }
@@ -231,6 +238,11 @@ pub fn of_intent(
             (Mode::RoundRobin { .. }, Mode::RoundRobin { .. }) => Some(drag(Target::Mode)),
             _ => Some(tap(Target::Mode)),
         },
+        Intent::SetTurns { .. } => match before.mode {
+            Mode::RoundRobin { .. } => Some(tap(Target::Turns { pass: false })),
+            _ => Some(tap(Target::Mode)),
+        },
+        Intent::PassTurn => Some(tap(Target::Turns { pass: true })),
         Intent::TakeStage(_) | Intent::LeaveStage(_) => Some(tap(Target::Stage)),
         Intent::SetSeatLevel { key, .. } => Some(drag(Target::Seat(*key))),
         Intent::Vote(Some(k)) => Some(tap(Target::Source(*k))),
@@ -423,6 +435,7 @@ mod tests {
     use super::*;
     use crate::ids::PeerAddr;
     use crate::room::{Effects, ModeKind, Repeat, SourceInfo, SourceKind, apply, join};
+    use crate::turns::{Slot, TurnRule};
 
     fn m(i: u8) -> MemberIdx {
         MemberIdx(i)
@@ -556,6 +569,28 @@ mod tests {
     }
 
     #[test]
+    fn round_robin_shoots_at_the_mode_then_at_the_turns() {
+        use Feel::Tap;
+        let mut s = room();
+        let rule = |ms| Intent::SetTurns {
+            rule: TurnRule::in_turn(Slot::Time { ms, cut: false }, &[m(0), m(1), m(2)]),
+            seed: 0,
+        };
+        assert_eq!(shot(&mut s, 0, rule(60_000)), Some((Target::Mode, Tap)));
+        assert_eq!(
+            shot(&mut s, 0, rule(90_000)),
+            Some((Target::Turns { pass: false }, Tap)),
+            "a new sequence for the next round"
+        );
+        let on = s.turns.as_ref().and_then(|t| t.on_stage());
+        assert_eq!(on, Some(m(1)), "bo's share takes the turn");
+        assert_eq!(
+            shot(&mut s, 1, Intent::PassTurn),
+            Some((Target::Turns { pass: true }, Tap))
+        );
+    }
+
+    #[test]
     fn a_seat_level_hits_its_seat_and_leaving_a_seat_hits_the_stage() {
         use Feel::{Drag, Tap};
         let mut s = room();
@@ -617,6 +652,8 @@ mod tests {
             (Target::Key(MediaAction::PlayPause), "key:play-pause"),
             (Target::Key(MediaAction::Next), "key:next"),
             (Target::Seat(key(2, SourceId::QUEUE.0)), "seat:2/255"),
+            (Target::Turns { pass: false }, "turns:sequence"),
+            (Target::Turns { pass: true }, "turns:pass"),
         ];
         for (t, name) in cases {
             assert_eq!(Target::parse(t.aim()), Some(t), "{t:?}");
@@ -641,7 +678,7 @@ mod tests {
     #[test]
     fn an_unknown_kind_or_an_argument_out_of_range_aims_at_nothing() {
         let aim = |kind, arg| Target::parse(Aim { kind, arg });
-        for kind in 11..=u8::MAX {
+        for kind in 12..=u8::MAX {
             assert_eq!(aim(kind, 0), None, "kind {kind}");
         }
         for kind in [0, 1, 2] {
@@ -653,6 +690,7 @@ mod tests {
         assert_eq!(aim(8, 256), None, "more than a member");
         assert_eq!(aim(9, 3), None, "no fourth key");
         assert_eq!(aim(10, 0x1_0000), None, "more than a member and a source");
+        assert_eq!(aim(11, 2), None, "a sequence or a pass");
     }
 
     #[test]

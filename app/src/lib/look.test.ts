@@ -7,7 +7,7 @@ import { DEFAULT_AVATAR, OPTIONS } from "./avatar.ts";
 import {
   CLASSIC, COLOR_SLOTS, INK, PARTS, SHAPES, SHAPE_SLOTS, SLOTS,
   classics, color, contrast, decode, describe, encode, fromOld, hueByte, inkOn, ladderOf, nearestOld, nearestTone,
-  palette, parse, randomize, tileLook, tone, validColor,
+  GONE_COLOR, memberColor, palette, parse, randomize, tileLook, tone, validColor,
 } from "./look.ts";
 
 const CASES = JSON.parse(readFileSync(new URL("./look.cases.json", import.meta.url), "utf8"));
@@ -268,4 +268,15 @@ test("a look from a newer build keeps what this build knows", () => {
   assert.equal(look.skin, CLASSIC, "a byte that names no color keeps the base's");
   assert.equal(look.sky, "bubbles");
   assert.equal(look.neckColor, 200);
+});
+
+test("memberColor: the skin a member's look draws, grey for one who left or is not listed", () => {
+  const coral = { ...DEFAULT_AVATAR, skin: "coral" };
+  const worn = encode({ ...fromOld(DEFAULT_AVATAR), skin: hueByte(16, 3) });
+  const view = { members: [{ idx: 1, avatar: coral, look: [] }, { idx: 2, avatar: DEFAULT_AVATAR, look: worn }, { idx: 3, avatar: "junk", look: "junk" }] };
+  assert.equal(memberColor(view, 1), palette(fromOld(coral)).skin, "no look bytes: the avatar's own skin");
+  assert.equal(memberColor(view, 2), color("skin", hueByte(16, 3)).hex, "the look's skin, not the avatar's");
+  assert.notEqual(memberColor(view, 2), palette(fromOld(DEFAULT_AVATAR)).skin);
+  assert.equal(memberColor(view, 3), palette(fromOld(DEFAULT_AVATAR)).skin, "an alien the app cannot read falls back to the default");
+  for (const [v, m] of [[view, 9], [view, null], [null, 2]] as const) assert.equal(memberColor(v, m), GONE_COLOR);
 });

@@ -41,8 +41,24 @@ pub use ticket::{
     SCHEME, parse_invite, parse_join_code,
 };
 
-use std::time::Instant;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-fn now_ms_since(start: Instant) -> u64 {
-    start.elapsed().as_millis() as u64
+fn process_start() -> Instant {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    *ORIGIN.get_or_init(Instant::now)
+}
+
+/// The clock round robin's turns run on, on the host and on a guest alike: milliseconds of this
+/// process's monotonic time, counted from above the longest a turn can have run
+/// ([`mosh_core::turns::MAX_RAN_MS`]). A turn that has run for hours, landed from a host's message
+/// or restarted by a new host, then never counts below zero. A turn's time left is its deadline
+/// minus this.
+pub fn turns_clock_ms() -> u64 {
+    u64::from(mosh_core::turns::MAX_RAN_MS) + process_start().elapsed().as_millis() as u64
+}
+
+fn instant_at(ms: u64) -> Instant {
+    let since_start = ms.saturating_sub(u64::from(mosh_core::turns::MAX_RAN_MS));
+    process_start() + Duration::from_millis(since_start)
 }

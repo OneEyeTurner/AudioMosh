@@ -1,34 +1,20 @@
-/** The reserved source a member's queue plays on. */
-export const QUEUE_SOURCE = 255;
+import type { KeyView } from "./api";
+import { QUEUE_SOURCE } from "./util.ts";
 
-export interface Key { member: number; source: number }
 export interface SpotView {
   me: number;
   mode: { kind: string };
   /** The first seat. */
-  stage: Key | null;
-  /** Every seat, in Multi. */
-  seats: { key: Key }[];
+  stage: KeyView | null;
+  /** Every seat: `entry` is the queue entry it plays, as the host's `playing_track` picks it. */
+  seats: { key: KeyView; entry: number | null }[];
   members: { idx: number; sources: { id: number; label: string }[] }[];
   queue: { id: number; owner: number; title: string }[];
 }
 
-function personal(v: { mode: { kind: string } }): boolean {
-  return v.mode.kind === "open" || v.mode.kind === "elected";
-}
-
-/** Every queue entry that plays now. Mirrors `RoomState::playing_tracks`: the head in Queue mode, in
- * Open and Elected mode the first track of the member whose queue holds the stage, and in Multi the
- * first track of each member whose queue holds a seat. */
+/** Every queue entry that plays now, in seat order, as the host's `playing_tracks` picks them. */
 export function playingTracks(v: SpotView): number[] {
-  if (v.mode.kind === "queue") return v.queue.length ? [v.queue[0].id] : [];
-  const owners =
-    v.mode.kind === "multi"
-      ? v.seats.filter((s) => s.key.source === QUEUE_SOURCE).map((s) => s.key.member)
-      : personal(v) && v.stage?.source === QUEUE_SOURCE
-        ? [v.stage.member]
-        : [];
-  return owners.flatMap((owner) => v.queue.find((q) => q.owner === owner)?.id ?? []);
+  return v.seats.flatMap((s) => (s.entry === null ? [] : [s.entry]));
 }
 
 /** Whether my own queue holds a seat or the stage. */
@@ -59,7 +45,7 @@ export function spotlightFreed(prev: SpotView | null, next: SpotView, mine: MyEn
  * the Share sheet. */
 export type Claim = { kind: "share"; source: number; label: string } | { kind: "queue" } | { kind: "sheet" };
 
-export function claimFor(v: SpotView): Claim {
+export function claimFor(v: Pick<SpotView, "me" | "members" | "queue">): Claim {
   const share = v.members.find((m) => m.idx === v.me)?.sources.find((s) => s.id !== QUEUE_SOURCE);
   if (share) return { kind: "share", source: share.id, label: share.label };
   if (v.queue.some((q) => q.owner === v.me)) return { kind: "queue" };
@@ -83,5 +69,5 @@ export function panelNote(v: SpotView): string | null {
   if (v.mode.kind === "multi") return mine ? "Your tracks play when you join the stage." : "Queue songs, then join the stage to play them.";
   if (v.mode.kind === "open") return mine ? "Your tracks play when you take the stage." : "Queue songs, then take the stage to play them.";
   if (v.mode.kind === "elected") return mine ? "Your tracks play when your queue wins the vote." : "Queue songs, and they play when your queue wins the vote.";
-  return mine ? "This mode plays no queue. Your tracks wait for Queue, Open, Elected or Multi mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it.";
+  return mine ? "Your tracks play on your turn." : "Queue songs, and they play on your turn.";
 }

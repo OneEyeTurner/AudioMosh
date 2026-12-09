@@ -19,6 +19,10 @@ use mosh_engine::LooksTable;
 use mosh_engine::TransferError;
 use serde::{Deserialize, Serialize};
 
+pub mod turns;
+
+use turns::{TurnsView, turns_view};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyView {
     pub member: u8,
@@ -348,6 +352,8 @@ pub struct RoomView {
     /// The protocol this member's link to the host speaks, as its ALPN's number: 28 for
     /// `audiomosh/28`. The reaction picker dims what an older host cannot show.
     pub host_speaks: u16,
+    /// `Some` exactly while the room's round robin plays turns (an `audiomosh/27` host).
+    pub turns: Option<TurnsView>,
 }
 
 fn short_id(p: &PeerId) -> String {
@@ -485,6 +491,10 @@ pub fn room_view(
         seats,
         stage_link: None,
         host_speaks: host_speaks.number(),
+        turns: s
+            .turns
+            .as_ref()
+            .map(|t| turns_view(s, t, mosh_engine::turns_clock_ms())),
     }
 }
 
@@ -512,20 +522,15 @@ pub enum RoomMode {
 }
 
 impl RoomMode {
-    pub fn kind(self, turn_ms: Option<u64>) -> Result<ModeKind, String> {
+    /// The mode as an intent's `SetMode`. Round robin has none: the app enters it through
+    /// `setTurns`, with a rule.
+    pub fn kind(self) -> Result<ModeKind, String> {
         Ok(match self {
             RoomMode::Open => ModeKind::Open,
             RoomMode::Elected => ModeKind::Elected,
             RoomMode::Queue => ModeKind::Queue,
             RoomMode::Multi => ModeKind::Multi,
-            RoomMode::RoundRobin => {
-                let ms = turn_ms.ok_or("round robin needs a turn length")?;
-                let range = mosh_core::wire::MIN_TURN_MS..=mosh_core::wire::MAX_TURN_MS;
-                if !range.contains(&ms) {
-                    return Err("turn length must be 10 seconds to 60 minutes".into());
-                }
-                ModeKind::RoundRobin { turn_ms: ms }
-            }
+            RoomMode::RoundRobin => return Err("Round robin starts with a rule.".into()),
         })
     }
 }
@@ -1132,6 +1137,24 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_without_turns_has_none() {
+        let mut s = RoomState::default();
+        join(&mut s, PeerId([9; 32]), "h".into(), PeerAddr::default()).unwrap();
+        assert_eq!(
+            room_view(&s, MemberIdx(0), &LooksTable::new(), Version::NEWEST).turns,
+            None
+        );
+        let v = serde_json::to_value(room_view(
+            &s,
+            MemberIdx(0),
+            &LooksTable::new(),
+            Version::NEWEST,
+        ))
+        .unwrap();
+        assert_eq!(v["turns"], serde_json::Value::Null);
+    }
+
+    #[test]
     fn the_host_is_whoever_the_state_names() {
         let mut s = RoomState::default();
         join(&mut s, PeerId([9; 32]), "h".into(), PeerAddr::default()).unwrap();
@@ -1176,15 +1199,10 @@ mod tests {
     }
 
     #[test]
-    fn a_round_robin_turn_is_checked() {
-        assert!(RoomMode::RoundRobin.kind(None).is_err());
-        assert!(RoomMode::RoundRobin.kind(Some(9_999)).is_err());
-        assert!(RoomMode::RoundRobin.kind(Some(3_600_001)).is_err());
-        assert_eq!(
-            RoomMode::RoundRobin.kind(Some(60_000)),
-            Ok(ModeKind::RoundRobin { turn_ms: 60_000 })
-        );
-        assert_eq!(RoomMode::Queue.kind(None), Ok(ModeKind::Queue));
+    fn round_robin_has_no_mode_intent() {
+        assert!(RoomMode::RoundRobin.kind().is_err());
+        assert_eq!(RoomMode::Queue.kind(), Ok(ModeKind::Queue));
+        assert_eq!(RoomMode::Multi.kind(), Ok(ModeKind::Multi));
     }
 
     #[test]
