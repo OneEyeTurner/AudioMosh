@@ -62,8 +62,10 @@ function ink() {
 // ink under the line where the card's row ends, plus its bottom margin and the card's gap (the
 // stage bar's progress line starts there), and `outside` those of the front canvas that are not
 // inside the cover's box. `edge` is the most opaque pixel of the back canvas's outermost ring: the
-// card is open on the room's ground, so the back fades out before it meets the card's edge. The
-// device pixels are read at full size.
+// card is open on the room's ground, so the back fades out before it meets the card's edge. `text`
+// is the most opaque pixel of the back canvas under any line of the card's text, found from its
+// text nodes: the theme gives text its contrast on the bare ground. The device pixels are read at
+// full size.
 function spill() {
   const card = q("stage-card"), back = q("stage-visual-back"), front = q("stage-visual-front");
   if (!card || !back || !front || !back.width) return null;
@@ -89,12 +91,26 @@ function spill() {
   // canvas to the box plus 2, and a pixel more is for anti-aliasing.
   const pad = 3 * dpr;
   const cover = art ? [(art.left - left) * dpr - pad, (art.top - top) * dpr - pad, (art.right - left) * dpr + pad, (art.bottom - top) * dpr + pad] : null;
+  const w = back.width, h = back.height, d = back.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
   const edge = () => {
-    const w = back.width, h = back.height, d = back.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
     let most = 0;
     for (let x = 0; x < w; x++) most = Math.max(most, d[x * 4 + 3], d[((h - 1) * w + x) * 4 + 3]);
     for (let y = 0; y < h; y++) most = Math.max(most, d[y * w * 4 + 3], d[(y * w + w - 1) * 4 + 3]);
     return most;
   };
-  return { edge: edge(), below: inkIn(back, (limit + 1) * dpr, back.height), outside: inkIn(front, 0, front.height, cover) };
+  const text = () => {
+    const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT), range = document.createRange();
+    let most = 0;
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!n.nodeValue.trim()) continue;
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) {
+        const x0 = Math.max(0, Math.floor((r.left - left) * dpr)), x1 = Math.min(w, Math.ceil((r.right - left) * dpr));
+        const y0 = Math.max(0, Math.floor((r.top - top) * dpr)), y1 = Math.min(h, Math.ceil((r.bottom - top) * dpr));
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) most = Math.max(most, d[(y * w + x) * 4 + 3]);
+      }
+    }
+    return most;
+  };
+  return { edge: edge(), text: text(), below: inkIn(back, (limit + 1) * dpr, back.height), outside: inkIn(front, 0, front.height, cover) };
 }

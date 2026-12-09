@@ -6,8 +6,8 @@
   import type { Visual } from "./visuals.ts";
   import { painterFor } from "./visuals/index.ts";
   import { parseColor, restGray } from "./visuals/color.ts";
-  import { clamp, copyRgb, fadeEdges, geometryOf, makeLive, pushBeat, stepLive, stillLive } from "./visuals/paint.ts";
-  import type { Colors, Live, Painter, Rgb, Scene } from "./visuals/paint.ts";
+  import { clamp, copyRgb, geometryOf, makeLive, paintMask, pushBeat, stepLive, stillLive } from "./visuals/paint.ts";
+  import type { Box, Colors, Live, Painter, Rgb, Scene } from "./visuals/paint.ts";
 
   // `back` lies under the card's text and cover, `front` over them. The frame loop runs only while
   // levels flow or a painter is still settling, and not while the window is hidden, Settings covers
@@ -38,6 +38,8 @@
   let front: HTMLCanvasElement | undefined;
   let bctx: CanvasRenderingContext2D | null = null;
   let fctx: CanvasRenderingContext2D | null = null;
+  /** What each frame erases from `back`: its edges and around the card's text (`paintMask`). */
+  const mask = document.createElement("canvas");
 
   let reduce = $state(root.dataset.motion === "reduce");
   let dark = $state(root.dataset.theme !== "light");
@@ -107,12 +109,16 @@
       return { x: q.left - ox, y: q.top - oy, w: q.width, h: q.height };
     };
     const dpr = window.devicePixelRatio || 1;
-    for (const c of [back!, front!]) {
+    for (const c of [back!, front!, mask]) {
       const pw = Math.round(w * dpr);
       const ph = Math.round(h * dpr);
       if (c.width !== pw) c.width = pw;
       if (c.height !== ph) c.height = ph;
     }
+    const m = mask.getContext("2d")!;
+    m.setTransform(dpr, 0, 0, dpr, 0, 0);
+    m.clearRect(0, 0, w, h);
+    paintMask(m, w, h, textBoxes(card, ox, oy));
     const g = geometryOf({ w, h }, box(row!), cover ? box(cover) : null, {
       scale: thump,
       hasCover,
@@ -120,6 +126,19 @@
       gap: parseFloat(getComputedStyle(card).rowGap) || 0,
     });
     scene = { ...g, colors };
+  }
+
+  /** Each line of text in the card, from its text nodes, in the card's coordinates. */
+  function textBoxes(card: HTMLElement, ox: number, oy: number): Box[] {
+    const boxes: Box[] = [];
+    const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!n.nodeValue?.trim()) continue;
+      range.selectNodeContents(n);
+      for (const q of range.getClientRects()) if (q.width > 0 && q.height > 0) boxes.push({ x: q.left - ox, y: q.top - oy, w: q.width, h: q.height });
+    }
+    return boxes;
   }
 
   function setThump(s: number) {
@@ -176,7 +195,11 @@
     }
     live.sounding = stage === "playing";
     const moving = painter.draw(bctx, fctx, g, live);
-    fadeEdges(bctx, g.w, g.h);
+    bctx.save();
+    bctx.setTransform(1, 0, 0, 1, 0, 0);
+    bctx.globalCompositeOperation = "destination-out";
+    bctx.drawImage(mask, 0, 0);
+    bctx.restore();
     setThump(painter.thump ?? 1);
     lastT = now;
     looping = !reduce && (stageLevels.flowing || moving || settling || now < fadeUntil);
@@ -200,9 +223,16 @@
       wake();
     });
     resized.observe(back!.parentElement!);
+    // The card's text moves the mask: a new title, the time left, a status.
+    const retexted = new MutationObserver(() => {
+      measureStale = true;
+      wake();
+    });
+    retexted.observe(back!.parentElement!, { subtree: true, childList: true, characterData: true });
     const release = stageLevels.read();
     return () => {
       release();
+      retexted.disconnect();
       resized.disconnect();
       changed.disconnect();
       document.removeEventListener("visibilitychange", onVisible);

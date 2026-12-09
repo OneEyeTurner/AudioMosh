@@ -270,27 +270,60 @@ export function beatEnv(L: Live, tau: number): number {
 
 /** How far in from the card's edges the back canvas fades out, in CSS px. */
 export const EDGE_FADE = 32;
+/** How far around each line of text the back canvas is clear, and how far past that it fades back
+ * in, in CSS px. */
+export const TEXT_CLEAR = 3;
+export const TEXT_FADE = 10;
 
-/** Fades the back canvas out toward the card's edges. The card is open on the room's ground, with
- * no border for a glow to end at. Each strip erases, so a corner fades by both of its strips, as
- * two masks laid over each other would. */
-export function fadeEdges(ctx: CanvasRenderingContext2D, w: number, h: number) {
+/** Paints, on a clear canvas the size of the back canvas, what to erase from it after each frame
+ * (`destination-out`): an alpha of 1 erases all. The card is open on the room's ground, with no
+ * border for a glow to end at, so the outer `EDGE_FADE` fades out. Each box of `texts`, and
+ * `TEXT_CLEAR` around it, is erased whole, fading over `TEXT_FADE` more: `theme.ts` gives the
+ * text its contrast against the ground itself, with too little to spare for a visual under it
+ * (muted text keeps 4.5:1 under no more than about a sixth of a mood color). Fades that overlap
+ * add up, as two masks laid over each other would. */
+export function paintMask(ctx: CanvasRenderingContext2D, w: number, h: number, texts: readonly Box[]) {
   const f = Math.min(EDGE_FADE, w / 2, h / 2);
-  ctx.save();
-  ctx.globalCompositeOperation = "destination-out";
-  eraseStrip(ctx, 0, 0, f, 0, 0, 0, f, h);
-  eraseStrip(ctx, w, 0, w - f, 0, w - f, 0, f, h);
-  eraseStrip(ctx, 0, 0, 0, f, 0, 0, w, f);
-  eraseStrip(ctx, 0, h, 0, h - f, 0, h - f, w, f);
-  ctx.restore();
+  ramp(ctx, 0, 0, f, 0, 0, 0, f, h);
+  ramp(ctx, w, 0, w - f, 0, w - f, 0, f, h);
+  ramp(ctx, 0, 0, 0, f, 0, 0, w, f);
+  ramp(ctx, 0, h, 0, h - f, 0, h - f, w, f);
+  for (const t of texts) {
+    const x = t.x - TEXT_CLEAR;
+    const y = t.y - TEXT_CLEAR;
+    const bw = t.w + 2 * TEXT_CLEAR;
+    const bh = t.h + 2 * TEXT_CLEAR;
+    const r = TEXT_FADE;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(x, y, bw, bh);
+    ramp(ctx, x, 0, x - r, 0, x - r, y, r, bh);
+    ramp(ctx, x + bw, 0, x + bw + r, 0, x + bw, y, r, bh);
+    ramp(ctx, 0, y, 0, y - r, x, y - r, bw, r);
+    ramp(ctx, 0, y + bh, 0, y + bh + r, x, y + bh, bw, r);
+    corner(ctx, x, y, -r, -r);
+    corner(ctx, x + bw, y, r, -r);
+    corner(ctx, x, y + bh, -r, r);
+    corner(ctx, x + bw, y + bh, r, r);
+  }
 }
 
-function eraseStrip(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, x: number, y: number, sw: number, sh: number) {
+/** A rectangle that goes from opaque at (x0, y0) to clear at (x1, y1). */
+function ramp(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, x: number, y: number, rw: number, rh: number) {
   const g = ctx.createLinearGradient(x0, y0, x1, y1);
   g.addColorStop(0, "#000");
   g.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = g;
-  ctx.fillRect(x, y, sw, sh);
+  ctx.fillRect(x, y, rw, rh);
+}
+
+/** The quarter circle off a box's corner at (x, y), toward (x + dx, y + dy), fading as the edges do. */
+function corner(ctx: CanvasRenderingContext2D, x: number, y: number, dx: number, dy: number) {
+  const r = Math.abs(dx);
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, "#000");
+  g.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(Math.min(x, x + dx), Math.min(y, y + dy), r, Math.abs(dy));
 }
 
 /** Keeps what a painter draws from crossing `scene.limit`, where the stage bar begins. Every

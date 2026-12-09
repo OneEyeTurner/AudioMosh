@@ -1236,7 +1236,7 @@ run_app_follows_beat() {
   grep -q '^E2E STYLE peaks .* landed=true' "$log"; check "G the peaks caps land on their bars in a rest of the beat" $? "$(grep -o 'rest=.*' <<<"$(grep '^E2E STYLE peaks ' "$log")")"
   # The visuals: each one has ink, changes picture and swells and falls with the music; keeps the
   # row's bottom margin clear (the Aurora lights the whole card) and draws in front of the cover only
-  # inside its box; fades out before the card's edge; and only the two with a Halo bump the cover, which means the engine's beat
+  # inside its box; fades out before the card's edge and draws nothing under its text; and only the two with a Halo bump the cover, which means the engine's beat
   # counter reached the painter.
   for v in "${visuals[@]}"; do
     grep -q "^E2E LOOK $v rendered=true moved=true follows=true " "$log"
@@ -1251,6 +1251,9 @@ run_app_follows_beat() {
     edge=$(grep "^E2E LOOK $v " "$log" | grep -o 'edge=[0-9]*')
     [ -n "$edge" ] && [ "${edge#edge=}" -le 8 ]
     check "G the $v visual fades out before the card's edge" $? "${edge:-no reading}: the most opaque pixel of the back canvas's outermost ring, of 255"
+    text=$(grep "^E2E LOOK $v " "$log" | grep -o 'text=[0-9]*')
+    [ -n "$text" ] && [ "${text#text=}" -le 2 ]
+    check "G the $v visual leaves the card's text on the bare ground" $? "${text:-no reading}: the most opaque pixel of the back canvas under any line of text, of 255"
     case $v in
       halo | haloRibbons)
         grep -q "^E2E LOOK $v .* thump=true " "$log"

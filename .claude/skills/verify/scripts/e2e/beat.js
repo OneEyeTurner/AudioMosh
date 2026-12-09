@@ -216,7 +216,7 @@
       const out = spill();
       const swing = energy.length ? (Math.max(...energy) - Math.min(...energy)) / Math.max(...energy, 1e-6) : 0;
       await report("LOOK " + look + " rendered=" + (q("stage-card").dataset.look === look && !q("stage-eq") && drawn >= 0.01) + " moved=" + (sums.size >= 20) + " follows=" + (swing >= 0.05) +
-        " frames=" + sums.size + " drawn=" + drawn.toFixed(3) + " swing=" + swing.toFixed(2) + " bump=" + bump.toFixed(3) + " thump=" + (bump > 1.005) + " " + cost + " edge=" + (out?.edge ?? "none") + " below=" + (out?.below ?? "none") + " outside=" + (out?.outside ?? "none"));
+        " frames=" + sums.size + " drawn=" + drawn.toFixed(3) + " swing=" + swing.toFixed(2) + " bump=" + bump.toFixed(3) + " thump=" + (bump > 1.005) + " " + cost + " edge=" + (out?.edge ?? "none") + " text=" + (out?.text ?? "none") + " below=" + (out?.below ?? "none") + " outside=" + (out?.outside ?? "none"));
     }
 
     // Reduced motion: the page asks for no levels, and every look holds one still frame. A visual's

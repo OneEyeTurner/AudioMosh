@@ -21,14 +21,18 @@ export interface Recording {
 export function fakeCanvas(): Recording {
   const calls: Call[] = [];
   const props: Record<string, unknown> = {};
-  const gradient = () => ({ addColorStop: (...args: unknown[]) => void calls.push({ op: "addColorStop", args }) });
+  /** A gradient keeps what made it and its stops, so `raster.test-util.ts` can paint it. */
+  const gradient = (kind: string, made: unknown[]) => {
+    const stops: [number, string][] = [];
+    return { kind, made, stops, addColorStop: (...args: unknown[]) => void (stops.push([args[0] as number, args[1] as string]), calls.push({ op: "addColorStop", args })) };
+  };
   const ctx = new Proxy(props, {
     get(_t, key: string) {
       if (key in props) return props[key];
       if (key === "createLinearGradient" || key === "createRadialGradient") {
         return (...args: unknown[]) => {
           calls.push({ op: key, args });
-          return gradient();
+          return gradient(key, args);
         };
       }
       return (...args: unknown[]) => void calls.push({ op: key, args });
