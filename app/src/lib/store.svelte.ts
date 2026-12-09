@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, MemberView, ModeKind, RoomView, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Held, Intent, KeyView, ListenMode, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -9,7 +9,7 @@ import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSo
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
-import { respeed, type PlayMark } from "./effects";
+import { heard, type Heard } from "./progress";
 import {
   EMPTY_BOARD, FRESH_LIMITS, MAX_WORDS, announces, expire, nextExpiry, reactWait, reacted, receive, relive, spoken, typed,
   typedWait, wordsOk, type Board, type Limits, type ReactionName,
@@ -38,6 +38,7 @@ const HANDOFF_EXPLAINED_KEY = "audiomosh.handoffExplained";
 const ZERO_DROPS: Drops = { malformed: 0, unpublished: 0, rateLimited: 0, sendFailed: 0, localFull: 0, intentsRateLimited: 0, bubblesHushed: 0 };
 
 const songsByKey = (songs: SongView[]) => Object.fromEntries(songs.map((s) => [keyOf(s.member, s.source), s]));
+const progressByKey = (all: ProgressView[], now: number) => Object.fromEntries(all.map((p) => [keyOf(p.member, p.source), heard(p, now)]));
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Whether `v` is older than `cur`: snapshots order by (term, epoch). */
 const older = (v: RoomView, cur: RoomView) => v.term < cur.term || (v.term === cur.term && v.epoch < cur.epoch);
@@ -154,11 +155,9 @@ class RoomStore {
   dropInto: ((paths: string[]) => void) | null = null;
   /** Files are being added to the queue. */
   adding = $state(false);
-  /** The queued track on stage and where it is (`mark`, on `performance.now()`), from when this
-   * window saw it start and each speed change since. The room carries no clock, so `mark` is
-   * null for a track already playing when the window first saw the room, and the stage bar then
-   * shows its length only. */
-  stageTrack = $state<{ entry: number; play: number; mark: PlayMark | null } | null>(null);
+  /** How far each share has played, by `keyOf`, in heard time, as the room shows it. Empty in a
+   * room whose host runs AudioMosh 0.4.0, and for a share whose player gives no timeline. */
+  progress = $state<Record<string, Heard>>({});
   /** The pasted link being downloaded, or null. Only this machine fetches it. */
   fetching = $state<FetchProgress | null>(null);
   linkError = $state("");
@@ -287,6 +286,9 @@ class RoomStore {
       playing: (songs) => {
         this.songs = songsByKey(songs);
       },
+      progress: (all) => {
+        this.progress = progressByKey(all, performance.now());
+      },
       fetchProgress: (p) => {
         if (this.fetching) this.fetching = p;
       },
@@ -343,6 +345,7 @@ class RoomStore {
       this.handoff = Object.fromEntries(r.handoff.map((h) => [h.source, { policy: h.policy, held: h.held }]));
       this.showPlaying = Object.fromEntries(r.showPlaying.map((s) => [s.source, s.show]));
       this.songs = songsByKey(r.playing);
+      this.progress = progressByKey(r.progress, performance.now());
       this.#openRoom(r);
       // A link the old page was fetching has no progress or Cancel here, so stop it.
       api.cancelUrl().catch(() => {});
@@ -741,7 +744,7 @@ class RoomStore {
     this.#endSpotlight();
     this.shareSheet = false;
     this.turnSec = this.settings.turnSec;
-    this.stageTrack = null;
+    this.progress = {};
     this.#fetchSeq++;
     this.fetching = null;
     this.linkError = this.linkAdded = "";
@@ -829,7 +832,6 @@ class RoomStore {
 
   #onState(v: RoomView) {
     if (this.phase === "lobby" || (this.view && older(v, this.view))) return;
-    const seen = this.view !== null;
     const prev = this.view;
     this.view = v;
     // Once per empty spell in Open mode; a stage someone took, or another mode, ends the offer.
@@ -838,14 +840,6 @@ class RoomStore {
     // A kicked member's index goes to the next who joins, so forget it once the kick has landed.
     const kicked = this.#ends.kicked;
     if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
-    const entry = v.nowPlaying?.entry ?? null;
-    const play = v.nowPlaying?.play ?? 0;
-    const speed = v.nowPlaying?.effects.speed ?? 100;
-    const now = performance.now();
-    const t = this.stageTrack;
-    if (entry === null) this.stageTrack = null;
-    else if (t?.entry !== entry || t.play !== play) this.stageTrack = { entry, play, mark: seen ? { since: now, at: 0, speed } : null };
-    else if (t.mark && t.mark.speed !== speed) this.stageTrack = { ...t, mark: respeed(t.mark, speed, now) };
     if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
     const has = (k: KeyView) => !!findMember(v, k.member)?.sources.some((s) => s.id === k.source);
     // The engine forgets a volume when its stream is unpublished.
@@ -1194,6 +1188,25 @@ class RoomStore {
   /** What a share plays, if the room shows a song for it. */
   songFor(k: KeyView | null | undefined): SongView | undefined {
     return k ? this.songs[keyOf(k.member, k.source)] : undefined;
+  }
+  /** How far a share has played, if the room shows it. */
+  progressFor(k: KeyView): Heard | undefined {
+    return this.progress[keyOf(k.member, k.source)];
+  }
+  /** Moves my track on stage to `atMs` of heard time. The line jumps there at once; the room's
+   * progress follows. */
+  async seek(k: KeyView, atMs: number) {
+    const id = keyOf(k.member, k.source);
+    const h = this.progress[id];
+    const moved = h && { ...h, atMs, since: performance.now() };
+    if (moved) this.progress[id] = moved;
+    try {
+      await api.seekQueue(atMs);
+    } catch (e) {
+      // The line goes back, unless the room's progress replaced it meanwhile.
+      if (moved && this.progress[id]?.since === moved.since) this.progress[id] = h;
+      this.#fail(e);
+    }
   }
   async setHandoff(id: number, policy: HandoffPolicy) {
     const h = this.handoff[id];

@@ -190,6 +190,8 @@ pub struct CanView {
     pub repeat: bool,
     /// Effects: `setEffects` on the entry on stage.
     pub effects: bool,
+    /// The line moves my own track on stage: `seek_queue`.
+    pub seek: bool,
     pub next: bool,
     pub previous: bool,
     pub play_pause: bool,
@@ -340,6 +342,7 @@ fn now_playing(s: &RoomState, me: MemberIdx) -> Option<NowPlayingView> {
             volume: c.volume,
             repeat: c.repeat,
             effects: c.effects,
+            seek: c.seek,
             next: c.next,
             previous: c.previous,
             play_pause: c.play_pause,
@@ -550,7 +553,7 @@ mod tests {
                 "durationMs": null,
                 "repeat": {"kind": "off"},
                 "effects": {"speed": 100, "pitch": null, "bassDb": 0, "reverb": 0},
-                "can": {"skip": false, "volume": false, "repeat": false, "effects": false, "next": false, "previous": false, "playPause": false},
+                "can": {"skip": false, "volume": false, "repeat": false, "effects": false, "seek": false, "next": false, "previous": false, "playPause": false},
             })
         );
         assert_eq!(
@@ -601,11 +604,14 @@ mod tests {
                 volume: true,
                 repeat: true,
                 effects: true,
+                seek: false,
                 next: false,
                 previous: false,
                 play_pause: false,
             }
         );
+        let mine = room_view(&s, guest).now_playing.unwrap();
+        assert!(mine.can.seek, "the owner moves its own track");
         assert_eq!(room_view(&RoomState::default(), host).now_playing, None);
     }
 

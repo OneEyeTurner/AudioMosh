@@ -18,6 +18,7 @@ use mosh_core::chatter::{Cue, Said, Say, TYPED_EVERY_MS, Words};
 use mosh_core::ids::{SourceId, StreamKey};
 use mosh_core::invite::InvitePolicy;
 use mosh_core::love::{self, Play};
+use mosh_core::progress::Progress;
 use mosh_core::remote::Remote;
 use mosh_core::room::{Intent, Profile, RoomState, SourceInfo, may_enqueue};
 use mosh_engine::fetch::{FetchOptions, MediaUrl, fetch};
@@ -366,6 +367,9 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
 
     let mut state = session.room().state();
     let mut songs = session.room().playing();
+    let mut progress = session.room().progress();
+    // What the progress lines last said, per share.
+    let mut told = mosh_engine::Progresses::new();
     // Format before printing: a borrow held across a blocked stderr write stalls the host's room.
     let (line, mut aliens, mut fans) = {
         let s = state.borrow_and_update();
@@ -479,6 +483,20 @@ async fn run(room: Room, c: Common, says: Vec<Words>) -> Result<()> {
                     eprintln!("{lines}");
                     if c.love { love_new_play(session.room(), &mut loved) }
                 }
+                r = progress.changed() => {
+                    if r.is_err() { break }
+                    let now = progress.borrow_and_update().clone();
+                    let lines = {
+                        let s = state.borrow();
+                        progress_news(&told, &now)
+                            .map(|(k, p)| describe_progress(&s, k, p))
+                            .collect::<Vec<_>>()
+                    };
+                    for line in lines {
+                        eprintln!("{line}");
+                    }
+                    told = now;
+                }
             }
         }
         outcome
@@ -583,6 +601,52 @@ fn describe_songs(shown: &mosh_core::playing::Shown) -> String {
     lines.join("\n")
 }
 
+/// The shares whose progress changed from `told` to `now`, with where each stands now, or `None`
+/// for one that shows none any more.
+fn progress_news<'a>(
+    told: &'a mosh_engine::Progresses,
+    now: &'a mosh_engine::Progresses,
+) -> impl Iterator<Item = (StreamKey, Option<Progress>)> + 'a {
+    let changed = now
+        .iter()
+        .filter(|(k, t)| told.get(k) != Some(t))
+        .map(|(k, t)| (*k, Some(t.now())));
+    let gone = told
+        .keys()
+        .filter(|k| !now.contains_key(k))
+        .map(|k| (*k, None));
+    changed.chain(gone)
+}
+
+/// One share's progress, as `progress ada/1 1:12 of 3:20 playing`. The name is escaped like the
+/// other lines that print one.
+fn describe_progress(s: &RoomState, k: StreamKey, p: Option<Progress>) -> String {
+    let name = s.members.get(&k.member).map_or("?", |m| m.name.as_str());
+    let who = format!("{}/{}", name.escape_debug(), k.source.0);
+    match p {
+        Some(p) => {
+            let state = if p.paused { "paused" } else { "playing" };
+            format!(
+                "progress {who} {} of {} {state}",
+                clock(p.at_ms),
+                clock(p.length_ms)
+            )
+        }
+        None => format!("progress {who} none"),
+    }
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour on.
+fn clock(ms: u32) -> String {
+    let secs = ms / 1000;
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
 async fn stop_signal() {
     #[cfg(unix)]
     {
@@ -683,6 +747,62 @@ mod tests {
         assert_eq!(
             line(&song),
             r#"playing on 1:0: "Night Drive" by "Mosh Test""#
+        );
+    }
+
+    #[test]
+    fn a_progress_line_names_the_share_and_where_it_stands() {
+        let mut s = RoomState::default();
+        mosh_core::room::join(&mut s, PeerId([1; 32]), "ada".into(), Default::default()).unwrap();
+        let k = StreamKey {
+            member: *s.members.keys().next().unwrap(),
+            source: SourceId(1),
+        };
+        // A name the room refuses, as a hostile host could still send one.
+        s.members.get_mut(&k.member).unwrap().name = "ada\x1b[2J".into();
+        let p = |at_ms, length_ms, paused| {
+            Some(Progress {
+                at_ms,
+                length_ms,
+                paused,
+            })
+        };
+        assert_eq!(
+            describe_progress(&s, k, p(72_400, 200_000, false)),
+            "progress ada\\u{1b}[2J/1 1:12 of 3:20 playing"
+        );
+        assert_eq!(
+            describe_progress(&s, k, p(3_725_000, 4_000_000, true)),
+            "progress ada\\u{1b}[2J/1 1:02:05 of 1:06:40 paused"
+        );
+        assert_eq!(
+            describe_progress(&s, k, None),
+            "progress ada\\u{1b}[2J/1 none"
+        );
+    }
+
+    #[test]
+    fn progress_lines_come_only_for_shares_that_changed() {
+        use mosh_engine::{Progresses, Timed};
+        let key = |source| StreamKey {
+            member: MemberIdx(0),
+            source: SourceId(source),
+        };
+        let at = std::time::Instant::now();
+        let timed = |at_ms| Timed {
+            progress: Progress {
+                at_ms,
+                length_ms: 200_000,
+                paused: true,
+            },
+            at,
+        };
+        let told = Progresses::from([(key(1), timed(1_000)), (key(2), timed(2_000))]);
+        let now = Progresses::from([(key(1), timed(1_000)), (key(3), timed(3_000))]);
+        let news: Vec<_> = progress_news(&told, &now).collect();
+        assert_eq!(
+            news,
+            [(key(3), Some(timed(3_000).progress)), (key(2), None)]
         );
     }
 

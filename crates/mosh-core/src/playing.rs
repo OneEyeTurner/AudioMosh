@@ -221,6 +221,11 @@ impl Board {
         self.changed_at.insert(key, now_ms);
     }
 
+    /// True while the board holds a newer song for `key` back.
+    pub fn holds(&self, key: StreamKey) -> bool {
+        self.held.contains_key(&key)
+    }
+
     /// Applies each held update whose wait is over. True when the board changed.
     pub fn tick(&mut self, now_ms: u64) -> bool {
         let due: Vec<StreamKey> = self

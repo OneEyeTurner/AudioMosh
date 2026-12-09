@@ -33,8 +33,8 @@ export interface QueueView { id: number; owner: number; title: string; durationM
   keepKey: string | null }
 /** The controls the stage bar may draw. The engine derives them from the room rules. `next`,
  * `previous` and `playPause` press the keys of a live share's player: set only when it offers
- * them and this member may press them. */
-export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean; next: boolean; previous: boolean; playPause: boolean }
+ * them and this member may press them. `seek` moves the track on stage: only its owner's. */
+export interface StageCan { skip: boolean; volume: boolean; repeat: boolean; effects: boolean; seek: boolean; next: boolean; previous: boolean; playPause: boolean }
 export interface NowPlayingView {
   key: KeyView;
   kind: "live" | "queued";
@@ -83,6 +83,8 @@ export interface HandoffView { source: number; policy: HandoffPolicy; held: Held
 export interface SongView { member: number; source: number; title: string; artist: string; art: string | null; paused: boolean }
 /** "Show what's playing" on one of this member's shares. */
 export interface ShowView { source: number; show: boolean }
+/** How far one share has played as the event left Rust, in heard time: at its speed. */
+export interface ProgressView { member: number; source: number; atMs: number; lengthMs: number; paused: boolean }
 
 export interface AppInfo {
   defaultName: string;
@@ -101,6 +103,7 @@ export interface Resumed extends Joined {
   handoff: HandoffView[];
   playing: SongView[];
   showPlaying: ShowView[];
+  progress: ProgressView[];
 }
 
 export interface AppPick { name: string; binary: string | null }
@@ -214,6 +217,8 @@ export const share = (spec: ShareSpec, label: string, handoff: HandoffPolicy | n
   call<number>("share", { spec, label, handoff, showPlaying });
 /** Turns "Show what's playing" on or off for a live share. Off clears the song at once. */
 export const setShowPlaying = (source: number, show: boolean) => call<void>("set_show_playing", { source, show });
+/** Moves my track on stage to `atMs` of heard time. Everyone hears it from there. */
+export const seekQueue = (atMs: number) => call<void>("seek_queue", { atMs });
 export const setHandoff = (source: number, policy: HandoffPolicy) => call<void>("set_handoff", { source, policy });
 /** The page shows the stage bars, or stops. Levels come as `stage://levels` only while it does. */
 export const setStageLevels = (on: boolean) => call<void>("set_stage_levels", { on });
@@ -299,6 +304,8 @@ export interface RoomEvents {
   handoff(e: HandoffEvent): void;
   /** Every song the room shows, each time one changes. */
   playing(songs: SongView[]): void;
+  /** How far every share has played, each time one changes. */
+  progress(all: ProgressView[]): void;
   fetchProgress(p: FetchProgress): void;
   link(e: LinkEvent): void;
   gate(g: GateUi): void;
@@ -321,6 +328,7 @@ export async function subscribe(h: RoomEvents): Promise<() => void> {
     listen<ShareStoppedEvent>("share://stopped", (e) => h.shareStopped(e.payload)),
     listen<HandoffEvent>("share://handoff", (e) => h.handoff(e.payload)),
     listen<SongView[]>("room://playing", (e) => h.playing(e.payload)),
+    listen<ProgressView[]>("room://progress", (e) => h.progress(e.payload)),
     listen<FetchProgress>("queue://fetch", (e) => h.fetchProgress(e.payload)),
     listen<LinkEvent>("invite://link", (e) => h.link(e.payload)),
     listen<GateUi>("invites://gate", (e) => h.gate(e.payload)),
