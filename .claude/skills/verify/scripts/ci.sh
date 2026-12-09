@@ -50,25 +50,30 @@ display() {
   for _ in $(seq 50); do [ -S "/tmp/.X11-unix/X${DISP#:}" ] && break; sleep 0.2; done
 }
 
-# lit <mkv>: the input options "-ss A -to B" that leave out the black frames a recording starts with
-# before the window paints and ends with after it closes, as blackdetect finds them: at least 0.1 s
-# where 98% of the pixels are within 1% of black. Prints nothing when there are none, or when less
-# than a second would be left, so a dark recording keeps every frame.
+# lit <mkv>: the input options "-ss A -to B" that leave out the frames of one solid colour a
+# recording starts with before the window paints and ends with after it closes: black, or the
+# webview's blank page before it draws (#F7F5F4, then #0B0C13). A frame is solid when its luma
+# spans at most 2 levels (signalstats YMAX - YMIN). The cut keeps the first frame that is not solid
+# through the last one, whole. Prints nothing when no frame at either end is solid, when every frame
+# is, or when less than a second would be left, so a dark recording keeps every frame.
 lit() {
-  local src=$1 dur from=0 to s e
-  dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$src") && [ -n "$dur" ] || return 0
-  to=$dur
-  while read -r s e; do
-    awk -v s="$s" 'BEGIN { exit !(s < 0.05) }' && from=$e
-    awk -v e="$e" -v d="$dur" 'BEGIN { exit !(e > d - 0.05) }' && to=$s
-  done < <(ffmpeg -nostdin -i "$src" -vf blackdetect=d=0.1:pix_th=0.01 -an -f null - 2>&1 |
-    sed -n 's/.*black_start:\([0-9.]*\) black_end:\([0-9.]*\).*/\1 \2/p')
-  awk -v f="$from" -v t="$to" -v d="$dur" 'BEGIN { exit !(t - f >= 1 && (f > 0 || t < d)) }' &&
-    echo "-ss $from -to $to"
+  ffmpeg -nostdin -i "$1" -vf "signalstats,metadata=mode=print:file=-" -an -f null - 2>/dev/null |
+    awk '
+      /^frame:/ { n++; for (i = 1; i <= NF; i++) if ($i ~ /^pts_time:/) t[n] = substr($i, 10) }
+      /signalstats\.YMIN=/ { lo[n] = substr($0, index($0, "=") + 1) }
+      /signalstats\.YMAX=/ { hi[n] = substr($0, index($0, "=") + 1) }
+      END {
+        if (n < 2) exit
+        step = (t[n] - t[1]) / (n - 1)
+        for (i = 1; i <= n; i++) if (hi[i] - lo[i] > 2) { if (!first) first = i; last = i }
+        if (!first || (first == 1 && last == n)) exit
+        from = t[first]; to = t[last] + step
+        if (to - from >= 1) printf "-ss %s -to %.3f\n", from, to
+      }'
 }
 
 # gif <mkv> <out> [fps...]: two-pass palette GIF in real time at the recording's full size, at each
-# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the black frames at either
+# frame rate in turn (default 8 6 4 3 2) until it fits GIF_MAX, without the solid frames at either
 # end (lit). It never shrinks the picture, so proof-scan.sh reads text at the size its canary
 # proves. On failure it leaves no GIF behind.
 gif() {
