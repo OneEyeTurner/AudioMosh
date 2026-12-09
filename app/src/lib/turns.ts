@@ -161,7 +161,21 @@ export function pips(t: TurnsView): ("on" | "cur" | "off")[] {
   return Array.from({ length: of }, (_, i) => (i < done ? "on" : i === done ? "cur" : "off"));
 }
 
-export const IDLE_LINE = "The stage is empty. The first member in the sequence to share or queue starts a turn.";
+export const IDLE_CARD = "The first member in the sequence to share or queue starts a turn.";
+export const IDLE_LINE = `The stage is empty. ${IDLE_CARD}`;
+/** The stage card's state while the player on turn holds its song paused. */
+export const PAUSED_TURN = "Paused · passes at 0:30";
+
+/** How the turn counts what plays, under the stage card: a share that shows no song counts one
+ * every 4 minutes with song slots, and a song longer than the long-song limit is cut there, with
+ * song slots or with time slots that let the song finish. `lengthMs` is the song's length, if known. */
+export function countNote(t: TurnsView, live: boolean, hasSong: boolean, lengthMs: number | null): string | null {
+  const songSlots = t.rule.slot.kind === "song";
+  if (live && !hasSong) return songSlots ? "No song shown: counts a song every 4 min" : null;
+  const limited = songSlots || (t.rule.slot.kind === "time" && !t.rule.slot.cut);
+  if (limited && lengthMs !== null && lengthMs > t.rule.longSongMs) return `Cut at ${Math.round(t.rule.longSongMs / 60_000)} min (long-song limit)`;
+  return null;
+}
 export const PENDING_LINE = "The saved sequence plays from the next round.";
 
 export function statusSentence(t: TurnsView, who: string | null, next: string | null, left: number): string {

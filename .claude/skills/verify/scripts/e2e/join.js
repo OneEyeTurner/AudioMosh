@@ -18,6 +18,12 @@
     await report("JOINED");
     const locked = !!q("mode-label") && !q("mode-chip") && !["open", "elected", "roundRobin", "queue"].some((k) => q("mode-" + k));
     await report("MODE locked=" + locked + " why=" + q("mode-why")?.textContent.trim());
+    // A guest's mode chip opens the room's rule.
+    await click("mode-label");
+    await wait("mode-rule");
+    await report("RULE expanded=" + q("mode-label").getAttribute("aria-expanded") + " rule=" + q("mode-rule").textContent.trim() + " who=" + document.getElementById("mode-pop")?.querySelector(".who")?.textContent.trim());
+    await holdForShot("b-rule");
+    await click("mode-label");
     await invoke("room_intent", { intent: { kind: "setMode", mode: "elected" } });
     const toasts = () => [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.textContent.trim());
     for (let i = 0; i < 50 && !toasts().some((t) => t.includes("host")); i++) await sleep(100);

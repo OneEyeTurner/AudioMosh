@@ -186,7 +186,7 @@ pub struct Common {
     #[arg(long, value_name = "NAME", value_parser = parse_mark)]
     pub mark: Option<StageMark>,
     /// Tell the room this member works in a menu once joined, as the app does while one is
-    /// open: other, settings, library, share, invite, sequencer or temperament.
+    /// open: other, settings, library, share, invite, sequencer, temperament or favorites.
     #[arg(long, value_name = "NAME", value_parser = parse_menu)]
     pub menu: Option<Menu>,
     /// How this member's laser looks to the room, as the bytes of its type and impact in the

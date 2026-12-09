@@ -243,7 +243,10 @@ pub fn of_intent(
             _ => Some(tap(Target::Mode)),
         },
         Intent::PassTurn => Some(tap(Target::Turns { pass: true })),
-        Intent::TakeStage(_) | Intent::LeaveStage(_) => Some(tap(Target::Stage)),
+        Intent::TakeStage(k) | Intent::LeaveStage(k) => Some(tap(match after.mode {
+            Mode::Multi => Target::Seat(*k),
+            _ => Target::Stage,
+        })),
         Intent::SetSeatLevel { key, .. } => Some(drag(Target::Seat(*key))),
         Intent::Vote(Some(k)) => Some(tap(Target::Source(*k))),
         Intent::Vote(None) => before
@@ -592,12 +595,27 @@ mod tests {
     }
 
     #[test]
-    fn a_seat_level_hits_its_seat_and_leaving_a_seat_hits_the_stage() {
+    fn a_seat_taken_swapped_set_or_left_hits_that_seat() {
         use Feel::{Drag, Tap};
         let mut s = room();
         assert_eq!(
             shot(&mut s, 0, Intent::SetMode(ModeKind::Multi)),
             Some((Target::Mode, Tap))
+        );
+        assert_eq!(
+            s.stage[0].key,
+            key(1, 0),
+            "bo's share kept the stage as the first seat"
+        );
+        assert_eq!(
+            shot(&mut s, 1, Intent::LeaveStage(key(1, 0))),
+            Some((Target::Seat(key(1, 0)), Tap)),
+            "bo leaves: the shot hits where the seat was"
+        );
+        assert_eq!(
+            shot(&mut s, 1, Intent::TakeStage(key(1, 0))),
+            Some((Target::Seat(key(1, 0)), Tap)),
+            "bo joins again"
         );
         let level = Intent::SetSeatLevel {
             key: key(1, 0),
@@ -607,9 +625,16 @@ mod tests {
             shot(&mut s, 0, level),
             Some((Target::Seat(key(1, 0)), Drag))
         );
+        apply(&mut s, m(1), Intent::Publish(SourceId(1), info()), 0).unwrap();
         assert_eq!(
-            shot(&mut s, 1, Intent::LeaveStage(key(1, 0))),
-            Some((Target::Stage, Tap))
+            shot(&mut s, 1, Intent::TakeStage(key(1, 1))),
+            Some((Target::Seat(key(1, 1)), Tap)),
+            "a swap hits the seat with what is on it now"
+        );
+        assert_eq!(
+            shot(&mut s, 0, Intent::LeaveStage(key(1, 1))),
+            Some((Target::Seat(key(1, 1)), Tap)),
+            "the host takes bo off"
         );
     }
 

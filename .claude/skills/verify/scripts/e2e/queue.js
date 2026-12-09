@@ -434,6 +434,75 @@
     await wait("library-empty");
     await report("LIB_REMOVED left=" + (await invoke("library_list")).entries.length + " summary=" + q("library-summary").textContent.trim());
     await click("library-close");
+    {
+      // bo is a `mosh join` that verify.sh starts after SEAT_ARM. It types each `BO` line's command on bo's stdin.
+      await clickIn("mode-chip", "mode-multi");
+      await report("SEAT_ARM");
+      const tiles = () => [...document.querySelectorAll("[data-seat]")];
+      const marks = () => [...(q("lasers")?.querySelectorAll(".mark") ?? [])];
+      const scorch = async (before) => {
+        for (let i = 0; i < 100; i++) {
+          const m = marks().find((x) => !before.includes(x));
+          const at = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(m?.getAttribute("transform") ?? "");
+          if (at) return { x: Number(at[1]), y: Number(at[2]) };
+          await sleep(50);
+        }
+        return null;
+      };
+      const inside = (p, r) => !!p && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+      const heard = async (words) => {
+        for (let i = 0; i < 100 && !q("laser-said")?.textContent.includes(words); i++) await sleep(50);
+        return JSON.stringify(q("laser-said")?.textContent.trim() ?? "");
+      };
+      const shotShown = async () => { for (let i = 0; i < 60 && !q("lasers")?.querySelector(".shot"); i++) await sleep(50); return !!q("lasers")?.querySelector(".shot"); };
+      for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
+      const boIdx = (await invoke("current_room")).room.members.find((m) => m.name === "bo")?.idx;
+      const seatAim = tiles()[0]?.dataset.aim;
+      await heard("bo shared");
+      for (let i = 0; i < 40 && q("lasers")?.querySelector(".shot"); i++) await sleep(50);
+      let box = tiles()[0].getBoundingClientRect();
+      let before = marks();
+      await report("BO leave-stage aim=" + seatAim);
+      const leftAt = await scorch(before);
+      await report("SEAT_LEFT seats=" + tiles().length + " landed=" + inside(leftAt, box) + " said=" + (await heard("left the stage")));
+      await sleep(4000);
+      before = marks();
+      await report("BO join-stage");
+      for (let i = 0; i < 100 && tiles().length < 1; i++) await sleep(50);
+      const shown = await shotShown();
+      await report("SEAT_SHOWN shot=" + shown);
+      box = tiles()[0].getBoundingClientRect();
+      const takenAt = await scorch(before);
+      await report("SEAT_TAKEN aim=" + tiles()[0]?.dataset.aim + " landed=" + inside(takenAt, box) + " said=" + (await heard("on stage")));
+      await report("BO seat-level " + boIdx + " 0 40");
+      await report("SEAT_LEVEL said=" + (await heard("their seat to 40%")));
+      await sleep(3000);
+      await click("settings-button");
+      await click("settings-tab-library");
+      await click("favorites-open");
+      await wait("favorites");
+      await sleep(1500);
+      await report("FAVORITES mine=" + !!q("favorites")?.querySelector('[data-testid="my-menu-alien"]') +
+        " spot=" + (document.querySelector('[data-opens~="favorites"]')?.dataset.testid ?? "none"));
+      await sleep(2500);
+      await click("favorites-close");
+      await sleep(1000);
+      await openIn("crew-button", "member-" + boIdx);
+      await click("host-menu-" + boIdx);
+      await click("make-host-" + boIdx);
+      await wait("transfer-go-" + boIdx);
+      before = marks();
+      await report("HOST_ARM");
+      await sleep(800);
+      await click("transfer-go-" + boIdx);
+      await report("HOST_SHOWN shot=" + (await shotShown()));
+      const hostAt = await scorch(before);
+      let host = null;
+      for (let i = 0; i < 100 && host !== boIdx; i++) { host = (await invoke("current_room")).room.host; await sleep(100); }
+      const rowAfterMove = q("member-" + boIdx).getBoundingClientRect();
+      await report("HANDED host=" + (host === boIdx ? "bo" : host) + " landed=" + inside(hostAt, rowAfterMove) + " at=" + (hostAt ? Math.round(hostAt.x) + "," + Math.round(hostAt.y) : "none"));
+      await sleep(2500);
+    }
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();
