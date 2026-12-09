@@ -476,7 +476,7 @@ fn host_name(s: &RoomState) -> String {
         .unwrap_or_default()
 }
 
-fn host_key(s: &RoomState) -> Option<PeerId> {
+pub(crate) fn host_key(s: &RoomState) -> Option<PeerId> {
     s.members.get(&s.host).map(|m| m.peer)
 }
 

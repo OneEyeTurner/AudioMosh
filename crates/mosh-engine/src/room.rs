@@ -30,7 +30,7 @@ use mosh_core::wire::{AudioHeader, GuestMsg, MAX_SUBSCRIPTIONS, encode_datagram}
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion};
+use crate::guest::{Connected, GuestEnd, HostClosed, OtherVersion, host_key};
 use crate::host::{
     AWAY_GRACE, Actor, Clock, Exit, GateView, Greeted, HostCmd, LOCAL_SESSION, wall_clock,
 };
@@ -1576,10 +1576,8 @@ impl Driver {
         let changed = RoomEvent::HostChanged { from, how };
         match searcher.run(stop).await {
             Found::Joined(c) => {
-                let host_key = |s: &RoomState| s.members.get(&s.host).map(|m| m.peer);
-                let same = how == Handover::Lost
-                    && host_key(&trusted) == host_key(&c.state)
-                    && trusted.term == c.state.term;
+                // A host that took the room back after a failed transfer has a higher term.
+                let same = how == Handover::Lost && host_key(&trusted) == host_key(&c.state);
                 self.shared.me.store(c.me.0, Relaxed);
                 // The old room's songs go before the new state names its shares.
                 self.clear_boards();

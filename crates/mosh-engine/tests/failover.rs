@@ -464,3 +464,38 @@ async fn a_guest_that_drops_out_comes_back_to_its_place() {
     assert_eq!(b.state().borrow().host, h.me());
     hears(&b, &a, SourceId(1)).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_away_during_a_failed_transfer_comes_back_reconnected() {
+    let (h, ticket) = host().await;
+    let a = Peer::join(&ticket, "ann").await;
+    let deaf = RawGuest::join(&ticket, "deaf").await;
+    let (hi, ai) = (h.me(), a.me());
+    wait_state(&a, |s| s.members.len() == 3).await;
+    let frozen = a.freeze();
+    wait_within(&h, FAIL_OVER, |s| {
+        s.members.get(&ai).is_some_and(|m| m.is_away())
+    })
+    .await;
+    assert!(
+        h.transfer(deaf.me).await.is_err(),
+        "deaf never reads the state"
+    );
+    frozen.thaw();
+    let seen = events_until(&a, LONG, |e| {
+        matches!(e, RoomEvent::Reconnected | RoomEvent::HostChanged { .. })
+    })
+    .await;
+    let s = a.state().borrow().clone();
+    assert_eq!(
+        (s.host, s.term, a.me()),
+        (hi, 2, ai),
+        "the host took the room back"
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&RoomEvent::Reconnected),
+        "ann saw {seen:?}"
+    );
+    drop(deaf);
+}
