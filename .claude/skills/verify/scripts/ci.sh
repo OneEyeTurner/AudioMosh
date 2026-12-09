@@ -280,6 +280,25 @@ add() { [ -s "$P/$1" ] && files=$(jq -c --arg f "$1" --arg c "$2" '. + [[$f, $c]
 # num <key>: a number from tone.py's line, such as freq=523.00.
 num() { sed -nE "s/.*(^| )$1=([0-9.]+).*/\2/p" <<<"$tone"; }
 
+. "$HERE/journeys.sh"
+# folders: adds each folder journey (journeys/README.md) to JOURNEYS, SHOTS and CLIPS, in the formats above.
+folders() {
+  local name what hz wav kind a b c
+  while IFS= read -r name; do
+    what= hz=0 wav=-
+    while IFS=$'\t' read -r kind a b c; do
+      case $kind in
+        what) what=$a ;;
+        tone) hz=$a wav=$b ;;
+        shot) SHOTS+=("$name $a $b") ;;
+        clip) CLIPS+=("$name $a $b $c") ;;
+      esac
+    done < <(gallery_lines "$name" 2>/dev/null)
+    [ -z "$what" ] || JOURNEYS+=("$name $hz $wav - $what")
+  done < <(journey_names 2>/dev/null)
+}
+folders
+
 gallery() {
   rm -r -f -- "$P"; mkdir -p "$P"
   local line id hz wav room what j f pass files tone sid shot cap fps
@@ -332,6 +351,10 @@ gallery() {
     # A journey passes when it ran and none of its checks failed.
     pass=false
     grep -q "^--- $id:" "$OUT/report.txt" && ! grep -qE "^FAIL ($id |screenshot $j-)" "$OUT/report.txt" && pass=true
+    if in_folder "$id"; then
+      pass=false
+      grep -qx "$id"$'\t'0 "$OUT/journeys.tsv" 2>/dev/null && pass=true
+    fi
     jq -nc --arg id "$id" --arg what "$what" --argjson pass "$pass" --argjson hz "$hz" \
       --arg freq "$(num freq)" --arg rms "$(num min_rms_1s)" --arg purity "$(num purity)" --argjson files "$files" \
       '{id: $id, what: $what, pass: $pass, hz: $hz,
