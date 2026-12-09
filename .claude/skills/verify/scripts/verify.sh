@@ -571,13 +571,13 @@ PY
   grep -q '^E2E SHARE_STOPPED live=false stage=none note=Queue mode: queue a song or share some audio to start the stage.$' "$log"
   check "C with nothing shared, the empty stage says what starts it" $? "$(grep '^E2E SHARE_STOPPED' "$log")"
   grep -q '^E2E YT_OFFER notice=true commands=true open=false$' "$log"
-  check "C the queue panel offers Enable YouTube links, the notice and closed install commands" $? "$(grep '^E2E YT_OFFER ' "$log")"
+  check "C the queue bar offers Enable YouTube links, the notice and closed install commands, while its link box is in use" $? "$(grep '^E2E YT_OFFER ' "$log")"
   grep -q '^E2E YT_ON offer=false ytdlp=true versions=2026.12.06,2.9.8 focus=queue-link-input$' "$log"
   check "C one click installs yt-dlp and Deno, and focus goes to the paste box" $? "$(grep '^E2E YT_ON' "$log")"
   grep -q '^E2E YT_SETTINGS ytdlp=2026.12.06 deno=2.9.8$' "$log"; check "C Settings shows the installed versions" $? "$(grep '^E2E YT_SETTINGS' "$log")"
   grep -q '^E2E YT_UPDATE yt-dlp 2026.12.06 and Deno 2.9.8 are the latest.$' "$log"; check "C Update now finds both current" $? "$(grep '^E2E YT_UPDATE' "$log")"
   grep -q '^E2E YT_REMOVED installed=false left=null$' "$log"; check "C Remove deletes AudioMosh's copies" $? "$(grep '^E2E YT_REMOVED' "$log")"
-  grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
+  grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue bar offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   grep -q '^E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep$' "$log"; check "C Library's Change in Settings link opens Settings on Library, at Save every download" $? "$(grep '^E2E LIB_KEEP_OPEN' "$log")"
   grep -q '^E2E KEEP_PRESSED first=keep state=kept pressed=true disabled=true$' "$log"
@@ -911,6 +911,54 @@ run_personal_queue() {
     sox "$OUT/h-join.wav" -n remix 1 rate 4k spectrogram -x 900 -y 257 \
       -t "H: what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz" -o "$OUT/h-heard.png"
   fi
+}
+
+# Run L: Elected mode. A queue that wins the vote plays, then the stage falls to the next most voted.
+run_elected_queue() {
+  say "--- L: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted"
+  local log=$OUT/l-app.log; : >"$log"
+  python3 -I "$HERE/stages.py" fixture "$OUT"; check "L two test tracks, 440 and 660 Hz" $?
+  local js; js=$(cat "$E2E/lib.js" "$E2E/elected.js")
+  printf '%s' "$js" >"$OUT/l-script.js"
+  rec_start l
+  launch_app "wav:$OUT/l-app.wav" "$OUT/l-script.js" "$SECRET/l-app.key" "$OUT/l-app.fifo" "$OUT/l-app.err"
+  local app=$LAUNCHED
+  wait_for 60 has_file "$SECRET/l.ticket"; check "L app hosted (ticket issued)" $?
+  [ -s "$SECRET/l.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  # The guest joins first, so it is member 1, and bo second, member 2.
+  launch_mosh "wav:$OUT/l-join.wav" "$SECRET/l.ticket" /dev/null "$OUT/l-join.err" \
+    join - --name guest --identity "$SECRET/l-guest.key" --listen stage --relays disabled --duration 30 \
+    --publish tone:392 --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --vote queue
+  local peer=$LAUNCHED
+  wait_for 30 grep -q '^joined as member 1' "$OUT/l-join.err"
+  launch_mosh none "$SECRET/l.ticket" /dev/null "$OUT/l-bo.err" \
+    join - --name bo --identity "$SECRET/l-bo.key" --listen stage --relays disabled --duration 30 \
+    --publish tone:330 --vote 0:0
+  local bo=$LAUNCHED
+  wait_for 60 has_line "$log" TIE && shot l-tie
+  wait_for 60 has_line "$log" WON && shot l-won
+  wait_for 60 has_line "$log" FELL && shot l-fell
+  wait "$app"; local rc=$?
+  rec_stop
+  wait "$peer"; local prc=$?
+  wait "$bo"; local brc=$?
+  sleep 0.5
+  check "L app exit 0" "$rc" "exit $rc"
+  check "L mosh join guest exit 0" "$prc" "exit $prc"
+  check "L mosh join bo exit 0" "$brc" "exit $brc"
+  grep -q '^E2E ELECTED mode=elected stage=0:0 rule=elected$' "$log"
+  check "L the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
+  grep -q "^E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=4$" "$log"
+  check "L one vote each for the guest's queue and ada's share: the share on stage keeps it, and four rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
+  grep -q '^E2E WON stage=1:255 state=playing queue=2 pressed=true tally=2 votes$' "$log"
+  check "L the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
+  grep -q '^E2E FELL stage=0:0 myvote=1:255 queued=0 row=false share=1 vote$' "$log"
+  check "L the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed" $? "$(grep '^E2E FELL' "$log")"
+  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/l-timeline.json"
+  local r
+  r=$(python3 -I "$HERE/stages.py" elected "$OUT/l-timeline.json" "$OUT/l-join.wav" "$OUT/l-stages.png" 2>&1)
+  grep -q '^ok=1$' <<<"$r"
+  check "L the stage went ada, the guest's queue, ada, and the guest heard both tracks in full, then ada" $? "$(head -n1 <<<"$r")"
 }
 
 # Run F: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
@@ -1301,7 +1349,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1316,6 +1364,7 @@ strip "$SECRET/i.ticket" "$OUT/i-app.log" <"$OUT/i-app.fifo" & PIDS+=($!)
 strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
+strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
@@ -1325,6 +1374,7 @@ run_app_volume
 run_cli_presses_next
 run_app_follows_beat
 run_personal_queue
+run_elected_queue
 run_app_chatters
 run_app_offers_keys
 run_app_closes_reminder

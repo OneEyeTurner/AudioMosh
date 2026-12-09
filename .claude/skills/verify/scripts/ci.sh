@@ -71,8 +71,8 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H and K run the app and are recorded, but their moments are their SHOTS, so they have
-# no room screenshot (-) either.
+# GIF in CLIPS. H, K and L run the app and are recorded, but their moments are their SHOTS, so they
+# have no room screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -85,6 +85,7 @@ JOURNEYS=(
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
+  "L 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -115,7 +116,7 @@ SHOTS=(
   "C c-effects-queue queued entry with Slowed + reverb and its effects panel"
   "C c-fallback Queue mode with the queue empty: a live share holds the stage, and the card says until when"
   "C c-queue-back a queued song takes the stage back from the share"
-  "C c-youtube queue panel offering Enable YouTube links, before any download"
+  "C c-youtube the queue bar offering Enable YouTube links while its link box is in use, before any download"
   "C c-youtube-on YouTube links on, installed from a local stand-in for the GitHub releases"
   "C c-youtube-settings Settings, Library: YouTube links, showing the installed yt-dlp and Deno"
   "C c-keep the queue after Keep on a pasted link's row: the bookmark is filled, the song is in the library"
@@ -155,6 +156,10 @@ SHOTS=(
   "K k-reminder a room on macOS: the Discord reminder under the header, with its close button"
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
+  "L l-tie Elected: Ready to play's rows line up, the guest's share and queue, bo's share and the app's; one vote each for the guest's queue and the app's share, which keeps the stage"
+  "L l-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
+  "L l-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
+  "L l-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.
