@@ -87,7 +87,7 @@ JOURNEYS=(
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
   "M 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
-  "N 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
+  "S 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -164,11 +164,11 @@ SHOTS=(
   "M m-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
   "M m-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
   "M m-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
-  "N n-sequence the sequencer before Save: ada's block moved with the keyboard and bo's raised, the letters A A BBB C and 6 of 64 slots, Custom"
-  "N n-ready after Save: the chip reads the saved sequence, the status line says it plays from the next round, and round 1 plays on in order"
-  "N n-marks round 2: a song that ended, Skip on one and Pass on another, in the round bar, with each member's Turn on its row"
-  "N n-join dee joined mid-round: a block at the end of the round, and a Turn mark on its row"
-  "N n-leave dee left before its block: its slot is grey with the eject mark, its row is gone, and cy's turn plays on"
+  "S s-sequence the sequencer before Save: ada's block moved with the keyboard and bo's raised, the letters A A BBB C and 6 of 64 slots, Custom"
+  "S s-ready after Save: the chip reads the saved sequence, the status line says it plays from the next round, and round 1 plays on in order"
+  "S s-marks round 2: a song that ended, Skip on one and Pass on another, in the round bar, with each member's Turn on its row"
+  "S s-join dee joined mid-round: a block at the end of the round, and a Turn mark on its row"
+  "S s-leave dee left before its block: its slot is grey with the eject mark, its row is gone, and cy's turn plays on"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.

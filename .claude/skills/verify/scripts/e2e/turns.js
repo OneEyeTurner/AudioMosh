@@ -101,7 +101,7 @@
     await report("SEQ_BOX body=" + Math.round(win.height) + " dialog=" + Math.round(box(q("sequencer")).height) + " row=" + (row.top >= win.top && row.bottom <= win.bottom) + " window=" + innerHeight);
     await report("SEQ_BUILT added=" + added + " moved=" + moved + " letters=" + letters() + " kind=" + norm(q("seq-kind").textContent) + " count=" + slotCount() + " save=" + !q("seq-save").disabled);
     await report("SEQ_HEARD " + heard.join(" | "));
-    await holdForShot("n-sequence");
+    await holdForShot("s-sequence");
     const roundBefore = roundOf();
     await click("seq-save");
     await until(() => !q("sequencer"), 5000, "the sequencer to close");
@@ -110,7 +110,7 @@
     await sleep(300);
     await report("SAVED round=" + roundOf() + " chip=" + chip() + " note=" + norm(q("rr-status")?.querySelector(".note")?.textContent) +
       " status=" + status() + " slots=" + bar() + " focus=" + document.activeElement?.id + " stage=" + (await stageOf()) + " before=" + roundBefore);
-    await holdForShot("n-ready", 1500);
+    await holdForShot("s-ready", 1500);
 
     await until(() => roundOf() === "2", 60000, "round 2");
     toReady();
@@ -128,14 +128,14 @@
     toReady();
     await sleep(300);
     await report("PASSED slots=" + bar() + " status=" + status() + " turns=" + turnsOf() + " notes=" + [0, 1, 2].map((m) => norm(q(`note-${m}-255`)?.textContent) || "-").join("|"));
-    await holdForShot("n-marks");
+    await holdForShot("s-marks");
 
     await until(async () => { const r = await room(); return r.members.length === 4 && r.queue.some((e) => e.owner === 3); }, 30000, "dee with a queue");
     await until(() => barSlots().length === 7 && q("turns-3-255"), 10000, "dee's block");
     toReady();
     await sleep(300);
     await report("JOINED slots=" + bar() + " turns=" + turnsOf() + " summary=" + q("round-bar").getAttribute("aria-label") + " stage=" + (await stageOf()));
-    await holdForShot("n-join");
+    await holdForShot("s-join");
 
     await until(async () => (await room()).members.length === 3, 30000, "dee to leave");
     await until(() => barSlots()[6] === "gone:left", 10000, "dee's slot to take the eject mark");
@@ -143,7 +143,7 @@
     await sleep(300);
     const cyOn = barSlots()[5];
     await report("LEFT slots=" + bar() + " turns=" + turnsOf() + " cy=" + cyOn + " stage=" + (await stageOf()) + " round=" + roundOf());
-    await holdForShot("n-leave");
+    await holdForShot("s-leave");
     watch.abort();
     await sampler;
     await report("STAGES " + JSON.stringify(stages));
