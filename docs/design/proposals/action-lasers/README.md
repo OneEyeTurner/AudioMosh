@@ -2,19 +2,19 @@
 
 When a member's click changes the room, their alien shoots a laser at the thing that changed, on every screen, and the spot is left with a scorch mark that fades in 1.6 s. A click that changes nothing shared fires nothing. While a member works in a menu that covers the room, such as Settings or the Library, their alien hovers at the menu's edge and scans it.
 
-This folder is the design step. Nothing in the app changes yet.
+Status: signed off. On 2026-12-09 the owner answered the four questions (see Decisions), then signed off on the rest: "I sign off on all the alien shoot lazer changes it makes, just finish the work and get it in with what it thinks is cool." The prototype below shows the first round; the Decisions section says where the build differs from it.
 
 - `index.html` is the prototype. Open it in a browser. It is one hand-written file and makes no requests.
 - `shots.cjs` retakes every image in `media/` on Playwright's fake clock and writes `media/numbers.json`. Run `node shots.cjs` from this folder.
 
-The saucers and aliens in the prototype are copied from #153's review page. The build draws each laser from where #153 puts the shooter's saucer on that screen.
+The saucers and aliens in the prototype are copied from #153's review page. #153's sky is not on main yet, so the build draws each laser from the shooter's alien wherever the room shows it: its avatar in the members list, or its flying alien while it is at a menu. Once #153 lands, its saucers carry the same `data-alien` mark and become the origin.
 
 ## Try it
 
 The top bar holds the review switches:
 
 - Style: A Bolt, B Beam, C Zap.
-- Reach: Swoop (the saucer closes in before it fires) or Still.
+- Reach: Swoop (the saucer closes in before it fires) or Still. The owner picked Still.
 - 6, 10 or 16 members.
 - Light theme, Reduced motion, Narrow window, My own laser.
 - The table: every action and whether it shoots.
@@ -76,13 +76,12 @@ Each target is one enum in `mosh-core`. On the wire it is two numbers:
 pub struct Aim { pub kind: u8, pub arg: u32 }
 
 pub enum Target {
-    Mode, Stage, Skip, Turns,
+    Mode, Stage, Skip,
     Seek { permille: u16 },           // 0..=1000 along the song line
     Repeat(u32), Effects(u32), Row(u32),   // a queue entry's id
     Source(StreamKey),                // arg = member << 8 | source
     Member(MemberIdx),
     Key(MediaAction),                 // Previous, PlayPause, Next
-    Seat(u8),                         // a Multi seat (#151)
 }
 
 impl Target {
@@ -91,7 +90,7 @@ impl Target {
 }
 ```
 
-The app parses the `Aim` at the boundary. A shot with an unknown kind or an arg out of range is ignored, so a newer host can add targets an older app skips. In the app each target maps to one `data-aim` attribute, such as `data-aim="queue-row:42"`. The id names the thing, never a position on one screen, so every screen aims at its own copy of it.
+The seats of Multi (#151) and the turns of the Sequencer (#154) are not on main. Each adds its target as a new kind at the end when it lands. The app parses the `Aim` at the boundary. A shot with an unknown kind or an arg out of range is ignored, so a newer host can add targets an older app skips. In the app each target maps to one `data-aim` attribute, such as `data-aim="queue-row:42"`. The id names the thing, never a position on one screen, so every screen aims at its own copy of it.
 
 ### When the target is hidden
 
@@ -145,12 +144,13 @@ Measured in the prototype (`media/numbers.json`):
 
 ## Menu presence
 
-Six menus cover the room, and each counts: Settings, Library, the Share sheet, Invite links, the Sequencer (#154) and Temperament (#160). While one is open, the member's alien leaves the swarm, hovers at the menu's edge, and scans it with a cyan cone, a sweeping line and circuit traces. Its tag names the menu, such as "gus · Library".
+Six menus cover the room, and each counts: Settings, Library, the Share sheet, Invite links, the Sequencer (#154) and Temperament (#160). The first four are on main. While one is open, friends see the member's alien fly to the control that opens that menu on their own screen, such as the settings button or the Library button, hover beside it and interface with it: a cyan scan cone, a sweeping line, circuit traces and blinking nodes. Its tag names the menu, such as "gus · Library". When the menu closes, the alien flies home. On the member's own screen, their alien sits on top of the open menu and scans it.
 
 - Peers see which menu, as one byte, and nothing inside it.
 - A new setting, "Show the room when I'm in a menu", on by default, turns it off. The app then sends no menu at all.
 - Each app restates its menu every 20 s. The host forgets a menu 30 s after the last word, and at once when the member leaves or drops, so a crash in a menu does not leave an alien scanning.
-- Your own alien goes to work over your own menu too. A modal sits in the browser's top layer, so the build draws your saucer inside the dialog.
+- A modal sits in the browser's top layer, so the build draws your own alien inside the dialog.
+- Reduced motion: no flight. A friend's alien shows as a still badge with a still scan beside the control.
 
 ```rust
 // crates/mosh-core/src/busy.rs
@@ -166,7 +166,7 @@ impl Board {
 
 ## Wire
 
-Three new messages, all `/21`-only, at the end of their enums:
+Three new messages, all `/24`-only, at the end of their enums:
 
 | Message | Carries | Limit |
 |---|---|---|
@@ -174,9 +174,9 @@ Three new messages, all `/21`-only, at the end of their enums:
 | `GuestMsg::Busy(Option<u8>)` | my menu, or none | 2 bytes; the host keeps the latest |
 | `HostMsg::Busy(Vec<(MemberIdx, u8)>)` | every member at work | at most 16 entries |
 
-`Message::since` registers them under `V21`, so `ctl::write_msg` never sends them to a `/20` connection. A 0.4.0 peer sees nothing new, and a room whose host runs 0.4.0 has no shots, since only the host makes them. A 0.4.0 guest's actions still shoot for everyone on `/21`. The host's own app gets its shots and the board without the wire.
+`Message::since` registers them under a new `V24`, `audiomosh/24`, claimed on #91, so `ctl::write_msg` never sends them to a `/21` or `/20` connection. A 0.4.0 peer, or a dev build on `/21`, sees nothing new, and a room whose host runs either has no shots, since only the host makes them. Their guests' actions still shoot for everyone on `/24`. The host's own app gets its shots and the board without the wire.
 
-The plan rides `audiomosh/21` with #144 and #153, as long as no release ships `/21` first. If one does, the build takes the next free number from the inflight report.
+The first round planned to ride `/21`. No release has shipped `/21`, but main publishes dev builds that speak it, and a dev peer that gets a `/21` message it does not know closes the connection. ARCHITECTURE.md's rule, that the next additive change takes a new version, exists for that, so the build takes the next free number, after #159's `/22` and #160's `/23`.
 
 ## The look
 
@@ -184,23 +184,37 @@ The plan rides `audiomosh/21` with #144 and #153, as long as no release ships `/
 - **Scorch.** Soot that cools from hot violet to grey and fades in 1.6 s. 12 at most; the oldest goes first.
 - **Layer.** One fixed SVG over the room with `pointer-events: none`. Nothing in the layout moves.
 - **Busy rooms.** 6 beams on screen at most; a seventh ends the oldest.
-- **Swoop.** A saucer farther than 190 px from its target moves closer before it fires, at most 280 ms, then goes back to the swarm.
-- **Your own laser.** You see it. It comes back from the host like everyone's, so it confirms the room took your change. The My own laser switch turns it off for comparison.
-- **Reduced motion.** No beam, no swoop, no sweep. The target gets a dashed outline with the shooter's alien and name for 1.5 s, and an alien at work shows a still scan.
+- **Still.** The alien stays where it is. The shot traces across the screen from the alien to the target with a cubic ease-out and no overshoot, 220 to 420 ms by distance. The traced path stays until impact, then fades over 220 ms.
+- **Your own laser.** You see it. It comes back from the host like everyone's, so it confirms the room took your change.
+- **Reduced motion.** No beam, no flight, no sweep. The target gets a dashed outline with the shooter's alien and name for 1.5 s, and an alien at work shows a still scan.
 - **Screen readers.** One polite live region. It reads at most one line every 3 s, the newest first, and folds the rest into "and N more changes": "bo skipped Neon Gravy", "dee queued 4 songs". It skips your own changes and anything the room already announces, such as the spotlight toast.
 
-### The three styles
+### Types and impacts
 
-- **A Bolt.** A short streak flies from the saucer to the target, 140 to 260 ms by distance, and leaves soft soot with a hot ring.
-- **B Beam.** A steady beam grows in 90 ms, holds, and fades over 180 ms. It leaves a round burn.
-- **C Zap.** A jagged arc flickers three times and leaves a cracked mark.
+The laser is each member's own choice: a type and an impact, and any type pairs with any impact. The default is Bolt with Soot, the calmest when six fire at once. Settings shows both pickers with a live preview of the pair.
 
-## Open questions, with my picks
+| Byte | Type | Byte | Impact |
+|---|---|---|---|
+| 0 | Bolt: a short streak with a soft tail | 0 | Soot: a hot ring that cools to grey |
+| 1 | Beam: a steady line that grows, holds, and fades | 1 | Burn: a round burn |
+| 2 | Zap: a jagged arc that flickers | 2 | Crack: a cracked mark |
+| 3 | Ribbon | 3 | Sparkle |
+| 4 | Comet | 4 | Ripple |
+| 5 | Beads | 5 | Goo |
+| 6 | Arc | | |
 
-1. **Style.** Pick: A Bolt with soot. It reads as a shot from a saucer, it travels, so you see who fired it, and it is the calmest of the three when six fire at once.
-2. **Swoop or still.** Pick: swoop. The saucer closing in makes the shooter obvious across a wide window. Still is the fallback if the motion feels busy.
-3. **Your own laser.** Pick: yes. It is the room's receipt that your change went through.
-4. **Menu presence.** Pick: peers see which menu, with the setting to turn it off, on by default. One byte tells friends why your alien went quiet, and the setting covers anyone who would rather not say.
+The bytes never change order, and new options go at the end. A byte past the list reads as 0.
+
+Friends see the shooter's own pair once the shared `Looks` bytes land. #163 proposed bytes 45 (type) and 46 (impact) of #160's `mosh_core::looks`, on #157, #158 and #160. Until then each app keeps the choice in its settings, draws your own shots in your pair, and draws everyone else's in the default. One app function, `laserLookOf(member)`, is the only place that will change.
+
+## Decisions
+
+The owner's answers on 2026-12-09, in their words, and what each changed:
+
+1. **Style:** "love the styles, make it a customization, add 3-5 more options for type and impact, let them mix and match". The three styles became a type and an impact chosen apart, with four new types and three new impacts (above). Bolt with Soot stays the default.
+2. **Swoop or still:** "still. The swoop animation was a bit intense, not eased the way I'd like, still was cool cause it traced across the screen." No swoop. The shot traces across the screen, eased out with no overshoot.
+3. **Your own laser:** "Yes see your own."
+4. **Menu presence:** "You see the Alien on top i like that. but they see your alien do near that menu and like 'interface' with it." Your alien sits on top of your own open menu; friends see it fly to the control that opens that menu and interface with it. The setting stays, on by default.
 
 ## Cost
 
@@ -225,7 +239,7 @@ This is an upper bound. The prototype rebuilds its SVG markup every frame and he
 | `crates/mosh-engine/src/guest.rs` | parse `Shot` and `Busy` at the boundary; send `Busy` |
 | `app/src-tauri/src/view.rs`, `settings.rs` | the `shot` and `busy` events; the "Show the room when I'm in a menu" field, with a fixture |
 | `app/src/lib/Lasers.svelte` (new) | the overlay, scorches, outlines and live region |
-| #153's sky | the firing pose, the swoop and the scan |
+| `app/src/lib/` presence | friends' aliens flying to menu controls, your alien on your open menu, the scan |
 | `Room.svelte`, `StageBar.svelte`, `QueuePanel.svelte`, `Members.svelte`, `SourceRow.svelte`, `KnockCards.svelte` | `data-aim` attributes |
 | `ARCHITECTURE.md` | the shot rules, the board and the wire |
 | `.claude/skills/verify/` | a journey that fires a shot from a `mosh` peer and checks the window |
