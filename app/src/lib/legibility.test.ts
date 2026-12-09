@@ -1,39 +1,22 @@
 // Run with `npm test` (node --test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { CLASSIC, GREY_FIRST, INK, classics, color, contrast, fromOld, hueByte, validColor } from "./look.ts";
 import { DEFAULT_AVATAR } from "./avatar.ts";
-import { ROOM, badges, ratioText, skinTag, tagColor } from "./legibility.ts";
-
-const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+import { badges, ratioText, skinTag, tagColor } from "./legibility.ts";
+import { ROOM_CORNERS } from "./theme.ts";
 
 /** The bytes a skin can be: every hue and tone, the greys, and the classics. */
 const SKIN_BYTES = [...Array.from({ length: GREY_FIRST + 8 }, (_, i) => i), ...classics("skin").map((_, i) => CLASSIC + i)];
 const ALIEN = fromOld(DEFAULT_AVATAR);
 
-/** The value `--name` has in the first rule of `app.css` that opens with `selector`. */
-function cssVar(selector, name) {
-  const at = APP_CSS.indexOf(`${selector} {`);
-  assert.ok(at >= 0, selector);
-  const body = APP_CSS.slice(at, APP_CSS.indexOf("}", at));
-  const m = body.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`));
-  assert.ok(m, `${name} in ${selector}`);
-  return m[1].toLowerCase();
-}
-
-test("the room's grounds are the ones app.css paints", () => {
-  assert.deepEqual(ROOM.dark, { bg: cssVar(":root", "--bg"), surface: cssVar(":root", "--surface") });
-  assert.deepEqual(ROOM.light, { bg: cssVar(':root[data-theme="light"]', "--bg"), surface: cssVar(':root[data-theme="light"]', "--surface") });
-});
-
-test("every skin makes a name tag that reads on both grounds of both themes", () => {
+test("every skin makes a name tag that reads on the darkest and the lightest ground of both themes", () => {
   const worst = { dark: Infinity, light: Infinity };
   for (const byte of SKIN_BYTES) {
     const skin = color("skin", byte).hex;
     for (const theme of ["dark", "light"]) {
       const tag = tagColor(skin, theme);
-      for (const ground of Object.values(ROOM[theme])) {
+      for (const ground of Object.values(ROOM_CORNERS[theme])) {
         const ratio = contrast(tag, ground);
         assert.ok(ratio >= 3, `skin byte ${byte} (${skin}) as ${tag} on ${ground} in the ${theme} theme: ${ratio.toFixed(2)}`);
         worst[theme] = Math.min(worst[theme], ratio);
@@ -44,12 +27,12 @@ test("every skin makes a name tag that reads on both grounds of both themes", ()
 });
 
 test("a skin that reads on the room is kept as it is, and one that does not keeps its hue", () => {
-  assert.equal(tagColor("#a3e635", "dark"), "#a3e635", "lime reads on the dark room");
+  assert.equal(tagColor("#fde68a", "dark"), "#fde68a", "butter reads on the dark room");
   const pale = color("skin", hueByte(14, 7)).hex;
-  assert.ok(contrast(pale, ROOM.light.bg) < 3, "a pale sky skin does not read on the light room");
+  assert.ok(contrast(pale, ROOM_CORNERS.light.hi) < 3, "a pale sky skin does not read on the light room");
   const tag = tagColor(pale, "light");
   assert.notEqual(tag, pale);
-  assert.ok(contrast(tag, ROOM.light.bg) >= 3);
+  assert.ok(contrast(tag, ROOM_CORNERS.light.lo) >= 3 && contrast(tag, ROOM_CORNERS.light.hi) >= 3);
   const hue = (hex) => {
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
     const max = Math.max(r, g, b);
