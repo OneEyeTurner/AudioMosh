@@ -528,7 +528,7 @@ PY
   printf '%s' "${js//__LINK__/$link}" >"$OUT/c-script.js"
   tools_fixture "$OUT/tools"; check "C stand-in for the yt-dlp and Deno releases" $?
   rec_start c
-  MOSH_E2E_TOOLS=$OUT/tools launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
+  MOSH_E2E_TOOLS=$OUT/tools APP_TIMEOUT=180 launch_app none "$OUT/c-script.js" "$SECRET/c-app.key" "$OUT/c-app.fifo" "$OUT/c-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/c.ticket"; check "C app hosted (ticket issued)" $?
   [ -s "$SECRET/c.ticket" ] || { kill "$app" 2>/dev/null; return; }
@@ -561,9 +561,30 @@ PY
   wait_for 60 has_line "$log" LIB_KEEP && shot c-library-setting
   wait_for 60 has_line "$log" LIB_PANEL && shot c-library
   wait_for 60 has_line "$log" LIB_AGAIN && shot c-library-again
+  # Opened read-write, so neither side waits.
+  local bo= keys
+  if wait_for 120 has_line "$log" SEAT_ARM; then
+    mkfifo "$SECRET/c-bo-keys"
+    exec {keys}<>"$SECRET/c-bo-keys"
+    launch_mosh none "$SECRET/c-bo-keys" /dev/null "$OUT/c-bo.err" \
+      join - --name bo --identity "$SECRET/c-bo.key" --publish tone:330 --keys-from-stdin --relays disabled --duration 180
+    bo=$LAUNCHED
+    printf '%s\n' "$(<"$SECRET/c.ticket")" >&"$keys"
+    wait_for 60 has_line "$log" "BO leave-stage" && printf 'leave-stage\n' >&"$keys"
+    wait_for 30 has_line "$log" "BO join-stage" && rec_window c-seat && printf 'join-stage\n' >&"$keys"
+    wait_for 30 has_line "$log" SEAT_SHOWN && shot c-seat
+    wait_for 30 has_line "$log" SEAT_TAKEN; rec_window_stop
+    wait_for 30 has_line "$log" "BO seat-level" && sed -n 's/^E2E BO \(seat-level .*\)$/\1/p' "$log" >&"$keys"
+    wait_for 30 has_line "$log" FAVORITES && shot c-favorites
+    wait_for 60 has_line "$log" HOST_ARM && rec_window c-host
+    wait_for 30 has_line "$log" HOST_SHOWN && shot c-host
+    wait_for 30 has_line "$log" HANDED; rec_window_stop
+  fi
   wait "$app"; local rc=$?
   rec_stop
   wait "$peer"; local prc=$?
+  [ -n "$bo" ] && { kill -INT "$bo" 2>/dev/null; wait "$bo" 2>/dev/null; }
+  [ -n "$keys" ] && exec {keys}>&-
   sleep 0.5
   check "C app exit 0" "$rc" "exit $rc"
   check "C mosh join exit 0" "$prc" "exit $prc"
@@ -637,6 +658,20 @@ PY
   local gets; gets=$(grep -c '^GET /c-link.wav' "$OUT/c-web.log" 2>/dev/null)
   [ "$gets" = 1 ]; check "C the link downloaded once: the saved file queued again" $? "GET $gets"
   grep -q '^E2E LIB_REMOVED left=0 summary=No songs yet$' "$log"; check "C both entries removed from the library" $? "$(grep '^E2E LIB_REMOVED' "$log")"
+  grep -q '^E2E SEAT_LEFT seats=0 landed=true said=".*bo left the stage' "$log"
+  check "C bo leaves its seat: bo's laser lands where the seat was, and the line says so" $? "$(grep '^E2E SEAT_LEFT' "$log")"
+  grep -q '^E2E SEAT_SHOWN shot=true$' "$log" && grep -q '^E2E SEAT_TAKEN aim=seat:[0-9]*/0 landed=true said=".*bo put .* on stage' "$log"
+  check "C bo takes a seat again: bo's laser lands on its seat, and the line says so" $? "$(grep '^E2E SEAT_TAKEN' "$log")"
+  grep -q '^E2E SEAT_LEVEL said=".*bo set their seat to 40%' "$log"
+  check "C bo sets its seat's level right after taking it: the line says the level, not a second take" $? "$(grep '^E2E SEAT_LEVEL' "$log")"
+  grep -Eq '^shot from "bo": seat:[0-9]+/0$' "$OUT/c-bo.err"
+  check "C the host aims bo's seat changes at bo's seat" $? "$(grep '^shot from' "$OUT/c-bo.err" | paste -sd '|' -)"
+  grep -q '^E2E FAVORITES mine=true spot=settings-button$' "$log" && grep -q '^at work: .*"ada" in favorites' "$OUT/c-bo.err"
+  check "C Favorites is a menu with presence: bo hears ada at work in it, ada's alien sits on it, friends see it at Settings" $? "$(grep '^E2E FAVORITES' "$log") | $(grep -m1 'in favorites' "$OUT/c-bo.err")"
+  grep -q '^E2E HOST_SHOWN shot=true$' "$log" && grep -q '^E2E HANDED host=bo landed=true ' "$log"
+  check "C Make host now fires the app's laser at bo, who hosts after it" $? "$(grep '^E2E HANDED' "$log")"
+  grep -Eq '^shot from "ada": member:[0-9]+$' "$OUT/c-bo.err"
+  check "C bo, the new host, hears the shot at itself" $? "$(grep '^shot from "ada"' "$OUT/c-bo.err")"
   [ -d "$SECRET/c-app.key.library" ] && [ -z "$(ls -A "$SECRET/c-app.key.library")" ]
   check "C removing the saved download deleted its file" $?
   [ -s "$track" ]; check "C removing the local file left it on disk" $?

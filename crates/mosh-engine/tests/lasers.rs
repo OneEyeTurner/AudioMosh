@@ -155,6 +155,28 @@ async fn the_track_owners_seek_shoots_at_its_point_and_a_pause_does_not() {
     assert_eq!(shots(&mut rxs[0]).await, [], "a pause stays where it was");
 }
 
+/// Make host now shoots from the host at the member who takes over. Every member sees it, the
+/// new host too, though it reads nothing from the old host after the move.
+#[tokio::test]
+async fn handing_the_room_over_shoots_at_the_new_host() {
+    let (h, ticket) = host().await;
+    let a = guest(&ticket, "ann").await;
+    let b = guest(&ticket, "bo").await;
+    wait_state(&b, |s| s.members.len() == 3).await;
+    let mut rxs = [h.shots(), a.shots(), b.shots()];
+    settle(&mut rxs).await;
+
+    h.transfer(a.me()).await.unwrap();
+    let want = Shot {
+        from: h.me(),
+        target: Target::Member(a.me()),
+    };
+    for rx in &mut rxs {
+        assert_eq!(shots(rx).await, [want], "one shot, at the new host");
+    }
+    wait_state(&b, |s| s.host == a.me()).await;
+}
+
 #[tokio::test]
 async fn the_room_sees_who_works_in_which_menu() {
     let (h, ticket) = host().await;
