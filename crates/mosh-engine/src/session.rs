@@ -456,16 +456,33 @@ enum Running {
     Feed(Box<dyn Feed>),
 }
 
-/// The stage bars' levels for my own live share, and whether anyone asks for them.
+/// Who asks for the stage to be measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Measure {
+    /// The page shows the stage bars.
+    bars: bool,
+    /// This member's alien can speak, and listens for sound cues.
+    alien: bool,
+}
+
+impl Measure {
+    /// Whether seat `i` is measured: every seat for the bars, and the first for the alien, which
+    /// hears only that one.
+    fn seat(self, i: usize) -> bool {
+        self.bars || (self.alien && i == 0)
+    }
+}
+
+/// The stage levels for my own live share, and whether anyone asks for them: the bars or the alien.
 #[derive(Clone)]
 struct OwnStage {
     levels: Arc<Levels>,
-    measure: watch::Receiver<bool>,
+    measure: watch::Receiver<Measure>,
 }
 
-/// Measures a source of mine while it holds the stage and someone asks, for the stage bars: I hear
-/// my own live audio from the app itself, not through the room, so no mixer measures it. Runs on
-/// the source's thread, beside the encoder.
+/// Measures a source of mine while it holds the stage and someone asks, for the stage bars and the
+/// alien: I hear my own live audio from the app itself, not through the room, so no mixer measures
+/// it. Runs on the source's thread, beside the encoder.
 struct StageTap<'a> {
     room: &'a Room,
     state: watch::Receiver<RoomState>,
@@ -498,7 +515,15 @@ impl<'a> StageTap<'a> {
             member: self.room.me(),
             source: self.source,
         };
-        if !*self.own.measure.borrow() || !self.state.borrow().on_stage(mine) {
+        let asked = *self.own.measure.borrow();
+        let measured = self
+            .state
+            .borrow()
+            .stage
+            .iter()
+            .position(|s| s.key == mine)
+            .is_some_and(|i| asked.seat(i));
+        if !measured {
             self.leave();
             return;
         }
@@ -622,8 +647,9 @@ pub struct Session {
     /// The beat count [`Session::stage_levels`] gives, kept as one count while the stage moves
     /// between my share's tap and the mixer ([`CarriedBeats::to_bits`]).
     stage_beats: AtomicU32,
-    /// Whether anyone shows the stage bars. Nothing is measured while no one does.
-    measure: watch::Sender<bool>,
+    /// Whether anyone shows the stage bars or listens for the alien. Nothing is measured while no
+    /// one does.
+    measure: watch::Sender<Measure>,
     hold: watch::Sender<Duration>,
     tasks: [AbortOnDrop; 3],
     queue: Queue,
@@ -649,7 +675,7 @@ impl Session {
         let (stage_gain, stage_rx) = watch::channel(1.0);
         let (gain_set, gain_set_rx) = watch::channel(());
         let (listen, listen_rx) = watch::channel(Listen::Stage);
-        let (measure, measure_rx) = watch::channel(false);
+        let (measure, measure_rx) = watch::channel(Measure::default());
         let received = Arc::new(AtomicU64::new(0));
         let sent = Arc::<AtomicU64>::default();
         let queue = Queue::start(room.clone(), sent.clone());
@@ -991,22 +1017,38 @@ impl Session {
         })
     }
 
-    /// Measures the stage for the stage bars while `on`, and nothing while not, so no one pays for
-    /// bars no one sees. Off until asked.
+    /// Measures every seat for the stage bars while `on`, and nothing while not, so no one pays for
+    /// bars no one sees, unless [`Session::hear_stage`] asks. Off until asked.
     pub fn measure_stage(&self, on: bool) {
-        self.measure.send_replace(on);
+        self.measure.send_if_modified(|m| {
+            let changed = m.bars != on;
+            m.bars = on;
+            changed
+        });
+    }
+
+    /// Measures the first seat for this member's alien while `on`, which hears only that one: the
+    /// first seat is measured while either this or [`Session::measure_stage`] asks, and the others
+    /// only for the bars. Off until asked.
+    pub fn hear_stage(&self, on: bool) {
+        self.measure.send_if_modified(|m| {
+            let changed = m.alien != on;
+            m.alien = on;
+            changed
+        });
     }
 
     /// The first seat's seven band levels, 0 to 1 from bass to treble, and its beat count, as this
-    /// member hears it, while [`Session::measure_stage`] is on: measured after decode from the
-    /// seat's stream before its local volume, or for my own live share on that seat, from what it
-    /// sends. The bands fall to 0 within `mosh_audio::levels::DECAY_MS` when the seat goes quiet
-    /// or stops, when this member listens to something else, or when measuring stops, and read 0
-    /// at once when the stage empties. The count goes up by one on each bass onset and keeps its value
-    /// as the bands fall. My share's tap and the mixer each count on their own, so the count given
-    /// here moves only by what the analyzer measuring now counted since this was last called, and
-    /// not at all when the stage moves from one to the other ([`CarriedBeats`]): a reader takes a
-    /// beat from a change. It is no count of the whole room. Lock-free.
+    /// member hears it, while [`Session::measure_stage`] or [`Session::hear_stage`] is on: measured
+    /// after decode from the seat's stream before its local volume, or for my own live share on
+    /// that seat, from what it sends. The bands fall to 0 within `mosh_audio::levels::DECAY_MS`
+    /// when the seat goes quiet or stops, when this member listens to something else, or when
+    /// measuring stops, and read 0 at once when the stage empties. The count goes up by one on each
+    /// bass onset and keeps its value as the bands fall. My share's tap and the mixer each count on
+    /// their own, so the count given here moves only by what the analyzer measuring now counted
+    /// since this was last called, and not at all when the stage moves from one to the other
+    /// ([`CarriedBeats`]): a reader takes a beat from a change. It is no count of the whole room.
+    /// Lock-free.
     pub fn stage_levels(&self) -> Reading {
         let stage = self.room.state().borrow().first_seat();
         let (mut reading, meter) = match stage {
@@ -1034,7 +1076,8 @@ impl Session {
     }
 
     /// Every seat on stage with its seven band levels, first seat first, as this member hears it
-    /// while [`Session::measure_stage`] is on, and empty when the stage is. The levels mean what
+    /// while [`Session::measure_stage`] is on (the first seat also while [`Session::hear_stage`]
+    /// is), and empty when the stage is. The levels mean what
     /// [`Session::stage_levels`]' do, seat by seat: my own live share on a seat reads from its tap,
     /// and every other seat, my queued track included, from the sink's gauge at that seat's index,
     /// so a seat this member does not hear, or one that goes quiet, falls to 0 within
@@ -1200,7 +1243,7 @@ async fn follow(
     mut sink: watch::Receiver<Arc<Sink>>,
     gains: Gains,
     mut volumes: Volumes,
-    mut measure: watch::Receiver<bool>,
+    mut measure: watch::Receiver<Measure>,
 ) {
     let mut state = room.state();
     let mut applied = Vec::new();
@@ -1241,14 +1284,14 @@ async fn follow(
                     sink.set_gain(*k, gain_for(&state, *k, own, default, stage_gain));
                 }
             }
-            // The stage bars show the stage only while this member hears it and someone asks.
-            let measuring = *measure.borrow_and_update();
+            // The bars measure every seat this member hears, and the alien only the first.
+            let asked = *measure.borrow_and_update();
             let stage: Measured = std::array::from_fn(|i| {
                 state
                     .stage
                     .get(i)
                     .map(|s| s.key)
-                    .filter(|k| measuring && applied.contains(k))
+                    .filter(|k| asked.seat(i) && applied.contains(k))
             });
             if analyzed != Some(stage) {
                 sink.analyze(stage);
@@ -1656,7 +1699,10 @@ mod tests {
             };
             room.intent(Intent::Publish(SourceId(s), info));
         }
-        let (_asking, measure) = watch::channel(true);
+        let (_asking, measure) = watch::channel(Measure {
+            bars: true,
+            alien: false,
+        });
         let levels = Arc::new(Levels::default());
         let own = || OwnStage {
             levels: levels.clone(),

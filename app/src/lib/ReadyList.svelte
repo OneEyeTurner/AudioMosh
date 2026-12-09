@@ -5,6 +5,7 @@
   import { readyRows } from "./ready";
   import { AIM } from "./lasers";
   import { roundSummary, slotsOf, MARK_PATH } from "./turns";
+  import { turnLeft } from "./turnclock.svelte";
   import SourceRow from "./SourceRow.svelte";
   import TurnSlots from "./TurnSlots.svelte";
   import TurnStatus from "./TurnStatus.svelte";
@@ -12,7 +13,8 @@
 
   const v = $derived(store.view!);
   const mode = $derived(v.mode);
-  const rows = $derived(readyRows(v));
+  const count = turnLeft(() => v.turns);
+  const rows = $derived(readyRows(v, count.left));
   const isHost = $derived(v.me === v.host);
   // A 0.4.0 host sends no turns: the old line stays.
   const turns = $derived(v.turns);

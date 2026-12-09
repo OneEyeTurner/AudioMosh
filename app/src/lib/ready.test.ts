@@ -239,17 +239,36 @@ test("Round robin with turns: nobody is next when nobody else is ready", () => {
 test("Round robin with turns: a member with no block is not in the sequence", () => {
   const t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0) });
   const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
-  assert.equal(at(rows, 3, Q).notInSequence, true);
+  assert.equal(at(rows, 3, Q).tag, "out");
   assert.equal(at(rows, 3, Q).mark, null);
-  assert.equal(at(rows, 0, Q).notInSequence, true);
-  assert.equal(at(rows, 1, Q).notInSequence, false, "a member in the sequence is in");
+  assert.equal(at(rows, 0, Q).tag, "out");
+  assert.equal(at(rows, 1, Q).tag, null, "a member in the sequence is in");
   assert.equal(at(rows, 1, Q).note, null, "a member in the sequence says nothing off stage");
 });
 
-test("Round robin with turns: a saved change counts at once, and a member added to it is in", () => {
+test("Round robin with turns: a member added to the saved change plays from the next round", () => {
   const t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0), next: rule([block(1), block(2), block(3)]) });
   const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
-  assert.equal(at(rows, 3, Q).notInSequence, false);
+  assert.equal(at(rows, 3, Q).tag, "nextRound");
+  assert.equal(at(rows, 0, Q).tag, "out", "a member in neither round is out");
+});
+
+test("Round robin with turns: a preset follows the room, so a member who joined a full round plays from the next", () => {
+  const t = turnsOf([played(1), played(2)], { onStage: 1, nextKey: key(2, 0), rule: rule([block(1), block(2)], { follows: "inTurn" }) });
+  const rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  assert.equal(at(rows, 3, Q).tag, "nextRound");
+});
+
+test("Round robin with turns: a member's first share plays after their queue, and an away member says so", () => {
+  const t = turnsOf([played(2), played(1), played(3)], { onStage: 2, nextKey: key(1) });
+  const v = rrView(t, { stage: { member: 2, source: 0 }, queue: [{ id: 11, owner: 1 }, { id: 12, owner: 3 }] });
+  let rows = readyRows(v);
+  assert.equal(at(rows, 1, Q).state, "next");
+  assert.equal(at(rows, 1, 0).tag, "afterQueue");
+  assert.equal(at(rows, 2, 1).tag, null, "a member with no queue: a share plays as it is");
+  rows = readyRows(withMembers({ 3: { away: true } })(v));
+  assert.equal(at(rows, 3, Q).tag, "away");
+  assert.equal(at(rows, 1, Q).tag, null, "Next shows no tag");
 });
 
 test("Round robin with turns: a queue row exists, and the stage row can be a queue", () => {
@@ -261,12 +280,12 @@ test("Round robin with turns: a queue row exists, and the stage row can be a que
   assert.ok(rows.every((r) => r.play === null));
 });
 
-test("Round robin with time slots: the stage row names a slot only past the first, Next waits for the turn", () => {
+test("Round robin with time slots: the stage row names a slot only past the first, Next counts down the turn", () => {
   const timed = { kind: "time", ms: 30000, cut: false };
   let t = turnsOf([played(1, 2), played(2)], { onStage: 1, nextKey: key(2, 0), slotsLeft: 2, rule: rule([block(1, 2), block(2)], { slot: timed }) });
-  let rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
+  let rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }), 83_400);
   assert.equal(at(rows, 1, 0).note, "slot 1 of 2");
-  assert.equal(at(rows, 2, 0).note, "after this turn");
+  assert.equal(at(rows, 2, 0).note, "in 1:24");
   t = { ...t, phase: "finishing" };
   rows = readyRows(rrView(t, { stage: { member: 1, source: 0 } }));
   assert.equal(at(rows, 2, 0).note, "after this song");
