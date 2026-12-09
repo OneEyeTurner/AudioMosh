@@ -74,12 +74,13 @@
   });
 
   // One loop at a few updates a second, which writes only the canvas, and at every frame while a
-  // new ground fades in. It stops while the window is hidden, and reduced motion draws the frame at
-  // time 0 and starts none.
+  // new ground fades in. It stops while the window is hidden, and reduced motion ends any fade,
+  // draws the frame at time 0 and starts none.
   $effect(() => {
     void ground;
     if (motion === "reduce") {
       phase = "still";
+      from = null;
       paint(0, performance.now());
       return;
     }
