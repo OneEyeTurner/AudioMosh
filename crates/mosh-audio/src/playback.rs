@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use mosh_core::ids::StreamKey;
-use mosh_core::wire::CHANNELS;
+use mosh_core::wire::{CHANNELS, MAX_STAGE};
 use rtrb::{Consumer, Producer, RingBuffer};
 use thiserror::Error;
 
-use crate::levels::{Levels, Reading};
-use crate::receive::{Mixer, ReceiveError, StreamStats};
+use crate::levels::Reading;
+use crate::receive::{Measured, Mixer, ReceiveError, SeatLevels, StreamStats};
 
 /// Ring depth in 10 ms mix blocks when the device period is small.
 const RING_BLOCKS: usize = 4;
@@ -61,7 +61,7 @@ enum Command {
     Packet(StreamKey, u32, Vec<u8>),
     Gain(StreamKey, f32),
     Subscribe(Vec<StreamKey>),
-    Analyze(Option<StreamKey>),
+    Analyze(Measured),
 }
 
 type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
@@ -71,7 +71,7 @@ type SharedStats = Arc<Mutex<Vec<(StreamKey, StreamStats)>>>;
 pub struct PlaybackHandle {
     commands: Sender<Command>,
     stats: SharedStats,
-    levels: Arc<Levels>,
+    levels: Arc<SeatLevels>,
     device_underruns: Arc<AtomicU64>,
     device_errors: Arc<AtomicU64>,
     ring_ms: f64,
@@ -93,15 +93,14 @@ impl PlaybackHandle {
         let _ = self.commands.send(Command::Subscribe(streams.to_vec()));
     }
 
-    /// Measures the band levels of `stream`, or of silence for `None`. See [`Mixer::analyze`].
-    pub fn analyze(&self, stream: Option<StreamKey>) {
-        let _ = self.commands.send(Command::Analyze(stream));
+    /// Measures the band levels of `streams`, one per seat, or of silence for a `None`. See [`Mixer::analyze`].
+    pub fn analyze(&self, streams: Measured) {
+        let _ = self.commands.send(Command::Analyze(streams));
     }
 
-    /// The analyzed stream's band levels and beat count as the mix thread last rendered them.
-    /// Lock-free.
-    pub fn levels(&self) -> Reading {
-        self.levels.load()
+    /// Each seat's band levels and beat count as the mix thread last rendered them. Lock-free.
+    pub fn levels(&self) -> [Reading; MAX_STAGE] {
+        std::array::from_fn(|i| self.levels[i].load())
     }
 
     /// Per-stream stats, refreshed about every 100 ms.
@@ -315,7 +314,7 @@ fn mix_loop(
                 Ok(Command::Packet(s, seq, p)) => mixer.push_packet(s, seq, p),
                 Ok(Command::Gain(s, g)) => mixer.set_gain(s, g),
                 Ok(Command::Subscribe(streams)) => mixer.subscribe(&streams),
-                Ok(Command::Analyze(stream)) => mixer.analyze(stream),
+                Ok(Command::Analyze(streams)) => mixer.analyze(streams),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }

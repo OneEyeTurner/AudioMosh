@@ -1091,14 +1091,18 @@ fn with_links(mut view: RoomView, session: &Session) -> RoomView {
             .and_then(|link| MediaUrl::parse(&link).ok())
             .map(|u| crate::favorites::link_id(&u.library_key()));
     }
-    view.stage_link = view
-        .now_playing
-        .as_ref()
-        .filter(|np| np.role == RoleView::Owner && np.kind == StageKindView::Queued)
-        .and_then(|np| np.entry)
+    view.stage_link = my_queued_entry(&view)
         .and_then(|id| session.entry_origin(id))
         .map(|url| crate::favorites::link_id(&url));
     view
+}
+
+fn my_queued_entry(view: &RoomView) -> Option<u32> {
+    view.seats
+        .iter()
+        .map(|seat| &seat.playing)
+        .find(|np| np.role == RoleView::Owner && np.kind == StageKindView::Queued)
+        .and_then(|np| np.entry)
 }
 
 /// Sends the room as it is now, with the links and keys only this machine knows.
@@ -2084,6 +2088,53 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn my_queued_track_is_found_on_any_seat_and_only_mine() {
+        use mosh_core::ids::{PeerAddr, StreamKey};
+        use mosh_core::room::{Intent, ModeKind, SourceInfo, SourceKind, apply, join};
+        let mut s = mosh_core::room::RoomState::default();
+        let host = join(&mut s, PeerId([9; 32]), "host".into(), PeerAddr::default()).unwrap();
+        let ada = join(&mut s, PeerId([1; 32]), "ada".into(), PeerAddr::default()).unwrap();
+        let bo = join(&mut s, PeerId([2; 32]), "bo".into(), PeerAddr::default()).unwrap();
+        apply(&mut s, host, Intent::SetMode(ModeKind::Multi), 0).unwrap();
+        let info = |label: &str| SourceInfo {
+            label: label.into(),
+            kind: SourceKind::Apps,
+            remote: Default::default(),
+        };
+        apply(&mut s, ada, Intent::Publish(SourceId(0), info("tone")), 0).unwrap();
+        let title = "song".to_string();
+        let enqueue = Intent::Enqueue {
+            title,
+            duration_ms: Some(60_000),
+        };
+        apply(&mut s, bo, enqueue, 0).unwrap();
+        let queue = SourceId::QUEUE;
+        apply(&mut s, bo, Intent::Publish(queue, info("queue")), 0).unwrap();
+        let seat = StreamKey {
+            member: bo,
+            source: queue,
+        };
+        if !s.on_stage(seat) {
+            apply(&mut s, bo, Intent::TakeStage(seat), 0).unwrap();
+        }
+        let entry = s.queue[0].id;
+        let view = |me| {
+            room_view(
+                &s,
+                me,
+                &mosh_engine::LooksTable::new(),
+                mosh_core::wire::Version::NEWEST,
+            )
+        };
+        let mine = view(bo);
+        assert_eq!(mine.seats.len(), 2);
+        assert_ne!(mine.seats[0].playing.key, seat.into(), "not the first seat");
+        assert_eq!(my_queued_entry(&mine), Some(entry));
+        assert_eq!(my_queued_entry(&view(ada)), None, "another member's track");
+        assert_eq!(my_queued_entry(&view(host)), None);
+    }
 
     #[test]
     fn a_room_the_host_ended_or_was_removed_from_leaves_recent_rooms() {

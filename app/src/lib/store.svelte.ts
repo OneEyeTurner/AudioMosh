@@ -1,5 +1,5 @@
 import * as api from "./api";
-import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, LatencyView, MemberView, ModeKind, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, AppInfo, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, LatencyView, MemberView, ModeKind, NowPlayingView, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
@@ -10,9 +10,10 @@ import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards,
 import { hostChangedText, iso, lovedText } from "./notice";
 import { resetToast, turnToast } from "./turns";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
-import { joinOffer, multiNotice } from "./join";
+import { joinOffer, multiNotice, seatMoves, takenOff } from "./join";
 import { modeToast } from "./modes";
 import { SEAT_LEVEL_MS, throttle, type Throttled } from "./throttle";
+import { holdsStage } from "./seats";
 import { heard, type Heard } from "./progress";
 import { settleShare, syncShares, type MyShare, type ShareHandoff } from "./shares";
 import {
@@ -20,7 +21,7 @@ import {
   typedWait, wordsOk, type Board, type ChatLine, type Limits, type ReactionName,
 } from "./bubbles";
 import type { RecentRoom } from "./recent";
-import { loveKey, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
+import { loveKey, lovedSong, matchingKeys, stageSong, type FavoriteView, type StageSong } from "./favorites";
 import { Cheers } from "./fans";
 import { wonOver, type FeelingName, type Temperament, type Tint } from "./feelings";
 import { DONE_MS, PRESS_WAIT_MS, answered, hostLeft, settled, started, type MediaKey, type Press } from "./presses";
@@ -148,6 +149,8 @@ class RoomStore {
   board = $state<Board>(EMPTY_BOARD);
   /** The last bubble a screen reader heard, for the polite live region. */
   bubbleSaid = $state("");
+  /** Who last took or gave up a seat in Multi, for the stage card's polite live region. */
+  stageSaid = $state("");
   /** Why the say box or the reaction picker cannot send yet, or "". */
   sayError = $state("");
   /** The room's chat history, newest last (`addLine` keeps `LOG_MAX`). */
@@ -201,6 +204,7 @@ class RoomStore {
   });
   /** Some seat on stage sounds. */
   stagePlaying = $derived(!!this.view?.seats.some((s) => this.seatPlaying(s.key)));
+  stageSounding = $derived(!!this.view?.seats.some((s) => this.seatSounding(s.key)));
   /** The first seat shows a song its player holds paused. Audio may still flow (a capture sends
    * silence), so the stage card says Paused, not Playing, and the stage bars can read this. */
   stagePaused = $derived(!!this.view?.stage && this.seatPaused(this.view.stage));
@@ -212,6 +216,9 @@ class RoomStore {
     if (k.member === v.me) return this.outPps > 0;
     return (this.streamPps[keyOf(k.member, k.source)] ?? 0) > 0;
   }
+  seatSounding(k: KeyView): boolean {
+    return this.seatPlaying(k) && !this.seatPaused(k);
+  }
   /** The seat's live share plays a song its player holds paused. */
   seatPaused(k: KeyView): boolean {
     const np = this.view?.seats.find((s) => sameKey(k, s.key.member, s.key.source));
@@ -222,8 +229,7 @@ class RoomStore {
    * comes from your settings, so it shows the moment you pick it. */
   stageMarkOf(m: MemberView): MarkId | null {
     const v = this.view;
-    // On stage: in a seat, every seat in Multi and the one stage outside it.
-    if (!v || (v.stage?.member !== m.idx && !v.seats.some((s) => s.key.member === m.idx))) return null;
+    if (!v || !holdsStage(v, m.idx)) return null;
     const mine = m.idx === v.me;
     return shownMark(mine ? markOf(this.settings.stageMark) : markOf(m.stageMark), this.settings.othersMarks, mine);
   }
@@ -232,11 +238,16 @@ class RoomStore {
     return this.settings.output;
   }
 
-  /** The song the stage card shows, which its heart favorites, or null. */
-  get stageSong(): StageSong | null {
-    const np = this.view?.nowPlaying;
+  songOf(np: NowPlayingView | null | undefined): StageSong | null {
     return stageSong(np, np?.kind === "live" ? this.songFor(np.key) : undefined, this.view?.stageLink ?? null);
   }
+
+  /** The song the stage card shows, which its heart favorites, or null. */
+  get stageSong(): StageSong | null {
+    return this.songOf(this.view?.nowPlaying);
+  }
+
+  lovedSong = $derived(lovedSong(this.favorites, (this.view?.seats ?? []).map((s) => this.songOf(s))));
 
   #timers: ReturnType<typeof setInterval>[] = [];
   #boardTimer: ReturnType<typeof setTimeout> | undefined;
@@ -475,7 +486,7 @@ class RoomStore {
     return m.lovesCurrent && this.#cheers.first(m.peerShort, loveKey(this.stageSong, true));
   }
 
-  /** Tells the room whether the song on stage is one of my favorites, once per song and answer.
+  /** Tells the room whether a song on stage is one of my favorites, once per song and answer.
    * The host keeps it for the play on stage only. An answer the room could not take goes again
    * the next time the stage card changes. */
   announceLove(s: StageSong | null, on: boolean) {
@@ -488,10 +499,9 @@ class RoomStore {
     });
   }
 
-  /** The stage card's heart: favorites the song on stage, or removes every favorite that is it. */
-  async toggleFavorite() {
-    const s = this.stageSong;
-    if (!s || this.favoriteBusy) return;
+  /** A seat's heart: favorites its song, or removes every favorite that is it. */
+  async toggleFavorite(s: StageSong) {
+    if (this.favoriteBusy) return;
     this.favoriteBusy = true;
     try {
       const keys = matchingKeys(this.favorites, s);
@@ -831,7 +841,7 @@ class RoomStore {
     this.streamPps = {};
     clearTimeout(this.#boardTimer);
     this.board = EMPTY_BOARD;
-    this.bubbleSaid = this.sayError = "";
+    this.bubbleSaid = this.stageSaid = this.sayError = "";
     this.chat = [];
     this.unread = 0;
     this.chatOpen = false;
@@ -1147,7 +1157,11 @@ class RoomStore {
     if (v && offer) void this.takeStage(v.me, offer.source);
   }
   /** Gives up the seat `k` holds: its member's own, or any seat for the host. */
-  leaveStage = (k: KeyView) => this.intent({ kind: "leaveStage", member: k.member, source: k.source });
+  leaveStage = (k: KeyView) => {
+    if (k.member === this.view?.me) this.#gaveUp = k;
+    return this.intent({ kind: "leaveStage", member: k.member, source: k.source });
+  };
+  #gaveUp: KeyView | null = null;
 
   /** A seat's level while its slider moves, by `keyOf`. The slider shows it until the room's own
    * level catches up. */
@@ -1197,6 +1211,16 @@ class RoomStore {
   }
 
   #multiNotices(prev: RoomView | null, v: RoomView) {
+    const off = takenOff(prev, v, this.#gaveUp);
+    if (off) {
+      const what = off.source === QUEUE_SOURCE ? "queue" : (findMember(v, v.me)?.sources.find((s) => s.id === off.source)?.label ?? "share");
+      this.toast(`${iso(findMember(v, v.host)?.name ?? "The host")} took your ${what} off the stage.`, "info");
+    }
+    if (!v.seats.some((s) => s.key.member === v.me)) this.#gaveUp = null;
+    const moves = seatMoves(prev, v);
+    const said = (view: RoomView, idx: number, did: "joined" | "left") => `${idx === v.me ? "You" : iso(findMember(view, idx)?.name ?? "Someone")} ${did} the stage.`;
+    const lines = [...moves.joined.map((m) => said(v, m, "joined")), ...moves.left.map((m) => said(prev ?? v, m, "left"))];
+    if (lines.length) this.stageSaid = relive(this.stageSaid, lines.join(" "));
     const notice = multiNotice(prev, v);
     if (notice) {
       this.#endOffers("join");

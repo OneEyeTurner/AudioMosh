@@ -2909,6 +2909,7 @@ mod tests {
             away_until: None,
             avatar: Avatar::default(),
             loves_current: false,
+            loves_seat: None,
             legacy_queue: false,
         };
         for i in 2..=5 {
@@ -3082,6 +3083,7 @@ mod tests {
             away_until: None,
             avatar: Avatar::default(),
             loves_current: true,
+            loves_seat: None,
             legacy_queue: false,
         };
         let mut s = sample_state();
@@ -3290,6 +3292,7 @@ mod tests {
                 away_until: (m != 0).then_some(u64::MAX),
                 avatar: Avatar::random([u8::MAX; 8]),
                 loves_current: true,
+                loves_seat: None,
                 legacy_queue: false,
             };
             s.members.insert(MemberIdx(m), member);
@@ -3534,6 +3537,28 @@ mod tests {
             RoomState20::of(&multi_room(2, &[]), Some(MemberIdx(1))).stage,
             None
         );
+    }
+
+    #[test]
+    fn a_v20_member_sees_only_the_fans_of_the_seat_it_is_shown() {
+        let mut s = multi_room(4, &[2, 0, 3]);
+        for (fan, seat) in [(0, key(3, 0)), (1, key(2, 0)), (2, key(0, 0))] {
+            let m = s.members.get_mut(&MemberIdx(fan)).unwrap();
+            (m.loves_current, m.loves_seat) = (true, Some(seat));
+        }
+        let fans = |receiver| -> Vec<u8> {
+            let v = RoomState20::of(&s, receiver);
+            v.members
+                .iter()
+                .filter(|(_, m)| m.loves_current)
+                .map(|(i, _)| i.0)
+                .collect()
+        };
+        assert_eq!(fans(Some(MemberIdx(3))), vec![0], "its own seat");
+        assert_eq!(fans(Some(MemberIdx(0))), vec![2], "its own seat");
+        assert_eq!(fans(Some(MemberIdx(1))), vec![1], "the first seat");
+        assert_eq!(fans(None), vec![1], "the first seat");
+        assert_eq!(s.members.values().filter(|m| m.loves_current).count(), 3);
     }
 
     #[test]
