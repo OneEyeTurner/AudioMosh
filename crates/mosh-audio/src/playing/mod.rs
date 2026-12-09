@@ -163,19 +163,35 @@ pub(crate) enum Answer {
     Failed(String),
 }
 
-/// The song of the first player that plays, asking `answers` lazily in order. When none plays, a
-/// player that did not answer in time makes the read fail, and so does every player failing, so
-/// a slow or busy player does not make the song flicker: the late one may be the one that plays.
-/// Otherwise the first paused song, if any, else `None`: players that answered that they do not
-/// play clear it, as `osa::first_song` does on macOS.
+/// The song of the first player that plays, asking `answers` lazily in order. When it does not
+/// say where it stands, its timeline is that of the next player that plays the same song and
+/// does: an Electron app such as Cider owns its own player beside Chromium's, whose bus name
+/// sorts first and which names no length. When none plays, a player that did not answer in time
+/// makes the read fail, and so does every player failing, so a slow or busy player does not make
+/// the song flicker: the late one may be the one that plays. Otherwise the first paused song, if
+/// any, else `None`: players that answered that they do not play clear it, as `osa::first_song`
+/// does on macOS.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub(crate) fn first_playing(
     answers: impl IntoIterator<Item = Answer>,
 ) -> Result<Option<Now>, PlayingError> {
     let (mut answered, mut late, mut failed, mut paused) = (false, false, None, None);
+    let mut untimed: Option<Now> = None;
     for a in answers {
         match a {
-            Answer::Song(now) if !now.song.paused => return Ok(Some(now)),
+            Answer::Song(now) if !now.song.paused => match &mut untimed {
+                None if now.timeline.is_some() => return Ok(Some(now)),
+                None => untimed = Some(now),
+                Some(first) => {
+                    if now.timeline.is_some()
+                        && (&now.song.title, &now.song.artist)
+                            == (&first.song.title, &first.song.artist)
+                    {
+                        first.timeline = now.timeline;
+                        return Ok(untimed);
+                    }
+                }
+            },
             Answer::Song(song) => {
                 answered = true;
                 paused.get_or_insert(song);
@@ -186,6 +202,9 @@ pub(crate) fn first_playing(
                 failed.get_or_insert(e);
             }
         }
+    }
+    if untimed.is_some() {
+        return Ok(untimed);
     }
     match failed {
         _ if late => Err(PlayingError::Backend(
