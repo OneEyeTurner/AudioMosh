@@ -1342,6 +1342,62 @@ mod tests {
         }
     }
 
+    /// Seats ada's queue in `first` before she starts it, then switches the room to `then`.
+    fn switch_with_a_waiting_queue(first: ModeKind, then: ModeKind) -> RoomState {
+        let mut s = room(3);
+        go(&mut s, 0, Intent::SetMode(first)).unwrap();
+        enqueue(&mut s, 0, "t");
+        if first == ModeKind::Multi {
+            go(&mut s, 0, Intent::TakeStage(queue_of(0))).unwrap();
+        }
+        assert_eq!(
+            s.first_seat(),
+            Some(queue_of(0)),
+            "{first:?} seats the queue"
+        );
+        go(&mut s, 0, Intent::SetMode(then)).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_queue_seated_before_it_starts_stays_seated_in_multi_and_every_link_reads_it() {
+        // CI's shortest case: round robin seats ada's queue, and Multi keeps the seat.
+        let rr = ModeKind::RoundRobin { turn_ms: 10_000 };
+        let s = switch_with_a_waiting_queue(rr, ModeKind::Multi);
+        // Multi alone makes the same seat: a member may seat its own queue before starting it.
+        let mut multi = room(3);
+        go(&mut multi, 0, Intent::SetMode(ModeKind::Multi)).unwrap();
+        enqueue(&mut multi, 0, "t");
+        go(&mut multi, 0, Intent::TakeStage(queue_of(0))).unwrap();
+        for s in [&s, &multi] {
+            assert_eq!(s.mode, Mode::Multi);
+            assert_eq!(s.first_seat(), Some(queue_of(0)));
+            assert!(!s.is_published(queue_of(0)), "the queue has not started");
+            assert_eq!(crate::wire::validate_state(s), Ok(()));
+            assert_eq!(links_decode(s), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_queue_seated_before_it_starts_reads_right_on_every_link_after_a_switch() {
+        let rr = ModeKind::RoundRobin { turn_ms: 10_000 };
+        for (first, then) in [
+            (rr, ModeKind::Open),
+            (rr, ModeKind::Elected),
+            (ModeKind::Multi, rr),
+        ] {
+            let s = switch_with_a_waiting_queue(first, then);
+            assert_eq!(s.first_seat(), Some(queue_of(0)), "{first:?} to {then:?}");
+            assert!(!s.is_published(queue_of(0)));
+            assert_eq!(
+                crate::wire::validate_state(&s),
+                Ok(()),
+                "{first:?} to {then:?}"
+            );
+            assert_eq!(links_decode(&s), Ok(()), "{first:?} to {then:?}");
+        }
+    }
+
     #[test]
     fn multi_plays_no_turns_and_round_robin_starts_its_sequence_again() {
         let mut s = room(3);

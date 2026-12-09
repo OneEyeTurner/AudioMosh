@@ -797,8 +797,8 @@ pub fn apply(
                     ModeKind::Open => set_mode(s, Next::Open),
                     ModeKind::Elected => set_mode(s, Next::Elected),
                     ModeKind::Queue => set_mode(s, Next::Queue),
-                    // 0.4.0's round robin: one timed turn for each member, cut when the time is up.
                     ModeKind::Multi => set_mode(s, Next::Multi),
+                    // 0.4.0's round robin: one timed turn for each member, cut when the time is up.
                     ModeKind::RoundRobin { turn_ms } => {
                         if !(MIN_TURN_MS..=MAX_TURN_MS).contains(&turn_ms) {
                             return Err(Reject::BadTurn);
@@ -4279,6 +4279,35 @@ mod tests {
         }
     }
 
+    /// Checks what each link before `/27` decodes, by the rules of the build at its far end. Below
+    /// `/26` the link sends each receiver 0.4.0's layout (`wire/v20.rs`), where Multi shows as Open,
+    /// and 0.4.0 and the `/21` to `/23` builds check it by `old_rules`, as `/24` and `/25` do
+    /// outside Elected, which they widened. `/26` reads this layout, and outside Multi and Elected
+    /// its rules are `old_rules` too.
+    pub(super) fn links_decode(s: &RoomState) -> Result<(), String> {
+        use crate::wire::{Version, old_rules, spoken, state_for, v20::RoomState20};
+        let elected_part = s.mode == Mode::Elected
+            || s.members
+                .values()
+                .any(|m| m.vote.is_some_and(|k| !s.is_published(k)));
+        for v in spoken(..Version::V26) {
+            if v >= Version::V24 && elected_part {
+                continue;
+            }
+            let old = state_for(s, v);
+            for receiver in old.members.keys().copied().map(Some).chain([None]) {
+                let shown = RoomState20::of(&old, receiver).into_state();
+                old_rules::validate_state(&shown)
+                    .map_err(|e| format!("{v:?} to {receiver:?}: {e:?}"))?;
+            }
+        }
+        if s.mode != Mode::Multi && !elected_part {
+            old_rules::validate_state(&state_for(s, Version::V26))
+                .map_err(|e| format!("V26: {e:?}"))?;
+        }
+        Ok(())
+    }
+
     fn shown_to_0_4_0(s: &RoomState) -> Result<(), TestCaseError> {
         use crate::wire::v20::{RoomState20, validate_state_0_4_0};
         let s = crate::wire::state_for(s, crate::wire::Version::V20);
@@ -4433,8 +4462,8 @@ mod tests {
                 }
                 prop_assert!(s.members.len() <= MAX_MEMBERS);
                 // A guest takes every state the reducer makes. A guest before `/24` takes the view
-                // its link gets, by `old_rules`: 0.4.0 and the `/21` to `/23` builds refuse a vote for
-                // an unpublished stream, and a stage on one unless it is an Open queue with a track.
+                // its link gets: 0.4.0 and the `/21` to `/23` builds refuse a vote for an unpublished
+                // stream, and a stage on one unless it is an Open queue with a track.
                 if !s.members.is_empty() {
                     prop_assert_eq!(crate::wire::validate_state(&s), Ok(()));
                     shown_to_0_4_0(&s)?;
@@ -4444,17 +4473,8 @@ mod tests {
                         let queue_turn = |k: StreamKey| matches!(old.mode, Mode::Open | Mode::Multi) && k.source == SourceId::QUEUE && old.has_queued(k.member);
                         prop_assert!(old.stage.iter().all(|t| old.is_published(t.key) || queue_turn(t.key)));
                         prop_assert_eq!(crate::wire::validate_state(&old), Ok(()));
-                        prop_assert_eq!(crate::wire::old_rules::validate_state(&old), Ok(()));
                     }
-                    // `/24` and every step after it before `/27` have the same rules outside
-                    // Elected, and round robin is no step of theirs.
-                    let elected_part = s.mode == Mode::Elected || s.members.values().any(|m| m.vote.is_some_and(|k| !s.is_published(k)));
-                    if !elected_part {
-                        for v in crate::wire::spoken(crate::wire::Version::V24..crate::wire::Version::V27) {
-                            let seen = crate::wire::state_for(&s, v);
-                            prop_assert_eq!(crate::wire::old_rules::validate_state(&seen), Ok(()));
-                        }
-                    }
+                    prop_assert_eq!(links_decode(&s), Ok(()));
                 }
                 // Effects stay in range, start off, and change only through SetEffects, so a
                 // repeat keeps them.
