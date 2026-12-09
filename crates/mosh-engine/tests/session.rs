@@ -456,26 +456,44 @@ async fn gain_scales_a_stream_and_survives_resubscribing() {
 
 /// Each step reads from `SETTLE * 3` after its change was asked until the next change was asked,
 /// so a slow step, or a freeze over the end of one, moves that step's window and no other (macOS
-/// CI, 2026-12-09). A run that fails while a runner froze this process runs again, up to three
-/// times, and the test passes only on a run that passes every check. Audio recorded across a
-/// freeze holds a gap, and a freeze over the last step's end leaves the WAV short: the test closes
-/// the session as soon as the process runs again, before the WAV's writer renders the blocks it
+/// CI, 2026-12-09). A failed check counts the stalls from `LEAD` before each window it read to
+/// that window's end. When every failed check saw one, the test runs again, up to three times, and
+/// passes only on a run that passes every check; a failed check that saw none fails it at once.
+/// Audio recorded across a freeze holds a gap, and a freeze over the end leaves the WAV short: the
+/// session closes as soon as the process runs again, before the WAV's writer renders the blocks it
 /// missed (Windows CI, 2026-12-09).
 #[tokio::test]
 async fn in_multi_a_seated_stream_plays_at_its_seat_level_times_the_stage_gain() {
-    let mut frozen = Vec::new();
+    // The guest's jitter buffer plays on for 200 ms into a freeze.
+    const LEAD: Duration = Duration::from_millis(300);
+    let mut runs = Vec::new();
     for _ in 0..3 {
         let stalls = Stalls::watch();
-        let from = Instant::now();
-        let run = seat_level_and_stage_gain().await;
-        let held = stalls.within(from, Instant::now());
-        match run {
-            Ok(()) => return,
-            Err(e) if held > Duration::ZERO => frozen.push(format!("{e} ({held:?} frozen)")),
-            Err(e) => panic!("{e}"),
+        let Err(faults) = seat_level_and_stage_gain().await else {
+            return;
+        };
+        let mut run = Vec::new();
+        for f in faults {
+            let held: Duration = f
+                .read
+                .iter()
+                .map(|&(from, to)| stalls.within(from - LEAD, to))
+                .sum();
+            if held.is_zero() {
+                panic!("step {}: {}", f.step, f.why);
+            }
+            run.push(format!("step {}: {} ({held:?} frozen)", f.step, f.why));
         }
+        runs.push(run);
     }
-    panic!("every run failed with this process frozen: {frozen:#?}");
+    panic!("each run failed a check while this process was frozen: {runs:#?}");
+}
+
+/// A check that failed: the step it judges, and the spans of the run whose audio it read.
+struct Fault {
+    step: usize,
+    why: String,
+    read: Vec<(Instant, Instant)>,
 }
 
 /// Holds the step that began at `from` for `SETTLE * 5`, then notes when it was heard: from
@@ -486,7 +504,7 @@ async fn hold(heard: &mut Vec<(Instant, Instant)>, from: Instant) {
 }
 
 /// One run of the test above. Returns the checks that failed.
-async fn seat_level_and_stage_gain() -> Result<(), String> {
+async fn seat_level_and_stage_gain() -> Result<(), Vec<Fault>> {
     let path = wav_path("stage-gain");
     let (host_room, ticket) = host().await;
     let host = Session::start(host_room, Output::None).await.unwrap();
@@ -521,63 +539,92 @@ async fn seat_level_and_stage_gain() -> Result<(), String> {
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Open));
     hold(&mut heard, Instant::now()).await;
+    // The WAV's writer renders each block once its time has passed, and stops without catching up.
+    // A sleep that wakes late leaves it behind by as much (on macOS CI, 2026-12-09, the recording
+    // ended tens of ms before the last window did), so the session records on past that window.
+    tokio::time::sleep(SETTLE).await;
     guest.close().await;
     host.close().await;
+    let closed = Instant::now();
     let w = wavcheck::read(&path);
     std::fs::remove_file(&path).unwrap();
     let at = |t: Instant| ((t - opened).as_secs_f64() * wavcheck::RATE) as usize * 2;
-    let window = |(n, &(from, to)): (usize, &(Instant, Instant))| {
-        let samples = w.samples.get(at(from)..at(to)).ok_or_else(|| {
-            format!(
-                "the recording ends at {:.2} s, inside step {n}",
-                w.samples.len() as f64 / 2.0 / wavcheck::RATE
-            )
-        })?;
-        Ok(wavcheck::Wav {
-            samples: samples.to_vec(),
-        }
-        .amplitude_at(440.0))
-    };
-    let levels = heard
-        .iter()
-        .enumerate()
-        .map(window)
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut levels = Vec::new();
+    for (step, &(from, to)) in (1..).zip(&heard) {
+        let Some(samples) = w.samples.get(at(from)..at(to)) else {
+            let ends = w.samples.len() as f64 / 2.0 / wavcheck::RATE;
+            return Err(vec![Fault {
+                step,
+                why: format!("the recording ends at {ends:.2} s"),
+                read: vec![(from, closed)],
+            }]);
+        };
+        levels.push(
+            wavcheck::Wav {
+                samples: samples.to_vec(),
+            }
+            .amplitude_at(440.0),
+        );
+    }
     let [open, full, half, silent, doubled, back] = levels[..] else {
         unreachable!("six steps")
     };
     let ratio = |a: f64| a / full;
-    let failed: Vec<String> = [
+    // Each check, the step it judges, and any other step whose audio it reads.
+    let faults: Vec<Fault> = [
         (
             open < 0.01,
+            1,
+            None,
             format!("own gain 0 outside Multi played: {open}"),
         ),
         (
             full > 0.2,
+            2,
+            None,
             format!("a seat at 100% in Multi is silent: {full}"),
         ),
         (
             (0.4..0.6).contains(&ratio(half)),
+            3,
+            Some(2),
             format!("seat level 50: {}", ratio(half)),
         ),
-        (silent < 0.01, format!("stage gain 0 played: {silent}")),
+        (
+            silent < 0.01,
+            4,
+            None,
+            format!("stage gain 0 played: {silent}"),
+        ),
         (
             (0.85..1.15).contains(&ratio(doubled)),
+            5,
+            Some(2),
             format!("seat 50% times stage 2: {}", ratio(doubled)),
         ),
         (
             back < 0.01,
+            6,
+            None,
             format!("the stream's own gain is back outside Multi: {back}"),
         ),
     ]
     .into_iter()
-    .filter(|(ok, _)| !ok)
-    .map(|(_, e)| e)
+    .filter(|&(ok, ..)| !ok)
+    .map(|(_, step, also, why)| Fault {
+        step,
+        why,
+        read: [Some(step), also]
+            .into_iter()
+            .flatten()
+            .map(|s| heard[s - 1])
+            .collect(),
+    })
     .collect();
-    if failed.is_empty() {
+    if faults.is_empty() {
         Ok(())
     } else {
-        Err(failed.join("; "))
+        Err(faults)
     }
 }
 
