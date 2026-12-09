@@ -26,7 +26,7 @@ export function fill(follows: Follows, members: number[], each: number): Block[]
   return follows === "snake" ? [...row, ...[...members].reverse().map((member) => ({ member, slots }))] : row;
 }
 
-export function normalize(rule: Rule, members: number[]): Rule {
+export function rowFor(rule: Rule, members: number[]): Rule {
   const blocks = rule.follows ? fill(rule.follows, members, rule.each) : rule.blocks.map((b) => ({ ...b }));
   return { ...rule, blocks, slot: { ...rule.slot } };
 }
@@ -199,7 +199,7 @@ export function atMost(slot: SlotView["kind"], each: number, longMin: number, ti
   return cut ? `A turn lasts ${lasts}.` : `A turn lasts ${lasts}, plus the rest of the song that plays, ${longMin} min at most.`;
 }
 
-export function trimLeft(rule: Rule, members: number[]): Rule {
+export function dropLeavers(rule: Rule, members: number[]): Rule {
   const blocks = rule.blocks.filter((b) => members.includes(b.member));
   return blocks.length === rule.blocks.length ? rule : { ...rule, blocks };
 }
@@ -248,7 +248,7 @@ export function setLongSong(rule: Rule, min: number): Change {
   return { rule: { ...rule, longSongMs: min * 60_000 }, say: `A long song ends after ${min} min.` };
 }
 
-export type Focus = { block: number } | { tray: number };
+export type Focus = { block: number } | { trayMember: number };
 export interface PickedUp { orig: Rule; from: number }
 export interface Editor { rule: Rule; cur: number; pick: PickedUp | null }
 /** One edit: the editor after it, what a screen reader hears (null keeps what it heard), and where
@@ -272,7 +272,7 @@ export function removeStep(ed: Editor, i: number, name: string): Step {
   const member = ed.rule.blocks[i]?.member;
   const e = removeBlock(ed.rule, i, name);
   if (!e.rule) return { editor: ed, say: e.say, focus: null };
-  const focus: Focus = e.at >= 0 ? { block: e.at } : { tray: member! };
+  const focus: Focus = e.at >= 0 ? { block: e.at } : { trayMember: member! };
   return { editor: { rule: e.rule, cur: Math.max(0, e.at), pick: null }, say: e.say, focus };
 }
 

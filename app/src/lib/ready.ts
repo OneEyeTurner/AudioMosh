@@ -1,7 +1,7 @@
 // The "Ready to play" rows as pure rules over the room view: which sources get a row, the mode's
 // mark on each, its state and its play button.
 import type { KeyView, TurnsView } from "./api";
-import { slotOf, songs } from "./turns.ts";
+import { savedRule, slotOf, songs } from "./turns.ts";
 import { QUEUE_SOURCE, sameKey } from "./util.ts";
 
 export interface ReadyView {
@@ -14,7 +14,7 @@ export interface ReadyView {
   turns: TurnsView | null;
 }
 
-export type RowMark = { kind: "votes"; n: number } | { kind: "turn"; n: number; turns: number[] } | { kind: "place"; n: number } | null;
+export type RowMark = { kind: "votes"; n: number } | { kind: "turn"; turns: number[] } | { kind: "place"; n: number } | null;
 /** A share is Live unless it holds the stage or is next. A paused song is shown from the song itself. */
 export type State = "stage" | "next" | "live" | null;
 /** The row's one mode button. `name` is its accessible name and `title` its tooltip. */
@@ -37,7 +37,7 @@ export interface Row {
   /** A queue row's songs in order. Empty for a share. */
   tracks: Track[];
   note: string | null;
-  out: boolean;
+  notInSequence: boolean;
 }
 
 function rotation(v: ReadyView): KeyView[] {
@@ -77,7 +77,7 @@ function turnNumbers(t: TurnsView, member: number): number[] {
 }
 
 function inSequence(t: TurnsView, member: number): boolean {
-  return t.now.some((p) => p.member === member) || (t.next ?? t.rule).blocks.some((b) => b.member === member);
+  return t.now.some((p) => p.member === member) || savedRule(t).blocks.some((b) => b.member === member);
 }
 
 function turnNote(t: TurnsView, onStage: boolean, isNext: boolean): string | null {
@@ -136,21 +136,21 @@ export function readyRows(v: ReadyView): Row[] {
       else if (mode === "roundRobin") {
         if (turns) {
           const ns = turnNumbers(turns, m.idx);
-          if (ns.length) mark = { kind: "turn", n: ns[0], turns: ns };
+          if (ns.length) mark = { kind: "turn", turns: ns };
         } else {
           const turn = legacy.findIndex((k) => sameKey(k, m.idx, s.id));
-          if (turn >= 0) mark = { kind: "turn", n: turn + 1, turns: [turn + 1] };
+          if (turn >= 0) mark = { kind: "turn", turns: [turn + 1] };
         }
       } else if (mode === "queue" && queue) {
         mark = { kind: "place", n: v.queue.findIndex((e) => e.owner === m.idx) + 1 };
       }
       const state: State = onStage ? "stage" : sameKey(next, m.idx, s.id) ? "next" : queue ? null : "live";
       const note = turns ? turnNote(turns, onStage, state === "next") : null;
-      const out = !!turns && !inSequence(turns, m.idx);
+      const notInSequence = !!turns && !inSequence(turns, m.idx);
       const tracks = queue
         ? owned.map((e, i) => ({ id: e.id, place: mode === "queue" ? v.queue.indexOf(e) + 1 : i + 1 }))
         : [];
-      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, solo: !mine && published(s.id), tracks, note, out });
+      rows.push({ member: m.idx, source: s.id, queue, mark, state, play, solo: !mine && published(s.id), tracks, note, notInSequence });
     }
   }
   return rows;

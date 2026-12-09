@@ -11,9 +11,9 @@
     /** The block on stage: `turns.at` while a turn plays, null for a past round or an empty stage. */
     at: number | null;
     label: string;
-    size: "bar" | "lane";
+    variant: "bar" | "lane";
   }
-  let { played, at, label, size }: Props = $props();
+  let { played, at, label, variant }: Props = $props();
 
   const view = $derived(store.view);
   const slots = $derived(slotsOf(played, at));
@@ -21,7 +21,7 @@
   const name = (m: number) => findMember(view, m)?.name ?? "a member";
 </script>
 
-<ol class="slots {size}" aria-label={label} style:--n={slots.length} style:--cols={BAR_SLOTS} data-testid="turn-slots">
+<ol class="slots {variant}" aria-label={label} style:--n={slots.length} style:--cols={BAR_SLOTS} data-testid="turn-slots">
   {#each slots as s (s.place)}
     {@const text = slotLabel(s, slots.length, name)}
     <li class="slot {s.state}" style:--c={memberColor(view, s.member)} aria-label={text} title={text}>
@@ -30,7 +30,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d={MARK_PATH[s.mark ?? "now"]} /></svg>
         </span>
       {/if}
-      {#if size === "lane" && s.first}<span class="letter" aria-hidden="true">{s.member === null ? "" : letter(s.member, order)}</span>{/if}
+      {#if variant === "lane" && s.opensBlock}<span class="letter" aria-hidden="true">{s.member === null ? "" : letter(s.member, order)}</span>{/if}
     </li>
   {/each}
 </ol>

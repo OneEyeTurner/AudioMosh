@@ -6,14 +6,14 @@ export type PresetId = "inTurn" | "snake" | "shuffle";
 export interface Preset {
   id: PresetId;
   name: string;
-  sub: string;
+  caption: string;
   follows: Follows;
   shuffle: boolean;
 }
 export const PRESETS: readonly Preset[] = [
-  { id: "inTurn", name: "In turn", sub: "ABAB", follows: "inTurn", shuffle: false },
-  { id: "snake", name: "Snake", sub: "ABBA", follows: "snake", shuffle: false },
-  { id: "shuffle", name: "Shuffle", sub: "new order", follows: "inTurn", shuffle: true },
+  { id: "inTurn", name: "In turn", caption: "ABAB", follows: "inTurn", shuffle: false },
+  { id: "snake", name: "Snake", caption: "ABBA", follows: "snake", shuffle: false },
+  { id: "shuffle", name: "Shuffle", caption: "new order", follows: "inTurn", shuffle: true },
 ];
 
 export const preset = (id: PresetId): Preset => PRESETS.find((p) => p.id === id)!;
@@ -57,7 +57,7 @@ export function letters(rule: Pick<Rule, "blocks">, order: number[]): string {
 export function scheme(rule: Pick<Rule, "blocks" | "follows" | "shuffle">, order: number[]): string {
   if (rule.shuffle) return preset("shuffle").name;
   const p = presetOf(rule);
-  if (p) return p.sub;
+  if (p) return p.caption;
   const spelled = letters(rule, order);
   return spelled.length <= CHIP_LETTERS ? spelled : "Custom";
 }
@@ -97,7 +97,7 @@ export interface SlotCell {
   /** Null once the member left. */
   member: number | null;
   block: number;
-  first: boolean;
+  opensBlock: boolean;
   mark: Mark | null;
   state: SlotState;
 }
@@ -110,7 +110,7 @@ export function slotsOf(played: Played[], at: number | null): SlotCell[] {
     for (let j = 0; j < p.slots; j++) {
       const mark = p.marks[j] ?? null;
       const now = !mark && at === block && j === p.marks.length;
-      out.push({ place: out.length + 1, member: p.member, block, first: j === 0, mark, state: mark ? "done" : now ? "now" : "plan" });
+      out.push({ place: out.length + 1, member: p.member, block, opensBlock: j === 0, mark, state: mark ? "done" : now ? "now" : "plan" });
     }
   });
   return out;
@@ -183,13 +183,16 @@ export function slotWords(rule: Rule): string {
   return rule.slot.kind === "song" ? songs(n) : fmtTurn(rule.slot.ms * n);
 }
 
+/** The rule the room shows: a saved change that plays from the next round, else the one playing now. */
+export const savedRule = (t: TurnsView): Rule => t.next ?? t.rule;
+
 export function chipSub(t: TurnsView): string {
-  const rule = t.next ?? t.rule;
+  const rule = savedRule(t);
   return `${scheme(rule, t.order)} · ${slotWords(rule)}`;
 }
 
 export function ruleSentence(t: TurnsView, letters: string): string {
-  const rule = t.next ?? t.rule;
+  const rule = savedRule(t);
   const unit = rule.slot.kind === "song" ? "song" : fmtTurn(rule.slot.ms);
   if (!rule.follows) {
     return `The host built a sequence, ${letters || "empty"}. Each letter is one ${unit === "song" ? "song" : `${unit} slot`}.${rule.shuffle ? " The blocks play in a new order each round." : ""}`;

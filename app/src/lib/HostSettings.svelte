@@ -38,14 +38,14 @@
     if (t !== store.settings.turnSec) void store.saveSettings({ turnSec: t });
   }
 
-  const FRIENDS: AvatarData[] = [
+  const PREVIEW_MEMBERS: AvatarData[] = [
     { ...DEFAULT_AVATAR, skin: "lime" },
     { ...DEFAULT_AVATAR, skin: "sky", head: "egg", eyes: "one", top: "antenna" },
     { ...DEFAULT_AVATAR, skin: "orchid", head: "bulb", mouth: "ooh", top: "bare" },
     { ...DEFAULT_AVATAR, skin: "bubblegum", head: "bean", mouth: "grin", top: "roundEars" },
   ];
   const s = $derived(store.settings);
-  const rounds = $derived(previewRounds(s.rrPreset, s.rrEach, FRIENDS.length));
+  const rounds = $derived(previewRounds(s.rrPreset, s.rrEach, PREVIEW_MEMBERS.length));
   const unitWord = $derived(unitNoun(s.rrSlot, s.rrEach));
   const showLong = $derived(s.rrSlot === "song" || !s.rrCut);
 </script>
@@ -74,7 +74,7 @@
       <span class="lab" id="rr-preset-l">Preset a room starts with</span>
       <span class="ordseg" role="group" aria-labelledby="rr-preset-l">
         {#each PRESETS as p (p.id)}
-          <button type="button" data-testid={`settings-rr-${p.id}`} aria-pressed={s.rrPreset === p.id} onclick={() => void store.saveSettings({ rrPreset: p.id })}><b>{p.name}</b><small>{p.sub}</small></button>
+          <button type="button" data-testid={`settings-rr-${p.id}`} aria-pressed={s.rrPreset === p.id} onclick={() => void store.saveSettings({ rrPreset: p.id })}><b>{p.name}</b><small>{p.caption}</small></button>
         {/each}
       </span>
     </div>
@@ -136,13 +136,13 @@
     {/if}
 
     <div class="preview" data-testid="settings-rr-preview">
-      <span class="lab">With {FRIENDS.length} members</span>
+      <span class="lab">With {PREVIEW_MEMBERS.length} members</span>
       <div role="img" aria-label={`${s.rrPreset === "shuffle" ? "For example, " : ""}Round 1: ${previewText(rounds[0])}. Round 2: ${previewText(rounds[1])}`}>
         {#each rounds as round, r (r)}
           <span class="pr" aria-hidden="true">
             <small>Round {r + 1}</small>
             {#each round as b, i (i)}
-              <span class="pill" style:--c={SKIN_RGB[FRIENDS[b.member].skin]}><Avatar avatar={FRIENDS[b.member]} size={16} /><b>{letterAt(b.member)}{#if b.slots > 1}<i>×{b.slots}</i>{/if}</b></span>
+              <span class="pill" style:--c={SKIN_RGB[PREVIEW_MEMBERS[b.member].skin]}><Avatar avatar={PREVIEW_MEMBERS[b.member]} size={16} /><b>{letterAt(b.member)}{#if b.slots > 1}<i>×{b.slots}</i>{/if}</b></span>
             {/each}
           </span>
         {/each}

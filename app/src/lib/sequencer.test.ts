@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
-  addBlock, addStep, applyPreset, atMost, blockKey, bars, bumpBlock, capped, chooseSlot, choosePreset, dropStep, fill, fitEach, kindOf, moveBlock, normalize,
+  addBlock, addStep, applyPreset, atMost, blockKey, bars, bumpBlock, capped, chooseSlot, choosePreset, dropStep, fill, fitEach, kindOf, moveBlock, rowFor,
   previewRounds, previewText, putBackStep, removeBlock, removeStep, sameRule, saveState, say, setCut, setLongSong, setSlotSeconds, stepCount, stepEach,
-  toggleShuffle, total, trimLeft, unit,
+  toggleShuffle, total, dropLeavers, unit, MAX_BLOCK, MAX_SLOTS,
 } from "./sequencer.ts";
 
 const song = { kind: "song" };
@@ -50,7 +51,7 @@ test("the count stepper stops at 1 and at the fit", () => {
 test("a kept count above the fit shows the fit and steps down from it", () => {
   const r = { ...applyPreset(rule([]), "snake", [0, 1, 2, 3, 4, 5]), each: 9 };
   assert.equal(stepEach(r, [0, 1, 2, 3, 4, 5], -1).each, 4);
-  assert.equal(normalize(r, [0, 1, 2, 3, 4, 5]).blocks[0].slots, 5);
+  assert.equal(rowFor(r, [0, 1, 2, 3, 4, 5]).blocks[0].slots, 5);
 });
 
 test("any edit makes the sequence Custom", () => {
@@ -207,7 +208,7 @@ test("Delete removes the block, drops any pick and sends focus on", () => {
   assert.deepEqual(step.focus, { block: 1 }, "the next block");
   assert.equal(step.say, "Removed Bo. 2 blocks left.");
   assert.deepEqual(blockKey(editor([b(0), b(1)]), "Backspace", 1, name).focus, { block: 0 }, "the last block when the end goes");
-  assert.deepEqual(blockKey(editor([b(1)]), "Delete", 0, name).focus, { tray: 1 }, "the member's tile when the row empties");
+  assert.deepEqual(blockKey(editor([b(1)]), "Delete", 0, name).focus, { trayMember: 1 }, "the member's tile when the row empties");
 });
 
 test("a key the sequencer does not own is left to the browser", () => {
@@ -266,10 +267,10 @@ test("what a screen reader hears when a preset, the count, shuffle or a slot set
 
 test("Save sends only members still in the room", () => {
   const draft = rule([b(0), b(5, 2), b(1)]);
-  assert.equal(text(trimLeft(draft, [0, 1]).blocks), "0x1 1x1");
-  assert.equal(trimLeft(draft, [0, 1, 5]), draft, "nobody left: the same rule");
-  assert.deepEqual(trimLeft(rule([b(5)]), [0]).blocks, [], "an empty row cannot be saved");
-  assert.equal(saveState(trimLeft(rule([b(5)]), [0]), rule([b(0)])).on, false);
+  assert.equal(text(dropLeavers(draft, [0, 1]).blocks), "0x1 1x1");
+  assert.equal(dropLeavers(draft, [0, 1, 5]), draft, "nobody left: the same rule");
+  assert.deepEqual(dropLeavers(rule([b(5)]), [0]).blocks, [], "an empty row cannot be saved");
+  assert.equal(saveState(dropLeavers(rule([b(5)]), [0]), rule([b(0)])).on, false);
 });
 
 test("a count reads as the song or slot it counts", () => {
@@ -290,4 +291,11 @@ test("the preview spells its rounds from the preset table", () => {
   const [r1, r2] = previewRounds("shuffle", 1, 4);
   assert.deepEqual(r1.map((x) => x.member).sort(), [0, 1, 2, 3]);
   assert.notEqual(r1[r1.length - 1].member, r2[0].member, "a new round does not start with the member who ended the last");
+});
+
+test("the limits copy mosh-core's, which the host enforces", () => {
+  const rust = readFileSync(new URL("../../../crates/mosh-core/src/turns.rs", import.meta.url), "utf8");
+  const limit = (name) => Number(new RegExp(`pub const ${name}: \\w+ = (\\d+);`).exec(rust)?.[1]);
+  assert.equal(MAX_SLOTS, limit("MAX_SEQUENCE_SLOTS"));
+  assert.equal(MAX_BLOCK, limit("MAX_BLOCK_SLOTS"));
 });

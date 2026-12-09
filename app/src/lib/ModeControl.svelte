@@ -2,7 +2,7 @@
   import type { ModeKind } from "./api";
   import { store } from "./store.svelte";
   import { MODE_LABEL, MODE_RULE, fmtTurn } from "./util";
-  import { chipSub, letters, ruleSentence } from "./turns";
+  import { chipSub, letters, ruleSentence, savedRule } from "./turns";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
@@ -16,7 +16,7 @@
   const turns = $derived(store.view!.turns);
   // A 0.4.0 host sends no turns: its one length.
   const sub = $derived(mode.kind !== "roundRobin" ? "" : turns ? `· ${chipSub(turns)}` : `· ${fmtTurn(mode.turnMs)}`);
-  const why = $derived(turns ? ruleSentence(turns, letters(turns.next ?? turns.rule, turns.order)) : `${MODE_RULE[mode.kind]}.`);
+  const why = $derived(turns ? ruleSentence(turns, letters(savedRule(turns), turns.order)) : `${MODE_RULE[mode.kind]}.`);
   const open = $derived(pop.open === "mode");
 
   function pick(kind: ModeKind) {

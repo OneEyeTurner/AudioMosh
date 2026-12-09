@@ -70,7 +70,7 @@
   class="source"
   class:stage={onStage}
   class:next={row.state === "next"}
-  class:out={row.out && row.state !== "stage" && row.state !== "next"}
+  class:out={row.notInSequence && row.state !== "stage" && row.state !== "next"}
   class:mine
   data-testid={`source-${row.member}-${row.source}`}
   bind:this={rowEl}
@@ -127,7 +127,7 @@
       <span class="votes num" class:none={!row.mark.n} data-testid={`tally-${row.member}-${row.source}`}>{row.mark.n}<span class="sr-only">{row.mark.n === 1 ? " vote" : " votes"}</span></span>
       <span class="fl" aria-hidden="true">{row.mark.n === 1 ? "vote" : "votes"}</span>
     {:else if row.mark?.kind === "turn"}
-      <span class="turnno num" aria-hidden="true">{row.mark.n}</span><span class="fl" data-testid={`turns-${row.member}-${row.source}`}>{row.mark.turns.length > 1 ? `Turns ${row.mark.turns.join(", ")}` : `Turn ${row.mark.n}`}</span>
+      <span class="turnno num" aria-hidden="true">{row.mark.turns[0]}</span><span class="fl" data-testid={`turns-${row.member}-${row.source}`}>{row.mark.turns.length > 1 ? `Turns ${row.mark.turns.join(", ")}` : `Turn ${row.mark.turns[0]}`}</span>
     {:else if row.mark?.kind === "place"}
       <span class="place num">#{row.mark.n}</span><span class="fl">{onStage ? "playing" : "in the queue"}</span>
     {/if}
@@ -140,10 +140,10 @@
     {:else if row.state === "next"}
       <span class="chip chip-next">Next</span>
       {#if row.note}<span class="note num" data-testid={`note-${row.member}-${row.source}`}>{row.note}</span>{/if}
-    {:else if row.state === "live" && !song?.paused && !row.out}
+    {:else if row.state === "live" && !song?.paused && !row.notInSequence}
       <span class="chip chip-live"><i class="dot live"></i>Live</span>
     {/if}
-    {#if row.out && row.state !== "stage" && row.state !== "next"}<span class="chip chip-out" data-testid={`note-${row.member}-${row.source}`}>Not in the sequence</span>{/if}
+    {#if row.notInSequence && row.state !== "stage" && row.state !== "next"}<span class="chip chip-out" data-testid={`note-${row.member}-${row.source}`}>Not in the sequence</span>{/if}
     {#if song?.paused}<span class="chip chip-paused" data-testid={`source-paused-${row.member}-${row.source}`}>Paused</span>{/if}
   </div>
 

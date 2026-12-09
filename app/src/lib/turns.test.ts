@@ -20,7 +20,7 @@ test("slotsOf: marks, the slot on stage and the slots to come, in play order", (
   const s = slotsOf([played(0, 3, ["ended", "passed"]), played(1, 2)], 0);
   assert.deepEqual(s.map((x) => x.state), ["done", "done", "now", "plan", "plan"]);
   assert.deepEqual(s.map((x) => x.mark), ["ended", "passed", null, null, null]);
-  assert.deepEqual(s.map((x) => x.first), [true, false, false, true, false]);
+  assert.deepEqual(s.map((x) => x.opensBlock), [true, false, false, true, false]);
   assert.deepEqual(s.map((x) => x.place), [1, 2, 3, 4, 5]);
 });
 

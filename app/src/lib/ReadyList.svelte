@@ -45,7 +45,7 @@
       </span>
       {#if turns.now.length}
         <div class="bar" role="group" aria-label={summary} data-testid="round-bar">
-          <TurnSlots played={turns.now} {at} label="Slots in this round" size="bar" />
+          <TurnSlots played={turns.now} {at} label="Slots in this round" variant="bar" />
         </div>
       {/if}
     {:else}

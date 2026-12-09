@@ -5,10 +5,10 @@
   import { trapTab } from "./dialog";
   import { memberColor } from "./avatar";
   import { LONG_SONG_MINUTES, MAX_TURN_SEC, MIN_TURN_SEC, TURN_RULE, turnSec } from "./settings";
-  import { PRESETS, letter, letters, scheme } from "./turns";
+  import { PRESETS, letter, letters, savedRule, scheme } from "./turns";
   import {
-    BAR_SLOTS, MAX_BLOCK, MAX_SLOTS, addStep, blockKey, bars, bumpStep, capped, chooseSlot, choosePreset, dropStep, effectiveEach, fill, fitEach, kindOf, normalize,
-    pressed, putBackStep, removeStep, saveState, say, setCut, setLongSong, setSlotSeconds, stepCount, toggleShuffle, total, trimLeft, unit,
+    BAR_SLOTS, MAX_BLOCK, MAX_SLOTS, addStep, blockKey, bars, bumpStep, capped, chooseSlot, choosePreset, dropStep, effectiveEach, fill, fitEach, kindOf, rowFor,
+    pressed, putBackStep, removeStep, saveState, say, setCut, setLongSong, setSlotSeconds, stepCount, toggleShuffle, total, dropLeavers, unit,
     type Change, type Editor, type Focus, type Step,
   } from "./sequencer";
   import Avatar from "./Avatar.svelte";
@@ -20,9 +20,9 @@
   const members = $derived(store.view?.members ?? []);
 
   const base = untrack(() => store.view!.turns!);
-  const start = normalize(base.next ?? base.rule, base.order);
+  const start = rowFor(savedRule(base), base.order);
   let draft = $state<Rule>(start);
-  const playing = $derived(turns ? normalize(turns.next ?? turns.rule, order) : start);
+  const playing = $derived(turns ? rowFor(savedRule(turns), order) : start);
 
   $effect(() => {
     const o = order;
@@ -32,7 +32,7 @@
   });
 
   const firstMs = start.slot.kind === "time" ? start.slot.ms : store.settings.turnSec * 1000;
-  let last = $state({ ms: firstMs, cut: start.slot.kind === "time" ? start.slot.cut : false });
+  let lastTime = $state({ ms: firstMs, cut: start.slot.kind === "time" ? start.slot.cut : false });
   let timeSec = $state<number | null>(firstMs / 1000);
   const timeError = $derived(draft.slot.kind === "time" && turnSec(timeSec) === null ? TURN_RULE : "");
 
@@ -47,7 +47,7 @@
   const nameOf = (m: number) => members.find((x) => x.idx === m)?.name ?? "Someone";
   const colorOf = (m: number) => memberColor(store.view, m);
 
-  const sendable = $derived(trimLeft(draft, order));
+  const sendable = $derived(dropLeavers(draft, order));
   const tot = $derived(total(draft.blocks));
   const full = $derived(tot >= MAX_SLOTS);
   const spelled = $derived(letters(draft, order).split(" "));
@@ -81,7 +81,7 @@
 
   async function focusAt(f: Focus) {
     await tick();
-    const id = "block" in f ? `seq-block-${f.block}` : `seq-tray-${f.tray}`;
+    const id = "block" in f ? `seq-block-${f.block}` : `seq-tray-${f.trayMember}`;
     dlg.querySelector<HTMLElement>(`[data-testid="${id}"]`)?.focus({ preventScroll: true });
   }
 
@@ -109,18 +109,18 @@
   const remove = (i: number) => run(removeStep(editor(), i, nameOf(draft.blocks[i]?.member)));
 
   function setSlot(kind: "song" | "time") {
-    change(chooseSlot(draft, kind, last));
+    change(chooseSlot(draft, kind, lastTime));
   }
   function setTime() {
     const s = turnSec(timeSec);
     if (s === null) return;
     const c = setSlotSeconds(draft, s);
-    if (c) last.ms = s * 1000;
+    if (c) lastTime.ms = s * 1000;
     change(c);
   }
   function setCutting(cut: boolean) {
     const c = setCut(draft, cut);
-    if (c) last.cut = cut;
+    if (c) lastTime.cut = cut;
     change(c);
   }
 
@@ -220,7 +220,7 @@
     <div class="presets">
       <span class="ordseg" role="group" aria-label="Presets">
         {#each PRESETS as p (p.id)}
-          <button type="button" data-testid={`seq-preset-${p.id}`} aria-pressed={press === p.id} onclick={() => choose(p.id)}><b>{p.name}</b><small>{p.sub}</small></button>
+          <button type="button" data-testid={`seq-preset-${p.id}`} aria-pressed={press === p.id} onclick={() => choose(p.id)}><b>{p.name}</b><small>{p.caption}</small></button>
         {/each}
       </span>
       {#if draft.follows}
@@ -329,13 +329,13 @@
     {#if turns}
       <section class="lane" aria-label="This round">
         <div class="sechead"><h3>This round</h3><small>Round {turns.round} · {scheme(turns.rule, order)}{turns.next ? " · the saved sequence plays from the next round" : ""}</small></div>
-        {#if turns.now.length}<TurnSlots played={turns.now} at={turns.at} label="This round" size="lane" />{:else}<p class="muted small">Nothing has played yet.</p>{/if}
+        {#if turns.now.length}<TurnSlots played={turns.now} at={turns.at} label="This round" variant="lane" />{:else}<p class="muted small">Nothing has played yet.</p>{/if}
       </section>
       {#each past as round, k (k)}
         {@const n = turns.round - 1 - k}
         <section class="lane" aria-label={`Round ${n}`}>
           <div class="sechead"><h3>Round {n}</h3></div>
-          <TurnSlots played={round} at={null} label={`Round ${n}`} size="lane" />
+          <TurnSlots played={round} at={null} label={`Round ${n}`} variant="lane" />
         </section>
       {/each}
     {/if}
