@@ -68,8 +68,9 @@
     shown = next;
   });
 
-  // One loop at a few updates a second, which writes only the canvas. It stops while the window is
-  // hidden, and reduced motion draws the frame at time 0 and starts none.
+  // One loop at a few updates a second, which writes only the canvas, and at every frame while a
+  // new ground fades in. It stops while the window is hidden, and reduced motion draws the frame at
+  // time 0 and starts none.
   $effect(() => {
     void ground;
     if (motion === "reduce") {
@@ -86,7 +87,7 @@
     let last = -Infinity;
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
-      if (now - last < 1000 / UPDATES_PER_SECOND - 4) return;
+      if (!from && now - last < 1000 / UPDATES_PER_SECOND - 4) return;
       last = now;
       paint(now / 1000, now);
     };

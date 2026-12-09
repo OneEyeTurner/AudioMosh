@@ -3,8 +3,9 @@
 // primes between 47 and 101 seconds, so the four never line up and the window never repeats
 // itself in a way the eye catches. `Backdrop.svelte` paints the result.
 
-/** How often the backdrop repaints. Slow paths on a soft ground need no more. */
-export const UPDATES_PER_SECOND = 12;
+/** How often the backdrop repaints while it drifts. Each update repaints the whole window, and a
+ * field moves at most about 2.3 px per update on a 1280 × 800 window, too little to see as a step. */
+export const UPDATES_PER_SECOND = 6;
 
 /** Per field: x and y swing as a fraction of the window, the periods of x, y and size in seconds,
  * the size swing as a fraction, and the phase. */
