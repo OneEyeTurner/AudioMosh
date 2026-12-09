@@ -125,8 +125,14 @@ impl RawGuest {
     /// Joins as AudioMosh 0.4.0 does, offering only `audiomosh/20`. It still decodes every
     /// message this build knows, so a test sees any message 0.4.0 could not read.
     pub async fn join_old(ticket: &RoomTicket, name: &str) -> RawGuest {
+        RawGuest::join_speaking(ticket, name, ALPN_20).await
+    }
+
+    /// Joins as a build that speaks only `alpn` does. Like [`RawGuest::join_old`], it decodes
+    /// every message this build knows.
+    pub async fn join_speaking(ticket: &RoomTicket, name: &str, alpn: &[u8]) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
-        RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, ALPN_20).await
+        RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, alpn).await
     }
 
     async fn join_offering(

@@ -968,6 +968,12 @@ impl Session {
         })
     }
 
+    /// This member for [`crate::handoff::Handoff::start`]. It holds the room weakly, like
+    /// [`Session::announce_can`].
+    pub fn handoff_me(&self) -> crate::handoff::Me {
+        crate::handoff::Me::of(&self.room)
+    }
+
     /// The presses the host passes on for this member's shares, once. See [`Room::take_presses`].
     pub fn take_presses(&self) -> Option<crate::Presses> {
         self.room.take_presses()

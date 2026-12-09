@@ -3,7 +3,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { favoriteDate, heart, isFavorite, loveKey, matchingKeys, songKey, stageSong, textKey } from "./favorites.ts";
+import {
+  activeAfterRemoval,
+  coverHue,
+  favoriteDate,
+  heart,
+  isFavorite,
+  isRowAct,
+  libraryEntryFor,
+  loveKey,
+  mainAction,
+  marks,
+  matchesQuery,
+  matchingKeys,
+  queryWords,
+  revealRow,
+  searchKey,
+  songKey,
+  sortFavorites,
+  stageSong,
+  textKey,
+  visibleRange,
+} from "./favorites.ts";
 
 const fav = (title, artist, link = null, key = `${title}|${artist}|${link ?? ""}`) => ({
   key,
@@ -92,4 +113,118 @@ test("the room hears once per song whether it is a favorite", () => {
   assert.notEqual(loveKey(night, true), loveKey(stageSong(live(), song("Second Wind", "Mosh Test"), null), true));
   // The same title queued twice is two plays.
   assert.notEqual(loveKey(stageSong(queued("guest", "a", 1), undefined, null), true), loveKey(stageSong(queued("guest", "a", 2), undefined, null), true));
+});
+
+const cases = JSON.parse(readFileSync(new URL("./favorites.cases.json", import.meta.url), "utf8"));
+
+test("search folds case, accents and the letters NFKD leaves whole", () => {
+  for (const [text, key] of cases.folding) assert.equal(searchKey(text).text, key, JSON.stringify(text));
+  assert.deepEqual(queryWords("  Señor   SATÉLITE "), ["senor", "satelite"]);
+  assert.deepEqual(queryWords("   "), []);
+});
+
+test("every word of a query must be in the title or the artist of the same song", () => {
+  const list = cases.library.map(([title, artist], i) => fav(title, artist, null, `k${i}`));
+  for (const [query, titles] of cases.searches) {
+    const found = list.filter((f) => matchesQuery(f, queryWords(query))).map((f) => f.title);
+    assert.deepEqual(found, titles, JSON.stringify(query));
+  }
+  // The words may be split across the title and the artist, but never across two songs.
+  const two = [fav("Night Drive", "Mosh Test"), fav("Test Pool", "Night Owl")];
+  assert.deepEqual(two.filter((f) => matchesQuery(f, ["drive", "mosh"])).length, 1);
+});
+
+test("marks cover the text as written and join back to it", () => {
+  for (const [text, query, runs] of cases.marks) {
+    const got = marks(text, queryWords(query)).map((s) => (s.mark ? "*" : "") + s.text);
+    assert.deepEqual(got, runs, `${JSON.stringify(text)} / ${JSON.stringify(query)}`);
+    assert.equal(marks(text, queryWords(query)).map((s) => s.text).join(""), text);
+  }
+});
+
+test("each sort orders by its field, with no-artist songs last and numbers in order", () => {
+  const list = cases.sortList.map(([title, artist, atMs]) => ({ ...fav(title, artist), atMs }));
+  const before = list.map((f) => f.title);
+  for (const by of Object.keys(cases.sorts)) {
+    assert.deepEqual(sortFavorites(list, by).map((f) => f.title), cases.sorts[by], by);
+  }
+  assert.deepEqual(list.map((f) => f.title), before, "the list is not changed");
+});
+
+test("a cover's hue is the same each time, one of 14, and spreads across keys", () => {
+  assert.equal(coverHue("night drive\u001fmosh test\u001f"), coverHue("night drive\u001fmosh test\u001f"));
+  // FNV-1a 32 of "a" is 0xe40c292c, which is 12 modulo 14, and the 13th hue is 322.
+  assert.equal(coverHue("a"), 322);
+  const seen = new Set(Array.from({ length: 400 }, (_, i) => coverHue(`song ${i}`)));
+  assert.equal(seen.size, 14);
+});
+
+const entry = (title, artist, linkKey = null, missing = false, id = 1) => ({
+  id,
+  title,
+  artist,
+  durationMs: 1000,
+  bytes: 1,
+  addedMs: 1,
+  playedMs: null,
+  kind: linkKey ? "download" : "local",
+  source: linkKey ? "a.test" : "File",
+  fileName: null,
+  missing,
+  linkKey,
+});
+
+test("a library file is the same song when title and artist fold alike, it is there, and the links agree", () => {
+  const f = fav("Night Drive", "Mosh Test");
+  assert.equal(libraryEntryFor(f, [entry("night  DRIVE", "mosh test")])?.id, 1);
+  assert.equal(libraryEntryFor(f, [entry("Night Drive", null)]), null, "another artist");
+  assert.equal(libraryEntryFor(f, [entry("Night Drive", "Mosh Test", null, true)]), null, "the file is gone");
+  const linked = fav("audio", "", "L1");
+  assert.equal(libraryEntryFor(linked, [entry("audio", null, "L2")]), null, "two different links");
+  assert.equal(libraryEntryFor(linked, [entry("audio", null, null)])?.id, 1, "a file with no link");
+  assert.equal(libraryEntryFor(linked, [entry("audio", null, "L2", false, 1), entry("audio", null, "L1", false, 2)])?.id, 2, "the same link wins");
+});
+
+test("Enter queues a link, else a library file, else copies; the lobby only copies", () => {
+  const withLink = fav("audio", "", "L1");
+  const bare = fav("Night Drive", "Mosh Test");
+  const inLibrary = entry("Night Drive", "Mosh Test");
+  assert.deepEqual(mainAction(withLink, [], true), { kind: "queueLink" });
+  assert.deepEqual(mainAction(bare, [inLibrary], true), { kind: "queueLibrary", entry: inLibrary });
+  assert.deepEqual(mainAction(bare, [], true), { kind: "copy" }, "a friend's live share has neither");
+  assert.deepEqual(mainAction(withLink, [inLibrary], false), { kind: "copy" });
+  assert.deepEqual(mainAction(bare, [inLibrary], false), { kind: "copy" });
+});
+
+test("only the rows in view and a few more either side are drawn", () => {
+  // 500 rows of 56 px in a 560 px list: ten rows fit.
+  assert.deepEqual(visibleRange(0, 560, 56, 500, 6), { start: 0, end: 16, before: 0, after: 484 * 56 });
+  assert.deepEqual(visibleRange(14000, 560, 56, 500, 6), { start: 244, end: 266, before: 244 * 56, after: 234 * 56 });
+  const end = visibleRange(500 * 56 - 560, 560, 56, 500, 6);
+  assert.deepEqual([end.start, end.end, end.after], [484, 500, 0]);
+  // A row cut off by the scroll still counts.
+  assert.deepEqual(visibleRange(30, 560, 56, 500, 0), { start: 0, end: 11, before: 0, after: 489 * 56 });
+  assert.deepEqual(visibleRange(0, 560, 56, 0, 6), { start: 0, end: 0, before: 0, after: 0 });
+  assert.deepEqual(visibleRange(0, 560, 56, 3, 6), { start: 0, end: 3, before: 0, after: 0 });
+  assert.deepEqual(visibleRange(99999, 560, 56, 3, 6), { start: 3, end: 3, before: 168, after: 0 }, "scrolled past a list that shrank");
+});
+
+test("after a removal the highlight stays, else moves to the next song, else the one before", () => {
+  const shown = ["a", "b", "c", "d"].map((key) => ({ key }));
+  assert.equal(activeAfterRemoval(shown, 1, new Set(["c"])), "b", "the highlighted song stays");
+  assert.equal(activeAfterRemoval(shown, 1, new Set(["b", "c"])), "d");
+  assert.equal(activeAfterRemoval(shown, 2, new Set(["c", "d"])), "b", "nothing after it stays");
+  assert.equal(activeAfterRemoval(shown, 3, new Set(["a", "b", "c", "d"])), null);
+  assert.equal(activeAfterRemoval([], -1, new Set()), null);
+});
+
+test("only the four row actions run from a click", () => {
+  for (const act of ["queue", "copy", "open", "remove"]) assert.ok(isRowAct(act), act);
+  for (const act of ["check", "", undefined, "Remove"]) assert.ok(!isRowAct(act), String(act));
+});
+
+test("a row is revealed with the least scroll", () => {
+  assert.equal(revealRow(5, 0, 560, 56), 0, "already in view");
+  assert.equal(revealRow(12, 0, 560, 56), 13 * 56 - 560);
+  assert.equal(revealRow(2, 560, 560, 56), 112);
 });

@@ -30,7 +30,9 @@ def run(shown, guests=None, cues=None):
             # A reply is given as the CLI says it, "reply to <id> line <n>"; the app logs its kind.
             log.append(f"E2E BUBBLE t={T0 + t} id={i} from={f} kind={k.split()[0]}")
             name = ["ada", "bo", "cy"][f]
+            # A quip is a song's unless its cue is given, as "quip join".
             what = {"quip": "quip songChange 0", "words": "words (5 graphemes)"}.get(k, k)
+            what = f"{k} 0" if k.startswith("quip ") else what
             lines.append(f'bubble {i} from "{name}": {what}')
         log.append("E2E HUSHED 4 drops={}")
         paths = [os.path.join(d, "app.log")]
@@ -87,6 +89,17 @@ class Timeline(unittest.TestCase):
     def test_an_alien_that_speaks_again_within_two_minutes_fails(self):
         out, code, _ = run(GOOD + [(40000, 6, 0, "quip")])
         self.assertEqual((code, verdict(out, "apart")), (1, "apart=0"), out)
+
+    def test_a_welcome_answered_before_the_music_then_a_song_quip_passes(self):
+        welcome = [(-12000, 0, 0, "quip join"), (-4600, 1, 1, "reply to 0 line 9")]
+        song = [(40100, 2, 2, "quip songChange")]
+        out, code, _ = run(welcome + song)
+        self.assertEqual(code, 0, out)
+        self.assertIn("cue=songChange", out)
+
+    def test_a_welcome_alone_is_no_quip_about_a_song(self):
+        out, code, _ = run([(150, 3, 0, "quip join"), (7450, 4, 1, "reply to 3 line 2")])
+        self.assertEqual((code, verdict(out, "quip")), (1, "quip=0"), out)
 
     def test_a_guest_that_saw_other_bubbles_fails(self):
         seen = ['bubble 3 from "ada": quip songChange 0', 'bubble 4 from "bo": reply to 3 line 2']

@@ -1,7 +1,7 @@
 //! Room state and its reducer: join, leave, apply, tick.
 //!
 //! The host owns a [`RoomState`] and changes it only through [`join`], [`leave`], [`apply`],
-//! [`tick`], [`move_host`] and [`promote`]. Each call is atomic (an `Err` leaves the state
+//! [`tick`], [`move_host`], [`transfer`] and [`promote`]. Each call is atomic (an `Err` leaves the state
 //! untouched), bumps `epoch` by exactly one when the state changed and not at all otherwise, and
 //! ends with [`repair`] so `stage`, `fallback` and every vote point at a published stream or at
 //! nothing. The one exception is a member's own queue on stage in Open mode, which holds while it
@@ -490,16 +490,37 @@ pub fn move_target(s: &RoomState) -> Option<MemberIdx> {
         .find(|i| s.members.get(i).is_some_and(|m| !m.is_away()))
 }
 
+/// Whether `who` may host next, as heir, as the target of a hand-off or as the target of a
+/// transfer: another member who is present and not away. `Reject::BadHeir` otherwise.
+fn may_host_next(s: &RoomState, who: MemberIdx) -> Result<(), Reject> {
+    if who == s.host || s.members.get(&who).is_none_or(Member::is_away) {
+        return Err(Reject::BadHeir);
+    }
+    Ok(())
+}
+
 /// The host leaves and `to` takes over: `term` rises, and the old host goes with its sources and
 /// queue entries, its key kept in `former`. `to` must be another member who is not away.
 pub fn move_host(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
     transact(state, |s| {
-        if to == s.host || s.members.get(&to).is_none_or(Member::is_away) {
-            return Err(Reject::BadHeir);
-        }
+        may_host_next(s, to)?;
         let old = std::mem::replace(&mut s.host, to);
         s.term = s.term.saturating_add(1);
         retire(s, old);
+        Ok(())
+    })
+}
+
+/// The host gives the room to `to`, a connected member who is not away, and stays a member with
+/// its sources, queue entries, vote and join order. `term` rises, and an heir equal to `to` clears.
+/// Nothing goes to `former`: the old host is not leaving. `Reject::BadHeir` when `to` is the host,
+/// absent, or away.
+pub fn transfer(state: &mut RoomState, to: MemberIdx) -> Result<(), Reject> {
+    transact(state, |s| {
+        may_host_next(s, to)?;
+        s.host = to;
+        s.term = s.term.saturating_add(1);
+        repair(s);
         Ok(())
     })
 }
@@ -706,10 +727,8 @@ pub fn apply(
                 if from != s.host {
                     return Err(Reject::NotHost);
                 }
-                let bad =
-                    |h: MemberIdx| h == s.host || s.members.get(&h).is_none_or(Member::is_away);
-                if heir.is_some_and(bad) {
-                    return Err(Reject::BadHeir);
+                if let Some(h) = heir {
+                    may_host_next(s, h)?;
                 }
                 s.heir = heir;
             }
@@ -2453,6 +2472,85 @@ mod tests {
         assert_eq!(s, before);
     }
 
+    fn over_the_wire(s: &RoomState) -> RoomState {
+        use crate::wire::{FrameDecoder, HostMsg, encode_frame};
+        let mut dec = FrameDecoder::<HostMsg>::new();
+        dec.push(&encode_frame(&HostMsg::State(s.clone())));
+        match dec.next_msg() {
+            Ok(Some(HostMsg::State(got))) => got,
+            other => panic!("a 0.4.0 guest refuses the snapshot: {other:?}"),
+        }
+    }
+
+    fn shared_room() -> RoomState {
+        let mut s = room(3);
+        publish(&mut s, 0, 0);
+        publish(&mut s, 1, 0);
+        enqueue(&mut s, 0, "Glass Harbor");
+        enqueue(&mut s, 0, "Lumen Drift");
+        go(&mut s, 0, Intent::SetHeir(Some(MemberIdx(2)))).unwrap();
+        go(&mut s, 2, Intent::Vote(Some(key(0, 0)))).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_transfer_moves_the_room_and_the_old_host_keeps_everything() {
+        let before = shared_room();
+        let mut s = before.clone();
+        transfer(&mut s, MemberIdx(1)).unwrap();
+        assert_eq!(
+            (s.host, s.term, s.epoch),
+            (MemberIdx(1), before.term + 1, before.epoch + 1)
+        );
+        assert_eq!(s.members, before.members, "nobody leaves, m0 included");
+        assert_eq!(s.queue, before.queue, "m0's songs stay queued");
+        assert_eq!(s.stage, before.stage, "m0's share keeps the stage");
+        assert_eq!(
+            s.heir,
+            Some(MemberIdx(2)),
+            "the heir stays until the host picks"
+        );
+        assert!(s.former.is_empty(), "m0 is a member, so no former key");
+        assert_eq!(over_the_wire(&s), s);
+        assert_eq!(
+            go(&mut s, 0, Intent::SetMode(ModeKind::Queue)),
+            Err(Reject::NotHost)
+        );
+        go(&mut s, 0, Intent::Vote(None)).unwrap();
+        go(&mut s, 1, Intent::SetMode(ModeKind::Queue)).unwrap();
+    }
+
+    #[test]
+    fn a_transfer_to_the_heir_clears_the_heir() {
+        let mut s = shared_room();
+        transfer(&mut s, MemberIdx(2)).unwrap();
+        assert_eq!((s.host, s.heir), (MemberIdx(2), None));
+    }
+
+    #[test]
+    fn a_transfer_can_go_to_a_member_who_is_not_first_in_line() {
+        let mut s = shared_room();
+        assert_eq!(move_target(&s), Some(MemberIdx(2)), "m2 is the heir");
+        transfer(&mut s, MemberIdx(1)).unwrap();
+        assert_eq!(s.host, MemberIdx(1));
+        assert_eq!(over_the_wire(&s), s);
+    }
+
+    #[test]
+    fn a_transfer_needs_another_connected_member() {
+        let mut s = shared_room();
+        s.members.get_mut(&MemberIdx(2)).unwrap().away_until = Some(1);
+        let before = s.clone();
+        for to in [0, 2, 9] {
+            assert_eq!(
+                transfer(&mut s, MemberIdx(to)),
+                Err(Reject::BadHeir),
+                "{to}"
+            );
+        }
+        assert_eq!(s, before);
+    }
+
     #[test]
     fn the_promoted_host_waits_for_everyone_and_restarts_the_turn() {
         let mut s = room(3);
@@ -2618,6 +2716,7 @@ mod tests {
         Apply(u8, Intent),
         Tick,
         MoveHost(u8),
+        Transfer(u8),
         Promote(u8),
         Away(u8),
         /// A member puts their own queue on stage.
@@ -2690,12 +2789,55 @@ mod tests {
             (0u8..5, arb_intent()).prop_map(|(m, i)| Op::Apply(m, i)),
             Just(Op::Tick),
             (0u8..5).prop_map(Op::MoveHost),
+            (0u8..5).prop_map(Op::Transfer),
             (0u8..5).prop_map(Op::Promote),
             (0u8..5).prop_map(Op::Away),
             (0u8..5).prop_map(Op::TakeQueue),
             Just(Op::EndCurrent),
         ];
         (0u64..12_000, op)
+    }
+
+    fn step(s: &mut RoomState, now: u64, op: Op) -> bool {
+        match op {
+            Op::Join(p, n) => join(s, peer(p), n.into(), PeerAddr::default()).is_ok(),
+            Op::Leave(m) => {
+                leave(s, MemberIdx(m));
+                true
+            }
+            Op::Apply(m, i) => apply(s, MemberIdx(m), i, now).is_ok(),
+            Op::Tick => {
+                tick(s, now);
+                true
+            }
+            Op::TakeQueue(m) => apply(
+                s,
+                MemberIdx(m),
+                Intent::TakeStage(key(m, SourceId::QUEUE.0)),
+                now,
+            )
+            .is_ok(),
+            Op::EndCurrent => match s.current_track().cloned() {
+                Some(e) => apply(
+                    s,
+                    e.owner,
+                    Intent::TrackEnded {
+                        id: e.id,
+                        play: e.played,
+                    },
+                    now,
+                )
+                .is_ok(),
+                None => true,
+            },
+            Op::MoveHost(m) => move_host(s, MemberIdx(m)).is_ok(),
+            Op::Transfer(m) => transfer(s, MemberIdx(m)).is_ok(),
+            Op::Promote(m) => promote(s, MemberIdx(m), now, now + 5_000).is_ok(),
+            Op::Away(m) => {
+                away(s, MemberIdx(m), now + 5_000);
+                true
+            }
+        }
     }
 
     proptest! {
@@ -2719,28 +2861,7 @@ mod tests {
                     Op::Apply(_, Intent::SetEffects { id, effects }) => Some((*id, *effects)),
                     _ => None,
                 };
-                let ok = match op {
-                    Op::Join(p, n) => join(&mut s, peer(p), n.into(), PeerAddr::default()).is_ok(),
-                    Op::Leave(m) => { leave(&mut s, MemberIdx(m)); true }
-                    Op::Apply(m, i) => apply(&mut s, MemberIdx(m), i, now).is_ok(),
-                    Op::Tick => { tick(&mut s, now); true }
-                    Op::TakeQueue(m) => apply(&mut s, MemberIdx(m), Intent::TakeStage(key(m, SourceId::QUEUE.0)), now).is_ok(),
-                    Op::EndCurrent => match s.current_track().cloned() {
-                        Some(e) => apply(&mut s, e.owner, Intent::TrackEnded { id: e.id, play: e.played }, now).is_ok(),
-                        None => true,
-                    },
-                    Op::MoveHost(m) => move_host(&mut s, MemberIdx(m)).is_ok(),
-                    Op::Promote(m) => promote(&mut s, MemberIdx(m), now, now + 5_000).is_ok(),
-                    // The host's actor marks a dropped guest; the reducer has no call for it yet.
-                    Op::Away(m) => {
-                        let host = s.host;
-                        if let Some(member) = s.members.get_mut(&MemberIdx(m)).filter(|_| MemberIdx(m) != host) {
-                            member.away_until = Some(now + 5_000);
-                            s.epoch += 1;
-                        }
-                        true
-                    }
-                };
+                let ok = step(&mut s, now, op);
                 let mut same = s.clone();
                 same.epoch = before.epoch;
                 let changed = same != before;
@@ -2858,6 +2979,44 @@ mod tests {
                     prop_assert_eq!(Some(again.repeat), head.repeat.after_play());
                 }
             }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_transfer_is_a_graceful_leave_plus_the_old_host(
+            ops in proptest::collection::vec(arb_op(), 1..80),
+            pick in any::<prop::sample::Index>(),
+        ) {
+            let mut s = RoomState::default();
+            let mut now = 0;
+            for (dt, op) in ops {
+                now += dt;
+                step(&mut s, now, op);
+            }
+            let old = s.host;
+            let targets: Vec<MemberIdx> = s
+                .members
+                .iter()
+                .filter(|(i, m)| **i != old && !m.is_away())
+                .map(|(i, _)| *i)
+                .collect();
+            prop_assume!(!targets.is_empty());
+            let to = targets[pick.index(targets.len())];
+
+            let mut moved = s.clone();
+            move_host(&mut moved, to).unwrap();
+            let mut transferred = s.clone();
+            transfer(&mut transferred, to).unwrap();
+
+            prop_assert_eq!(&transferred.members[&old], &s.members[&old], "the old host keeps everything");
+            prop_assert_eq!(over_the_wire(&transferred), transferred.clone());
+
+            let mut without_old = transferred.clone();
+            leave(&mut without_old, old);
+            without_old.epoch = moved.epoch;
+            without_old.former = moved.former.clone();
+            prop_assert_eq!(without_old, moved);
         }
     }
 }

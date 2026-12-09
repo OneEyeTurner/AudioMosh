@@ -57,6 +57,15 @@
   --mood-1: var(--accent);
   --mood-2: var(--cyan);
   transition: --mood-1 2s ease, --mood-2 2s ease;
+  /* Feelings: the color of a feeling bubble's border and badge, never its words, which keep --text
+     on --surface. The tints are the colors a member puts around theirs (their alien's own comes
+     from its skin). `feelings.test.ts` checks the badge against --surface (3:1) and the words
+     under the brightest sheen of a Shine (4.5:1) in both themes. */
+  --f-excited: #fbbf24; --f-chill: #2dd4bf; --f-smug: #a3e635;
+  --f-wholesome: #fb7185; --f-confused: #e879f9; --f-weird: #60a5fa;
+  --t-lemon: #fde047; --t-cyan: #67e8f9; --t-pink: #f9a8d4; --t-lime: #bef264; --t-white: #f8fafc;
+  --t-rainbow: #f87171, #fb923c, #fde047, #4ade80, #60a5fa, #c084fc, #f87171; --t-rainbow-mid: #c084fc;
+  --sheen-a: 0.22; --sheen-tint: 50%;
   --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -103,6 +112,11 @@
   --hairline: rgba(30, 25, 20, 0.1);
   --live-soft: linear-gradient(135deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.34));
   --art-shadow: 0 30px 50px -24px rgba(40, 30, 20, 0.45), 0 8px 20px -10px rgba(40, 30, 20, 0.25);
+  --f-excited: #b45309; --f-chill: #0f766e; --f-smug: #4d7c0f;
+  --f-wholesome: #be123c; --f-confused: #a21caf; --f-weird: #1d4ed8;
+  --t-lemon: #ca8a04; --t-cyan: #0891b2; --t-pink: #db2777; --t-lime: #65a30d; --t-white: #94a3b8;
+  --t-rainbow: #dc2626, #ea580c, #ca8a04, #16a34a, #2563eb, #9333ea, #dc2626; --t-rainbow-mid: #9333ea;
+  --sheen-a: 0.3; --sheen-tint: 80%;
 }
 :root[data-theme="light"][data-accent="blue"] {
   --accent: #2563eb; --accent-strong: #1d4ed8; --accent-deep: #1e40af; --accent-text: #1d4ed8; --focus: #1d4ed8;
@@ -261,6 +275,18 @@ select.input { padding-right: 8px; }
   color: var(--amber-text); font-size: 13px; overflow-wrap: anywhere;
 }
 .inline-warning > svg { flex: none; margin-top: 2px; }
+
+/* A choice made by a box, not a circle: one row of a radio group (`role="radio"`, `aria-checked`)
+   whose whole face is the click target. The chosen row shows a box in its color (`--hue`, the
+   accent by default), a hovered one a lighter box. Text stays --text on --surface, which the box
+   tints a little (`feelings.test.ts` checks the contrast). */
+.pick {
+  --box: var(--hue, var(--accent));
+  border: 1.5px solid transparent; border-radius: 10px; cursor: pointer; color: var(--text);
+  transition: background 0.12s, border-color 0.12s;
+}
+.pick:hover { background: color-mix(in srgb, var(--box) 8%, var(--surface)); }
+.pick[aria-checked="true"] { border-color: var(--box); background: color-mix(in srgb, var(--box) 14%, var(--surface)); font-weight: 600; }
 
 /* One setting: its label, its control, then help and any error. */
 .setting { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
