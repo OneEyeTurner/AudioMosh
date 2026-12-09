@@ -1223,13 +1223,14 @@ run_personal_queue() {
   wait_for 60 has_line "$log" LIFTED && shot h-move
   wait_for 60 has_line "$log" MOVED
   launch_mosh "wav:$OUT/h-join.wav" "$SECRET/h.ticket" /dev/null "$OUT/h-join.err" \
-    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 23 \
+    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 27 \
     --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav"
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" PICK && shot h-pick
   wait_for 60 has_line "$log" TURN && shot h-turn
   wait_for 30 has_line "$log" PUCKS && shot h-pucks
   wait_for 30 has_line "$log" SPOTLIGHT && shot h-spotlight
+  wait_for 30 has_line "$log" CREW_QUIET && shot h-crew
   wait_for 30 has_line "$log" CLAIMED && shot h-claimed
   wait "$app"; local rc=$?
   rec_stop
@@ -1265,6 +1266,10 @@ run_personal_queue() {
   check "H the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
   grep -q '^E2E STILL_FREE stage=none count=1$' "$log"
   check "H the app's live share does not take the free stage, and the toast shows once" $? "$(grep '^E2E STILL_FREE' "$log")"
+  grep -q '^E2E CREW guest=2 queued ada=Sharing .* quiet=none$' "$log"
+  check "H Everyone here gives each member a line: the guest's two queued songs, the app's share" $? "$(grep '^E2E CREW ' "$log")"
+  grep -q "^E2E CREW_QUIET guest=Not sharing quiet=guest has nothing to play, so they have no row in Ready to play\.$" "$log"
+  check "H once the guest's queue ran out, its line says Not sharing and a note says why it has no row" $? "$(grep '^E2E CREW_QUIET' "$log")"
   grep -q '^E2E CLAIMED stage=0:0 toast=0 focus=stage-title$' "$log"; check "H Take the stage puts the app's share on stage, and the focus on the stage heading" $? "$(grep '^E2E CLAIMED' "$log")"
   sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/h-timeline.json"
   local r

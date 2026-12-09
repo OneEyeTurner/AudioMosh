@@ -195,6 +195,7 @@ SHOTS=(
   "H h-turn the app put the guest's queue on stage and the guest's app started it: its track on the guest's card, and the app's queue panel lists only its own tracks"
   "H h-pucks Ready to play folded to a strip of pucks: a cover, an alien, a name, the mark and the one button each"
   "H h-spotlight the guest's queue ran out: the stage stays free although the app's share is live, and the spotlight toast offers to take it"
+  "H h-crew Everyone here once the guest's queue ran out: each member's line, the guest Not sharing, and a note that it has nothing to play, so no row"
   "H h-claimed Take the stage put the app's share on stage, and the toast is gone"
   "H h-stages who held the stage and what the guest heard over time, with the measured gap between the guest's tracks and how long the stage stayed free"
   "H h-heard spectrogram, 0 to 2 kHz, of what the guest heard: its own 440 and 660 Hz tracks, the free stage, then the app's 523 Hz"

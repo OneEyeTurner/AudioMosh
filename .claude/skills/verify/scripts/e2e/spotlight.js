@@ -100,6 +100,10 @@
     await report("MOVED left=" + (await mineNow()).length + " focus1=" + focus1 + " focus2=" + focus2);
     await openIn("crew-button", "member-1", 60000);
     await report("GUEST_JOINED stage=" + (await stageOf()));
+    const line = (m) => q("member-line-" + m)?.textContent.trim();
+    for (let i = 0; i < 100 && line(1) !== "2 queued"; i++) await sleep(100);
+    await report("CREW guest=" + line(1) + " ada=" + line(0) + " quiet=" + (q("crew-quiet")?.textContent.trim() ?? "none"));
+    await closeIn("crew-button");
     const pick = await wait("stage-1-255", 30000);
     // The app's tone share shows no song: its row says so.
     await report("NO_SONG sub=" + q("source-0-0")?.querySelector(".cover .sub")?.textContent.trim());
@@ -146,6 +150,11 @@
     await sleep(2500); // verify.sh screenshots h-spotlight
     // Still free, and still one toast: a share that was already live does not take the stage.
     await report("STILL_FREE stage=" + (await stageOf()) + " count=" + count());
+    await openIn("crew-button", "member-line-1");
+    for (let i = 0; i < 50 && line(1) !== "Not sharing"; i++) await sleep(100);
+    await report("CREW_QUIET guest=" + line(1) + " quiet=" + (q("crew-quiet")?.textContent.trim() ?? "none"));
+    await holdForShot();
+    await closeIn("crew-button");
     // As a keyboard user presses it: the toast closes, and the focus moves to the stage heading.
     button.focus();
     button.click();
