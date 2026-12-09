@@ -36,27 +36,51 @@
     await report("UPDATES_RESET dev=" + q("update-dev").checked + " saved=" + (await saved()));
     await click("settings-close");
     const shown = async (line) => { await report(line); await sleep(2500); };
-    // An alien's SVG without its ids, so two drawings of one alien compare equal.
-    const norm = (svg) => svg.innerHTML.replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
+    // An alien's SVG without its ids and Svelte's empty anchors, so two drawings of one alien compare equal.
+    const norm = (svg) => svg.innerHTML.replace(/<!--.*?-->/g, "").replace(/ id="[^"]*"/g, "").replace(/url\(#[^)]*\)/g, "");
     // The aliens' steps report what failed and go on, so a broken maker costs its own checks only,
     // not the room and the sound after them.
-    let myAlien = null;
+    let myAlien = null, oldAlien = null;
     try {
-      // The alien maker, opened from the lobby's alien. Each step and swatch saves at once. A run
-      // starts on a first run, so the alien is random: the head must move on from where it was.
+      // The alien maker, opened from the lobby's alien. Each tile, slider and swatch saves at once.
+      // A run starts on a first run, so the alien is random: pick a head tile it is not wearing.
       await click("lobby-alien");
       await wait("avatar-maker", 10000);
-      const before = q("avatar-head-value").dataset.value;
-      await click("avatar-head-next");
-      await click("avatar-look-next");
-      await click("avatar-skin-orchid");
-      const after = q("avatar-head-value").dataset.value;
-      let saved = null;
-      for (let i = 0; i < 50 && !(saved?.head === after && saved?.skin === "orchid"); i++) {
-        await sleep(100);
-        saved = (await invoke("get_settings")).settings.avatar;
-      }
-      await shown("MAKER stepped=" + (!!after && after !== before) + " saved=" + (saved?.head === after && saved?.skin === "orchid") + " focus=" + document.activeElement?.dataset.testid);
+      const settingsNow = async () => (await invoke("get_settings")).settings;
+      const until = async (ok) => {
+        let s = await settingsNow();
+        for (let i = 0; i < 50 && !ok(s); i++) { await sleep(100); s = await settingsNow(); }
+        return s;
+      };
+      // A tile's test id names its option; its place in the group is the look's byte.
+      const heads = [...document.querySelectorAll('[data-testid^="look-tile-head-"]')];
+      const headByte = heads.findIndex((r) => !r.checked);
+      const head = heads[headByte];
+      await click(head.dataset.testid);
+      // The skin's hue slider moves 5 hues on, and the skin becomes hue × 8 + tone.
+      const hue = (+q("look-hue").value + 5) % (+q("look-hue").max + 1);
+      await type("look-hue", String(hue));
+      const skin = hue * 8 + +q("look-tone").value;
+      let s = await until((s) => s.look[0] === headByte && s.look[11] === skin);
+      await shown("MAKER tile=" + head.checked + " hue=" + (s.look[11] === skin) + " saved=" + (s.look[0] === headByte));
+      // The picker: the hue and tone sliders, then the classics and greys. Classic 6 is Orchid, so a
+      // 0.4.0 friend sees orchid skin.
+      q("look-hue").scrollIntoView({ block: "center" });
+      await click("look-swatch-206");
+      s = await until((s) => s.look[11] === 206);
+      await shown("PICKER classic=" + (s.look[11] === 206) + " old=" + s.avatar.skin + " checked=" + q("look-swatch-206").checked);
+      // A saved look: keep the look in place 1, then name it with markup, which must show as text.
+      const name = "<b>Party</b> night";
+      const kept = s.look.join(",");
+      (await wait("saved-look-0")).scrollIntoView({ block: "center" });
+      await click("saved-look-0");
+      await click("saved-look-more-0");
+      await click("saved-look-rename");
+      await type("saved-look-rename-input", name);
+      await click("saved-look-rename-yes");
+      s = await until((s) => s.savedLooks[0]?.name === name);
+      const slot = q("saved-look-0");
+      await shown("SAVED kept=" + (s.savedLooks[0]?.look.join(",") === kept) + " name=" + (s.savedLooks[0]?.name === name) + " text=" + (slot.querySelector(".nm")?.textContent === name) + " markup=" + !!slot.querySelector(".nm b") + " focus=" + document.activeElement?.dataset.testid);
       // Eight aliens side by side: the preview after each Randomize, copied with its ids renamed.
       const copies = [];
       for (let i = 0; i < 8; i++) {
@@ -73,9 +97,15 @@
         copies.push(c);
       }
       await sleep(1500);
+      // Wear the saved look again: the room and the guest see it, not the last Randomize.
+      (await wait("saved-look-0")).scrollIntoView({ block: "center" });
+      await click("saved-look-0");
+      s = await until((s) => s.look.join(",") === kept);
+      await shown("WORN look=" + (s.look.join(",") === kept) + " preview=" + (q("avatar-preview").dataset.look === kept) + " label=" + JSON.stringify(q("saved-look-0").getAttribute("aria-label")));
       myAlien = norm(q("avatar-preview").querySelector("svg"));
-      saved = (await invoke("get_settings")).settings.avatar;
-      await report("ALIEN " + ["head", "eyes", "look", "mouth", "top", "extra", "skin", "backdrop"].map((f) => saved[f]).join("/"));
+      oldAlien = norm(q("avatar-maker").querySelector(".old svg"));
+      await report("ALIEN " + ["head", "eyes", "look", "mouth", "top", "extra", "skin", "backdrop"].map((f) => s.avatar[f]).join("/"));
+      await report("LOOK " + s.look.join(","));
       await click("settings-close");
       const strip = document.createElement("div");
       strip.style.cssText = "position:fixed;inset:0;z-index:99999;display:grid;grid-template-columns:repeat(4,132px);place-content:center;gap:28px;background:#0b0d12";
@@ -107,11 +137,12 @@
     knock.click();
     await wait("member-1", 30000);
     await report("GUEST_JOINED");
-    // The member list draws the app's alien as the maker did, and the CLI guest's default alien.
+    // The member list draws the app's alien: the whole look as the maker's preview drew it, or the
+    // nearest 0.4.0 alien as the maker's "0.4.0 sees" drawing did. Then the CLI guest's default alien.
     const drawn = (idx) => q("member-" + idx).querySelector(".avatar svg");
     const colours = (svg) => svg.querySelector("path.head").getAttribute("fill") + "/" + svg.querySelector("g > circle").getAttribute("fill");
     try {
-      await report("ROOM_ALIENS mine=" + (norm(drawn(0)) === myAlien) + " guest=" + colours(drawn(1)));
+      await report("ROOM_ALIENS mine=" + (norm(drawn(0)) === myAlien) + " old=" + (norm(drawn(0)) === oldAlien) + " guest=" + colours(drawn(1)));
     } catch (e) { await report("ROOM_ALIENS_FAIL " + String(e?.message ?? e)); }
     await sleep(5000);
     const st = await invoke("stats");

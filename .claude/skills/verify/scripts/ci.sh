@@ -85,14 +85,19 @@ JOURNEYS=(
   "I 0 - i-room app hosts two mosh guests, and every alien wants to talk: the floor shows a quip, one answer, words and reactions"
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
+  "N 0 - n-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
 SHOTS=(
   "A a-updates-off Settings, About: Updates: Get dev builds (from main) off, the stable channel"
   "A a-updates-on Settings, About: Updates: Get dev builds (from main) on, with how to go back to stable"
-  "A a-maker the alien maker in Settings, Profile, opened from the lobby's alien"
+  "A a-maker the alien maker in Settings, Profile, opened from the lobby's alien: a head tile picked"
+  "A a-picker the skin's hue and tone sliders, with Orchid picked from the classics"
+  "A a-saved a saved look renamed with HTML tags in its name, which show as plain text"
+  "A a-worn the saved look worn again after eight Randomize presses"
   "A a-aliens eight aliens from Randomize, side by side"
+  "N n-maker the maker beside the alien a friend on 0.4.0 sees: the nearest one 0.4.0 can draw"
   "A a-solo the room listening solo to the guest's tone"
   "A a-solo-2col the same at the 2-column width (860 px)"
   "A a-solo-2col-audio the 2-column width, scrolled to Your audio"
@@ -186,6 +191,7 @@ gallery() {
     case $j in
       i) add "$room.png" "room as the first song change brings a quip" ;;
       j) add "$room.png" "the stage bar offering the keys mpv has on its first track, the room's control still off" ;;
+      n) add "$room.png" "room with the app's alien and the default alien of a guest on 0.4.0" ;;
       *) if [ "$hz" = 0 ]; then add "$room.png" "room showing the first song, its heart full"; else add "$room.png" "room while the tone plays"; fi ;;
     esac
     for f in "${SHOTS[@]}"; do
