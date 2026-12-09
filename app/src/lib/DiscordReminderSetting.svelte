@@ -2,7 +2,7 @@
   import { store } from "./store.svelte";
 </script>
 
-<!-- In the Discord section of Settings.svelte, on macOS only. Closing the room's reminder unticks it. -->
+<!-- In the Discord category of Settings.svelte, on macOS only. Closing the room's reminder unticks it. -->
 <label class="check">
   <input
     type="checkbox"

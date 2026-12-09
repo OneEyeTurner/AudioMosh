@@ -1,6 +1,6 @@
 <script lang="ts">
   // How much your alien says on its own, and whether bubbles show here. Under the maker in the
-  // "Your alien" section of Settings.
+  // "Your alien" group of Settings, Profile.
   import { store } from "./store.svelte";
   import type { Chatter } from "./settings";
 

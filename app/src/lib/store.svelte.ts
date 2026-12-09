@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
 import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
+import type { Category, Entry } from "./categories";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
@@ -141,8 +142,11 @@ class RoomStore {
 
   /** Settings is open. `App` shows it, so it stays open when the user enters or leaves a room. */
   settingsOpen = $state(false);
-  /** Where Settings opened: at the alien maker from the lobby, or at the top from a gear. */
-  settingsAt = $state<"alien" | null>(null);
+  /** Where Settings opened: the lobby's alien, Library's link, or a gear (null). */
+  settingsAt = $state<Entry | null>(null);
+  /** The category Settings shows. Kept while the app runs, so the gear reopens where the user left
+   *  off. Never saved to settings.json. */
+  settingsTab = $state<Category>("profile");
 
   /** Files are being dragged over the window. */
   dragging = $state(false);

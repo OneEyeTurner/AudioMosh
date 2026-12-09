@@ -236,7 +236,7 @@
 
   <footer class="muted">
     <span data-testid="library-keep-state">Saving downloads is {store.settings.keepDownloads ? "on" : "off"}.</span>
-    <button type="button" class="linkish" onclick={() => { library.open = false; store.settingsOpen = true; }}>Change in Settings</button>
+    <button type="button" class="linkish" data-testid="library-settings-link" onclick={() => { library.open = false; store.settingsAt = "library"; store.settingsOpen = true; }}>Change in Settings</button>
   </footer>
 
   {#if store.dragging}
