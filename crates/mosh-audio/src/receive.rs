@@ -11,12 +11,67 @@ use rubato::{Adjustable, Async, FixedAsync, Resampler};
 use thiserror::Error;
 
 use crate::codec::{FRAME_LEN, OpusDecoder};
+use crate::effects::Limiter;
 use crate::levels::{Analyzer, Levels};
 use crate::resample::{RATE_RANGE, SINC};
 
 /// Steady buffer: 200 ms at 48 kHz.
 pub const TARGET_FRAMES: usize = SAMPLE_RATE as usize / 5;
 const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
+/// A gain change takes this long to arrive, so a slider dragged by hand does not click.
+pub const GAIN_RAMP_MS: u32 = 20;
+
+/// A stream's gain, moving in a straight line to a new value over [`GAIN_RAMP_MS`].
+#[derive(Debug, Clone, Copy)]
+struct GainRamp {
+    now: f32,
+    to: f32,
+    /// Added to `now` for each frame until `left` runs out.
+    step: f32,
+    /// Frames until `now` is `to`.
+    left: u32,
+    /// Frames a change takes, at the device rate.
+    frames: u32,
+}
+
+impl GainRamp {
+    fn new(device_rate: u32) -> Self {
+        Self {
+            now: 1.0,
+            to: 1.0,
+            step: 0.0,
+            left: 0,
+            frames: device_rate * GAIN_RAMP_MS / 1000,
+        }
+    }
+
+    /// Heads for `gain` from wherever the ramp is, arriving after the ramp time.
+    fn set(&mut self, gain: f32) {
+        self.to = gain;
+        self.step = (gain - self.now) / self.frames as f32;
+        self.left = self.frames;
+    }
+
+    /// Jumps to `gain`: for a stream no one has heard yet.
+    fn jump(&mut self, gain: f32) {
+        (self.now, self.to, self.step, self.left) = (gain, gain, 0.0, 0);
+    }
+
+    /// The gain for the next frame.
+    fn next(&mut self) -> f32 {
+        let g = self.now;
+        if self.left > 0 {
+            self.left -= 1;
+            // The last step lands on the target exactly, whatever the rounding on the way.
+            self.now = if self.left == 0 {
+                self.to
+            } else {
+                self.now + self.step
+            };
+        }
+        g
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ReceiveError {
@@ -48,7 +103,7 @@ pub struct StreamPlayer {
     /// `device_rate / 48000`, before the drift ratio.
     base_ratio: f64,
     block_frames: usize,
-    gain: f32,
+    gain: GainRamp,
     playing: bool,
     underruns: u64,
     pcm: [f32; FRAME_LEN],
@@ -79,7 +134,7 @@ impl StreamPlayer {
             drift: DriftController::new(TARGET_FRAMES, SAMPLE_RATE),
             base_ratio,
             block_frames,
-            gain: 1.0,
+            gain: GainRamp::new(device_rate),
             playing: false,
             underruns: 0,
             pcm: [0.0; FRAME_LEN],
@@ -93,8 +148,14 @@ impl StreamPlayer {
         self.jitter.push(seq, payload);
     }
 
+    /// Moves to `gain` over [`GAIN_RAMP_MS`].
     pub fn set_gain(&mut self, gain: f32) {
-        self.gain = gain;
+        self.gain.set(gain);
+    }
+
+    /// Starts at `gain`, for a stream that has not played yet.
+    pub fn start_at(&mut self, gain: f32) {
+        self.gain.jump(gain);
     }
 
     pub fn stats(&self) -> StreamStats {
@@ -181,8 +242,14 @@ impl StreamPlayer {
             .process_into_buffer(&input, &mut output, None)
             .expect("buffers sized by the resampler");
         let block = &self.resample_out[..written * CHANNELS];
-        for (o, s) in out.iter_mut().zip(block) {
-            *o += s * self.gain;
+        for (o, s) in out
+            .chunks_exact_mut(CHANNELS)
+            .zip(block.chunks_exact(CHANNELS))
+        {
+            let g = self.gain.next();
+            for (o, s) in o.iter_mut().zip(s) {
+                *o += s * g;
+            }
         }
         Some(block)
     }
@@ -199,6 +266,8 @@ pub struct Mixer {
     analyzed: Option<StreamKey>,
     analyzer: Analyzer,
     levels: Arc<Levels>,
+    /// Ends the mix, so a stage of loud streams peaks at the effects chain's ceiling.
+    limiter: Limiter,
 }
 
 impl Mixer {
@@ -213,6 +282,7 @@ impl Mixer {
             analyzed: None,
             analyzer: Analyzer::new(device_rate),
             levels: Arc::default(),
+            limiter: Limiter::new(device_rate),
         })
     }
 
@@ -231,13 +301,14 @@ impl Mixer {
         }
         let player = self.players.entry(stream).or_insert_with(|| {
             let mut p = StreamPlayer::new(self.device_rate).expect("rate validated by Mixer::new");
-            p.set_gain(gain);
+            p.start_at(gain);
             p
         });
         player.push_packet(seq, payload);
     }
 
-    /// Sets a subscribed stream's gain, now or on its first packet. Ignored for other streams.
+    /// Sets a subscribed stream's gain: it moves there over [`GAIN_RAMP_MS`], or applies at once
+    /// when the stream's first packet has yet to come. Ignored for other streams.
     pub fn set_gain(&mut self, stream: StreamKey, gain: f32) {
         if let Some(g) = self.subscribed.get_mut(&stream) {
             *g = gain;
@@ -274,7 +345,8 @@ impl Mixer {
         self.levels.clone()
     }
 
-    /// Overwrites `out` (`2 * block_frames()` interleaved samples) with the mix, clamped to [-1, 1].
+    /// Overwrites `out` (`2 * block_frames()` interleaved samples) with the mix, then limited: a mix
+    /// under the effects chain's ceiling passes as it is, and a louder one is turned down together.
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let mut heard = false;
@@ -289,8 +361,9 @@ impl Mixer {
             self.analyzer.silence(self.block_frames());
         }
         self.levels.store(&self.analyzer.levels());
-        for s in out.iter_mut() {
-            *s = s.clamp(-1.0, 1.0);
+        for frame in out.chunks_exact_mut(CHANNELS) {
+            let (l, r) = self.limiter.run(frame[0], frame[1]);
+            (frame[0], frame[1]) = (l, r);
         }
     }
 }
@@ -299,6 +372,7 @@ impl Mixer {
 mod tests {
     use super::*;
     use crate::codec::testutil::*;
+    use crate::effects::CEILING;
     use crate::levels::BANDS;
     use crate::send::Sender;
     use mosh_core::ids::{MemberIdx, SourceId};
@@ -586,7 +660,11 @@ mod tests {
         };
         let full = peak_at(1.0);
         assert!((peak_at(0.5) / full - 0.5).abs() < 0.02);
-        assert_eq!(peak_at(100.0), 1.0, "mix clamps to full scale");
+        let loud = peak_at(100.0);
+        assert!(
+            loud <= CEILING && loud > CEILING - 0.01,
+            "a mix too loud for the ceiling is limited to it, not past it: {loud}"
+        );
         run(&mut mixer, &pkts, 10);
         assert_eq!(mixer.stats().len(), 1);
         mixer.subscribe(&[]);
@@ -731,5 +809,155 @@ mod tests {
             mixer.push_packet(k, 0, payload.clone());
         }
         assert_eq!(mixer.stats().len(), MAX_SUBSCRIPTIONS);
+    }
+
+    fn key(member: u8) -> StreamKey {
+        StreamKey {
+            member: MemberIdx(member),
+            source: SourceId(0),
+        }
+    }
+
+    /// `(arrival ms, seq, payload)` of each packet of a stream.
+    type Packets = Vec<(f64, u32, Vec<u8>)>;
+
+    /// On-time packets of a sine at `hz` and `amp`, `frames` of them.
+    fn loud_tone(hz: f64, amp: f32, frames: usize) -> Packets {
+        let mut sender = Sender::new(7);
+        let mut out = Vec::new();
+        for k in 0..frames {
+            let pcm = sine_stereo(hz, 48_000.0, amp, k * FRAME_SAMPLES, FRAME_SAMPLES);
+            sender.push(&pcm, |seq, p| {
+                out.push((k as f64 * 20.0 + 20.0, seq, p.to_vec()))
+            });
+        }
+        out
+    }
+
+    /// Feeds every stream's packets to `mixer` and renders `blocks` blocks of 10 ms. Returns each
+    /// block's samples, in order.
+    fn play(mixer: &mut Mixer, streams: &[(StreamKey, Packets)], blocks: usize) -> Vec<f32> {
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        let mut out = Vec::new();
+        for b in 0..blocks {
+            let now = (b + 1) as f64 * 10.0;
+            for (k, pkts) in streams {
+                for (at, seq, p) in pkts {
+                    if *at <= now && *at > now - 10.0 {
+                        mixer.push_packet(*k, *seq, p.clone());
+                    }
+                }
+            }
+            mixer.render(&mut block);
+            out.extend_from_slice(&block);
+        }
+        out
+    }
+
+    #[test]
+    fn four_full_scale_streams_stay_under_the_ceiling() {
+        let keys: Vec<_> = (0..4).map(key).collect();
+        let streams: Vec<_> = keys
+            .iter()
+            .zip([220.0, 330.0, 440.0, 550.0])
+            .map(|(k, hz)| (*k, loud_tone(hz, 1.0, 100)))
+            .collect();
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&keys);
+        let out = play(&mut mixer, &streams, 300);
+        let peak = out.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+        assert!(peak <= CEILING, "peak {peak}");
+        assert!(peak > CEILING - 0.02, "four loud streams played: {peak}");
+    }
+
+    /// Below the ceiling the mix is the sum of its streams, sample for sample.
+    #[test]
+    fn a_mix_under_the_ceiling_passes_unchanged() {
+        let pkts = loud_tone(440.0, 0.5, 100);
+        let mut mixer = Mixer::new(RATE).unwrap();
+        mixer.subscribe(&[KEY]);
+        let mixed = play(&mut mixer, &[(KEY, pkts.clone())], 300);
+        let mut alone = StreamPlayer::new(RATE).unwrap();
+        let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
+        let mut raw = Vec::new();
+        for b in 0..300 {
+            let now = (b + 1) as f64 * 10.0;
+            for (at, seq, p) in &pkts {
+                if *at <= now && *at > now - 10.0 {
+                    alone.push_packet(*seq, p.clone());
+                }
+            }
+            block.fill(0.0);
+            alone.render(&mut block);
+            raw.extend_from_slice(&block);
+        }
+        assert!(raw.iter().any(|s| s.abs() > 0.4), "the tone played");
+        assert_eq!(mixed, raw);
+    }
+
+    #[test]
+    fn a_gain_change_ramps_over_20_ms_and_never_overshoots() {
+        let pkts = loud_tone(440.0, 0.5, 100);
+        let mut p = StreamPlayer::new(RATE).unwrap();
+        let mut out = vec![0.0; p.block_frames * CHANNELS];
+        // One block of 10 ms: the stream's packets due by then, then what it adds to silence
+        // and what it rendered before the gain.
+        let mut block_at = |p: &mut StreamPlayer, b: usize| {
+            let now = (b + 1) as f64 * 10.0;
+            for (at, seq, payload) in &pkts {
+                if *at <= now && *at > now - 10.0 {
+                    p.push_packet(*seq, payload.clone());
+                }
+            }
+            out.fill(0.0);
+            let block = p.render(&mut out)?.to_vec();
+            Some((block, out.clone()))
+        };
+        for b in 0..40 {
+            block_at(&mut p, b);
+        }
+        p.set_gain(0.25);
+        // The gain on each frame where the tone is far enough from zero to read it.
+        let mut gains = Vec::new();
+        for b in 0..5 {
+            let (block, mixed) = block_at(&mut p, 40 + b).expect("playing");
+            for f in 0..block.len() / CHANNELS {
+                if block[f * CHANNELS].abs() > 0.2 {
+                    let at = b * p.block_frames + f;
+                    gains.push((at, mixed[f * CHANNELS] / block[f * CHANNELS]));
+                }
+            }
+        }
+        let ramp = (RATE * GAIN_RAMP_MS / 1000) as usize;
+        assert!(
+            gains.windows(2).all(|w| w[1].1 <= w[0].1 + 1e-4),
+            "falls steadily"
+        );
+        assert!(
+            gains.iter().all(|g| (0.2499..=1.0001).contains(&g.1)),
+            "no overshoot"
+        );
+        let mid = gains.iter().find(|g| g.0 >= ramp / 2).unwrap();
+        assert!((mid.1 - 0.625).abs() < 0.03, "halfway at {mid:?}");
+        for g in gains.iter().filter(|g| g.0 >= ramp) {
+            assert!((g.1 - 0.25).abs() < 1e-4, "arrived by 20 ms: {g:?}");
+        }
+        assert!(
+            gains.iter().any(|g| g.0 < ramp / 4 && g.1 > 0.8),
+            "it did not jump"
+        );
+    }
+
+    #[test]
+    fn the_first_gain_of_a_new_stream_applies_at_once() {
+        let pkts = loud_tone(440.0, 0.5, 100);
+        let mut quiet = Mixer::new(RATE).unwrap();
+        quiet.subscribe(&[KEY]);
+        quiet.set_gain(KEY, 0.0);
+        let out = play(&mut quiet, &[(KEY, pkts)], 300);
+        assert!(
+            out.iter().all(|s| s.abs() < 1e-6),
+            "muted from the first sample"
+        );
     }
 }
