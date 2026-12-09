@@ -359,11 +359,20 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
-    pub transferring: Option<MemberIdx>,
+}
+
+/// Why `run`'s loop ended.
+enum Ending {
+    /// The handle dropped, or the room's stop signal fired.
+    Stopped,
+    /// A claimant let this host in as a guest of its room.
+    SteppedDown(Box<Connected>),
+    /// The host gave the room to this member and stays in it.
+    Transferring(MemberIdx),
 }
 
 pub(crate) enum Exit {
-    Joined(Box<Connected>),
+    SteppedDown(Box<Connected>),
     Transferred(RoomState),
     Done,
 }
@@ -396,10 +405,11 @@ impl Actor {
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
-        let joined = loop {
+        let ending = loop {
+            let mut transferring = None;
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
-                _ = &mut *stop => break None,
+                _ = &mut *stop => break Ending::Stopped,
                 _ = ticker.tick() => {
                     let now_ms = now_ms_since(self.started);
                     self.tick(now_ms);
@@ -414,7 +424,7 @@ impl Actor {
                             tokio::spawn(self.join_claimant(peer, addr, term, probed_tx.clone()));
                         }
                     }
-                    Probed::Joined(c) if self.alone() => break Some(c),
+                    Probed::Joined(c) if self.alone() => break Ending::SteppedDown(c),
                     Probed::Joined(c) => {
                         joining = false;
                         // The claimant let us in already: leave, so it keeps no ghost.
@@ -423,17 +433,17 @@ impl Actor {
                     Probed::Failed => joining = false,
                 },
                 incoming = self.endpoint.accept() => {
-                    let Some(incoming) = incoming else { break None };
+                    let Some(incoming) = incoming else { break Ending::Stopped };
                     let Ok(accepting) = incoming.accept() else { continue };
                     tokio::spawn(handshake(accepting, ctx.clone(), slots.take()));
                 }
                 cmd = self.cmd_rx.recv() => {
-                    let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    let Some(cmd) = cmd else { break Ending::Stopped };
+                    transferring = self.command(cmd, now_ms_since(self.started));
                 }
                 cmd = self.local_rx.recv() => {
-                    let Some(cmd) = cmd else { break None };
-                    self.handle(cmd, now_ms_since(self.started));
+                    let Some(cmd) = cmd else { break Ending::Stopped };
+                    transferring = self.command(cmd, now_ms_since(self.started));
                 }
             }
             self.board.retain(&self.state);
@@ -441,8 +451,8 @@ impl Actor {
             self.publish();
             self.publish_playing();
             self.publish_gate();
-            if self.transferring.is_some() {
-                break None;
+            if let Some(to) = transferring {
+                break Ending::Transferring(to);
             }
         };
         probed_rx.close();
@@ -451,21 +461,22 @@ impl Actor {
                 c.conn.close(CLOSE_LEFT.into(), b"left");
             }
         }
-        let moved = match (&joined, self.transferring, self.shared.ends_on_leave()) {
-            (_, Some(to), _) => {
-                self.hand_over(to).await;
-                Some(to)
+        let moved = match &ending {
+            Ending::Transferring(to) => {
+                self.hand_over(*to).await;
+                Some(*to)
             }
-            (Some(_), ..) | (None, None, true) => None,
-            (None, None, false) => self.hand_off().await,
+            Ending::SteppedDown(_) => None,
+            Ending::Stopped if self.shared.ends_on_leave() => None,
+            Ending::Stopped => self.hand_off().await,
         };
-        if moved.is_none() && joined.is_none() {
+        if moved.is_none() && matches!(ending, Ending::Stopped) {
             self.end().await;
         }
         // A guest that is knocking or still waiting for its Welcome has no state to follow, so
         // it stops. The close code tells it why: the new host, a host that stepped down, or the
         // end of the room.
-        let stepped_down = joined.is_some();
+        let stepped_down = matches!(ending, Ending::SteppedDown(_));
         let close = |c: &Connection| match moved {
             Some(to) => c.close(CLOSE_MOVED.into(), &[to.0]),
             None if stepped_down => c.close(CLOSE_MOVED.into(), b""),
@@ -489,10 +500,10 @@ impl Actor {
         }
         // This member no longer hosts, so it has no invites or knocks to show.
         self.gate_view.send_replace(GateView::default());
-        match (joined, self.transferring) {
-            (_, Some(_)) => Exit::Transferred(self.state.clone()),
-            (Some(c), None) => Exit::Joined(c),
-            (None, None) => Exit::Done,
+        match ending {
+            Ending::Transferring(_) => Exit::Transferred(self.state.clone()),
+            Ending::SteppedDown(c) => Exit::SteppedDown(c),
+            Ending::Stopped => Exit::Done,
         }
     }
 
@@ -857,6 +868,18 @@ impl Actor {
         }
     }
 
+    /// Runs `cmd`. A transfer the rules accept returns the new host: the loop ends with it.
+    fn command(&mut self, cmd: HostCmd, now_ms: u64) -> Option<MemberIdx> {
+        let HostCmd::Transfer { to, reply } = cmd else {
+            self.handle(cmd, now_ms);
+            return None;
+        };
+        let done = transfer(&mut self.state, to);
+        let moved = done.is_ok().then_some(to);
+        let _ = reply.send(done);
+        moved
+    }
+
     fn handle(&mut self, cmd: HostCmd, now_ms: u64) {
         match cmd {
             HostCmd::Arrive(a) => self.arrive(a),
@@ -1092,13 +1115,7 @@ impl Actor {
                     }
                 }
             }
-            HostCmd::Transfer { to, reply } => {
-                let done = transfer(&mut self.state, to);
-                if done.is_ok() {
-                    self.transferring = Some(to);
-                }
-                let _ = reply.send(done);
-            }
+            HostCmd::Transfer { .. } => unreachable!("`command` takes a transfer"),
             HostCmd::Kick(who) => {
                 if who == self.me {
                     return;
@@ -2518,7 +2535,6 @@ mod tests {
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),
-            transferring: None,
         }
     }
 

@@ -1182,7 +1182,7 @@ impl Driver {
         loop {
             let next = match ready {
                 Ready::Host(actor) => match actor.run(&mut stop).await {
-                    Exit::Joined(c) => self.stepped_down(*c),
+                    Exit::SteppedDown(c) => self.stepped_down(*c),
                     Exit::Transferred(trusted) => Next::Search {
                         trusted,
                         from: None,
@@ -1328,7 +1328,6 @@ impl Driver {
             loves: Default::default(),
             loved_mine: Default::default(),
             fans: Default::default(),
-            transferring: None,
         };
         // The old host's songs go before the new state, which may no longer list their shares.
         self.playing_tx.send_replace(Shown::new());
