@@ -146,9 +146,11 @@
     // what it was. A sampler watches the fill every 50 ms for a jump until the length changes. The
     // time left over the share still to play is the length it counts against, before and after.
     const was = { f: played(), left: leftS(), max: heardMs() };
-    let sampling = true, step = 0;
+    // An abort signal, not a `let` flag: WebKitGTK 2.52's DFG JIT can keep reading the flag as true.
+    const sampling = new AbortController();
+    let step = 0;
     const sampler = (async () => {
-      for (let prev = was.f; sampling; await sleep(50)) {
+      for (let prev = was.f; !sampling.signal.aborted; await sleep(50)) {
         const f = played();
         if (Number.isNaN(f)) continue;
         step = Math.max(step, Math.abs(f - prev));
@@ -160,7 +162,7 @@
     for (let i = 0; i < 50 && chip("stage-effects") !== "Nightcore"; i++) await sleep(100);
     for (let i = 0; i < 50 && heardMs() === was.max; i++) await sleep(100);
     await sleep(300);
-    sampling = false;
+    sampling.abort();
     await sampler;
     const now = { f: played(), left: leftS(), max: heardMs() };
     const fits = (s) => Math.abs(s.left / (1 - s.f) - s.max / 1000) <= 3;
