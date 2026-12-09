@@ -30,10 +30,18 @@
   $effect(() => {
     if (mark && moves(mark)) return beat.show();
   });
+  // The app's CSP drops style attributes, so a drawn element carries its own style in `data-css`,
+  // set here through the CSSOM, which the CSP allows, after each new drawing is in the page.
+  let wrap = $state<HTMLElement>();
+  $effect(() => {
+    if (!art || !wrap) return;
+    for (const el of wrap.querySelectorAll<SVGElement>("svg.layer [data-css]")) el.style.cssText = el.dataset.css ?? "";
+  });
 </script>
 
 {#if art}
   <span
+    bind:this={wrap}
     class="mark"
     class:still={beat.still}
     class:drop={beat.dropping}

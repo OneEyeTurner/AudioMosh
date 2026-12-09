@@ -82,7 +82,7 @@ export const ART = {
     const x0 = x + (W - (3 * bw + 2 * gap)) / 2;
     const pill = `x="${f1(x)}" y="${f1(y)}" width="${f1(W)}" height="${f1(H)}" rx="${f1(H / 2)}"`;
     const bars = [0, 1, 2]
-      .map((i) => `<rect class="eqb" style="--v: var(--mk-l${i})" x="${f1(x0 + i * (bw + gap))}" y="${f1(y + H * 0.2)}" width="${f1(bw)}" height="${f1(H * 0.6)}" rx="${f1(bw / 2)}" fill="#fff"/>`)
+      .map((i) => `<rect class="eqb" data-css="--v: var(--mk-l${i})" x="${f1(x0 + i * (bw + gap))}" y="${f1(y + H * 0.2)}" width="${f1(bw)}" height="${f1(H * 0.6)}" rx="${f1(bw / 2)}" fill="#fff"/>`)
       .join("");
     return {
       front: `<rect ${pill} class="cut" stroke-width="${f1(px(c, 3))}"/><rect ${pill} fill="var(--accent-strong)" class="acc" stroke-width="${f1(px(c, 1.5))}"/>${bars}`,
@@ -110,7 +110,7 @@ export const ART = {
     return {
       back: `<defs><linearGradient id="b${c.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--beam)" stop-opacity="0.95"/><stop offset="1" stop-color="var(--beam)" stop-opacity="0"/></linearGradient></defs>
         <polygon class="beamlight" ${light}/>`,
-      front: `<polygon class="beamlight" ${light} opacity="0.5" style="mix-blend-mode: screen"/>${ufo}`,
+      front: `<polygon class="beamlight" ${light} opacity="0.5" data-css="mix-blend-mode: screen"/>${ufo}`,
     };
   },
   moon(c) {
@@ -119,7 +119,7 @@ export const ART = {
     const ry = 20;
     const sw = f1(Math.max(px(c, 1.1), 1.4));
     // The moon is drawn twice, behind the alien on the upper half of its orbit and in front on the lower.
-    const moon = (front: boolean) => `<g style="transform: translate(calc(var(--mk-mc) * ${rx}px), calc(var(--mk-ms) * ${ry}px)); opacity: ${front ? "var(--mk-mf)" : "calc(1 - var(--mk-mf))"}">
+    const moon = (front: boolean) => `<g data-css="transform: translate(calc(var(--mk-mc) * ${rx}px), calc(var(--mk-ms) * ${ry}px)); opacity: ${front ? "var(--mk-mf)" : "calc(1 - var(--mk-mf))"}">
         <circle cx="50" cy="50" r="${f1(r)}" fill="#e2e8f0" stroke="${INK}" stroke-width="${sw}"/>
         ${small(c) ? "" : `<circle cx="${f1(50 - r * 0.3)}" cy="${f1(50 - r * 0.2)}" r="${f1(r * 0.22)}" fill="#94a3b8"/><circle cx="${f1(50 + r * 0.35)}" cy="${f1(50 + r * 0.3)}" r="${f1(r * 0.16)}" fill="#94a3b8"/>`}</g>`;
     const path = small(c) ? "" : `<ellipse cx="50" cy="50" rx="${rx}" ry="${ry}" fill="none" stroke="var(--muted)" stroke-opacity="0.55" stroke-width="${f1(px(c, 1))}" stroke-dasharray="${f1(px(c, 2))} ${f1(px(c, 3))}"/>`;
@@ -134,7 +134,7 @@ export const ART = {
     const arcs = radii
       .map((r, i) => {
         const d = `M${f1(50 + r * Math.cos(a0))} ${f1(cy + r * Math.sin(a0))} A${r} ${r} 0 0 1 ${f1(50 + r * Math.cos(a1))} ${f1(cy + r * Math.sin(a1))}`;
-        return `<path d="${d}" fill="none" stroke="var(--sig)" stroke-width="${w}" stroke-linecap="round" style="opacity: calc(0.18 + var(--mk-f${small(c) ? i * 2 : i}) * 0.82)"/>`;
+        return `<path d="${d}" fill="none" stroke="var(--sig)" stroke-width="${w}" stroke-linecap="round" data-css="opacity: calc(0.18 + var(--mk-f${small(c) ? i * 2 : i}) * 0.82)"/>`;
       })
       .join("");
     return { front: `<circle cx="50" cy="${cy}" r="${f1(Math.max(4, px(c, 1.6)))}" fill="var(--sig)"/>${arcs}` };
@@ -147,7 +147,7 @@ export const ART = {
     const stars = pts
       .map(([x, y], i) => {
         const v = `var(--mk-c${small(c) ? [0, 2, 4][i] : i})`;
-        return `<polygon class="fb" points="${star(x, y, r, 0.45)}" fill="#fde047" stroke="${INK}" stroke-width="${f1(Math.max(px(c, 0.9), 1.2))}" stroke-linejoin="round" style="opacity: calc(0.35 + ${v} * 0.65); transform: scale(calc(0.78 + ${v} * 0.4))"/>`;
+        return `<polygon class="fb" points="${star(x, y, r, 0.45)}" fill="#fde047" stroke="${INK}" stroke-width="${f1(Math.max(px(c, 0.9), 1.2))}" stroke-linejoin="round" data-css="opacity: calc(0.35 + ${v} * 0.65); transform: scale(calc(0.78 + ${v} * 0.4))"/>`;
       })
       .join("");
     return { front: lines + stars };
@@ -168,7 +168,7 @@ export const ART = {
     const r = 50 + px(c, 2.5) + w / 2;
     // Each dash turns with the halo's spin at its own speed and direction.
     const dash = (col: string, len: number, turn: number, off: number) =>
-      `<g class="fb spin" style="--turn: ${turn}; --off: ${off}">${around(r, `fill="none" stroke="${col}" stroke-width="${f1(w)}" stroke-linecap="round" pathLength="100" stroke-dasharray="${len} ${100 - len}"`)}</g>`;
+      `<g class="fb spin" data-css="--turn: ${turn}; --off: ${off}">${around(r, `fill="none" stroke="${col}" stroke-width="${f1(w)}" stroke-linecap="round" pathLength="100" stroke-dasharray="${len} ${100 - len}"`)}</g>`;
     return {
       back:
         around(r, `fill="none" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="${f1(w)}"`) +
@@ -185,7 +185,7 @@ export const ART = {
         // More sparkles show the louder the song: the i-th from about an eighth of the energy up.
         const on = small(c) ? "1" : `clamp(0, calc(var(--mk-e) * 8 - ${i} + 1.5), 1)`;
         const still = [18, 30, 12, 24, 36, 8, 20, 28][i];
-        return `<g style="opacity: ${on}"><path class="sd" style="--dur: ${(2.2 + (i % 3) * 0.5).toFixed(1)}s; --del: -${(i * 0.37).toFixed(2)}s; --still: ${still}" d="${sparkle(x, y, r * (0.8 + gate * 0.25))}" fill="var(--dust)" stroke="${INK}" stroke-opacity="0.5" stroke-width="${f1(Math.max(px(c, 0.6), 0.8))}"/></g>`;
+        return `<g data-css="opacity: ${on}"><path class="sd" data-css="--dur: ${(2.2 + (i % 3) * 0.5).toFixed(1)}s; --del: -${(i * 0.37).toFixed(2)}s; --still: ${still}" d="${sparkle(x, y, r * (0.8 + gate * 0.25))}" fill="var(--dust)" stroke="${INK}" stroke-opacity="0.5" stroke-width="${f1(Math.max(px(c, 0.6), 0.8))}"/></g>`;
       })
       .join("");
     const burst = [0, 60, 120, 180, 240, 300]
@@ -205,7 +205,7 @@ export const ART = {
     const cone = `40,${base} 72,${base} 56,${tip}`;
     const stripes = [0, 1, 2, 3].map((i) => `<rect x="30" y="${f1(tip + 4 + i * 9)}" width="60" height="4.5" fill="#fde047" transform="rotate(-24 60 ${f1(tip + 6 + i * 9)})"/>`).join("");
     const conf = ([[-26, -18, "#f87171"], [24, -22, "#4ade80"], [-30, 6, "#60a5fa"], [30, 4, "#fde047"], [-8, -30, "#c084fc"], [10, -28, "#fb923c"]] as const)
-      .map(([cx, cy, col]) => `<rect class="conf" x="54" y="${f1(tip - 2)}" width="5" height="3" fill="${col}" style="--cx: ${cx}px; --cy: ${cy}px"/>`)
+      .map(([cx, cy, col]) => `<rect class="conf" x="54" y="${f1(tip - 2)}" width="5" height="3" fill="${col}" data-css="--cx: ${cx}px; --cy: ${cy}px"/>`)
       .join("");
     const hs = small(c) ? 1.5 : 1.25;
     return {

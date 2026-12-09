@@ -43,7 +43,7 @@ test("the ring keeps its line at least 2.5 px wide at 16 to 24 px, a hair outsid
   }
 });
 
-test("the moving parts read only beat values the loop writes, and StageMark styles every class", () => {
+test("the moving parts read only beat values the loop writes, StageMark styles every class, and no style attribute", () => {
   const known = new Set(POSE_KEYS);
   const css = readFileSync(new URL("./StageMark.svelte", import.meta.url), "utf8");
   for (const id of MARK_IDS) {
@@ -54,5 +54,10 @@ test("the moving parts read only beat values the loop writes, and StageMark styl
     }
     // Motion by transform and opacity only.
     assert.doesNotMatch(svg, /filter|stroke-dashoffset|calc\([^)]*\)px/, id);
+    // The app's CSP drops style attributes: an element's own style goes in data-css, as declarations.
+    assert.doesNotMatch(svg, /\sstyle=/, id);
+    for (const m of svg.matchAll(/data-css="([^"]+)"/g)) {
+      for (const d of m[1].split(";")) assert.match(d.trim(), /^[a-z-]+: \S/, `${id}: ${d}`);
+    }
   }
 });
