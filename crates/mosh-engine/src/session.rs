@@ -1135,8 +1135,10 @@ async fn receive(
                 if next.is_some() =>
             {
                 let now = Instant::now();
-                while let Some((_, a)) = held.pop_front_if(|(at, _)| *at <= now) {
-                    sink.borrow().packet(a.stream, a.seq, a.payload.to_vec());
+                while held.front().is_some_and(|(at, _)| *at <= now) {
+                    if let Some((_, a)) = held.pop_front() {
+                        sink.borrow().packet(a.stream, a.seq, a.payload.to_vec());
+                    }
                 }
             }
         }

@@ -518,13 +518,13 @@ async fn reactions_sent(g: &mut RawGuest) -> Vec<Reaction> {
     seen
 }
 
-/// The reactions past 0.4.0's reach a `/28` member and no one on an older version, who still see
+/// The reactions past 0.4.0's reach a `/28` member or newer and no one on an older version, who still see
 /// the reactions they know and stay.
 #[tokio::test]
 async fn a_new_reaction_reaches_a_28_member_and_no_older_one() {
     let (h, ticket) = host().await;
     let a = guest(&ticket, "ann").await;
-    assert_eq!(a.host_speaks(), Version::V28);
+    assert_eq!(a.host_speaks(), Version::NEWEST);
     let mut new = RawGuest::join(&ticket, "v28").await;
     let mut older = [
         RawGuest::join_speaking(&ticket, "v20", ALPN_20).await,

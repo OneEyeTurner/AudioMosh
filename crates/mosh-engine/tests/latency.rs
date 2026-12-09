@@ -65,7 +65,7 @@ async fn every_member_sees_each_guests_delay_and_a_held_guest_is_later() {
         row(&table, s).unwrap().own_ms.unwrap(),
     );
     // The 200 ms target and nothing else for a WAV, and the hold on top.
-    assert!(quick_own >= 150 && quick_own < 400, "{quick_own}");
+    assert!((150..400).contains(&quick_own), "{quick_own}");
     assert!(
         held_own >= quick_own + 500,
         "{held_own} against {quick_own}"

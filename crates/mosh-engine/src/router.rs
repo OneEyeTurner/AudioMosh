@@ -113,7 +113,8 @@ pub(crate) struct Router {
 
 impl Router {
     /// Every channel is the room handle's own, so every host the handle runs publishes to the
-    /// same receivers.
+    /// same receivers. One argument per channel, so a new board adds one.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         state: watch::Sender<RoomState>,
         playing: watch::Sender<Shown>,
