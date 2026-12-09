@@ -4,6 +4,7 @@
 // window shows and a mark that moves is on the page; each frame it writes the marks' beat values on
 // the root as `--mk-k` and the rest (`marks.ts`). Otherwise the root holds the still pose, or the
 // silent one, and the marks run no animation. `App.svelte` starts it.
+import { untrack } from "svelte";
 import * as api from "./api";
 import { store } from "./store.svelte";
 import { Groove } from "./groove";
@@ -33,12 +34,14 @@ class Beat {
   #moving = $state(0);
   #groove = new Groove();
 
-  /** A `StageMark` showing a mark that moves counts itself while it shows; call the result when it stops. */
+  /** A `StageMark` showing a mark that moves counts itself while it shows; call the result when it
+   * stops. It runs inside the mark's effect, so it must not read the count it writes: that effect
+   * would run again on its own write, without end. */
   show(): () => void {
-    this.#moving++;
+    untrack(() => this.#moving++);
     let shown = true;
     return () => {
-      if (shown) this.#moving--;
+      if (shown) untrack(() => this.#moving--);
       shown = false;
     };
   }
