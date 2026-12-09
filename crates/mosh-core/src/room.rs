@@ -4,8 +4,8 @@
 //! [`tick`], [`move_host`] and [`promote`]. Each call is atomic (an `Err` leaves the state
 //! untouched), bumps `epoch` by exactly one when the state changed and not at all otherwise, and
 //! ends with [`repair`] so `stage`, `fallback` and every vote point at a published stream or at
-//! nothing. The one exception is a member's own queue on stage in Open mode, which holds while it
-//! has a track, before its owner publishes the queue source.
+//! nothing. The one exception is a queue on stage in Open mode, which holds while it has a track,
+//! before its owner publishes the queue source ([`StartWait`] bounds how long).
 //!
 //! The state names its host. A host change keeps every member's index and raises `term`.
 
@@ -606,13 +606,12 @@ pub fn apply(
                 if s.mode != Mode::Open {
                     return Err(Reject::WrongMode);
                 }
-                // A member puts only their own queue on stage, and it may hold the stage before
-                // its owner publishes the queue source: publishing follows the stage.
+                // Any member puts a queue on stage while it has a track and its owner is here.
+                // It holds the stage before its owner publishes the queue source: publishing
+                // follows the stage.
                 if key.source == SourceId::QUEUE {
-                    if key.member != from {
-                        return Err(Reject::NotYours);
-                    }
-                    if !s.has_queued(from) {
+                    let here = s.members.get(&key.member).is_some_and(|m| !m.is_away());
+                    if !here || !s.has_queued(key.member) {
                         return Err(Reject::UnknownStream(key));
                     }
                 } else if !s.is_published(key) {
@@ -825,7 +824,7 @@ pub fn tick(state: &mut RoomState, now_ms: u64) -> bool {
 /// The one place that restores the stage invariants. Every mutation ends here.
 ///
 /// Votes for streams that no longer exist are cleared, then the stage is recomputed per mode:
-/// Open keeps a still-published stage, and a member's own queue while it has a track, else moves
+/// Open keeps a still-published stage, and a queue while it has a track, else moves
 /// to the lowest published non-queue stream, so a friend who starts sharing in an empty room is
 /// heard. When a queue on stage runs out, Open leaves the stage empty and `claimable` instead. Elected takes the plurality winner; a tie
 /// keeps the stage only if it is one of the tied leaders (else the lowest leader wins), and no
@@ -876,9 +875,9 @@ fn repair(s: &mut RoomState) {
 }
 
 /// Open mode's stage and whether it is free to claim. A live share holds the stage while it is
-/// published, and a member's own queue while it has a track. When a queue on stage runs out, the
-/// stage stays empty for anyone to claim, and so does a claimable one: only `TakeStage` or a new
-/// share fills it. Any other empty stage goes to the lowest live share, as it always has.
+/// published, and a queue while it has a track. When a queue on stage runs out, the stage stays
+/// empty for anyone to claim, and so does a claimable one: only `TakeStage` or a new share fills
+/// it. Any other empty stage goes to the lowest live share, as it always has.
 fn open_stage(s: &RoomState) -> (Option<StreamKey>, bool) {
     let holds = |k: &StreamKey| {
         if k.source == SourceId::QUEUE {
@@ -892,6 +891,72 @@ fn open_stage(s: &RoomState) -> (Option<StreamKey>, bool) {
         None if s.claimable || s.stage.is_some_and(|k| k.source == SourceId::QUEUE) => (None, true),
         None => (rr_next(s, None), false),
     }
+}
+
+/// How long a queue may hold the stage before its owner's app starts it: publishes its source.
+pub const START_WAIT_MS: u64 = 5_000;
+
+/// A queue on stage in Open mode whose owner has not published it yet, on the host's clock. The
+/// host keeps it beside the room state and never sends it, so the wire stays as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartWait {
+    pub key: StreamKey,
+    /// Who put the queue on stage: the host tells them when it does not start.
+    pub by: MemberIdx,
+    /// What held the stage before, which gets it back. `None` was an empty stage.
+    pub before: Option<StreamKey>,
+    pub due_ms: u64,
+}
+
+impl StartWait {
+    /// The wait after `by` moved the stage from `before`: for the queue now on stage, if its owner
+    /// has not published it.
+    pub fn after_take(
+        state: &RoomState,
+        by: MemberIdx,
+        before: Option<StreamKey>,
+        now_ms: u64,
+    ) -> Option<StartWait> {
+        let key = state
+            .stage
+            .filter(|k| k.source == SourceId::QUEUE && !state.is_published(*k))?;
+        Some(StartWait {
+            key,
+            by,
+            before,
+            due_ms: now_ms.saturating_add(START_WAIT_MS),
+        })
+    }
+}
+
+/// What a [`StartWait`] comes to at `now_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The owner may still start the queue.
+    Waits,
+    /// The queue started, or it lost the stage: the wait ends.
+    Over,
+    /// The wait ran out and the stage moved on. The host tells the member who put it there.
+    Late,
+}
+
+/// Ends `wait` once its queue started or lost the stage. Once it is due, the stage goes back to
+/// what held it before, while that still can, and an empty stage stays free to claim. A stage
+/// whose stream went meanwhile goes where Open sends it.
+pub fn check_start(state: &mut RoomState, wait: StartWait, now_ms: u64) -> Start {
+    if state.stage != Some(wait.key) || state.is_published(wait.key) {
+        return Start::Over;
+    }
+    if now_ms < wait.due_ms {
+        return Start::Waits;
+    }
+    let _ = transact(state, |s| {
+        s.stage = wait.before;
+        s.claimable = wait.before.is_none();
+        repair(s);
+        Ok(())
+    });
+    Start::Late
 }
 
 /// Queue mode's stage and fallback. The head's queue source holds the stage once its owner
@@ -1490,21 +1555,26 @@ mod tests {
     }
 
     #[test]
-    fn in_open_a_member_puts_their_own_queue_on_stage() {
+    fn in_open_any_member_puts_a_queue_on_stage() {
         let mut s = room(3);
         publish(&mut s, 0, 0);
-        assert_eq!(
-            go(&mut s, 1, Intent::TakeStage(queue_of(1))),
-            Err(Reject::UnknownStream(queue_of(1))),
-            "an empty queue has nothing to play"
-        );
+        for who in [1, 2] {
+            assert_eq!(
+                go(&mut s, who, Intent::TakeStage(queue_of(1))),
+                Err(Reject::UnknownStream(queue_of(1))),
+                "an empty queue has nothing to play"
+            );
+        }
         let a = enqueue(&mut s, 1, "a");
         enqueue(&mut s, 2, "b");
+        go(&mut s, 2, Intent::TakeStage(queue_of(1))).unwrap();
+        assert_eq!(s.stage, Some(queue_of(1)), "a friend's queue");
         assert_eq!(
-            go(&mut s, 2, Intent::TakeStage(queue_of(1))),
-            Err(Reject::NotYours),
-            "only its owner puts a queue on stage"
+            s.current_track().map(|e| e.id),
+            Some(a),
+            "plays its owner's track, not the picker's"
         );
+        go(&mut s, 0, Intent::TakeStage(key(0, 0))).unwrap();
         go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
         assert_eq!(
             s.stage,
@@ -1527,6 +1597,95 @@ mod tests {
         );
         assert_eq!(s.queue.len(), 2, "and keeps its tracks");
         assert!(!s.claimable);
+    }
+
+    #[test]
+    fn a_queue_whose_owner_is_away_cannot_take_the_stage() {
+        let mut s = room(3);
+        publish(&mut s, 0, 0);
+        enqueue(&mut s, 1, "a");
+        away(&mut s, MemberIdx(1), T);
+        let before = s.clone();
+        assert_eq!(
+            go(&mut s, 2, Intent::TakeStage(queue_of(1))),
+            Err(Reject::UnknownStream(queue_of(1))),
+            "nobody is there to start it"
+        );
+        assert_eq!(s, before);
+        join(&mut s, peer(1), "m1".into(), PeerAddr::default()).unwrap();
+        go(&mut s, 2, Intent::TakeStage(queue_of(1))).unwrap();
+        assert_eq!(s.stage, Some(queue_of(1)), "once its owner is back");
+    }
+
+    /// Member `by` puts `owner`'s queue on stage at `now`, and the host starts its wait.
+    fn pick(s: &mut RoomState, by: u8, owner: u8, now: u64) -> StartWait {
+        let before = s.stage;
+        apply(s, MemberIdx(by), Intent::TakeStage(queue_of(owner)), now).unwrap();
+        StartWait::after_take(s, MemberIdx(by), before, now).unwrap()
+    }
+
+    #[test]
+    fn a_queue_that_does_not_start_in_time_gives_the_stage_back() {
+        let mut s = room(3);
+        publish(&mut s, 0, 0);
+        publish(&mut s, 1, 0);
+        go(&mut s, 0, Intent::TakeStage(key(1, 0))).unwrap();
+        enqueue(&mut s, 2, "a");
+        let wait = pick(&mut s, 0, 2, 100);
+        assert_eq!(wait.by, MemberIdx(0), "the picker hears if it fails");
+        assert_eq!(wait.due_ms, 100 + START_WAIT_MS);
+        assert_eq!(check_start(&mut s, wait, wait.due_ms - 1), Start::Waits);
+        assert_eq!(s.stage, Some(queue_of(2)));
+        let epoch = s.epoch;
+        assert_eq!(check_start(&mut s, wait, wait.due_ms), Start::Late);
+        assert_eq!(
+            s.stage,
+            Some(key(1, 0)),
+            "the share it interrupted, not the lowest live share"
+        );
+        assert!(!s.claimable);
+        assert_eq!(s.epoch, epoch + 1);
+        assert_eq!(check_start(&mut s, wait, wait.due_ms + 1), Start::Over);
+    }
+
+    #[test]
+    fn a_free_stage_stays_free_when_the_queue_put_on_it_does_not_start() {
+        let mut s = room(3);
+        publish(&mut s, 0, 0);
+        let a = enqueue(&mut s, 1, "a");
+        go(&mut s, 1, Intent::TakeStage(queue_of(1))).unwrap();
+        go(&mut s, 1, ended(a, 0)).unwrap();
+        assert!(s.claimable && s.stage.is_none());
+        enqueue(&mut s, 2, "b");
+        let wait = pick(&mut s, 0, 2, 0);
+        assert_eq!(check_start(&mut s, wait, wait.due_ms), Start::Late);
+        assert_eq!(s.stage, None, "a live share does not take it on its own");
+        assert!(s.claimable);
+    }
+
+    #[test]
+    fn a_queue_that_starts_or_loses_the_stage_ends_its_wait() {
+        let mut s = room(3);
+        publish(&mut s, 0, 0);
+        enqueue(&mut s, 1, "a");
+        let wait = pick(&mut s, 2, 1, 0);
+        publish(&mut s, 1, SourceId::QUEUE.0);
+        let started = s.clone();
+        assert_eq!(check_start(&mut s, wait, wait.due_ms), Start::Over);
+        assert_eq!(s, started, "a queue that started keeps the stage");
+
+        go(&mut s, 1, Intent::Unpublish(SourceId::QUEUE)).unwrap();
+        let wait = pick(&mut s, 2, 1, 0);
+        go(&mut s, 0, Intent::TakeStage(key(0, 0))).unwrap();
+        let moved = s.clone();
+        assert_eq!(check_start(&mut s, wait, wait.due_ms), Start::Over);
+        assert_eq!(s, moved, "a later pick is left alone");
+
+        assert_eq!(
+            StartWait::after_take(&s, MemberIdx(0), Some(queue_of(1)), 0),
+            None,
+            "a live share needs no wait"
+        );
     }
 
     #[test]
@@ -2620,8 +2779,11 @@ mod tests {
         MoveHost(u8),
         Promote(u8),
         Away(u8),
-        /// A member puts their own queue on stage.
-        TakeQueue(u8),
+        /// The first member puts the second's queue on stage.
+        TakeQueue(u8, u8),
+        /// The host checks the wait for a queue a member put on stage, as its actor does each
+        /// tick.
+        CheckStart,
         /// The owner of the current track ends its play.
         EndCurrent,
     }
@@ -2692,7 +2854,8 @@ mod tests {
             (0u8..5).prop_map(Op::MoveHost),
             (0u8..5).prop_map(Op::Promote),
             (0u8..5).prop_map(Op::Away),
-            (0u8..5).prop_map(Op::TakeQueue),
+            (0u8..5, 0u8..5).prop_map(|(by, m)| Op::TakeQueue(by, m)),
+            Just(Op::CheckStart),
             Just(Op::EndCurrent),
         ];
         (0u64..12_000, op)
@@ -2703,6 +2866,7 @@ mod tests {
         fn invariants_hold_after_every_step(ops in proptest::collection::vec(arb_op(), 1..120)) {
             let mut s = RoomState::default();
             let mut now = 0u64;
+            let mut wait: Option<StartWait> = None;
             for (dt, op) in ops {
                 now += dt;
                 let before = s.clone();
@@ -2714,7 +2878,16 @@ mod tests {
                     Op::Apply(_, Intent::TrackEnded { .. }) | Op::EndCurrent => before.current_track().cloned(),
                     _ => None,
                 };
-                let claimer = matches!(&op, Op::Apply(_, Intent::TakeStage(_) | Intent::Publish(..)) | Op::TakeQueue(_));
+                let claimer = matches!(&op, Op::Apply(_, Intent::TakeStage(_) | Intent::Publish(..)) | Op::TakeQueue(..));
+                let taker = match &op {
+                    Op::Apply(m, Intent::TakeStage(_)) | Op::TakeQueue(m, _) => Some(MemberIdx(*m)),
+                    _ => None,
+                };
+                let owner_away = match &op {
+                    Op::TakeQueue(_, m) => before.members.get(&MemberIdx(*m)).is_some_and(Member::is_away),
+                    _ => false,
+                };
+                let mut start = None;
                 let set_fx = match &op {
                     Op::Apply(_, Intent::SetEffects { id, effects }) => Some((*id, *effects)),
                     _ => None,
@@ -2724,7 +2897,11 @@ mod tests {
                     Op::Leave(m) => { leave(&mut s, MemberIdx(m)); true }
                     Op::Apply(m, i) => apply(&mut s, MemberIdx(m), i, now).is_ok(),
                     Op::Tick => { tick(&mut s, now); true }
-                    Op::TakeQueue(m) => apply(&mut s, MemberIdx(m), Intent::TakeStage(key(m, SourceId::QUEUE.0)), now).is_ok(),
+                    Op::TakeQueue(by, m) => apply(&mut s, MemberIdx(by), Intent::TakeStage(key(m, SourceId::QUEUE.0)), now).is_ok(),
+                    Op::CheckStart => {
+                        start = wait.map(|w| check_start(&mut s, w, now));
+                        true
+                    }
                     Op::EndCurrent => match s.current_track().cloned() {
                         Some(e) => apply(&mut s, e.owner, Intent::TrackEnded { id: e.id, play: e.played }, now).is_ok(),
                         None => true,
@@ -2748,6 +2925,31 @@ mod tests {
                 if !ok {
                     prop_assert!(!changed, "a rejection must not change state");
                 }
+                prop_assert!(!(ok && owner_away), "a queue whose owner is away took the stage");
+                // The host's wait: each pick of a queue its owner has not started starts one, and
+                // the stage leaves the queue once it runs out.
+                match (start, wait) {
+                    (Some(Start::Waits), Some(w)) => {
+                        prop_assert!(now < w.due_ms && s.stage == Some(w.key));
+                    }
+                    (Some(Start::Late), Some(w)) => {
+                        prop_assert!(now >= w.due_ms && s.mode == Mode::Open);
+                        prop_assert!(s.stage != Some(w.key), "the stage left the queue");
+                        if let Some(b) = w.before.filter(|b| s.is_published(*b)) {
+                            prop_assert_eq!(s.stage, Some(b), "and went back to the share it had");
+                        }
+                        if w.before.is_none() {
+                            prop_assert!(s.stage.is_none() && s.claimable, "a free stage stays free");
+                        }
+                        wait = None;
+                    }
+                    (Some(Start::Over), _) => wait = None,
+                    _ => {}
+                }
+                // As the host's actor does: only a take that moved the stage starts a new wait.
+                if let Some(by) = taker.filter(|_| ok && s.stage != before.stage) {
+                    wait = StartWait::after_take(&s, by, before.stage, now);
+                }
                 // The stage is a published stream, or in Open mode a member's queue with a track.
                 let turn = |k: StreamKey| s.mode == Mode::Open && k.source == SourceId::QUEUE && s.has_queued(k.member);
                 prop_assert!(s.stage.is_none_or(|k| s.is_published(k) || turn(k)));
@@ -2761,7 +2963,8 @@ mod tests {
                     if before.claimable && s.stage.is_some() {
                         prop_assert!(claimer, "a free stage filled by itself");
                     }
-                    if before.mode == Mode::Open && before.stage.is_some_and(|k| k.source == SourceId::QUEUE) && s.stage.is_none() {
+                    let late = start == Some(Start::Late);
+                    if before.mode == Mode::Open && before.stage.is_some_and(|k| k.source == SourceId::QUEUE) && s.stage.is_none() && !late {
                         prop_assert!(s.claimable, "a queue that ran out left a stage that fills");
                     }
                     prop_assert_eq!(s.current_track().is_some(), s.stage.is_some_and(|k| k.source == SourceId::QUEUE));

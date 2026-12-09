@@ -4,8 +4,8 @@ stages.py fixture <dir>: H's two queued tracks, h-one.wav (440 Hz) and h-two.wav
 seconds each at amplitude 0.5, 48 kHz stereo float.
 
 In H the app (ada) shares a 523 Hz tone and holds the stage. A `mosh join` peer (guest) queues the
-two tracks and puts its own queue on stage in Open mode. `timeline.json` is the app's view of who
-held the stage: `[[ms, "member:source" | "none" | "end"], ...]`, one entry per change, counted from
+two tracks, and ada puts the guest's queue on stage in Open mode. `timeline.json` is the app's view
+of who held the stage: `[[ms, "member:source" | "none" | "end"], ...]`, one entry per change, counted from
 ada's share, and "end" when sampling stopped. `join.wav` is what the guest heard on the stage.
 
 Prints `timeline=0:0,1:255,none,0:0 held=6.62 free=5.80 heard=523,440,660,523 track1=3.00

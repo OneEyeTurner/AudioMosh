@@ -195,16 +195,17 @@ async fn graceful_leave_removes_member() {
 async fn refused_intent_comes_back_as_event() {
     let (_host, ticket) = host().await;
     let g = guest(&ticket, "ann").await;
-    // Only a queue's owner may put it on stage.
-    g.intent(Intent::TakeStage(StreamKey {
+    // The host's queue is empty, so it has nothing to put on stage.
+    let queue = StreamKey {
         member: MemberIdx(0),
         source: SourceId::QUEUE,
-    }));
+    };
+    g.intent(Intent::TakeStage(queue));
     let ev = tokio::time::timeout(WAIT, g.next_event())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ev, RoomEvent::Rejected(Reject::NotYours));
+    assert_eq!(ev, RoomEvent::Rejected(Reject::UnknownStream(queue)));
 }
 
 #[tokio::test]

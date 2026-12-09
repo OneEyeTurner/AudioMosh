@@ -358,7 +358,7 @@ PY
   grep -q '^E2E SOLO width=[0-9]* note=You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\.$' "$log"
   check "A the stage card says Solo plays only the guest's tone" $? "$(grep '^E2E SOLO ' "$log")"
   grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in In the room, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
-  grep -q "^E2E QUEUE_CARD row=Queue, 1 track next=Next: a-track stage=false panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
+  grep -q "^E2E QUEUE_CARD row=Queue, 1 track next=Next: a-track stage=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
   check "A in Open mode the guest's queued track waits on its card, with no stage button, and not in the app's queue" $? "$(grep '^E2E QUEUE_CARD' "$log")"
   grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none ' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
   check "A in Elected the host's vote moves the stage, and In the room names the mode" $? "$(grep '^E2E ELECTED' "$log" | tr '\n' ' ')"
@@ -868,7 +868,7 @@ run_app_volume() {
 }
 
 run_personal_queue() {
-  say "--- H: in Open mode mosh join plays its own queue on stage, then the app claims the free stage"
+  say "--- H: in Open mode the app puts mosh join's queue on stage, then claims the free stage"
   local log=$OUT/h-app.log; : >"$log"
   python3 -I "$HERE/stages.py" fixture "$OUT"; check "H two test tracks, 440 and 660 Hz" $?
   local js; js=$(cat "$E2E/lib.js" "$E2E/spotlight.js")
@@ -879,9 +879,10 @@ run_personal_queue() {
   wait_for 60 has_file "$SECRET/h.ticket"; check "H app hosted (ticket issued)" $?
   [ -s "$SECRET/h.ticket" ] || { kill "$app" 2>/dev/null; return; }
   launch_mosh "wav:$OUT/h-join.wav" "$SECRET/h.ticket" /dev/null "$OUT/h-join.err" \
-    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 20 \
-    --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --play-queue
+    join - --name guest --identity "$SECRET/h-guest.key" --listen stage --relays disabled --duration 23 \
+    --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav"
   local peer=$LAUNCHED
+  wait_for 60 has_line "$log" PICK && shot h-pick
   wait_for 60 has_line "$log" TURN && shot h-turn
   wait_for 30 has_line "$log" SPOTLIGHT && shot h-spotlight
   wait_for 30 has_line "$log" CLAIMED && shot h-claimed
@@ -891,8 +892,10 @@ run_personal_queue() {
   sleep 0.5
   check "H app exit 0" "$rc" "exit $rc"
   check "H mosh join exit 0" "$prc" "exit $prc"
+  grep -q "^E2E PICK label=Put guest's queue on stage disabled=false$" "$log"
+  check "H the guest's queue row has a stage button named for the guest" $? "$(grep '^E2E PICK' "$log")"
   grep -q "^E2E TURN stage=1:255 state=playing card=h-one on=true panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
-  check "H the guest's own queue holds the stage and plays in the app, its track on the guest's card, not in the app's queue" $? "$(grep '^E2E TURN' "$log")"
+  check "H the app put the guest's queue on stage, and the guest's engine started it: it plays in the app, its track on the guest's card, not in the app's queue" $? "$(grep '^E2E TURN' "$log")"
   grep -q "^E2E SPOTLIGHT stage=none role=status text=The spotlight's free 🎤 button=Take the stage with .* focus=false count=1$" "$log"
   check "H the queue ran out: one spotlight toast, a status that takes no focus, its button named" $? "$(grep '^E2E SPOTLIGHT' "$log")"
   grep -q '^E2E STILL_FREE stage=none count=1$' "$log"

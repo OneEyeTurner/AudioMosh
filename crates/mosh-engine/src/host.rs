@@ -20,8 +20,8 @@ use mosh_core::playing::{self, Board, Playing, Shown};
 use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
-    Intent, Profile, Reject, RoomState, apply, away, expired, forget_former, join, leave,
-    move_host, move_target, tick,
+    Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
+    forget_former, join, leave, move_host, move_target, tick,
 };
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Version,
@@ -365,6 +365,8 @@ pub(crate) struct Actor {
     pub loved_mine: Loves,
     /// The play the members' `loves_current` flags are for.
     pub fans: Fans,
+    /// The queue a member put on stage that its owner has not started yet.
+    pub start_wait: Option<StartWait>,
 }
 
 /// When the host last heard a guest's connection: the datagrams it had received by then.
@@ -522,10 +524,27 @@ impl Actor {
             self.lost.pop_front();
         }
         tick(&mut self.state, now_ms);
+        self.check_start(now_ms);
         for late in self.desk.expire(&self.state, now_ms) {
             self.tell_presser(late);
         }
         self.release_avatars(now_ms);
+    }
+
+    /// Gives the stage back from a queue whose owner did not start it in time, and tells the member
+    /// who put it there.
+    fn check_start(&mut self, now_ms: u64) {
+        let Some(wait) = self.start_wait else {
+            return;
+        };
+        match check_start(&mut self.state, wait, now_ms) {
+            Start::Waits => {}
+            Start::Over => self.start_wait = None,
+            Start::Late => {
+                self.start_wait = None;
+                self.reject(wait.by, Reject::UnknownStream(wait.key));
+            }
+        }
     }
 
     /// Passes a press the desk let through to its sharer only: this member's own sharer task, or
@@ -962,8 +981,15 @@ impl Actor {
                     },
                     intent => intent,
                 };
-                if let Err(reject) = apply(&mut self.state, who, intent, now_ms) {
-                    self.reject(who, reject);
+                let take = matches!(intent, Intent::TakeStage(_));
+                let before = self.state.stage;
+                match apply(&mut self.state, who, intent, now_ms) {
+                    Err(reject) => self.reject(who, reject),
+                    // Taking the queue that waits already keeps its wait.
+                    Ok(()) if take && self.state.stage != before => {
+                        self.start_wait = StartWait::after_take(&self.state, who, before, now_ms);
+                    }
+                    Ok(()) => {}
                 }
             }
             HostCmd::Subscribe { who, session, keys } => {
@@ -2689,6 +2715,7 @@ mod tests {
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),
+            start_wait: None,
         }
     }
 
