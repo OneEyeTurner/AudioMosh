@@ -718,15 +718,23 @@ impl Session {
         info: SourceInfo,
         running: Running,
     ) -> Result<()> {
-        let key = StreamKey {
-            member: self.room.me(),
-            source,
-        };
         let mut sources = self.sources.lock().await;
         retire(sources.remove(&source)).await;
         self.room.intent(Intent::Publish(source, info));
         let mut state = self.room.state();
-        let listed = tokio::time::timeout(PUBLISH_WAIT, state.wait_for(|s| s.is_published(key)));
+        // Under this member's index as each snapshot finds it: a member that rejoins can come back
+        // under another, and the room restates the source to the new host there. The room stores
+        // a new index before the snapshot that names it.
+        let room = &self.room;
+        let listed = tokio::time::timeout(
+            PUBLISH_WAIT,
+            state.wait_for(|s| {
+                s.is_published(StreamKey {
+                    member: room.me(),
+                    source,
+                })
+            }),
+        );
         if let Ok(r) = listed.await {
             r.map_err(|_| anyhow!("the room closed"))?;
         } else {
