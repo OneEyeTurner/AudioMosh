@@ -1660,8 +1660,8 @@ run_app_tempers() {
 }
 
 # Run N: on-stage marks. The app picks Party hat in Settings, then hosts. A `mosh join --mark moon`
-# guest shares a tone, and once the app puts it on stage the room draws the moon around its alien,
-# which holds still under reduced motion. The last stable release's `mosh`, on audiomosh/20, then
+# guest shares a tone, and once the app puts it on stage the room draws the moon around its alien, in
+# Ready to play, on the stage card and in Everyone here, and holds it still under reduced motion. The last stable release's `mosh`, on audiomosh/20, then
 # takes the stage: it stays in the room and wears the ring. Where CI has no last stable `mosh`, this
 # build's stands in without `--mark`, and the 0.4.0 check is skipped.
 run_app_shows_marks() {
@@ -1686,6 +1686,7 @@ run_app_shows_marks() {
     join - --name moon --identity "$SECRET/n-moon.key" --relays disabled --duration 100 --mark moon --publish tone:330
   local moon=$LAUNCHED
   wait_for 60 has_line "$log" ROOM && shot n-room
+  wait_for 30 has_line "$log" CREW && shot n-crew
   wait_for 30 has_line "$log" STILL && shot n-still
   wait_for 30 has_line "$log" READY_OLD
   local old=
@@ -1710,8 +1711,10 @@ run_app_shows_marks() {
   # The guests stay on after the app closes, so their last lines name the room without it: show the line that matched.
   grep -q '^marks: .*"ada"=partyHat' "$OUT/n-moon.err"
   check "N mosh join prints the app's mark, partyHat" $? "$(grep -m1 '^marks: .*"ada"=' "$OUT/n-moon.err")"
-  grep -q '^E2E ROOM stage=1:0 state=playing row=moon owner=moon layers=2 moons=2 orbit=0\.[3-9][0-9] hidden=true still=false loop=true me=none$' "$log"
-  check "N the guest's share on stage: In the room and the owner line draw its moon on its orbit, hidden from screen readers, and the beat loop runs" $? "$(grep '^E2E ROOM' "$log")"
+  grep -q '^E2E ROOM stage=1:0 state=playing row=moon owner=moon layers=2 moons=2 orbit=0\.[3-9][0-9] hidden=true still=false loop=true crew=false crewMarks=0$' "$log"
+  check "N the guest's share on stage, every popover closed: its row in Ready to play and the owner line draw its moon on its orbit, hidden from screen readers, and the beat loop runs" $? "$(grep '^E2E ROOM' "$log")"
+  grep -q '^E2E CREW row=moon orbit=0\.[3-9][0-9] still=false me=none owner=moon$' "$log"
+  check "N Everyone here draws the guest's moon on its card, and nothing on the app's own alien off stage" $? "$(grep '^E2E CREW' "$log")"
   grep -q '^E2E STILL motion=reduce row=moon still=true running=0 owner=0 mc=0\.732 orbit=0\.[3-9][0-9] held=true$' "$log"
   check "N with Motion set to Reduced the moon holds its still pose and runs no animation" $? "$(grep '^E2E STILL' "$log")"
   grep -q '^E2E OLD stage=2:0 here=true row=ring owner=ring moon=none still=false errors=0$' "$log"
