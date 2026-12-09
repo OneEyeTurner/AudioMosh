@@ -1389,4 +1389,74 @@ mod tests {
         }
         assert!(tone_ok(440.0));
     }
+
+    /// 10 ms blocks of 48 kHz stereo: a 55 Hz burst of 80 ms every 400 ms, silence between.
+    fn kicks(ms: usize) -> Vec<Vec<f32>> {
+        let block = SAMPLE_RATE as usize / 100;
+        (0..ms / 10)
+            .map(|b| {
+                (0..block)
+                    .flat_map(|i| {
+                        let n = b * block + i;
+                        let s =
+                            if n % (SAMPLE_RATE as usize * 2 / 5) < SAMPLE_RATE as usize * 2 / 25 {
+                                0.8 * (std::f32::consts::TAU * 55.0 * n as f32 / SAMPLE_RATE as f32)
+                                    .sin()
+                            } else {
+                                0.0
+                            };
+                        [s, s]
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn my_shares_on_stage_in_turn_add_to_one_beat_count() {
+        let endpoint = crate::bind(iroh::SecretKey::generate(), crate::Relays::Disabled)
+            .await
+            .unwrap();
+        let room = Room::host(endpoint, "host".into()).await.unwrap();
+        let me = room.me();
+        let mut state = room.state();
+        for s in [1, 2] {
+            let info = SourceInfo {
+                label: "app".into(),
+                kind: SourceKind::Apps,
+                remote: Default::default(),
+            };
+            room.intent(Intent::Publish(SourceId(s), info));
+        }
+        let (_asking, measure) = watch::channel(true);
+        let levels = Arc::new(Levels::default());
+        let own = || OwnStage {
+            levels: levels.clone(),
+            measure: measure.clone(),
+        };
+        let mut a = StageTap::new(&room, SourceId(1), own());
+        let mut b = StageTap::new(&room, SourceId(2), own());
+        for (tap, s) in [(&mut a, 1), (&mut b, 2)] {
+            room.intent(Intent::TakeStage(key(me.0, s)));
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                state.wait_for(|st| st.stage == Some(key(me.0, s))),
+            )
+            .await
+            .expect("the stage did not move")
+            .unwrap();
+            for block in kicks(4_000) {
+                tap.feed(&block);
+            }
+            assert!(tap.analyzer.beats() > 3, "source {s} heard no kicks");
+        }
+        // The share that left stores once more, after the one now on stage.
+        a.feed(&[]);
+        assert_eq!(
+            levels.load().beats,
+            a.analyzer.beats().wrapping_add(b.analyzer.beats())
+        );
+        drop((a, b));
+        room.end().await;
+    }
 }
