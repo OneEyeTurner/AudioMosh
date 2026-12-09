@@ -9,6 +9,7 @@
   import EffectsPanel from "./EffectsPanel.svelte";
   import Icon from "./Icon.svelte";
   import JoinButton from "./JoinButton.svelte";
+  import TagDot from "./TagDot.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
   import { AIM } from "./lasers";
@@ -77,7 +78,7 @@
   <div class="who" data-aim={first ? AIM.member(row.member) : undefined}>
     {#if first}<TalkingAlien {member} size={26} />{:else}<Avatar look={decode(member.look, member.avatar)} size={26} seed={member.idx} />{/if}
     <span class="lines">
-      <span class="name trunc"><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
+      <span class="name trunc"><TagDot look={member.look} avatar={member.avatar} /><bdi>{member.name}</bdi>{mine ? " (you)" : ""}{#if member.idx === view.host}<span class="crown" title="Host"><Icon name="crown" size={11} /></span><span class="sr-only">, host</span>{/if}</span>
       <span class="via trunc">
         <Icon name={row.queue ? "file" : kind} size={12} />
         {#if row.queue}{mine ? "Your queue" : "Queue"}{:else}<bdi>{label}</bdi>{/if}
