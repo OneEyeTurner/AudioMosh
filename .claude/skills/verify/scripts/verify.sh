@@ -1340,6 +1340,8 @@ run_app_follows_beat() {
   launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
     host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 150
   local host=$LAUNCHED
+  # bo joins once the room shows Quiet, so its ear hears the hush from the start and it says Loud
+  # when the beat comes back, while the app's alien has spent its turn.
   local bo= quiet_at= loud_at= quiet_id= loud_id= quiet_shot= loud_shot=
   # When the host's queue started the beat, to within the 0.3 s poll: a late guest's line must show
   # how far it has played since.

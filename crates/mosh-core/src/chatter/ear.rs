@@ -71,11 +71,8 @@ impl Ear {
             .map_or(0, |t| now_ms.saturating_sub(t).min(GAP_MS));
         let onsets = self.last_beats.map_or(0, |b| {
             let d = u32::from(heard.beats.wrapping_sub(b));
-            if u64::from(d) > dt / ONSET_MS + 1 {
-                0
-            } else {
-                d
-            }
+            let restarted = u64::from(d) > dt / ONSET_MS + 1;
+            if restarted { 0 } else { d }
         });
         self.last_ms = Some(now_ms);
         self.last_beats = Some(heard.beats);
@@ -115,7 +112,7 @@ impl Ear {
         let (span, count) = self.pace();
         let paced = span >= PACE_MS;
         let per_min = u64::from(count) * 60_000;
-        let ready = [
+        let by_priority = [
             (Cue::Loud, loud),
             (Cue::Quiet, quiet),
             (Cue::Fast, paced && per_min >= FAST_PER_MIN * span),
@@ -124,9 +121,9 @@ impl Ear {
                 paced && u64::from(count) >= SLOW_LEAST && per_min <= SLOW_PER_MIN * span,
             ),
         ];
-        ready
+        by_priority
             .into_iter()
-            .find(|&(cue, ready)| ready && !self.said.contains(&cue))
+            .find(|&(cue, due)| due && !self.said.contains(&cue))
             .map(|(cue, _)| {
                 self.said.insert(cue);
                 cue
@@ -187,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn a_steady_song_says_nothing() {
+    fn a_steady_song_says_nothing_while_the_beat_count_wraps() {
         let mut rig = Rig::default();
         rig.play(600, 0.5, 100);
         assert_eq!(rig.said(), []);

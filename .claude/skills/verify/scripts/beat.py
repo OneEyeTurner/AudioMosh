@@ -41,8 +41,7 @@ SHOWN = [(0, "Bass bar", "20–88 Hz"), (3, "Mid bar", "426–937 Hz"), (6, "Tre
 PASS_R = 0.8
 SECONDS = 180
 HUSH_DB = -16.0
-BED_DB = -11.0
-BED_GAIN = 1.0
+BED_RMS_DB = -11.0
 BED_BANDS = [(125, 175), (260, 360), (1150, 1850), (2400, 3600)]
 HUSH_FADE_S = 0.1
 
@@ -69,7 +68,7 @@ def bed(n):
     for lo, hi in BED_BANDS:
         shape[(f >= lo) & (f < hi)] = 1 / np.sqrt(hi - lo)
     noise = np.fft.irfft(spec * shape, n)
-    noise *= 10 ** (BED_DB / 20) * BED_GAIN / noise.std()
+    noise *= 10 ** (BED_RMS_DB / 20) / noise.std()
     gate, step, edge = np.ones(n), RATE // 8, RATE // 20
     ramp = 0.5 + 0.5 * np.cos(np.pi * np.arange(edge) / edge)
     for k in range(n // step - 8):
