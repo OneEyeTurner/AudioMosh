@@ -110,14 +110,25 @@ The loop stops while the page is hidden. Under reduced motion it draws one still
 
 Measured in the real app, a debug build on WebKitGTK 2.52, under Xvfb in a cloud container with no GPU, so WebKit paints in software and GPU use could not be measured. Each number is the CPU of the app's processes and the X server in % of one core, over 20 s samples.
 
+The build, against `main` before it, in three interleaved rounds: the median and the range, at 1100 × 720 unless named. "Drift stopped" is full motion with the backdrop's loop held, and the room is a hosted room with no audio playing.
+
+| View | `main` | this PR | this PR, drift stopped | reduced motion |
+|---|---|---|---|---|
+| Lobby | 4.1 (3.9–5.0) | 10.5 (8.2–11.0) | 4.4 (3.9–4.8) | 0.0 (0.0–0.1) |
+| Room, hosting | 19.9 (14.8–21.5) | 26.6 (26.0–26.9) | 18.8 (18.6–18.8) | 1.1 (1.1–1.2) |
+| Lobby filling 1920 × 1080 | 4.2 (4.1–5.0) | 18.6 (16.7–18.6) | – | – |
+| Lobby, minimized | – | 0.1 (0.0–0.1) | – | – |
+
+The drift adds about 6 points in the lobby and 8 in the room, and about 14 filling a 1920 × 1080 screen. In the room `main` also pays for 0.4.0's haze, which stepped once a second.
+
 What sets the cost is the number of updates, because each one repaints the whole window. In the 1100 × 720 lobby, where nothing else moves (4.2 with the loop stopped):
 
 - At 12 updates a second, as in the prototype, the drift costs 18.2 to 20.2.
 - A canvas shrunk to 64 × 40 CSS px costs the same, 18.6 and 18.7, and so does a 12 Hz timer in place of the animation frame, 16.0 against 16.4.
-- A window filling a 1920 × 1080 screen costs 32.6 and 36.3 against 4.5 stopped.
+- At 12 a second, a window filling a 1920 × 1080 screen costs 32.6 and 36.3 against 4.5 stopped.
 - 6 updates a second cost 10.0 and 11.5, about half.
 
-So the build runs 6. Reduced motion and a minimized window cost 0.0. A desktop with a GPU composites the page there, which should cost less; that is inferred, not measured.
+So the build runs 6. Reduced motion and a minimized window cost 0.1 at most. A desktop with a GPU composites the page there, which should cost less; that is inferred, not measured.
 
 ## Tests
 
