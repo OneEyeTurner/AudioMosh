@@ -2,6 +2,7 @@
   import type { HandoffPolicy } from "./api";
   import { store, type MyShare } from "./store.svelte";
   import { QUEUE_SOURCE, findMember, sameKey } from "./util";
+  import { AIM } from "./lasers";
   import Icon from "./Icon.svelte";
   import ShareSheet from "./ShareSheet.svelte";
 
@@ -35,7 +36,7 @@
 <section class="pane audio">
   <div class="top">
     <h2 class="card-title">Your audio</h2>
-    <button class="btn btn-primary btn-sm" data-testid="share-button" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
+    <button class="btn btn-primary btn-sm" data-testid="share-button" data-menu="share" onclick={() => (store.shareSheet = true)}><Icon name="upload" size={14} />Share</button>
   </div>
   {#if store.handoffExplain}
     <div class="explain" role="note" data-testid="handoff-explain">
@@ -55,7 +56,7 @@
         {@const h = store.handoff[s.id]}
         {@const song = s.state === "live" && store.view ? store.songFor({ member: store.view.me, source: s.id }) : undefined}
         {@const onStage = s.state === "live" && !!store.view && sameKey(store.view.stage, store.view.me, s.id)}
-        <li class="share" class:stage={onStage} data-testid={`my-share-${s.id}`} data-state={s.state}>
+        <li class="share" class:stage={onStage} data-testid={`my-share-${s.id}`} data-state={s.state} data-aim={s.state === "live" && store.view ? AIM.source(store.view.me, s.id) : undefined}>
           <div class="row">
             <span class="kind"><Icon name={s.kind} /></span>
             <div class="info">

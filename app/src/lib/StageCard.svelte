@@ -11,6 +11,7 @@
   import { queueNote } from "./notice";
   import ListenControl from "./ListenControl.svelte";
   import ListenNote from "./ListenNote.svelte";
+  import { AIM } from "./lasers";
 
   const v = $derived(store.view!);
   const np = $derived(v.nowPlaying);
@@ -44,7 +45,7 @@
   });
 </script>
 
-<section class="pane stage" data-testid="stage-card" data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
+<section class="pane stage" data-testid="stage-card" data-aim={AIM.stage} data-state={paused ? "paused" : playing ? "playing" : "idle"} aria-labelledby="stage-title">
   <div class="top">
     <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
     <!-- What you hear sits with what is on stage. Mix's volumes are on the sources in "In the room". -->

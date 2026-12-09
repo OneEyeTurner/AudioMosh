@@ -10,6 +10,8 @@
   import Icon from "./Icon.svelte";
   import KnockCards from "./KnockCards.svelte";
   import InvitePanel from "./InvitePanel.svelte";
+  import Lasers from "./Lasers.svelte";
+  import MenuPresence from "./MenuPresence.svelte";
 
   // AudioMosh cannot see a Discord share on macOS, so a room there reminds the user until they
   // close the reminder.
@@ -27,6 +29,10 @@
 </script>
 
 <div class="room">
+  <!-- First, so it measures the rows a new state takes away before the room redraws. Both draw in
+       fixed layers over the room, so their place here moves nothing. -->
+  <Lasers />
+  <MenuPresence />
   <Header />
   <!-- Nothing that comes and goes sits above the cards, so they do not move under a click. -->
   <KnockCards />

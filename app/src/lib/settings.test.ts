@@ -90,5 +90,8 @@ test("the defaults match the Rust defaults", () => {
     bubbles: true,
     roomControl: false,
     discordShareReminder: true,
+    menuPresence: true,
+    laserType: 0,
+    laserImpact: 0,
   });
 });

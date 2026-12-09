@@ -2,6 +2,7 @@
   import type { MemberView, SourceView } from "./api";
   import { store } from "./store.svelte";
   import { QUEUE_SOURCE, sameKey } from "./util";
+  import { AIM } from "./lasers";
   import Icon from "./Icon.svelte";
   import VolumeSlider from "./VolumeSlider.svelte";
 
@@ -22,7 +23,7 @@
   const song = $derived(store.songFor({ member: member.idx, source: source.id }));
 </script>
 
-<li class="source" class:stage={onStage} data-testid={`source-${member.idx}-${source.id}`}>
+<li class="source" class:stage={onStage} data-testid={`source-${member.idx}-${source.id}`} data-aim={AIM.source(member.idx, source.id)}>
   <div class="line">
     <span class="kind" title={source.kind}><Icon name={source.kind} /></span>
     <span class="label trunc"><bdi>{source.label}</bdi></span>

@@ -12,6 +12,7 @@ import type { FavoriteView } from "./favorites";
 import type { Loved } from "./notice";
 import type { MediaKey, PressedEvent } from "./presses";
 import type { LibraryView } from "./library";
+import type { MenuName } from "./lasers";
 
 export type SourceKind = "apps" | "system" | "device" | "file";
 export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
@@ -234,6 +235,15 @@ export const setStageLevels = (on: boolean) => call<void>("set_stage_levels", { 
  * sounds, then one frame of zeros when it falls silent. */
 export const onStageLevels = (f: (levels: number[]) => void) => listen<number[]>("stage://levels", (e) => f(e.payload));
 export const stopShare = (source: number) => call<void>("stop_share", { source });
+/** `room://shot`: a member's click changed the room. `{ from, aim }`, where `aim` is the target's
+ * `data-aim`. Raw: `lasers.ts` parses it. */
+export const onShot = (f: (raw: unknown) => void) => listen<unknown>("room://shot", (e) => f(e.payload));
+/** `room://busy`: every member at work in a menu, `[{ member, menu }]`, each time it changes. Raw:
+ * `lasers.ts` parses it. */
+export const onBusy = (f: (raw: unknown) => void) => listen<unknown>("room://busy", (e) => f(e.payload));
+/** The menu that covers the room on this screen, or null. Rust sends none while "Show the room
+ * when I'm in a menu" is off. */
+export const setMenu = (menu: MenuName | null) => call<void>("set_menu", { menu });
 export const setListen = (listenMode: ListenMode) => call<void>("set_listen", { listen: listenMode });
 export const setVolume = (member: number, source: number, gain: number) =>
   call<void>("set_volume", { member, source, gain });

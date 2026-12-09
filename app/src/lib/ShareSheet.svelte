@@ -3,6 +3,7 @@
   import type { HandoffPolicy, ShareSpec } from "./api";
   import { store } from "./store.svelte";
   import Icon from "./Icon.svelte";
+  import MyMenuAlien from "./MyMenuAlien.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -203,6 +204,7 @@
       <button class="btn btn-primary" data-testid="share-submit" disabled={!spec || busy}>{#if busy}<span class="spinner"></span>{/if}Share</button>
     </footer>
   </form>
+  <MyMenuAlien />
 </dialog>
 
 <style>

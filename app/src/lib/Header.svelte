@@ -3,6 +3,7 @@
   import { store } from "./store.svelte";
   import { liveInvites } from "./invites";
   import { MODE_LABEL } from "./util";
+  import { AIM } from "./lasers";
   import Wordmark from "./Wordmark.svelte";
   import Icon from "./Icon.svelte";
   import SettingsButton from "./SettingsButton.svelte";
@@ -46,7 +47,7 @@
 <header class="header">
   <div class="group">
   <Wordmark />
-  <div class="seg" role="group" aria-label="Room mode" aria-describedby={isHost ? undefined : "mode-why"}>
+  <div class="seg" role="group" aria-label="Room mode" data-aim={AIM.mode} aria-describedby={isHost ? undefined : "mode-why"}>
     {#each MODES as m (m.kind)}
       <button data-testid={`mode-${m.kind}`} aria-pressed={mode === m.kind} disabled={!isHost} onclick={() => void store.setMode(m.kind)}>{m.label}</button>
     {/each}
@@ -77,7 +78,7 @@
   {#if isHost}
   <div class="invite" bind:this={menuBox}>
     <button class="btn" data-testid="copy-invite" onclick={() => void store.copyInvite()}><Icon name="link" />Copy invite link</button>
-    <button class="btn btn-icon" data-testid="invite-menu" aria-expanded={menu} aria-controls="invite-menu-list" aria-label="More invite options" bind:this={menuButton} onclick={() => (menu = !menu)}><Icon name="chevron" /></button>
+    <button class="btn btn-icon" data-testid="invite-menu" data-menu="invite" aria-expanded={menu} aria-controls="invite-menu-list" aria-label="More invite options" bind:this={menuButton} onclick={() => (menu = !menu)}><Icon name="chevron" /></button>
     {#if menu}
       <div class="menu card" id="invite-menu-list" data-testid="invite-menu-list">
         <button data-testid="invite-new" onclick={() => { closeMenu(true); void store.copyInvite(true); }}>New link</button>

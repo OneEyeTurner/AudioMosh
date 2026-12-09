@@ -2,6 +2,7 @@
   import { store } from "./store.svelte";
   import { MODE_LABEL, QUEUE_SOURCE, fmtTurn } from "./util";
   import { queueRow } from "./spotlight";
+  import { AIM, MENU_LABEL } from "./lasers";
   import Icon from "./Icon.svelte";
   import SayBox from "./SayBox.svelte";
   import TalkingAlien from "./TalkingAlien.svelte";
@@ -10,9 +11,11 @@
   const v = $derived(store.view!);
   const mode = $derived(v.mode);
   let confirming = $state<number | null>(null);
+  // Friends at work in a menu: their alien is out at the control, so say it here too.
+  const busy = $derived(new Map(store.busy.filter((b) => b.member !== v.me).map((b) => [b.member, b.menu])));
 </script>
 
-<section class="pane list">
+<section class="pane list" data-aim={AIM.members}>
   <h2 class="card-title">In the room <span class="num">{v.members.length}</span></h2>
   <!-- What the mode means for the buttons on the sources below. The header's switch shows the mode. -->
   <p class="rule" data-testid="room-mode" data-mode={mode.kind}>
@@ -25,10 +28,10 @@
   <ul class="members">
     {#each v.members as m (m.idx)}
       {@const queue = queueRow(v, m.idx)}
-      <li class="member" data-testid={`member-${m.idx}`}>
+      <li class="member" data-testid={`member-${m.idx}`} data-aim={AIM.member(m.idx)}>
         <div class="head">
           <TalkingAlien member={m} />
-          <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}</span>
+          <span class="name trunc"><bdi>{m.name}</bdi>{#if m.lovesCurrent}<span class="sr-only">, loves the song on stage</span>{/if}{#if busy.has(m.idx)}{@const menu = busy.get(m.idx)!}<span class="sr-only">, {menu === "other" ? "in a menu" : `in ${MENU_LABEL[menu]}`}</span>{/if}</span>
           {#if m.idx === v.host}<span class="chip chip-host"><Icon name="crown" size={11} />Host</span>{/if}
           {#if m.idx === v.me}<span class="chip chip-you">You</span>{/if}
           {#if m.away}<span class="chip" data-testid={`away-${m.idx}`} title="Their connection dropped. The room keeps their place for a short while.">Reconnecting…</span>{/if}
