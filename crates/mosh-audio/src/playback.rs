@@ -1,7 +1,7 @@
 //! Output device: a real-time callback fed from an SPSC ring by a mix thread.
 #![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -74,6 +74,10 @@ pub struct PlaybackHandle {
     levels: Arc<Levels>,
     device_underruns: Arc<AtomicU64>,
     device_errors: Arc<AtomicU64>,
+    /// What the mix thread keeps in the ring, in ms.
+    ring_ms: f64,
+    /// The device's own latency in microseconds, as the output callback last read it.
+    device_us: Arc<AtomicU32>,
 }
 
 impl PlaybackHandle {
@@ -110,6 +114,13 @@ impl PlaybackHandle {
     /// Output callbacks that found the ring empty.
     pub fn device_underruns(&self) -> u64 {
         self.device_underruns.load(Ordering::Relaxed)
+    }
+
+    /// How long a block waits between the mix thread and the speaker, in ms: the ring's depth,
+    /// plus the device's latency as the output callback last read it from its timestamps.
+    /// Lock-free.
+    pub fn output_ms(&self) -> f64 {
+        self.ring_ms + f64::from(self.device_us.load(Ordering::Relaxed)) / 1_000.0
     }
 
     /// Errors the output device reported, such as ALSA xruns.
@@ -159,7 +170,8 @@ impl Playback {
         let (producer, consumer) = RingBuffer::<f32>::new(ring_capacity(block_frames));
         let device_underruns = Arc::new(AtomicU64::new(0));
         let device_errors = Arc::new(AtomicU64::new(0));
-        let counters = (&device_underruns, &device_errors);
+        let device_us = Arc::new(AtomicU32::new(0));
+        let counters = (&device_underruns, &device_errors, &device_us);
 
         let stream = match format {
             SampleFormat::F32 => build::<f32>(&dev, config, consumer, counters)?,
@@ -192,6 +204,8 @@ impl Playback {
             levels,
             device_underruns,
             device_errors,
+            ring_ms: (depth / CHANNELS) as f64 * 1_000.0 / f64::from(config.sample_rate),
+            device_us,
         };
         Ok((playback, handle))
     }
@@ -201,16 +215,20 @@ fn build<T>(
     dev: &cpal::Device,
     config: StreamConfig,
     mut ring: Consumer<f32>,
-    (underruns, errors): (&Arc<AtomicU64>, &Arc<AtomicU64>),
+    (underruns, errors, device_us): (&Arc<AtomicU64>, &Arc<AtomicU64>, &Arc<AtomicU32>),
 ) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
     let channels = usize::from(config.channels);
-    let (underruns, errors) = (underruns.clone(), errors.clone());
+    let (underruns, errors, device_us) = (underruns.clone(), errors.clone(), device_us.clone());
     let stream = dev.build_output_stream(
         config,
-        move |data: &mut [T], _| {
+        move |data: &mut [T], info| {
+            // An atomic store: nothing here locks, allocates or blocks.
+            let stamp = info.timestamp();
+            let us = stamp.playback.duration_since(stamp.callback).as_micros();
+            device_us.store(us.min(u128::from(u32::MAX)) as u32, Ordering::Relaxed);
             if !fill(data, channels, &mut ring) {
                 underruns.fetch_add(1, Ordering::Relaxed);
             }
