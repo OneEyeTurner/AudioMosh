@@ -96,7 +96,7 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L and M run the app and are recorded, but their moments are their SHOTS, so they have
+# GIF in CLIPS. H, K, L and R run the app and are recorded, but their moments are their SHOTS, so they have
 # no room screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
@@ -111,7 +111,7 @@ JOURNEYS=(
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
-  "M 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, and Your level at 50% changes only what the app hears"
+  "R 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, and Your level at 50% changes only what the app hears"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -182,11 +182,11 @@ SHOTS=(
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
   "L l-friend the stage card while a guest's mpv share plays: the line shows how far the song has played and the time left, with no slider"
-  "M m-mode the header with Multi picked, and the empty Multi stage card"
-  "M m-seats two seats on stage, bo's 440 Hz and cy's 660 Hz, each seat level at 100%"
-  "M m-level bo's seat at 25% and Set by ada, the host's slider: everyone but bo hears 440 Hz 12 dB lower"
-  "M m-yours Your level at 50% in the app, and the seat levels as they were: only the app hears 6 dB less"
-  "M m-chart each recording's two tone levels over time in dBFS, with the host's two steps marked"
+  "R r-mode the header with Multi picked, and the empty Multi stage card"
+  "R r-seats two seats on stage, bo's 440 Hz and cy's 660 Hz, each seat level at 100%"
+  "R r-level bo's seat at 25% and Set by ada, the host's slider: everyone but bo hears 440 Hz 12 dB lower"
+  "R r-yours Your level at 50% in the app, and the seat levels as they were: only the app hears 6 dB less"
+  "R r-chart each recording's two tone levels over time in dBFS, with the host's two steps marked"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.

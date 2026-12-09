@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""multi.py <app.log> <app.wav> <bo.wav> <cy.wav> <chart.png>: journey M's levels, and its chart.
+"""multi.py <app.log> <app.wav> <bo.wav> <cy.wav> <chart.png>: journey R's levels, and its chart.
 
-In M the app (ada) hosts a Multi room and records what it hears. Two `mosh join` peers, bo sharing
+In R the app (ada) hosts a Multi room and records what it hears. Two `mosh join` peers, bo sharing
 `tone:440` and cy sharing `tone:660`, each hold a seat and record the stage. Then the app, as host,
 sets bo's seat level to 25%, which everyone hears, and sets Your level to 50%, which only the app
 hears. Each recording holds the two tones at some level in each of three stretches of time:
@@ -213,7 +213,7 @@ def chart(path, recs, steps):
         for s in (steps.level_s, steps.yours_s):
             draw += ["-stroke", ink2, "-strokewidth", "1", "-fill", "none", "-draw", f"stroke-dasharray 4 3 line {x(s):.0f},{y0 + 22} {x(s):.0f},{y(lo):.0f}"]
     text += [
-        (ink, 17, 16, 26, "M: what each member hears of the two seats, in dBFS"),
+        (ink, 17, 16, 26, "R: what each member hears of the two seats, in dBFS"),
         (ink2, 13, 16, 46, "Orange: 440 Hz, bo's seat. Blue: 660 Hz, cy's seat. A tone under -60 dB is off the chart."),
         (ink2, 13, 16, 64, f"Dashed lines: the host sets bo's seat to 25% (all but bo hear {SEAT_DROP_DB:.0f} dB), then Your level to 50% (only the app hears {YOURS_DROP_DB:.0f} dB)."),
     ]

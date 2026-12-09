@@ -1,4 +1,4 @@
-// M: a Multi stage. The app hosts "ada" and records what it hears, then picks Multi in the header.
+// R: a Multi stage. The app hosts "ada" and records what it hears, then picks Multi in the header.
 // Two `mosh join` peers, bo sharing 440 Hz and cy sharing 660 Hz, join after that, and each share
 // takes a free seat on its own. The app, as host, drags bo's seat level to 25%, then drags Your level
 // to 50%, as a person does: input events a drag sends, then the change when the slider is let go.

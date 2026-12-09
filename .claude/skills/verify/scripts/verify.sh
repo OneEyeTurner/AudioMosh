@@ -2,7 +2,7 @@
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
 #   run     doctor, build, then journeys A to D, G, H, J and L against a `mosh` peer, E and F between
-#           two `mosh` peers, I and M between the app and two `mosh` peers, and K with the app alone. Default.
+#           two `mosh` peers, I and R between the app and two `mosh` peers, and K with the app alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
 # launch_player plays mpv at volume 0 into a null sink only, and launch_tone plays into a null sink only.
@@ -1362,54 +1362,54 @@ run_app_shows_friend_progress() {
   check "L mosh join's progress line has mpv's length, within 1 s" $? "line ${len:-?} s, mpv ${dur:-?} s"
 }
 
-# Run M: the app hosts and records what it hears, then picks Multi. Two `mosh join` peers, bo sharing
+# Run R: the app hosts and records what it hears, then picks Multi. Two `mosh join` peers, bo sharing
 # 440 Hz and cy sharing 660 Hz, join after that, each holds a seat and records the stage. The app, as
 # host, drags bo's seat level to 25%, then drags Your level to 50%, each held for 5 s or more.
 # multi.py cuts the three recordings at the times the app reports and checks each tone's level.
 run_multi_stage() {
-  say "--- M: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only"
-  local log=$OUT/m-app.log; : >"$log"
-  cat "$E2E/lib.js" "$E2E/multi.js" >"$OUT/m-script.js"
-  rec_start m
-  launch_app "wav:$OUT/m-app.wav" "$OUT/m-script.js" "$SECRET/m-app.key" "$OUT/m-app.fifo" "$OUT/m-app.err"
+  say "--- R: the app hosts a Multi room, two mosh peers take seats, a seat level moves for everyone and Your level for the app only"
+  local log=$OUT/r-app.log; : >"$log"
+  cat "$E2E/lib.js" "$E2E/multi.js" >"$OUT/r-script.js"
+  rec_start r
+  launch_app "wav:$OUT/r-app.wav" "$OUT/r-script.js" "$SECRET/r-app.key" "$OUT/r-app.fifo" "$OUT/r-app.err"
   local app=$LAUNCHED
-  wait_for 90 has_line "$log" MODE && shot m-mode
-  wait_for 60 has_file "$SECRET/m.ticket"; check "M app hosted (ticket issued)" $?
-  [ -s "$SECRET/m.ticket" ] || { kill "$app" 2>/dev/null; return; }
-  launch_mosh "wav:$OUT/m-bo.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-bo.err" \
-    join - --name bo --identity "$SECRET/m-bo.key" --publish tone:440 --listen stage --relays disabled --duration 100
+  wait_for 90 has_line "$log" MODE && shot r-mode
+  wait_for 60 has_file "$SECRET/r.ticket"; check "R app hosted (ticket issued)" $?
+  [ -s "$SECRET/r.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/r-bo.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-bo.err" \
+    join - --name bo --identity "$SECRET/r-bo.key" --publish tone:440 --listen stage --relays disabled --duration 100
   local bo=$LAUNCHED cy=
   wait_for 60 has_line "$log" BO_SEAT
-  launch_mosh "wav:$OUT/m-cy.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-cy.err" \
-    join - --name cy --identity "$SECRET/m-cy.key" --publish tone:660 --listen stage --relays disabled --duration 100
+  launch_mosh "wav:$OUT/r-cy.wav" "$SECRET/r.ticket" /dev/null "$OUT/r-cy.err" \
+    join - --name cy --identity "$SECRET/r-cy.key" --publish tone:660 --listen stage --relays disabled --duration 100
   cy=$LAUNCHED
-  wait_for 60 has_line "$log" "SEATS " && shot m-seats
-  wait_for 30 has_line "$log" "LEVEL " && shot m-level
-  wait_for 30 has_line "$log" "YOURS " && shot m-yours
+  wait_for 60 has_line "$log" "SEATS " && shot r-seats
+  wait_for 30 has_line "$log" "LEVEL " && shot r-level
+  wait_for 30 has_line "$log" "YOURS " && shot r-yours
   wait "$app"; local rc=$?
   rec_stop
   kill -INT "$bo" "$cy" 2>/dev/null; wait "$bo" "$cy" 2>/dev/null
   sleep 0.5
-  check "M app exit 0" "$rc" "exit $rc"
+  check "R app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MODE pressed=true chip=Multi · 0 of 4 empty=Multi: up to 4 play at once\. Join with your audio\. seats=0$' "$log"
-  check "M the host picks Multi: its button is pressed and the stage card is empty" $? "$(grep '^E2E MODE' "$log")"
+  check "R the host picks Multi: its button is pressed and the stage card is empty" $? "$(grep '^E2E MODE' "$log")"
   grep -q '^E2E BO_SEAT chip=Multi · 1 of 4 seats=1 ' "$log"
-  check "M bo's share takes the first seat on its own" $? "$(grep '^E2E BO_SEAT' "$log")"
+  check "R bo's share takes the first seat on its own" $? "$(grep '^E2E BO_SEAT' "$log")"
   grep -q '^E2E SEATS chip=Multi · 2 of 4 seats=2 layout=c1 .* owners=bo,cy levels=100%,100% yours=100% compact=true seatsEnd=[0-9][0-9]* freeEnd=[0-9][0-9]* edge=[0-9][0-9]* whole=true sets=none$' "$log"
-  check "M two seats play, bo's and cy's, each at 100%, as compact rows that fit the 720 px window" $? "$(grep '^E2E SEATS' "$log")"
+  check "R two seats play, bo's and cy's, each at 100%, as compact rows that fit the 720 px window" $? "$(grep '^E2E SEATS' "$log")"
   grep -q '^E2E LEVEL seats=1:25:0:true,2:100:null:true by=Set by ada pct=25% cy=100%$' "$log"
-  check "M the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
+  check "R the host's slider sets bo's seat to 25% for the room, Set by ada, and cy's stays at 100%" $? "$(grep '^E2E LEVEL' "$log")"
   grep -q '^E2E YOURS saved=50 shows=50% seats=25,100 by=Set by ada$' "$log"
-  check "M Your level at 50% is saved on this device and leaves the room's seat levels alone" $? "$(grep '^E2E YOURS' "$log")"
+  check "R Your level at 50% is saved on this device and leaves the room's seat levels alone" $? "$(grep '^E2E YOURS' "$log")"
   local r line
-  r=$(python3 -I "$HERE/multi.py" "$log" "$OUT/m-app.wav" "$OUT/m-bo.wav" "$OUT/m-cy.wav" "$OUT/m-chart.png" 2>&1)
-  while IFS= read -r line; do say "M $line"; done < <(grep '^level ' <<<"$r")
-  grep -q '^check ' <<<"$r" || check "M the three recordings give levels" 1 "$r"
+  r=$(python3 -I "$HERE/multi.py" "$log" "$OUT/r-app.wav" "$OUT/r-bo.wav" "$OUT/r-cy.wav" "$OUT/r-chart.png" 2>&1)
+  while IFS= read -r line; do say "R $line"; done < <(grep '^level ' <<<"$r")
+  grep -q '^check ' <<<"$r" || check "R the three recordings give levels" 1 "$r"
   while IFS= read -r line; do
     line=${line#check }
     case $line in
-      ok\ *) line=${line#ok }; check "M ${line%%: *}" 0 "${line#*: }" ;;
-      *) line=${line#FAIL }; check "M ${line%%: *}" 1 "${line#*: }" ;;
+      ok\ *) line=${line#ok }; check "R ${line%%: *}" 0 "${line#*: }" ;;
+      *) line=${line#FAIL }; check "R ${line%%: *}" 1 "${line#*: }" ;;
     esac
   done < <(grep '^check ' <<<"$r")
 }
@@ -1435,7 +1435,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app r-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1451,7 +1451,7 @@ strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
 strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
-strip "$SECRET/m.ticket" "$OUT/m-app.log" <"$OUT/m-app.fifo" & PIDS+=($!)
+strip "$SECRET/r.ticket" "$OUT/r-app.log" <"$OUT/r-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
