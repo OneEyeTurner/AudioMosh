@@ -4,8 +4,8 @@
   // the layout. The mark is decoration and hidden from screen readers: the "On stage" chip and the
   // stage card's owner line say who is on stage. With no mark it is the alien alone. A mark on the
   // head takes the place of the alien's own hat or glasses (`wearing`). Inside an SVG, as a
-  // saucer's rider, it is drawn in SVG alone (`svg`): HTML in a foreignObject does not follow the
-  // saucer's transforms in WebKit, so the alien would sit apart from its banking, scaling hull.
+  // saucer's rider, it is drawn in SVG alone (`svg`): WebKit lays out HTML in a foreignObject where
+  // it belongs but paints it without the saucer's transforms, apart from its banking, scaling hull.
   import Avatar from "./Avatar.svelte";
   import type { Mood } from "./avatar";
   import type { Look } from "./look";
