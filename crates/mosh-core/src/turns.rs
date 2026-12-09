@@ -679,9 +679,24 @@ impl Turns {
             Event::Save { rule, seed } => self.save(rule, seed, &members, &mut out),
         }
         if matches!(self.phase, Phase::Idle) {
-            self.start_from(usize::from(self.at), roster, now_ms, &mut out);
+            let from = usize::from(self.at);
+            // A round only rolls when a turn ends. Nobody in this one can play (its members left,
+            // or it has no block for a member who joined), so the next round is the one that has
+            // a turn for whoever is ready.
+            if !self.start_from(from, roster, now_ms, &mut out)
+                && self.round_ahead_has_a_turn(roster)
+            {
+                self.next_round(from, roster, now_ms, &mut out);
+                out.moved = true;
+            }
         }
         out
+    }
+
+    /// Whether the round after this one has a block whose member is ready.
+    fn round_ahead_has_a_turn(&self, roster: &Roster) -> bool {
+        let (_, blocks, _) = self.plan(&member_list(roster));
+        blocks.iter().any(|b| is_ready(roster, b.member))
     }
 
     fn playing(&self) -> bool {
@@ -783,6 +798,12 @@ impl Turns {
         if self.start_from(from, roster, now_ms, out) {
             return;
         }
+        self.next_round(from, roster, now_ms, out);
+    }
+
+    /// The blocks from `from` on get ⦸, the round rolls, and its first turn starts if anyone there
+    /// is ready.
+    fn next_round(&mut self, from: usize, roster: &Roster, now_ms: u64, out: &mut Step) {
         for p in self.now.iter_mut().skip(from) {
             p.fill(Mark::Absent);
         }
@@ -1114,6 +1135,44 @@ mod tests {
             }
             panic!("round never ended");
         }
+    }
+
+    // An idle stage never waits for a member who is ready.
+
+    #[test]
+    fn an_idle_round_whose_blocks_all_left_rolls_for_the_member_who_is_ready() {
+        let roster = vec![(m(0), false), (m(1), false), (m(2), false)];
+        let mut r = Rig::with(row_rule(&[(0, 1), (1, 1)], Slot::Song), roster);
+        assert_eq!(r.who(), None);
+        r.leave(0);
+        r.leave(1);
+        assert_eq!(r.lanes(), "_⏏ _⏏", "every block is marked");
+        let s = r.set_ready(2, true);
+        assert!(s.moved);
+        assert_eq!(r.who(), Some(2), "the host's turn starts");
+        assert_eq!(r.t.round, 2);
+    }
+
+    #[test]
+    fn an_idle_round_without_a_block_for_a_ready_member_rolls_to_one_with() {
+        // Eight members fill the 64 slots, so the ninth who joins gets no block this round.
+        let roster: Vec<(MemberIdx, bool)> = (0..8).map(|i| (m(i), false)).collect();
+        let mut r = Rig::with(preset_rule(Preset::InTurn, 8, 8, false, Slot::Song), roster);
+        assert_eq!(r.who(), None);
+        r.join(8);
+        assert!(r.t.past[0].iter().all(|p| p.member != Some(m(8))));
+        assert_eq!(r.who(), Some(8), "the next round has a block for it");
+        assert_eq!(r.t.round, 2);
+    }
+
+    #[test]
+    fn an_idle_stage_with_nobody_ready_does_not_roll() {
+        let roster = vec![(m(0), false), (m(1), false)];
+        let mut r = Rig::with(row_rule(&[(0, 1), (1, 1)], Slot::Song), roster);
+        for t in 1..5 {
+            r.at(t * 250);
+        }
+        assert_eq!((r.who(), r.t.round), (None, 1));
     }
 
     // How a turn ends, and its marks.
