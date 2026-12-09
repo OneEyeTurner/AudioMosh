@@ -12,8 +12,6 @@
     await type("name-input", "ada");
     await click("host-button");
     await wait("copy-invite", 30000);
-    // A wider window than the app's 1100 px, so the stage column fits two columns of seats.
-    document.documentElement.style.zoom = "0.7";
     await click("mode-multi");
     await wait("stage-chip");
     const text = (id) => q(id)?.textContent.trim().replace(/\s+/g, " ") ?? "none";
@@ -32,9 +30,18 @@
     // Both seats play for a while before anything moves, so the recordings hold the room at 100%.
     await sleep(3500);
     const seated = Date.now();
+    // The window is 1100 x 720: both seats, Your level and the free-seat strip must show whole above the status bar, with no scrolling.
+    const fits = () => {
+      const bottom = (id) => Math.round(q(id).getBoundingClientRect().bottom);
+      const last = Math.max(...tiles().map((t) => Math.round(t.getBoundingClientRect().bottom)));
+      const free = bottom("stage-free");
+      const edge = Math.round(q("connection-state").getBoundingClientRect().top); // the status bar's top
+      return "compact=" + tiles().every((t) => t.classList.contains("compact")) + " seatsEnd=" + last + " freeEnd=" + free +
+        " edge=" + edge + " whole=" + (free <= edge && last <= free);
+    };
     const levels = () => tiles().map((t) => text("seat-level-" + t.dataset.testid.replace("seat-", "") + "-pct")).join(",");
     await report("SEATS " + seen() + " owners=" + text("stage-owner-" + bo) + "," + text("stage-owner-" + cy) +
-      " levels=" + levels() + " yours=" + text("your-level-slider-pct") + " sets=" + (q("seat-set-by-" + bo) ? "shown" : "none"));
+      " levels=" + levels() + " yours=" + text("your-level-slider-pct") + " " + fits() + " sets=" + (q("seat-set-by-" + bo) ? "shown" : "none"));
     await sleep(5500); // verify.sh screenshots m-seats
 
     // A drag, as a pointer sends it: input events down the slider, then change when it is let go.
