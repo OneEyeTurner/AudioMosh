@@ -154,17 +154,25 @@
     // section in three with this loud, loved song. The wave keeps each saucer's column, and a
     // saucer that the last pattern left across the room takes seconds to fly there, passing its
     // neighbours on the way, so the count waits until no saucer drifts 10 px sideways in a second.
+    // It waits up to 30 s: the sky counts a frame longer than 50 ms as 50 ms (`step` in flight.ts),
+    // so below 20 frames a second it flies slower than the clock, as with a mark that moves on
+    // stage on a slow runner. CROWD says how long the wait took and how many frames the page drew.
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: "wave" }));
     await until(() => sky()?.dataset.pattern === "wave", 10000);
     const trail = [];
+    let frames = 0, counting = true;
+    const t0 = performance.now(), count = () => { frames++; if (counting) requestAnimationFrame(count); };
+    requestAnimationFrame(count);
     const settled = await until(() => {
       const now = Date.now(), xs = saucers().map((el) => { const b = art(el); return b.left + b.width / 2; });
       trail.push({ now, xs });
       while (trail[0].now < now - 1000) trail.shift();
       const then = trail[0];
       return now - then.now >= 900 && then.xs.length === xs.length && xs.every((x, i) => Math.abs(x - then.xs[i]) <= 10);
-    }, 10000);
-    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " crowded=" + (await crowding(3000)) + "%");
+    }, 30000);
+    counting = false;
+    await report("CROWD saucers=" + saucers().length + " pattern=" + sky()?.dataset.pattern + " settled=" + settled + " waited=" + Math.round(performance.now() - t0) +
+      "ms frames=" + frames + " crowded=" + (await crowding(3000)) + "%");
     await sleep(300); // verify.sh screenshots t-swarm
     window.dispatchEvent(new CustomEvent("mosh-e2e:swarm", { detail: null }));
 

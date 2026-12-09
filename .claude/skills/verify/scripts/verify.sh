@@ -2032,7 +2032,7 @@ run_app_flies_saucers() {
   guests+=("$LAUNCHED")
   wait_for 60 has_line "$log" REACT && shot t-react
   sleep 3; rec_window_stop
-  wait_for 30 has_line "$log" CROWD && shot t-swarm
+  wait_for 60 has_line "$log" CROWD && shot t-swarm
   wait_for 30 has_line "$log" MOSHING && rec_window t-mosh
   wait_for 30 has_line "$log" "MOSH " && { rec_window_stop; shot t-mosh; }
   wait_for 30 has_line "$log" "SEATSHOT phase=flight" && shot t-seat-flight
@@ -2055,7 +2055,7 @@ run_app_flies_saucers() {
   check "T mo, at work in Settings, flies out: its saucer's dome is empty and its alien hovers by Settings" $? "$(grep '^E2E MENU' "$log")"
   grep -q '^E2E REACT member=rex react=headbang seen=true saucers=16 errors=0$' "$log"
   check "T rex, the 16th, pops a headbang and its saucer plays it" $? "$(grep '^E2E REACT' "$log")"
-  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true crowded=([0-4]\.[0-9])%$' "$log"
+  grep -qE '^E2E CROWD saucers=16 pattern=wave settled=true waited=[0-9]+ms frames=[0-9]+ crowded=([0-4]\.[0-9])%$' "$log"
   check "T with 16 saucers settled in the wave, under 5% of them cover another's art by a tenth" $? "$(grep '^E2E CROWD' "$log")"
   grep -qE '^E2E MOSH pattern=mosh rushed=[1-9][0-9]* crashed=[0-9]+ errors=0$' "$log"
   check "T in the mosh pit saucers rush" $? "$(grep '^E2E MOSH ' "$log")"
