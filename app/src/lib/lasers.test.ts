@@ -205,6 +205,7 @@ test("in Multi a screen reader hears who took, left or set a seat, and a stage c
   assert.equal(shotLine(0, { kind: "seat", member: 1, source: 0 }, room({ me: 2, mode: { kind: "multi" }, seats: [seat] }), witness()), "ada set bo's seat to 25%");
   assert.equal(shotLine(1, { kind: "seat", member: 1, source: 0 }, multi, witness()), "bo set their seat to 25%");
   assert.equal(shotLine(1, { kind: "seat", member: 1, source: 0 }, multi, witness({ newSeats: new Set(["1:0"]) })), "bo put Spotify on stage", "a seat taken a moment ago");
+  assert.equal(shotLine(0, { kind: "seat", member: 1, source: 0 }, room({ me: 2, mode: { kind: "multi" }, seats: [seat] }), witness({ newSeats: new Set(["1:0"]) })), "ada set bo's seat to 25%", "only its member takes a seat");
   assert.equal(shotLine(2, { kind: "seat", member: 2, source: 0 }, multi, witness()), "cy left the stage", "a seat gone since");
   assert.equal(shotLine(0, { kind: "seat", member: 2, source: 0 }, room({ me: 1, mode: { kind: "multi" }, seats: [seat] }), witness()), "ada took cy off the stage");
   assert.equal(shotLine(2, { kind: "stage" }, multi, witness()), "cy changed who is on stage");

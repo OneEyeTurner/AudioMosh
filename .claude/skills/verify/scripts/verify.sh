@@ -497,10 +497,7 @@ PY
 
 # Run C: the app hosts in Queue mode and queues a generated WAV through `enqueue_files`, `mosh join` queues it once and records the stage.
 # Then it turns on YouTube links from the queue panel against tools_fixture, and updates and removes them in Settings.
-# Then the library: it saves a link from start_web, lists the WAV, queues both again and removes them.
-# Last, the host picks Multi, and bo, a `mosh join` sharing 330 Hz, leaves its seat and takes it again
-# from its stdin: each shoots bo's laser at the seat. The app opens Favorites, which bo sees as a menu.
-# Then the app hands bo the room, shooting at bo.
+# Last, the library: it saves a link from start_web, lists the WAV, queues both again and removes them.
 run_app_queues() {
   say "--- C: app queues a file in Queue mode, mosh joins and records"
   local log=$OUT/c-app.log track=$OUT/c-track.wav; : >"$log"
@@ -561,7 +558,7 @@ PY
   wait_for 60 has_line "$log" LIB_KEEP && shot c-library-setting
   wait_for 60 has_line "$log" LIB_PANEL && shot c-library
   wait_for 60 has_line "$log" LIB_AGAIN && shot c-library-again
-  # bo's stdin carries the ticket, then its commands. Opened read-write, so neither side waits.
+  # Opened read-write, so neither side waits.
   local bo= keys
   if wait_for 120 has_line "$log" SEAT_ARM; then
     mkfifo "$SECRET/c-bo-keys"
@@ -570,8 +567,8 @@ PY
       join - --name bo --identity "$SECRET/c-bo.key" --publish tone:330 --keys-from-stdin --relays disabled --duration 180
     bo=$LAUNCHED
     printf '%s\n' "$(<"$SECRET/c.ticket")" >&"$keys"
-    wait_for 60 has_line "$log" SEAT_LEAVE_NOW && printf 'leave-stage\n' >&"$keys"
-    wait_for 30 has_line "$log" SEAT_JOIN_NOW && rec_window c-seat && printf 'join-stage\n' >&"$keys"
+    wait_for 60 has_line "$log" "BO leave-stage" && printf 'leave-stage\n' >&"$keys"
+    wait_for 30 has_line "$log" "BO join-stage" && rec_window c-seat && printf 'join-stage\n' >&"$keys"
     wait_for 30 has_line "$log" SEAT_SHOWN && shot c-seat
     wait_for 30 has_line "$log" SEAT_TAKEN; rec_window_stop
     wait_for 30 has_line "$log" FAVORITES && shot c-favorites

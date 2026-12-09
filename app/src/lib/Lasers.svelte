@@ -37,8 +37,6 @@
 
   // ---- Where the target is ----
 
-  /** Boxes of the rows, cards, sources and seats a state change may take away, as they were just
-   * before it, and the ones it took, for `GHOST_MS`: a shot at a removed row lands where it was. */
   let before = new Map<string, Box>();
   const ghosts = new Map<string, { box: Box; at: number }>();
   const GHOSTLY = '[data-aim^="queue-row:"], [data-aim^="member:"], [data-aim^="source:"], [data-aim^="seat:"]';
@@ -142,8 +140,6 @@
 
   // ---- Screen readers ----
 
-  /** Names and titles as last seen, who joined or took a seat a moment ago, the song that left the
-   * stage last, and the newest row each member's line told of, to word a change after it. */
   const names = new Map<number, string>();
   const titles = new Map<number, string>();
   const joined = new Map<number, number>();
@@ -235,8 +231,6 @@
 <p class="sr-only" aria-live="polite" data-testid="laser-said">{said}</p>
 
 <style>
-  /* Over the header and its popovers, where Make host now and the mode switch are, and under
-   * toasts and the Say box's hints. */
   .lasers { position: fixed; inset: 0; z-index: 45; pointer-events: none; overflow: hidden; }
   .sky { position: absolute; inset: 0; overflow: visible; }
   /* Reduced motion: a dashed outline round the target, with who changed it. */

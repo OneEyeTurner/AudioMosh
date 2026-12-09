@@ -399,13 +399,7 @@
     await report("LIB_REMOVED left=" + (await invoke("library_list")).entries.length + " summary=" + q("library-summary").textContent.trim());
     await click("library-close");
     {
-      // Last, two more laser targets. The host picks Multi, and bo, a `mosh join` that verify.sh starts
-      // after SEAT_ARM, shares 330 Hz, which takes the first seat on its own. verify.sh types
-      // leave-stage after SEAT_LEAVE_NOW and join-stage after SEAT_JOIN_NOW on bo's stdin: each shoots
-      // bo's laser at bo's seat, the first where the seat was. Then the host hands bo the room, and its
-      // own laser hits bo in Everyone here. Each check reads where the newest scorch landed. Between
-      // them, Favorites, which opens from Settings, is a menu with presence too: bo hears ada at work
-      // in it, ada's alien sits on it, and the settings button is where friends see that alien.
+      // bo is a `mosh join` that verify.sh starts after SEAT_ARM. It types each `BO` line's command on bo's stdin.
       await clickIn("mode-chip", "mode-multi");
       await report("SEAT_ARM");
       const tiles = () => [...document.querySelectorAll("[data-seat]")];
@@ -428,15 +422,16 @@
       for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
       const boIdx = (await invoke("current_room")).room.members.find((m) => m.name === "bo")?.idx;
       const seatAim = tiles()[0]?.dataset.aim;
-      await sleep(4000); // the share's own shot and its line go first
+      await heard("bo shared");
+      for (let i = 0; i < 40 && q("lasers")?.querySelector(".shot"); i++) await sleep(50);
       let box = tiles()[0].getBoundingClientRect();
       let before = marks();
-      await report("SEAT_LEAVE_NOW aim=" + seatAim);
+      await report("BO leave-stage aim=" + seatAim);
       const leftAt = await scorch(before);
       await report("SEAT_LEFT seats=" + tiles().length + " landed=" + inside(leftAt, box) + " said=" + (await heard("left the stage")));
       await sleep(4000);
       before = marks();
-      await report("SEAT_JOIN_NOW");
+      await report("BO join-stage");
       for (let i = 0; i < 100 && tiles().length < 1; i++) await sleep(50);
       const shown = await shotShown();
       await report("SEAT_SHOWN shot=" + shown);
@@ -466,10 +461,8 @@
       const hostAt = await scorch(before);
       let host = null;
       for (let i = 0; i < 100 && host !== boIdx; i++) { host = (await invoke("current_room")).room.host; await sleep(100); }
-      // Read where bo's row is after the move: ada's header loses its invite controls, so Everyone
-      // here moves along the bar, and the soot is where the row now shows.
-      box = q("member-" + boIdx).getBoundingClientRect();
-      await report("HANDED host=" + (host === boIdx ? "bo" : host) + " landed=" + inside(hostAt, box) + " at=" + (hostAt ? Math.round(hostAt.x) + "," + Math.round(hostAt.y) : "none"));
+      const rowAfterMove = q("member-" + boIdx).getBoundingClientRect();
+      await report("HANDED host=" + (host === boIdx ? "bo" : host) + " landed=" + inside(hostAt, rowAfterMove) + " at=" + (hostAt ? Math.round(hostAt.x) + "," + Math.round(hostAt.y) : "none"));
       await sleep(2500);
     }
     await report("EXIT 0");

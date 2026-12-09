@@ -64,7 +64,8 @@ export const MARK_MS = 1600;
 export const FADE_MS = 220;
 /** Reduced motion: the dashed outline shows this long. */
 export const OUTLINE_MS = 1500;
-/** A removed row or a kicked member keeps its last box this long, so a shot lands where it was. */
+/** A removed row, source or seat, or a kicked member, keeps its last box this long, so a shot
+ * lands where it was. */
 export const GHOST_MS = 2000;
 /** A shot whose target is not on screen yet waits this long for the room's state to draw it. */
 export const WAIT_MS = 150;
@@ -523,7 +524,7 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
     case "seat": {
       const seat = view.seats.find((s) => s.key.member === a.member && s.key.source === a.source);
       if (!seat) return a.member === from ? `${who} left the stage` : `${who} took ${name(a.member)} off the stage`;
-      if (w.newSeats.has(keyOf(a.member, a.source))) return `${who} put ${seat.title} on stage`;
+      if (a.member === from && w.newSeats.has(keyOf(a.member, a.source))) return `${who} put ${seat.title} on stage`;
       return `${who} set ${a.member === from ? "their" : `${name(a.member)}'s`} seat to ${seat.level}%`;
     }
     case "member": {

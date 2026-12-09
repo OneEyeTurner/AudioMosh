@@ -557,7 +557,7 @@ On 2026-12-09 the owner signed off on action lasers (`docs/design/action-lasers.
 - A press its sharer answers `Done`: the key, from the presser.
 - A `Progress` from the owner of a queued track that plays (in Multi, one per seated queue), for the same play as its last one, that stands more than `DRIFT_MS` from where the last one predicts (`shot::is_seek`): the song line, at the new point in permille.
 - A kick, or a knock the host admits: the member, from the host.
-- Make host now, once `transfer` accepts it: the member who takes over, from the host. The actor releases it before `hand_over` sends the move.
+- Make host now, once `transfer` accepts it: the member who takes over, from the host. `hand_over` releases it just before it sends the move.
 
 Share settings, a member's own volume and Your level fire nothing. A member's engine also sends some intents on its own, and the wire cannot tell them from a click, so each shoots as that member's change: `RemoveQueued` for a track its player gives up on or cannot open, or for an entry left over after a rejoin, and `Unpublish` when a capture stops or a publish times out. So the live region says a removed row plainly, "Slow Orbit left the queue", and never names who removed it.
 

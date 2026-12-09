@@ -932,6 +932,9 @@ impl Actor {
                 });
         let deadline = tokio::time::Instant::now() + MOVE_WAIT;
         if let Some((conn, ctrl)) = &target {
+            let now_ms = turns_clock_ms();
+            self.shoot(self.me, Target::Member(to), Feel::Tap, now_ms);
+            self.publish_lasers(now_ms);
             let state = HostMsg::State(self.state.clone());
             if let Ok(Ok(())) = tokio::time::timeout_at(deadline, ctrl.send(state)).await {
                 let _ = tokio::time::timeout_at(deadline, conn.closed()).await;
@@ -1084,13 +1087,7 @@ impl Actor {
             return None;
         };
         match transfer(&mut self.state, to) {
-            Ok(()) => {
-                // Released before `hand_over` sends the move, so every writer sends it first and
-                // the new host, who reads nothing after the move, sees it too.
-                self.shoot(self.me, Target::Member(to), Feel::Tap, now_ms);
-                self.publish_lasers(now_ms);
-                Some((to, reply))
-            }
+            Ok(()) => Some((to, reply)),
             Err(r) => {
                 let _ = reply.send(Err(TransferError::Refused(r)));
                 None
@@ -2464,8 +2461,6 @@ async fn write_with_round_robin(
     }
 }
 
-/// Writes the state when it changed since the last one written, so what goes next can name what
-/// it holds, such as the new queue row a shot hit, or the member who just joined.
 async fn write_state_first(
     send: &mut SendStream,
     peer: Peer,
@@ -2479,13 +2474,23 @@ async fn write_state_first(
     write_with_round_robin(send, peer, &state, rr_sent).await
 }
 
-/// The next shot already released, past any a slow guest missed.
-fn released(shots_rx: &mut broadcast::Receiver<Shot>) -> Option<Shot> {
+async fn write_released_shots(
+    send: &mut SendStream,
+    peer: Peer,
+    shots_rx: &mut broadcast::Receiver<Shot>,
+    state_rx: &mut watch::Receiver<RoomState>,
+    rr_sent: &mut RoundRobinSent,
+) -> bool {
     loop {
-        match shots_rx.try_recv() {
-            Ok(shot) => return Some(shot),
+        let shot = match shots_rx.try_recv() {
+            Ok(shot) => shot,
             Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-            Err(_) => return None,
+            Err(_) => return true,
+        };
+        if !write_state_first(send, peer, state_rx, rr_sent).await
+            || !write_with_round_robin(send, peer, &shot_msg(shot), rr_sent).await
+        {
+            return false;
         }
     }
 }
@@ -2519,8 +2524,7 @@ fn looks_msg(table: LooksTable) -> HostMsg {
 /// What a writer sends next: one message, or the songs or progress that changed.
 enum Next {
     Msg(HostMsg),
-    /// What the actor sends this guest alone, such as the move or a kick.
-    Ctrl(HostMsg),
+    AfterShots(HostMsg),
     Songs(Vec<StreamKey>),
     Progress(Vec<StreamKey>),
     /// A shot or the board, which name members and queue rows, so the state that lists them
@@ -2598,7 +2602,7 @@ async fn control_writer(
                 Next::Msg(HostMsg::State(state_rx.borrow_and_update().clone()))
             }
             m = ctrl_rx.recv() => match m {
-                Some(m) => Next::Ctrl(m),
+                Some(m) => Next::AfterShots(m),
                 // The sink was removed. Whoever removed it closes the connection with the right
                 // code: `Actor::remove` after its grace period, or the replacing join at once.
                 None => return,
@@ -2636,17 +2640,12 @@ async fn control_writer(
         };
         let msg = match next {
             Next::Msg(msg) => msg,
-            Next::Ctrl(msg) => {
-                // The shots the actor released before `msg` go first, as it released them: the
-                // one at the member a move names, who reads nothing after the move.
-                while version >= Version::V25
-                    && let Some(shot) = released(&mut shots_rx)
+            Next::AfterShots(msg) => {
+                if version >= Version::V25
+                    && !write_released_shots(send, peer, &mut shots_rx, &mut state_rx, &mut rr_sent)
+                        .await
                 {
-                    if !write_state_first(send, peer, &mut state_rx, &mut rr_sent).await
-                        || !write_with_round_robin(send, peer, &shot_msg(shot), &mut rr_sent).await
-                    {
-                        return;
-                    }
+                    return;
                 }
                 msg
             }
