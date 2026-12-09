@@ -7,14 +7,17 @@
     avatar: Avatar;
     /** Width and height in CSS pixels. */
     size?: number;
-    /** `idle` blinks now and then, `cheer` jumps, `dance` sways. Data-motion="reduce" stills all three. */
+    /** `idle` blinks now and then, `cheer` jumps, `dance` sways, `bob` nods gently along.
+     * Data-motion="reduce" stills all four. */
     mood?: Mood;
+    /** How far `dance` sways, as a multiple of the default sway: the member's Party step. */
+    sway?: number;
     /** Names the picture for screen readers. Leave it out where the name beside it says who it is. */
     label?: string;
     /** Staggers the idle blink, so a list of aliens does not blink in step. */
     seed?: number;
   }
-  let { avatar, size = 32, mood = "idle", label, seed = 0 }: Props = $props();
+  let { avatar, size = 32, mood = "idle", sway = 1, label, seed = 0 }: Props = $props();
 
   const uid = $props.id();
   const a = $derived(safe(avatar ?? DEFAULT_AVATAR));
@@ -56,6 +59,7 @@
   focusable="false"
   data-mood={mood}
   style:--blink={blink}
+  style:--sway={sway}
 >
   <defs>
     <clipPath id="{uid}-disc"><circle cx="50" cy="50" r="50" /></clipPath>
@@ -184,8 +188,15 @@
   .mood-dance .body { animation: dance 0.9s ease-in-out infinite; }
   .mood-dance .eye { animation: blink 1.8s infinite; }
   @keyframes dance {
-    0%, 100% { transform: translateX(-4px) rotate(-10deg); }
-    50% { transform: translateX(4px) rotate(10deg); }
+    0%, 100% { transform: translateX(calc(-4px * var(--sway, 1))) rotate(calc(-10deg * var(--sway, 1))); }
+    50% { transform: translateX(calc(4px * var(--sway, 1))) rotate(calc(10deg * var(--sway, 1))); }
+  }
+
+  /* Bob: a gentle nod along, smaller than the dance. */
+  .mood-bob .body { animation: bob 1.1s ease-in-out infinite; }
+  @keyframes bob {
+    0%, 100% { transform: translateY(0) rotate(-2deg); }
+    50% { transform: translateY(-2px) rotate(2deg); }
   }
 
   :global(:root[data-motion="reduce"]) .alien * { animation: none !important; }

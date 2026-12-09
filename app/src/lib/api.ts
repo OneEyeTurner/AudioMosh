@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./settings";
 import type { Avatar } from "./avatar";
 import type { BubbleView, ReactionName } from "./bubbles";
+import type { FeelingName, Preview, Temperament, Tint } from "./feelings";
 import type { ToolsView, UpdateView } from "./youtube";
 import { listen } from "@tauri-apps/api/event";
 import type { InboxView, LinkEvent } from "./invite";
@@ -17,7 +18,11 @@ export type ModeKind = "open" | "elected" | "roundRobin" | "queue";
 
 export interface SourceView { id: number; label: string; kind: SourceKind }
 export interface KeyView { member: number; source: number }
-export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar; lovesCurrent: boolean }
+export interface MemberView { idx: number; name: string; peerShort: string; sources: SourceView[]; vote: KeyView | null; away: boolean; avatar: Avatar; lovesCurrent: boolean;
+  /** How this member's alien behaves, from the room's looks table, or null from a member that shares none, such as a 0.4.0 peer. */
+  temperament: Temperament | null;
+  /** The tint around this member's bubbles: none, in your alien's color, for a member with none. */
+  tint: Tint }
 export type ModeView =
   | { kind: "open" }
   | { kind: "elected" }
@@ -291,7 +296,9 @@ export const resetSettings = () => call<Settings>("reset_settings");
 export const openPage = (page: "releases" | "repo") => call<void>("open_page", { page });
 /** Has this member's alien say `text`. The host shows it unless this member typed less than 5 s
  * ago. */
-export const say = (text: string) => call<void>("say", { text });
+export const say = (text: string, feeling: FeelingName) => call<void>("say", { text, feeling });
+/** How a new song's quips would split by feeling for `temperament`, and one line it would say. Draws a fresh line each call, and says nothing to the room. */
+export const temperPreview = (temperament: Temperament) => call<Preview>("temper_preview", { temperament });
 /** Pops `reaction` over this member's alien. */
 export const react = (reaction: ReactionName) => call<void>("react", { reaction });
 

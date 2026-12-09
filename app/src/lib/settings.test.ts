@@ -85,6 +85,8 @@ test("the defaults match the Rust defaults", () => {
     keepDownloads: false,
     libraryCapGb: null,
     chatter: "rare",
+    temperament: { chatty: 2, excitable: 2, easy: 2, party: 2, sass: 2 },
+    bubbleTint: { finish: "none", color: "alien" },
     bubbles: true,
     roomControl: false,
     discordShareReminder: true,
