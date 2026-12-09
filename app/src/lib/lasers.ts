@@ -3,10 +3,10 @@
 // changed, and every window draws that member's laser at its own copy of it. No Svelte, no DOM and
 // no Tauri, so `npm test` runs `lasers.test.ts`. Times are milliseconds the caller passes in.
 
-import type { Laser, RoomView } from "./api";
+import type { Laser, NowPlayingView, RoomView } from "./api";
 import { LABELS, type MediaKey } from "./presses.ts";
 import { MODE_LABEL } from "./modes.ts";
-import { findMember, fmtElapsed } from "./util.ts";
+import { QUEUE_SOURCE, findMember, fmtElapsed } from "./util.ts";
 
 // ---- Looks ----------------------------------------------------------------------------------
 
@@ -229,7 +229,19 @@ export const AIM = {
   seat: (member: number, source: number) => `seat:${member}/${source}`,
   member: (idx: number) => `member:${idx}`,
   key: (action: MediaKey) => `key:${KEY_WORD[action]}`,
+  /** `inner` inside the element `outer` aims at, for a target every seat has: one seat's seek line. */
+  inside: (outer: string, inner: string) => `${outer} ${inner}`,
 } as const;
+
+/** The last aim of an `AIM.inside` path, or the aim itself. */
+export const innermost = (id: string) => id.slice(id.lastIndexOf(" ") + 1);
+
+/** What a seek by `from` moved. The host reads a seek only from a queue's owner, so in Multi it is
+ * the seat of `from`'s queue, which may be any seat; elsewhere it is the stage. */
+export function seekedPlay(view: Pick<RoomView, "mode" | "seats" | "nowPlaying">, from: number): NowPlayingView | null {
+  if (view.mode.kind !== "multi") return view.nowPlaying;
+  return view.seats.find((s) => s.key.member === from && s.key.source === QUEUE_SOURCE) ?? null;
+}
 
 const uint = (s: string, max: number): number | null => {
   if (!/^(0|[1-9][0-9]{0,9})$/.test(s)) return null;
@@ -302,7 +314,7 @@ export function aimId(a: Aim): string {
 /** Where a shot lands, nearest first: the element itself, then the containers that hold it in some
  * layout. A row this layout does not show (Open mode shows only your own queue) lands on its
  * owner's card. Clipping and the 2 s ghost of a removed row are the overlay's part. */
-export function chain(a: Aim, view: Pick<RoomView, "queue" | "nowPlaying">): string[] {
+export function chain(a: Aim, from: number, view: Pick<RoomView, "queue" | "nowPlaying" | "mode" | "seats">): string[] {
   const owner = (id: number) => {
     const q = view.queue.find((e) => e.id === id);
     return q ? [AIM.member(q.owner)] : [];
@@ -310,8 +322,14 @@ export function chain(a: Aim, view: Pick<RoomView, "queue" | "nowPlaying">): str
   switch (a.kind) {
     case "skip":
     case "seek":
-    case "key":
-      return [aimId(a), AIM.stageBar, AIM.stage];
+    case "key": {
+      if (view.mode.kind !== "multi") return [aimId(a), AIM.stageBar, AIM.stage];
+      // Every seat has these controls, and only a seek's shot says whose seat it was.
+      const seat = a.kind === "seek" ? seekedPlay(view, from) : null;
+      if (!seat) return [AIM.stage];
+      const at = AIM.seat(seat.key.member, seat.key.source);
+      return [AIM.inside(at, AIM.seek), AIM.inside(at, AIM.stageBar), at, AIM.stage];
+    }
     case "repeat":
     case "effects":
       return [aimId(a), ...(view.nowPlaying?.entry === a.id ? [AIM.stageBar] : []), AIM.row(a.id), ...owner(a.id), AIM.queue];
@@ -429,7 +447,7 @@ export interface Witness {
   newcomers: ReadonlySet<number>;
   /** The spotlight toast shows: the room already says the stage is free. */
   spotlight: boolean;
-  /** The heard length of the song on stage, for a seek. */
+  /** The heard length of the song a seek moved, `seekedPlay`'s. */
   stageMs: number | null;
 }
 
@@ -492,7 +510,8 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
       return `${who} changed who hosts next`;
     }
     case "key": {
-      const owner = view.nowPlaying ? name(view.nowPlaying.key.member) : null;
+      // In Multi the shot does not say which seat's player answered.
+      const owner = view.nowPlaying && view.mode.kind !== "multi" ? name(view.nowPlaying.key.member) : null;
       return `${who} pressed ${LABELS[a.action]}${owner ? ` on ${owner}'s player` : ""}`;
     }
   }
