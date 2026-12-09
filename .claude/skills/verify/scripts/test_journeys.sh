@@ -281,10 +281,13 @@ ln -s "$T/lint/far/test_far.py" "$LD/starts/test_far.py"
 lint_journeys "$LD" >"$T/lint.out" 2>&1
 has "the lint refuses a folder that is a link" "$T/lint.out" "journeys/linked: a link"
 has "the lint refuses a file that is a link" "$T/lint.out" "journeys/starts/test_far.py: a link"
+every_line() { seq -s' ' "$(grep -c '' "$LD/starts/$1")"; }
+refused() { sed -n "s|^journeys/starts/$1:\([0-9]*\): $2.*|\1|p" "$T/lint.out" | tr '\n' ' ' | sed 's/ $//'; }
 is "the lint refuses each line of starts/direct.sh, which starts a player, the app or mosh" \
-  "$(seq -s' ' "$(grep -c '' "$LD/starts/direct.sh")")" \
-  "$(sed -n 's|^journeys/starts/direct\.sh:\([0-9]*\): starts a player.*|\1|p' "$T/lint.out" | tr '\n' ' ' | sed 's/ $//')"
-lacks "the lint allows each line of starts/run.sh, which starts none" "$T/lint.out" "journeys/starts/run.sh:"
+  "$(every_line direct.sh)" "$(refused direct.sh "starts a player")"
+is "the lint refuses each line of starts/louder.sh, which turns mpv up itself" \
+  "$(every_line louder.sh)" "$(refused louder.sh "turns mpv up itself")"
+lacks "the lint allows each line of starts/run.sh" "$T/lint.out" "journeys/starts/run.sh:"
 lacks "the lint names no temp folder" "$T/lint.out" "$T"
 
 is "each folder of the real journeys/ is a whole journey" "" "$(lint_journeys "$REAL")"
