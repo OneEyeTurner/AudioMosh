@@ -52,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "library_add_files",
     "library_remove",
     "library_queue",
+    "keep_queued",
     "url_support",
     "tools_status",
     "install_tools",

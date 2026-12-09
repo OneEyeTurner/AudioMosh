@@ -61,6 +61,7 @@
     "allow-library-add-files",
     "allow-library-remove",
     "allow-library-queue",
+    "allow-keep-queued",
     "allow-url-support",
     "allow-tools-status",
     "allow-install-tools",

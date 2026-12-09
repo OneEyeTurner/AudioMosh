@@ -436,7 +436,7 @@ async fn enter(
     if session.room().avatar() != saved.avatar {
         session.room().set_avatar(saved.avatar);
     }
-    let room = with_link(room_view(&session.room().state().borrow(), me), &session);
+    let room = with_links(room_view(&session.room().state().borrow(), me), &session);
     let kept = remember(app, &session);
     let (handoff, events) = handoff::start(app, &session);
     let watcher = crate::playing::start(&session);
@@ -832,7 +832,7 @@ pub async fn current_room(state: State<'_, AppState>) -> Res<Option<Resumed>> {
 /// The room for a page that reloaded, songs aside.
 fn resumed(a: &Active) -> Resumed {
     let s = &a.session;
-    let room = with_link(room_view(&s.room().state().borrow(), s.room().me()), s);
+    let room = with_links(room_view(&s.room().state().borrow(), s.room().me()), s);
     Resumed {
         joined: Joined { room },
         listen: s.listening().into(),
@@ -982,11 +982,20 @@ struct HostChanged {
     lost: bool,
 }
 
-/// Names the link of my queued download on stage, for the heart. The queue maps a new entry to
-/// its file when it reads the state that lists it, which can be just after this.
-// shortcut: a download that goes on stage the moment it is listed shows no link until the next
-// state; read the link again on the queue's mapping if a heart ever shows wrong for it.
-fn with_link(mut view: RoomView, session: &Session) -> RoomView {
+/// Names the link of my queued download on stage, for the heart, and the key of each of my
+/// temporary downloads, for its Keep button. The queue maps a new entry to its file when it
+/// reads the state that lists it, which can be just after this.
+// shortcut: a download listed since the last state shows no link and no key until the next
+// state; `enqueue_url` emits the room again once it queues one. Read them on the queue's
+// mapping instead if a row ever shows wrong for it.
+fn with_links(mut view: RoomView, session: &Session) -> RoomView {
+    let me = session.room().me();
+    for q in view.queue.iter_mut().filter(|q| q.owner == me.0) {
+        q.keep_key = session
+            .queued_download(q.id)
+            .and_then(|d| MediaUrl::parse(d.origin()).ok())
+            .map(|u| crate::favorites::link_id(&u.library_key()));
+    }
     view.stage_link = view
         .now_playing
         .as_ref()
@@ -995,6 +1004,13 @@ fn with_link(mut view: RoomView, session: &Session) -> RoomView {
         .and_then(|id| session.entry_origin(id))
         .map(|url| crate::favorites::link_id(&url));
     view
+}
+
+/// Sends the room as it is now, with the links and keys only this machine knows.
+fn emit_room(app: &AppHandle, session: &Session) {
+    let room = session.room();
+    let view = room_view(&room.state().borrow(), room.me());
+    let _ = app.emit("room://state", with_links(view, session));
 }
 
 /// Tells the UI who hosts now. Invites die with the host that made them, so a member that took
@@ -1077,7 +1093,7 @@ fn forward(
                         Visit::of(&s, room.peer(), recent::now_ms()),
                     )
                 };
-                let _ = app.emit("room://state", with_link(view, &session));
+                let _ = app.emit("room://state", with_links(view, &session));
                 // Who is in the room changed: keep it as it is now, so a host who entered alone
                 // has the room once someone joins, and a crash leaves it as it last was.
                 if visit.members != kept {
@@ -1556,6 +1572,13 @@ pub async fn enqueue_url(
         keep,
     };
     let queued = enqueue_link(&state, &url, &tools.fetch_options(), links, report).await;
+    if queued.is_ok() {
+        // The queue mapped the entry to its file after the room view that listed it went out, so
+        // that row has no keep key yet.
+        if let Ok(session) = current_session(&state).await {
+            emit_room(&app, &session);
+        }
+    }
     // A link to a page used yt-dlp, maybe AudioMosh's: check for a newer one while nothing runs.
     if page {
         tools.check_for_updates(&app);
@@ -2448,6 +2471,97 @@ mod tests {
 
     fn files_in(d: &Path) -> usize {
         std::fs::read_dir(d).map_or(0, |r| r.count())
+    }
+
+    #[tokio::test]
+    async fn a_queued_download_is_kept_by_its_owner_and_its_temporary_file_still_goes() {
+        use crate::library::DownloadToKeep;
+        let base = serve().await;
+        let (dir, paths) = wavs("keep-queued", 1);
+        let (host, state) = guest_in_slot(&dir).await;
+        let lib_dir = crate::library::tests::dir("keep-queued-link");
+        let lib = crate::library::tests::open(&lib_dir, 1);
+        let link = format!("{base}/Queued%20Song.wav?token=s3cret");
+        enqueue_link(&state, &link, &offline(), Links::default(), |_| {})
+            .await
+            .unwrap();
+        assert!(enqueue_paths(&state, paths).await.unwrap().is_empty());
+        let session = current_session(&state).await.unwrap();
+        let ids = |title: &str| {
+            let s = host.state();
+            let s = s.borrow();
+            s.queue.iter().find(|e| e.title == title).map(|e| e.id)
+        };
+        let (id, local) = (ids("Queued Song").unwrap(), ids("song").unwrap());
+        // The queue maps an entry to its file when it reads the state that lists it.
+        let held = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(d) = session.queued_download(id) {
+                    return d;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the queue maps the download");
+        assert!(session.queued_download(local).is_none(), "a local file");
+        assert!(session.queued_download(id + 100).is_none(), "a gone entry");
+        // The row carries the key of its link, and only for the download.
+        let key = crate::favorites::link_id(&MediaUrl::parse(&link).unwrap().library_key());
+        let room = with_links(
+            room_view(&host.state().borrow(), session.room().me()),
+            &session,
+        );
+        let keys: Vec<_> = room
+            .queue
+            .iter()
+            .map(|q| (q.id, q.keep_key.clone()))
+            .collect();
+        assert_eq!(keys, [(id, Some(key.clone())), (local, None)]);
+        // Kept while the playback thread holds the cache file open.
+        let cache = held.path().to_owned();
+        let playing = std::fs::File::open(&cache).unwrap();
+        playing.lock_shared().unwrap();
+        let keep = || DownloadToKeep {
+            path: held.path(),
+            ext: held.ext(),
+            origin: held.origin(),
+            title: &held.title,
+            artist: held.artist(),
+            duration_ms: held.duration_ms,
+        };
+        lib.keep_queued(&keep(), 1).unwrap();
+        lib.keep_queued(&keep(), 2).unwrap();
+        let view = lib.list();
+        assert_eq!(view.entries.len(), 1, "kept twice, listed once");
+        let e = &view.entries[0];
+        assert_eq!(
+            (e.title.as_str(), e.link_key.as_ref()),
+            ("Queued Song", Some(&key))
+        );
+        let kept = files_in(&lib_dir.0.join("library"));
+        assert_eq!(kept, 1);
+        assert_eq!(std::fs::read(&cache).unwrap(), silence());
+        // The entry leaves the queue: the file stays while anyone holds it, then goes. The copy
+        // stays.
+        host.intent(Intent::RemoveQueued(id));
+        let mut rx = host.state();
+        rx.wait_for(|s| s.queue.iter().all(|e| e.id != id))
+            .await
+            .unwrap();
+        drop(playing);
+        assert!(cache.exists(), "the copy in progress holds it");
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while cache.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the temporary file is deleted once the last handle lets go");
+        assert_eq!(files_in(&lib_dir.0.join("library")), 1);
+        assert!(!lib.list().entries[0].missing);
+        host.leave().await;
     }
 
     #[tokio::test]
