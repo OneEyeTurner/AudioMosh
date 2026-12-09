@@ -13,6 +13,7 @@ import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./sp
 import { joinOffer, multiNotice } from "./join";
 import { modeToast } from "./modes";
 import { SEAT_LEVEL_MS, throttle, type Throttled } from "./throttle";
+import { holdsStage } from "./seats";
 import { heard, type Heard } from "./progress";
 import { settleShare, syncShares, type MyShare, type ShareHandoff } from "./shares";
 import {
@@ -219,8 +220,7 @@ class RoomStore {
    * comes from your settings, so it shows the moment you pick it. */
   stageMarkOf(m: MemberView): MarkId | null {
     const v = this.view;
-    // On stage: in a seat, every seat in Multi and the one stage outside it.
-    if (!v || (v.stage?.member !== m.idx && !v.seats.some((s) => s.key.member === m.idx))) return null;
+    if (!v || !holdsStage(v, m.idx)) return null;
     const mine = m.idx === v.me;
     return shownMark(mine ? markOf(this.settings.stageMark) : markOf(m.stageMark), this.settings.othersMarks, mine);
   }
