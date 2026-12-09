@@ -419,6 +419,7 @@ PY
   launch_app "wav:$OUT/b-app.wav" "$SECRET/b-script.js" "$SECRET/b-app.key" "$OUT/b-app.fifo" "$OUT/b-app.err"
   local app=$LAUNCHED
   wait_for 60 has_line "$log" LOBBY && shot b-lobby
+  wait_for 60 has_line "$log" RULE && shot b-rule
   wait_for 90 has_line "$log" LOOK && shot b-visual && crop_card b-visual "$log" LOOK
   wait_for 90 has_line "$log" BARS && shot b-bars && crop_card b-bars "$log" BARS
   wait_for 90 has_line "$log" READY && shot b-room
@@ -430,6 +431,8 @@ PY
   grep -q '^E2E MASKED type=password$' "$log"; check "B the ticket field masks the pasted ticket" $?
   grep -q '^E2E JOINED' "$log"; check "B app joined the room" $?
   grep -q '^E2E MODE locked=true why=.' "$log"; check "B a guest sees the mode locked, with the reason" $? "$(grep '^E2E MODE ' "$log")"
+  grep -q '^E2E RULE expanded=true rule=..* who=The host sets the mode\.$' "$log"
+  check "B a guest's mode chip opens the room's rule, and says the host sets the mode" $? "$(grep '^E2E RULE ' "$log")"
   grep -q '^E2E MODE_REFUSED toasts=.*Only the host can do that\..* mode=open$' "$log"
   check "B the host refuses a guest's mode change" $? "$(grep '^E2E MODE_REFUSED' "$log")"
   grep -q '^E2E MY_QUEUE failed=0 mine=Your queue|b-my-track host=Queue|b-host-track panel=b-my-track$' "$log"
@@ -1896,19 +1899,19 @@ PY
   local js; js=$(cat "$E2E/lib.js" "$E2E/turns.js"); js=${js//__LONG__/$OUT/s-long.wav}; js=${js//__SHORT__/$OUT/s-short.wav}
   printf '%s' "$js" >"$OUT/s-script.js"
   rec_start s
-  APP_TIMEOUT=130 launch_app none "$OUT/s-script.js" "$SECRET/s-app.key" "$OUT/s-app.fifo" "$OUT/s-app.err"
+  APP_TIMEOUT=150 launch_app none "$OUT/s-script.js" "$SECRET/s-app.key" "$OUT/s-app.fifo" "$OUT/s-app.err"
   local app=$LAUNCHED
   wait_for 60 has_file "$SECRET/s.ticket"; check "S app hosted (ticket issued)" $?
   [ -s "$SECRET/s.ticket" ] || { kill "$app" 2>/dev/null; return; }
   # bo is member 1 and cy member 2, so the letters read A ada, B bo, C cy.
   launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-bo.err" \
-    join - --name bo --identity "$SECRET/s-bo.key" --listen stage --relays disabled --duration 120 \
-    --queue "$OUT/s-bo.wav" --queue "$OUT/s-bo.wav" --queue "$OUT/s-bo.wav"
+    join - --name bo --identity "$SECRET/s-bo.key" --listen stage --relays disabled --duration 150 \
+    --queue "$OUT/s-bo.wav" --queue "$OUT/s-bo.wav" --queue "$OUT/s-bo.wav" --publish tone:392
   local bo=$LAUNCHED
   wait_for 30 grep -q '^joined as member 1' "$OUT/s-bo.err"
   launch_mosh none "$SECRET/s.ticket" /dev/null "$OUT/s-cy.err" \
     join - --name cy --identity "$SECRET/s-cy.key" --listen stage --relays disabled --duration 120 \
-    --queue "$OUT/s-cy.wav" --queue "$OUT/s-cy-long.wav"
+    --queue "$OUT/s-cy.wav" --queue "$OUT/s-cy-long.wav" --publish tone:330
   local cy=$LAUNCHED dee=
   wait_for 60 has_line "$log" SEQ_BUILT && shot s-sequence
   wait_for 30 has_line "$log" SAVED && shot s-ready
@@ -1922,11 +1925,14 @@ PY
   wait_for 60 has_line "$log" LEFT && shot s-leave
   wait_for 30 has_line "$log" ALONE && kill -INT "$cy" 2>/dev/null
   wait_for 30 has_line "$log" RESET && shot s-reset
+  # Killed, bo says no Bye: its connection drops, and the host keeps it away for 20 s.
+  wait_for 60 has_line "$log" SHARE && shot s-share && kill -KILL "$bo" 2>/dev/null
+  wait_for 40 has_line "$log" AWAY && shot s-away
   wait "$app"; local rc=$?
   rec_stop
   wait "$dee"; local drc=$?
   wait "$cy"; local crc=$?
-  kill -INT "$bo" 2>/dev/null; wait "$bo" 2>/dev/null
+  wait "$bo" 2>/dev/null
   sleep 0.5
   check "S app exit 0" "$rc" "exit $rc"
   app_errors_to_job_log "$rc" "$OUT/s-app.err"
@@ -1959,12 +1965,16 @@ PY
   check "S Pass shoots ada's laser at the turns" $? "$(grep '^shot from' "$OUT/s-bo.err" | paste -sd '|' -)"
   grep -q '^E2E JOINED slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now dee:plan turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=Turn 5 ' "$log"
   check "S dee joins mid-round: a block at the end of the round, and its row reads Turn 5" $? "$(grep '^E2E JOINED' "$log")"
-  grep -q '^E2E LEFT slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now gone:left turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- cy=cy:now stage=2:255 round=2$' "$log"
-  check "S dee leaves before its block: its slot goes grey with the eject mark, its row is gone, and cy's turn goes on" $? "$(grep '^E2E LEFT' "$log")"
+  grep -q '^E2E LEFT slots=ada:ended ada:skipped bo:ended bo:passed bo:passed cy:now gone:left turns=0=Turns 1, 2 1=Turn 3 2=Turn 4 3=- cy=cy:now stage=2:255 round=2 cyShare=After their queue$' "$log"
+  check "S dee leaves before its block: its slot goes grey with the eject mark, its row is gone, cy's turn goes on, and cy's share plays after its queue" $? "$(grep '^E2E LEFT' "$log")"
   grep -q '^E2E ALONE letters=C chip=Round robin · C · 1 song resets=0 round=2 stage=2:255$' "$log"
   check "S while cy's song plays the round's last turn, the host removes every block but cy's and saves C for the next round" $? "$(grep '^E2E ALONE' "$log")"
   grep -q '^E2E RESET toast=info:Everyone in the sequence left, so it is In turn again\. chip=Round robin · ABAB · 1 song round=3$' "$log"
   check "S cy leaves mid-song, so the saved sequence empties and the round rolls in one step: it goes back to In turn, and the host gets one toast that says so" $? "$(grep '^E2E RESET' "$log")"
+  grep -q '^E2E SHARE stage=1:[0-9]* counts=No song shown: counts a song every 4 min line=bo.s turn · song 1 of 1$' "$log"
+  check "S once bo's queue is empty its share plays its turn, and the stage card says a share with no song counts one every 4 min" $? "$(grep '^E2E SHARE' "$log")"
+  grep -q '^E2E AWAY tag=Away idle=The first member in the sequence to share or queue starts a turn\. chip=Round robin · ABAB · 1 song resets=1$' "$log"
+  check "S bo's connection drops: its row says Away, and with nobody ready the stage card says who starts a turn" $? "$(grep '^E2E AWAY' "$log")"
   # The stage moved when each song ended, not on a timer: ada's 10 s song held it for about 10 s, then
   # bo, cy, ada, bo and cy took it in order. The guests' logs name the stage too.
   sed -n 's/^E2E STAGES //p' "$log" >"$OUT/s-stages.json"

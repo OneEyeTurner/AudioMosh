@@ -19,7 +19,8 @@
   import { EMPTY_MULTI, freeSeatsText, levelOnOwnRow, seatLayout, stageChip } from "./seats";
   import { joinOffer } from "./join";
   import { AIM } from "./lasers";
-  import { stageLine } from "./turns";
+  import { IDLE_CARD, PAUSED_TURN, countNote, stageLine } from "./turns";
+  import { playMs } from "./effects";
   import { turnLeft } from "./turnclock.svelte";
 
   const v = $derived(store.view!);
@@ -41,6 +42,9 @@
   // The sharer's player holds the song paused: the card says so instead of Playing.
   const paused = $derived(store.stagePaused);
   const stage = $derived(paused ? "paused" : playing ? "playing" : "idle");
+  // Round robin: how the turn counts what plays. The length is the one the stage bar shows.
+  const lengthMs = $derived(np ? (store.progressFor(np.key)?.lengthMs ?? (np.durationMs === null ? null : playMs(np.durationMs, np.effects))) : null);
+  const counts = $derived(turns && np && turns.onStage !== null ? countNote(turns, np.kind === "live", !!song, lengthMs) : null);
 
   // A visual dresses the one row on stage, so Multi's seats show none.
   const look = $derived(lookOf(store.settings));
@@ -136,14 +140,14 @@
           <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><StageMark look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} mark={store.stageMarkOf(owner)} /></span><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
         {:else}
           <p class="title idle-text">Nothing on stage</p>
-          <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>
+          <p class="owner muted" data-testid={note ? "stage-queue-note" : "stage-idle"}>{note ?? (turns ? IDLE_CARD : "Share some audio, or take the stage from a member's source.")}</p>
         {/if}
         <StageBars />
       </div>
       <!-- The heart sits under the state, so the title keeps its width. -->
       <div class="side">
         {#if paused}
-          <span class="chip chip-paused" data-testid="stage-state">Paused</span>
+          <span class="chip chip-paused" data-testid="stage-state">{turns ? PAUSED_TURN : "Paused"}</span>
         {:else}
           <span class="state num" class:live={playing} data-testid="stage-state">
             {#if playing}<i class="dot live"></i>Playing{:else}Idle{/if}
@@ -155,6 +159,7 @@
     </div>
     {#if np && owner}<StageBar {np} {song} ownerName={owner.name} />{/if}
     {#if np && owner && note}<p class="hint muted" data-testid="stage-queue-note">{note}</p>{/if}
+    {#if np && owner && counts}<p class="hint muted" data-testid="stage-count-note">{counts}</p>{/if}
   {/if}
   <p class="sr-only" aria-live="polite" data-testid="stage-said">{store.stageSaid}</p>
 </section>

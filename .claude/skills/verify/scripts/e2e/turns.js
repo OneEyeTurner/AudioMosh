@@ -148,7 +148,10 @@
     toReady();
     await sleep(300);
     const cyOn = barSlots()[5];
-    await report("LEFT slots=" + bar() + " turns=" + turnsOf() + " cy=" + cyOn + " stage=" + (await stageOf()) + " round=" + roundOf());
+    // cy shares a tone besides its queue: the share's row says it plays after the queue.
+    const cyShare = (await room()).members.find((m) => m.idx === 2)?.sources.find((s) => s.id !== 255)?.id;
+    const tagOf = (m, s) => norm(q(`note-${m}-${s}`)?.textContent) || "-";
+    await report("LEFT slots=" + bar() + " turns=" + turnsOf() + " cy=" + cyOn + " stage=" + (await stageOf()) + " round=" + roundOf() + " cyShare=" + tagOf(2, cyShare));
     await holdForShot("s-leave");
 
     // A sequence of cy alone, saved for the next round while cy's 40 s song plays the round's last
@@ -169,6 +172,19 @@
     await sleep(300);
     await report("RESET toast=" + resets().join("|") + " chip=" + chip() + " round=" + roundOf());
     await holdForShot("s-reset");
+
+    // In turn plays ada's and bo's last songs, then bo's share once its queue is empty. Then bo's
+    // connection drops: its row says Away, and with nobody ready the stage goes idle.
+    const boShare = (await room()).members.find((m) => m.idx === 1)?.sources.find((s) => s.id !== 255)?.id;
+    await until(async () => (await stageOf()) === "1:" + boShare, 40000, "bo's share on stage");
+    await sleep(500);
+    await report("SHARE stage=" + (await stageOf()) + " counts=" + (norm(q("stage-count-note")?.textContent) || "none") + " line=" + norm(q("stage-turn")?.textContent));
+    await holdForShot("s-share");
+    await until(async () => (await room()).members.find((m) => m.idx === 1)?.away, 20000, "bo to go away");
+    await until(() => q("stage-idle"), 15000, "the stage to go idle");
+    await sleep(300);
+    await report("AWAY tag=" + tagOf(1, boShare) + " idle=" + norm(q("stage-idle")?.textContent) + " chip=" + chip() + " resets=" + resets().length);
+    await holdForShot("s-away");
     watch.abort();
     await sampler;
     await report("STAGES " + JSON.stringify(stages));

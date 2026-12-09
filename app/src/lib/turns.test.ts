@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PRESETS, chipSub, countdown, letter, letterAt, letters, pips, preset, presetOf, roundSummary, ruleSentence, scheme, slotLabel, slotOf, slotWords, slotsOf,
+  PRESETS, chipSub, countNote, countdown, letter, letterAt, letters, pips, preset, presetOf, roundSummary, ruleSentence, scheme, slotLabel, slotOf, slotWords, slotsOf,
   resetToast, songs, stageLine, statusSentence, timeLeft, timePct, turnToast, turnWords, unitNoun,
 } from "./turns.ts";
 
@@ -129,6 +129,20 @@ test("turnToast: only when the turn becomes mine, and it says what plays", () =>
   assert.equal(turnToast(before, turns({ onStage: 2 }), 0, { member: 2, source: 0 }, label), null, "not my turn");
   assert.equal(turnToast(null, mine, 0, { member: 0, source: 255 }, label), null, "a first view is no edge");
   assert.equal(turnToast(before, mine, 0, null, label), null);
+});
+
+test("countNote: a share with no song counts one every 4 min, and a long song is cut at the limit", () => {
+  const t = turns();
+  assert.equal(countNote(t, true, false, null), "No song shown: counts a song every 4 min");
+  assert.equal(countNote(t, true, true, 300_000), null, "a share that shows its song counts by it");
+  assert.equal(countNote(t, false, true, 1_800_000), "Cut at 10 min (long-song limit)");
+  assert.equal(countNote(turns({ rule: rule({ longSongMs: 300_000 }) }), true, true, 1_800_000), "Cut at 5 min (long-song limit)");
+  assert.equal(countNote(t, false, true, 600_000), null, "a song as long as the limit plays out");
+  assert.equal(countNote(t, false, true, null), null, "an unknown length says nothing");
+  const timed = (cut) => turns({ rule: rule({ slot: { kind: "time", ms: 60_000, cut } }) });
+  assert.equal(countNote(timed(false), true, false, null), null, "time slots move on the time, song or not");
+  assert.equal(countNote(timed(false), false, true, 1_800_000), "Cut at 10 min (long-song limit)", "the song may finish, up to the limit");
+  assert.equal(countNote(timed(true), false, true, 1_800_000), null, "the cut ends it when the time is up");
 });
 
 test("resetToast: the host hears when the last member of its sequence leaves", () => {
