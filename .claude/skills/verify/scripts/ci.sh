@@ -71,7 +71,7 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L and M run the app and are recorded, but their moments are their SHOTS, so
+# GIF in CLIPS. H, K, L and P run the app and are recorded, but their moments are their SHOTS, so
 # they have no room screenshot (-) either.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
@@ -86,7 +86,7 @@ JOURNEYS=(
   "J 0 - j-keys app shares mpv and offers its keys on the stage bar, presses Next on it, and mosh join presses Previous once the app lets the room"
   "K 0 - - the app shows what macOS shows: it closes the Discord reminder by click and by keyboard, turns it on again in Settings, and a closed reminder stays closed in the next room and after a restart"
   "L 0 - - a guest shares mpv with Show what's playing on, the app and mosh join show how far its song has played, as far as mpv says"
-  "M 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
+  "P 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -159,10 +159,10 @@ SHOTS=(
   "K k-closed the same room after a click on close: the reminder is gone"
   "K k-settings Settings, Discord: Show the Discord screen share reminder in rooms, unticked by the close"
   "L l-friend the stage card while a guest's mpv share plays: the line shows how far the song has played and the time left, with no slider"
-  "M m-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage"
-  "M m-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
-  "M m-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
-  "M m-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
+  "P p-tie Elected: Ready to play's rows line up, the app's share and the guest's share and queue; one vote each for the guest's queue and the app's share, which keeps the stage"
+  "P p-won the app voted for the guest's queue: two votes, so it took the stage and the guest's app plays it"
+  "P p-fell the queue ran out: the stage fell to the app's share, the next most voted, and the empty queue's row is gone"
+  "P p-stages who held the stage and what the guest heard over time: ada's share, the guest's queue, then ada's share at once"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.

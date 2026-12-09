@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh [doctor|run]
 #   doctor  read-only: tools, display, Discord share. Writes only target/verify/doctor.txt.
-#   run     doctor, build, then journeys A to D, G, H, J, L and M against a `mosh` peer, E and F between
+#   run     doctor, build, then journeys A to D, G, H, J, L and P against a `mosh` peer, E and F between
 #           two `mosh` peers, I between the app and two `mosh` peers, and K with the app alone. Default.
 # Outputs go to <worktree>/target/verify/. Exit 0 only if every check passed.
 # Sound never plays: launch_app and launch_mosh refuse any output but `none` or `wav:<path>`,
@@ -928,50 +928,50 @@ run_personal_queue() {
 }
 
 run_elected_queue() {
-  say "--- M: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted"
-  local log=$OUT/m-app.log; : >"$log"
-  python3 -I "$HERE/stages.py" fixture "$OUT"; check "M two test tracks, 440 and 660 Hz" $?
+  say "--- P: in Elected mode mosh join's queue wins the vote, then the stage falls to the next most voted"
+  local log=$OUT/p-app.log; : >"$log"
+  python3 -I "$HERE/stages.py" fixture "$OUT"; check "P two test tracks, 440 and 660 Hz" $?
   local js; js=$(cat "$E2E/lib.js" "$E2E/elected.js")
-  printf '%s' "$js" >"$OUT/m-script.js"
-  rec_start m
-  launch_app "wav:$OUT/m-app.wav" "$OUT/m-script.js" "$SECRET/m-app.key" "$OUT/m-app.fifo" "$OUT/m-app.err"
+  printf '%s' "$js" >"$OUT/p-script.js"
+  rec_start p
+  launch_app "wav:$OUT/p-app.wav" "$OUT/p-script.js" "$SECRET/p-app.key" "$OUT/p-app.fifo" "$OUT/p-app.err"
   local app=$LAUNCHED
-  wait_for 60 has_file "$SECRET/m.ticket"; check "M app hosted (ticket issued)" $?
-  [ -s "$SECRET/m.ticket" ] || { kill "$app" 2>/dev/null; return; }
-  launch_mosh "wav:$OUT/m-join.wav" "$SECRET/m.ticket" /dev/null "$OUT/m-join.err" \
-    join - --name guest --identity "$SECRET/m-guest.key" --listen stage --relays disabled --duration 30 \
+  wait_for 60 has_file "$SECRET/p.ticket"; check "P app hosted (ticket issued)" $?
+  [ -s "$SECRET/p.ticket" ] || { kill "$app" 2>/dev/null; return; }
+  launch_mosh "wav:$OUT/p-join.wav" "$SECRET/p.ticket" /dev/null "$OUT/p-join.err" \
+    join - --name guest --identity "$SECRET/p-guest.key" --listen stage --relays disabled --duration 30 \
     --publish tone:392 --queue "$OUT/h-one.wav" --queue "$OUT/h-two.wav" --vote queue
   local peer=$LAUNCHED
-  wait_for 30 grep -q '^joined as member 1' "$OUT/m-join.err"
-  wait_for 60 has_line "$log" TIE && shot m-tie
-  launch_mosh none "$SECRET/m.ticket" /dev/null "$OUT/m-bo.err" \
-    join - --name bo --identity "$SECRET/m-bo.key" --listen stage --relays disabled --duration 30 \
+  wait_for 30 grep -q '^joined as member 1' "$OUT/p-join.err"
+  wait_for 60 has_line "$log" TIE && shot p-tie
+  launch_mosh none "$SECRET/p.ticket" /dev/null "$OUT/p-bo.err" \
+    join - --name bo --identity "$SECRET/p-bo.key" --listen stage --relays disabled --duration 30 \
     --publish tone:330 --vote 0:0
   local bo=$LAUNCHED
-  wait_for 60 has_line "$log" WON && shot m-won
-  wait_for 60 has_line "$log" FELL && shot m-fell
+  wait_for 60 has_line "$log" WON && shot p-won
+  wait_for 60 has_line "$log" FELL && shot p-fell
   wait "$app"; local rc=$?
   rec_stop
   wait "$peer"; local prc=$?
   wait "$bo"; local brc=$?
   sleep 0.5
-  check "M app exit 0" "$rc" "exit $rc"
-  app_errors_to_job_log "$rc" "$OUT/m-app.err"
-  check "M mosh join guest exit 0" "$prc" "exit $prc"
-  check "M mosh join bo exit 0" "$brc" "exit $brc"
+  check "P app exit 0" "$rc" "exit $rc"
+  app_errors_to_job_log "$rc" "$OUT/p-app.err"
+  check "P mosh join guest exit 0" "$prc" "exit $prc"
+  check "P mosh join bo exit 0" "$brc" "exit $brc"
   grep -q '^E2E ELECTED mode=elected stage=0:0 rule=elected$' "$log"
-  check "M the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
+  check "P the mode chip sets Elected, and ada's share keeps the stage" $? "$(grep '^E2E ELECTED' "$log")"
   grep -q "^E2E TIE stage=0:0 queue=1 share=1 label=Vote for guest's queue pressed=false tally=1 vote rows=3$" "$log"
-  check "M one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
+  check "P one vote each for the guest's queue and ada's share, the app's own: the share on stage keeps it, and three rows show the guest's queue with its vote button" $? "$(grep '^E2E TIE' "$log")"
   grep -q '^E2E WON stage=1:255 state=playing queue=2 pressed=true tally=2 votes$' "$log"
-  check "M the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
+  check "P the app's vote makes the guest's queue the most voted: it takes the stage and plays" $? "$(grep '^E2E WON' "$log")"
   grep -q '^E2E FELL stage=0:0 myvote=1:255 queued=0 row=false share=1 vote$' "$log"
-  check "M the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed" $? "$(grep '^E2E FELL' "$log")"
-  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/m-timeline.json"
+  check "P the queue ran out: the stage fell to ada's share, the next most voted, and the app's vote for the empty queue stayed" $? "$(grep '^E2E FELL' "$log")"
+  sed -n 's/^E2E TIMELINE //p' "$log" >"$OUT/p-timeline.json"
   local r
-  r=$(python3 -I "$HERE/stages.py" elected "$OUT/m-timeline.json" "$OUT/m-join.wav" "$OUT/m-stages.png" 2>&1)
+  r=$(python3 -I "$HERE/stages.py" elected "$OUT/p-timeline.json" "$OUT/p-join.wav" "$OUT/p-stages.png" 2>&1)
   grep -q '^ok=1$' <<<"$r"
-  check "M the stage went ada, the guest's queue, ada, and the guest heard both tracks in full, then ada" $? "$(head -n1 <<<"$r")"
+  check "P the stage went ada, the guest's queue, ada, and the guest heard both tracks in full, then ada" $? "$(head -n1 <<<"$r")"
 }
 
 # Run F: mpv plays the two tracks of D, silent and into the null sink. `mosh host` shares mpv and
@@ -1437,7 +1437,7 @@ build
 [ "$FAILS" = 0 ] || { say "RESULT FAIL (build)"; exit 1; }
 
 # Child stdout goes through `strip`, which files the ticket away from the log.
-for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app m-app; do mkfifo "$OUT/$r.fifo"; done
+for r in a-app b-app b-host c-app d-app e-host f-host g-app g-host h-app i-app j-app k-app k-restart l-app p-app; do mkfifo "$OUT/$r.fifo"; done
 strip "$SECRET/a.ticket" "$OUT/a-app.log" <"$OUT/a-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-app.log" <"$OUT/b-app.fifo" & PIDS+=($!)
 strip "$SECRET/b.ticket" "$OUT/b-host.log" <"$OUT/b-host.fifo" & PIDS+=($!)
@@ -1453,7 +1453,7 @@ strip "$SECRET/j.ticket" "$OUT/j-app.log" <"$OUT/j-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-app.log" <"$OUT/k-app.fifo" & PIDS+=($!)
 strip "$SECRET/k.ticket" "$OUT/k-restart.log" <"$OUT/k-restart.fifo" & PIDS+=($!)
 strip "$SECRET/l.ticket" "$OUT/l-app.log" <"$OUT/l-app.fifo" & PIDS+=($!)
-strip "$SECRET/m.ticket" "$OUT/m-app.log" <"$OUT/m-app.fifo" & PIDS+=($!)
+strip "$SECRET/p.ticket" "$OUT/p-app.log" <"$OUT/p-app.fifo" & PIDS+=($!)
 
 run_app_hosts
 run_app_joins
