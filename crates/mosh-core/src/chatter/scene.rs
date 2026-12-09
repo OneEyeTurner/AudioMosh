@@ -11,7 +11,7 @@ use super::ear::{Ear, Heard};
 use crate::controls::{StageKind, stage_controls};
 use crate::ids::{MemberIdx, PeerId, SourceId, StreamKey};
 use crate::playing::Shown;
-use crate::room::{Effects, Mode, Repeat, RoomState};
+use crate::room::{Effects, Mode, QueueEntry, Repeat, RoomState};
 
 /// An alien greets a member this long after it joins, so the newcomer's screen, which starts
 /// listening once it is in, sees the welcome.
@@ -51,23 +51,27 @@ pub enum OnAir {
 
 impl OnAir {
     /// What member `me` sees on stage in `state`, with the songs the room's shares show: the seat
-    /// `me` holds, or the first seat when it holds none.
+    /// `me` holds, or the first seat when it holds none. A track that plays as soon as its owner
+    /// publishes the queue source is the song already, so a hand-off between two owners' tracks
+    /// is a new song, not an empty stage.
     pub fn of(state: &RoomState, me: MemberIdx, shown: &Shown) -> OnAir {
-        let seat = state.seat_of(me).or(state.stage.first());
-        let Some(key) = seat
-            .map(|s| s.key)
-            .filter(|_| state.members.contains_key(&me))
-        else {
+        let entry = |e: &QueueEntry| OnAir::Entry {
+            id: e.id,
+            play: e.played,
+        };
+        if !state.members.contains_key(&me) {
             return OnAir::Nothing;
+        }
+        let seat = state.seat_of(me).or(state.stage.first());
+        // Queue mode leaves the stage empty until the head's owner publishes the queue source.
+        let Some(key) = seat.map(|s| s.key) else {
+            return state.playing_tracks().next().map_or(OnAir::Nothing, entry);
         };
         let Some(c) = stage_controls(state, me).into_iter().find(|c| c.key == key) else {
             let pending = (key.source == SourceId::QUEUE)
                 .then(|| state.playing_track(key.member))
                 .flatten();
-            return pending.map_or(OnAir::Nothing, |e| OnAir::Entry {
-                id: e.id,
-                play: e.played,
-            });
+            return pending.map_or(OnAir::Nothing, entry);
         };
         match (c.kind, c.entry) {
             (StageKind::Queued, Some(id)) => {
@@ -635,16 +639,60 @@ mod tests {
                 title: "song".into(),
                 duration_ms: Some(1000),
             };
+            let mut steps = vec![OnAir::of(&s, me, &shown)];
             go(&mut s, 1, enqueue.clone());
             go(&mut s, 1, enqueue);
-            let mut steps = vec![OnAir::of(&s, me, &shown)];
+            steps.push(OnAir::of(&s, me, &shown));
             publish(&mut s, 1, SourceId::QUEUE.0);
             steps.push(OnAir::of(&s, me, &shown));
             let (id, play) = (s.queue[0].id, s.queue[0].played);
             go(&mut s, 1, Intent::TrackEnded { id, play });
             steps.push(OnAir::of(&s, me, &shown));
-            assert_eq!(cues(&steps), [Some(Cue::SongChange), Some(Cue::SongChange)]);
-            assert!(matches!(steps[2], OnAir::Entry { id: next, .. } if next != id));
+            assert_eq!(
+                cues(&steps),
+                [
+                    Some(Cue::SongChange), // the first track plays once its owner publishes
+                    None,                  // its owner published it
+                    Some(Cue::SongChange), // the next track
+                ]
+            );
+            assert!(matches!(steps[3], OnAir::Entry { id: next, .. } if next != id));
+        }
+
+        #[test]
+        fn in_queue_mode_a_hand_off_between_owners_is_a_new_song_not_an_empty_stage() {
+            let mut s = room();
+            let me = MemberIdx(0);
+            let shown = Shown::new();
+            go(&mut s, 0, Intent::SetMode(ModeKind::Queue));
+            let enqueue = Intent::Enqueue {
+                title: "song".into(),
+                duration_ms: Some(1000),
+            };
+            go(&mut s, 1, enqueue.clone());
+            go(&mut s, 0, enqueue);
+            publish(&mut s, 1, SourceId::QUEUE.0);
+            let mut steps = vec![OnAir::of(&s, me, &shown)];
+            let end = |s: &mut RoomState, who: u8| {
+                let (id, play) = (s.queue[0].id, s.queue[0].played);
+                go(s, who, Intent::TrackEnded { id, play });
+            };
+            end(&mut s, 1);
+            // The stage stays empty until the next owner publishes the queue source.
+            assert_eq!(s.first_seat(), None);
+            steps.push(OnAir::of(&s, me, &shown));
+            publish(&mut s, 0, SourceId::QUEUE.0);
+            steps.push(OnAir::of(&s, me, &shown));
+            end(&mut s, 0);
+            steps.push(OnAir::of(&s, me, &shown));
+            assert_eq!(
+                cues(&steps),
+                [
+                    Some(Cue::SongChange), // the next owner's track, before its publish
+                    None,                  // its owner published it
+                    Some(Cue::StageEmpty), // the queue ran out
+                ]
+            );
         }
 
         #[test]

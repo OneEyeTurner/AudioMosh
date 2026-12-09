@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use common::*;
 use mosh_core::ids::{MemberIdx, SourceId};
 use mosh_core::invite::InvitePolicy;
-use mosh_core::room::{Intent, RoomState};
+use mosh_core::room::{Intent, RoomState, SourceInfo, SourceKind};
 use mosh_core::wire::{ALPN, FrameDecoder, GuestMsg, HostMsg, encode_frame};
-use mosh_engine::{Handover, Room, RoomEvent, RoomTicket};
+use mosh_engine::{Handover, Output, Room, RoomEvent, RoomTicket, Session, SourceInput};
 use tokio::sync::{mpsc, oneshot};
 
 /// The design's 13 to 15 s bound for a killed host, plus a second for a loaded runner.
@@ -498,4 +498,40 @@ async fn a_guest_away_during_a_failed_transfer_comes_back_reconnected() {
         "ann saw {seen:?}"
     );
     drop(deaf);
+}
+
+/// A member dropped after the away grace comes back under a new index when another member took
+/// its old one. A share it publishes meanwhile reaches the host through the restated sources, so
+/// the publish waits for it under the index the member has then, not the one it had when it asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_published_across_a_rejoin_under_a_new_index_is_found_there() {
+    let (h, ticket) = host().await;
+    let b = Peer::join(&ticket, "bo").await;
+    let old = b.me();
+    let frozen = b.freeze();
+    wait_within(&h, LONG, |s| !s.members.contains_key(&old)).await;
+    let c = guest(&ticket, "cy").await;
+    assert_eq!(c.me(), old, "cy takes the index bo had");
+    // The peer's runtime thread stays up through `_thread`; the session runs on this one.
+    let Peer {
+        room,
+        freeze: _thread,
+    } = b;
+    let s = Session::start(room, Output::None).await.unwrap();
+    let info = SourceInfo {
+        label: "tone".into(),
+        kind: SourceKind::Apps,
+        remote: Default::default(),
+    };
+    let publish = s.publish(SourceId(5), info, SourceInput::Tone { hz: 440.0 });
+    // Thawed while the publish waits, bo rejoins under a new index and restates the share there.
+    let thaw = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        frozen.thaw();
+    };
+    let (published, ()) = tokio::join!(publish, thaw);
+    published.unwrap();
+    let new = s.room().me();
+    assert_ne!(new, old);
+    assert!(h.state().borrow().is_published(key(new, 5)));
 }

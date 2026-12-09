@@ -1,8 +1,9 @@
 //! When this test process stopped running. A loaded CI runner can freeze a whole process for most
 //! of a second (macOS, 2026-12-09), and audio recorded across such a freeze holds a gap that no
 //! engine could avoid. A thread of its own wakes every 5 ms and notes each wake-up that came late;
-//! the engine blocking or delaying its own work does not hold this thread up, so a test that
-//! discounts these stalls still fails on a delay of the engine's.
+//! the engine blocking or delaying its own work does not hold this thread up. A stall can still
+//! hide a delay of the engine's when it lands inside one of the engine's waits for a fixed time,
+//! so a test that passes only by discounting stalls runs again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

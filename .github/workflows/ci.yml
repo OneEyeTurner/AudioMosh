@@ -49,11 +49,13 @@ jobs:
       - name: List what the PR changes
         id: diff
         run: |
-          # The rule is the PR's own copy. A PR that breaks it fails here, and then every job runs.
-          node --test .github/scripts/test/changes.test.cjs
+          # The rule is the base branch's copy, so a PR cannot change what decides whether its own
+          # jobs run. A PR that edits the rule runs every job; its edit decides from the next PR on.
+          # A base without the rule, or a rule that fails, fails this job, and then every job runs.
+          git show HEAD^1:.github/scripts/changes.cjs >"$RUNNER_TEMP/changes.cjs"
           # A rename lists its old path too, so moving a file into docs/design/ still runs every job.
           git -c core.quotePath=false diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
-          node .github/scripts/changes.cjs "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
+          node "$RUNNER_TEMP/changes.cjs" "$RUNNER_TEMP/changed.txt" >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   rust:
