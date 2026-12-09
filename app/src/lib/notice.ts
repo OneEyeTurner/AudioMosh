@@ -14,15 +14,17 @@ export interface HostChange {
   from: string | null;
   to: string;
   toMe: boolean;
-  lost: boolean;
+  how: "left" | "lost" | "stayed";
 }
 
-/** "Ada left. Bo is hosting now.", "Lost Ada. Bo is hosting now.", or, for a host that stepped
- * down, "Bo is hosting now." */
 export function hostChangedText(e: HostChange): string {
+  if (e.how === "stayed") {
+    if (e.toMe) return `You're the host now.${e.from === null ? "" : ` ${iso(e.from)} handed you the room.`}`;
+    return `${iso(e.to)} is the host now.${e.from === null ? " You are still in the room." : ""}`;
+  }
   const now = `${e.toMe ? "You are" : `${iso(e.to)} is`} hosting now.`;
   if (e.from === null) return now;
-  return e.lost ? `Lost ${iso(e.from)}. ${now}` : `${iso(e.from)} left. ${now}`;
+  return e.how === "lost" ? `Lost ${iso(e.from)}. ${now}` : `${iso(e.from)} left. ${now}`;
 }
 
 /** What the stage card shows, as far as the Queue-mode line needs it. */

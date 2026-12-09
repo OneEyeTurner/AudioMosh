@@ -234,7 +234,9 @@ class RoomStore {
       hostChanged: (e) => {
         if (this.phase !== "room") return;
         this.reconnecting = false;
-        this.toast(e.toMe ? `${hostChangedText(e)} Copy an invite link to bring someone in.` : hostChangedText(e), "info");
+        const text = hostChangedText(e);
+        if (e.toMe && e.how === "stayed") this.toast(text, "info", { label: "Copy invite link", aria: () => "Copy invite link", run: () => void this.copyInvite() });
+        else this.toast(e.toMe ? `${text} Copy an invite link to bring someone in.` : text, "info");
         // Settings for new links start over with the new host.
         if (e.toMe) this.linkSettings = { ...DEFAULT_LINK_SETTINGS };
         // The last host's answer to a press in flight never comes.
@@ -449,17 +451,6 @@ class RoomStore {
     }
   }
 
-  /** Settings' remove button. Resolves false when it failed, after a toast. */
-  async removeFavorite(key: string): Promise<boolean> {
-    try {
-      this.favorites = await api.removeFavorites([key]);
-      return true;
-    } catch (e) {
-      this.#fail(e);
-      return false;
-    }
-  }
-
   /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
    * room or the user typing sets it. */
   #show(s: Settings) {
@@ -529,8 +520,8 @@ class RoomStore {
   }
 
   /** A toast with an action stays until it is dismissed or its offer ends, so its button has no
-   * time limit. */
-  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
+   * time limit. Returns its id, for `dismissToast`. */
+  toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction): number {
     const id = ++this.#toastId;
     // At most four others at once, and the spotlight offer never makes way for them.
     const others = this.toasts.filter((t) => t.kind !== "spotlight");
@@ -538,6 +529,7 @@ class RoomStore {
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
     this.toasts = [...this.toasts.filter((t) => !drop.has(t.id)), { id, text, kind, action }];
     if (!action) setTimeout(() => this.dismissToast(id), 7000);
+    return id;
   }
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
@@ -1054,6 +1046,16 @@ class RoomStore {
     else if (c.kind === "queue") void this.takeStage(v.me, QUEUE_SOURCE);
     else this.shareSheet = true;
   }
+  /** Host only: gives the room to `member` and stays in it. Resolves false, after a toast, when the host refused or the call failed. */
+  async transferHost(member: number): Promise<boolean> {
+    try {
+      await api.transferHost(member);
+      return true;
+    } catch (e) {
+      this.#fail(e);
+      return false;
+    }
+  }
   /** Host only: who takes over when the host leaves. Null goes back to join order. */
   setHeir = (member: number | null) => this.intent({ kind: "setHeir", member });
   vote(m: number, s: number) {
@@ -1227,13 +1229,21 @@ class RoomStore {
     localStorage.setItem(HANDOFF_EXPLAINED_KEY, "1");
   }
   /** Resolves true once the link is queued. */
-  async enqueueUrl(url: string): Promise<boolean> {
+  enqueueUrl(url: string): Promise<boolean> {
+    return this.#fetch(() => api.enqueueUrl(url));
+  }
+  /** Queues a favorite's own link. It shares the paste box's progress, Cancel and answer, so one
+   * link downloads at a time. Resolves true once it is queued. */
+  queueFavorite(key: string): Promise<boolean> {
+    return this.#fetch(() => api.queueFavorite(key));
+  }
+  async #fetch(run: () => Promise<string>): Promise<boolean> {
     if (this.fetching) return false;
     const seq = ++this.#fetchSeq;
     this.fetching = { title: null, bytes: 0 };
     this.linkError = this.linkAdded = "";
     try {
-      const title = await api.enqueueUrl(url);
+      const title = await run();
       if (seq !== this.#fetchSeq) return false;
       this.linkAdded = title;
       return true;

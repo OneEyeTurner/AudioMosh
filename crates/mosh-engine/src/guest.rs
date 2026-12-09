@@ -348,10 +348,11 @@ impl Task<'_> {
                 Some(incoming) = endpoint.accept() => incoming.refuse(),
                 msg = read_msg(&mut recv, &mut dec) => match msg {
                     Ok(Some(HostMsg::State(s))) => {
+                        // A host that took the room back after a failed transfer sends a
+                        // higher term under the same host: an update, not a move.
                         let moved = {
                             let old = state_tx.borrow();
-                            (s.term != old.term || s.host != old.host)
-                                .then(|| (host_name(&old), host_key(&old)))
+                            (s.host != old.host).then(|| (host_name(&old), host_key(&old)))
                         };
                         let to = s.host;
                         state_tx.send_replace(s.clone());
@@ -493,7 +494,7 @@ fn host_name(s: &RoomState) -> String {
         .unwrap_or_default()
 }
 
-fn host_key(s: &RoomState) -> Option<PeerId> {
+pub(crate) fn host_key(s: &RoomState) -> Option<PeerId> {
     s.members.get(&s.host).map(|m| m.peer)
 }
 
