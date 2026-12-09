@@ -12,7 +12,7 @@ use mosh_core::love::{self, Loves};
 use mosh_core::migrate::Answer;
 use mosh_core::playing::{self, Playing, Shown};
 use mosh_core::progress::Progress;
-use mosh_core::room::{Profile, Reject, RoomState};
+use mosh_core::room::{Profile, Reject, RoomState, accept_turns};
 use mosh_core::wire::{
     DATAGRAM_HEADER_LEN, FrameDecoder, GuestMsg, HostMsg, Version, parse_datagram,
 };
@@ -25,7 +25,7 @@ use crate::host::{
     CLOSE_UNKNOWN_INVITE,
 };
 use crate::room::Press;
-use crate::{AudioIn, Progresses, RoomEvent, RoomTicket, Timed};
+use crate::{AudioIn, Progresses, RoomEvent, RoomTicket, Timed, turns_clock_ms};
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -345,9 +345,11 @@ impl Task<'_> {
                 // Guests serve nothing, so a dial from another member is refused at once.
                 Some(incoming) = endpoint.accept() => incoming.refuse(),
                 msg = read_msg(&mut recv, &mut dec) => match msg {
-                    Ok(Some(HostMsg::State(s))) => {
+                    Ok(Some(HostMsg::State(mut s))) => {
                         let moved = {
                             let old = state_tx.borrow();
+                            // A state holds no turns: those the host sent last stay.
+                            s.keep_turns_of(&old);
                             (s.term != old.term || s.host != old.host)
                                 .then(|| (host_name(&old), host_key(&old)))
                         };
@@ -385,6 +387,10 @@ impl Task<'_> {
                     Ok(Some(HostMsg::Said(said))) => { let _ = bubbles_tx.send(said); }
                     Ok(Some(HostMsg::Progress(key, progress))) => {
                         show_progress(progress_tx, &state_tx.borrow(), key, progress);
+                    }
+                    // One that names a member this state lacks is dropped.
+                    Ok(Some(HostMsg::Turns(turns))) => {
+                        state_tx.send_if_modified(|s| accept_turns(s, turns, turns_clock_ms()));
                     }
                     Ok(Some(HostMsg::Rejected(r))) => { let _ = events.try_send(RoomEvent::Rejected(r)); }
                     // Full, it is dropped, and the host answers `NoAnswer` when it gives up.

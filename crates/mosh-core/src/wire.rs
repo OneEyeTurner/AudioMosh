@@ -19,6 +19,7 @@ use crate::playing::{self, Playing};
 use crate::progress::{self, Progress};
 use crate::remote::{MediaAction, MediaResult};
 use crate::room::{Effects, Intent, ModeKind, Reject, Repeat, RoomState, SourceInfo};
+use crate::turns::{TurnRule, TurnsAt, TurnsError};
 
 /// The newest protocol version, which this build offers first.
 pub const ALPN: &[u8] = b"audiomosh/21";
@@ -34,7 +35,7 @@ pub const ALPNS: [&[u8]; 2] = [ALPN, ALPN_20];
 pub enum Version {
     /// `audiomosh/20`, AudioMosh 0.4.0.
     V20,
-    /// `audiomosh/21`: song progress.
+    /// `audiomosh/21`: song progress, and round robin turns that follow the song.
     V21,
 }
 
@@ -198,6 +199,11 @@ pub enum HostMsg {
     /// After `Welcome` and the songs, one for each share with progress, then one whenever that
     /// changes. Since [`Version::V21`].
     Progress(StreamKey, Option<Progress>),
+    /// The round robin turns, or `None` outside round robin. The host sends it after the state
+    /// that matches it whenever the turns change, and once after `Welcome` to a member who joins.
+    /// A `RoomState` never carries them, so `audiomosh/20` and `/21` share its bytes: round robin
+    /// shows a 0.4.0 member only the turn on stage, in its `turn_ms`. Since [`Version::V21`].
+    Turns(Option<TurnsAt>),
 }
 
 /// A control message that can be framed and that knows its own limits.
@@ -266,7 +272,8 @@ impl Message for GuestMsg {
                 | Intent::SetHeir(_)
                 | Intent::SetAvatar(_),
             ) => Version::V20,
-            GuestMsg::Progress(..) => Version::V21,
+            GuestMsg::Intent(Intent::SetTurns { .. } | Intent::PassTurn)
+            | GuestMsg::Progress(..) => Version::V21,
         }
     }
 }
@@ -290,6 +297,7 @@ impl Message for HostMsg {
             HostMsg::Said(s) if s.id > MAX_COUNT => Err(WireError::Limit("counter too large")),
             HostMsg::Said(_) => Ok(()),
             HostMsg::Progress(_, p) => check_progress(p),
+            HostMsg::Turns(t) => check_turns(t),
         }
     }
 
@@ -308,7 +316,7 @@ impl Message for HostMsg {
             | HostMsg::Press { .. }
             | HostMsg::Answer { .. }
             | HostMsg::Said(_) => Version::V20,
-            HostMsg::Progress(..) => Version::V21,
+            HostMsg::Progress(..) | HostMsg::Turns(_) => Version::V21,
         }
     }
 
@@ -331,14 +339,17 @@ impl Message for HostMsg {
 }
 
 /// The room state as a peer that speaks `version` checks it. `audiomosh/20` refuses a vote for an
-/// unpublished stream, and an Elected stage on a queue its owner has not started. It gets no vote
-/// for such a queue, and an empty stage until the queue starts.
+/// unpublished stream, and an Elected or round robin stage on a queue its owner has not started.
+/// It gets no vote for such a queue, and an empty stage until the queue starts.
 pub fn state_for(state: &RoomState, version: Version) -> Cow<'_, RoomState> {
     if version >= Version::V21 {
         return Cow::Borrowed(state);
     }
     let unseen = |k: StreamKey| !state.is_published(k);
-    let unseen_stage = state.mode == crate::room::Mode::Elected && state.stage.is_some_and(unseen);
+    let unseen_stage = matches!(
+        state.mode,
+        crate::room::Mode::Elected | crate::room::Mode::RoundRobin { .. }
+    ) && state.stage.is_some_and(unseen);
     if !unseen_stage && !state.members.values().any(|m| m.vote.is_some_and(unseen)) {
         return Cow::Borrowed(state);
     }
@@ -487,6 +498,29 @@ fn check_progress(p: &Option<Progress>) -> Result<(), WireError> {
         .map_or(Ok(()), |p| progress::check(p).map_err(WireError::Limit))
 }
 
+/// Every index a room can hand out: it holds at most [`MAX_MEMBERS`] members and gives a new one the
+/// smallest free index. A frame is parsed without the room, so turns are checked against these, and
+/// again against the members once the room reads them.
+fn possible_members() -> Vec<MemberIdx> {
+    (0..MAX_MEMBERS as u8).map(MemberIdx).collect()
+}
+
+impl From<TurnsError> for WireError {
+    fn from(e: TurnsError) -> WireError {
+        let TurnsError::Limit(what) = e;
+        WireError::Limit(what)
+    }
+}
+
+fn check_turns(t: &Option<TurnsAt>) -> Result<(), WireError> {
+    Ok(t.as_ref()
+        .map_or(Ok(()), |t| t.check(&possible_members()))?)
+}
+
+fn check_rule(rule: &TurnRule) -> Result<(), WireError> {
+    Ok(rule.check(&possible_members())?)
+}
+
 fn check_turn(turn_ms: u64) -> Result<(), WireError> {
     if (MIN_TURN_MS..=MAX_TURN_MS).contains(&turn_ms) {
         Ok(())
@@ -522,6 +556,7 @@ pub fn validate_intent(intent: &Intent) -> Result<(), WireError> {
         Intent::SetMode(ModeKind::RoundRobin { turn_ms }) => check_turn(*turn_ms),
         Intent::SetRepeat { repeat, .. } => check_repeat(*repeat),
         Intent::SetEffects { effects, .. } => check_effects(*effects),
+        Intent::SetTurns { rule, .. } => check_rule(rule),
         _ => Ok(()),
     }
 }
@@ -603,11 +638,13 @@ pub fn validate_state(state: &RoomState) -> Result<(), WireError> {
             return Err(WireError::Limit("queue entry without owner"));
         }
     }
-    // In Open and Elected mode a member's own queue holds the stage while it has a track, before
-    // its owner publishes the queue source.
+    // In Open, Elected and round robin mode a member's own queue holds the stage while it has a
+    // track, before its owner publishes the queue source.
     let queue_turn = |k: StreamKey| {
-        matches!(state.mode, Mode::Open | Mode::Elected)
-            && k.source == SourceId::QUEUE
+        matches!(
+            state.mode,
+            Mode::Open | Mode::Elected | Mode::RoundRobin { .. }
+        ) && k.source == SourceId::QUEUE
             && state.has_queued(k.member)
     };
     if state
@@ -772,6 +809,10 @@ mod tests {
     use super::*;
     use crate::ids::PeerId;
     use crate::room::{Member, Mode, QueueEntry, SourceKind, join};
+    use crate::turns::{
+        Block, DEFAULT_LONG_SONG_MS, MAX_BLOCK_SLOTS, MAX_PAST_ROUNDS, MAX_RAN_MS,
+        MAX_SEQUENCE_SLOTS, Mark, Phase, Played, Sequence, Slot, Turns,
+    };
 
     #[test]
     fn same_name_matches_what_join_calls_taken() {
@@ -923,7 +964,72 @@ mod tests {
                 }),
             ),
             GuestMsg::Progress(SourceId(1), None),
+            GuestMsg::Intent(Intent::SetTurns {
+                rule: rule(),
+                seed: u64::MAX,
+            }),
+            GuestMsg::Intent(Intent::PassTurn),
         ]
+    }
+
+    /// A rule for members 0 to 2: A×2, B×1, C×3, with 90 s slots that cut the song.
+    fn rule() -> TurnRule {
+        TurnRule {
+            sequence: Sequence {
+                blocks: [(0, 2), (1, 1), (2, 3)]
+                    .map(|(m, slots)| Block {
+                        member: MemberIdx(m),
+                        slots,
+                    })
+                    .to_vec(),
+                follows: None,
+                each: 1,
+                shuffle: true,
+            },
+            slot: Slot::Time {
+                ms: 90_000,
+                cut: true,
+            },
+            long_song_ms: DEFAULT_LONG_SONG_MS,
+        }
+    }
+
+    /// The turns of `rule()` a minute and a half into A's first slot, with a round behind them.
+    fn sample_turns() -> TurnsAt {
+        let played = |m, slots, marks: &[Mark]| Played {
+            member: Some(MemberIdx(m)),
+            slots,
+            marks: marks.to_vec(),
+        };
+        let round = vec![
+            played(0, 2, &[Mark::Ended, Mark::Skipped]),
+            played(1, 1, &[Mark::Absent]),
+            played(2, 3, &[Mark::Passed; 3]),
+        ];
+        let turns = Turns {
+            rule: rule(),
+            next: Some(TurnRule {
+                slot: Slot::Song,
+                ..rule()
+            }),
+            seed: 0xFEED,
+            round: 2,
+            now: vec![
+                played(2, 3, &[Mark::Ended]),
+                played(0, 2, &[]),
+                played(1, 1, &[]),
+            ],
+            at: 0,
+            past: vec![round],
+            phase: Phase::Timed {
+                since_ms: 123_456,
+                skipped: false,
+            },
+        };
+        TurnsAt {
+            turns,
+            ran_ms: 95_000,
+        }
     }
 
     fn progress() -> Progress {
@@ -985,6 +1091,8 @@ mod tests {
             },
             HostMsg::Progress(key(1, 0), Some(progress())),
             HostMsg::Progress(key(1, 255), None),
+            HostMsg::Turns(Some(sample_turns())),
+            HostMsg::Turns(None),
         ]
     }
 
@@ -1393,6 +1501,255 @@ mod tests {
         assert_eq!(d.next_msg(), Ok(Some(msg)));
     }
 
+    /// The turns and their two intents go last in their enums, so every older message keeps its
+    /// bytes, and a `/20` connection neither sends nor reads them.
+    #[test]
+    fn the_turns_messages_go_last_and_need_21() {
+        let tag = |m: &GuestMsg| postcard::to_stdvec(m).unwrap()[1];
+        let set = GuestMsg::Intent(Intent::SetTurns {
+            rule: rule(),
+            seed: 1,
+        });
+        // `Intent::SetAvatar`, the last intent 0.4.0 knows, is 12.
+        assert_eq!(
+            tag(&GuestMsg::Intent(Intent::SetAvatar(Avatar::default()))),
+            12
+        );
+        assert_eq!(
+            (tag(&set), tag(&GuestMsg::Intent(Intent::PassTurn))),
+            (13, 14)
+        );
+        let turns = HostMsg::Turns(None);
+        assert_eq!(postcard::to_stdvec(&turns).unwrap(), [13, 0]);
+        assert_eq!(
+            postcard::to_stdvec(&HostMsg::Progress(key(0, 0), None)).unwrap()[0],
+            12
+        );
+        for m in [set, GuestMsg::Intent(Intent::PassTurn)] {
+            assert_eq!(m.since(), Version::V21, "{m:?}");
+            assert_eq!(encode_frame_for(&m, Version::V20), None, "{m:?}");
+            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
+            let mut d = FrameDecoder::<GuestMsg>::speaking(Version::V20);
+            d.push(&encode_frame(&m));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+        }
+        for m in [HostMsg::Turns(Some(sample_turns())), HostMsg::Turns(None)] {
+            assert_eq!(m.since(), Version::V21);
+            assert_eq!(encode_frame_for(&m, Version::V20), None, "{m:?}");
+            assert_eq!(encode_frame_for(&m, Version::V21), Some(encode_frame(&m)));
+            let mut d = FrameDecoder::<HostMsg>::speaking(Version::V20);
+            d.push(&encode_frame(&m));
+            assert_eq!(d.next_msg(), Err(WireError::TooNew), "{m:?}");
+        }
+    }
+
+    /// `RoomState` is the same on `/20` and `/21`: round robin keeps its two numbers, and the turns
+    /// travel in a message of their own.
+    #[test]
+    fn round_robin_keeps_its_bytes_and_a_20_peer_reads_the_state_a_21_host_sends() {
+        let mut s = RoomState::default();
+        join(&mut s, PeerId([1; 32]), "ann".into(), PeerAddr::default()).unwrap();
+        join(&mut s, PeerId([2; 32]), "bo".into(), PeerAddr::default()).unwrap();
+        s.mode = Mode::RoundRobin {
+            turn_ms: 30_000,
+            next_at_ms: 1_234_567,
+        };
+        s.epoch = 5;
+        // The bytes of this state as they were before the turns came, and as 0.4.0 writes them.
+        let golden = "0100000000000000000000000000000000050000000200010101010101010101010101010101010101010101010101010101010101010103616e6e00000000000000010100010000000001020202020202020202020202020202020202020202020202020202020202020202626f00000100000000010100010000000002b0ea0187ad4b00000000000200";
+        assert_eq!(
+            hex(&postcard::to_stdvec(&HostMsg::State(s.clone())).unwrap()),
+            golden
+        );
+
+        // The host's state holds turns. They are not in its bytes.
+        let roster = [(MemberIdx(0), true), (MemberIdx(1), true)];
+        s.turns = Some(Box::new(Turns::new(
+            TurnRule::in_turn(
+                Slot::Time {
+                    ms: 30_000,
+                    cut: true,
+                },
+                &[MemberIdx(0), MemberIdx(1)],
+            ),
+            1,
+            &roster,
+            0,
+        )));
+        let state = HostMsg::State(s.clone());
+        assert_eq!(hex(&postcard::to_stdvec(&state).unwrap()), golden);
+        for version in [Version::V20, Version::V21] {
+            let mut d = FrameDecoder::<HostMsg>::speaking(version);
+            d.push(&encode_frame_for(&state, version).unwrap());
+            let Ok(Some(HostMsg::State(read))) = d.next_msg() else {
+                panic!("{version:?} reads the state");
+            };
+            assert_eq!(read.turns, None, "the state carries no turns");
+            s.turns = None;
+            assert_eq!(read, s, "{version:?}");
+            s.turns = state_turns(&state);
+        }
+    }
+
+    fn state_turns(m: &HostMsg) -> Option<Box<Turns>> {
+        match m {
+            HostMsg::State(s) => s.turns.clone(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn turns_over_their_limits_fail_the_frame_both_ways() {
+        let block = |member, slots| Block {
+            member: MemberIdx(member),
+            slots,
+        };
+        fn with_rule(f: impl FnOnce(&mut TurnRule)) -> TurnRule {
+            let mut r = rule();
+            f(&mut r);
+            r
+        }
+        let bad_rules = [
+            with_rule(|r| r.sequence.blocks = vec![block(0, MAX_BLOCK_SLOTS); 8]),
+            with_rule(|r| r.sequence.blocks = vec![block(0, 1); MAX_SEQUENCE_SLOTS + 1]),
+            with_rule(|r| r.sequence.blocks = vec![block(0, 0)]),
+            with_rule(|r| r.sequence.blocks = vec![block(0, MAX_BLOCK_SLOTS + 1)]),
+            with_rule(|r| r.sequence.blocks = vec![block(MAX_MEMBERS as u8, 1)]),
+            with_rule(|r| r.sequence.blocks = vec![]),
+            with_rule(|r| r.sequence.each = 0),
+            with_rule(|r| r.sequence.each = MAX_BLOCK_SLOTS + 1),
+            with_rule(|r| {
+                r.slot = Slot::Time {
+                    ms: MIN_TURN_MS - 1,
+                    cut: false,
+                }
+            }),
+            with_rule(|r| {
+                r.slot = Slot::Time {
+                    ms: MAX_TURN_MS + 1,
+                    cut: true,
+                }
+            }),
+            with_rule(|r| r.long_song_ms = crate::turns::MIN_LONG_SONG_MS - 1),
+            with_rule(|r| r.long_song_ms = crate::turns::MAX_LONG_SONG_MS + 1),
+        ];
+        for rule in bad_rules {
+            rejected(&GuestMsg::Intent(Intent::SetTurns {
+                rule: rule.clone(),
+                seed: 0,
+            }));
+            let mut t = sample_turns();
+            t.turns.rule = rule.clone();
+            rejected(&HostMsg::Turns(Some(t)));
+            let mut t = sample_turns();
+            t.turns.next = Some(rule);
+            rejected(&HostMsg::Turns(Some(t)));
+        }
+        // The limits themselves are fine.
+        let mut ok = rule();
+        ok.sequence.blocks = vec![block(MAX_MEMBERS as u8 - 1, 1); MAX_SEQUENCE_SLOTS];
+        ok.slot = Slot::Time {
+            ms: MAX_TURN_MS,
+            cut: false,
+        };
+        ok.long_song_ms = crate::turns::MAX_LONG_SONG_MS;
+        roundtrip(vec![GuestMsg::Intent(Intent::SetTurns {
+            rule: ok,
+            seed: 0,
+        })]);
+
+        fn with_turns(f: impl FnOnce(&mut TurnsAt)) -> HostMsg {
+            let mut t = sample_turns();
+            f(&mut t);
+            HostMsg::Turns(Some(t))
+        }
+        let played = |m: u8, slots: u8, marks: usize| Played {
+            member: Some(MemberIdx(m)),
+            slots,
+            marks: vec![Mark::Ended; marks],
+        };
+        for bad in [
+            with_turns(|t| t.turns.now = vec![played(0, 1, 0); MAX_SEQUENCE_SLOTS + 1]),
+            with_turns(|t| t.turns.now[1].slots = 0),
+            with_turns(|t| t.turns.now[1].slots = MAX_BLOCK_SLOTS + 1),
+            with_turns(|t| t.turns.now[1] = played(0, 1, 2)),
+            with_turns(|t| t.turns.now[1] = played(MAX_MEMBERS as u8, 1, 0)),
+            with_turns(|t| t.turns.at = 4),
+            with_turns(|t| t.turns.past = vec![t.turns.now.clone(); MAX_PAST_ROUNDS + 1]),
+            with_turns(|t| t.turns.past[0][0].marks = vec![Mark::Cut; 3]),
+            with_turns(|t| t.turns.past[0][0].member = Some(MemberIdx(200))),
+            with_turns(|t| t.turns.round = 0),
+            with_turns(|t| t.turns.phase = Phase::Songs { since_ms: 0 }),
+            with_turns(|t| t.turns.now[0].marks = vec![Mark::Ended; 3]),
+            with_turns(|t| t.ran_ms = MAX_RAN_MS + 1),
+            with_turns(|t| {
+                t.turns.phase = Phase::Idle;
+                t.ran_ms = 1;
+            }),
+        ] {
+            rejected(&bad);
+        }
+        // An idle stage ran for no time, and nothing else is out of line.
+        let mut idle = sample_turns();
+        idle.turns.phase = Phase::Idle;
+        idle.ran_ms = 0;
+        roundtrip(vec![HostMsg::Turns(Some(idle))]);
+    }
+
+    #[test]
+    fn the_largest_turns_stay_far_under_a_frame() {
+        let blocks: Vec<Played> = (0..MAX_SEQUENCE_SLOTS)
+            .map(|i| Played {
+                member: Some(MemberIdx((i % MAX_MEMBERS) as u8)),
+                slots: 1,
+                marks: vec![Mark::Dropped],
+            })
+            .collect();
+        let rule = TurnRule {
+            sequence: Sequence {
+                blocks: blocks
+                    .iter()
+                    .map(|p| Block {
+                        member: p.member.unwrap(),
+                        slots: 1,
+                    })
+                    .collect(),
+                follows: None,
+                each: MAX_BLOCK_SLOTS,
+                shuffle: true,
+            },
+            slot: Slot::Time {
+                ms: MAX_TURN_MS,
+                cut: false,
+            },
+            long_song_ms: crate::turns::MAX_LONG_SONG_MS,
+        };
+        let msg = HostMsg::Turns(Some(TurnsAt {
+            turns: Turns {
+                rule: rule.clone(),
+                next: Some(rule),
+                seed: u64::MAX,
+                round: u32::MAX,
+                now: {
+                    let mut now = blocks.clone();
+                    now[MAX_SEQUENCE_SLOTS - 1].marks.clear();
+                    now
+                },
+                at: (MAX_SEQUENCE_SLOTS - 1) as u8,
+                past: vec![blocks; MAX_PAST_ROUNDS],
+                phase: Phase::Finishing {
+                    since_ms: u64::MAX,
+                    skipped: true,
+                },
+            },
+            ran_ms: MAX_RAN_MS,
+        }));
+        // At 64 blocks a round, three rounds behind and two rules, the frame is a few KB.
+        let frame = encode_frame(&msg);
+        assert!(frame.len() < 4 * 1024, "{} bytes", frame.len());
+        roundtrip(vec![msg]);
+    }
+
     #[test]
     fn a_peer_on_20_gets_no_vote_or_elected_stage_for_a_queue_that_has_not_started() {
         let mut s = RoomState::default();
@@ -1451,6 +1808,49 @@ mod tests {
             welcome.for_version(Version::V20),
             Some(Cow::Borrowed(_))
         ));
+    }
+
+    /// 0.4.0 refuses a stage on a queue its owner has not started, except in Open mode, so a `/20`
+    /// peer gets an empty stage in round robin until the queue starts.
+    #[test]
+    fn a_peer_on_20_gets_no_round_robin_stage_on_a_queue_that_has_not_started() {
+        let mut s = RoomState::default();
+        for i in 0..2u8 {
+            join(
+                &mut s,
+                PeerId([i + 1; 32]),
+                format!("m{i}").into(),
+                PeerAddr::default(),
+            )
+            .unwrap();
+        }
+        let go = |s: &mut RoomState, who: u8, i: Intent| {
+            crate::room::apply(s, MemberIdx(who), i, 0).unwrap();
+        };
+        let queue = key(1, SourceId::QUEUE.0);
+        let song = Intent::Enqueue {
+            title: "a".into(),
+            duration_ms: None,
+        };
+        go(&mut s, 1, song);
+        go(
+            &mut s,
+            0,
+            Intent::SetMode(ModeKind::RoundRobin { turn_ms: 30_000 }),
+        );
+        assert_eq!(
+            s.stage,
+            Some(queue),
+            "the queue holds the stage before it starts"
+        );
+        assert_eq!(validate_state(&s), Ok(()), "a peer on /21 takes it");
+        let old = state_for(&s, Version::V20);
+        assert_eq!(old.stage, None);
+        assert_eq!(validate_state(&old), Ok(()));
+        assert_eq!(old.mode, s.mode, "and sees the turn's limit");
+        // Once its owner starts the queue, a peer on /20 sees it all.
+        go(&mut s, 1, Intent::Publish(SourceId::QUEUE, info("queue")));
+        assert_eq!(*state_for(&s, Version::V20), s);
     }
 
     /// Postcard bytes of `msg` with the avatar's wire bytes, found by their value, replaced.
