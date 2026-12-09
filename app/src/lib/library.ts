@@ -20,6 +20,8 @@ export interface LibraryEntry {
   fileName: string | null;
   /** The file is gone, or is no longer a regular file. */
   missing: boolean;
+  /** A download's link id, shared with `QueueView.keepKey`. Never the link. Null for a file. */
+  linkKey: string | null;
 }
 
 export interface LibraryView {
@@ -171,4 +173,25 @@ export function removeQuestion(e: LibraryEntry): string {
   return e.kind === "download"
     ? `Delete the saved download (${fmtBytes(e.bytes)})? You would need to download it again.`
     : "Remove it from your library? The file stays on your computer.";
+}
+
+export type Keep = { kind: "keep" } | { kind: "saving" } | { kind: "kept" } | { kind: "failed"; reason: string };
+
+/** Null for a song with no link: a local file, or another member's. Kept wins whenever the library
+ * holds the link with its file there, even when Save every download put it there. */
+export function keepOf(keepKey: string | null, view: LibraryView, saving: boolean, failed: string | null): Keep | null {
+  if (keepKey === null) return null;
+  if (view.entries.some((e) => e.linkKey === keepKey && !e.missing)) return { kind: "kept" };
+  if (saving) return { kind: "saving" };
+  if (failed !== null) return { kind: "failed", reason: failed };
+  return { kind: "keep" };
+}
+
+export function keepTip(k: Keep): string {
+  switch (k.kind) {
+    case "keep": return "Keep in your library";
+    case "saving": return "Saving to your library";
+    case "kept": return "In your library";
+    case "failed": return "Could not keep it. Press to try again.";
+  }
 }

@@ -158,6 +158,10 @@ pub struct QueueView {
     pub duration_ms: Option<u32>,
     pub repeat: RepeatView,
     pub effects: EffectsView,
+    /// For my own entry that has a link: the id (`favorites::link_id`) of its link's library key,
+    /// which an entry of the library list (`EntryView.link_key`) shares once it is kept. Never
+    /// the link itself. None for anything the user cannot keep: set by `commands::with_links`.
+    pub keep_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -392,6 +396,7 @@ pub fn room_view(s: &RoomState, me: MemberIdx) -> RoomView {
                 duration_ms: e.duration_ms,
                 repeat: e.repeat.into(),
                 effects: e.effects.into(),
+                keep_key: None,
             })
             .collect(),
         now_playing: now_playing(s, me),

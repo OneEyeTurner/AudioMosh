@@ -28,8 +28,8 @@ pub use net::{IDENTITY_FILE, Relays, bind, load_or_create_identity};
 pub use room::{AudioIn, Contact, Press, Presses, Progresses, RejoinError, Room, RoomEvent, Timed};
 pub use router::DropStats;
 pub use session::{
-    KeptTrack, Listen, NotListed, Output, Session, SessionStats, SourceInput, TrackHold,
-    subscription_set,
+    KeptTrack, Listen, NotListed, Output, QueuedDownload, Session, SessionStats, SourceInput,
+    TrackHold, subscription_set,
 };
 pub use ticket::{
     DEV_SCHEME, InviteParseError, JOIN_PAGE, MAX_JOIN_CODE_CHARS, MAX_TICKET_CHARS, RoomTicket,

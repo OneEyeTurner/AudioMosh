@@ -5,7 +5,7 @@
 //! track (`RoomState::current_track`) on the reserved queue source when that track is mine.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -80,6 +80,8 @@ pub(super) struct TrackFile {
     ext: Option<String>,
     /// The link a download came from. It never leaves this machine.
     origin: Option<String>,
+    /// The artist a download's site names, cleaned for the wire.
+    artist: Option<String>,
     _temp: Option<TempDownload>,
     hold: Option<Arc<dyn TrackHold>>,
 }
@@ -90,6 +92,7 @@ impl TrackFile {
             path,
             ext: None,
             origin: None,
+            artist: None,
             _temp: None,
             hold: None,
         }
@@ -99,11 +102,13 @@ impl TrackFile {
         temp: TempDownload,
         ext: Option<String>,
         origin: Option<String>,
+        artist: Option<String>,
     ) -> Self {
         Self {
             path: temp.path().to_path_buf(),
             ext,
             origin,
+            artist,
             _temp: Some(temp),
             hold: None,
         }
@@ -114,6 +119,7 @@ impl TrackFile {
             path,
             ext: None,
             origin,
+            artist: None,
             _temp: None,
             hold: Some(hold),
         }
@@ -130,6 +136,50 @@ impl TrackFile {
             Some(ext) => FileSource::open_as(&self.path, Some(ext)),
             None => FileSource::open(&self.path),
         }
+    }
+}
+
+/// My queued entry's download. Holding it keeps a temporary file alive until the last holder (the
+/// queue, the playback thread, this) drops. Made by [`crate::Session::queued_download`].
+pub struct QueuedDownload {
+    file: Arc<TrackFile>,
+    /// The title the entry was queued under.
+    pub title: String,
+    pub duration_ms: Option<u32>,
+}
+
+impl QueuedDownload {
+    pub(super) fn new(file: Arc<TrackFile>, title: String, duration_ms: Option<u32>) -> Self {
+        Self {
+            file,
+            title,
+            duration_ms,
+        }
+    }
+
+    /// The file: temporary, or a saved download queued from the library. A temporary file may have
+    /// no extension: see [`QueuedDownload::ext`].
+    pub fn path(&self) -> &Path {
+        &self.file.path
+    }
+
+    /// The media's own extension, a hint for the decoder. A file with no hint gives the
+    /// extension of its own name.
+    pub fn ext(&self) -> Option<&str> {
+        self.file
+            .ext
+            .as_deref()
+            .or_else(|| self.file.path.extension()?.to_str())
+    }
+
+    /// The link it came from, as [`crate::fetch::MediaUrl::origin`] gives it.
+    pub fn origin(&self) -> &str {
+        self.file.origin.as_deref().unwrap_or_default()
+    }
+
+    /// The artist the site names, if it names one.
+    pub fn artist(&self) -> Option<&str> {
+        self.file.artist.as_deref()
     }
 }
 
@@ -194,6 +244,12 @@ impl Files {
     /// The link behind my entry `id`, if it is a download that is still queued.
     fn origin(&self, id: u32) -> Option<String> {
         self.lock().my_paths.get(&id)?.as_ref()?.origin.clone()
+    }
+
+    /// My entry `id`'s file, if it is a download (a file with an origin) that is still queued.
+    fn download(&self, id: u32) -> Option<Arc<TrackFile>> {
+        let file = self.lock().my_paths.get(&id)?.clone()?;
+        file.origin.is_some().then_some(file)
     }
 
     async fn wait_mapped(&self, ticket: u64) {
@@ -309,6 +365,10 @@ impl Queue {
 
     pub(super) fn origin(&self, id: u32) -> Option<String> {
         self.files.origin(id)
+    }
+
+    pub(super) fn download(&self, id: u32) -> Option<Arc<TrackFile>> {
+        self.files.download(id)
     }
 
     /// Asks my playing track to go on from `at_ms`, in the room's time.
@@ -898,16 +958,78 @@ mod tests {
         let link = Some("https://example.com/a.mp3".to_owned());
         let temp = TempDownload::new(tempfile::NamedTempFile::new().unwrap().into_temp_path());
         files.lock().pending.push_back((1, local("a")));
-        files
-            .lock()
-            .pending
-            .push_back((2, Arc::new(TrackFile::temporary(temp, None, link.clone()))));
+        files.lock().pending.push_back((
+            2,
+            Arc::new(TrackFile::temporary(temp, None, link.clone(), None)),
+        ));
         files.sync(&state(ModeKind::Queue, &[(5, 1), (6, 1), (7, 2)]), ME);
         assert_eq!(files.origin(5), None, "a local file");
         assert_eq!(files.origin(6), link);
         assert_eq!(files.origin(7), None, "another member's entry");
         files.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
         assert_eq!(files.origin(6), None, "it left the queue");
+    }
+
+    struct NoHold;
+    impl TrackHold for NoHold {}
+
+    #[test]
+    fn only_my_queued_downloads_can_be_kept() {
+        let files = Files::default();
+        let temp = TempDownload::new(tempfile::NamedTempFile::new().unwrap().into_temp_path());
+        let link = Some("https://example.com/a.mp3".to_owned());
+        let download = TrackFile::temporary(temp, Some("mp3".into()), link, Some("Ann".into()));
+        let held = TrackFile::held("h".into(), Arc::new(NoHold), None);
+        let saved = TrackFile::held(
+            "s.mp3".into(),
+            Arc::new(NoHold),
+            Some("https://example.com/s.mp3".into()),
+        );
+        {
+            let mut inner = files.lock();
+            inner.pending.push_back((1, local("a")));
+            inner.pending.push_back((2, Arc::new(download)));
+            inner.pending.push_back((3, Arc::new(held)));
+            inner.pending.push_back((4, Arc::new(saved)));
+        }
+        files.sync(
+            &state(ModeKind::Queue, &[(5, 1), (6, 1), (7, 1), (10, 1), (8, 2)]),
+            ME,
+        );
+        assert!(files.download(5).is_none(), "a local file");
+        assert!(files.download(7).is_none(), "a held file with no origin");
+        let saved = QueuedDownload::new(files.download(10).unwrap(), "S".into(), None);
+        assert_eq!(
+            (saved.ext(), saved.origin()),
+            (Some("mp3"), "https://example.com/s.mp3"),
+            "a saved download queued from the library, its ext from its name"
+        );
+        assert!(files.download(8).is_none(), "another member's entry");
+        assert!(files.download(9).is_none(), "an entry that never was");
+        let d = QueuedDownload::new(files.download(6).unwrap(), "T".into(), Some(5));
+        assert_eq!(
+            (d.ext(), d.origin(), d.artist()),
+            (Some("mp3"), "https://example.com/a.mp3", Some("Ann"))
+        );
+        files.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
+        assert!(files.download(6).is_none(), "it left the queue");
+    }
+
+    #[test]
+    fn a_queued_download_keeps_its_file_until_it_drops() {
+        let files = Files::default();
+        let temp = TempDownload::new(tempfile::NamedTempFile::new().unwrap().into_temp_path());
+        let path = temp.path().to_path_buf();
+        let link = Some("https://example.com/a.mp3".to_owned());
+        let file = Arc::new(TrackFile::temporary(temp, None, link, None));
+        files.lock().pending.push_back((1, file));
+        files.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
+        let d = QueuedDownload::new(files.download(5).unwrap(), "T".into(), None);
+        files.sync(&state(ModeKind::Queue, &[]), ME);
+        assert!(path.exists(), "a copy may be in progress");
+        assert_eq!(d.path(), path);
+        drop(d);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -931,7 +1053,12 @@ mod tests {
         let link = Some("https://example.com/a.mp3".to_owned());
         i.pending.push_back((
             0,
-            Arc::new(TrackFile::temporary(temp, Some("mp3".into()), link.clone())),
+            Arc::new(TrackFile::temporary(
+                temp,
+                Some("mp3".into()),
+                link.clone(),
+                None,
+            )),
         ));
         i.sync(&state(ModeKind::Queue, &[(5, 1)]), ME);
         assert_eq!(i.my_paths[&5].as_ref().unwrap().origin, link);

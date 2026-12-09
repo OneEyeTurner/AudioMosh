@@ -34,6 +34,7 @@
     external: "M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6",
     library: "M5 4v16 M9.5 4v16 M14 4v16 M17.5 5.5l3.5 14",
     search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M20 20l-4-4",
+    bookmark: "M6.5 3.5h11v17l-5.5-4.2-5.5 4.2z",
     gear: "M10 4.7L10.4 2.1L13.6 2.1L14 4.7L15.8 5.4L17.9 3.9L20.1 6.1L18.6 8.2L19.3 10L21.9 10.4L21.9 13.6L19.3 14L18.6 15.8L20.1 17.9L17.9 20.1L15.8 18.6L14 19.3L13.6 21.9L10.4 21.9L10 19.3L8.2 18.6L6.1 20.1L3.9 17.9L5.4 15.8L4.7 14L2.1 13.6L2.1 10.4L4.7 10L5.4 8.2L3.9 6.1L6.1 3.9L8.2 5.4z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
     user: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
     users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M22 21v-2a4 4 0 0 0-3-3.9 M16 3.1a4 4 0 0 1 0 7.8",
@@ -42,14 +43,14 @@
     info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 11v5 M12 8h.01",
   } as const;
 
-  let { name, size = 16 }: { name: keyof typeof PATHS; size?: number } = $props();
+  let { name, size = 16, filled = false }: { name: keyof typeof PATHS; size?: number; filled?: boolean } = $props();
 </script>
 
 <svg
   width={size}
   height={size}
   viewBox="0 0 24 24"
-  fill="none"
+  fill={filled ? "currentColor" : "none"}
   stroke="currentColor"
   stroke-width="2"
   stroke-linecap="round"

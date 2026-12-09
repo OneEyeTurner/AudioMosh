@@ -478,11 +478,20 @@ x = (0.5 * np.sin(2 * np.pi * 660 * t) * 32767).astype("<i2")
 with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
 PY
-  mkdir -p "$OUT/c-web" && cp "$track" "$OUT/c-web/c-link.wav" && start_web "$OUT/c-web"
+  python3 - "$OUT/c-web-keep.wav" <<'PY'
+import sys, wave, numpy as np
+t = np.arange(48000 * 12) / 48000
+x = (0.3 * np.sin(2 * np.pi * 440 * t) * 32767).astype("<i2")
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+PY
+  mkdir -p "$OUT/c-web" && cp "$track" "$OUT/c-web/c-link.wav" && mv "$OUT/c-web-keep.wav" "$OUT/c-web/c-keep.wav" && start_web "$OUT/c-web"
   wait_for 10 has_file "$OUT/c-web.port"; check "C a local server for the library's link" $?
-  local link; link="http://127.0.0.1:$(cat "$OUT/c-web.port" 2>/dev/null)/c-link.wav"
+  local base; base="http://127.0.0.1:$(cat "$OUT/c-web.port" 2>/dev/null)"
+  local link=$base/c-link.wav keep_link=$base/c-keep.wav
   local js; js=$(cat "$E2E/lib.js" "$E2E/queue.js")
   js=${js//__TRACK__/$track}
+  js=${js//__KEEP_LINK__/$keep_link}
   printf '%s' "${js//__LINK__/$link}" >"$OUT/c-script.js"
   tools_fixture "$OUT/tools"; check "C stand-in for the yt-dlp and Deno releases" $?
   rec_start c
@@ -508,6 +517,7 @@ PY
   wait_for 60 has_line "$log" YT_OFFER && shot c-youtube
   wait_for 30 has_line "$log" YT_ON && shot c-youtube-on
   wait_for 30 has_line "$log" YT_SETTINGS && shot c-youtube-settings
+  wait_for 60 has_line "$log" KEEP_PRESSED && shot c-keep
   wait_for 60 has_line "$log" LIB_KEEP && shot c-library-setting
   wait_for 60 has_line "$log" LIB_PANEL && shot c-library
   wait_for 60 has_line "$log" LIB_AGAIN && shot c-library-again
@@ -569,8 +579,14 @@ PY
   grep -q '^E2E YT_OFFER_AGAIN' "$log"; check "C the queue panel offers the button again after Remove" $?
   [ ! -e "$SECRET/c-app.key.tools/yt-dlp" ] && [ ! -e "$SECRET/c-app.key.tools/deno" ]; check "C no yt-dlp or Deno left in the app's folder" $?
   grep -q '^E2E LIB_KEEP_OPEN tab=settings-tab-library focus=library-keep$' "$log"; check "C Library's Change in Settings link opens Settings on Library, at Save every download" $? "$(grep '^E2E LIB_KEEP_OPEN' "$log")"
+  grep -q '^E2E KEEP_PRESSED first=keep state=kept pressed=true disabled=true$' "$log"
+  check "C Keep on a pasted link's row copies it into the library and the row says Kept" $? "$(grep '^E2E KEEP_PRESSED' "$log")"
+  grep -q '^E2E KEEP_LISTED left=0 entries=1 file=true$' "$log"
+  check "C the song left the queue and the library lists it with its file" $? "$(grep '^E2E KEEP_LISTED' "$log")"
+  grep -q '^E2E KEEP_REQUEUED queued=1 ' "$log"; check "C the kept song queues from the Library panel" $? "$(grep '^E2E KEEP_REQUEUED' "$log")"
+  grep -q '^E2E KEEP_CLEARED queue=0 library=0$' "$log"; check "C the queue and the library are empty again" $? "$(grep '^E2E KEEP_CLEARED' "$log")"
   grep -q '^E2E LIB_KEEP before=false after=true$' "$log"; check "C saving downloads is off until Settings turns it on" $? "$(grep '^E2E LIB_KEEP' "$log")"
-  grep -q '^E2E LIB_LINK queued=1$' "$log"; check "C a pasted link queues" $? "$(grep '^E2E LIB_LINK' "$log")"
+  grep -q '^E2E LIB_LINK queued=1 keep=kept$' "$log"; check "C a pasted link queues, and Save every download marks its row Kept" $? "$(grep '^E2E LIB_LINK' "$log")"
   grep -q '^E2E LIB_ADD failed=2 entries=2 download=true local=c-track.wav$' "$log"
   check "C the library lists the saved download and the local file, and refuses a folder and a missing file" $? "$(grep '^E2E LIB_ADD' "$log")"
   grep -Eq '^E2E LIB_PANEL rows=2 shown=2 summary=2 songs · [0-9.]+ MB sizes=[0-9.]+ MB,[0-9.]+ MB$' "$log"

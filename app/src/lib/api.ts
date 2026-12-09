@@ -28,7 +28,9 @@ export type Repeat = { kind: "off" } | { kind: "times"; more: number } | { kind:
 /** How a queued track sounds: speed in percent (pitch moves with it), bass boost in dB, reverb mix in percent. */
 /** `pitch` is null when it moves with the speed, else semitones set apart from it. */
 export interface Effects { speed: number; pitch: number | null; bassDb: number; reverb: number }
-export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects }
+export interface QueueView { id: number; owner: number; title: string; durationMs: number | null; repeat: Repeat; effects: Effects;
+  /** The link id of my own download, shared with `LibraryEntry.linkKey` once the library holds it. Null for any other entry. */
+  keepKey: string | null }
 /** The controls the stage bar may draw. The engine derives them from the room rules. `next`,
  * `previous` and `playPause` press the keys of a live share's player: set only when it offers
  * them and this member may press them. `seek` moves the track on stage: only its owner's. */
@@ -263,6 +265,9 @@ export const libraryAddFiles = (paths: string[]) => call<LibraryAdded>("library_
 export const libraryRemove = (ids: number[]) => call<LibraryView>("library_remove", { ids });
 /** Queues entries in this room, like files. One readable line per entry that did not queue. */
 export const libraryQueue = (ids: number[]) => call<string[]>("library_queue", { ids });
+
+/** Returns the new list. */
+export const keepQueued = (entry: number) => call<LibraryView>("keep_queued", { entry });
 
 /** A link download in progress. `title` is the site's, once yt-dlp has named it. */
 export interface FetchProgress { title: string | null; bytes: number }
