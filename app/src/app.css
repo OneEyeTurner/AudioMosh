@@ -1,12 +1,16 @@
 /* Dark is the base theme. `App.svelte` sets `data-theme`, `data-accent` and `data-motion` on the
    root from Settings, and `main.ts` sets the system's theme and motion before the first paint.
-   `appearance.test.ts` checks every theme and accent below for WCAG AA contrast. The lobby's
-   `--glow` is the same in both themes. Album art (`albumAccent`) has no rule here: `App.svelte`
-   sets `data-accent` to violet, and with a cover sets the accent tokens on the root from its
-   palette (`theme.ts`, checked by `theme.test.ts` against the same rules). */
+   `appearance.test.ts` checks every theme and accent below for WCAG AA contrast. The window's
+   ground, text and status colors below are the first paint: `App.svelte` replaces them with the
+   look `theme.ts` works out (the default ground, or the song's cover), and `Backdrop.svelte` paints
+   the ground's four fields behind everything. Album art (`albumAccent`) has no accent rule here:
+   `App.svelte` sets `data-accent` to violet, and with a cover sets the accent tokens on the root
+   from its palette (`theme.test.ts` checks them against the same rules). The layers under
+   "Open surfaces" (`--row`, `--field`, `--control-hover`) are the ones `theme.ts` allows for in its
+   contrast proof, and `theme.test.ts` checks the alphas match. */
 
 /* The two colors of the song on stage. They are registered, so a change of cover fades over 2 s
-   instead of jumping. The haze and the stage card's glow and bars read them. */
+   instead of jumping. The stage bars read them. */
 @property --mood-1 { syntax: "<color>"; inherits: true; initial-value: #8b5cf6; }
 @property --mood-2 { syntax: "<color>"; inherits: true; initial-value: #22d3ee; }
 
@@ -21,7 +25,7 @@
   --accent: #8b5cf6;
   --accent-strong: #7c3aed;
   --accent-deep: #5b3bd6;
-  --accent-text: #a78bfa;
+  --accent-text: #b097fb;
   --cyan: #22d3ee;
   --green: #22c55e;
   --green-text: #4ade80;
@@ -33,10 +37,21 @@
   /* Behind white text, in both themes. */
   --red-strong: #dc2626;
   --live: linear-gradient(135deg, #8b5cf6, #22d3ee);
-  --live-soft: linear-gradient(135deg, rgba(139, 92, 246, 0.18), rgba(34, 211, 238, 0.12));
-  --glow: rgba(139, 92, 246, 0.16);
   --focus: #a78bfa;
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  /* Open surfaces: nothing is a panel. Text sits on the ground, and a faint white layer marks a row,
+     a control, a hovered control or a field only where one is needed. `--live-soft` marks the row
+     that is live, on the stage or yours, and never reaches `--row`'s alpha. Muted text and the
+     status colors never sit on a control's fill, which the contrast proof does not count. */
+  --row: rgba(255, 255, 255, 0.07);
+  --control: rgba(255, 255, 255, 0.08);
+  --control-hover: rgba(255, 255, 255, 0.14);
+  --field: rgba(0, 0, 0, 0.2);
+  --hairline: rgba(255, 255, 255, 0.1);
+  --live-soft: linear-gradient(135deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.05));
+  --art-shadow: 0 34px 60px -22px rgba(0, 0, 0, 0.7), 0 10px 24px -12px rgba(0, 0, 0, 0.5);
+  /* The header and the status bar sit on the ground. */
+  --bar: transparent;
   --radius: 14px;
   --radius-sm: 10px;
   --mood-1: var(--accent);
@@ -46,22 +61,16 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 :root[data-accent="blue"] {
-  --accent: #3b82f6; --accent-strong: #2563eb; --accent-deep: #1d4ed8; --accent-text: #60a5fa; --focus: #60a5fa;
+  --accent: #3b82f6; --accent-strong: #2563eb; --accent-deep: #1d4ed8; --accent-text: #68a9fa; --focus: #60a5fa;
   --live: linear-gradient(135deg, #3b82f6, #22d3ee);
-  --live-soft: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(34, 211, 238, 0.12));
-  --glow: rgba(59, 130, 246, 0.16);
 }
 :root[data-accent="teal"] {
   --accent: #14b8a6; --accent-strong: #0f766e; --accent-deep: #115e59; --accent-text: #2dd4bf; --focus: #2dd4bf;
   --live: linear-gradient(135deg, #14b8a6, #22d3ee);
-  --live-soft: linear-gradient(135deg, rgba(20, 184, 166, 0.15), rgba(34, 211, 238, 0.12));
-  --glow: rgba(20, 184, 166, 0.16);
 }
 :root[data-accent="rose"] {
-  --accent: #f43f5e; --accent-strong: #e11d48; --accent-deep: #be123c; --accent-text: #fb7185; --focus: #fb7185;
+  --accent: #f43f5e; --accent-strong: #e11d48; --accent-deep: #be123c; --accent-text: #fb8193; --focus: #fb7185;
   --live: linear-gradient(135deg, #f43f5e, #22d3ee);
-  --live-soft: linear-gradient(135deg, rgba(244, 63, 94, 0.18), rgba(34, 211, 238, 0.12));
-  --glow: rgba(244, 63, 94, 0.16);
 }
 
 :root[data-theme="light"] {
@@ -85,46 +94,28 @@
   --red: #dc2626;
   --red-text: #b91c1c;
   --live: linear-gradient(135deg, #7c3aed, #0891b2);
-  --live-soft: linear-gradient(135deg, rgba(124, 58, 237, 0.1), rgba(8, 145, 178, 0.08));
   --focus: #6d28d9;
   --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
+  --row: rgba(255, 255, 255, 0.42);
+  --control: rgba(255, 255, 255, 0.5);
+  --control-hover: rgba(255, 255, 255, 0.75);
+  --field: rgba(255, 255, 255, 0.42);
+  --hairline: rgba(30, 25, 20, 0.1);
+  --live-soft: linear-gradient(135deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.34));
+  --art-shadow: 0 30px 50px -24px rgba(40, 30, 20, 0.45), 0 8px 20px -10px rgba(40, 30, 20, 0.25);
 }
 :root[data-theme="light"][data-accent="blue"] {
   --accent: #2563eb; --accent-strong: #1d4ed8; --accent-deep: #1e40af; --accent-text: #1d4ed8; --focus: #1d4ed8;
   --live: linear-gradient(135deg, #2563eb, #0891b2);
-  --live-soft: linear-gradient(135deg, rgba(37, 99, 235, 0.1), rgba(8, 145, 178, 0.08));
 }
 :root[data-theme="light"][data-accent="teal"] {
-  --accent: #0d9488; --accent-strong: #0f766e; --accent-deep: #115e59; --accent-text: #0f766e; --focus: #0f766e;
+  --accent: #0d9488; --accent-strong: #0f766e; --accent-deep: #115e59; --accent-text: #0e6a63; --focus: #0f766e;
   --live: linear-gradient(135deg, #0d9488, #0891b2);
-  --live-soft: linear-gradient(135deg, rgba(13, 148, 136, 0.1), rgba(8, 145, 178, 0.08));
 }
 :root[data-theme="light"][data-accent="rose"] {
-  --accent: #e11d48; --accent-strong: #be123c; --accent-deep: #9f1239; --accent-text: #be123c; --focus: #be123c;
+  --accent: #e11d48; --accent-strong: #be123c; --accent-deep: #9f1239; --accent-text: #bc123b; --focus: #be123c;
   --live: linear-gradient(135deg, #e11d48, #0891b2);
-  --live-soft: linear-gradient(135deg, rgba(225, 29, 72, 0.1), rgba(8, 145, 178, 0.08));
 }
-
-/* The mood haze: a very slow, soft wash of the cover's two colors in the window's own background. It
-   shows only while Album art holds a cover (`data-mood`), and it drifts across 45 s and back in 45
-   steps, so the window repaints its background once a second; a smooth drift repainted all of it
-   every frame. `--haze-t` runs 0 to 1. */
-@property --haze-t { syntax: "<number>"; inherits: false; initial-value: 0; }
-:root[data-mood="album"] body {
-  --haze-1: 26%; --haze-2: 22%;
-  /* The color stands alone, and --haze-t falls back to 0, so an engine without @property or
-     color-mix keeps the window's ground and loses only the haze. */
-  background-color: var(--bg);
-  background-image:
-    radial-gradient(calc(72% + 6% * var(--haze-t, 0)) calc(78% + 6% * var(--haze-t, 0)) at calc(3.5% + 5.5% * var(--haze-t, 0)) calc(-1% + 3.5% * var(--haze-t, 0)),
-      color-mix(in srgb, var(--mood-1) var(--haze-1), transparent), transparent 70%),
-    radial-gradient(calc(78% + 6% * var(--haze-t, 0)) calc(72% + 6% * var(--haze-t, 0)) at calc(90.5% + 12.5% * var(--haze-t, 0)) calc(95% + 11% * var(--haze-t, 0)),
-      color-mix(in srgb, var(--mood-2) var(--haze-2), transparent), transparent 70%);
-  animation: haze-drift 45s steps(45) infinite alternate;
-}
-:root[data-mood="album"][data-theme="light"] body { --haze-1: 16%; --haze-2: 14%; }
-@keyframes haze-drift { from { --haze-t: 0; } to { --haze-t: 1; } }
-:root[data-motion="reduce"] body { animation: none !important; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #app { height: 100%; }
@@ -150,16 +141,20 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .num { font-variant-numeric: tabular-nums; }
 .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
+/* The solid sheet: dialogs, menus and toasts, which sit over the room and need a ground of their
+   own. */
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
+/* A region of the page: no background and no border, so its text sits on the ground. */
+.pane { background: none; border: 0; }
 .card-title {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
 }
@@ -167,37 +162,33 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 34px; padding: 0 14px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--control); color: var(--text);
+  border: 1px solid transparent;
+  border-radius: 999px;
   font-weight: 500;
   white-space: nowrap;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s;
 }
-.btn:hover:not(:disabled) { border-color: var(--muted); }
-.btn-primary {
-  background: linear-gradient(135deg, var(--accent-strong), var(--accent-deep));
-  border-color: transparent;
-  color: #fff;
-}
-.btn-primary:hover:not(:disabled) { filter: brightness(1.12); border-color: transparent; }
-.btn-danger { color: var(--red-text); }
-.btn-danger.solid { background: var(--red-strong); border-color: transparent; color: #fff; }
+.btn:hover:not(:disabled) { background: var(--control-hover); }
+.btn-primary { background: var(--accent-strong); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.1); }
+.btn-danger { color: var(--red-text); background: transparent; border-color: var(--red); }
+.btn-danger:hover:not(:disabled), .btn-danger.solid { background: var(--red-strong); border-color: var(--red-strong); color: #fff; }
 .btn-sm { min-height: 28px; padding: 0 10px; font-size: 13px; }
 .icon-btn {
   display: inline-grid; place-items: center;
   width: 30px; height: 30px; padding: 0;
-  background: transparent; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; border: 1px solid transparent; border-radius: 999px;
   color: var(--muted);
 }
-.icon-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-2); color: var(--text); }
+.icon-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--control); color: var(--text); }
 .icon-btn[aria-pressed="true"] { background: var(--live-soft); color: var(--accent-text); border-color: var(--accent); }
 
 .input {
   min-height: 36px; padding: 0 12px; width: 100%;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--field);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
 }
 .input::placeholder { color: var(--muted); }
 .input:hover:not(:disabled) { border-color: var(--muted); }
@@ -206,26 +197,26 @@ select.input { padding-right: 8px; }
 /* A volume slider. `--fill` is how far the track is filled, set with the `vars` action. */
 .range { flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
 .range::-webkit-slider-runnable-track {
-  height: 4px; border-radius: 2px;
-  background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--border) var(--fill, 50%));
+  height: 3px; border-radius: 2px;
+  background: linear-gradient(to right, var(--text) var(--fill, 50%), var(--hairline) var(--fill, 50%));
 }
 .range::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
-  background: var(--text); border: 2px solid var(--accent);
+  -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4.5px; border-radius: 50%;
+  background: var(--text); border: 0;
 }
-.range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--border); }
-.range::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
-.range::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: var(--text); border: 2px solid var(--accent); }
+.range::-moz-range-track { height: 3px; border-radius: 2px; background: var(--hairline); }
+.range::-moz-range-progress { height: 3px; border-radius: 2px; background: var(--text); }
+.range::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--text); border: 0; }
 
 .seg {
   display: inline-flex; padding: 3px; gap: 2px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--field);
+  border: 1px solid transparent;
+  border-radius: 999px;
 }
 .seg button {
   min-height: 28px; padding: 0 12px;
-  background: transparent; border: 0; border-radius: 7px;
+  background: transparent; border: 0; border-radius: 999px;
   color: var(--muted); font-weight: 500; white-space: nowrap;
 }
 .seg button:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--text); }
@@ -236,11 +227,11 @@ select.input { padding-right: 8px; }
   display: inline-flex; align-items: center; gap: 4px;
   padding: 1px 7px; border-radius: 999px;
   font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
-  background: var(--surface-2); color: var(--muted);
-  border: 1px solid var(--border);
+  background: transparent; color: var(--muted);
+  border: 1px solid var(--hairline);
 }
-.chip-host { color: var(--amber-text); border-color: var(--amber); background: var(--amber-bg); }
-.chip-you { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); }
+.chip-host { color: var(--amber-text); background: var(--amber-bg); }
+.chip-you { color: var(--accent-text); border-color: var(--accent); background: transparent; }
 /* A song the sharer's player holds paused: a muted badge, and its art dimmed. */
 .chip-paused { color: var(--text); border-color: var(--muted); }
 .art-paused { opacity: 0.45; filter: grayscale(0.7); }
@@ -260,7 +251,7 @@ select.input { padding-right: 8px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .inline-error {
   padding: 8px 12px; border-radius: var(--radius-sm);
-  border: 1px solid var(--red); background: rgba(239, 68, 68, 0.1);
+  border: 1px solid var(--red);
   color: var(--red-text); font-size: 13px; overflow-wrap: anywhere;
 }
 
@@ -278,7 +269,8 @@ select.input { padding-right: 8px; }
 .field-error { font-size: 12px; color: var(--red-text); overflow-wrap: anywhere; }
 
 /* Reduce motion in Settings, or System with the system asking for less motion. The root is in the
-   list for the 2 s fade of the mood colors, which it carries. */
+   list for the 2 s fade of the mood colors, which it carries. The backdrop's own loop stops in
+   `Backdrop.svelte`, which reads the same `data-motion`. */
 :root[data-motion="reduce"], :root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;

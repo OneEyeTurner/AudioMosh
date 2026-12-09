@@ -200,13 +200,16 @@
   .source {
     --acts: 104px;
     position: relative; display: grid; align-items: center; column-gap: 14px; row-gap: 6px; min-width: 0;
-    padding: 8px 10px 8px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid transparent;
+    padding: 8px 10px 8px 12px; border-radius: 12px; background: var(--row); border: 1px solid transparent;
     grid-template-columns: 150px minmax(0, 1.3fr) minmax(0, 1fr) 132px 136px 34px var(--acts);
     grid-template-areas: "who cover more flair state solo acts";
   }
   .source > * { min-width: 0; }
-  .source.mine { background: color-mix(in srgb, var(--surface-2) 88%, var(--accent)); }
-  .source.stage { background: linear-gradient(var(--surface-2), var(--surface-2)) padding-box, var(--live) border-box; box-shadow: 0 0 20px -8px var(--accent); }
+  /* The ground drifts under every row, so a live row or your own takes `--live-soft`, and the one on
+     stage also takes the stage's bar on its left edge. */
+  .source.mine, .source.stage { background: var(--live-soft); }
+  .source.stage { box-shadow: 0 0 20px -8px var(--accent); }
+  .source.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
   .source.next { border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-style: dashed; }
 
   .who { grid-area: who; display: flex; align-items: center; gap: 9px; }
@@ -218,7 +221,7 @@
 
   .cover { grid-area: cover; display: flex; align-items: center; gap: 10px; }
   .art { flex: none; width: 44px; height: 44px; border-radius: 8px; object-fit: cover; background: var(--surface); }
-  .tile { display: inline-grid; place-items: center; color: var(--muted); border: 1px solid var(--border); }
+  .tile { display: inline-grid; place-items: center; color: var(--muted); border: 1px solid var(--hairline); }
   /* A queue's cover is a stack of tiles when it holds more than one song. */
   .qstack { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
   .qstack.many { box-shadow: 4px -4px 0 -1px color-mix(in srgb, var(--accent) 35%, var(--surface)), 8px -8px 0 -2px color-mix(in srgb, var(--accent) 18%, var(--surface)); margin-right: 8px; }
@@ -236,7 +239,7 @@
   .place { font-size: 16px; font-weight: 700; color: var(--text); }
   .turnno {
     width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
-    font-size: 10.5px; font-weight: 700; background: var(--bg); border: 1px solid var(--border); color: var(--muted);
+    font-size: 10.5px; font-weight: 700; background: transparent; border: 1px solid var(--hairline); color: var(--muted);
   }
   .stage .turnno { background: var(--live); color: #fff; border-color: transparent; }
   .next .turnno { border-color: var(--accent); color: var(--accent-text); }
@@ -263,7 +266,7 @@
   .take:not(:disabled) { color: var(--text); }
 
   .foot { grid-column: 1 / -1; }
-  .songs { border-top: 1px solid var(--border); padding: 6px 0 2px 164px; }
+  .songs { border-top: 1px solid var(--hairline); padding: 6px 0 2px 164px; }
   .songs ol { display: flex; flex-direction: column; gap: 1px; max-width: 640px; font-size: 12.5px; }
   .fsong { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 34px; padding: 3px 6px; border-radius: 8px; position: relative; }
   .fsong.current { background: var(--live-soft); }

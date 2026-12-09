@@ -106,7 +106,7 @@
   .audio { padding: 6px; display: flex; flex-direction: column; gap: 10px; }
   .top { display: flex; align-items: center; justify-content: space-between; }
   .shares { display: flex; flex-direction: column; gap: 6px; }
-  .share { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .share { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--row); }
   .share[data-state="live"] { background: var(--live-soft); }
   .share.stage::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--live); }
   .row { display: flex; align-items: center; gap: 10px; }

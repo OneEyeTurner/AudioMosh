@@ -21,7 +21,7 @@
 <style>
   .status {
     display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 6px 16px; font-size: 12px;
-    color: var(--muted); background: var(--surface); border-top: 1px solid var(--border);
+    color: var(--muted); background: var(--bar); border-top: 1px solid transparent;
   }
   .item { display: inline-flex; align-items: center; gap: 6px; }
   .say-slot { margin-left: auto; flex: 0 1 400px; min-width: min(240px, 100%); }

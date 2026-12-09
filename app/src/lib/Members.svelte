@@ -42,7 +42,7 @@
   .list { display: flex; flex-direction: column; gap: 6px; }
   .poph { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 2px; }
   .members { display: flex; flex-direction: column; gap: 6px; }
-  .member { padding: 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
+  .member { padding: 8px; border-radius: var(--radius-sm); background: var(--row); }
   .head { display: flex; align-items: center; gap: 8px; }
   .name { font-weight: 600; flex: 1; }
   .confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; font-size: 13px; }

@@ -126,7 +126,7 @@ SHOTS=(
   "D d-share the share sheet with mpv picked, and the hint to keep the player at full"
   "D d-loved the toast the app, the song's owner, shows when mosh join loves Night Drive"
   "D d-fans-still with reduced motion, both aliens keep still and a heart badge says they love Night Drive"
-  "D d-song2 the stage after mpv moved to its second track: the second cover's accent, glow and haze"
+  "D d-song2 the room after mpv moved to its second track: the second cover's accent and the ground of its colors behind the room"
   "D d-paused the second track paused in mpv: the stage card and the share row keep it, dimmed and marked Paused"
   "D d-favorites Settings, Library: Favorites listing the favorited song"
   "D d-appearance Settings, Appearance: Album art is the accent a new install picks, and the window takes the cover's color"
@@ -166,7 +166,7 @@ SHOTS=(
 CLIPS=(
   "C c-scrub 20,15,10 the stage card as the pointer aims across the line, the bubble naming the time under it, then a click seeks back to 30%"
   "D d-dance 8,6,4,3,2 the app hearts Night Drive: its alien cheers, then dances, beside the guest's, which loves it too"
-  "D d-theme 10,8,6,4,3 the window as mpv moves to its second track: the accent, glow and haze fade from one cover's colors to the other's"
+  "D d-theme 10,8,6,4,3 the window as mpv moves to its second track: the accent and the drifting ground fade from one cover's colors to the other's"
   "G g-bars 20,15,10 the stage card while the beat plays: each bar rises with its band and falls in the rests"
   "G g-mirror 20,15,10 the Mirror style: each bar grows from the middle with its band"
   "G g-peaks 20,15,10 the Peaks style: a cap rides above each bar and falls slowly"
