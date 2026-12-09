@@ -480,9 +480,12 @@ class RoomStore {
 
   #lovesSent = "";
   #cheers = new Cheers();
-  /** True once per member and song on stage, when the member starts to love it: its alien cheers. */
+  /** True once per member and song on stage, when the member starts to love it: its alien cheers.
+   * In Multi the flag stands for a song on any seat, and only the host knows which, so the alien
+   * cheers when the flag turns on. */
   cheers(m: MemberView): boolean {
-    return m.lovesCurrent && this.#cheers.first(m.peerShort, loveKey(this.stageSong, true));
+    const song = this.view?.mode.kind === "multi" ? null : loveKey(this.stageSong, true);
+    return this.#cheers.cheer(m.peerShort, m.lovesCurrent, song);
   }
 
   /** Tells the room whether a song on stage is one of my favorites, once per song and answer.

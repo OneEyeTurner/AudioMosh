@@ -28,6 +28,18 @@ test("a member cheers once per song", () => {
   assert.equal(c.first("ann", "night drive"), true, "a new room");
 });
 
+test("in Multi an alien cheers when its flag turns on, not each time another seat's song changes", () => {
+  const c = new Cheers();
+  assert.equal(c.cheer("ann", true, null), true, "the flag turns on");
+  assert.equal(c.cheer("ann", true, null), false, "it stays on while another seat's song changes");
+  assert.equal(c.cheer("ann", false, null), false, "it goes off");
+  assert.equal(c.cheer("ann", true, null), true, "it turns on again");
+  assert.equal(c.cheer("bo", true, "night drive"), true, "one stage song: once per song");
+  assert.equal(c.cheer("bo", true, null), false, "the room turns to Multi with bo's flag still on");
+  c.clear();
+  assert.equal(c.cheer("ann", true, null), true, "a new room");
+});
+
 test("cheers forget the oldest past the limit", () => {
   const c = new Cheers();
   for (let i = 0; i < MAX_CHEERS_KEPT; i++) assert.equal(c.first("ann", `song ${i}`), true);

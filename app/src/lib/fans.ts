@@ -16,6 +16,17 @@ export const moodOf = (loves: boolean, cheering: boolean, won = false): Mood =>
  * when its flag goes off and on again or the stage comes back to the song. */
 export class Cheers {
   #seen = new Set<string>();
+  /** Each peer's flag as `cheer` last saw it. */
+  #on = new Map<string, boolean>();
+
+  /** True when `peer`'s alien cheers. `play` names the song its flag is for, or is null when the
+   * flag can be for any of several songs: the alien then cheers each time the flag turns on. */
+  cheer(peer: string, loves: boolean, play: string | null): boolean {
+    const was = this.#on.get(peer) ?? false;
+    this.#on.set(peer, loves);
+    if (!loves) return false;
+    return play === null ? !was : this.first(peer, play);
+  }
 
   /** True the first time `peer` starts to love the song `play` names. "" for `play` means no song. */
   first(peer: string, play: string): boolean {
@@ -30,5 +41,6 @@ export class Cheers {
 
   clear() {
     this.#seen.clear();
+    this.#on.clear();
   }
 }
