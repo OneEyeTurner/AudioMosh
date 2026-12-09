@@ -14,19 +14,6 @@ use tokio::sync::oneshot;
 const HANDOVER: Duration = Duration::from_secs(5);
 const GAP: Duration = Duration::from_secs(1);
 
-async fn wait_within(
-    room: &Room,
-    within: Duration,
-    mut pred: impl FnMut(&RoomState) -> bool,
-) -> RoomState {
-    let mut rx = room.state();
-    tokio::time::timeout(within, rx.wait_for(|s| pred(s)))
-        .await
-        .expect("state never matched")
-        .unwrap()
-        .clone()
-}
-
 async fn host_changed(room: &Room) -> RoomEvent {
     tokio::time::timeout(HANDOVER, async {
         loop {

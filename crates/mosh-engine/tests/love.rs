@@ -13,7 +13,7 @@ use mosh_core::love::{Play, song_digest};
 use mosh_core::playing::Playing;
 use mosh_core::room::{Intent, Mode, ModeKind, SourceInfo, SourceKind};
 use mosh_core::wire::GuestMsg;
-use mosh_engine::{Room, RoomEvent};
+use mosh_engine::Room;
 
 /// A song change waits at most 2 s, plus a host tick and the loopback.
 const LANDS: Duration = Duration::from_secs(4);
@@ -27,22 +27,6 @@ fn song(title: &str) -> Playing {
         art: None,
         paused: false,
     }
-}
-
-/// The next love toast this room shows, skipping other events, or None within `wait`.
-async fn loved(room: &Room, wait: Duration) -> Option<(String, String)> {
-    tokio::time::timeout(wait, async {
-        loop {
-            match room.next_event().await {
-                Some(RoomEvent::Loved { name, title }) => return Some((name, title)),
-                Some(_) => continue,
-                None => return None,
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 fn toast(name: &str, title: &str) -> Option<(String, String)> {

@@ -18,7 +18,7 @@ use mosh_core::wire::{
     ALPN, ALPN_20, ALPN_21, AudioHeader, FrameDecoder, GuestMsg, HostMsg, Version, encode_datagram,
     encode_frame,
 };
-use mosh_engine::{Relays, Room, RoomTicket, bind};
+use mosh_engine::{Relays, Room, RoomEvent, RoomTicket, bind};
 
 pub const WAIT: Duration = Duration::from_secs(5);
 
@@ -75,13 +75,38 @@ pub fn key(member: MemberIdx, source: u8) -> StreamKey {
     }
 }
 
-pub async fn wait_state(room: &Room, mut pred: impl FnMut(&RoomState) -> bool) -> RoomState {
+pub async fn wait_state(room: &Room, pred: impl FnMut(&RoomState) -> bool) -> RoomState {
+    wait_within(room, WAIT, pred).await
+}
+
+/// The first state `pred` accepts, within `within`.
+pub async fn wait_within(
+    room: &Room,
+    within: Duration,
+    mut pred: impl FnMut(&RoomState) -> bool,
+) -> RoomState {
     let mut rx = room.state();
-    tokio::time::timeout(WAIT, rx.wait_for(|s| pred(s)))
+    tokio::time::timeout(within, rx.wait_for(|s| pred(s)))
         .await
         .expect("state never matched")
         .unwrap()
         .clone()
+}
+
+/// The next love toast `room` shows, skipping other events, or None within `wait`.
+pub async fn loved(room: &Room, wait: Duration) -> Option<(String, String)> {
+    tokio::time::timeout(wait, async {
+        loop {
+            match room.next_event().await {
+                Some(RoomEvent::Loved { name, title }) => return Some((name, title)),
+                Some(_) => continue,
+                None => return None,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// A hand-rolled guest that can send forged datagrams and drop its connection abruptly.
