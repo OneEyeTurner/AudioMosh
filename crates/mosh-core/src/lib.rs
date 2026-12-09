@@ -19,5 +19,7 @@ pub mod progress;
 pub mod remote;
 pub mod room;
 pub mod shot;
+pub mod songwatch;
 pub mod temper;
+pub mod turns;
 pub mod wire;

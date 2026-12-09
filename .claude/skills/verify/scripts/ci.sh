@@ -96,8 +96,9 @@ gif() {
 # about the song, not the sound: mpv plays at volume 0, so it has no tone (0) and no WAV (-). E and F
 # run two `mosh` peers and no app, so their proof is their checks and charts: no screenshot (-) and no
 # recording. G plays a beat, not a tone: its chart and its room screenshot are in SHOTS, its close-up
-# GIF in CLIPS. H, K, L, M, N, P and R run the app and are recorded, but their moments are their
-# SHOTS, so they have no room screenshot (-) either. M's WAV is the app's recording cut at the hand-over.
+# GIF in CLIPS. H, K, L, M, N, P, R and S run the app and are recorded, but their moments are their
+# SHOTS, so they have no room screenshot (-) either. M's WAV is the app's recording cut at the
+# hand-over.
 JOURNEYS=(
   "A 523 a-join.wav a-room app hosts and shares a 523 Hz tone, mosh join records it"
   "B 440 b-app.wav b-room mosh hosts a 440 Hz tone, the app joins and records it"
@@ -117,6 +118,7 @@ JOURNEYS=(
   "P 0 - - in Elected mode mosh join's queue of two tones wins the vote, plays, then the stage falls to the app's share, the next most voted"
   "Q 0 - q-room the app hosts in a look with parts 0.4.0 lacks, and a mosh join built from v0.4.0 joins and sees the app's nearest 0.4.0 alien"
   "R 0 - - the app hosts a Multi room, bo and cy take a seat each, the host sets bo's seat to 25% for everyone, and Your level at 50% changes only what the app hears"
+  "S 0 - - the app builds a custom sequence, the round plays it with a skip and a pass, a member joins and leaves, and the round bar and the rows follow the songs"
 )
 
 # Screenshots beyond a journey's lobby and room: id, file, what it shows.
@@ -219,6 +221,11 @@ SHOTS=(
   "R r-level bo's seat at 25% and Set by ada, the host's slider: everyone but bo hears 440 Hz 12 dB lower"
   "R r-yours Your level at 50% in the app, and the seat levels as they were: only the app hears 6 dB less"
   "R r-chart each recording's two tone levels over time in dBFS, with the host's two steps marked"
+  "S s-sequence the sequencer before Save: ada's block moved with the keyboard and bo's raised, the letters A A BBB C and 6 of 64 slots, Custom"
+  "S s-ready after Save: the chip reads the saved sequence, the status line says it plays from the next round, and round 1 plays on in order"
+  "S s-marks round 2: a song that ended, Skip on one and Pass on another, in the round bar, with each member's Turn on its row"
+  "S s-join dee joined mid-round: a block at the end of the round, and a Turn mark on its row"
+  "S s-leave dee left before its block: its slot is grey with the eject mark, its row is gone, and cy's turn plays on"
 )
 
 # Close-up recordings past a journey's whole recording: id, file, frame rates to try, what it shows.

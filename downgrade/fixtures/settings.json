@@ -4,6 +4,11 @@
   "volume": 80,
   "hostMode": "roundRobin",
   "turnSec": 90,
+  "rrPreset": "snake",
+  "rrEach": 3,
+  "rrSlot": "time",
+  "rrLongSongMin": 15,
+  "rrCut": true,
   "rememberShare": true,
   "lastApps": [
     "Spotify",

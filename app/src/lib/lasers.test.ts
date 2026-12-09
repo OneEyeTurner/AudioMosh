@@ -36,6 +36,7 @@ test("every aim the contract names parses and names its element's data-aim", () 
     ["repeat:7", "repeat:7"], ["effects:4294967295", "effects:4294967295"], ["queue-row:42", "queue-row:42"],
     ["source:3/255", "source:3/255"], ["seat:3/255", "seat:3/255"], ["member:0", "member:0"],
     ["key:previous", "key:previous"], ["key:play-pause", "key:play-pause"], ["key:next", "key:next"],
+    ["turns:sequence", "turns"], ["turns:pass", "turns"],
   ];
   for (const [wire, el] of cases) {
     const a = parseAim(wire);
@@ -44,6 +45,7 @@ test("every aim the contract names parses and names its element's data-aim", () 
   }
   assert.deepEqual(parseAim("seek:500"), { kind: "seek", permille: 500 });
   assert.deepEqual(parseAim("key:play-pause"), { kind: "key", action: "playPause" });
+  assert.deepEqual(parseAim("turns:pass"), { kind: "turns", pass: true });
   assert.equal(AIM.key("playPause"), "key:play-pause", "the element and the wire agree");
 });
 
@@ -51,7 +53,7 @@ test("an unknown kind or an argument out of range is ignored", () => {
   for (const bad of [
     "", "seat:1", "turns", "mode:1", "seek", "seek:1001", "seek:-1", "seek:5.5", "repeat:", "repeat:01", "repeat:4294967296",
     "repeat:1e3", "queue-row:x", "source:3", "source:256/0", "source:0/256", "source:1/2/3", "seat:256/0", "seat:0/1/2", "member:256", "member:-1",
-    "key:stop", "key:toString", "key:constructor", "stage ", " skip",
+    "key:stop", "key:toString", "key:constructor", "stage ", " skip", "turns:", "turns:1", "turns:skip",
   ]) {
     assert.equal(parseAim(bad), null, JSON.stringify(bad));
   }
@@ -101,6 +103,7 @@ test("a hidden target falls back to the nearest container that holds it", () => 
   assert.deepEqual(chain({ kind: "member", idx: 2 }, 1, v), ["member:2", "members"]);
   assert.deepEqual(chain({ kind: "seat", member: 1, source: 0 }, 1, v), ["seat:1/0", "stage"]);
   assert.deepEqual(chain({ kind: "mode" }, 1, v), ["mode"]);
+  assert.deepEqual(chain({ kind: "turns", pass: true }, 1, v), ["turns", "stage"], "Ready to play, else the stage");
 });
 
 test("a shot crosses the window in 220 to 420 ms by distance, eased out with no overshoot", () => {
@@ -179,6 +182,17 @@ test("a screen reader hears who changed what, but not your own changes", () => {
   assert.equal(shotLine(1, { kind: "key", action: "next" }, room({ nowPlaying: { key: { member: 2, source: 0 }, title: "x" } }), witness()), "bo pressed Next on cy's player");
 });
 
+test("a screen reader hears round robin by its sequence, and a pass", () => {
+  const song = { kind: "song" };
+  const rule = { blocks: [], follows: "snake", each: 1, shuffle: false, slot: song, longSongMs: 600_000 };
+  const turns = { rule, next: null, round: 1, now: [], at: 0, past: [], order: [0, 1, 2], onStage: 1, nextKey: null, marked: 0, slotsLeft: 1, phase: "playing", turnTimeMs: null, timeLeftMs: null };
+  const rr = room({ me: 2, mode: { kind: "roundRobin", turnMs: 60_000 }, turns });
+  assert.equal(shotLine(0, { kind: "mode" }, rr, witness()), "ada set the room to Round robin, ABBA · 1 song");
+  assert.equal(shotLine(0, { kind: "mode" }, room({ me: 2, mode: { kind: "roundRobin", turnMs: 60_000 } }), witness()), "ada set the room to Round robin, 60 s turns", "a 0.4.0 host's");
+  assert.equal(shotLine(0, { kind: "turns", pass: false }, rr, witness()), "ada changed the sequence");
+  assert.equal(shotLine(1, { kind: "turns", pass: true }, rr, witness()), "bo passed the turn");
+});
+
 test("in Multi a screen reader hears whose seat level changed, and a stage change names no song", () => {
   const seat = { key: { member: 1, source: 0 }, title: "Spotify", level: 25 };
   const multi = room({ mode: { kind: "multi" }, nowPlaying: seat, seats: [seat] });
@@ -231,9 +245,10 @@ test("busy events parse at the boundary", () => {
 });
 
 test("the open menu is the one on top, spots spread side by side, and one tag names them all", () => {
-  const none = { temperament: false, settings: false, library: false, share: false, invite: false };
+  const none = { temperament: false, settings: false, library: false, share: false, invite: false, sequencer: false };
   assert.equal(openMenu(none), null);
   assert.equal(openMenu({ ...none, share: true }), "share");
+  assert.equal(openMenu({ ...none, sequencer: true }), "sequencer");
   assert.equal(openMenu({ ...none, invite: true, settings: true }), "settings");
   assert.equal(openMenu({ ...none, temperament: true }), "temperament");
   assert.equal(openMenu({ ...none, settings: true, temperament: true }), "temperament", "the sheet over Settings");

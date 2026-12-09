@@ -18,10 +18,16 @@
   import { EMPTY_MULTI, freeSeatsText, levelOnOwnRow, seatLayout, stageChip } from "./seats";
   import { joinOffer } from "./join";
   import { AIM } from "./lasers";
+  import { stageLine } from "./turns";
+  import { turnLeft } from "./turnclock.svelte";
 
   const v = $derived(store.view!);
   const multi = $derived(v.mode.kind === "multi");
   const seats = $derived(v.seats);
+  const turns = $derived(v.turns);
+  const count = turnLeft(() => turns);
+  const turnOf = $derived(turns && turns.onStage !== null ? findMember(v, turns.onStage) : undefined);
+  const turnLine = $derived(turns && turnOf ? stageLine(turns, turnOf.name, count.left) : null);
   const np = $derived(v.nowPlaying);
   const owner = $derived(np ? findMember(v, np.key.member) : undefined);
   const playing = $derived(store.stagePlaying);
@@ -89,6 +95,7 @@
       <h2 class="card-title" id="stage-title" tabindex="-1" bind:this={heading}>Stage</h2>
       {#if multi}<span class="chip chip-multi" data-testid="stage-chip">{stageChip(seats.length)}</span><FavoritesButton />{/if}
     </div>
+    {#if turnLine}<span class="turnline num trunc" data-testid="stage-turn"><bdi>{turnLine}</bdi></span>{/if}
     {#if multi}<YourLevel ownRow={levelOnOwnRow(width)} />{/if}
   </div>
   {#if multi}
@@ -157,6 +164,7 @@
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-height: 20px; }
   .head { display: flex; align-items: center; gap: 10px; }
   .chip-multi { color: var(--accent-text); border-color: var(--accent); background: var(--live-soft); font-weight: 600; }
+  .turnline { flex: 1 1 0; min-width: 0; font-weight: 600; }
   .row { display: flex; align-items: center; gap: 18px; }
   .who { flex: 1; min-width: 0; }
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,4 +1,5 @@
-import { QUEUE_SOURCE, claimFor } from "./spotlight.ts";
+import { claimFor } from "./spotlight.ts";
+import { QUEUE_SOURCE } from "./util.ts";
 import { MAX_STAGE } from "./seats.ts";
 import { modeToast } from "./modes.ts";
 import type { ModeKind } from "./api.ts";
@@ -49,7 +50,7 @@ export function rowState(v: JoinView, member: number, source: number): RowState 
 export function joinOffer(v: JoinView): { source: number; label: string } | null {
   if (v.mode.kind !== "multi" || v.seats.length >= MAX_STAGE) return null;
   if (v.seats.some((s) => s.key.member === v.me)) return null;
-  const claim = claimFor({ ...v, stage: null });
+  const claim = claimFor(v);
   if (claim.kind === "share") return { source: claim.source, label: claim.label };
   if (claim.kind === "queue") return { source: QUEUE_SOURCE, label: "your queue" };
   return null;

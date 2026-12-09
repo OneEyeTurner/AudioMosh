@@ -439,3 +439,15 @@ export function describe(look: Look): string {
   parts.push(`${color("backdrop", look.backdrop).name.toLowerCase()} background`);
   return parts.join(", ");
 }
+
+export const GONE_COLOR = "#8b93a7";
+
+/** The color a member's slots and tiles take from their alien's skin, as their look draws it. A
+ * member who left, or who is not in the view, is grey. */
+export function memberColor(
+  view: { members: { idx: number; avatar: unknown; look: unknown }[] } | null | undefined,
+  member: number | null,
+): string {
+  const m = member === null ? undefined : view?.members.find((m) => m.idx === member);
+  return m ? palette(decode(m.look, safe(m.avatar))).skin : GONE_COLOR;
+}

@@ -17,6 +17,7 @@ use mosh_core::remote::Remote;
 use mosh_core::room::{
     Effects, Intent, Profile, Reject, Repeat, RoomState, SourceInfo, SourceKind, may_enqueue,
 };
+use mosh_core::turns::TurnRule;
 use mosh_core::wire::{
     MAX_NAME_CHARS, MAX_QUEUE, MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, valid_label, valid_name,
 };
@@ -35,6 +36,7 @@ use tokio::sync::{Mutex, oneshot, watch};
 use crate::handoff::{self, HandoffView, PolicyName, SupportByKind};
 use crate::library::{Kept, Library};
 use crate::recent::{self, Recent, Visit};
+use crate::view::turns::RuleView;
 use crate::view::{
     ActionName, EffectsView, KeyView, RepeatView, RoleView, RoomMode, RoomView, StageKindView,
     pressed_view, reject_text, room_view, transfer_text,
@@ -1835,9 +1837,9 @@ pub async fn set_output(state: State<'_, AppState>, device: Option<String>) -> R
     rename_all_fields = "camelCase"
 )]
 pub enum IntentSpec {
+    /// Every mode but round robin, which starts with `SetTurns`.
     SetMode {
         mode: RoomMode,
-        turn_ms: Option<u64>,
     },
     TakeStage {
         member: u8,
@@ -1877,12 +1879,33 @@ pub enum IntentSpec {
         source: u8,
         level: u8,
     },
+    /// Host only: round robin plays `rule`, from the next round when it already does.
+    SetTurns {
+        rule: RuleView,
+    },
+    /// The member on turn, or the host, ends the turn.
+    PassTurn,
+}
+
+fn turn_rule(rule: RuleView, session: &Session) -> Res<TurnRule> {
+    let rule = TurnRule::from(rule);
+    let members: Vec<MemberIdx> = session
+        .room()
+        .state()
+        .borrow()
+        .members
+        .keys()
+        .copied()
+        .collect();
+    rule.check(&members)
+        .map_err(|_| reject_text(&Reject::BadTurns))?;
+    Ok(rule)
 }
 
 #[tauri::command]
 pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<()> {
     let intent = match intent {
-        IntentSpec::SetMode { mode, turn_ms } => Intent::SetMode(mode.kind(turn_ms)?),
+        IntentSpec::SetMode { mode } => Intent::SetMode(mode.kind()?),
         IntentSpec::TakeStage { member, source } => {
             Intent::TakeStage(KeyView { member, source }.into())
         }
@@ -1904,6 +1927,13 @@ pub async fn room_intent(state: State<'_, AppState>, intent: IntentSpec) -> Res<
             }
             Intent::SetEffects { id, effects }
         }
+        IntentSpec::SetTurns { rule } => {
+            let (session, _) = current(&state).await?;
+            let rule = turn_rule(rule, &session)?;
+            session.room().set_turns(rule);
+            return Ok(());
+        }
+        IntentSpec::PassTurn => Intent::PassTurn,
         IntentSpec::LeaveStage { member, source } => {
             Intent::LeaveStage(KeyView { member, source }.into())
         }
@@ -2283,13 +2313,11 @@ mod tests {
                 .unwrap();
         assert!(matches!(spec, ShareSpec::Apps { .. }));
         let intent: IntentSpec =
-            serde_json::from_str(r#"{"kind":"setMode","mode":"roundRobin","turnMs":30000}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"kind":"setMode","mode":"queue"}"#).unwrap();
         assert!(matches!(
             intent,
             IntentSpec::SetMode {
-                mode: RoomMode::RoundRobin,
-                turn_ms: Some(30_000)
+                mode: RoomMode::Queue
             }
         ));
         let skip: IntentSpec = serde_json::from_str(r#"{"kind":"skip","id":7}"#).unwrap();
@@ -2341,8 +2369,7 @@ mod tests {
         assert!(matches!(
             multi,
             IntentSpec::SetMode {
-                mode: RoomMode::Multi,
-                turn_ms: None
+                mode: RoomMode::Multi
             }
         ));
         let leave: IntentSpec =

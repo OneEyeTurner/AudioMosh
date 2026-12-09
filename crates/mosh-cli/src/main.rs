@@ -88,6 +88,7 @@ async fn cli() -> Result<()> {
         }
         Cmd::Host {
             mode,
+            turns,
             invite_expires,
             invite_uses,
             common,
@@ -107,6 +108,9 @@ async fn cli() -> Result<()> {
             println!("ticket: {ticket}");
             if mode != mosh_core::room::ModeKind::Open {
                 room.intent(Intent::SetMode(mode));
+            }
+            if let Some(rule) = turns {
+                room.set_turns(rule);
             }
             run(room, common, says).await?;
         }
@@ -935,6 +939,7 @@ mod tests {
                     away_until: None,
                     avatar: Default::default(),
                     loves_current: false,
+                    legacy_queue: false,
                 },
             )]
             .into(),

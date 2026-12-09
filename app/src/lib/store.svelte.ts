@@ -1,13 +1,14 @@
 import * as api from "./api";
-import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, ShareSpec, SongView, SourceKind } from "./api";
+import type { AppEntry, Drops, FetchProgress, HandoffPolicy, HandoffSupport, Intent, KeyView, MemberView, ModeKind, ProgressView, RoomView, Rule, ShareSpec, SongView, SourceKind } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_EXTENSIONS, QUEUE_SOURCE, findMember, keyOf, sameKey } from "./util";
-import { DEFAULT_SETTINGS, TURN_RULE, hostIntent, migrate, turnSec, type Settings } from "./settings";
+import { DEFAULT_SETTINGS, hostIntent, hostRule, migrate, type Settings } from "./settings";
 import type { Category, Entry } from "./categories";
 import { EMPTY_INBOX, INVALID_LINK, clock, lapseDelay, linkMessage, newer, tooSoon, type InboxView } from "./invite";
 import { DEFAULT_LINK_SETTINGS, EMPTY_GATE, copiedText, nextSettle, settleCards, type GateUi, type LinkSettings, type Slot } from "./invites";
 import { hostChangedText, iso, lovedText } from "./notice";
+import { turnToast } from "./turns";
 import { claimFor, claimLabel, NO_ENDS, spotlightFreed, type MyEnds } from "./spotlight";
 import { joinOffer, multiNotice } from "./join";
 import { modeToast } from "./modes";
@@ -95,8 +96,10 @@ class RoomStore {
   lobbyDetail = $state("");
 
   volumes = $state<Record<string, number>>({});
-  turnSec = $state(60);
-  editingTurn = false;
+  sequencerOpen = $state(false);
+  /** When the latest room view arrived (`performance.now()`): a timed turn's `timeLeftMs` counts
+   * down from it. */
+  viewAt = $state(0);
 
   inPps = $state(0);
   outPps = $state(0);
@@ -394,7 +397,7 @@ class RoomStore {
     try {
       const { settings, notice } = await api.getSettings();
       this.#saved = settings;
-      this.#show(settings);
+      this.settings = settings;
       if (notice) this.toast(notice);
     } catch (e) {
       this.toast(errText(e));
@@ -482,20 +485,13 @@ class RoomStore {
     }
   }
 
-  /** Shows `s` as the settings. The room header's turn length follows, unless a round robin
-   * room or the user typing sets it. */
-  #show(s: Settings) {
-    this.settings = s;
-    if (this.view?.mode.kind !== "roundRobin" && !this.editingTurn) this.turnSec = s.turnSec;
-  }
-
   /** Queues `write` behind the saves before it. `settings` shows what it saves at once and
    * becomes the saved settings once the last queued write ends, so a failed save goes back. */
   #write<T>(show: Partial<Settings> | null, write: () => Promise<T>): Promise<T> {
-    if (show) this.#show({ ...this.settings, ...show });
+    if (show) this.settings = { ...this.settings, ...show };
     this.#pendingWrites++;
     const run = this.#writes.then(write).finally(() => {
-      if (--this.#pendingWrites === 0) this.#show(this.#saved);
+      if (--this.#pendingWrites === 0) this.settings = this.#saved;
     });
     this.#writes = run.catch(() => {});
     return run;
@@ -791,7 +787,7 @@ class RoomStore {
     this.#ends = NO_ENDS;
     this.#endSpotlight();
     this.shareSheet = false;
-    this.turnSec = this.settings.turnSec;
+    this.sequencerOpen = false;
     this.progress = {};
     this.#fetchSeq++;
     this.fetching = null;
@@ -885,13 +881,17 @@ class RoomStore {
     if (this.phase === "lobby" || (this.view && older(v, this.view))) return;
     const prev = this.view;
     this.view = v;
+    this.viewAt = performance.now();
+    const mine = findMember(v, v.me)?.sources;
+    const turn = turnToast(prev?.turns, v.turns, v.me, v.stage, (id) => mine?.find((s) => s.id === id)?.label ?? null);
+    if (turn) this.toast(turn, "info");
     // Once per empty spell in Open mode; a stage someone took, or another mode, ends the offer.
     if (spotlightFreed(prev, v, this.#ends)) this.#spotlight();
     else if (v.stage || v.mode.kind !== "open") this.#endSpotlight();
     // A kicked member's index goes to the next who joins, so forget it once the kick has landed.
     const kicked = this.#ends.kicked;
     if (kicked !== null && !v.members.some((m) => m.idx === kicked)) this.#ends = { ...this.#ends, kicked: null };
-    if (v.mode.kind === "roundRobin" && !this.editingTurn) this.turnSec = Math.round(v.mode.turnMs / 1000);
+    if (this.sequencerOpen && v.mode.kind !== "roundRobin") this.sequencerOpen = false;
     // The engine forgets a volume when its stream is unpublished.
     for (const k of Object.keys(this.volumes)) if (!v.members.some((m) => m.sources.some((s) => keyOf(m.idx, s.id) === k))) delete this.volumes[k];
     this.#syncShares(v);
@@ -1017,17 +1017,22 @@ class RoomStore {
   setMode(mode: ModeKind) {
     const cur = this.view?.mode;
     // Setting the current mode again would restart the turn for everyone.
-    if (cur?.kind === mode && (cur.kind !== "roundRobin" || cur.turnMs === this.turnSec * 1000)) return Promise.resolve();
-    return this.intent(mode === "roundRobin" ? { kind: "setMode", mode, turnMs: this.turnSec * 1000 } : { kind: "setMode", mode });
+    if (cur?.kind === mode && (cur.kind !== "roundRobin" || this.view?.turns)) return Promise.resolve();
+    return this.intent(mode === "roundRobin" ? { kind: "setTurns", rule: hostRule(this.settings) } : { kind: "setMode", mode });
   }
-  commitTurn(value: number | null) {
-    if (turnSec(value) === null) {
-      this.toast(TURN_RULE);
-      this.turnSec = this.view?.mode.kind === "roundRobin" ? Math.round(this.view.mode.turnMs / 1000) : this.settings.turnSec;
-      return;
+  /** Host only: round robin plays `rule`. In round robin it plays from the next round. Returns why
+   * the room refused it, for the sequencer to show, or null once it took it. */
+  async setTurns(rule: Rule): Promise<string | null> {
+    try {
+      await api.roomIntent({ kind: "setTurns", rule });
+      return null;
+    } catch (e) {
+      return errText(e);
     }
-    this.turnSec = value as number;
-    if (this.view?.mode.kind === "roundRobin") void this.setMode("roundRobin");
+  }
+  /** The member on turn, or the host, ends the turn now. */
+  passTurn() {
+    return this.intent({ kind: "passTurn" });
   }
   takeStage = (m: number, s: number) => this.intent({ kind: "takeStage", member: m, source: s });
 

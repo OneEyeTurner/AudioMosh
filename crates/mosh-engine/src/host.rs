@@ -23,9 +23,11 @@ use mosh_core::progress::{self, Progress};
 use mosh_core::remote::{Answered, Desk, Forward, MediaAction, MediaResult};
 use mosh_core::room::{
     Intent, Profile, Reject, RoomState, Start, StartWait, apply, away, check_start, expired,
-    forget_former, join, leave, move_host, move_target, tick, transfer,
+    forget_former, join_as, leave, move_host, move_target, song_over, stalled, tick, transfer,
 };
 use mosh_core::shot::{self, Feel, Shot, Target, Volley};
+use mosh_core::songwatch::{Seen, SongWatch, Verdict};
+use mosh_core::turns::Turns;
 use mosh_core::wire::{
     FrameDecoder, GuestMsg, HostMsg, MAX_MEMBERS, MAX_QUEUE, MAX_SOURCES_PER_MEMBER, Peer, Version,
     WireError, parse_datagram,
@@ -40,7 +42,8 @@ use crate::net::SILENT_MS;
 use crate::room::{ON_KEY, Press, Shared, TransferError};
 use crate::router::{Bucket, Out, Router, Sink};
 use crate::{
-    AtWork, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, now_ms_since,
+    AtWork, Bubble, LooksTable, Progresses, RoomEvent, RoomTicket, Timed, addr, instant_at,
+    turns_clock_ms,
 };
 
 /// A new connection must deliver its `Hello` or `Probe` within this time.
@@ -353,7 +356,6 @@ pub(crate) struct Actor {
     /// Room control: who may press, the rate limits, and the presses waiting for an answer.
     pub desk: Desk,
     pub shared: Arc<Shared>,
-    pub started: Instant,
     pub next_session: u64,
     /// Guests' intent limits, by index and the peer that holds it. See `take_intent_token`.
     pub intent_buckets: HashMap<MemberIdx, (PeerId, Bucket)>,
@@ -386,6 +388,7 @@ pub(crate) struct Actor {
     pub board: Board,
     /// How far each share has played, at most one change per share every 2 s.
     pub progress: progress::Board,
+    pub songwatch: SongWatch,
     /// Who loved the play on stage, so each member's love reaches its owner once.
     pub loves: Loves,
     /// The loves this host showed for its own plays: a second guard, as each guest owner keeps.
@@ -452,19 +455,19 @@ impl Actor {
         prober.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (probed_tx, mut probed_rx) = mpsc::channel(MAX_MEMBERS * 2);
         let mut joining = false;
-        self.watch_start(None, None, now_ms_since(self.started));
+        self.watch_start(None, None, turns_clock_ms());
         let ending = loop {
             let before = self.state.first_seat();
             let mut handing = None;
             // A drag that settles or a board that may go: shots and menus leave on time.
             let wake = self.lasers_due();
-            let wake_at = self.started + Duration::from_millis(wake.unwrap_or(0));
+            let wake_at = instant_at(wake.unwrap_or(0));
             // Each arm reads the clock once it wakes: a wait can last a whole tick.
             tokio::select! {
                 _ = &mut *stop => break Ending::Stopped,
                 _ = tokio::time::sleep_until(wake_at.into()), if wake.is_some() => {}
                 _ = ticker.tick() => {
-                    let now_ms = now_ms_since(self.started);
+                    let now_ms = turns_clock_ms();
                     self.tick(now_ms);
                     self.tick_gate();
                     self.board.tick(now_ms);
@@ -492,11 +495,11 @@ impl Actor {
                 }
                 cmd = self.cmd_rx.recv() => {
                     let Some(cmd) = cmd else { break Ending::Stopped };
-                    handing = self.command(cmd, now_ms_since(self.started));
+                    handing = self.command(cmd, turns_clock_ms());
                 }
                 cmd = self.local_rx.recv() => {
                     let Some(cmd) = cmd else { break Ending::Stopped };
-                    handing = self.command(cmd, now_ms_since(self.started));
+                    handing = self.command(cmd, turns_clock_ms());
                 }
             }
             if let Some((to, reply)) = handing {
@@ -506,7 +509,8 @@ impl Actor {
                     break Ending::Transferred(to, closing);
                 }
             }
-            self.watch_start(None, before, now_ms_since(self.started));
+            self.watch_song(turns_clock_ms());
+            self.watch_start(None, before, turns_clock_ms());
             self.board.retain(&self.state);
             self.progress.retain(&self.state);
             self.looks.retain(&self.state);
@@ -518,7 +522,7 @@ impl Actor {
             self.publish_progress();
             self.publish_looks();
             // After the state, so a writer that sends a shot can send the state it hit first.
-            self.publish_lasers(now_ms_since(self.started));
+            self.publish_lasers(turns_clock_ms());
             self.publish_gate();
         };
         probed_rx.close();
@@ -652,6 +656,27 @@ impl Actor {
         {
             self.shoot(key.member, Target::seek_to(&after), Feel::Drag, now_ms);
         }
+    }
+
+    fn watch_song(&mut self, now_ms: u64) {
+        let turns = self.state.turns.as_deref();
+        let stage = turns.and(self.state.first_seat());
+        let watched = turns.zip(stage).map(|(t, key)| {
+            let seen = Seen {
+                key,
+                playing: self.board.shown().get(&key).map(|p| &**p),
+                progress: self.progress.shown().get(&key).copied(),
+            };
+            (seen, t.into())
+        });
+        let verdict = self.songwatch.watch(watched, now_ms);
+        let (Some(verdict), Some(key)) = (verdict, stage) else {
+            return;
+        };
+        match verdict {
+            Verdict::Over(how) => song_over(&mut self.state, key, how, now_ms),
+            Verdict::Stalled => stalled(&mut self.state, key, now_ms),
+        };
     }
 
     fn watch_start(&mut self, by: Option<MemberIdx>, before: Option<StreamKey>, now_ms: u64) {
@@ -930,7 +955,7 @@ impl Actor {
         transfer(&mut self.state, self.me).expect("this member hosted a moment ago");
         // A connection that ended has a reader that reports it: a leave or a loss.
         if target.is_some_and(|(c, _)| c.close_reason().is_none()) {
-            self.lose(to, now_ms_since(self.started));
+            self.lose(to, turns_clock_ms());
         }
         None
     }
@@ -988,7 +1013,7 @@ impl Actor {
             .shown()
             .iter()
             .map(|(k, s)| {
-                let at = self.started + Duration::from_millis(s.at_ms);
+                let at = instant_at(s.at_ms);
                 (
                     *k,
                     Timed {
@@ -1665,7 +1690,10 @@ impl Actor {
         ctrl: mpsc::Sender<HostMsg>,
         via: Option<InviteId>,
     ) -> Answer {
-        let idx = match join(&mut self.state, peer, me, addr) {
+        // A member before `/27` runs a reducer whose round robin plays no queue, so its queue
+        // task never publishes there and its queue is no turn.
+        let legacy_queue = crate::net::version(&conn) < Version::V27;
+        let idx = match join_as(&mut self.state, peer, me, addr, legacy_queue) {
             Ok(idx) => idx,
             Err(reject) => return Answer::Rejected(reject),
         };
@@ -2381,6 +2409,7 @@ async fn write_turns(
     peer: Peer,
     keys: Vec<StreamKey>,
     state_rx: &mut watch::Receiver<RoomState>,
+    rr_sent: &mut RoundRobinSent,
     mut turn: impl FnMut(
         StreamKey,
         &mut watch::Receiver<RoomState>,
@@ -2389,12 +2418,44 @@ async fn write_turns(
     for k in keys {
         let (state, msg) = turn(k, state_rx);
         for msg in state.iter().chain(&msg) {
-            if write_msg(send, msg, peer).await.is_err() {
+            if !write_with_round_robin(send, peer, msg, rr_sent).await {
                 return false;
             }
         }
     }
     true
+}
+
+struct RoundRobinSent {
+    last: Option<Box<Turns>>,
+}
+
+impl RoundRobinSent {
+    fn after(&mut self, msg: &HostMsg) -> Option<HostMsg> {
+        let (HostMsg::Welcome { state, .. } | HostMsg::State(state)) = msg else {
+            return None;
+        };
+        if self.last == state.turns {
+            return None;
+        }
+        self.last = state.turns.clone();
+        Some(HostMsg::Turns(state.turns_at(turns_clock_ms())))
+    }
+}
+
+async fn write_with_round_robin(
+    send: &mut SendStream,
+    peer: Peer,
+    msg: &HostMsg,
+    rr_sent: &mut RoundRobinSent,
+) -> bool {
+    if write_msg(send, msg, peer).await.is_err() {
+        return false;
+    }
+    match rr_sent.after(msg) {
+        Some(t) => write_msg(send, &t, peer).await.is_ok(),
+        None => true,
+    }
 }
 
 /// The message that shows a bubble: typed words with a feeling go as `SaidFelt`, everything else
@@ -2454,7 +2515,8 @@ async fn control_writer(
         you,
         state: state_rx.borrow_and_update().clone(),
     };
-    if write_msg(send, &welcome, peer).await.is_err() {
+    let mut rr_sent = RoundRobinSent { last: None };
+    if !write_with_round_robin(send, peer, &welcome, &mut rr_sent).await {
         return;
     }
     // Every song that shows now follows the welcome, before anything the actor queued for this
@@ -2462,7 +2524,7 @@ async fn control_writer(
     let mut sent = Sent::new();
     let keys = songs_to_send(&sent, &playing_rx.borrow_and_update());
     let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-    if !write_turns(send, peer, keys, &mut state_rx, songs).await {
+    if !write_turns(send, peer, keys, &mut state_rx, &mut rr_sent, songs).await {
         return;
     }
     // Then how far each share has played, aged to now. `write_msg` drops it for a guest on
@@ -2470,7 +2532,7 @@ async fn control_writer(
     let mut told = Told::new();
     let keys = progress_to_send(&told, &progress_rx.borrow_and_update());
     let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-    if !write_turns(send, peer, keys, &mut state_rx, turns).await {
+    if !write_turns(send, peer, keys, &mut state_rx, &mut rr_sent, turns).await {
         return;
     }
     // Then every member's looks, which `write_msg` drops for a guest on `audiomosh/22` or older.
@@ -2538,14 +2600,14 @@ async fn control_writer(
             Next::Msg(msg) => msg,
             Next::Songs(keys) => {
                 let songs = |k, s: &mut _| song_turn(k, s, &playing_rx, &mut sent);
-                if !write_turns(send, peer, keys, &mut state_rx, songs).await {
+                if !write_turns(send, peer, keys, &mut state_rx, &mut rr_sent, songs).await {
                     return;
                 }
                 continue;
             }
             Next::Progress(keys) => {
                 let turns = |k, s: &mut _| progress_turn(k, s, &progress_rx, &mut told);
-                if !write_turns(send, peer, keys, &mut state_rx, turns).await {
+                if !write_turns(send, peer, keys, &mut state_rx, &mut rr_sent, turns).await {
                     return;
                 }
                 continue;
@@ -2555,7 +2617,7 @@ async fn control_writer(
                 // Such as the new queue row a shot hit, or the member who just joined.
                 if state_rx.has_changed().unwrap_or(false) {
                     let state = HostMsg::State(state_rx.borrow_and_update().clone());
-                    if write_msg(send, &state, version).await.is_err() {
+                    if !write_with_round_robin(send, peer, &state, &mut rr_sent).await {
                         return;
                     }
                 }
@@ -2567,7 +2629,7 @@ async fn control_writer(
             HostMsg::Ended => Some((CLOSE_ROOM_ENDED, &b"room ended"[..])),
             _ => None,
         };
-        if write_msg(send, &msg, peer).await.is_err() {
+        if !write_with_round_robin(send, peer, &msg, &mut rr_sent).await {
             return;
         }
         if let Some((code, reason)) = last {
@@ -2584,6 +2646,7 @@ mod tests {
     use super::*;
     use crate::{Relays, bind};
     use iroh::SecretKey;
+    use mosh_core::room::join;
     use mosh_core::wire::ALPN;
 
     /// A router whose state lists the host: a Welcome only parses when its state names a host
@@ -3109,7 +3172,6 @@ mod tests {
             presses: mpsc::channel(1).0,
             desk: Desk::default(),
             shared: Arc::new(Shared::new(me, Avatar::default())),
-            started: Instant::now(),
             next_session: 1,
             intent_buckets: Default::default(),
             avatar_paces: Default::default(),
@@ -3128,6 +3190,7 @@ mod tests {
             heard: HashMap::new(),
             board: Board::default(),
             progress: Default::default(),
+            songwatch: Default::default(),
             loves: Loves::default(),
             loved_mine: Loves::default(),
             fans: Fans::default(),

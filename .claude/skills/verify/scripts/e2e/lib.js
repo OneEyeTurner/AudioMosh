@@ -2,8 +2,9 @@
 const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
 const report = (line) => invoke("e2e_report", { line });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const holdForShot = () => sleep(2500);
 const q = (id) => document.querySelector(`[data-testid="${id}"]`);
+// Holds the window still while verify.sh shoots `name`, which it takes once the script has reported.
+const holdForShot = (name, ms = 2500) => sleep(ms);
 async function wait(id, ms = 15000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { const e = q(id); if (e) return e; await sleep(100); }

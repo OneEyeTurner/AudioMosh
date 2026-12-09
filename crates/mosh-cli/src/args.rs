@@ -16,6 +16,9 @@ use mosh_core::looks::Laser;
 use mosh_core::mark::StageMark;
 use mosh_core::remote::MediaAction;
 use mosh_core::room::{ModeKind, SourceKind};
+use mosh_core::turns::{
+    MAX_BLOCK_SLOTS, MAX_LONG_SONG_MS, MIN_LONG_SONG_MS, Preset, Slot, TurnRule,
+};
 use mosh_core::wire::{MAX_SEAT_LEVEL, MAX_SOURCES_PER_MEMBER, MAX_TURN_MS, MIN_TURN_MS};
 use mosh_engine::fetch::MediaUrl;
 use mosh_engine::{Listen, Output, Relays};
@@ -52,6 +55,12 @@ pub enum Cmd {
     Host {
         #[arg(long, value_parser = parse_mode, default_value = "open")]
         mode: ModeKind,
+        /// Host a round robin that follows the song, from the start: `in-turn`, `snake` or
+        /// `shuffle`, then `:<each>` (1 to 9 songs a block), `,time:<secs>` (10 to 3600; with
+        /// `,cut` the turn ends at the time) and `,long:<minutes>` (5 to 30, the longest song).
+        /// Examples: `in-turn`, `snake:2`, `in-turn,time:30,cut`. Not with `--mode`.
+        #[arg(long, value_name = "SPEC", value_parser = parse_turns, conflicts_with = "mode")]
+        turns: Option<TurnRule>,
         /// The invite admits new people for this many minutes, 1 to 10080. By default it lasts
         /// as long as the room.
         #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u64).range(1..=10_080))]
@@ -354,6 +363,76 @@ pub fn parse_mode(s: &str) -> Result<ModeKind> {
         }
         _ => bail!("mode is open, elected, queue, multi or rr:<secs>"),
     })
+}
+
+pub fn parse_turns(s: &str) -> Result<TurnRule> {
+    let mut parts = s.split(',');
+    let head = parts.next().unwrap_or_default();
+    let (kind, each) = match head.split_once(':') {
+        Some((kind, each)) => (kind, Some(each)),
+        None => (head, None),
+    };
+    let (preset, shuffle) = match kind {
+        "in-turn" => (Preset::InTurn, false),
+        "snake" => (Preset::Snake, false),
+        "shuffle" => (Preset::InTurn, true),
+        _ => bail!("turns start with in-turn, snake or shuffle"),
+    };
+    let each = match each {
+        None => 1,
+        Some(n) => match n.parse::<u8>() {
+            Ok(n) if (1..=MAX_BLOCK_SLOTS).contains(&n) => n,
+            _ => bail!("songs per turn must be 1 to {MAX_BLOCK_SLOTS}"),
+        },
+    };
+    let (mut time, mut cut, mut long) = (None, false, None);
+    for part in parts {
+        match part.split_once(':') {
+            Some(("time", secs)) if time.is_none() => {
+                let ms = secs
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(|s| s.checked_mul(1000))
+                    .filter(|ms| (MIN_TURN_MS..=MAX_TURN_MS).contains(ms));
+                time = Some(ms.with_context(|| {
+                    format!(
+                        "time must be {} to {} seconds",
+                        MIN_TURN_MS / 1000,
+                        MAX_TURN_MS / 1000
+                    )
+                })?);
+            }
+            Some(("long", minutes)) if long.is_none() => {
+                let ms = minutes
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(|m| m.checked_mul(60_000))
+                    .filter(|ms| (MIN_LONG_SONG_MS..=MAX_LONG_SONG_MS).contains(ms));
+                long = Some(ms.with_context(|| {
+                    format!(
+                        "long must be {} to {} minutes",
+                        MIN_LONG_SONG_MS / 60_000,
+                        MAX_LONG_SONG_MS / 60_000
+                    )
+                })?);
+            }
+            None if part == "cut" && !cut => cut = true,
+            _ => bail!("expected time:<secs>, cut or long:<minutes>, once each, got {part:?}"),
+        }
+    }
+    let slot = match (time, cut) {
+        (Some(ms), cut) => Slot::Time { ms, cut },
+        (None, false) => Slot::Song,
+        (None, true) => bail!("cut needs time:<secs>"),
+    };
+    let long_song_ms = long.unwrap_or(mosh_core::turns::DEFAULT_LONG_SONG_MS);
+    Ok(TurnRule::following(
+        preset,
+        each,
+        shuffle,
+        slot,
+        long_song_ms,
+    ))
 }
 
 /// Something to queue: a file on this machine, or a link only this machine fetches.
@@ -701,6 +780,89 @@ mod tests {
             let e = Cli::try_parse_from(argv).unwrap_err().to_string();
             assert!(!e.contains("secret") && !e.contains("TICKETxyz"), "{e}");
         }
+    }
+
+    #[test]
+    fn turns_specs() {
+        use mosh_core::turns::DEFAULT_LONG_SONG_MS;
+        let spec = |s: &str| parse_turns(s).unwrap();
+        let plain = |preset, shuffle, each| {
+            TurnRule::following(preset, each, shuffle, Slot::Song, DEFAULT_LONG_SONG_MS)
+        };
+        let with = |slot, long_song_ms, rule: TurnRule| TurnRule {
+            slot,
+            long_song_ms,
+            ..rule
+        };
+        assert_eq!(spec("in-turn"), plain(Preset::InTurn, false, 1));
+        assert_eq!(spec("snake:2"), plain(Preset::Snake, false, 2));
+        assert_eq!(spec("shuffle:9"), plain(Preset::InTurn, true, 9));
+        assert_eq!(spec("in-turn:1"), spec("in-turn"));
+        assert_eq!(
+            spec("in-turn,time:30,cut"),
+            with(
+                Slot::Time {
+                    ms: 30_000,
+                    cut: true
+                },
+                DEFAULT_LONG_SONG_MS,
+                plain(Preset::InTurn, false, 1)
+            )
+        );
+        assert_eq!(
+            spec("snake:3,time:10,long:30"),
+            with(
+                Slot::Time {
+                    ms: 10_000,
+                    cut: false
+                },
+                30 * 60_000,
+                plain(Preset::Snake, false, 3)
+            )
+        );
+        assert_eq!(spec("shuffle,long:5").long_song_ms, 5 * 60_000);
+        assert!(matches!(
+            spec("in-turn,time:3600").slot,
+            Slot::Time { ms: 3_600_000, .. }
+        ));
+        for bad in [
+            "",
+            "rr",
+            "in-turn:",
+            "in-turn:0",
+            "in-turn:10",
+            "in-turn:x",
+            "snake:-1",
+            "in-turn,time:9",
+            "in-turn,time:3601",
+            "in-turn,time:",
+            "in-turn,time:99999999999999999999",
+            "in-turn,cut",
+            "in-turn,long:4",
+            "in-turn,long:31",
+            "in-turn,time:30,time:40",
+            "in-turn,time:30,cut,cut",
+            "in-turn,,",
+            "in-turn,fast",
+        ] {
+            assert!(parse_turns(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn turns_and_mode_conflict() {
+        let line = |extra: &[&str]| {
+            let mut v = vec!["mosh", "host", "--turns", "in-turn"];
+            v.extend(extra);
+            Cli::try_parse_from(v)
+        };
+        assert!(line(&[]).is_ok());
+        assert!(line(&["--mode", "queue"]).is_err());
+        assert!(line(&["--mode", "open"]).is_err());
+        let Cmd::Host { turns, .. } = line(&[]).unwrap().cmd else {
+            panic!()
+        };
+        assert!(turns.is_some());
     }
 
     #[test]

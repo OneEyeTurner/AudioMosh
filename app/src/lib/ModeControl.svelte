@@ -3,6 +3,7 @@
   import { store } from "./store.svelte";
   import { fmtTurn } from "./util";
   import { MODES as KINDS, MODE_LABEL, MODE_RULE } from "./modes";
+  import { chipSub, letters, ruleSentence, savedRule } from "./turns";
   import { pop } from "./popovers.svelte";
   import Icon from "./Icon.svelte";
   import PopPanel from "./PopPanel.svelte";
@@ -12,7 +13,10 @@
   const MODES = KINDS.map((kind) => ({ kind, label: MODE_LABEL[kind], rule: MODE_RULE[kind] }));
   const mode = $derived(store.view!.mode);
   const isHost = $derived(store.view!.me === store.view!.host);
-  const sub = $derived(mode.kind === "roundRobin" ? `· ${fmtTurn(mode.turnMs)}` : "");
+  const turns = $derived(store.view!.turns);
+  // A 0.4.0 host sends no turns: its one length.
+  const sub = $derived(mode.kind !== "roundRobin" ? "" : turns ? `· ${chipSub(turns)}` : `· ${fmtTurn(mode.turnMs)}`);
+  const why = $derived(turns ? ruleSentence(turns, letters(savedRule(turns), turns.order)) : `${MODE_RULE[mode.kind]}.`);
   const open = $derived(pop.open === "mode");
 
   function pick(kind: ModeKind) {
@@ -45,7 +49,7 @@
       </PopPanel>
     {/if}
   {:else}
-    <span class="modechip ro" data-testid="mode-label" title={`The host sets the mode. ${MODE_RULE[mode.kind]}.`}>
+    <span class="modechip ro" data-testid="mode-label" title={`The host sets the mode. ${why}`}>
       {@render face()}<span class="sr-only" id="mode-why" data-testid="mode-why">The host sets the mode</span>
     </span>
   {/if}

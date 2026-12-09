@@ -2,10 +2,11 @@
 // field (`app/src-tauri/src/settings.rs`). This module has no Svelte or Tauri imports, so
 // `node --test` runs `settings.test.ts`.
 
-import type { Intent, StartMode } from "./api";
+import type { Intent, Rule, StartMode } from "./api";
 import type { Avatar } from "./avatar";
 import type { MarkId, OthersMarks } from "./marks";
 import type { BarStyle } from "./bars";
+import { preset, type PresetId } from "./turns.ts";
 import type { Visual } from "./visuals.ts";
 import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, type Temperament, type Tint } from "./feelings.ts";
 
@@ -17,6 +18,8 @@ export type TextSize = "normal" | "large";
 export type UpdateChannel = "stable" | "dev";
 /** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
 export type Chatter = "off" | "rare" | "lively";
+/** Whether a round robin slot is one song or a stretch of `turnSec`. */
+export type RrSlot = "song" | "time";
 
 /** A look kept under a name: 1 to 24 characters, and the 19 bytes. */
 export interface SavedLook { name: string; look: number[] }
@@ -35,7 +38,17 @@ export interface Settings {
   /** The volume each stream starts at, in percent. */
   volume: number;
   hostMode: StartMode;
+  /** The length of a time slot. */
   turnSec: number;
+  /** The sequence a round robin room you host starts with. */
+  rrPreset: PresetId;
+  /** The preset's count of slots a block plays, 1 to 9. */
+  rrEach: number;
+  rrSlot: RrSlot;
+  /** "A long song ends after", in minutes: one of `LONG_SONG_MINUTES`. */
+  rrLongSongMin: number;
+  /** With time slots: cut the song when the time is up. */
+  rrCut: boolean;
   rememberShare: boolean;
   lastApps: string[];
   theme: Theme;
@@ -108,6 +121,11 @@ export const DEFAULT_SETTINGS: Settings = {
   volume: 100,
   hostMode: "open",
   turnSec: 60,
+  rrPreset: "inTurn",
+  rrEach: 1,
+  rrSlot: "song",
+  rrLongSongMin: 10,
+  rrCut: false,
   rememberShare: true,
   lastApps: [],
   theme: "system",
@@ -146,6 +164,8 @@ export const MAX_VOLUME = 200;
 /** `MIN_TURN_MS` and `MAX_TURN_MS` in `mosh-core`, in seconds. */
 export const MIN_TURN_SEC = 10;
 export const MAX_TURN_SEC = 3600;
+export const MIN_EACH = 1;
+export const LONG_SONG_MINUTES = [5, 8, 10, 15, 20, 30];
 export const MAX_NAME_CHARS = 32;
 export const NAME_RULE = `Use up to ${MAX_NAME_CHARS} characters, with no control or text direction characters.`;
 export const TURN_RULE = `Turn length is ${MIN_TURN_SEC} to ${MAX_TURN_SEC} seconds.`;
@@ -199,6 +219,20 @@ export function migrate(s: Settings, old: Remembered): Partial<Settings> | null 
   return Object.keys(patch).length ? patch : null;
 }
 
+/** The rule a round robin room you host starts with: the preset follows the room, so it names no
+ * blocks. Shuffle is In turn with its switch on. */
+export function hostRule(s: Settings): Rule {
+  const { follows, shuffle } = preset(s.rrPreset);
+  return {
+    blocks: [],
+    follows,
+    each: s.rrEach,
+    shuffle,
+    slot: s.rrSlot === "time" ? { kind: "time", ms: s.turnSec * 1000, cut: s.rrCut } : { kind: "song" },
+    longSongMs: s.rrLongSongMin * 60_000,
+  };
+}
+
 /** The intent that puts a room you just hosted in your default mode. A new room is open, so
  * open needs none. */
 export function hostIntent(s: Settings): Intent | null {
@@ -206,7 +240,7 @@ export function hostIntent(s: Settings): Intent | null {
     case "open":
       return null;
     case "roundRobin":
-      return { kind: "setMode", mode: "roundRobin", turnMs: s.turnSec * 1000 };
+      return { kind: "setTurns", rule: hostRule(s) };
     default:
       return { kind: "setMode", mode: s.hostMode };
   }
