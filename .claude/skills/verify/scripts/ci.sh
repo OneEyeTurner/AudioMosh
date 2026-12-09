@@ -178,6 +178,8 @@ SHOTS=(
   "F f-timeline mpv's track and play state as mosh join presses Next, Previous and Play/Pause twice, each with its delay from press to player"
   "G g-room the room while mosh host plays the beat from its queue"
   "G g-late the app as a late guest: the line mid-song, where the host's queue has reached, with no slider"
+  "G g-quiet the beat hushed: an alien says Quiet in a bubble over its saucer"
+  "G g-loud the beat back at full volume: a second alien says Loud"
   "G g-chart each bar's height against its band of the input the app recorded, with Pearson r"
   "H h-pick Open mode: the guest's queue row has a stage button, Put guest's queue on stage, which the app presses next"
   "H h-turn the app put the guest's queue on stage and the guest's app started it: its track on the guest's card, and the app's queue panel lists only its own tracks"

@@ -1335,48 +1335,80 @@ run_app_hands_over() {
 run_app_follows_beat() {
   say "--- G: mosh hosts a beat from its queue, the app joins and its stage bars and visuals follow it"
   local log=$OUT/g-app.log beat=$OUT/g-beat.wav; : >"$log"
-  python3 "$HERE/beat.py" make "$beat"; check "G beat fixture" $?
+  python3 "$HERE/beat.py" make "$beat" --hush 40:75; check "G beat fixture" $?
   [ -s "$beat" ] || return
   launch_mosh none /dev/null "$OUT/g-host.fifo" "$OUT/g-host.err" \
     host --name h --mode queue --queue "$beat" --relays disabled --identity "$SECRET/g-host.key" --duration 150
   local host=$LAUNCHED
+  # The sound cues: the app's alien, at roll 0 and its default temperament, says Quiet as the beat
+  # hushes (40 to 75 s). `bo`, a guest with a Lively alien at roll 0, joins once the room shows that
+  # line, so it hears the hush from its start and the app's alien has spent its turn, and says Loud
+  # when the beat comes back. The host has no alien: its stderr prints every bubble with its cue.
+  local bo= quiet_at= loud_at= quiet_id= loud_id= quiet_shot= loud_shot=
   # When the host's queue started the beat, to within the 0.3 s poll: a late guest's line must show
   # how far it has played since.
   wait_for 30 grep -q '^progress h/255 ' "$OUT/g-host.err"; local started; started=$(now)
   wait_for 30 has_file "$SECRET/g.ticket"; check "G mosh host ready (ticket issued)" $?
   [ -s "$SECRET/g.ticket" ] || return
+  local qstart; qstart=$(sed -n 's#^progress h/255 \([0-9]*\):\([0-9]*\) of 3:00 playing$#\1 \2#p' "$OUT/g-host.err" | head -n1 |
+    awk -v s="${started:-0}" '{ printf "%.3f", s - $1 * 60 - $2 }')
   local t js; t=$(<"$SECRET/g.ticket"); js=$(cat "$E2E/lib.js" "$E2E/beat.js")
   printf '%s' "${js//__TICKET__/$t}" >"$SECRET/g-script.js"; t=
   # The app joins late, once the beat has played 6 s, so its line has somewhere to stand.
   sleep_until "$(awk -v s="${started:-0}" 'BEGIN { printf "%.3f", s + 6 }')"
   rec_start g
-  APP_TIMEOUT=170 launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
+  MOSH_E2E_ROLL=0 APP_TIMEOUT=170 launch_app "wav:$OUT/g-app.wav" "$SECRET/g-script.js" "$SECRET/g-app.key" "$OUT/g-app.fifo" "$OUT/g-app.err"
   local app=$LAUNCHED
+  # The id and speaker of the first `quip <cue>` bubble that the host's stderr printed.
+  cue_line() { sed -n "s/^bubble \([0-9]*\) from \"\(.*\)\": quip $1 .*/\1 \2/p" "$OUT/g-host.err" | head -n1; }
+  # Run between the journey's waits, so that nothing it does waits on the page's steps: notes when
+  # the host first prints each sound cue, in seconds of the beat; launches bo after Quiet; and
+  # screenshots the window as soon as the app's page shows each cue's bubble, which stays 7 s.
+  g_tick() {
+    local l
+    if [ -z "$quiet_id" ] && l=$(cue_line quiet) && [ -n "$l" ]; then
+      quiet_id=${l%% *}; quiet_at=$(awk -v n="$(now)" -v q="$qstart" 'BEGIN { printf "%.1f", n - q }')
+      launch_mosh "wav:$OUT/g-bo.wav" "$SECRET/g.ticket" /dev/null "$OUT/g-bo.err" \
+        join - --name bo --identity "$SECRET/g-bo.key" --relays disabled --listen stage --duration 120 \
+        --chatter lively --chatter-roll 0
+      bo=$LAUNCHED
+    fi
+    if [ -z "$loud_id" ] && [ -n "$bo" ] && l=$(cue_line loud) && [ -n "$l" ]; then
+      loud_id=${l%% *}; loud_at=$(awk -v n="$(now)" -v q="$qstart" 'BEGIN { printf "%.1f", n - q }')
+    fi
+    if [ -n "$quiet_id" ] && [ -z "$quiet_shot" ] && has_line "$log" "BUBBLE id=$quiet_id "; then quiet_shot=1; shot g-quiet; fi
+    if [ -n "$loud_id" ] && [ -z "$loud_shot" ] && has_line "$log" "BUBBLE id=$loud_id "; then loud_shot=1; shot g-loud; fi
+  }
+  # Every wait below ticks, so the cues are caught while the page works through its steps.
+  g_wait() { local end=$((SECONDS + $1)); shift; while [ $SECONDS -lt $end ]; do "$@" && return 0; g_tick; sleep 0.3; done; return 1; }
   # The CPU of the app and its helpers, in percent of one core, while the card shows each look and the
   # page reads nothing: the bars first, as the baseline, then the visuals, then reduced motion.
   local -A cpu=()
-  wait_for 120 has_line "$log" "LOOK_START bars " && cpu[bars]=$(python3 "$HERE/cpu.py" "$app" 2)
-  wait_for 90 has_line "$log" CARD && rec_card g-bars "$log" 11 CARD && shot g-room
-  wait_for 60 has_line "$log" LATE_RUN && shot g-late && crop_card g-late "$log" CARD
+  g_wait 120 has_line "$log" "LOOK_START bars " && cpu[bars]=$(python3 "$HERE/cpu.py" "$app" 2)
+  g_wait 90 has_line "$log" CARD && rec_card g-bars "$log" 11 CARD && shot g-room
+  g_wait 60 has_line "$log" LATE_RUN && shot g-late && crop_card g-late "$log" CARD
   # The page presses the look button through the other three styles, 4 s each: a close-up of each.
   # Peaks starts a second before a rest of the beat, so its close-up shows the caps landing.
   local st v name
   for st in mirror peaks wave; do
-    wait_for 90 has_line "$log" "STYLE_START $st" && rec_card "g-$st" "$log" 3.5
+    g_wait 90 has_line "$log" "STYLE_START $st" && rec_card "g-$st" "$log" 3.5
   done
   # Then the visuals, each close-up 5 s: the 2.5 s of quiet and the start of the page's readings.
   local visuals=(haloRibbons ribbons halo moons sparks aurora river)
   for v in "${visuals[@]}"; do
     name=g-$(sed 's/[A-Z]/-\L&/g' <<<"$v")
-    if wait_for 60 has_line "$log" "LOOK_START $v "; then
+    if g_wait 60 has_line "$log" "LOOK_START $v "; then
       rec_card "$name" "$log" 5 "LOOK_START $v "
       cpu[$v]=$(python3 "$HERE/cpu.py" "$app" 2)
     fi
   done
-  wait_for 90 has_line "$log" "REDUCED_START " && cpu[reduced]=$(python3 "$HERE/cpu.py" "$app" 2)
+  g_wait 90 has_line "$log" "REDUCED_START " && cpu[reduced]=$(python3 "$HERE/cpu.py" "$app" 2)
+  # Until the page ends: bo's Loud comes about 80 to 90 s into the beat, inside the steps above.
+  while kill -0 "$app" 2>/dev/null; do g_tick; sleep 0.3; done
   wait "$app"; local rc=$?
+  g_tick
   rec_stop
-  kill "$host" 2>/dev/null; wait "$host" 2>/dev/null
+  kill "$host" ${bo:+"$bo"} 2>/dev/null; wait "$host" ${bo:+"$bo"} 2>/dev/null
   sleep 0.5
   check "G app exit 0" "$rc" "exit $rc"
   grep -q '^E2E MASKED type=password$' "$log"; check "G the ticket field masks the pasted ticket" $?
@@ -1450,6 +1482,19 @@ run_app_follows_beat() {
   [ -n "$c" ] && [ -n "${cpu[river]:-}" ] && awk -v a="$c" -v b="${cpu[river]}" 'BEGIN { exit !(a <= b + 5) }'
   check "G a still picture under reduced motion costs no more than the river flowing" $? "reduced ${c:-no reading}%, the river ${cpu[river]:-no reading}%"
   grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
+  # The sound cues, read from the host's stderr, which prints every bubble with its cue. Times are
+  # seconds of the beat, to within a tick (the page's CPU readings hold the journey up to 2 s).
+  local ql ll qn ln; ql=$(cue_line quiet); ll=$(cue_line loud); qn=${ql#* }; ln=${ll#* }
+  [ -n "$ql" ] && awk -v t="${quiet_at:-0}" 'BEGIN { exit !(t >= 40 && t <= 75) }'
+  check "G an alien says Quiet while the beat is hushed, 40 to 75 s in" $? "quip quiet ${ql:+from $qn }at ${quiet_at:-never} s"
+  [ -n "$ql" ] && [ "$qn" = tester ]; check "G the Quiet came from the app's alien" $? "${qn:-nobody}"
+  [ -n "$ll" ] && awk -v t="${loud_at:-0}" 'BEGIN { exit !(t >= 75) }'
+  check "G an alien says Loud once the beat comes back, after 75 s" $? "quip loud ${ll:+from $ln }at ${loud_at:-never} s"
+  [ -n "$ll" ] && [ "$ln" = bo ]; check "G the Loud came from bo's alien, not the one that said Quiet" $? "${ln:-nobody}"
+  [ -n "$quiet_at" ] && [ -n "$loud_at" ] && awk -v q="$quiet_at" -v l="$loud_at" 'BEGIN { exit !(l - q >= 30) }'
+  check "G the room keeps 30 s between the two lines" $? "Quiet at ${quiet_at:-never} s, Loud at ${loud_at:-never} s"
+  [ -n "$quiet_shot" ]; check "G the app's page showed the Quiet bubble, and g-quiet caught it" $? "bubble ${quiet_id:-none}"
+  [ -n "$loud_shot" ]; check "G the app's page showed the Loud bubble, and g-loud caught it" $? "bubble ${loud_id:-none}"
 }
 
 # Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 400 for each
