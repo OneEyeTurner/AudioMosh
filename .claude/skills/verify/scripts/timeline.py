@@ -191,7 +191,7 @@ def chart(path, names, cues, shown, pops, hushed):
                  f"I: {n_songs} song changes in {span:.0f} s, three aliens that always want to talk, "
                  f"{len(auto)} automatic bubbles shown"))
     text.append(("#444444", 13, 16, 54,
-                 "Every alien draws 0, so it tries to quip at each new song and to answer each quip. "
+                 "Every alien draws 400, so it tries to quip at each new song and to answer each quip. "
                  "The host's floor and each alien's gaps decide what shows."))
     quips, answers = sum(b["kind"] == "quip" for b in auto), sum(b["kind"] == "reply" for b in auto)
     typed = sum(b["kind"] == "words" for b in shown)

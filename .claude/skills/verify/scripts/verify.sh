@@ -1219,9 +1219,9 @@ run_app_follows_beat() {
   grep -q '^E2E LEFT' "$log"; check "G app left cleanly" $?
 }
 
-# Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 0 for each
-# choice, so each one wants to speak at every chance: only the host's floor and each alien's own
-# gaps keep the room quiet. The app queues a 5 s tone 16 times in Queue mode, so the song changes
+# Run I: the app hosts, and two `mosh join` guests bring their aliens. Every alien draws 400 for each
+# choice, so each one wants to quip at every new song and to answer every quip, and keeps quiet on
+# other cues: only the host's floor and each alien's own gaps keep the room quiet. The app queues a 5 s tone 16 times in Queue mode, so the song changes
 # every 5 s. Its script logs each song change and each bubble and reaction the member list shows,
 # with its time. timeline.py checks them against the floor's limits and draws i-timeline.png.
 run_app_chatters() {
