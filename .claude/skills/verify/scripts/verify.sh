@@ -77,11 +77,14 @@ strip() { # strip <ticket file> <log>
   done
 }
 
+# Every object pw-dump shows, as one JSON array. Fails when PipeWire cannot be read (pwdump.py).
+pw_objects() { timeout 10 pw-dump 2>/dev/null | python3 -I "$HERE/pwdump.py"; }
+
 # True when a Discord share with audio is live, or when PipeWire cannot be read (fail closed).
 # Same test as mosh_audio::capture::discord_share_active: a node named discord_capture.
 discord_live() {
   local n
-  n=$(timeout 10 pw-dump 2>/dev/null | python3 -c '
+  n=$(pw_objects | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 print(sum(1 for o in d if o.get("type") == "PipeWire:Interface:Node"
@@ -249,7 +252,7 @@ mpris_plugin() {
 }
 # True when the PipeWire node named $1 is a null sink.
 null_sink() {
-  timeout 10 pw-dump 2>/dev/null | python3 -c '
+  pw_objects | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 sys.exit(0 if any(o.get("type") == "PipeWire:Interface:Node"
@@ -286,7 +289,7 @@ launch_tone() {
 }
 # The PipeWire node of E's tone app, once it plays.
 tone_node() {
-  timeout 10 pw-dump 2>/dev/null | python3 -c '
+  pw_objects | python3 -c '
 import json, sys
 print(next((o["id"] for o in json.load(sys.stdin) if o.get("type") == "PipeWire:Interface:Node"
             and o.get("info", {}).get("props", {}).get("application.name") == "mosh-level-tone"
