@@ -650,7 +650,7 @@ function seatLevel(s, inline) {
   const why = ok ? "" : ` title="${m.name} or the host sets this level"`;
   const by = s.by ? `<span class="tag by">Set by ${M[s.by].name}</span>` : "";
   return `<div class="lvl${inline ? " inline" : ""}"${why}><span class="lvlhead">${icon("group", 13)}Seat level<span class="muted">· ${who}</span></span>
-    <span class="lvlrow"><input type="range" min="0" max="100" value="${s.level}" ${ok ? "" : "disabled"} aria-label="Seat level for ${m.name}'s ${esc(seatInfo(s).label)}" aria-valuetext="${s.level}%, ${who}" oninput="setLevel('${key}', this.valueAsNumber, S.viewer, true)" onchange="setLevel('${key}', this.valueAsNumber)"><span class="pct" data-pct="${key}">${s.level}%</span></span>${by}</div>`;
+    <span class="lvlrow"><input type="range" min="0" max="100" value="${s.level}" ${ok ? "" : "disabled"} data-focus="seat:${key}" aria-label="Seat level for ${m.name}'s ${esc(seatInfo(s).label)}" aria-valuetext="${s.level}%, ${who}" oninput="setLevel('${key}', this.valueAsNumber, S.viewer, true)" onchange="setLevel('${key}', this.valueAsNumber)"><span class="pct" data-pct="${key}">${s.level}%</span></span>${by}</div>`;
 }
 
 function controls(s, compact) {
@@ -714,7 +714,7 @@ function freeStrip() {
 // The card around it holds this listener's own level for the whole mix.
 function myLevel() {
   return `<div class="mylevel" role="group" aria-labelledby="mylevel-name">${icon("phones", 18)}<span class="t"><b id="mylevel-name">Your level</b><span class="muted">Only you, on this device</span></span>
-    <input type="range" min="0" max="200" value="${S.myLevels[S.viewer]}" aria-labelledby="mylevel-name" aria-valuetext="${S.myLevels[S.viewer]}%, only you hear this change" oninput="setStageLevel(this.valueAsNumber, true)" onchange="setStageLevel(this.valueAsNumber)"><span class="pct" data-pct="stage">${S.myLevels[S.viewer]}%</span></div>`;
+    <input type="range" min="0" max="200" value="${S.myLevels[S.viewer]}" data-focus="mylevel" aria-labelledby="mylevel-name" aria-valuetext="${S.myLevels[S.viewer]}%, only you hear this change" oninput="setStageLevel(this.valueAsNumber, true)" onchange="setStageLevel(this.valueAsNumber)"><span class="pct" data-pct="stage">${S.myLevels[S.viewer]}%</span></div>`;
 }
 
 function stageCard() {
@@ -780,6 +780,8 @@ function caption() {
 }
 
 function render() {
+  // Rebuilding the HTML drops focus, so a slider moved by arrow keys gets it back.
+  const focused = document.activeElement?.dataset?.focus;
   const app = document.getElementById("app");
   app.dataset.theme = S.theme;
   app.dataset.motion = S.motion;
@@ -790,6 +792,7 @@ function render() {
     ? `${oldRoom()}${toasts()}`
     : `${header()}<div class="page">${stageCard()}${pasteBar()}${sourceRow()}</div><div class="statusbar theirs" data-owner="#153">Status bar and chat: #153. Its one live region reads the toasts.</div>${toasts()}`;
   document.getElementById("caption").innerHTML = caption();
+  if (focused) document.querySelector(`[data-focus="${focused}"]`)?.focus({ preventScroll: true });
   // A seat is fresh for one render: it grows in, or with reduced motion it keeps an outline for 1.5 s.
   if (S.fresh.size) {
     const keep = new Set(S.fresh);
