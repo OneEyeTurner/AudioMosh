@@ -26,7 +26,7 @@ use super::media::{self, Players, Status};
 use super::mixer::{self, Listing, Mixer};
 use super::{
     Can, ControlError, MediaAction, Muted, PauseResult, Paused, PlayResult, PlayerRef, PressResult,
-    ResumeResult, Support, Target,
+    ResumeResult, Support, Target, Unmuted,
 };
 use crate::capture::{self, AppInfo, AppMatch};
 use crate::playing::osa;
@@ -203,16 +203,20 @@ pub fn check_muted(muted: &mut Muted) -> Result<bool, ControlError> {
     mixer::check(&Taps::default(), muted, std::process::id())
 }
 
-/// Never 0: a mute ends with its tap, so with no tap left nothing is muted.
-pub fn unmute(muted: &Muted) -> Result<usize, ControlError> {
-    Ok(mixer::unmute(&Taps::default(), muted, std::process::id())?.max(1))
+/// Never `Whole(0)`: a mute ends with its tap, so with no tap left nothing is muted.
+pub fn unmute(muted: &Muted) -> Result<Unmuted, ControlError> {
+    let unmuted = mixer::unmute(&Taps::default(), muted, std::process::id())?;
+    Ok(match unmuted {
+        Unmuted::Whole(n) => Unmuted::Whole(n.max(1)),
+        part => part,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     mod live {
         use super::super::super::{
-            MediaAction, PauseResult, PlayResult, PressResult, ResumeResult, Target, can,
+            MediaAction, PauseResult, PlayResult, PressResult, ResumeResult, Target, Unmuted, can,
             check_muted, check_paused, mute, pause, play, press, resume, unmute,
         };
         use super::super::{Scripts, pid_of};
@@ -298,7 +302,7 @@ mod tests {
             let while_muted = level(&mut cap, 4);
             assert!(check_muted(&mut muted).unwrap());
             assert!(taps().iter().any(|t| t.apps == apps && t.muted));
-            assert!(unmute(&muted).unwrap() >= 1);
+            assert!(matches!(unmute(&muted).unwrap(), Unmuted::Whole(n) if n >= 1));
             println!("UNMUTED: the tone should be back");
             println!("440 Hz in the share: unmuted {unmuted:.3}, muted {while_muted:.3}");
             assert!(
@@ -309,7 +313,11 @@ mod tests {
 
             drop(cap);
             assert!(!taps().iter().any(|t| t.apps == apps));
-            assert_eq!(unmute(&muted).unwrap(), 1, "a mute ends with its tap");
+            assert_eq!(
+                unmute(&muted).unwrap(),
+                Unmuted::Whole(1),
+                "a mute ends with its tap"
+            );
         }
 
         /// The first of Spotify and Music that plays.
