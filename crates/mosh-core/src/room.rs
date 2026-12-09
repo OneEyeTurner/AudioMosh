@@ -468,8 +468,8 @@ pub fn join(
             m.addr = addr;
             m.away_until = None;
             m.avatar = avatar;
-            // A member back from away can be picked for an empty stage again.
-            step(s, Event::Joined(idx));
+            // A member back from away can be picked for an empty stage again. It is no new member,
+            // so a Custom row the host left it out of stays as it is.
             repair(s);
             return Ok(idx);
         }
@@ -4473,6 +4473,19 @@ mod tests {
             // The mark never travels.
             let back: RoomState = postcard::from_bytes(&postcard::to_stdvec(&s).unwrap()).unwrap();
             assert!(!back.members[&MemberIdx(1)].legacy_queue);
+        }
+
+        #[test]
+        fn a_member_the_host_left_out_stays_out_when_it_comes_back_from_away() {
+            let mut s = room(3);
+            publish(&mut s, 2, 0);
+            play(&mut s, row(&[(0, 1), (1, 1)]));
+            away(&mut s, MemberIdx(2), 50_000);
+            join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
+            let t = turns(&s);
+            assert_eq!(t.rule.sequence.blocks.len(), 2, "no block ×1 for C");
+            assert!(t.now.iter().all(|p| p.member != Some(MemberIdx(2))));
+            assert_eq!(s.stage, None, "C has no turn");
         }
 
         #[test]
