@@ -45,7 +45,7 @@ One store owns the levels on the page: `levels.svelte.ts`. A reader calls `stage
 
 ## The card
 
-- The visuals draw on two canvases over the card. The back canvas sits under the text and cover, and the front canvas over them, used only inside the cover's box (the Moons' near side).
+- The visuals draw on two canvases over the card. The back canvas sits under the text and cover, and the front canvas over them, used only inside the cover's box (the Moons' near side). The card is open on the room's ground, so the back canvas fades out over its outer 32 px. A glow, the Moons' orbit and the Aurora then soften into the ground instead of ending in a hard line.
 - A visual that rings the cover (Halo, Moons, Sparks, Halo + Ribbons) gives the row 10 px more room above and below. A visual that runs under the title (Ribbons, River, Halo + Ribbons) moves the title up.
 - With no cover, a placeholder disc holds the cover's place while a ring visual shows.
 - Nothing but the Aurora draws below the row's bottom margin, so the song's progress line under the row (#144) stays clear.

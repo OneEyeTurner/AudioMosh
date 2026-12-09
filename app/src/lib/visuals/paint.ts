@@ -268,6 +268,31 @@ export function beatEnv(L: Live, tau: number): number {
   return e < FAINT ? 0 : e;
 }
 
+/** How far in from the card's edges the back canvas fades out, in CSS px. */
+export const EDGE_FADE = 32;
+
+/** Fades the back canvas out toward the card's edges. The card is open on the room's ground, with
+ * no border for a glow to end at. Each strip erases, so a corner fades by both of its strips, as
+ * two masks laid over each other would. */
+export function fadeEdges(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  const f = Math.min(EDGE_FADE, w / 2, h / 2);
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-out";
+  eraseStrip(ctx, 0, 0, f, 0, 0, 0, f, h);
+  eraseStrip(ctx, w, 0, w - f, 0, w - f, 0, f, h);
+  eraseStrip(ctx, 0, 0, 0, f, 0, 0, w, f);
+  eraseStrip(ctx, 0, h, 0, h - f, 0, h - f, w, f);
+  ctx.restore();
+}
+
+function eraseStrip(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, x: number, y: number, sw: number, sh: number) {
+  const g = ctx.createLinearGradient(x0, y0, x1, y1);
+  g.addColorStop(0, "#000");
+  g.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, sw, sh);
+}
+
 /** Keeps what a painter draws from crossing `scene.limit`, where the stage bar begins. Every
  * painter calls it first, except the aurora, which lights the whole card. */
 export function clipAbove(ctx: CanvasRenderingContext2D, scene: Scene) {

@@ -6,7 +6,7 @@
   import type { Visual } from "./visuals.ts";
   import { painterFor } from "./visuals/index.ts";
   import { parseColor, restGray } from "./visuals/color.ts";
-  import { clamp, copyRgb, geometryOf, makeLive, pushBeat, stepLive, stillLive } from "./visuals/paint.ts";
+  import { clamp, copyRgb, fadeEdges, geometryOf, makeLive, pushBeat, stepLive, stillLive } from "./visuals/paint.ts";
   import type { Colors, Live, Painter, Rgb, Scene } from "./visuals/paint.ts";
 
   // `back` lies under the card's text and cover, `front` over them. The frame loop runs only while
@@ -176,6 +176,7 @@
     }
     live.sounding = stage === "playing";
     const moving = painter.draw(bctx, fctx, g, live);
+    fadeEdges(bctx, g.w, g.h);
     setThump(painter.thump ?? 1);
     lastT = now;
     looping = !reduce && (stageLevels.flowing || moving || settling || now < fadeUntil);
