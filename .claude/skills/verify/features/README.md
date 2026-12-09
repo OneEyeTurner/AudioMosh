@@ -19,5 +19,5 @@ Each file says how a user reaches a feature, how the e2e hook drives it, and wha
 | Speech bubbles, quips, answers and reactions | covered in SKILL.md | yes, run I: typed words, a quip on a song change, one answer, the picker by keyboard, the tractor beam, and the floor's limits over 16 song changes (`i-timeline`) |
 | Modes, vote, skip | not mapped yet | partly: run B checks that only the host sets the mode, run A that a vote moves the stage in Elected and a guest's track takes it in Queue, run C that a double Skip skips once |
 | Kick, host leaves, reconnect | not mapped yet | no |
-| Per-stream volume, listen modes solo and mix | not mapped yet | screenshots only: run A shows Solo and Mix; no audio check |
+| Per-stream volume, seat levels and Your level in Multi | not mapped yet | no run checks the sound; the Multi stage card is checked by hand with `scripts/e2e/multi.js` |
 | App capture (`app:<name>`, everything) | covered in SKILL.md | partly: run E shares a `pw-play` tone app through `mosh host --publish app:` and checks that its own volume and mute do not change what a friend hears; everything is not run |

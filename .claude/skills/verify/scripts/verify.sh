@@ -321,7 +321,7 @@ PY
   local peer=$LAUNCHED
   wait_for 60 has_line "$log" READY && shot a-room
   local step
-  for step in SOLO:a-solo SOLO_2COL:a-solo-2col SOLO_2COL_AUDIO:a-solo-2col-audio SOLO_1COL:a-solo-1col SOLO_1COL_AUDIO:a-solo-1col-audio SOLO_1COL_ROOM:a-solo-1col-room SETTINGS_NARROW:a-settings-narrow MIX:a-mix ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
+  for step in OPEN:a-open OPEN_2COL:a-open-2col OPEN_2COL_AUDIO:a-open-2col-audio OPEN_1COL:a-open-1col OPEN_1COL_AUDIO:a-open-1col-audio OPEN_1COL_ROOM:a-open-1col-room SETTINGS_NARROW:a-settings-narrow ELECTED_OTHER:a-elected-other ELECTED_ME:a-elected-me QUEUE_OTHER:a-queue-other; do
     wait_for 30 has_line "$log" "${step%%:*} " || break
     shot "${step#*:}"
   done
@@ -350,14 +350,13 @@ PY
   [ -n "$alien" ] && grep -qF "\"ada\"=$alien" "$OUT/a-join.err"; check "A mosh join sees the app's alien" $? "$alien"
   grep '^E2E STATS' "$log" | grep -q '"tx":[1-9]'; check "A app sent packets" $? "$(grep '^E2E STATS' "$log")"
   # The window's own width only has to draw the 3-column layout; the zoom brings it to 860 and 640.
-  local w; w=$(sed -n 's/^E2E SOLO width=\([0-9]*\).*/\1/p' "$log")
-  [ "${w:-0}" -ge 1000 ] && grep -q '^E2E SOLO_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E SOLO_1COL width=6[2-5][0-9]$' "$log"
-  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E SOLO(_[12]COL)? ' "$log" | tr '\n' ' ')"
-  grep -q '^E2E SOLO_2COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E SOLO_1COL_ROOM seen=true room=open$' "$log"
-  check "A the narrow shots reach Your audio, which marks the share On stage, and In the room, which names the mode" $? "$(grep -E '^E2E SOLO_.COL_' "$log" | tr '\n' ' ')"
-  grep -q '^E2E SOLO width=[0-9]* note=You hear only guest / tone 330 Hz\. Pick Stage to hear the room again\.$' "$log"
-  check "A the stage card says Solo plays only the guest's tone" $? "$(grep '^E2E SOLO ' "$log")"
-  grep -q '^E2E MIX row=true queue=false$' "$log"; check "A Mix puts the guest's volume on its source in In the room, and none on its unpublished queue" $? "$(grep '^E2E MIX' "$log")"
+  local w; w=$(sed -n 's/^E2E OPEN width=\([0-9]*\).*/\1/p' "$log")
+  [ "${w:-0}" -ge 1000 ] && grep -q '^E2E OPEN_2COL width=8[4-7][0-9]$' "$log" && grep -q '^E2E OPEN_1COL width=6[2-5][0-9]$' "$log"
+  check "A the zoom draws the room about 860 and 640 px wide" $? "$(grep -E '^E2E OPEN(_[12]COL)? ' "$log" | tr '\n' ' ')"
+  grep -q '^E2E OPEN_2COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E OPEN_1COL_AUDIO seen=true mine=On stage$' "$log" && grep -q '^E2E OPEN_1COL_ROOM seen=true room=open$' "$log"
+  check "A the narrow shots reach Your audio, which marks the share On stage, and In the room, which names the mode" $? "$(grep -E '^E2E OPEN_.COL_' "$log" | tr '\n' ' ')"
+  grep -q '^E2E OPEN width=[0-9]* owner=ada (you)$' "$log"
+  check "A the stage card shows the app's own tone on stage in Open mode" $? "$(grep '^E2E OPEN ' "$log")"
   grep -q "^E2E QUEUE_CARD row=Queue, 1 track next=Next: a-track stage=false panel=0 note=Queue songs, then take the stage to play them\.$" "$log"
   check "A in Open mode the guest's queued track waits on its card, with no stage button, and not in the app's queue" $? "$(grep '^E2E QUEUE_CARD' "$log")"
   grep -q '^E2E ELECTED_OTHER owner=guest room=elected bar=true mine=none ' "$log" && grep -q '^E2E ELECTED_ME owner=ada (you) ' "$log"
