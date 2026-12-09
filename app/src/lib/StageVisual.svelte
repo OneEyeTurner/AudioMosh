@@ -128,15 +128,37 @@
     scene = { ...g, colors };
   }
 
-  /** Each line of text in the card, from its text nodes, in the card's coordinates. */
+  /** Each line of text the card shows, from its text nodes, in the card's coordinates: none under
+   * an element at opacity 0 or not visible (a tip, the scrub bubble), and each cut to its element's
+   * box, so a screen reader's 1 px line (`.sr-only`) or text cut off with an ellipsis clears no
+   * more than shows. */
   function textBoxes(card: HTMLElement, ox: number, oy: number): Box[] {
     const boxes: Box[] = [];
+    const shows = new Map<Element, boolean>();
+    const shown = (e: Element | null): boolean => {
+      if (!e || e === card) return true;
+      let s = shows.get(e);
+      if (s === undefined) {
+        const style = getComputedStyle(e);
+        s = style.opacity !== "0" && style.visibility === "visible" && shown(e.parentElement);
+        shows.set(e, s);
+      }
+      return s;
+    };
     const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      if (!n.nodeValue?.trim()) continue;
+      const el = n.parentElement;
+      if (!n.nodeValue?.trim() || !el || !shown(el)) continue;
+      const cut = el.getBoundingClientRect();
       range.selectNodeContents(n);
-      for (const q of range.getClientRects()) if (q.width > 0 && q.height > 0) boxes.push({ x: q.left - ox, y: q.top - oy, w: q.width, h: q.height });
+      for (const q of range.getClientRects()) {
+        const x = Math.max(q.left, cut.left);
+        const y = Math.max(q.top, cut.top);
+        const w = Math.min(q.right, cut.right) - x;
+        const h = Math.min(q.bottom, cut.bottom) - y;
+        if (w >= 2 && h >= 2) boxes.push({ x: x - ox, y: y - oy, w, h });
+      }
     }
     return boxes;
   }
@@ -223,12 +245,12 @@
       wake();
     });
     resized.observe(back!.parentElement!);
-    // The card's text moves the mask: a new title, the time left, a status.
+    // The card's text moves the mask: a new title, the time left, a status, a tip that opens.
     const retexted = new MutationObserver(() => {
       measureStale = true;
       wake();
     });
-    retexted.observe(back!.parentElement!, { subtree: true, childList: true, characterData: true });
+    retexted.observe(back!.parentElement!, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden"] });
     const release = stageLevels.read();
     return () => {
       release();

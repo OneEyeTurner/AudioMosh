@@ -273,7 +273,7 @@ export const EDGE_FADE = 32;
 /** How far around each line of text the back canvas is clear, and how far past that it fades back
  * in, in CSS px. */
 export const TEXT_CLEAR = 3;
-export const TEXT_FADE = 10;
+export const TEXT_FADE = 16;
 
 /** Paints, on a clear canvas the size of the back canvas, what to erase from it after each frame
  * (`destination-out`): an alpha of 1 erases all. The card is open on the room's ground, with no
@@ -307,22 +307,25 @@ export function paintMask(ctx: CanvasRenderingContext2D, w: number, h: number, t
   }
 }
 
+/** A fade from opaque to clear that eases at both ends (a smoothstep), so it shows no line where it
+ * starts or ends. */
+const EASED = [0, 0.25, 0.5, 0.75, 1].map((t) => [t, `rgba(0, 0, 0, ${(1 - smoothstep(0, 1, t)).toFixed(3)})`] as const);
+
+function fade(g: CanvasGradient) {
+  for (const [t, c] of EASED) g.addColorStop(t, c);
+  return g;
+}
+
 /** A rectangle that goes from opaque at (x0, y0) to clear at (x1, y1). */
 function ramp(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, x: number, y: number, rw: number, rh: number) {
-  const g = ctx.createLinearGradient(x0, y0, x1, y1);
-  g.addColorStop(0, "#000");
-  g.addColorStop(1, "rgba(0, 0, 0, 0)");
-  ctx.fillStyle = g;
+  ctx.fillStyle = fade(ctx.createLinearGradient(x0, y0, x1, y1));
   ctx.fillRect(x, y, rw, rh);
 }
 
 /** The quarter circle off a box's corner at (x, y), toward (x + dx, y + dy), fading as the edges do. */
 function corner(ctx: CanvasRenderingContext2D, x: number, y: number, dx: number, dy: number) {
   const r = Math.abs(dx);
-  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-  g.addColorStop(0, "#000");
-  g.addColorStop(1, "rgba(0, 0, 0, 0)");
-  ctx.fillStyle = g;
+  ctx.fillStyle = fade(ctx.createRadialGradient(x, y, 0, x, y, r));
   ctx.fillRect(Math.min(x, x + dx), Math.min(y, y + dy), r, Math.abs(dy));
 }
 

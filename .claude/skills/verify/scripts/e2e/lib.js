@@ -63,7 +63,7 @@ function ink() {
 // stage bar's progress line starts there), and `outside` those of the front canvas that are not
 // inside the cover's box. `edge` is the most opaque pixel of the back canvas's outermost ring: the
 // card is open on the room's ground, so the back fades out before it meets the card's edge. `text`
-// is the most opaque pixel of the back canvas under any line of the card's text, found from its
+// is the most opaque pixel of the back canvas under any line of text the card shows, found from its
 // text nodes: the theme gives text its contrast on the bare ground. The device pixels are read at
 // full size.
 function spill() {
@@ -98,15 +98,20 @@ function spill() {
     for (let y = 0; y < h; y++) most = Math.max(most, d[y * w * 4 + 3], d[(y * w + w - 1) * 4 + 3]);
     return most;
   };
+  // Text a person sees: not under an element at opacity 0 or not visible, and cut to its element's
+  // box, at least 2 px each way (a screen reader's 1 px line shows nothing).
+  const shown = (e) => !e || e === card || (getComputedStyle(e).opacity !== "0" && getComputedStyle(e).visibility === "visible" && shown(e.parentElement));
   const text = () => {
     const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT), range = document.createRange();
     let most = 0;
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      if (!n.nodeValue.trim()) continue;
+      if (!n.nodeValue.trim() || !n.parentElement || !shown(n.parentElement)) continue;
+      const cut = n.parentElement.getBoundingClientRect();
       range.selectNodeContents(n);
       for (const r of range.getClientRects()) {
-        const x0 = Math.max(0, Math.floor((r.left - left) * dpr)), x1 = Math.min(w, Math.ceil((r.right - left) * dpr));
-        const y0 = Math.max(0, Math.floor((r.top - top) * dpr)), y1 = Math.min(h, Math.ceil((r.bottom - top) * dpr));
+        const x0 = Math.max(0, Math.floor((Math.max(r.left, cut.left) - left) * dpr)), x1 = Math.min(w, Math.ceil((Math.min(r.right, cut.right) - left) * dpr));
+        const y0 = Math.max(0, Math.floor((Math.max(r.top, cut.top) - top) * dpr)), y1 = Math.min(h, Math.ceil((Math.min(r.bottom, cut.bottom) - top) * dpr));
+        if (Math.min(r.right, cut.right) - Math.max(r.left, cut.left) < 2 || Math.min(r.bottom, cut.bottom) - Math.max(r.top, cut.top) < 2) continue;
         for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) most = Math.max(most, d[(y * w + x) * 4 + 3]);
       }
     }
