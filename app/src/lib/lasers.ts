@@ -7,7 +7,7 @@ import type { Laser, NowPlayingView, RoomView } from "./api";
 import { LABELS, type MediaKey } from "./presses.ts";
 import { chipSub } from "./turns.ts";
 import { MODE_LABEL } from "./modes.ts";
-import { QUEUE_SOURCE, findMember, fmtElapsed } from "./util.ts";
+import { QUEUE_SOURCE, findMember, fmtElapsed, keyOf } from "./util.ts";
 
 // ---- Looks ----------------------------------------------------------------------------------
 
@@ -367,7 +367,7 @@ export function parseShot(raw: unknown): { from: number; aim: Aim } | null {
 // ---- Menus ----------------------------------------------------------------------------------
 
 /** The menus that cover the room, as `set_menu` and `room://busy` name them. */
-export const MENUS = ["other", "settings", "library", "share", "invite", "sequencer", "temperament"] as const;
+export const MENUS = ["other", "settings", "library", "share", "invite", "sequencer", "temperament", "favorites"] as const;
 export type MenuName = (typeof MENUS)[number];
 export const MENU_LABEL: Record<MenuName, string> = {
   other: "In a menu",
@@ -377,6 +377,7 @@ export const MENU_LABEL: Record<MenuName, string> = {
   invite: "Invite links",
   sequencer: "Sequencer",
   temperament: "Temperament",
+  favorites: "Favorites",
 };
 /** A member at work in a menu. */
 export interface Busy { member: number; menu: MenuName }
@@ -397,11 +398,12 @@ export function parseBusy(raw: unknown): Busy[] {
 
 /** The menu that covers the room here, or null. Only one modal is open at a time; Settings opens
  * over the rest. */
-export function openMenu(open: { temperament: boolean; settings: boolean; library: boolean; share: boolean; invite: boolean; sequencer: boolean }): MenuName | null {
+export function openMenu(open: { temperament: boolean; settings: boolean; library: boolean; favorites: boolean; share: boolean; invite: boolean; sequencer: boolean }): MenuName | null {
   // The Temperament sheet can open over Settings, so it comes first.
   if (open.temperament) return "temperament";
   if (open.settings) return "settings";
   if (open.library) return "library";
+  if (open.favorites) return "favorites";
   if (open.share) return "share";
   if (open.invite) return "invite";
   if (open.sequencer) return "sequencer";
@@ -409,10 +411,11 @@ export function openMenu(open: { temperament: boolean; settings: boolean; librar
 }
 
 /** Where a friend's alien goes to work, as selectors, nearest first: the control that opens the
- * menu, else, for a menu this window has no control for (Invite links on a guest's window), the
- * member's own card. */
+ * menu, or the way to it (Favorites opens from Settings, so the settings button names both), else,
+ * for a menu this window has no control for (Invite links on a guest's window), the member's own
+ * card. */
 export function menuSpots(menu: MenuName, member: number): string[] {
-  return [`[data-opens="${menu}"]`, `[data-aim="${AIM.member(member)}"]`];
+  return [`[data-opens~="${menu}"]`, `[data-aim="${AIM.member(member)}"]`];
 }
 
 /** The sideways offset of the `i`th place an alien tries beside a control: 0, then right and left in turn. */
@@ -455,6 +458,13 @@ export interface Witness {
   titles: ReadonlyMap<number, string>;
   /** Members who joined a moment ago: a shot at one of them is the host letting them in. */
   newcomers: ReadonlySet<number>;
+  /** Seats taken a moment ago, by `keyOf`: a shot at one of them is its member taking it. */
+  newSeats: ReadonlySet<string>;
+  /** The song that left the stage a moment ago, which a skip names. */
+  skipped: string | null;
+  /** The newest queue row this window already told of for the shooter: a row's line counts the
+   * shooter's rows after it, since rows dropped in together settle into one shot at the last. */
+  toldRow: number;
   /** The spotlight toast shows: the room already says the stage is free. */
   spotlight: boolean;
   /** The heard length of the song a seek moved, `seekedPlay`'s. */
@@ -479,7 +489,7 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
       if (view.mode.kind === "multi") return `${who} changed who is on stage`;
       return view.nowPlaying ? `${who} put ${view.nowPlaying.title} on stage` : `${who} cleared the stage`;
     case "skip":
-      return `${who} skipped a song`;
+      return `${who} skipped ${w.skipped ?? "a song"}`;
     case "seek":
       return w.stageMs ? `${who} moved the song to ${fmtElapsed((a.permille / 1000) * w.stageMs)}` : `${who} moved the song along`;
     case "repeat": {
@@ -491,9 +501,12 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
     }
     case "effects":
       return entry(a.id) ? `${who} changed the effects on ${title(a.id)}` : null;
-    case "queue-row":
+    case "queue-row": {
       // The member's engine removes a track it cannot play, so a removal names no one.
-      return entry(a.id) ? `${who} queued ${title(a.id)}` : `${title(a.id)} left the queue`;
+      if (!entry(a.id)) return `${title(a.id)} left the queue`;
+      const n = view.queue.filter((e) => e.owner === from && e.id > w.toldRow && e.id <= a.id).length;
+      return n > 1 ? `${who} queued ${n} songs` : `${who} queued ${title(a.id)}`;
+    }
     case "source": {
       if (a.member === from) {
         const s = findMember(view, from)?.sources.find((x) => x.id === a.source);
@@ -509,7 +522,8 @@ export function shotLine(from: number, a: Aim, view: RoomView, w: Witness): stri
     }
     case "seat": {
       const seat = view.seats.find((s) => s.key.member === a.member && s.key.source === a.source);
-      if (!seat) return null;
+      if (!seat) return a.member === from ? `${who} left the stage` : `${who} took ${name(a.member)} off the stage`;
+      if (w.newSeats.has(keyOf(a.member, a.source))) return `${who} put ${seat.title} on stage`;
       return `${who} set ${a.member === from ? "their" : `${name(a.member)}'s`} seat to ${seat.level}%`;
     }
     case "member": {

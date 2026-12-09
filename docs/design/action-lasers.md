@@ -79,7 +79,7 @@ impl Target {
 }
 ```
 
-The seats of Multi (#151) and the turns of the Sequencer (#154) are not on main. Each adds its target as a new kind at the end when it lands. The app parses the `Aim` at the boundary. A shot with an unknown kind or an arg out of range is ignored, so a newer host can add targets an older app skips. In the app each target maps to one `data-aim` attribute, such as `data-aim="queue-row:42"`. The id names the thing, never a position on one screen, so every screen aims at its own copy of it.
+The seats of Multi (#151) and the turns of the Sequencer (#154) came later, each as a new kind at the end. The app parses the `Aim` at the boundary. A shot with an unknown kind or an arg out of range is ignored, so a newer host can add targets an older app skips. In the app each target maps to one `data-aim` attribute, such as `data-aim="queue-row:42"`. The id names the thing, never a position on one screen, so every screen aims at its own copy of it.
 
 ### When the target is hidden
 
@@ -88,7 +88,7 @@ The rule is the nearest visible container. The shot's job is to say who changed 
 1. The element itself, when any part of it is in view.
 2. A row scrolled out of its list lands on the list's edge on the side where the row is.
 3. A row this layout does not show lands on its owner's card. Open mode shows only your own queue, so another member's new song lands on their card.
-4. A removed row or a kicked member keeps its last box for 2 s, so the shot lands where it was.
+4. A removed row, a kicked member or a left seat keeps its last box for 2 s, so the shot lands where it was.
 5. A card below the window sends the beam to the window's edge, with no scorch.
 
 ## Where shots come from
@@ -133,7 +133,7 @@ Measured in the first-round prototype:
 
 ## Menu presence
 
-Six menus cover the room, and each counts: Settings, Library, the Share sheet, Invite links, the Sequencer (#154) and Temperament (#160). The first four are on main. While one is open, friends see the member's alien fly to the control that opens that menu on their own screen, such as the settings button or the Library button, hover beside it and interface with it: a cyan scan cone, a sweeping line, circuit traces and blinking nodes. Its tag names the menu, such as "gus · Library". When the menu closes, the alien flies home. On the member's own screen, their alien sits on top of the open menu and scans it.
+Seven menus cover the room, and each counts: Settings, Library, the Share sheet, Invite links, the Sequencer (#154), Temperament (#160) and Favorites (#169), which friends see at the settings button it opens from. While one is open, friends see the member's alien fly to the control that opens that menu on their own screen, such as the settings button or the Library button, hover beside it and interface with it: a cyan scan cone, a sweeping line, circuit traces and blinking nodes. Its tag names the menu, such as "gus · Library". When the menu closes, the alien flies home. On the member's own screen, their alien sits on top of the open menu and scans it.
 
 - Peers see which menu, as one byte, and nothing inside it.
 - A new setting, "Show the room when I'm in a menu", on by default, turns it off. The app then sends no menu at all.
@@ -173,7 +173,7 @@ The first round planned to ride `/21`. No release has shipped `/21`, but main pu
 
 - **Color.** A white core in a violet glow: core `#faf5ff`, glow `#c084fc`, edge `#a855f7`; `#ffffff`, `#9333ea` and `#7e22ce` in the light theme. Never red, amber or green, which mean status. A dark casing under the core keeps the beam visible over violet controls, such as the volume slider in the default accent.
 - **Scorch.** Soot that cools from hot violet to grey and fades in 1.6 s. 12 at most; the oldest goes first.
-- **Layer.** One fixed SVG over the room with `pointer-events: none`. Nothing in the layout moves.
+- **Layer.** One fixed SVG over the room, its header and the header's popovers, such as Everyone here, with `pointer-events: none`. Toasts and the Say box's hints stay on top. Nothing in the layout moves.
 - **Busy rooms.** 6 beams on screen at most; a seventh ends the oldest.
 - **Still.** The alien stays where it is. The shot traces across the screen from the alien to the target with a cubic ease-out and no overshoot, 220 to 420 ms by distance. The traced path stays until impact, then fades over 220 ms.
 - **Your own laser.** You see it. It comes back from the host like everyone's, so it confirms the room took your change.

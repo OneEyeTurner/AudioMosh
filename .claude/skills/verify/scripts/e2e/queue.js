@@ -398,6 +398,80 @@
     await wait("library-empty");
     await report("LIB_REMOVED left=" + (await invoke("library_list")).entries.length + " summary=" + q("library-summary").textContent.trim());
     await click("library-close");
+    {
+      // Last, two more laser targets. The host picks Multi, and bo, a `mosh join` that verify.sh starts
+      // after SEAT_ARM, shares 330 Hz, which takes the first seat on its own. verify.sh types
+      // leave-stage after SEAT_LEAVE_NOW and join-stage after SEAT_JOIN_NOW on bo's stdin: each shoots
+      // bo's laser at bo's seat, the first where the seat was. Then the host hands bo the room, and its
+      // own laser hits bo in Everyone here. Each check reads where the newest scorch landed. Between
+      // them, Favorites, which opens from Settings, is a menu with presence too: bo hears ada at work
+      // in it, ada's alien sits on it, and the settings button is where friends see that alien.
+      await clickIn("mode-chip", "mode-multi");
+      await report("SEAT_ARM");
+      const tiles = () => [...document.querySelectorAll("[data-seat]")];
+      const marks = () => [...(q("lasers")?.querySelectorAll(".mark") ?? [])];
+      const scorch = async (before) => {
+        for (let i = 0; i < 100; i++) {
+          const m = marks().find((x) => !before.includes(x));
+          const at = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(m?.getAttribute("transform") ?? "");
+          if (at) return { x: Number(at[1]), y: Number(at[2]) };
+          await sleep(50);
+        }
+        return null;
+      };
+      const inside = (p, r) => !!p && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+      const heard = async (words) => {
+        for (let i = 0; i < 100 && !q("laser-said")?.textContent.includes(words); i++) await sleep(50);
+        return JSON.stringify(q("laser-said")?.textContent.trim() ?? "");
+      };
+      const shotShown = async () => { for (let i = 0; i < 60 && !q("lasers")?.querySelector(".shot"); i++) await sleep(50); return !!q("lasers")?.querySelector(".shot"); };
+      for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
+      const boIdx = (await invoke("current_room")).room.members.find((m) => m.name === "bo")?.idx;
+      const seatAim = tiles()[0]?.dataset.aim;
+      await sleep(4000); // the share's own shot and its line go first
+      let box = tiles()[0].getBoundingClientRect();
+      let before = marks();
+      await report("SEAT_LEAVE_NOW aim=" + seatAim);
+      const leftAt = await scorch(before);
+      await report("SEAT_LEFT seats=" + tiles().length + " landed=" + inside(leftAt, box) + " said=" + (await heard("left the stage")));
+      await sleep(4000);
+      before = marks();
+      await report("SEAT_JOIN_NOW");
+      for (let i = 0; i < 100 && tiles().length < 1; i++) await sleep(50);
+      const shown = await shotShown();
+      await report("SEAT_SHOWN shot=" + shown);
+      box = tiles()[0].getBoundingClientRect();
+      const takenAt = await scorch(before);
+      await report("SEAT_TAKEN aim=" + tiles()[0]?.dataset.aim + " landed=" + inside(takenAt, box) + " said=" + (await heard("on stage")));
+      await sleep(3000);
+      await click("settings-button");
+      await click("settings-tab-library");
+      await click("favorites-open");
+      await wait("favorites");
+      await sleep(1500);
+      await report("FAVORITES mine=" + !!q("favorites")?.querySelector('[data-testid="my-menu-alien"]') +
+        " spot=" + (document.querySelector('[data-opens~="favorites"]')?.dataset.testid ?? "none"));
+      await sleep(2500);
+      await click("favorites-close");
+      await sleep(1000);
+      await openIn("crew-button", "member-" + boIdx);
+      await click("host-menu-" + boIdx);
+      await click("make-host-" + boIdx);
+      await wait("transfer-go-" + boIdx);
+      before = marks();
+      await report("HOST_ARM");
+      await sleep(800);
+      await click("transfer-go-" + boIdx);
+      await report("HOST_SHOWN shot=" + (await shotShown()));
+      const hostAt = await scorch(before);
+      let host = null;
+      for (let i = 0; i < 100 && host !== boIdx; i++) { host = (await invoke("current_room")).room.host; await sleep(100); }
+      // Read where bo's row is after the move: ada's header loses its invite controls, so Everyone
+      // here moves along the bar, and the soot is where the row now shows.
+      box = q("member-" + boIdx).getBoundingClientRect();
+      await report("HANDED host=" + (host === boIdx ? "bo" : host) + " landed=" + inside(hostAt, box) + " at=" + (hostAt ? Math.round(hostAt.x) + "," + Math.round(hostAt.y) : "none"));
+      await sleep(2500);
+    }
     await report("EXIT 0");
   } catch (e) { await report("FAIL " + e.message); await report("EXIT 1"); }
 })();

@@ -37,11 +37,11 @@
 
   // ---- Where the target is ----
 
-  /** Boxes of the rows, cards and sources a state change may take away, as they were just before
-   * it, and the ones it took, for `GHOST_MS`: a shot at a removed row lands where it was. */
+  /** Boxes of the rows, cards, sources and seats a state change may take away, as they were just
+   * before it, and the ones it took, for `GHOST_MS`: a shot at a removed row lands where it was. */
   let before = new Map<string, Box>();
   const ghosts = new Map<string, { box: Box; at: number }>();
-  const GHOSTLY = '[data-aim^="queue-row:"], [data-aim^="member:"], [data-aim^="source:"]';
+  const GHOSTLY = '[data-aim^="queue-row:"], [data-aim^="member:"], [data-aim^="source:"], [data-aim^="seat:"]';
   // This component comes first in the room, so this runs before the room redraws for the new state.
   $effect.pre(() => {
     void store.view;
@@ -142,10 +142,17 @@
 
   // ---- Screen readers ----
 
-  /** Names and titles as last seen, and who joined a moment ago, to word a change after it. */
+  /** Names and titles as last seen, who joined or took a seat a moment ago, the song that left the
+   * stage last, and the newest row each member's line told of, to word a change after it. */
   const names = new Map<number, string>();
   const titles = new Map<number, string>();
   const joined = new Map<number, number>();
+  let seats = new Set<string>();
+  const seated = new Map<string, number>();
+  let playing = new Map<number, string>();
+  let offStage: { title: string; at: number } | null = null;
+  const toldRows = new Map<number, number>();
+  let firstRow = -1;
   let seenRoom = false;
   $effect(() => {
     const v = store.view;
@@ -156,6 +163,14 @@
       names.set(m.idx, m.name);
     }
     for (const q of v.queue) titles.set(q.id, q.title);
+    const shown = new Set(v.seats.map((s) => keyOf(s.key.member, s.key.source)));
+    for (const k of shown) if (seenRoom && !seats.has(k)) seated.set(k, t);
+    seats = shown;
+    const plays = new Map<number, string>();
+    for (const p of [v.nowPlaying, ...v.seats]) if (p?.entry != null) plays.set(p.entry, p.title);
+    for (const [id, title] of playing) if (!plays.has(id)) offStage = { title, at: t };
+    playing = plays;
+    if (!seenRoom) firstRow = Math.max(-1, ...v.queue.map((q) => q.id));
     seenRoom = true;
   });
 
@@ -171,9 +186,14 @@
       names,
       titles,
       newcomers: new Set([...joined].filter(([, at]) => t - at < 5000).map(([m]) => m)),
+      newSeats: new Set([...seated].filter(([, at]) => t - at < 5000).map(([k]) => k)),
+      skipped: offStage && t - offStage.at < 5000 ? offStage.title : null,
+      toldRow: toldRows.get(w.from) ?? firstRow,
       spotlight: store.toasts.some((x) => x.kind === "spotlight"),
       stageMs: prog?.lengthMs ?? (np?.durationMs ? playMs(np.durationMs, np.effects) : null),
     });
+    const a = w.aim;
+    if (a.kind === "queue-row" && v.queue.some((e) => e.id === a.id)) toldRows.set(w.from, a.id);
     if (!line) return;
     herald = hear(herald, line);
     arm();
@@ -215,7 +235,9 @@
 <p class="sr-only" aria-live="polite" data-testid="laser-said">{said}</p>
 
 <style>
-  .lasers { position: fixed; inset: 0; z-index: 32; pointer-events: none; overflow: hidden; }
+  /* Over the header and its popovers, where Make host now and the mode switch are, and under
+   * toasts and the Say box's hints. */
+  .lasers { position: fixed; inset: 0; z-index: 45; pointer-events: none; overflow: hidden; }
   .sky { position: absolute; inset: 0; overflow: visible; }
   /* Reduced motion: a dashed outline round the target, with who changed it. */
   .outline {

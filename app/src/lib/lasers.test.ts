@@ -165,14 +165,19 @@ test("the live region reads one line every 3 s at most, newest first, and counts
   assert.equal(speak(out.herald, 1e9), null, "nothing waiting");
 });
 
-const witness = (over = {}) => ({ names: new Map([[5, "pip"]]), titles: new Map([[99, "Slow Orbit"]]), newcomers: new Set(), spotlight: false, stageMs: 200000, ...over });
+const witness = (over = {}) => ({ names: new Map([[5, "pip"]]), titles: new Map([[99, "Slow Orbit"]]), newcomers: new Set(), newSeats: new Set(), skipped: null, toldRow: -1, spotlight: false, stageMs: 200000, ...over });
 
 test("a screen reader hears who changed what, but not your own changes", () => {
   const v = room();
   assert.equal(shotLine(0, { kind: "skip" }, v, witness()), null, "you know what you did");
-  assert.equal(shotLine(1, { kind: "skip" }, v, witness()), "bo skipped a song");
+  assert.equal(shotLine(1, { kind: "skip" }, v, witness()), "bo skipped a song", "a song this window never saw leave");
+  assert.equal(shotLine(1, { kind: "skip" }, v, witness({ skipped: "Neon Gravy" })), "bo skipped Neon Gravy");
   assert.equal(shotLine(1, { kind: "mode" }, v, witness()), "bo set the room to Queue mode");
   assert.equal(shotLine(2, { kind: "queue-row", id: 8 }, v, witness()), "cy queued Crater Funk");
+  const batch = room({ queue: [7, 9, 10, 11, 12].map((id) => ({ id, owner: id === 7 ? 1 : 3, title: "song " + id, repeat: { kind: "off" } })), members: [...room().members, { idx: 3, name: "dee", sources: [], vote: null }] });
+  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness()), "dee queued 4 songs", "rows dropped in together, one shot at the last");
+  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness({ toldRow: 10 })), "dee queued 2 songs", "rows told of before do not count again");
+  assert.equal(shotLine(3, { kind: "queue-row", id: 12 }, batch, witness({ toldRow: 11 })), "dee queued song 12");
   assert.equal(shotLine(2, { kind: "queue-row", id: 99 }, v, witness()), "Slow Orbit left the queue");
   assert.equal(shotLine(2, { kind: "repeat", id: 8 }, v, witness()), "cy set Crater Funk to play 3 times");
   assert.equal(shotLine(2, { kind: "seek", permille: 500 }, v, witness()), "cy moved the song to 1:40");
@@ -194,12 +199,14 @@ test("a screen reader hears round robin by its sequence, and a pass", () => {
   assert.equal(shotLine(1, { kind: "turns", pass: true }, rr, witness()), "bo passed the turn");
 });
 
-test("in Multi a screen reader hears whose seat level changed, and a stage change names no song", () => {
+test("in Multi a screen reader hears who took, left or set a seat, and a stage change names no song", () => {
   const seat = { key: { member: 1, source: 0 }, title: "Spotify", level: 25 };
   const multi = room({ mode: { kind: "multi" }, nowPlaying: seat, seats: [seat] });
   assert.equal(shotLine(0, { kind: "seat", member: 1, source: 0 }, room({ me: 2, mode: { kind: "multi" }, seats: [seat] }), witness()), "ada set bo's seat to 25%");
   assert.equal(shotLine(1, { kind: "seat", member: 1, source: 0 }, multi, witness()), "bo set their seat to 25%");
-  assert.equal(shotLine(1, { kind: "seat", member: 2, source: 0 }, multi, witness()), null, "a seat gone since");
+  assert.equal(shotLine(1, { kind: "seat", member: 1, source: 0 }, multi, witness({ newSeats: new Set(["1:0"]) })), "bo put Spotify on stage", "a seat taken a moment ago");
+  assert.equal(shotLine(2, { kind: "seat", member: 2, source: 0 }, multi, witness()), "cy left the stage", "a seat gone since");
+  assert.equal(shotLine(0, { kind: "seat", member: 2, source: 0 }, room({ me: 1, mode: { kind: "multi" }, seats: [seat] }), witness()), "ada took cy off the stage");
   assert.equal(shotLine(2, { kind: "stage" }, multi, witness()), "cy changed who is on stage");
   assert.equal(shotLine(2, { kind: "stage" }, room({ nowPlaying: seat }), witness()), "cy put Spotify on stage");
 });
@@ -246,10 +253,11 @@ test("busy events parse at the boundary", () => {
 });
 
 test("the open menu is the one on top, spots spread side by side, and one tag names them all", () => {
-  const none = { temperament: false, settings: false, library: false, share: false, invite: false, sequencer: false };
+  const none = { temperament: false, settings: false, library: false, favorites: false, share: false, invite: false, sequencer: false };
   assert.equal(openMenu(none), null);
   assert.equal(openMenu({ ...none, share: true }), "share");
   assert.equal(openMenu({ ...none, sequencer: true }), "sequencer");
+  assert.equal(openMenu({ ...none, favorites: true }), "favorites");
   assert.equal(openMenu({ ...none, invite: true, settings: true }), "settings");
   assert.equal(openMenu({ ...none, temperament: true }), "temperament");
   assert.equal(openMenu({ ...none, settings: true, temperament: true }), "temperament", "the sheet over Settings");
