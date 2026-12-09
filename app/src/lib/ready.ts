@@ -59,7 +59,8 @@ function rotation(v: ReadyView): Key[] {
 
 /** The row that takes the stage next, if any. Round robin: the turn after the stage's member,
  * wrapping, as `rr_next` picks it. Queue mode: the owner of the second entry, whose queue plays
- * once the head ends. Nothing when that is the row already on stage. */
+ * once the head ends, as `queue_stage` follows the queue's head. Nothing when that is the row
+ * already on stage. */
 function nextKey(v: ReadyView): Key | null {
   let next: Key | null = null;
   if (v.mode.kind === "roundRobin" && v.stage) {

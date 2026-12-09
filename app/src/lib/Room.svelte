@@ -4,6 +4,7 @@
   import Members from "./Members.svelte";
   import StageCard from "./StageCard.svelte";
   import QueuePanel from "./QueuePanel.svelte";
+  import ReadyList from "./ReadyList.svelte";
   import DropTarget from "./DropTarget.svelte";
   import YourAudio from "./YourAudio.svelte";
   import StatusBar from "./StatusBar.svelte";
@@ -43,14 +44,19 @@
   {/if}
   <div class="body">
     <div class="page">
-      <aside class="members" aria-label="Members"><Members /></aside>
       <main class="main">
         <StageCard />
         <QueuePanel />
+        <ReadyList />
       </main>
-      <aside class="audio" aria-label="Your audio"><YourAudio /></aside>
+      <div class="under">
+        <aside class="members" aria-label="Members"><Members /></aside>
+        <aside class="audio" aria-label="Your audio"><YourAudio /></aside>
+      </div>
     </div>
   </div>
+  <!-- What the aliens say, read out politely and a little at a time (see `bubbles.ts`). -->
+  <p class="sr-only" aria-live="polite" data-testid="bubble-said">{store.bubbleSaid}</p>
   <StatusBar />
   {#if store.dragging}<DropTarget />{/if}
   {#if store.invitePanel}<InvitePanel onclose={() => (store.invitePanel = false)} />{/if}
@@ -65,20 +71,11 @@
   .banner :global(svg) { flex: none; }
   .close { flex: none; margin: -6px 0 -6px auto; color: inherit; }
   .body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
-  .page {
-    max-width: 1600px; margin: 0 auto; gap: 16px;
-    display: grid; align-items: start;
-    grid-template-columns: minmax(230px, 280px) minmax(0, 1fr) minmax(250px, 310px);
-    grid-template-areas: "members main audio";
-  }
-  .members { grid-area: members; }
-  .main { grid-area: main; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .audio { grid-area: audio; }
-  @media (max-width: 999px) {
-    .page { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); grid-template-areas: "members main" "members audio"; }
-  }
+  .page { max-width: 1600px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .under { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   @media (max-width: 719px) {
     .body { padding: 12px; }
-    .page { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "audio" "members"; }
+    .under { grid-template-columns: minmax(0, 1fr); }
   }
 </style>

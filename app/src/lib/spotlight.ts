@@ -79,14 +79,3 @@ export function panelNote(v: SpotView): string | null {
   if (v.mode.kind === "elected") return mine ? "Your tracks play when your queue wins the vote." : "Queue songs, and they play when your queue wins the vote.";
   return mine ? "This mode plays no queue. Your tracks wait for Queue or Open mode." : "Queue mode plays friends' songs in turn. Add files now and they wait for it.";
 }
-
-export interface QueueRow { label: string; next: string }
-
-export function queueRow(v: SpotView, member: number): QueueRow | null {
-  const published = v.members.find((m) => m.idx === member)?.sources.some((s) => s.id === QUEUE_SOURCE);
-  if (!personal(v) || published) return null;
-  const tracks = v.queue.filter((q) => q.owner === member);
-  if (!tracks.length) return null;
-  const n = tracks.length === 1 ? "1 track" : `${tracks.length} tracks`;
-  return { label: member === v.me ? `Your queue, ${n}` : `Queue, ${n}`, next: tracks[0].title };
-}

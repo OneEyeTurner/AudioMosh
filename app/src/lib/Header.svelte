@@ -53,25 +53,6 @@
   </div>
   {#if !isHost}<span class="muted" id="mode-why" data-testid="mode-why">The host sets the mode</span>{/if}
   {#if store.reconnecting}<span class="chip" role="status" data-testid="reconnecting">Reconnecting…</span>{/if}
-  {#if mode === "roundRobin" && isHost}
-    <label class="turn">
-      <span class="muted">Turn</span>
-      <input
-        class="input num"
-        type="number"
-        min="10"
-        max="3600"
-        step="1"
-        data-testid="turn-input"
-        aria-label="Turn length in seconds"
-        bind:value={store.turnSec}
-        onfocus={() => (store.editingTurn = true)}
-        onblur={() => (store.editingTurn = false)}
-        onchange={(e) => store.commitTurn(e.currentTarget.valueAsNumber)}
-      />
-      <span class="muted">s</span>
-    </label>
-  {/if}
   </div>
   <div class="group right">
   {#if isHost}
@@ -115,8 +96,6 @@
   }
   .group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .right { margin-left: auto; }
-  .turn { display: inline-flex; align-items: center; gap: 6px; }
-  .turn input { width: 72px; min-height: 32px; }
   .invite { position: relative; display: inline-flex; align-items: center; gap: 4px; }
   .menu {
     position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: flex; flex-direction: column;
