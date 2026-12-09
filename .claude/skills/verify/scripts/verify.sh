@@ -695,6 +695,8 @@ PY
   check "C bo leaves its seat: bo's laser lands where the seat was, and the line says so" $? "$(grep '^E2E SEAT_LEFT' "$log")"
   grep -q '^E2E SEAT_SHOWN shot=true$' "$log" && grep -q '^E2E SEAT_TAKEN aim=seat:[0-9]*/0 landed=true said=".*bo put .* on stage' "$log"
   check "C bo takes a seat again: bo's laser lands on its seat, and the line says so" $? "$(grep '^E2E SEAT_TAKEN' "$log")"
+  grep -q '^E2E SEAT_FROM saucer=true ' "$log"
+  check "C bo's laser starts at bo's saucer, not at bo's row in Ready to play" $? "$(grep '^E2E SEAT_FROM' "$log")"
   grep -q '^E2E SEAT_LEVEL said=".*bo set their seat to 40%' "$log"
   check "C bo sets its seat's level right after taking it: the line says the level, not a second take" $? "$(grep '^E2E SEAT_LEVEL' "$log")"
   grep -Eq '^shot from "bo": seat:[0-9]+/0$' "$OUT/c-bo.err"
@@ -703,6 +705,8 @@ PY
   check "C Favorites is a menu with presence: bo hears ada at work in it, ada's alien sits on it, friends see it at Settings" $? "$(grep '^E2E FAVORITES' "$log") | $(grep -m1 'in favorites' "$OUT/c-bo.err")"
   grep -q '^E2E HOST_SHOWN shot=true$' "$log" && grep -q '^E2E HANDED host=bo landed=true ' "$log"
   check "C Make host now fires the app's laser at bo, who hosts after it" $? "$(grep '^E2E HANDED' "$log")"
+  grep -q '^E2E HOST_FROM saucer=true ' "$log"
+  check "C the app's laser starts at its own saucer, not at its avatar in Everyone here" $? "$(grep '^E2E HOST_FROM' "$log")"
   grep -Eq '^shot from "ada": member:[0-9]+$' "$OUT/c-bo.err"
   check "C bo, the new host, hears the shot at itself" $? "$(grep '^shot from "ada"' "$OUT/c-bo.err")"
   [ -d "$SECRET/c-app.key.library" ] && [ -z "$(ls -A "$SECRET/c-app.key.library")" ]

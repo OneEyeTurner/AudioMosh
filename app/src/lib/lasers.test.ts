@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AIM, DEFAULT_LOOK, LASER_IMPACTS, LASER_TYPES, QUIET, SAY_GAP_MS, aimId, chain, easeInOutCubic, easeOutCubic, flightMs, hear,
-  crowd, impactOf, innermost, laserLookOf, openMenu, parseAim, parseBusy, parseShot, route, seekedPlay, shotLine, speak, spread, toldSeat, traced,
+  crowd, impactOf, innermost, laserLookOf, openMenu, originOf, parseAim, parseBusy, parseShot, route, seekedPlay, shotLine, speak, spread, toldSeat, traced,
   typeOf,
 } from "./lasers.ts";
 
@@ -272,4 +272,21 @@ test("the open menu is the one on top, spots spread side by side, and one tag na
   assert.equal(openMenu({ ...none, settings: true, temperament: true }), "temperament", "the sheet over Settings");
   assert.deepEqual([0, 1, 2, 3].map((i) => spread(i)), [0, 46, -46, 92]);
   assert.deepEqual([["bo"], ["bo", "cy"], ["bo", "cy", "di"]].map(crowd), ["bo", "bo, cy", "bo + 2"]);
+});
+
+test("a laser starts at the alien at work, else at its saucer when it shows, else at a card, else the crew button", () => {
+  const shown = (name, kind) => ({ name, kind, laidOut: true, shows: true });
+  const out = (name, kind) => ({ name, kind, laidOut: true, shows: false });
+  const gone = (name, kind) => ({ name, kind, laidOut: false, shows: false });
+  const from = (spots, home = false) => originOf(spots, home)?.name ?? null;
+  // Page order: Everyone here, then the row in Ready to play, then the sky, then the crew button.
+  const room = [shown("list", "card"), shown("row", "card"), shown("saucer", "saucer"), shown("crew", "crew")];
+  assert.equal(from([...room, shown("work", "work")]), "work", "at work in a menu");
+  assert.equal(from([...room, shown("work", "work")], true), "saucer", "home passes over the alien at work");
+  assert.equal(from(room), "saucer", "the saucer that shows comes before the cards ahead of it in the page");
+  assert.equal(from([gone("work", "work"), ...room]), "saucer", "an alien at work with no box is not a place to start");
+  assert.equal(from([gone("list", "card"), shown("row", "card"), out("saucer", "saucer"), shown("crew", "crew")]), "row", "the saucer off screen, the row in view");
+  assert.equal(from([out("row", "card"), gone("saucer", "saucer"), shown("crew", "crew")]), "row", "a row scrolled out of its list still says which way");
+  assert.equal(from([gone("list", "card"), gone("row", "card"), gone("saucer", "saucer"), shown("crew", "crew")]), "crew", "none laid out: the crew button");
+  assert.equal(from([gone("saucer", "saucer"), gone("crew", "crew")]), null, "nothing here at all");
 });

@@ -72,7 +72,7 @@
   const star = (s: number) => `M0 ${-s}Q0 0 ${s} 0Q0 0 0 ${s}Q0 0 ${-s} 0Q0 0 0 ${-s}Z`;
 </script>
 
-<g class="shot" data-type={type}>
+<g class="shot" data-type={type} data-from={`${Math.round(from.x)},${Math.round(from.y)}`}>
   {#if t < 120}
     <circle class="f-glow" cx={from.x} cy={from.y} r={4 + t / 20} opacity={0.6 * (1 - t / 120)} />
   {/if}

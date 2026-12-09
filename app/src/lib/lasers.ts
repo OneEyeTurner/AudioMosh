@@ -452,6 +452,24 @@ export function speak(h: Herald, now: number): { herald: Herald; text: string } 
   return { herald: { lastAt: now, waiting: [] }, text };
 }
 
+/** A place a member's alien shows on this screen: at work in a menu, its saucer in the sky, on a card
+ * (its avatar in Everyone here, its first row in Ready to play), or the button that holds every alien.
+ * `shows` is that some of it is in view; `laidOut`, that the layout gives it a box at all. */
+export interface Spot {
+  kind: "work" | "saucer" | "card" | "crew";
+  laidOut: boolean;
+  shows: boolean;
+}
+
+/** Where a member's laser starts, of its spots in page order: the alien at work while there is one
+ * (unless `home`), else its saucer when that shows, else the first card or saucer that shows, else the
+ * first laid out, so a row scrolled out of its list still says which way, else the crew button. */
+export function originOf<S extends Spot>(spots: readonly S[], home = false): S | undefined {
+  const first = (xs: S[]) => xs.find((s) => s.shows) ?? xs.find((s) => s.laidOut);
+  const of = (...kinds: Spot["kind"][]) => spots.filter((s) => kinds.includes(s.kind));
+  return (home ? undefined : first(of("work"))) ?? of("saucer").find((s) => s.shows) ?? first(of("card", "saucer")) ?? first(of("crew"));
+}
+
 /** What a window knows besides the room when it words a shot. */
 export interface Witness {
   /** Names and titles as last seen, so a kicked member or a removed song still has one. */

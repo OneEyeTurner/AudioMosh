@@ -2,7 +2,7 @@
 // so it has no tests of its own; the rules it serves are in `lasers.ts`. Boxes are viewport pixels,
 // which the fixed overlays draw in.
 
-import type { Pt } from "./lasers";
+import { originOf, type Pt, type Spot } from "./lasers";
 
 export interface Box { l: number; t: number; r: number; b: number }
 
@@ -73,14 +73,15 @@ export function firstShown<T extends Element>(els: readonly T[]): T | undefined 
   return els.find((el) => laidOut(el) && visibleBox(el)) ?? els.find(laidOut);
 }
 
-/** Where a member's alien is: the one at work in a menu while there is one, else the alien on the
- * member's card, or the edge of the list it scrolled out of, else the button that holds every alien
+/** Where a member's alien is, by `originOf`'s order: at work (`data-presence`), its saucer
+ * (`data-saucer`), its other `data-alien` marks, then the button that holds every alien
  * (`data-aliens`). `home` passes over the one at work. Null when none of these is here. */
 export function alienAt(member: number, home = false): Pt | null {
-  const els = [...document.querySelectorAll(`[data-alien="${member}"]`)];
-  const out = els.filter((el) => el.hasAttribute("data-presence"));
-  const el =
-    firstShown(out.length && !home ? out : els.filter((e) => !e.hasAttribute("data-presence"))) ??
-    firstShown([...document.querySelectorAll("[data-aliens]")]);
-  return el ? (pointOn(el, center)?.point ?? null) : null;
+  const spot = (el: Element, kind: Spot["kind"]) => ({ el, kind, laidOut: laidOut(el), shows: laidOut(el) && visibleBox(el) !== null });
+  const kindOf = (el: Element) => (el.hasAttribute("data-presence") ? "work" : el.hasAttribute("data-saucer") ? "saucer" : "card");
+  const at = originOf([
+    ...[...document.querySelectorAll(`[data-alien="${member}"]`)].map((el) => spot(el, kindOf(el))),
+    ...[...document.querySelectorAll("[data-aliens]")].map((el) => spot(el, "crew")),
+  ], home);
+  return at ? (pointOn(at.el, center)?.point ?? null) : null;
 }

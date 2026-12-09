@@ -4,7 +4,7 @@ When a member's click changes the room, their alien shoots a laser at the thing 
 
 Status: built. On 2026-12-09 the owner answered the four questions (see Decisions), then signed off on the rest: "I sign off on all the alien shoot lazer changes it makes, just finish the work and get it in with what it thinks is cool." The first round was a prototype in `docs/design/proposals/action-lasers/`, removed with the build; the Decisions section says where the build differs from it. ARCHITECTURE.md (Action lasers, Menu presence) holds the rules as built.
 
-Each laser starts at the shooter's alien wherever the room shows it: the alien at work while the member is at a menu, else the first that shows, in page order, of its avatar in Everyone here, the alien on its first row in Ready to play and its saucer in #153's sky, which all carry `data-alien`. With none of them on screen it starts at the Everyone here button, which carries `data-aliens`.
+Each laser starts at the shooter's alien wherever the room shows it: the alien at work while the member is at a menu, else its saucer in #153's sky when that shows, else the first that shows, in page order, of its avatar in Everyone here and the alien on its first row in Ready to play. These three carry `data-alien`. When none of them shows, the laser starts at the first the layout places, so a row scrolled out of its list still points the way. With none of them in the room's layout it starts at the Everyone here button, which carries `data-aliens`.
 
 ## Screens
 
