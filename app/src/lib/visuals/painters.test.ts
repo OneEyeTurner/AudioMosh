@@ -123,6 +123,27 @@ test("a paused stage rests on a frame that is neither the playing one nor blank"
   }
 });
 
+test("a paused stage rests in gray: nothing on either canvas has the cover's colors", () => {
+  // The grays are a little blue (a chroma of 22 and 18); the mood colors here have 154 and 204.
+  const chroma = (text) => {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(text);
+    return m ? Math.max(+m[1], +m[2], +m[3]) - Math.min(+m[1], +m[2], +m[3]) : 0;
+  };
+  for (const dark of THEMES) {
+    for (const visual of VISUALS) {
+      const c = card(visual, dark);
+      for (let i = 0; i < 60; i++) c.frame({ bands: LOUD, beat: i === 30 ? 1 : 0 });
+      for (let i = 0; i < 60 * 9; i++) c.frame({ sounding: false });
+      for (const rec of [c.back, c.front]) {
+        for (const x of rec.calls) {
+          const color = x.op === "addColorStop" ? x.args[1] : x.op === "set fillStyle" || x.op === "set strokeStyle" ? x.args[0] : null;
+          if (typeof color === "string") assert.ok(chroma(color) <= 25, `${visual} (${dark ? "dark" : "light"}) drew ${color} at rest`);
+        }
+      }
+    }
+  }
+});
+
 test("nothing but the aurora draws below the row, where the stage bar's line begins", () => {
   for (const visual of VISUALS) {
     const c = card(visual);

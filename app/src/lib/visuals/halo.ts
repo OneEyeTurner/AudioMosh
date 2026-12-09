@@ -35,8 +35,10 @@ export function halo(): Painter {
       const moves = !L.still && L.sounding;
       if (moves) wobble += L.dt * 0.8;
       let moving = moves || bump > 0;
+      copyRgb(col1, L.sounding ? c.c1 : c.gray);
+      copyRgb(col2, L.sounding ? c.c2 : c.gray);
       lighter(b, c);
-      glowAt(b, c.c1, c.c2, cx, cy, R * 0.4, R + 26 + 46 * L.bass + 18 * bump, (c.dark ? 0.3 : 0.22) + (c.dark ? 0.5 : 0.35) * L.bass);
+      glowAt(b, col1, col2, cx, cy, R * 0.4, R + 26 + 46 * L.bass + 18 * bump, (c.dark ? 0.3 : 0.22) + (c.dark ? 0.5 : 0.35) * L.bass);
       for (let k = 0; k < K; k++) {
         const th = (k / K) * TAU;
         const u = Math.acos(clamp(Math.sin(th), -1, 1)) / Math.PI;
@@ -51,8 +53,6 @@ export function halo(): Painter {
         echoRing[k * 2] = cx + cos * (r0 + echo[k]);
         echoRing[k * 2 + 1] = cy + sin * (r0 + echo[k]);
       }
-      copyRgb(col1, L.sounding ? c.c1 : c.gray);
-      copyRgb(col2, L.sounding ? c.c2 : c.gray);
       closedPath(b, echoRing, K);
       b.lineWidth = 1;
       b.strokeStyle = rgba(col2, c.dark ? 0.35 : 0.45);

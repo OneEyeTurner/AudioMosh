@@ -59,8 +59,10 @@ export function sparks(): Painter {
       clipAbove(b, g);
       const c = g.colors;
       const R = g.coverS / 2;
+      const c1 = L.sounding ? c.c1 : c.gray;
+      const c2 = L.sounding ? c.c2 : c.gray;
       lighter(b, c);
-      glowAt(b, c.c1, c.c2, g.cx, g.cy, R * 0.3, R + 18 + 36 * L.bass, (c.dark ? 0.25 : 0.18) + (c.dark ? 0.45 : 0.3) * L.bass);
+      glowAt(b, c1, c2, g.cx, g.cy, R * 0.3, R + 18 + 36 * L.bass, (c.dark ? 0.25 : 0.18) + (c.dark ? 0.45 : 0.3) * L.bass);
       if (L.still) {
         // One scatter that is the same every time: bursts frozen in the air.
         if (!stillDone) {
@@ -111,7 +113,7 @@ export function sparks(): Painter {
         const k = 1 - q.age / q.life;
         const tw = 0.7 + 0.3 * Math.sin(q.tw + q.age * (10 + 30 * L.high));
         const a = Math.pow(k, 1.4) * tw;
-        mixInto(col, c.c1, c.c2, q.hue);
+        mixInto(col, c1, c2, q.hue);
         b.fillStyle = rgba(col, a * (c.dark ? 0.35 : 0.25));
         b.beginPath();
         b.arc(q.x, q.y, q.size * 2.6, 0, TAU);

@@ -83,7 +83,7 @@ export function ribbons(): Painter {
         }
         if (L.sounding) mixInto(base, c.c1, c.c2, r.t);
         else copyRgb(base, c.gray);
-        mixInto(tail, base, c.c2, 0.4);
+        mixInto(tail, base, L.sounding ? c.c2 : c.gray, 0.4);
         const fill = b.createLinearGradient(0, 0, W, 0);
         fill.addColorStop(0, rgba(base, 0));
         fill.addColorStop(0.18, rgba(base, c.dark ? 0.8 : 0.7));
