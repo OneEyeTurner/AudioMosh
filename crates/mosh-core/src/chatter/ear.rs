@@ -26,7 +26,7 @@ pub const STEP: f32 = 0.15;
 /// How long the passage holds that far from the running level, in sound.
 pub const HOLD_MS: u64 = 4_000;
 /// The window the onset rate is taken over, in sound.
-pub const PACE_MS: u64 = 20_000;
+pub const PACE_MS: u64 = 40_000;
 /// The onset rate, per minute, from which the beat is fast.
 pub const FAST_PER_MIN: u64 = 140;
 /// The onset rate, per minute, up to which the beat is slow.
@@ -104,19 +104,20 @@ impl Ear {
             self.paces.pop_front();
         }
 
-        if self.sound_ms < SETTLE_MS {
-            return None;
-        }
         let hold = |ms: &mut u64, held: bool| {
             *ms = if held { *ms + dt } else { 0 };
             *ms >= HOLD_MS
         };
         let loud = hold(&mut self.louder_ms, passage >= running + STEP);
         let quiet = hold(&mut self.softer_ms, passage <= running - STEP);
+        if self.sound_ms < SETTLE_MS {
+            return None;
+        }
         let (span, count) = self.pace();
         let paced = span >= PACE_MS;
         let per_min = u64::from(count) * 60_000;
         let ready = [
+            // A passage comes before a pace when both are ready.
             (Cue::Loud, loud),
             (Cue::Quiet, quiet),
             (Cue::Fast, paced && per_min >= FAST_PER_MIN * span),
@@ -267,6 +268,23 @@ mod tests {
         assert_eq!(said(100), []);
         assert_eq!(said(0), [], "no beat is no pace");
         assert_eq!(said(3), [], "a handful of onsets is no pace");
+    }
+
+    #[test]
+    fn a_pace_needs_its_whole_window_of_sound() {
+        let mut rig = Rig::default();
+        rig.play(39, 0.5, 30);
+        assert_eq!(rig.said(), []);
+        rig.play(2, 0.5, 30);
+        assert_eq!(rig.said(), [Cue::Slow]);
+    }
+
+    #[test]
+    fn a_passage_comes_before_a_pace() {
+        let mut rig = Rig::default();
+        rig.play(25, 0.7, 30).play(15, 0.4, 30);
+        rig.play(10, 0.4, 30);
+        assert_eq!(rig.said(), [Cue::Quiet, Cue::Slow]);
     }
 
     #[test]
