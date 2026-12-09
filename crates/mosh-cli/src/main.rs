@@ -84,6 +84,7 @@ async fn cli() -> Result<()> {
         }
         Cmd::Host {
             mode,
+            turns,
             invite_expires,
             invite_uses,
             common,
@@ -102,6 +103,15 @@ async fn cli() -> Result<()> {
             println!("ticket: {ticket}");
             if mode != mosh_core::room::ModeKind::Open {
                 room.intent(Intent::SetMode(mode));
+            }
+            if let Some(spec) = turns {
+                // The host is the first member, so it is the only one in the row. The row
+                // follows the room as it grows.
+                let rule = spec.rule(&[mosh_core::ids::MemberIdx(0)]);
+                room.intent(Intent::SetTurns {
+                    rule,
+                    seed: rand::random(),
+                });
             }
             run(room, common, says).await?;
         }
@@ -695,6 +705,7 @@ mod tests {
                     away_until: None,
                     avatar: Default::default(),
                     loves_current: false,
+                    legacy_queue: false,
                 },
             )]
             .into(),
@@ -705,7 +716,6 @@ mod tests {
             ..Default::default()
         };
         let line = describe(&s);
-                    legacy_queue: false,
         assert!(!line.contains(['\x1b', '\x07']), "{line:?}");
         assert!(line.contains("pwned"), "{line:?}");
         let aliens = describe_aliens(&s);
