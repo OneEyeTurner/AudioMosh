@@ -30,7 +30,7 @@ Run `move_host` toward the chosen member, and let the old host rejoin on its `fo
 
 | Part | After a transfer | Why |
 |---|---|---|
-| Index, name, alien, join order | Kept | It never leaves the state. Its join order still puts it first in line after any heir. |
+| Index, name, alien, join order | Kept | It never leaves the state, so it keeps its place in the line. A host that opened the room is the oldest member, first in line after any heir. |
 | Shares | Kept, and a stage on its share stays there | Its sources stay in the state. The driver restates them to the new host, which finds nothing to change. |
 | Queue entries, the song that plays | Kept | The entries stay in the state under the same index, so the queue task's map from entries to files stays valid. The files never left its machine. A song that plays goes on playing; the room misses the gap. |
 | Vote, the "loves the song" flag | Kept | The vote is in the state. The flag is restated, as after any host change. |
@@ -70,7 +70,7 @@ No wire change, no new message, no ALPN number. A friend on 0.4.0 can be picked:
 1. Where does Make host live? **Pick A, the crown menu.** Both host-role choices sit under one crown and say how they differ, the row keeps two buttons, and Kick stays one click away. B puts two crowns side by side, and C hides Kick one level down.
 2. Confirm inline or as a dialog? **Pick inline**, like Kick. Bo can hand the room back, so a modal over the popover is more weight than the action needs.
 3. Should the new host get a link made for them? **Pick no.** Their toast offers Copy invite link.
-4. Should the old host become the next host, so a crash of the new host gives the room back? **Pick no change.** The heir stays as it was, and with no heir the old host is already first in line by join order.
+4. Should the old host become the next host, so a crash of the new host gives the room back? **Pick no change.** The heir stays as it was. With no heir, a host that opened the room is already first in line by join order.
 5. Can a friend on 0.4.0 be picked? **Pick yes**, with no hint: the host cannot see a member's version, and the transfer works. That friend cannot hand the room back with a button until they update. They can still leave, which hands it on.
 6. Does the placement in #147's popover suit that session? **Pick the crown menu in Everyone here.** I asked #147. Until #147 lands, the same menu goes on today's member rows in `Members.svelte`.
 
