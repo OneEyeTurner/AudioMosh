@@ -340,8 +340,13 @@ async fn hand_off_on_the_hosts_turn(b_old: bool) -> (RoomState, RoomState, Membe
         .await;
     }
     let mut seen_by_d = d.state();
-    let seen_by_d =
-        tokio::spawn(async move { seen_by_d.wait_for(|s| s.host == ci).await.unwrap().clone() });
+    let seen_by_d = tokio::spawn(async move {
+        tokio::time::timeout(WAIT, seen_by_d.wait_for(|s| s.host == ci))
+            .await
+            .expect("D never held a state naming C")
+            .unwrap()
+            .clone()
+    });
     let _ = drain(&mut b).await;
     a.leave().await;
     if !b_old {
