@@ -8,6 +8,7 @@
   import { updater } from "./lib/updater.svelte";
   import { youtube } from "./lib/youtube.svelte";
   import { library } from "./lib/library.svelte";
+  import Backdrop from "./lib/Backdrop.svelte";
   import LibraryPanel from "./lib/LibraryPanel.svelte";
   import Lobby from "./lib/Lobby.svelte";
   import Room from "./lib/Room.svelte";
@@ -72,6 +73,7 @@
   });
 </script>
 
+<Backdrop ground={room.ground} {motion} />
 <div class="shell">
   <UpdateBanner />
   <div class="view" id="main-view">{#if store.phase === "room" && store.view}<Room />{:else}<Lobby />{/if}</div>
@@ -81,6 +83,7 @@
 {#if store.settingsOpen}<Settings />{:else if library.open}<LibraryPanel />{:else}<Toasts />{/if}
 
 <style>
-  .shell { height: 100%; display: flex; flex-direction: column; }
+  /* Above the backdrop, which sits fixed behind everything at z-index 0. */
+  .shell { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
   .view { flex: 1; min-height: 0; }
 </style>
