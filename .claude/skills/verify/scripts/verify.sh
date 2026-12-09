@@ -117,7 +117,7 @@ doctor() {
 
 build() {
   if [ -n "$CI_MODE" ]; then # the build-app job built both, the proof job downloaded them
-    [ -x "$MOSH" ] && [ -x "$MOSH_OLD" ] && [ -x "$APP" ] && [ -x "$FX" ]; check "prebuilt mosh, mosh $OLD_TAG, app and effects_proof" $?
+    [ -x "$MOSH" ] && [ -x "$APP" ] && [ -x "$FX" ]; check "prebuilt mosh, app and effects_proof" $?
     return
   fi
   say "build: frontend, mosh, mosh $OLD_TAG, effects_proof, app (log: target/verify/build.log)"
@@ -127,11 +127,13 @@ build() {
     # The Tauri CLI, as in CI's build-app job: it builds the frontend, embeds app/dist, and fails
     # when an npm package and its Rust crate differ in minor version, which `cargo build` never checks.
     cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-cli &&
-      "$HERE/old-mosh.sh" "$OLD_TAG" "$MOSH_OLD" &&
       cargo build --manifest-path "$ROOT/Cargo.toml" -p mosh-audio --example effects_proof &&
       npm --prefix "$ROOT/app" run tauri build -- --debug --no-bundle
   } >"$OUT/build.log" 2>&1
   check "build" $? "$(tail -n1 "$OUT/build.log")"
+  # Only journey N needs it, so a failed build fails N alone.
+  "$HERE/old-mosh.sh" "$OLD_TAG" "$MOSH_OLD" >"$OUT/build-old.log" 2>&1 ||
+    say "mosh $OLD_TAG did not build, so N will fail (log: target/verify/build-old.log)"
 }
 
 wait_for() { # wait_for <secs> <command...>: poll until the command succeeds
@@ -1309,6 +1311,8 @@ PY
 run_app_meets_old() {
   say "--- N: app hosts in a look with new parts, and a mosh join from $OLD_TAG sees its nearest $OLD_TAG alien"
   local log=$OUT/n-app.log; : >"$log"
+  [ -x "$MOSH_OLD" ]; check "N mosh $OLD_TAG built" $? "$MOSH_OLD"
+  [ -x "$MOSH_OLD" ] || return
   cat "$E2E/lib.js" "$E2E/old.js" >"$OUT/n-script.js"
   rec_start n
   launch_app none "$OUT/n-script.js" "$SECRET/n-app.key" "$OUT/n-app.fifo" "$OUT/n-app.err"
