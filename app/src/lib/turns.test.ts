@@ -91,7 +91,7 @@ test("stageLine: whose turn it is, and how far", () => {
 test("statusSentence: one sentence, with the saved sequence while one waits", () => {
   assert.equal(statusSentence(turns(), "Ada", "Bo", 0), "Round 4. Ada's turn, song 2 of 3. Next: Bo.");
   assert.equal(statusSentence(turns({ next: rule() }), "Ada", null, 0), "Round 4. Ada's turn, song 2 of 3. The saved sequence plays from the next round.");
-  assert.equal(statusSentence(turns({ phase: "idle", onStage: null }), null, null, 0), "Round 4. The stage is empty. The first member in the sequence to share or queue starts a turn.");
+  assert.equal(statusSentence(turns({ phase: "idle", onStage: null }), null, null, 0), "Round 4. The stage is empty.");
 });
 
 test("slotWords: songs or time for the turn, from the preset's count", () => {

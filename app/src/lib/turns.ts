@@ -162,7 +162,8 @@ export function pips(t: TurnsView): ("on" | "cur" | "off")[] {
 }
 
 export const IDLE_CARD = "The first member in the sequence to share or queue starts a turn.";
-export const IDLE_LINE = `The stage is empty. ${IDLE_CARD}`;
+/** The status line says only that the stage is empty: the stage card under it says who starts a turn. */
+export const IDLE_LINE = "The stage is empty.";
 /** The stage card's state while the player on stage holds its song paused. In round robin, the
  * only mode with turns, the turn passes after 30 s of pause. */
 export const pausedWord = (t: TurnsView | null): string => (t ? "Paused · passes at 0:30" : "Paused");
