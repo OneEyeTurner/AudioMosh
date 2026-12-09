@@ -154,8 +154,6 @@ body.shot .frame { border: 0; border-radius: 0; }
 .mopt[aria-pressed="true"] { background: var(--live-soft); }
 .mopt[aria-pressed="true"] .mi { color: var(--accent-text); }
 .mopt[aria-pressed="true"] .tick { visibility: visible; }
-.mturn { display: flex; align-items: center; gap: 6px; padding: 2px 8px 8px 35px; font-size: 12.5px; color: var(--muted); }
-.mturn .input { width: 64px; min-height: 28px; padding: 0 8px; color: var(--text); }
 .mgroup { display: flex; align-items: center; padding: 10px 8px 6px; margin-top: 4px; border-top: 1px solid var(--border); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .chip.badge { padding: 0 6px; }
 .mg { display: flex; flex-direction: column; gap: 1px; }
@@ -871,15 +869,15 @@ function renderHeader() {
 
 /** The mode as one chip. The host's opens the modes; everyone else's is a label. */
 function modeControl() {
-  const sub = S.mode === "roundRobin" ? `· ${S.rr.turnMs / 1000} s` : "";
+  // #154's chip names the sequence and the slot. The prototype plays today's turns: In turn, one 30 s slot each.
+  const sub = S.mode === "roundRobin" ? `· ABAB · ${S.rr.turnMs / 1000} s` : "";
   const face = `${icon(MODE_ICON[S.mode], 15, "mi")}<span class="sr-only">Room mode: </span>${MODE_LABEL[S.mode]}${sub ? ` <span class="sub">${sub}</span>` : ""}`;
   if (!isHost()) {
     return `<span class="modebox"><span class="modechip ro" title="The host sets the mode. ${MODE_RULE[S.mode]}.">${face}<span class="sr-only">. The host sets the mode.</span></span></span>`;
   }
   const open = S.pop === "mode";
   const opt = (m) => {
-    const turn = m === "roundRobin" && S.mode === "roundRobin" ? `<label class="mturn">Turn <input class="input num" type="number" min="10" max="3600" step="1" value="${S.rr.turnMs / 1000}" data-k="turn" aria-label="Turn length in seconds"> s</label>` : "";
-    return `<button class="mopt" data-k="mode:${m}" data-act="setmode:${m}" aria-label="${MODE_LABEL[m]}" aria-describedby="mrule-${m}" aria-pressed="${S.mode === m}">${icon(MODE_ICON[m], 16, "mi")}<span class="mname">${MODE_LABEL[m]}</span>${icon("check", 14, "tick")}<span class="mrule" id="mrule-${m}">${MODE_RULE[m]}</span></button>${turn}`;
+    return `<button class="mopt" data-k="mode:${m}" data-act="setmode:${m}" aria-label="${MODE_LABEL[m]}" aria-describedby="mrule-${m}" aria-pressed="${S.mode === m}">${icon(MODE_ICON[m], 16, "mi")}<span class="mname">${MODE_LABEL[m]}</span>${icon("check", 14, "tick")}<span class="mrule" id="mrule-${m}">${MODE_RULE[m]}</span></button>`;
   };
   const group = (id, name, modes, tag = "") => `<div class="mg" role="group" aria-labelledby="mg-${id}"><div class="mgroup" id="mg-${id}">${name}${tag}</div>${modes.map(opt).join("")}</div>`;
   return `<span class="modebox"><button class="modechip" data-k="modechip" data-act="pop:mode" aria-expanded="${open}" aria-controls="modepop">${face}${icon("chevron", 14, "chev")}</button>
@@ -1418,8 +1416,7 @@ document.addEventListener("input", (ev) => {
 });
 document.addEventListener("change", (ev) => {
   const k = ev.target.dataset?.k;
-  if (k === "turn") { const s = Math.min(3600, Math.max(10, Math.round(+ev.target.value || 30))); S.rr.turnMs = s * 1000; S.rr.endsAt = Date.now() + S.rr.turnMs; render(); }
-  else if (k === "handoff") { S.handoff = ev.target.value; render(); }
+  if (k === "handoff") { S.handoff = ev.target.value; render(); }
   else if (k === "showplaying") S.showPlaying = ev.target.checked;
 });
 document.addEventListener("keydown", (ev) => {
