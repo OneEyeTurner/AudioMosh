@@ -1219,7 +1219,7 @@ class RoomStore {
       this.toast(`${iso(findMember(v, v.host)?.name ?? "The host")} took your ${what} off the stage.`, "info");
     }
     if (!v.seats.some((s) => s.key.member === v.me)) this.#gaveUp = null;
-    const moves = seatMoves(prev, v);
+    const moves = seatMoves(prev, v, off);
     const said = (view: RoomView, idx: number, did: "joined" | "left") => `${idx === v.me ? "You" : iso(findMember(view, idx)?.name ?? "Someone")} ${did} the stage.`;
     const lines = [...moves.joined.map((m) => said(v, m, "joined")), ...moves.left.map((m) => said(prev ?? v, m, "left"))];
     if (lines.length) this.stageSaid = relive(this.stageSaid, lines.join(" "));
