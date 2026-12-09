@@ -6,9 +6,6 @@
 //! and a `Reject` this build added is mapped to one 0.4.0 knows. Everything else about the old
 //! shapes lives here, so the engine hands [`Message`](super::Message) a [`Peer`](super::Peer) and
 //! never branches on a version.
-//!
-//! `to_v20` shows a Multi room as an Open one, whose one stage is the receiver's own seat or the
-//! first. `from_v20` is the way back, for a guest that dialed a 0.4.0 host.
 
 use std::collections::BTreeMap;
 
@@ -86,7 +83,6 @@ pub enum HostMsg20 {
 impl Mode20 {
     fn of(mode: Mode) -> Mode20 {
         match mode {
-            // 0.4.0 has no Multi: it sees the room Open.
             Mode::Open | Mode::Multi => Mode20::Open,
             Mode::Elected => Mode20::Elected,
             Mode::RoundRobin {
@@ -165,7 +161,6 @@ impl RoomState20 {
     }
 }
 
-/// A rejection 0.4.0 can read: the two this build added mean "not allowed here" to it.
 fn reject_for_v20(reject: &Reject) -> Reject {
     match reject {
         Reject::StageFull | Reject::NotSeated => Reject::WrongMode,
@@ -315,8 +310,6 @@ pub(crate) fn validate_state_0_4_0(state: &RoomState20) -> Result<(), super::Wir
             return Err(super::WireError::Limit("queue entry without owner"));
         }
     }
-    // In Open mode a member's own queue holds the stage while it has a track, before its owner
-    // publishes the queue source.
     let queue_turn = |k: StreamKey| {
         state.mode == Mode20::Open
             && k.source == SourceId::QUEUE

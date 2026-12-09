@@ -369,8 +369,6 @@ fn playing_view(s: &RoomState, c: &StageControls) -> Option<NowPlayingView> {
     })
 }
 
-/// A seat per stream on stage, in seat order. A seat whose stream is not published yet (a queue
-/// its owner has not started) has no controls and is left out.
 fn seats(s: &RoomState, me: MemberIdx) -> Vec<SeatView> {
     stage_controls(s, me)
         .iter()

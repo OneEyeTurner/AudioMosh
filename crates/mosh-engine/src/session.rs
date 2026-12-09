@@ -202,10 +202,6 @@ type Gains = Arc<Mutex<HashMap<StreamKey, f32>>>;
 /// The most a listener may turn the Multi stage up: its own level for the whole stage.
 pub const MAX_STAGE_GAIN: f32 = 2.0;
 
-/// What a heard stream plays at. In Multi a seated stream plays at its seat's level, which
-/// everyone shares, times this listener's own stage gain. Its own gain and the default do not
-/// apply to it. Anywhere else a stream plays at its own gain, else the default, and the stage
-/// gain does not apply.
 fn gain_for(
     state: &RoomState,
     key: StreamKey,
@@ -585,9 +581,7 @@ pub struct Session {
     gains: Gains,
     /// The gain of a stream that has none in `gains`.
     default_gain: watch::Sender<f32>,
-    /// This listener's own level for the whole Multi stage, 0 to [`MAX_STAGE_GAIN`]. Never sent.
     stage_gain: watch::Sender<f32>,
-    /// Wakes `follow` to send the gains again after `set_gain`.
     regain: watch::Sender<()>,
     listen: watch::Sender<Listen>,
     /// Async, so `publish` holds it while it waits for the host and source changes stay in order.
@@ -1042,13 +1036,9 @@ impl Session {
     }
 }
 
-/// What `follow` watches to keep the gains right, besides the room and the listen choice.
 struct Volumes {
-    /// The gain of a stream with none of its own.
     default: watch::Receiver<f32>,
-    /// This listener's level for the Multi stage.
     stage: watch::Receiver<f32>,
-    /// A stream's own gain was set.
     regain: watch::Receiver<()>,
 }
 
@@ -1092,9 +1082,6 @@ async fn follow(
                     pending = true;
                 }
             }
-            // Every wake sends the gains of what is heard again: a new subscription starts at
-            // gain 1, and a seat level, the mode, the stage gain, a stream's own gain or the
-            // default may have changed. The mixer takes a repeat of a gain it has as it is.
             {
                 let gains = gains.lock().unwrap_or_else(|e| e.into_inner());
                 for k in &applied {
@@ -1228,15 +1215,12 @@ mod tests {
         .unwrap();
         let seated = key(1, 3);
         let off_stage = key(2, 1);
-        // Its own gain and the default do not apply to a seated stream in Multi.
         let gain = |s: &RoomState, k, own, stage| gain_for(s, k, own, 0.7, stage);
         assert!((gain(&s, seated, Some(0.1), 1.0) - 0.4).abs() < 1e-6);
         assert!((gain(&s, seated, None, 1.5) - 0.6).abs() < 1e-6);
         assert_eq!(gain(&s, seated, None, 0.0), 0.0);
-        // A stream with no seat plays as before, and the stage gain does not reach it.
         assert_eq!(gain(&s, off_stage, Some(0.1), 2.0), 0.1);
         assert_eq!(gain(&s, off_stage, None, 2.0), 0.7);
-        // Outside Multi nothing changes: the seat's level is full there and the gains rule.
         apply(&mut s, ME, Intent::SetMode(ModeKind::Open), 0).unwrap();
         assert_eq!(gain(&s, seated, Some(0.1), 2.0), 0.1);
         assert_eq!(gain(&s, seated, None, 2.0), 0.7);

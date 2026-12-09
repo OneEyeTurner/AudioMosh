@@ -383,7 +383,6 @@ mod tests {
         MemberIdx(i)
     }
 
-    /// What the room shows when the first seat's share plays `song`.
     fn songs(s: &RoomState, song: Option<&Playing>) -> Shown {
         let key = s.first_seat();
         key.zip(song)
@@ -392,12 +391,10 @@ mod tests {
             .collect()
     }
 
-    /// The play on the first seat, when its share plays `song`.
     fn current_play(s: &RoomState, song: Option<&Playing>) -> Option<Play> {
         stage_plays(s, &songs(s, song)).into_iter().next()
     }
 
-    /// The plays on stage when there is one or none.
     fn plays(now: Option<Play>) -> Vec<Play> {
         now.into_iter().collect()
     }
@@ -793,8 +790,6 @@ mod tests {
         );
     }
 
-    /// Members 0 (the host), 1 and 2 in Multi, member 1 sharing on one seat and member 2 queuing
-    /// `Dusk` on another.
     fn multi() -> (RoomState, Shown) {
         let mut s = live();
         go(&mut s, 0, Intent::SetMode(ModeKind::Multi));

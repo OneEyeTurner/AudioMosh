@@ -95,8 +95,6 @@ pub(crate) fn apply_default_gain(app: &AppHandle) {
     });
 }
 
-/// Gives the room the saved level for the Multi stage. Like [`apply_default_gain`], it runs on
-/// its own and reads the setting once it holds the room.
 pub(crate) fn apply_stage_level(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

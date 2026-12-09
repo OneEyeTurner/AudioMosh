@@ -1,7 +1,3 @@
-// Joining and leaving the Multi stage, as pure rules over the room view: which button a source
-// row shows, what the join offer says, and who gets the toast when a seat frees. No Svelte or
-// Tauri imports, so `node --test` runs `join.test.ts`.
-
 import { QUEUE_SOURCE, claimFor } from "./spotlight.ts";
 import { MAX_STAGE } from "./seats.ts";
 import { modeToast } from "./modes.ts";
@@ -58,7 +54,6 @@ export function joinOffer(v: JoinView): { source: number; label: string } | null
   return null;
 }
 
-/** The members whose seat is gone in `next`. */
 function leavers(prev: JoinView, next: JoinView): number[] {
   return prev.seats.map((s) => s.key.member).filter((m) => !next.seats.some((s) => s.key.member === m));
 }
@@ -92,7 +87,6 @@ export function multiNotice(prev: JoinView | null, next: JoinView): Notice | nul
   const offer = joinOffer(next);
   if (prev && prev.mode.kind !== next.mode.kind) {
     if (next.me === next.host) return null;
-    // `modeToast` takes the mode's key, which the view's kind is.
     return { text: modeToast(next.mode.kind as Parameters<typeof modeToast>[0]), offer: next.mode.kind === "multi" ? offer : null };
   }
   return seatFreed(prev, next) ? { text: "A seat on stage is free.", offer } : null;

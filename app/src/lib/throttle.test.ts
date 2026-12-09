@@ -4,7 +4,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { throttle } from "./throttle.ts";
 
-// A clock and timers the test moves by hand.
 function rig() {
   let t = 0;
   const due = [];

@@ -21,16 +21,12 @@ const TARGET_PACKETS: u32 = (TARGET_FRAMES / FRAME_SAMPLES) as u32;
 /// A gain change takes this long to arrive, so a slider dragged by hand does not click.
 pub const GAIN_RAMP_MS: u32 = 20;
 
-/// A stream's gain, moving in a straight line to a new value over [`GAIN_RAMP_MS`].
 #[derive(Debug, Clone, Copy)]
 struct GainRamp {
     now: f32,
     to: f32,
-    /// Added to `now` for each frame until `left` runs out.
     step: f32,
-    /// Frames until `now` is `to`.
     left: u32,
-    /// Frames a change takes, at the device rate.
     frames: u32,
 }
 
@@ -45,24 +41,20 @@ impl GainRamp {
         }
     }
 
-    /// Heads for `gain` from wherever the ramp is, arriving after the ramp time.
     fn set(&mut self, gain: f32) {
         self.to = gain;
         self.step = (gain - self.now) / self.frames as f32;
         self.left = self.frames;
     }
 
-    /// Jumps to `gain`: for a stream no one has heard yet.
     fn jump(&mut self, gain: f32) {
         (self.now, self.to, self.step, self.left) = (gain, gain, 0.0, 0);
     }
 
-    /// The gain for the next frame.
     fn next(&mut self) -> f32 {
         let g = self.now;
         if self.left > 0 {
             self.left -= 1;
-            // The last step lands on the target exactly, whatever the rounding on the way.
             self.now = if self.left == 0 {
                 self.to
             } else {
@@ -268,7 +260,6 @@ pub struct Mixer {
     analyzed: Option<StreamKey>,
     analyzer: Analyzer,
     levels: Arc<Levels>,
-    /// Ends the mix, so a stage of loud streams peaks at the effects chain's ceiling.
     limiter: Limiter,
 }
 
@@ -348,7 +339,7 @@ impl Mixer {
     }
 
     /// Overwrites `out` (`2 * block_frames()` interleaved samples) with the mix, then limited: a mix
-    /// under the effects chain's ceiling passes as it is, and a louder one is turned down together.
+    /// under full scale passes as it is, and a louder one is turned down together.
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let mut heard = false;
@@ -373,7 +364,6 @@ impl Mixer {
 mod tests {
     use super::*;
     use crate::codec::testutil::*;
-    /// The mixer's limiter holds the mix to full scale.
     const CEILING: f32 = 1.0;
     use crate::levels::BANDS;
     use crate::send::Sender;
@@ -820,10 +810,8 @@ mod tests {
         }
     }
 
-    /// `(arrival ms, seq, payload)` of each packet of a stream.
     type Packets = Vec<(f64, u32, Vec<u8>)>;
 
-    /// On-time packets of a sine at `hz` and `amp`, `frames` of them.
     fn loud_tone(hz: f64, amp: f32, frames: usize) -> Packets {
         let mut sender = Sender::new(7);
         let mut out = Vec::new();
@@ -836,8 +824,6 @@ mod tests {
         out
     }
 
-    /// Feeds every stream's packets to `mixer` and renders `blocks` blocks of 10 ms. Returns each
-    /// block's samples, in order.
     fn play(mixer: &mut Mixer, streams: &[(StreamKey, Packets)], blocks: usize) -> Vec<f32> {
         let mut block = vec![0.0; mixer.block_frames() * CHANNELS];
         let mut out = Vec::new();
@@ -872,7 +858,6 @@ mod tests {
         assert!(peak > CEILING - 0.02, "four loud streams played: {peak}");
     }
 
-    /// Below the ceiling the mix is the sum of its streams, sample for sample.
     #[test]
     fn a_mix_under_the_ceiling_passes_unchanged() {
         let pkts = loud_tone(440.0, 0.5, 100);
@@ -902,8 +887,6 @@ mod tests {
         let pkts = loud_tone(440.0, 0.5, 100);
         let mut p = StreamPlayer::new(RATE).unwrap();
         let mut out = vec![0.0; p.block_frames * CHANNELS];
-        // One block of 10 ms: the stream's packets due by then, then what it adds to silence
-        // and what it rendered before the gain.
         let mut block_at = |p: &mut StreamPlayer, b: usize| {
             let now = (b + 1) as f64 * 10.0;
             for (at, seq, payload) in &pkts {
@@ -919,7 +902,6 @@ mod tests {
             block_at(&mut p, b);
         }
         p.set_gain(0.25);
-        // The gain on each frame where the tone is far enough from zero to read it.
         let mut gains = Vec::new();
         for b in 0..5 {
             let (block, mixed) = block_at(&mut p, 40 + b).expect("playing");

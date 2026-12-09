@@ -343,25 +343,15 @@ pub fn parse_key(s: &str) -> Result<MediaAction> {
     })
 }
 
-/// One line of `--keys-from-stdin`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Press a key on the share on stage.
     Press(MediaAction),
-    /// Take a seat with this member's own share, or its queue. `None`: its first share, else its
-    /// queue.
     JoinStage(Option<SourceId>),
-    /// Free a seat of this member's own. `None`: whichever it holds.
     LeaveStage(Option<SourceId>),
-    SeatLevel {
-        key: StreamKey,
-        level: u8,
-    },
-    /// This member's own level for the Multi stage, as a multiplier: 0 to 2.
+    SeatLevel { key: StreamKey, level: u8 },
     StageLevel(f32),
 }
 
-/// A source number, or `queue`.
 fn parse_source(s: &str) -> Result<SourceId> {
     if s == "queue" {
         return Ok(SourceId::QUEUE);
@@ -372,7 +362,6 @@ fn parse_source(s: &str) -> Result<SourceId> {
     ))
 }
 
-/// A percent between 0 and `max`.
 fn parse_percent(s: &str, max: u8) -> Result<u8> {
     let n: u8 = s
         .strip_suffix('%')

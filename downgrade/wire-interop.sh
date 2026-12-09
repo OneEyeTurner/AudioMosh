@@ -42,7 +42,6 @@ new_target=${CARGO_TARGET_DIR:-$root/target}
 old=$old_target/debug/mosh
 new=$new_target/debug/mosh
 
-# Waits up to 20 s for $2 (an extended regex) to show in the file $1.
 wait_for() {
   for _ in $(seq 200); do
     grep -Eq -- "$2" "$1" 2> /dev/null && return 0
@@ -65,7 +64,6 @@ printf '%s\n' "$ticket" | "$new" join - --name bo --publish tone:660 "${common[@
 pids+=($!)
 wait_for "$parent/host.err" 'stage host:0@100%,bo:0@100%'
 
-# The old member shares too, so it takes the third seat.
 status=0
 printf '%s\n' "$ticket" | "$old" join - --name old --publish tone:880 "${common[@]}" \
   --identity "$parent/old.key" --duration 6 2> "$parent/old.err" || status=$?
@@ -75,7 +73,6 @@ $(cat "$parent/old.err")"
 grep -q '^joined as member' "$parent/old.err" || fail "the old member never joined"
 grep -q '^leaving:' "$parent/old.err" || fail "the old member did not stay to its end"
 grep -q 'disconnected' "$parent/old.err" && fail "the old member was disconnected"
-# Every room it was shown is Open with at most one stage, and at the end its own.
 rooms=$(grep -E ', mode ' "$parent/old.err")
 echo "$rooms" | grep -q 'mode Multi' && fail "the old member was shown Multi:
 $rooms"
@@ -84,7 +81,6 @@ $rooms"
 echo "$rooms" | tail -n 1 | grep -q 'mode Open, stage old:0$' ||
   fail "the old member's last room is not Open with its own seat:
 $rooms"
-# And the new host really did hold three seats at once while it was there.
 wait_for "$parent/host.err" 'mode Multi, stage host:0@100%,bo:0@100%,old:0@100%'
 echo "$tag stayed connected and saw Open with one stage while Multi held three seats."
 echo "$rooms" | tail -n 1

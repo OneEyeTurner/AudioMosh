@@ -1,6 +1,3 @@
-// The room modes' names and rules, and the toast a member gets when the host switches modes.
-// Pure, so `node --test` runs `modes.test.ts`.
-
 import type { ModeKind } from "./api";
 
 export const MODE_LABEL: Record<ModeKind, string> = {

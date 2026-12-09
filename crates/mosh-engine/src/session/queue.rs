@@ -264,8 +264,6 @@ impl Files {
         }
     }
 
-    /// My track to play: the one the room plays for me. In Queue mode that is the head, if it is
-    /// mine; in Open and Multi my first track, while my queue holds a seat.
     fn head(&self, state: &RoomState, me: MemberIdx) -> Head {
         let Some(entry) = state.playing_track(me) else {
             return Head::NotMine;

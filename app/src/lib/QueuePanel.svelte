@@ -15,8 +15,6 @@
 
   const v = $derived(store.view!);
   const live = $derived(v.mode.kind === "queue");
-  // In Open mode each member's queue is their own and plays while it holds the stage. In Multi it
-  // plays while it holds a seat, beside the other seats.
   const open = $derived(v.mode.kind === "open");
   const multi = $derived(v.mode.kind === "multi");
   const tracks = $derived(panelTracks(v));

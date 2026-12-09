@@ -10,17 +10,9 @@ hears. Each recording holds the two tones at some level in each of three stretch
     seat       bo's seat level is 25%
     yours      Your level is 50% as well
 
-The data is `Recording` (one per WAV: each tone's level in dBFS per 100 ms window, and the epoch
-second its clock began, which is the file's birth time) and `Steps` (the epoch seconds the app's
-`STEPS` line reports). `verdict` is the one pure function from them to the checks: it reads no file
-and no clock. A tone's level in a stretch is the median of its windows there, leaving out the
-stretch's first MARGIN_AFTER_S, where the drag that makes the step is still on its way and the
-room's message reaches every mixer, and its last MARGIN_BEFORE_S, where the next drag may begin.
-
 Prints each recording's levels, `level bo 660 before=-12.04 seat=-12.05 yours=-12.01`, then one line
 per check, `check ok <name>: <detail>` or `check FAIL <name>: <detail>`. Exit 0 when every check
-passes. The chart, drawn after the verdict with ImageMagick, never changes it. Reads WAV the way
-tone.py does.
+passes. The chart, drawn after the verdict with ImageMagick, never changes it.
 """
 import os
 import shutil
@@ -35,35 +27,33 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tone import read_wav  # noqa: E402
 
-BO, CY = 440, 660  # what each peer shares
+BO, CY = 440, 660
 TONES = (BO, CY)
-WIN_S = 0.1  # seconds per level window
-FLOOR_DB = -120.0  # a window with no tone at all
-MARGIN_AFTER_S = 2.0  # after a step begins: the drag lasts 0.5 s, then the message reaches every mixer and the level settles
-MARGIN_BEFORE_S = 0.3  # before the next step: it may already be on its way
-HEARD_DB = -40.0  # a tone at least this loud is heard
-ABSENT_DB = -70.0  # a tone at most this loud is not there
+WIN_S = 0.1
+FLOOR_DB = -120.0
+MARGIN_AFTER_S = 2.0
+MARGIN_BEFORE_S = 0.3
+HEARD_DB = -40.0
+ABSENT_DB = -70.0
 TOL_DB = 1.5
-SEAT_DROP_DB = 20 * np.log10(0.25)  # bo's seat at 25%: -12.04
-YOURS_DROP_DB = 20 * np.log10(0.5)  # Your level at 50%: -6.02
+SEAT_DROP_DB = 20 * np.log10(0.25)
+YOURS_DROP_DB = 20 * np.log10(0.5)
 PHASES = ("before", "seat", "yours")
 POSS = {"app": "the app's", "bo": "bo's", "cy": "cy's"}
 
 
 @dataclass(frozen=True)
 class Recording:
-    start_s: float  # epoch seconds at which window 0 began
-    db: dict  # tone Hz -> dBFS of each WIN_S window, in order
+    start_s: float
+    db: dict
 
 
 @dataclass(frozen=True)
 class Steps:
-    """Epoch seconds the app reported."""
-
-    seated_s: float  # both seats are on stage and have been playing for a while
-    level_s: float  # the drag of bo's seat level slider to 25% began
-    yours_s: float  # the drag of the Your level slider to 50% began
-    end_s: float  # the last stretch is over
+    seated_s: float
+    level_s: float
+    yours_s: float
+    end_s: float
 
 
 @dataclass(frozen=True)
@@ -74,7 +64,6 @@ class Check:
 
 
 def stretches(steps):
-    """Each phase's (from, to) in epoch seconds, margins applied."""
     cuts = [steps.seated_s, steps.level_s, steps.yours_s, steps.end_s]
     return {
         p: (a + (0.5 if p == "before" else MARGIN_AFTER_S), b - MARGIN_BEFORE_S)
@@ -83,14 +72,12 @@ def stretches(steps):
 
 
 def level(rec, hz, span):
-    """The median dBFS of tone `hz` in `rec` over the epoch seconds `span`, or None with no window there."""
     lo, hi = span
     vals = [v for i, v in enumerate(rec.db[hz]) if lo <= rec.start_s + i * WIN_S and rec.start_s + (i + 1) * WIN_S <= hi]
     return statistics.median(vals) if vals else None
 
 
 def levels(recs, steps):
-    """{recording: {hz: {phase: dB or None}}}."""
     spans = stretches(steps)
     return {n: {hz: {p: level(r, hz, spans[p]) for p in PHASES} for hz in TONES} for n, r in recs.items()}
 
@@ -100,7 +87,6 @@ def show(v):
 
 
 def verdict(recs, steps):
-    """The checks of journey M. `recs` maps "app", "bo" and "cy" to their Recording."""
     lv = levels(recs, steps)
     out = []
 
@@ -114,7 +100,6 @@ def verdict(recs, steps):
         return all(v is not None and v <= ABSENT_DB for v in lv[who][hz].values())
 
     def step(who, hz, a, b):
-        """The change in dB from phase `a` to phase `b`, or None when a stretch has no level."""
         x, y = lv[who][hz][a], lv[who][hz][b]
         return None if x is None or y is None else y - x
 
@@ -169,8 +154,6 @@ def verdict(recs, steps):
 
 
 def window_levels(x, rate):
-    """Each tone's dBFS per WIN_S window of mono samples `x`: a Hann-windowed single-bin DFT, so a
-    full-scale sine reads 0 dB and a tone 220 Hz away leaks under -90 dB."""
     n = int(rate * WIN_S)
     w = x[: len(x) // n * n].reshape(-1, n).astype(np.float64)
     hann = np.hanning(n)
@@ -183,7 +166,6 @@ def window_levels(x, rate):
 
 
 def birth_s(path):
-    """The epoch second the file was created, which is when its WAV clock began (to a few ms)."""
     r = subprocess.run(["stat", "-c", "%.9W", path], capture_output=True, text=True, check=True)
     t = float(r.stdout)
     assert t > 0, f"the file system keeps no birth time for {os.path.basename(path)}"
@@ -196,7 +178,6 @@ def recording(path):
 
 
 def parse_steps(text):
-    """The app's `E2E STEPS seated=<ms> level=<ms> yours=<ms> end=<ms>` line, in epoch milliseconds."""
     for line in text.splitlines():
         if line.startswith("E2E STEPS "):
             kv = dict(p.split("=") for p in line.split()[2:])
@@ -205,7 +186,6 @@ def parse_steps(text):
 
 
 def chart(path, recs, steps):
-    """Three panels, one per recording: each tone's level over time, in dBFS, with the steps marked."""
     w, ph, left, right, top = 900, 165, 70, 20, 78
     lo, hi = -60.0, 0.0
     colors = {BO: "#f47230", CY: "#257de0"}
@@ -216,7 +196,7 @@ def chart(path, recs, steps):
     draw, text = [], []
     names = {"app": "ada, the app", "bo": "bo, shares 440 Hz", "cy": "cy, shares 660 Hz"}
     for k, who in enumerate(("app", "bo", "cy")):
-        y0 = top + k * ph  # the panel's top
+        y0 = top + k * ph
         y = lambda v, y0=y0: y0 + 30 + (hi - min(max(v, lo), hi)) / (hi - lo) * (ph - 66)  # noqa: E731
         text += [(ink, 14, 8, y0 + 12, names[who])]
         for d in (0, -20, -40, -60):

@@ -3,7 +3,6 @@
   import { store } from "./store.svelte";
   import { MAX_TURN_SEC, MIN_TURN_SEC, TURN_RULE, turnSec } from "./settings";
 
-  // No Multi: `hostMode` is saved in a format older builds read, and they know four modes.
   const MODES: { kind: StartMode; label: string }[] = [
     { kind: "open", label: "Open" },
     { kind: "elected", label: "Elected" },

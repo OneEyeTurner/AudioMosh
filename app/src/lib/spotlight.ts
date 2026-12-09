@@ -1,6 +1,3 @@
-// Open and Multi's personal queues and the free stage, as pure rules over the room view. No
-// imports, so `node --test` runs it as is.
-
 /** The reserved source a member's queue plays on. */
 export const QUEUE_SOURCE = 255;
 

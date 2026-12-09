@@ -243,7 +243,6 @@ async fn in_multi_a_guest_sets_its_own_seat_level_and_not_another_members() {
     );
     assert_eq!(s.seat(mine).unwrap().set_by, None);
 
-    // The host sets a guest's seat, and every member sees whose word it is.
     host.intent(Intent::SetSeatLevel {
         key: mine,
         level: 10,

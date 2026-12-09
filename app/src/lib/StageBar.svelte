@@ -17,8 +17,6 @@
   // Draws only the room controls `np.can` allows, plus Keep, which only touches my own library.
   // Later controls arrive as new flags in `can`, and a control here for each.
   // `song` is what a live share's player plays, if its owner shows it.
-  // `compact`: the seat draws the Live or Queued chip in its own row, so the bar leaves it out, and
-  // hides when it holds nothing else.
   let { np, song, ownerName, compact = false }: { np: NowPlayingView; song?: SongView; ownerName: string; compact?: boolean } = $props();
   /** What the controls name: the song, else the queue entry's title or the share's label. */
   const named = $derived(song?.title ?? np.title);
@@ -26,9 +24,7 @@
   const live = $derived(np.kind === "live");
   // "Your audio" already names your own live share and what it plays.
   const own = $derived(live && np.role === "owner");
-  // A stream's own volume has no say in Multi: its seat level and Your level set what you hear.
   const hearing = $derived(np.can.volume && store.view?.mode.kind !== "multi");
-  // Several bars can stand on one card in Multi, so their ids carry the seat.
   const uid = $derived(`${np.key.member}-${np.key.source}`);
   const looping = $derived(np.repeat.kind === "loop");
   // Everyone sees that the track plays again. Whoever may loop it has the Loop button instead of

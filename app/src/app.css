@@ -194,8 +194,6 @@ button:disabled, input:disabled, select:disabled, button[aria-disabled="true"] {
 .input:hover:not(:disabled) { border-color: var(--muted); }
 select.input { padding-right: 8px; }
 
-/* A volume slider. `--fill` is how far the track is filled, set with the `vars` action. `--tone` is the
-   color of the fill: the text color for a level that is yours, cyan for one the room shares (`.shared`). */
 .range { --tone: var(--text); flex: 1; min-width: 0; height: 18px; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; }
 .range.shared { --tone: var(--cyan); }
 .range::-webkit-slider-runnable-track {

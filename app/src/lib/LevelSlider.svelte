@@ -2,10 +2,6 @@
   import { vars } from "./actions";
   import { percent } from "./seats";
 
-  // A level in percent: the room's seat level (`shared`, cyan, 0 to 100) or Your level (`local`, the
-  // accent, 0 to 200). The arrow keys move it 1% a press, and the slider keeps its focus because the
-  // seat's tile stays in the page while its level changes. `onchange` fires when a drag ends or a key
-  // is pressed, `oninput` while it moves.
   let { value, max, tone, label, valuetext, disabled = false, title, testid, oninput, onchange }: {
     value: number;
     max: number;

@@ -1,7 +1,3 @@
-// The Multi stage as pure rules: how the seats are laid out for the card's width, and the words the
-// seats carry. `StageCard.svelte` and `SeatTile.svelte` only draw what these say, so
-// `seats.test.ts` runs with `node --test`.
-
 /** `MAX_STAGE` in `mosh-core`: the most seats on stage. */
 export const MAX_STAGE = 4;
 /** The card's width below which the tiles stack and Your level takes its own row. */

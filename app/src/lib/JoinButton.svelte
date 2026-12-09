@@ -3,8 +3,6 @@
   import { rowState } from "./join";
   import Icon from "./Icon.svelte";
 
-  // The button on one of my own sources in Multi: Join, Leave, Swap in, or a disabled Stage full.
-  // `join.ts` decides which. It draws nothing for a source that is not mine, or outside Multi.
   let { member, source, label, testid }: { member: number; source: number; label: string; testid?: string } = $props();
 
   const state = $derived(store.view ? rowState(store.view, member, source) : null);

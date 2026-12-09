@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for multi.py: run `python3 -I test_multi.py`. Needs numpy and ImageMagick's `convert`.
-
-`verdict` is tested on level series built the way the journey would measure them: each tone's level
-in each stretch of time, with the real transitions between. One end-to-end test writes the three
-WAVs and the app's log line and runs multi.py on them.
-"""
+"""Tests for multi.py: run `python3 -I test_multi.py`. Needs numpy and ImageMagick's `convert`."""
 import os
 import subprocess
 import sys
@@ -23,15 +18,13 @@ from multi import BO, CY, WIN_S, Recording, Steps  # noqa: E402
 RATE = 48000
 SEATED, LEVEL, YOURS, END = 10.0, 16.0, 22.0, 28.0
 STEPS = Steps(SEATED, LEVEL, YOURS, END)
-FULL = -14.0  # a tone's level at 100% everywhere
+FULL = -14.0
 SEAT = 20 * np.log10(0.25)
 YOUR = 20 * np.log10(0.5)
 OFF = -120.0
 
 
 def series(before, seat, yours, start=0.0, end=END + 3):
-    """One tone's dB per window from `start` s: `before` until the seat level moves, `seat` until
-    Your level moves, `yours` after, each change a 0.4 s ramp as a fading mixer makes it."""
     t = start + np.arange(int((end - start) / WIN_S)) * WIN_S
     out = np.full(len(t), before, dtype=float)
     for at, to in ((LEVEL, seat), (YOURS, yours)):
@@ -43,7 +36,6 @@ def series(before, seat, yours, start=0.0, end=END + 3):
 def recs(app=((FULL, FULL + SEAT, FULL + SEAT + YOUR), (FULL, FULL, FULL + YOUR)),
          bo=((OFF, OFF, OFF), (FULL, FULL, FULL)),
          cy=((FULL, FULL + SEAT, FULL + SEAT), (OFF, OFF, OFF))):
-    """What each member hears: (440 Hz's three stretches, 660 Hz's three stretches)."""
     return {n: Recording(0.0, {BO: series(*t440), CY: series(*t660)}) for n, (t440, t660) in zip(("app", "bo", "cy"), (app, bo, cy))}
 
 

@@ -194,7 +194,6 @@ fn describe(s: &RoomState) -> String {
         format!("{}:{}", name.escape_debug(), k.source.0)
     };
     let members: Vec<&str> = s.members.values().map(|m| m.name.as_str()).collect();
-    // A seat's level counts only in Multi, and says who set it when the host did.
     let seats: Vec<String> = s
         .stage
         .iter()
@@ -549,8 +548,6 @@ fn love_new_play(room: &Room, last: &mut Option<Play>) {
     }
 }
 
-/// Runs one line of `--keys-from-stdin`. The room's answer to a press, or its refusal of a seat,
-/// comes back as a [`RoomEvent`].
 fn command(session: &Session, line: &str) {
     let command = match parse_command(line) {
         Ok(c) => c,
@@ -594,7 +591,6 @@ fn command(session: &Session, line: &str) {
     }
 }
 
-/// `member`'s lowest published share, which is not the queue.
 fn first_share(s: &RoomState, member: mosh_core::ids::MemberIdx) -> Option<SourceId> {
     s.members
         .get(&member)?
@@ -612,7 +608,6 @@ fn source_name(source: SourceId) -> String {
     }
 }
 
-/// Presses the key on the share on stage.
 fn press(room: &Room, action: MediaAction) {
     let stage = room.state().borrow().first_seat();
     let Some(key) = stage else {
@@ -817,7 +812,6 @@ mod tests {
                 set_by: Some(MemberIdx(0)),
             },
         ];
-        // Outside Multi a level means nothing, so none is shown.
         assert!(
             describe(&s).ends_with("stage ada:0,bo:0"),
             "{}",

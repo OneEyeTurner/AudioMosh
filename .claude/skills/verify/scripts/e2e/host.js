@@ -125,8 +125,6 @@
     await report("READY");
     // verify.sh screenshots the window after READY and after each line below; `shown` waits for that.
     await sleep(2500);
-    // The room in each room mode, for the proof gallery. The guest shares a tone (1:0) and queued one
-    // track. Its recording listens solo to the app's tone, so none of this changes it.
     const owner = () => q("stage-owner")?.textContent.trim() ?? "";
     async function onStage(name) {
       for (let i = 0; i < 100 && !owner().includes(name); i++) await sleep(100);

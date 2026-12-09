@@ -6,7 +6,6 @@ import { joinOffer, multiNotice, ownNote, rowState, seatFreed, seatNumber } from
 
 const Q = 255;
 const seat = (member, source = 0) => ({ key: { member, source } });
-// Me (1) with a share, and friends 2, 3, 4, 5 with a share each.
 const view = (over = {}) => ({
   me: 1,
   host: 5,

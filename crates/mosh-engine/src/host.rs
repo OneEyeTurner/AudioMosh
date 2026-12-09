@@ -1195,14 +1195,11 @@ impl Actor {
         }
     }
 
-    /// Sets the members' `loves_current` flags for the plays on stage when they changed, before
-    /// the state goes out. On a new host, the first call replaces every flag it inherited.
     pub(crate) fn follow_play(&mut self) {
         let now = self.stage_plays();
         self.fans.follow(&mut self.state, &now);
     }
 
-    /// The plays on stage, one per seat, from the state and the board's songs.
     fn stage_plays(&self) -> Vec<Play> {
         love::stage_plays(&self.state, self.board.shown())
     }
@@ -2071,7 +2068,6 @@ async fn control_writer(
         progress: mut progress_rx,
         bubbles: mut bubbles_rx,
     } = w;
-    // Whatever this guest's version, it reads the room as its own member.
     let peer = Peer::new(version).member(you);
     let welcome = HostMsg::Welcome {
         you,

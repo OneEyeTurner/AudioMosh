@@ -18,7 +18,6 @@
   const voted = $derived(sameKey(myVote, member.idx, source.id));
   const mode = $derived(view.mode.kind);
   const votes = $derived(view.members.filter((m) => sameKey(m.vote, member.idx, source.id)).length);
-  // The source you hear on stage has its volume here. A seat in Multi has none: its seat level sets it.
   const showVolume = $derived(published && store.heard(member.idx, source.id));
   // What the share's player plays or holds paused, if its owner shows it.
   const song = $derived(store.songFor({ member: member.idx, source: source.id }));

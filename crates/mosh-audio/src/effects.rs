@@ -45,8 +45,6 @@ const HELD: usize = 3;
 /// No sample leaves a chain with any effect on louder than this. A resampler's filter and a
 /// stretcher's phases both raise a loud track's peaks, by up to 4 dB.
 pub(crate) const CEILING: f32 = 0.9;
-/// How long the limiter keeps its gain after a peak, as a share of a second: longer than one cycle
-/// at 40 Hz, so a bass note does not pump within its cycle.
 const HOLD_DIV: u32 = 40;
 /// How long a reverb may ring on after the track ends, in frames, and how quiet it must get to
 /// end sooner (-60 dBFS).
@@ -195,14 +193,11 @@ impl Reverb {
 
 /// A stereo-linked peak limiter: instant attack, a hold, then a 100 ms release. While a peak would
 /// pass the ceiling it scales both channels by the same gain, so the waveform keeps its shape.
-/// Below the ceiling it changes nothing. The effects chain runs one at 48 kHz with [`CEILING`], and
-/// the mixer one at the device's rate with full scale, so a mix that never clipped plays as before.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limiter {
     ceiling: f32,
     env: f32,
     hold: u32,
-    /// Frames the gain is held after a peak.
     hold_for: u32,
     release: f32,
 }

@@ -12,29 +12,21 @@
   import FavoriteButton from "./FavoriteButton.svelte";
   import LevelSlider from "./LevelSlider.svelte";
 
-  // One stream on stage. `hero` is today's stage card: a cover beside the title, the bars and the
-  // state. A tile in Multi is the same in less room. `multi` adds the seat's level and Leave.
-  // Outside Multi it is today's card as it was, and `testid` keeps each handle the page has always had.
-  // `compact`: one short row for a narrow card. The chip and Leave join the title's row, and the
-  // seat level is one line under it.
   let { seat, hero, multi, number, cover, compact = false, fresh = false }: { seat: SeatView; hero: boolean; multi: boolean; number: number; cover: number; compact?: boolean; fresh?: boolean } = $props();
 
   const v = $derived(store.view!);
   const id = $derived(keyOf(seat.key.member, seat.key.source));
-  // A tile's handles carry its seat. The one stage card keeps the plain ones.
   const tid = (name: string) => (hero ? name : `${name}-${id}`);
   const owner = $derived(findMember(v, seat.key.member));
   const setBy = $derived(seat.setBy === null ? undefined : findMember(v, seat.setBy));
   const mine = $derived(seat.role === "owner");
   const ownLive = $derived(mine && seat.kind === "live");
-  // A queued track's title is its own; only a live share has a player to show.
   const song = $derived(seat.kind === "live" ? store.songFor(seat.key) : undefined);
   const title = $derived(song?.title ?? seat.title);
   const playing = $derived(store.seatPlaying(seat.key));
   const paused = $derived(store.seatPaused(seat.key));
   const shown = $derived(store.seatDraft[id] ?? seat.level);
   const note = $derived(seatLevelNote(ownLive));
-  // The first seat holds the favorite heart, which keeps one song.
   const first = $derived(v.stage !== null && v.stage.member === seat.key.member && v.stage.source === seat.key.source);
 </script>
 
@@ -59,7 +51,6 @@
         {#if hero}<StageBars sounding={playing && !paused} />{/if}
       </div>
       {#if hero}
-        <!-- The heart sits under the state, so the title keeps its width. -->
         <div class="side">
           {#if paused}
             <span class="chip chip-paused" data-testid={tid("stage-state")}>Paused</span>
@@ -105,7 +96,6 @@
   .tile { gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
   .tile.mine { border-color: var(--accent); }
   .tile.fresh { animation: grow 0.18s ease-out; }
-  /* With reduced motion the tile is there at once, and an outline marks it for 1.5 s. */
   :global(:root[data-motion="reduce"]) .tile.fresh { animation: flash 1.5s linear; }
   @keyframes grow { from { transform: scale(0.94); opacity: 0; } }
   @keyframes flash { 0%, 99% { outline: 2px solid var(--accent); outline-offset: 2px; } 100% { outline: 0 solid transparent; } }
@@ -116,7 +106,6 @@
   .title { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile .title { font-size: 16px; }
   .tile .owner { font-size: 12px; }
-  /* The wrapper holds the art's place while the image loads. The art floats on the ground. */
   .art-glow, .alien-cover { position: relative; flex: none; width: var(--cover); height: var(--cover); }
   .art { position: relative; display: block; width: var(--cover); height: var(--cover); border-radius: var(--radius); object-fit: cover; background: var(--row); box-shadow: var(--art-shadow); }
   .tile .art { border-radius: 10px; }
@@ -131,7 +120,6 @@
   .compact { gap: 6px; padding: 8px 10px; }
   .compact .row { gap: 10px; }
   .compact .title { font-size: 15px; }
-  /* The number marks the cover's corner, where the Leave button would sit if it stood at the right. */
   .compact .seatno { top: 4px; left: 4px; right: auto; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); border: 1px solid var(--border); z-index: 1; }
   .compact .lvl { flex-direction: row; align-items: center; gap: 8px; }
   .compact .lvlhead { flex: none; }

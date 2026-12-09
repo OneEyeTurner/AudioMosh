@@ -123,9 +123,6 @@ impl RawGuest {
         RawGuest::join_offering(ep, ticket, name, addr, avatar, ALPN).await
     }
 
-    /// Joins as AudioMosh 0.4.0 does, offering only `audiomosh/20`, and reads what 0.4.0 reads:
-    /// its layout of the room, converted to this build's, and a failed read for a message it
-    /// lacks.
     pub async fn join_old(ticket: &RoomTicket, name: &str) -> RawGuest {
         let (addr, avatar) = (PeerAddr::default(), Default::default());
         RawGuest::join_offering(endpoint().await, ticket, name, addr, avatar, ALPN_20).await

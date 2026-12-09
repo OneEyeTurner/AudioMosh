@@ -28,8 +28,6 @@ export interface ToastAction { label: string; aria: () => string; run: () => voi
 /** "spotlight": the stage is free in Open mode, with a button to take it. "join": a seat is free in
  * Multi, with a button to join. Both stay until used, dismissed or no longer on offer. */
 export interface Toast { id: number; text: string; kind: "error" | "info" | "love" | "spotlight" | "join"; action?: ToastAction }
-/** Toasts that offer something to press: they stay until it ends, and other toasts make no room by
- * dropping them. */
 const isOffer = (k: Toast["kind"]) => k === "spotlight" || k === "join";
 // stopped: still listed in the room. ended: no longer listed. A listed id whose record is not live is a reuse.
 export type ShareState = "live" | "stopped" | "ended";
@@ -512,7 +510,6 @@ class RoomStore {
    * time limit. */
   toast(text: string, kind: Toast["kind"] = "error", action?: ToastAction) {
     const id = ++this.#toastId;
-    // At most four others at once, and an offer never makes way for them.
     const others = this.toasts.filter((t) => !isOffer(t.kind));
     const room = isOffer(kind) ? 4 : 3;
     const drop = new Set(others.slice(0, Math.max(0, others.length - room)).map((t) => t.id));
@@ -1100,7 +1097,6 @@ class RoomStore {
     this.#dragging.delete(id);
     this.seatDraft[id] = level;
     this.#seatLevel(k).release(level);
-    // The room's level arrives within moments. A host that refused it leaves the old one showing.
     setTimeout(() => {
       if (!this.#dragging.has(id) && this.seatDraft[id] === level) delete this.seatDraft[id];
     }, 1500);
@@ -1121,8 +1117,6 @@ class RoomStore {
     });
   }
 
-  /** Shows the toast a new room state starts (`multiNotice`). One with a button stays until the offer
-   * ends: I joined, the stage is full, the mode changed, or I have nothing to join with. */
   #multiNotices(prev: RoomView | null, v: RoomView) {
     const notice = multiNotice(prev, v);
     if (notice) {

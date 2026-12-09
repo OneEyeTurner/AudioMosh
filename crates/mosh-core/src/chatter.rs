@@ -756,9 +756,6 @@ impl OnAir {
             return OnAir::Nothing;
         };
         let Some(c) = stage_controls(state, me).into_iter().find(|c| c.key == key) else {
-            // A member's queue holds a seat before its queue task publishes it, and
-            // `stage_controls` sees no seat until then. Its playing track is the song from the
-            // start, so taking the stage cues a new song, not an empty stage.
             let pending = (key.source == SourceId::QUEUE)
                 .then(|| state.playing_track(key.member))
                 .flatten();

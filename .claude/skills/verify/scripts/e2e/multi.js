@@ -18,33 +18,29 @@
     const tiles = () => [...document.querySelectorAll("[data-seat]")];
     await report("MODE pressed=" + q("mode-multi").getAttribute("aria-pressed") + " chip=" + text("stage-chip") +
       " empty=" + text("stage-empty") + " seats=" + tiles().length);
-    await sleep(2500); // verify.sh screenshots m-mode, then the invite goes out
+    await sleep(2500);
     await report("TICKET " + (await invoke("e2e_invite_link", { approval: false })));
     const seen = () => "chip=" + text("stage-chip") + " seats=" + tiles().length + " layout=" + (q("stage-seats")?.dataset.layout ?? "none") + " free=" + text("stage-free");
-    // bo shares first and takes the first seat, so verify.sh starts cy once it shows.
     for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
     const bo = tiles()[0].dataset.testid.replace("seat-", "");
     await report("BO_SEAT " + seen() + " owner=" + text("stage-owner"));
     for (let i = 0; i < 600 && tiles().length < 2; i++) await sleep(100);
     const cy = tiles()[1].dataset.testid.replace("seat-", "");
-    // Both seats play for a while before anything moves, so the recordings hold the room at 100%.
     await sleep(3500);
     const seated = Date.now();
-    // The window is 1100 x 720: both seats, Your level and the free-seat strip must show whole above the status bar, with no scrolling.
     const fits = () => {
       const bottom = (id) => Math.round(q(id).getBoundingClientRect().bottom);
       const last = Math.max(...tiles().map((t) => Math.round(t.getBoundingClientRect().bottom)));
       const free = bottom("stage-free");
-      const edge = Math.round(q("connection-state").getBoundingClientRect().top); // the status bar's top
+      const edge = Math.round(q("connection-state").getBoundingClientRect().top);
       return "compact=" + tiles().every((t) => t.classList.contains("compact")) + " seatsEnd=" + last + " freeEnd=" + free +
         " edge=" + edge + " whole=" + (free <= edge && last <= free);
     };
     const levels = () => tiles().map((t) => text("seat-level-" + t.dataset.testid.replace("seat-", "") + "-pct")).join(",");
     await report("SEATS " + seen() + " owners=" + text("stage-owner-" + bo) + "," + text("stage-owner-" + cy) +
       " levels=" + levels() + " yours=" + text("your-level-slider-pct") + " " + fits() + " sets=" + (q("seat-set-by-" + bo) ? "shown" : "none"));
-    await sleep(5500); // verify.sh screenshots m-seats
+    await sleep(5500);
 
-    // A drag, as a pointer sends it: input events down the slider, then change when it is let go.
     const drag = async (id, from, to) => {
       const e = q(id);
       e.focus();
@@ -59,16 +55,14 @@
       return began;
     };
     const room = async () => (await invoke("current_room")).room;
-    // bo's seat level, set by the host: the room shows 25% and "Set by ada" on every screen.
     const level = await drag("seat-level-" + bo, 100, 25);
     let seats = [];
     for (let i = 0; i < 50; i++) { seats = (await room()).seats; if (seats[0]?.level === 25) break; await sleep(100); }
     await sleep(500);
     await report("LEVEL seats=" + seats.map((s) => `${s.key.member}:${s.level}:${s.setBy}:${s.canLevel}`).join(",") +
       " by=" + text("seat-set-by-" + bo) + " pct=" + text("seat-level-" + bo + "-pct") + " cy=" + text("seat-level-" + cy + "-pct"));
-    await sleep(5500); // verify.sh screenshots m-level
+    await sleep(5500);
 
-    // Your level, on this device: it plays at once and is saved, and the room's levels stay as they were.
     const yours = await drag("your-level-slider", 100, 50);
     let saved = 0;
     for (let i = 0; i < 50 && saved !== 50; i++) { saved = (await invoke("get_settings")).settings.stageLevel; await sleep(100); }
@@ -76,7 +70,7 @@
     seats = (await room()).seats;
     await report("YOURS saved=" + saved + " shows=" + text("your-level-slider-pct") + " seats=" + seats.map((s) => s.level).join(",") +
       " by=" + text("seat-set-by-" + bo));
-    await sleep(5500); // verify.sh screenshots m-yours
+    await sleep(5500);
     const end = Date.now();
     await report("STEPS seated=" + seated + " level=" + level + " yours=" + yours + " end=" + end);
     await sleep(1000);

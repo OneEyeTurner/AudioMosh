@@ -23,17 +23,14 @@
   // The sharer's player holds the song paused: the card says so instead of Playing.
   const paused = $derived(store.stagePaused);
 
-  // The room takes its color from the first seat's cover. `App` turns the palette into the root's tokens.
   const art = $derived(first?.kind === "live" ? (store.songFor(first.key)?.art ?? null) : null);
   $effect(() => album.follow(art));
   onDestroy(() => album.follow(null));
 
-  // The seats lay out by the card's own width, not the window's: `seats.ts` decides.
   let width = $state(1000);
   const layout = $derived(seatLayout(seats.length, width));
   const offer = $derived(joinOffer(v));
   const free = $derived(freeSeatsText(seats.length));
-  // A tile that joins after the card showed grows in. Those it opened with do not.
   const known = new Set(store.view!.seats.map((s) => keyOf(s.key.member, s.key.source)));
 
   // Skipping the last track removes the Skip button with focus in it. Svelte detaches it before
@@ -105,7 +102,6 @@
   .idle-text { color: var(--muted); }
   .hint { font-size: 13px; }
 
-  /* The cyan box holds the seats, each at a level everyone shares. The card around it holds Your level. */
   .mix { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; border: 1px solid color-mix(in srgb, var(--cyan) 40%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--cyan) 4%, transparent); }
   .mixhead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--cyan); }
   .mixhead :global(svg) { flex: none; }

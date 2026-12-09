@@ -356,11 +356,9 @@ async fn in_multi_a_seated_stream_plays_at_its_seat_level_times_the_stage_gain()
     let path = wav_path("stage-gain");
     let (host, guest, stream) = tone_pair(Output::Wav(path.clone())).await;
     let step = SETTLE * 5;
-    // Outside Multi the stream's own gain rules, and the stage gain does nothing.
     guest.set_gain(stream, 0.0);
     guest.set_stage_gain(2.0);
     tokio::time::sleep(step).await;
-    // In Multi the seat's level rules, and the stream's own gain does nothing.
     host.room()
         .intent(Intent::SetMode(mosh_core::room::ModeKind::Multi));
     wait_state(guest.room(), |s| s.mode == mosh_core::room::Mode::Multi).await;
@@ -380,7 +378,6 @@ async fn in_multi_a_seated_stream_plays_at_its_seat_level_times_the_stage_gain()
     tokio::time::sleep(step).await;
     guest.close().await;
     host.close().await;
-    // The last two SETTLEs of every step, once the change has reached the mixer.
     let window = |n: u32| {
         let mut w = wavcheck::read(&path);
         w.samples.drain(..secs_to_samples(SETTLE * (5 * n + 3)));

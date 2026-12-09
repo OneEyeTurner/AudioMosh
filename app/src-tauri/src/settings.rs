@@ -196,7 +196,6 @@ impl Settings {
         self.volume as f32 / 100.0
     }
 
-    /// This device's level for the Multi stage, as the mixer takes it.
     pub fn stage_gain(&self) -> f32 {
         self.stage_level as f32 / 100.0
     }

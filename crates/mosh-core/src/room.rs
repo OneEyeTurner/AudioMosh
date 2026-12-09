@@ -290,8 +290,6 @@ impl RoomState {
         self.stage.iter().find(|s| s.key.member == member)
     }
 
-    /// Whether a stream may hold a seat: a published stream, or a member's own queue while it has
-    /// a track, before its owner publishes the queue source (publishing follows the seat).
     fn can_seat(&self, key: StreamKey) -> bool {
         if key.source == SourceId::QUEUE {
             self.has_queued(key.member)
@@ -654,7 +652,6 @@ pub fn apply(
                         source: id,
                     })];
                 }
-                // In Multi a new share takes a free seat when its member holds none.
                 if new
                     && s.mode == Mode::Multi
                     && id != SourceId::QUEUE
@@ -699,7 +696,6 @@ pub fn apply(
             Intent::TakeStage(key) => {
                 match s.mode {
                     Mode::Open => {}
-                    // Everyone joins Multi with their own audio.
                     Mode::Multi if key.member != from => return Err(Reject::WrongMode),
                     Mode::Multi => {}
                     _ => return Err(Reject::WrongMode),
@@ -719,7 +715,6 @@ pub fn apply(
                 if s.mode == Mode::Open {
                     s.stage = vec![Seat::new(key)];
                 } else if let Some(seat) = s.stage.iter_mut().find(|t| t.key.member == from) {
-                    // A swap keeps the seat, its place and its level.
                     seat.key = key;
                 } else if s.stage.len() < MAX_STAGE {
                     s.stage.push(Seat::new(key));
@@ -838,8 +833,6 @@ pub fn apply(
     })
 }
 
-/// Whether `from` may take the seat of `key` off stage or set its level: Multi only, the stream
-/// must hold a seat, and only its member or the host may.
 fn seat_may_change(s: &RoomState, from: MemberIdx, key: StreamKey) -> Result<(), Reject> {
     if s.mode != Mode::Multi {
         return Err(Reject::WrongMode);
@@ -994,8 +987,6 @@ fn repair(s: &mut RoomState) {
         s.fallback = None;
         return;
     }
-    // Outside Multi only the first seat counts, so a switch out of Multi keeps it and drops the
-    // rest. Each mode then picks the one stream that holds the stage, at full level.
     let first = s.first_seat();
     let pivot = first.map(|k| k.member);
     let current = first.filter(|k| s.is_published(*k));
@@ -1022,8 +1013,6 @@ fn repair(s: &mut RoomState) {
     s.fallback = fallback;
 }
 
-/// Multi's repair: the seats whose stream is gone drop, the rest keep their order and levels, and
-/// no seat fills. A level the host set stays its own once the host is gone.
 fn keep_seats(s: &mut RoomState) {
     let mut seats = std::mem::take(&mut s.stage);
     seats.retain(|t| s.can_seat(t.key));
@@ -2832,9 +2821,6 @@ mod tests {
         );
     }
 
-    // ---- Multi ----
-
-    /// An empty Multi room of members 0..n.
     fn multi_room(n: u8) -> RoomState {
         let mut s = room(n);
         mode(&mut s, ModeKind::Multi);
@@ -2843,7 +2829,6 @@ mod tests {
     fn seats(s: &RoomState) -> Vec<StreamKey> {
         s.stage.iter().map(|t| t.key).collect()
     }
-    /// Member `who` publishes source `src` and takes a seat with it.
     fn sit(s: &mut RoomState, who: u8, src: u8) {
         if !s.is_published(key(who, src)) {
             publish(s, who, src);
@@ -2855,7 +2840,6 @@ mod tests {
     fn set_level(s: &mut RoomState, who: u8, k: StreamKey, level: u8) -> Result<(), Reject> {
         go(s, who, Intent::SetSeatLevel { key: k, level })
     }
-    /// A Multi room where members 1..=n hold one seat each, in that order.
     fn seated(n: u8) -> RoomState {
         let mut s = room(n + 1);
         for who in 1..=n {
@@ -3027,7 +3011,6 @@ mod tests {
         let mut s = seated(4);
         go(&mut s, 2, Intent::Unpublish(SourceId(0))).unwrap();
         assert_eq!(seats(&s), [key(1, 0), key(3, 0), key(4, 0)]);
-        // The member leaves.
         leave(&mut s, MemberIdx(3));
         assert_eq!(seats(&s), [key(1, 0), key(4, 0)]);
         assert!(s.stage.len() < MAX_STAGE, "the freed seats are free");
@@ -3042,7 +3025,6 @@ mod tests {
         assert_eq!(seats(&s).len(), 3);
         tick(&mut s, 20_000);
         assert_eq!(seats(&s), [key(1, 0), key(3, 0)]);
-        // Back in time, it keeps its seat.
         let mut s = seated(3);
         away(&mut s, MemberIdx(2), 20_000);
         join(&mut s, peer(2), "m2".into(), PeerAddr::default()).unwrap();
@@ -3073,7 +3055,6 @@ mod tests {
         );
     }
 
-    /// `who`'s playing track ends at its current play.
     fn end_owner_track(s: &mut RoomState, who: u8) {
         let e = s.playing_track(MemberIdx(who)).unwrap().clone();
         go(s, who, ended(e.id, e.played)).unwrap();
@@ -3100,12 +3081,10 @@ mod tests {
         }
         assert_eq!(s.playing_track(MemberIdx(0)), None);
 
-        // Anyone skips any playing track, and the owner's next one plays on its seat.
         go(&mut s, 3, Intent::Skip(first[1])).unwrap();
         assert!(s.queue.iter().all(|e| e.id != first[1]));
         assert_eq!(s.playing_tracks().count(), 4);
         assert_eq!(s.playing_track(MemberIdx(2)).unwrap().title, "two");
-        // A track that waits behind another is not playing, so a Skip of it changes nothing.
         let waiting = s
             .queue
             .iter()
@@ -3151,8 +3130,6 @@ mod tests {
         assert_eq!(seats(&s), [key(1, 0)]);
         assert_eq!(s.playing_tracks().count(), 0, "the queue left the stage");
     }
-
-    // The seat level.
 
     #[test]
     fn multi_a_seat_starts_at_full_level_and_a_level_is_clamped() {
@@ -3248,8 +3225,6 @@ mod tests {
         assert_eq!(crate::wire::validate_state(&s), Ok(()));
     }
 
-    // Mode switches.
-
     #[test]
     fn multi_into_multi_the_stage_stays_as_the_first_seat() {
         let mut s = room(3);
@@ -3308,28 +3283,23 @@ mod tests {
 
     #[test]
     fn multi_leaving_multi_runs_the_new_modes_rules_from_the_first_seat() {
-        // Open keeps it.
         let mut s = seated(3);
         mode(&mut s, ModeKind::Open);
         assert_eq!(s.first_seat(), Some(key(1, 0)));
-        // Elected keeps it until the votes say otherwise.
         let mut s = seated(3);
         mode(&mut s, ModeKind::Elected);
         assert_eq!(s.first_seat(), Some(key(1, 0)));
         go(&mut s, 2, Intent::Vote(Some(key(2, 0)))).unwrap();
         assert_eq!(s.first_seat(), Some(key(2, 0)));
-        // Round robin keeps a live share.
         let mut s = seated(3);
         mode(&mut s, rr());
         assert_eq!(s.first_seat(), Some(key(1, 0)));
-        // Queue keeps a live first seat as the fallback.
         let mut s = seated(3);
         mode(&mut s, ModeKind::Queue);
         assert_eq!(
             (s.first_seat(), s.fallback),
             (Some(key(1, 0)), Some(key(1, 0)))
         );
-        // Queue follows its head.
         let mut s = seated(3);
         let _ = enqueue(&mut s, 3, "song");
         publish(&mut s, 3, SourceId::QUEUE.0);
@@ -3374,9 +3344,7 @@ mod tests {
         TakeQueue(u8),
         /// The owner of the current track ends its play.
         EndCurrent,
-        /// A member takes a seat with its own first share.
         TakeShare(u8),
-        /// A member takes the seat that is `pick` along the stage off it, or sets its level.
         OnSeat(u8, u8, Option<u8>),
     }
 
@@ -3464,15 +3432,12 @@ mod tests {
         (0u64..12_000, op)
     }
 
-    /// The seat rules every state keeps, and what may change them between `before` and `s`.
     fn seat_rules(
         before: &RoomState,
         s: &RoomState,
         claimer: bool,
         sets_level: bool,
     ) -> Result<(), TestCaseError> {
-        // Every seat is a published stream, or in Open and Multi a member's queue with a
-        // track. One outside Multi, at most MAX_STAGE in it, and one per member.
         let turn = |k: StreamKey| {
             matches!(s.mode, Mode::Open | Mode::Multi)
                 && k.source == SourceId::QUEUE
@@ -3494,8 +3459,6 @@ mod tests {
         }
         if s.mode == Mode::Multi {
             prop_assert!(!s.claimable);
-            // A freed seat stays free, and a seat keeps its place and its level, until a
-            // member takes a seat, starts a share or sets a level.
             if before.mode == Mode::Multi {
                 let kept: Vec<StreamKey> = s
                     .stage
@@ -3530,7 +3493,6 @@ mod tests {
         Ok(())
     }
 
-    /// Ops that may fill a seat or a free stage: a member takes one or starts a share.
     fn fills_seat(op: &Op) -> bool {
         matches!(
             op,
@@ -3547,7 +3509,6 @@ mod tests {
         )
     }
 
-    /// Runs one op, and says whether the reducer took it.
     fn run(s: &mut RoomState, op: Op, now: u64) -> bool {
         let playing = s.playing_tracks().next().cloned();
         match op {
@@ -3597,7 +3558,6 @@ mod tests {
             },
             Op::MoveHost(m) => move_host(s, MemberIdx(m)).is_ok(),
             Op::Promote(m) => promote(s, MemberIdx(m), now, now + 5_000).is_ok(),
-            // The host's actor marks a dropped guest; the reducer has no call for it yet.
             Op::Away(m) => {
                 let host = s.host;
                 if let Some(member) = s
@@ -3613,8 +3573,6 @@ mod tests {
         }
     }
 
-    /// Every member of `s`, and a receiver with no seat yet, is shown a room that passes 0.4.0's
-    /// own `validate_state`, and what it is shown reads back as a room this build accepts.
     fn shown_to_0_4_0(s: &RoomState) -> Result<(), TestCaseError> {
         use crate::wire::v20::{RoomState20, validate_state_0_4_0};
         for receiver in s.members.keys().copied().map(Some).chain([None]) {
@@ -3771,7 +3729,6 @@ mod tests {
         }
     }
 
-    /// Ops that mostly work the seats of a room whose members all share.
     fn arb_seat_op() -> impl Strategy<Value = (u64, Op)> {
         let m = 0u8..5;
         let src = prop_oneof![0u8..2, Just(255u8)].prop_map(SourceId);
@@ -3796,9 +3753,6 @@ mod tests {
     }
 
     proptest! {
-        /// Five members who all share, in Multi: every seat rule holds after every step, the
-        /// stage passes the boundary check, a rejection changes nothing, and a freed seat,
-        /// a seat's place and a seat's level change only at a member's word.
         #[test]
         fn seats_keep_their_rules_through_every_step(ops in proptest::collection::vec(arb_seat_op(), 1..100)) {
             let mut s = room(5);

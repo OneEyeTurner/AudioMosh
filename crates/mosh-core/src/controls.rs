@@ -102,10 +102,8 @@ fn seat_controls(state: &RoomState, me: MemberIdx, key: StreamKey) -> StageContr
         kind,
         role,
         entry,
-        // Any member may skip a playing track, and it is the entry on its seat.
         skip: entry.is_some(),
         volume: key.audible_to(me),
-        // The entry's owner is the seat's member.
         repeat: entry.is_some() && (role == Role::Owner || me == state.host),
         effects: entry.is_some() && (role == Role::Owner || me == state.host),
         seek: entry.is_some() && role == Role::Owner,
@@ -481,8 +479,6 @@ mod tests {
                 for me in (0..4).map(MemberIdx) {
                     let all = stage_controls(&s, me);
                     let in_room = s.members.contains_key(&me);
-                    // A queue that takes a seat has nothing to control until its owner publishes
-                    // the queue source.
                     let published: Vec<StreamKey> = s.stage.iter().map(|t| t.key).filter(|k| s.is_published(*k)).collect();
                     let keys: Vec<StreamKey> = all.iter().map(|c| c.key).collect();
                     prop_assert_eq!(keys, if in_room { published } else { Vec::new() });
@@ -542,8 +538,6 @@ mod tests {
                                 prop_assert_eq!(c.kind, StageKind::Live, "a media key on a queued track");
                             }
                         }
-                        // Leave is offered exactly when the host takes a LeaveStage of the seat from
-                        // this member.
                         let mut after = s.clone();
                         let left = apply(&mut after, me, Intent::LeaveStage(c.key), now).is_ok();
                         prop_assert_eq!(c.leave, left, "Leave offered and accepted differ");

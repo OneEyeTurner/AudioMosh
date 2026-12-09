@@ -24,10 +24,6 @@ pub(crate) async fn read_msg<T: Message>(
     }
 }
 
-/// Writes `msg` as `to` reads it: a [`Version`](mosh_core::wire::Version) alone, or a [`Peer`] that
-/// names the member too. A message newer than the peer's version is not written: it could not
-/// read it. This and [`read_msg`] are where a connection's version becomes bytes: nothing else in
-/// the engine branches on one.
 pub(crate) async fn write_msg<T: Message>(
     send: &mut SendStream,
     msg: &T,

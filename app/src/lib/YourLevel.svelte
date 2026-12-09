@@ -4,8 +4,6 @@
   import Icon from "./Icon.svelte";
   import LevelSlider from "./LevelSlider.svelte";
 
-  // My level for the whole Multi stage. It turns the mix up or down on this device only, and it is
-  // saved with the settings. `ownRow`: the card is narrow, so it takes the full width of its own row.
   let { ownRow }: { ownRow: boolean } = $props();
   let draft = $state<number | null>(null);
   const level = $derived(draft ?? store.settings.stageLevel);

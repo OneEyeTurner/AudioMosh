@@ -1,6 +1,3 @@
-// Sends the latest value at most once per `ms` while a slider moves, and once more when it is let go.
-// The clock and the timers are arguments, so `throttle.test.ts` runs without waiting.
-
 export interface Timers {
   set(f: () => void, ms: number): unknown;
   clear(handle: unknown): void;

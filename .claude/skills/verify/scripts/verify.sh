@@ -1404,7 +1404,6 @@ run_multi_stage() {
   r=$(python3 -I "$HERE/multi.py" "$log" "$OUT/m-app.wav" "$OUT/m-bo.wav" "$OUT/m-cy.wav" "$OUT/m-chart.png" 2>&1)
   while IFS= read -r line; do say "M $line"; done < <(grep '^level ' <<<"$r")
   grep -q '^check ' <<<"$r" || check "M the three recordings give levels" 1 "$r"
-  # Each line is `check ok|FAIL <name>: <detail>`.
   while IFS= read -r line; do
     line=${line#check }
     case $line in

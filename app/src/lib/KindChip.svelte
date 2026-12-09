@@ -1,8 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
 
-  // The Live or Queued chip of a stream on stage. The stage bar draws it, and a compact seat draws it
-  // in its own first row.
   let { live, ownerName }: { live: boolean; ownerName: string } = $props();
 </script>
 
