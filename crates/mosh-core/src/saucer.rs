@@ -9,10 +9,17 @@
 //! The lists are fixed once they ship: `settings.json` stores each part by name, and a part
 //! added later would be a variant an older build reads there, which the persisted files rule
 //! forbids. A later part needs a field of its own.
+//!
+//! A [`SaucerLook`] is the saucer with every part: 13 bytes, one per slot, in bytes 25 to 37 of a
+//! member's looks. It reads like [`crate::look::Look`]: a byte that names no option keeps the
+//! base's, which is [`SaucerLook::from_old`] of the member's #153 saucer. `app/src/lib/saucer.cases.json`
+//! holds the cases that the app's `saucer.ts` passes too.
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::avatar::Avatar;
+use crate::look::{CLASSIC, Slot, all_name, parse_over};
 
 macro_rules! part {
     ($(#[$doc:meta])* $name:ident { $($variant:ident),+ $(,)? }) => {
@@ -120,6 +127,106 @@ impl Saucer {
             dome: Dome::from_byte(b[3]).unwrap_or(fallback.dome),
             trim: Trim::from_byte(b[4]).unwrap_or(fallback.trim),
         }
+    }
+}
+
+/// The bytes of a saucer look: one per slot.
+pub const SAUCER_LOOK_BYTES: usize = 13;
+
+/// The slots in byte order: hull, dome, rim, lights, trail, pattern, decal, then paint, domeTint,
+/// lightColor, trailColor, patternColor, decalColor. Each list of options starts with the #153
+/// saucer's, in its order. Every rule here reads this one table.
+pub const SLOTS: [Slot; SAUCER_LOOK_BYTES] = [
+    Slot::Shape(10),
+    Slot::Shape(6),
+    Slot::Shape(6),
+    Slot::Shape(6),
+    Slot::Shape(10),
+    Slot::Shape(7),
+    Slot::Shape(8),
+    Slot::Color(10),
+    Slot::Color(5),
+    Slot::Color(6),
+    Slot::Color(1),
+    Slot::Color(1),
+    Slot::Color(1),
+];
+
+/// The saucer with every part: one byte per slot. Not every value of the type names options:
+/// [`SaucerLook::is_valid`] says, and the constructors and serde only make valid ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SaucerLook([u8; SAUCER_LOOK_BYTES]);
+
+impl SaucerLook {
+    /// The saucer look of a #153 saucer: its hull where it was, the bubble dome in its tint's
+    /// classic or the open top, a smooth rim, chasers in the light color's classic, no trail, and
+    /// its trim as a pattern (stripe, checks) or a decal (flames, stars) in its classic color.
+    pub fn from_old(saucer: Saucer) -> SaucerLook {
+        let (dome, tint) = match saucer.dome {
+            Dome::Open => (1, CLASSIC),
+            d => (0, CLASSIC + d.to_byte()),
+        };
+        let (pattern, decal) = match saucer.trim {
+            Trim::Plain => (0, 0),
+            Trim::Stripe => (1, 0),
+            Trim::Checks => (2, 0),
+            Trim::Flames => (0, 1),
+            Trim::Stars => (0, 2),
+        };
+        SaucerLook([
+            saucer.hull.to_byte(),
+            dome,
+            0,
+            0,
+            0,
+            pattern,
+            decal,
+            CLASSIC + saucer.paint.to_byte(),
+            tint,
+            CLASSIC + saucer.lights.to_byte(),
+            CLASSIC,
+            CLASSIC,
+            CLASSIC,
+        ])
+    }
+
+    /// Reads a saucer look from bytes over `base`. A byte that names an option of its slot
+    /// replaces the base's; a missing byte, or one that names nothing, keeps it; bytes past the
+    /// last slot are ignored. None only for more than [`crate::look::MAX_LOOK_BYTES`] bytes, the limit of an
+    /// alien's look too.
+    pub fn parse(bytes: &[u8], base: SaucerLook) -> Option<SaucerLook> {
+        parse_over(bytes, base.0, SLOTS).map(SaucerLook)
+    }
+
+    /// The saucer look from exactly [`SAUCER_LOOK_BYTES`] bytes, each naming an option of its slot.
+    pub fn strict(bytes: &[u8]) -> Option<SaucerLook> {
+        let b: [u8; SAUCER_LOOK_BYTES] = bytes.try_into().ok()?;
+        SaucerLook(b).is_valid().then_some(SaucerLook(b))
+    }
+
+    /// Whether every byte names an option of its slot.
+    pub fn is_valid(&self) -> bool {
+        all_name(&self.0, SLOTS)
+    }
+
+    pub fn bytes(&self) -> [u8; SAUCER_LOOK_BYTES] {
+        self.0
+    }
+}
+
+impl Serialize for SaucerLook {
+    /// A JSON array of the 13 numbers.
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for SaucerLook {
+    /// Strict: exactly 13 bytes that all name options.
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<SaucerLook, D::Error> {
+        let bytes = Vec::<u8>::deserialize(d)?;
+        SaucerLook::strict(&bytes)
+            .ok_or_else(|| D::Error::custom("a saucer look is 13 bytes that each name an option"))
     }
 }
 
@@ -285,5 +392,155 @@ mod tests {
             let avatar = Avatar::random([a; 8]);
             assert_ne!(Saucer::from_alien(&avatar).dome, Dome::Open);
         }
+    }
+
+    fn cases() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../app/src/lib/saucer.cases.json")).unwrap()
+    }
+
+    fn saucer(v: &serde_json::Value) -> Saucer {
+        serde_json::from_value(v.clone()).unwrap()
+    }
+
+    fn bytes(v: &serde_json::Value) -> Vec<u8> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_u64().unwrap() as u8)
+            .collect()
+    }
+
+    #[test]
+    fn the_saucer_look_table_matches_the_shared_cases() {
+        let c = cases();
+        assert_eq!(c["maxBytes"], crate::look::MAX_LOOK_BYTES);
+        let slots = c["slots"].as_array().unwrap();
+        assert_eq!(slots.len(), SAUCER_LOOK_BYTES);
+        for (s, want) in SLOTS.iter().zip(slots) {
+            let n = want["count"]
+                .as_u64()
+                .or(want["classics"].as_u64())
+                .unwrap() as u8;
+            let kind = match s {
+                Slot::Shape(n) => ("shape", *n),
+                Slot::Color(n) => ("color", *n),
+            };
+            assert_eq!(kind, (want["kind"].as_str().unwrap(), n), "{want}");
+            if let Some(options) = c["options"].get(want["key"].as_str().unwrap()) {
+                assert_eq!(options.as_array().unwrap().len(), usize::from(n), "{want}");
+            }
+        }
+        // The colors keep #153's classics, so `from_old` is exact.
+        assert_eq!(SLOTS[7], Slot::Color(Paint::ALL.len() as u8));
+        assert_eq!(SLOTS[8], Slot::Color(Dome::ALL.len() as u8 - 1));
+        assert_eq!(SLOTS[9], Slot::Color(Lights::ALL.len() as u8));
+    }
+
+    #[test]
+    fn every_saucer_look_slot_accepts_exactly_its_options() {
+        for (i, slot) in SLOTS.iter().enumerate() {
+            let want: Vec<u8> = match slot {
+                Slot::Shape(n) => (0..*n).collect(),
+                Slot::Color(n) => (0..crate::look::MIXED + crate::look::GREYS)
+                    .chain(CLASSIC..CLASSIC + n)
+                    .collect(),
+            };
+            let got: Vec<u8> = (0..=255).filter(|&b| slot.names(b)).collect();
+            assert_eq!(got, want, "slot {i}");
+        }
+    }
+
+    #[test]
+    fn strict_and_serde_refuse_what_names_no_option() {
+        let ok = SaucerLook::from_old(Saucer::from_alien(&Avatar::default()));
+        assert!(ok.is_valid());
+        assert_eq!(SaucerLook::strict(&ok.bytes()), Some(ok));
+        assert_eq!(SaucerLook::strict(&ok.bytes()[..12]), None);
+        let mut long = ok.bytes().to_vec();
+        long.push(0);
+        assert_eq!(SaucerLook::strict(&long), None);
+        for (i, slot) in SLOTS.iter().enumerate() {
+            for b in (0..=255).filter(|&b| !slot.names(b)) {
+                let mut bad = ok.bytes();
+                bad[i] = b;
+                assert_eq!(SaucerLook::strict(&bad), None, "slot {i} byte {b}");
+                assert!(serde_json::from_value::<SaucerLook>(bad.to_vec().into()).is_err());
+            }
+        }
+        assert!(serde_json::from_str::<SaucerLook>("[256]").is_err());
+        assert!(serde_json::from_str::<SaucerLook>("{}").is_err());
+    }
+
+    #[test]
+    fn saucer_look_serde_is_a_json_array_of_numbers() {
+        let look = SaucerLook::from_old(Saucer::from_alien(&Avatar::default()));
+        let text = serde_json::to_string(&look).unwrap();
+        assert_eq!(text, "[0,0,0,0,0,0,0,203,201,200,200,200,200]");
+        assert_eq!(serde_json::from_str::<SaucerLook>(&text).unwrap(), look);
+    }
+
+    #[test]
+    fn from_old_passes_the_shared_cases() {
+        let all = cases()["fromOld"].as_array().unwrap().clone();
+        assert!(all.len() >= 5);
+        for case in all {
+            let got = SaucerLook::from_old(saucer(&case["saucer"])).bytes();
+            assert_eq!(got.to_vec(), bytes(&case["want"]), "{case}");
+        }
+    }
+
+    #[test]
+    fn parse_passes_the_shared_cases() {
+        let c = cases();
+        let all = c["parse"].as_array().unwrap();
+        assert!(all.len() >= 7);
+        for case in all {
+            let got = SaucerLook::parse(
+                &bytes(&case["bytes"]),
+                SaucerLook::from_old(saucer(&case["saucer"])),
+            );
+            let want = (!case["want"].is_null()).then(|| bytes(&case["want"]));
+            assert_eq!(got.map(|l| l.bytes().to_vec()), want, "{}", case["why"]);
+        }
+    }
+
+    #[test]
+    fn parse_always_gives_a_valid_saucer_look() {
+        let base = SaucerLook::from_old(Saucer::from_alien(&Avatar::default()));
+        for r in 0..=255u8 {
+            let noise: Vec<u8> = (0..crate::look::MAX_LOOK_BYTES as u8)
+                .map(|i| r.wrapping_mul(i).wrapping_add(i))
+                .collect();
+            assert!(SaucerLook::parse(&noise, base).unwrap().is_valid());
+        }
+    }
+
+    /// Every #153 saucer flies as itself after a trip over the wire: `from_old`, its bytes, then
+    /// `parse` over any other base.
+    #[test]
+    fn all_7200_old_saucers_survive_the_wire() {
+        let other = SaucerLook::from_old(Saucer::from_alien(&Avatar::random([200; 8])));
+        let mut n = 0;
+        for &hull in Hull::ALL {
+            for &paint in Paint::ALL {
+                for &lights in Lights::ALL {
+                    for &dome in Dome::ALL {
+                        for &trim in Trim::ALL {
+                            let look = SaucerLook::from_old(Saucer {
+                                hull,
+                                paint,
+                                lights,
+                                dome,
+                                trim,
+                            });
+                            assert!(look.is_valid());
+                            assert_eq!(SaucerLook::parse(&look.bytes(), other), Some(look));
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 7200);
     }
 }
