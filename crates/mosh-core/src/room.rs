@@ -1125,7 +1125,7 @@ fn member_ids(s: &RoomState) -> Vec<MemberIdx> {
 
 /// The room as turns need it: every member in join order, and whether each can take a turn: is
 /// connected, and has a queued song or a live share.
-fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
+pub fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
     let mut order: Vec<(&MemberIdx, &Member)> = s.members.iter().collect();
     order.sort_by_key(|&(&i, m)| (m.joined, i));
     order

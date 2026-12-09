@@ -485,24 +485,10 @@ pub struct TurnsView {
     pub time_left_ms: Option<u64>,
 }
 
-/// The room as turns need it, as `room.rs` builds it: members in join order, each ready when
-/// connected with a queued song or a live share.
-fn roster(s: &RoomState) -> Vec<(MemberIdx, bool)> {
-    let mut order: Vec<_> = s.members.iter().collect();
-    order.sort_by_key(|&(&i, m)| (m.joined, i));
-    order
-        .into_iter()
-        .map(|(&i, m)| {
-            let share = m.sources.keys().any(|id| *id != SourceId::QUEUE);
-            (i, !m.is_away() && (s.has_queued(i) || share))
-        })
-        .collect()
-}
-
 /// `turns` as the UI sees them. `now_ms` is the clock they live on: the host's own on the host
 /// (`RoomState::clock`), `mosh_engine::turns_clock_ms()` on a guest.
 fn turns_view(s: &RoomState, turns: &Turns, now_ms: u64) -> TurnsView {
-    let roster: Vec<(MemberIdx, bool)> = roster(s);
+    let roster: Vec<(MemberIdx, bool)> = mosh_core::room::roster(s);
     let roster: &Roster = &roster;
     let idle = matches!(turns.phase, Phase::Idle);
     let timed = match (turns.phase, turns.rule.slot) {
