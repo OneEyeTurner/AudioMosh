@@ -21,7 +21,7 @@ import beat  # noqa: E402
 from tone import read_wav  # noqa: E402
 
 BEAT_PY = os.path.join(HERE, "beat.py")
-HUSH = (118, 158)
+HUSH = (40, 75)
 SILENT = 0.05  # a reading below this is silence to the engine's ear: it counts no time
 FRAME = 100  # frames a second
 # sha256 of the WAV that `beat.py make` wrote before --hush existed.
@@ -56,22 +56,22 @@ class Hush(unittest.TestCase):
         self.assertEqual(len(self.hushed), beat.SECONDS * beat.RATE)
 
     def test_the_hushed_span_is_a_quarter_down_on_the_scale_from_before_and_from_after(self):
-        before = mean_level(self.levels, 78, 118)
-        hushed = mean_level(self.levels, 120, 156)
-        after = mean_level(self.levels, 160, 178)
+        before = mean_level(self.levels, 12, 40)
+        hushed = mean_level(self.levels, 42, 73)
+        after = mean_level(self.levels, 77, 105)
         self.assertGreaterEqual(before - hushed, 0.25, f"before {before:.3f}, hushed {hushed:.3f}")
         self.assertGreaterEqual(after - hushed, 0.25, f"after {after:.3f}, hushed {hushed:.3f}")
 
     def test_the_hushed_span_still_counts_as_sound_to_the_ear(self):
         # Silence counts no time, so a hush the ear read as silence could never hold.
-        span = self.levels.mean(axis=1)[round(120 * FRAME) : round(156 * FRAME)]
+        span = self.levels.mean(axis=1)[round(42 * FRAME) : round(73 * FRAME)]
         self.assertGreaterEqual(float((span >= SILENT).mean()), 0.7)
         self.assertGreaterEqual(float(np.median(span[span >= SILENT])), 0.1)
 
     def test_the_bars_bands_keep_the_beats_shape_before_the_hush(self):
         # Bass 0, mid 3 and treble 6 follow the pattern as before, which G still checks, and the
         # bed leaves the lowest band alone, which counts the onsets.
-        plain = beat.input_levels(self.plain[: 100 * beat.RATE], beat.RATE)
+        plain = beat.input_levels(self.plain[: 40 * beat.RATE], beat.RATE)
         hushed = self.levels[: len(plain)]
         for band in (0, 3, 6):
             r = np.corrcoef(plain[:, band], hushed[:, band])[0, 1]

@@ -10,7 +10,7 @@
       the mid and treble bars' bands left alone), gated off in the rests. The pattern alone sounds in
       so few bands that the mean of the seven band levels is about 0.17, and no hush could take
       0.25 off it. Seconds <from> to <to> then play 16 dB down, with 100 ms raised-cosine fades at
-      both ends: the mean falls by about 0.27, from about 0.42 to 0.15, and keeps above the 0.05
+      both ends: the mean falls by about 0.27, from about 0.42 to 0.15 for journey G's 40:75, and keeps above the 0.05
       that the engine's ear counts as sound. test_beat.py measures it.
   beat.py check <wav> <log> [<chart.png>]
       Reads the bar heights from the app's `E2E BEATS` lines and the input's band levels from the
