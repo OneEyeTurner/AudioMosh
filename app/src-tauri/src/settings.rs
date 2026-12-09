@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use mosh_core::avatar::{AVATAR_BYTES, Avatar};
 use mosh_core::chatter::Chatter;
 use mosh_core::mark::StageMark;
+use mosh_core::saucer::Saucer;
 use mosh_core::temper::{Finish, Step, Temperament, Tint, TintColor};
 use mosh_core::wire::{MAX_TURN_MS, MIN_TURN_MS, valid_name};
 use serde::de::DeserializeOwned;
@@ -153,6 +154,9 @@ pub struct Settings {
     /// The mark your alien wears while it is on stage, for everyone in the room. A field of its
     /// own beside `avatar`, which refuses unknown keys. The ring until you pick another.
     pub stage_mark: StageMark,
+    /// The saucer your alien flies over the room, for everyone in it. None until you build one:
+    /// the room then flies the one your alien's looks give (`Saucer::from_alien`).
+    pub saucer: Option<Saucer>,
     /// Whether the other members' aliens wear their own marks here, or just the ring.
     pub others_marks: OthersMarks,
 }
@@ -186,6 +190,7 @@ impl Default for Settings {
             room_control: false,
             discord_share_reminder: true,
             stage_mark: StageMark::default(),
+            saucer: None,
             others_marks: OthersMarks::default(),
         }
     }
@@ -378,6 +383,8 @@ pub fn parse(text: &str, fallback: Avatar) -> Option<Loaded> {
         bubbles: field(&obj, "bubbles", |_: &bool| true).unwrap_or(d.bubbles),
         // A mark this build does not know reads as the ring, and never touches the avatar.
         stage_mark: field(&obj, "stageMark", |_: &StageMark| true).unwrap_or(d.stage_mark),
+        // An absent, null or invalid saucer is none, so the alien's own flies.
+        saucer: field(&obj, "saucer", |_: &Saucer| true),
         others_marks: field(&obj, "othersMarks", |_: &OthersMarks| true).unwrap_or(d.others_marks),
     };
     Some(Loaded {
@@ -597,6 +604,7 @@ pub async fn reset_settings(app: AppHandle, store: State<'_, SettingsStore>) -> 
 mod tests {
     use super::*;
     use mosh_core::avatar::{Backdrop, Eyes, Skin};
+    use mosh_core::saucer::{Dome, Hull, Lights, Paint, Trim};
 
     /// The random bytes a file with no avatar draws its alien from in these tests.
     const DRAWN: [u8; AVATAR_BYTES] = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -660,6 +668,13 @@ mod tests {
             room_control: true,
             discord_share_reminder: false,
             stage_mark: StageMark::PartyHat,
+            saucer: Some(Saucer {
+                hull: Hull::Ringed,
+                paint: Paint::Gold,
+                lights: Lights::Rainbow,
+                dome: Dome::Open,
+                trim: Trim::Stars,
+            }),
             others_marks: OthersMarks::Ring,
         }
     }
@@ -730,6 +745,49 @@ mod tests {
         let json = serde_json::to_value(full()).unwrap();
         assert_eq!(json["stageMark"], "partyHat");
         assert_eq!(json["othersMarks"], "ring");
+    }
+
+    #[test]
+    fn a_saucer_reads_as_itself_and_anything_else_is_none() {
+        assert_eq!(Settings::default().saucer, None);
+        assert_eq!(parse("{}").unwrap().saucer, None);
+        let set =
+            r#"{"hull":"pod","paint":"cherry","lights":"cyan","dome":"amber","trim":"flames"}"#;
+        let want = Saucer {
+            hull: Hull::Pod,
+            paint: Paint::Cherry,
+            lights: Lights::Cyan,
+            dome: Dome::Amber,
+            trim: Trim::Flames,
+        };
+        assert_eq!(
+            parse(&format!(r#"{{"saucer":{set}}}"#)).unwrap().saucer,
+            Some(want)
+        );
+        // null, a wrong type, a part this build does not know, a missing part: none, and the
+        // avatar and the rest of the file still load.
+        let avatar = serde_json::to_string(&full().avatar).unwrap();
+        let bad_part = set.replace("flames", "lasers");
+        let missing = r#"{"hull":"pod"}"#;
+        for bad in ["null", "3", r#""pod""#, "[]", &bad_part, missing] {
+            let text = format!(r#"{{"saucer":{bad},"avatar":{avatar},"name":"Ada"}}"#);
+            let loaded = super::parse(&text, Avatar::default()).unwrap();
+            assert!(!loaded.drawn, "{bad}");
+            assert_eq!(loaded.settings.saucer, None, "{bad}");
+            assert_eq!(loaded.settings.name, "Ada", "{bad}");
+        }
+        let json = serde_json::to_value(full()).unwrap();
+        assert_eq!(
+            json["saucer"],
+            serde_json::json!({
+                "hull": "ringed", "paint": "gold", "lights": "rainbow", "dome": "open",
+                "trim": "stars",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(Settings::default()).unwrap()["saucer"],
+            Value::Null
+        );
     }
 
     #[test]

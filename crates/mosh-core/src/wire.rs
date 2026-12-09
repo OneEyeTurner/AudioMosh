@@ -1037,6 +1037,7 @@ mod tests {
             GuestMsg::SayFelt(Words::new("hm").unwrap(), Feeling::Plain),
             GuestMsg::Looks(Looks::new(
                 StageMark::PartyHat,
+                None,
                 Temperament::default(),
                 Tint::default(),
             )),
@@ -1046,7 +1047,12 @@ mod tests {
     }
 
     fn felt_host_msgs() -> Vec<HostMsg> {
-        let looks = Looks::new(StageMark::Moon, Temperament::default(), Tint::default());
+        let looks = Looks::new(
+            StageMark::Moon,
+            None,
+            Temperament::default(),
+            Tint::default(),
+        );
         vec![
             HostMsg::SaidFelt {
                 id: 7,

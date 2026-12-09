@@ -129,6 +129,7 @@ pub(crate) fn apply_looks(app: &AppHandle) {
 fn send_looks(saved: &crate::settings::Settings, session: &Session) {
     session.room().set_looks(Looks::new(
         saved.stage_mark,
+        saved.saucer,
         saved.temperament,
         saved.bubble_tint,
     ));

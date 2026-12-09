@@ -79,7 +79,7 @@ mod tests {
             chatty: Step::new(chatty).unwrap(),
             ..Temperament::default()
         };
-        Looks::new(StageMark::Ring, t, Tint::default())
+        Looks::new(StageMark::Ring, None, t, Tint::default())
     }
 
     fn room(n: u8) -> RoomState {

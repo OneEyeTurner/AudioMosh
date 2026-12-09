@@ -46,5 +46,12 @@
   "roomControl": true,
   "discordShareReminder": false,
   "stageMark": "partyHat",
+  "saucer": {
+    "hull": "ringed",
+    "paint": "gold",
+    "lights": "rainbow",
+    "dome": "open",
+    "trim": "stars"
+  },
   "othersMarks": "ring"
 }

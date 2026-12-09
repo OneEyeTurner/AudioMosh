@@ -11,6 +11,7 @@ use mosh_core::remote::{MediaAction, MediaResult};
 use mosh_core::room::{
     Effects, Mode, ModeKind, Reject, Repeat, RoomState, SourceKind, move_target,
 };
+use mosh_core::saucer::Saucer;
 use mosh_core::temper::{Temperament, Tint};
 use mosh_engine::LooksTable;
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,9 @@ pub struct MemberView {
     /// The mark the member's alien wears while it is on stage: its pick from the looks table, or
     /// the ring for a member the table does not list or whose mark this build does not know.
     pub stage_mark: StageMark,
+    /// The saucer the member's alien flies, always whole: its looks' parts, and its alien's own
+    /// for each part the looks leave out, or all of them for a member the table does not list.
+    pub saucer: Saucer,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -401,6 +405,10 @@ pub fn room_view(s: &RoomState, me: MemberIdx, looks: &LooksTable) -> RoomView {
                 temperament: looks.get(idx).map(Looks::temperament),
                 tint: looks.get(idx).map(Looks::tint).unwrap_or_default(),
                 stage_mark: looks.get(idx).map(Looks::stage_mark).unwrap_or_default(),
+                saucer: looks
+                    .get(idx)
+                    .map(|l| l.saucer(&m.avatar))
+                    .unwrap_or_else(|| Saucer::from_alien(&m.avatar)),
             })
             .collect(),
         queue: s
@@ -482,7 +490,12 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let hat = Looks::new(StageMark::PartyHat, Temperament::default(), Tint::default());
+        let hat = Looks::new(
+            StageMark::PartyHat,
+            None,
+            Temperament::default(),
+            Tint::default(),
+        );
         let looks: LooksTable = [
             (ids[0], hat),
             // A newer build's mark.
@@ -496,6 +509,80 @@ mod tests {
         assert_eq!(marks, ["partyHat", "ring", "ring"]);
         let plain = serde_json::to_value(room_view(&s, ids[1], &LooksTable::new())).unwrap();
         assert_eq!(plain["members"][0]["stageMark"], "ring");
+    }
+
+    /// A member's saucer is whole in every case: sent, partly sent, none sent, or no looks at all.
+    #[test]
+    fn each_member_flies_its_saucer_or_its_aliens() {
+        use mosh_core::avatar::{Head, Skin};
+        use mosh_core::saucer::{Dome, Hull, Lights, Paint, Trim};
+        let mut s = RoomState::default();
+        let ids: Vec<MemberIdx> = (0..4u8)
+            .map(|i| {
+                join(
+                    &mut s,
+                    PeerId([i; 32]),
+                    format!("m{i}").as_str().into(),
+                    PeerAddr::default(),
+                )
+                .unwrap()
+            })
+            .collect();
+        for (i, id) in ids.iter().enumerate() {
+            let m = s.members.get_mut(id).unwrap();
+            m.avatar = Avatar {
+                head: Head::ALL[i],
+                skin: Skin::ALL[i * 2],
+                ..Avatar::default()
+            };
+        }
+        let picked = Saucer {
+            hull: Hull::Pod,
+            paint: Paint::Cherry,
+            lights: Lights::White,
+            dome: Dome::Violet,
+            trim: Trim::Checks,
+        };
+        let temper = (Temperament::default(), Tint::default());
+        // Only the hull and the paint are sent: the rest are the alien's.
+        let mut part = vec![mosh_core::looks::UNSET; 6];
+        part[1] = Hull::Flat.to_byte();
+        part[2] = Paint::Mint.to_byte();
+        let looks: LooksTable = [
+            (
+                ids[0],
+                Looks::new(StageMark::Ring, Some(picked), temper.0, temper.1),
+            ),
+            (ids[1], Looks::from_bytes(part).unwrap()),
+            (
+                ids[2],
+                Looks::new(StageMark::Ring, None, temper.0, temper.1),
+            ),
+        ]
+        .into();
+        let v = serde_json::to_value(room_view(&s, ids[0], &looks)).unwrap();
+        let saucer = |i: usize| v["members"][i]["saucer"].clone();
+        let alien = |i: usize| s.members[&ids[i]].avatar;
+        assert_eq!(
+            saucer(0),
+            serde_json::json!({
+                "hull": "pod", "paint": "cherry", "lights": "white", "dome": "violet",
+                "trim": "checks",
+            })
+        );
+        let mut mixed = Saucer::from_alien(&alien(1));
+        mixed.hull = Hull::Flat;
+        mixed.paint = Paint::Mint;
+        assert_eq!(saucer(1), serde_json::to_value(mixed).unwrap());
+        // No saucer sent, and a member the table does not list: the alien's.
+        for i in [2, 3] {
+            assert_eq!(
+                saucer(i),
+                serde_json::to_value(Saucer::from_alien(&alien(i))).unwrap(),
+                "member {i}"
+            );
+        }
+        assert_ne!(saucer(2), saucer(3));
     }
 
     #[test]
