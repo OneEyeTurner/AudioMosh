@@ -431,3 +431,27 @@ async fn a_failed_transfer_leaves_the_other_guests_where_they_are() {
     assert!(!b.is_host());
     hears(&h, &b, SourceId(1), 1_000_000).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_that_leaves_as_its_transfer_returns_still_hands_over_the_room() {
+    let (h, ticket) = host().await;
+    let b = guest(&ticket, "bo").await;
+    let c = guest(&ticket, "cy").await;
+    let (hi, bi, ci) = (h.me(), b.me(), c.me());
+    wait_state(&c, |s| s.members.len() == 3).await;
+
+    h.transfer(bi).await.unwrap();
+    h.leave().await;
+    assert_eq!(
+        host_changed(&c).await,
+        changed(Some("host"), Handover::Stayed),
+        "cy read the state that names bo"
+    );
+    // The old host stopped searching before it joined bo, so it says no goodbye: bo lists it as
+    // away until `AWAY_GRACE` ends.
+    let s = wait_within(&b, HANDOVER, |s| {
+        s.host == bi && s.members.get(&ci).is_some_and(|m| !m.is_away())
+    })
+    .await;
+    assert!(s.members.get(&hi).is_none_or(|m| m.is_away()), "{s:?}");
+}

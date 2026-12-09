@@ -28,6 +28,7 @@ use mosh_core::wire::{
     WireError, parse_datagram,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::ctl::{finish_flush, read_msg, write_msg};
 use crate::guest::{self, Connected};
@@ -379,13 +380,16 @@ enum Ending {
     Stopped,
     /// A claimant let this host in as a guest of its room.
     SteppedDown(Box<Connected>),
-    /// This member took the room from the host, who stays in it.
-    Transferred(MemberIdx),
+    /// This member took the room from the host, who stays in it. The task closes the other
+    /// guests' connections once they have read the state that names it.
+    Transferred(MemberIdx, JoinHandle<()>),
 }
 
 pub(crate) enum Exit {
     SteppedDown(Box<Connected>),
-    Transferred(RoomState),
+    /// The endpoint must stay open until the task ends, or a guest may lose the state that
+    /// names the new host and fail over instead.
+    Transferred(RoomState, JoinHandle<()>),
     Done,
 }
 
@@ -460,13 +464,9 @@ impl Actor {
             }
             if let Some((to, reply)) = handing {
                 let taken = self.hand_over(to).await;
-                let _ = reply.send(if taken {
-                    Ok(())
-                } else {
-                    Err(TransferError::NotTaken)
-                });
-                if taken {
-                    break Ending::Transferred(to);
+                let _ = reply.send(taken.as_ref().map(|_| ()).ok_or(TransferError::NotTaken));
+                if let Some(closing) = taken {
+                    break Ending::Transferred(to, closing);
                 }
             }
             self.board.retain(&self.state);
@@ -486,7 +486,7 @@ impl Actor {
             }
         }
         let moved = match &ending {
-            Ending::Transferred(to) => Some(*to),
+            Ending::Transferred(to, _) => Some(*to),
             Ending::SteppedDown(_) => None,
             Ending::Stopped if self.shared.ends_on_leave() => None,
             Ending::Stopped => self.hand_off().await,
@@ -522,7 +522,7 @@ impl Actor {
         // This member no longer hosts, so it has no invites or knocks to show.
         self.gate_view.send_replace(GateView::default());
         match ending {
-            Ending::Transferred(_) => Exit::Transferred(self.state.clone()),
+            Ending::Transferred(_, closing) => Exit::Transferred(self.state.clone(), closing),
             Ending::SteppedDown(c) => Exit::SteppedDown(c),
             Ending::Stopped => Exit::Done,
         }
@@ -770,11 +770,11 @@ impl Actor {
 
     /// Gives the room to `to`, whom `self.state` already names as host. `to` gets that state
     /// first and alone: a guest closes with `moved` once it reads a state naming another host,
-    /// and only that close shows `to` holds the room. Then the others get the state, and
-    /// `close_moved` gives them `MOVE_WAIT` in the background. When `to` closes any other way, or
+    /// and only that close shows `to` holds the room. Then the others get the state, and the
+    /// task returned gives them `MOVE_WAIT` (`close_moved`). When `to` closes any other way, or
     /// not within `MOVE_WAIT`, nobody else has seen the state: this member takes the room back at
-    /// a higher term, so even a `to` that read it late yields, and returns false.
-    async fn hand_over(&mut self, to: MemberIdx) -> bool {
+    /// a higher term, so even a `to` that read it late yields, and returns `None`.
+    async fn hand_over(&mut self, to: MemberIdx) -> Option<JoinHandle<()>> {
         let target =
             self.router
                 .sinks
@@ -801,11 +801,10 @@ impl Actor {
                 let router = self.router.clone();
                 self.publish();
                 let others = tokio::time::Instant::now() + MOVE_WAIT;
-                tokio::spawn(async move {
+                return Some(tokio::spawn(async move {
                     close_moved(conns, to, others).await;
                     drop((writers, router));
-                });
-                return true;
+                }));
             }
         }
         transfer(&mut self.state, self.me).expect("this member hosted a moment ago");
@@ -813,7 +812,7 @@ impl Actor {
         if target.is_some_and(|(c, _)| c.close_reason().is_none()) {
             self.lose(to, now_ms_since(self.started));
         }
-        false
+        None
     }
 
     fn guest_conns(&self) -> Vec<Connection> {

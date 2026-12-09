@@ -1298,15 +1298,19 @@ struct Driver {
 impl Driver {
     async fn run(self, first: Ready, mut stop: oneshot::Receiver<()>) {
         let mut ready = first;
+        let mut closing = None;
         loop {
             let next = match ready {
                 Ready::Host(actor) => match actor.run(&mut stop).await {
                     Exit::SteppedDown(c) => self.stepped_down(*c),
-                    Exit::Transferred(trusted) => Next::Search {
-                        trusted,
-                        from: None,
-                        how: Handover::Stayed,
-                    },
+                    Exit::Transferred(trusted, task) => {
+                        closing = Some(task);
+                        Next::Search {
+                            trusted,
+                            from: None,
+                            how: Handover::Stayed,
+                        }
+                    }
                     Exit::Done => Next::Done,
                 },
                 Ready::Guest(c, cmd_rx) => self.guest(*c, cmd_rx, &mut stop).await,
@@ -1317,6 +1321,10 @@ impl Driver {
             };
             self.shared.set_link(Link::Down);
             ready = self.ready(next);
+        }
+        // A leave just after a transfer must not cut off the old host's guests mid-read.
+        if let Some(task) = closing {
+            let _ = task.await;
         }
         self.endpoint.close().await;
     }
