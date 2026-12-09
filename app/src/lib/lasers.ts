@@ -454,7 +454,8 @@ export function speak(h: Herald, now: number): { herald: Herald; text: string } 
 
 /** A place a member's alien shows on this screen: at work in a menu, its saucer in the sky, on a card
  * (its avatar in Everyone here, its first row in Ready to play), or the button that holds every alien.
- * `shows` is that some of it is in view; `laidOut`, that the layout gives it a box at all. */
+ * `shows` is that the eye can find it: in view, under no open panel, and for a saucer not faded out of
+ * a control's way; `laidOut`, that the layout gives it a box at all. */
 export interface Spot {
   kind: "work" | "saucer" | "card" | "crew";
   laidOut: boolean;

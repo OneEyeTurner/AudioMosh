@@ -73,11 +73,23 @@ export function firstShown<T extends Element>(els: readonly T[]): T | undefined 
   return els.find((el) => laidOut(el) && visibleBox(el)) ?? els.find(laidOut);
 }
 
+const inBox = (p: Pt, b: Box) => p.x > b.l && p.x < b.r && p.y > b.t && p.y < b.b;
+
+/** Whether `el` shows to the eye: some of it is in view, and its middle lies under no open panel
+ * that stacks over the sky (`data-cover`) and does not hold it. A saucer faded out of a control's
+ * way (`clear`) does not show either. */
+function seen(el: Element, kind: Spot["kind"]): boolean {
+  const vis = laidOut(el) ? visibleBox(el) : null;
+  if (!vis || (kind === "saucer" && el.classList.contains("clear"))) return false;
+  const mid = center(vis);
+  return ![...document.querySelectorAll("[data-cover]")].some((p) => !p.contains(el) && inBox(mid, boxOf(p)));
+}
+
 /** Where a member's alien is, by `originOf`'s order: at work (`data-presence`), its saucer
  * (`data-saucer`), its other `data-alien` marks, then the button that holds every alien
  * (`data-aliens`). `home` passes over the one at work. Null when none of these is here. */
 export function alienAt(member: number, home = false): Pt | null {
-  const spot = (el: Element, kind: Spot["kind"]) => ({ el, kind, laidOut: laidOut(el), shows: laidOut(el) && visibleBox(el) !== null });
+  const spot = (el: Element, kind: Spot["kind"]) => ({ el, kind, laidOut: laidOut(el), shows: seen(el, kind) });
   const kindOf = (el: Element) => (el.hasAttribute("data-presence") ? "work" : el.hasAttribute("data-saucer") ? "saucer" : "card");
   const at = originOf([
     ...[...document.querySelectorAll(`[data-alien="${member}"]`)].map((el) => spot(el, kindOf(el))),

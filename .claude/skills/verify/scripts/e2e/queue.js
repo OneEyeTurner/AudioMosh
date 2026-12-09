@@ -455,15 +455,20 @@
         return JSON.stringify(q("laser-said")?.textContent.trim() ?? "");
       };
       const shotShown = async () => { for (let i = 0; i < 60 && !q("lasers")?.querySelector(".shot"); i++) await sleep(50); return !!q("lasers")?.querySelector(".shot"); };
-      // Where the newest beam started, and whether that is on the member's saucer. A saucer drifts while
-      // it flies, so its box grows by 30 px for the time between the launch and this read.
-      const fromSaucer = (idx) => {
+      // Where the newest beam started, and whether that is on `el`, padded by `pad` px. A saucer drifts
+      // while it flies, so its box grows by 30 px for the time between the launch and this read.
+      const from = () => {
         const at = /^(-?\d+),(-?\d+)$/.exec([...(q("lasers")?.querySelectorAll(".shot") ?? [])].pop()?.dataset.from ?? "");
-        const r = document.querySelector('[data-saucer][data-alien="' + idx + '"]')?.getBoundingClientRect();
-        const p = at && { x: Number(at[1]), y: Number(at[2]) };
-        const on = !!p && !!r && inside(p, { left: r.left - 30, right: r.right + 30, top: r.top - 30, bottom: r.bottom + 30 });
-        return "saucer=" + on + " at=" + (p ? p.x + "," + p.y : "none");
+        return at && { x: Number(at[1]), y: Number(at[2]) };
       };
+      const onEl = (el, pad) => {
+        const p = from(), r = el?.getBoundingClientRect();
+        return !!p && !!r && inside(p, { left: r.left - pad, right: r.right + pad, top: r.top - pad, bottom: r.bottom + pad });
+      };
+      const saucerOf = (idx) => document.querySelector('[data-saucer][data-alien="' + idx + '"]');
+      const at = () => { const p = from(); return "at=" + (p ? p.x + "," + p.y : "none"); };
+      const fromSaucer = (idx) => "saucer=" + onEl(saucerOf(idx), 30) + " " + at();
+      const mid = (el) => { const r = el.getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }; };
       for (let i = 0; i < 600 && tiles().length < 1; i++) await sleep(100);
       const boIdx = (await invoke("current_room")).room.members.find((m) => m.name === "bo")?.idx;
       const seatAim = tiles()[0]?.dataset.aim;
@@ -504,9 +509,32 @@
       before = marks();
       await report("HOST_ARM");
       await sleep(800);
+      // The sky flies the app's saucer where it likes, so the open panel follows it each frame, inside
+      // the window, until the beam launches. The beam must start at the app's avatar on the panel, not
+      // on the panel's face. `covered` and `clear` are read at the launch.
+      const me = (await invoke("current_room")).room.me, pop = document.getElementById("crew-pop");
+      const home = pop.getBoundingClientRect();
+      let dx = 0, dy = 0, follow = true, atLaunch = "covered=none clear=none";
+      const place = () => {
+        const pr = pop.getBoundingClientRect(), sm = mid(saucerOf(me));
+        dx += Math.round(Math.max(0, Math.min(innerWidth - pr.width, sm.x - pr.width / 2)) - pr.left);
+        dy += Math.round(Math.max(0, Math.min(innerHeight - pr.height, sm.y - pr.height / 2)) - pr.top);
+        pop.style.translate = dx + "px " + dy + "px";
+      };
+      const launched = new MutationObserver(() => {
+        if (!follow || !q("lasers")?.querySelector(".shot")) return;
+        follow = false;
+        atLaunch = "covered=" + inside(mid(saucerOf(me)), pop.getBoundingClientRect()) + " clear=" + saucerOf(me).classList.contains("clear");
+      });
+      launched.observe(q("lasers"), { childList: true, subtree: true });
+      const tick = () => { if (follow) { place(); requestAnimationFrame(tick); } };
+      tick();
       await click("transfer-go-" + boIdx);
       await report("HOST_SHOWN shot=" + (await shotShown()));
-      await report("HOST_FROM " + fromSaucer((await invoke("current_room")).room.me));
+      follow = false;
+      launched.disconnect();
+      await report("HOST_FROM avatar=" + onEl(pop.querySelector('[data-testid="alien-' + me + '"]'), 4) + " " + atLaunch + " " + fromSaucer(me) +
+        " moved=" + Math.round(pop.getBoundingClientRect().left - home.left) + "," + Math.round(pop.getBoundingClientRect().top - home.top));
       const hostAt = await scorch(before);
       let host = null;
       for (let i = 0; i < 100 && host !== boIdx; i++) { host = (await invoke("current_room")).room.host; await sleep(100); }
