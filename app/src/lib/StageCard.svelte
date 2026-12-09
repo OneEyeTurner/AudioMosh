@@ -2,6 +2,7 @@
   import { onDestroy } from "svelte";
   import { store } from "./store.svelte";
   import { findMember } from "./util";
+  import { decode } from "./look";
   import { album } from "./album.svelte";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
@@ -82,7 +83,7 @@
       {#if np && owner}
         {@const title = song?.title ?? np.title}
         <p class="title" data-testid="stage-label" title={title}><bdi>{title}</bdi></p>
-        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar avatar={owner.avatar} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
+        <p class="owner muted" data-testid="stage-owner"><Icon name={np.sourceKind} size={14} /><span class="trunc">{#if song?.artist}<bdi data-testid="stage-artist">{song.artist}</bdi>{" · "}{/if}<span class="owner-alien"><Avatar look={decode(owner.look, owner.avatar)} size={16} seed={owner.idx} /></span><bdi>{owner.name}</bdi>{#if mineOnStage}{" (you)"}{/if}</span></p>
       {:else}
         <p class="title idle-text">Nothing on stage</p>
         <p class="owner muted" data-testid={note ? "stage-queue-note" : null}>{note ?? "Share some audio, or take the stage from a member's source."}</p>

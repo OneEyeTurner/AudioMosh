@@ -2,6 +2,7 @@
   import { store } from "./store.svelte";
   import SayBox from "./SayBox.svelte";
   import Avatar from "./Avatar.svelte";
+  import { decode } from "./look";
 
   const hosting = $derived(store.view?.me === store.view?.host);
   const d = $derived(store.drops);
@@ -27,7 +28,7 @@
     aria-expanded={store.temperOpen}
     onclick={(e) => store.openTemper(e.currentTarget)}
   >
-    <Avatar avatar={store.settings.avatar} size={22} />
+    <Avatar look={decode(store.settings.look, store.settings.avatar)} size={22} />
     <span class="label">Temperament</span>
   </button>
 </footer>

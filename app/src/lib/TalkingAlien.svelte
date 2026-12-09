@@ -13,7 +13,7 @@
   import FeelBubble from "./FeelBubble.svelte";
   import ReactionPop from "./ReactionPop.svelte";
   import { CHEER_MS, moodOf } from "./fans";
-  import { SKIN_RGB, safe } from "./avatar";
+  import { decode, palette } from "./look";
   import { DEFAULT_TEMPERAMENT, DEFAULT_TINT, swayOf } from "./feelings";
 
   let { member, size = 32 }: { member: MemberView; size?: number } = $props();
@@ -30,7 +30,8 @@
   const mood = $derived(moodOf(member.lovesCurrent, cheering, store.wonOver(member)));
   const sway = $derived(swayOf((member.temperament ?? DEFAULT_TEMPERAMENT).party));
   const tint = $derived(member.tint ?? DEFAULT_TINT);
-  const skin = $derived(SKIN_RGB[safe(member.avatar).skin]);
+  const look = $derived(decode(member.look, member.avatar));
+  const skin = $derived(palette(look).skin);
 
   const bubble = $derived(store.board.bubbles.find((b) => b.from === member.idx));
   const pops = $derived(store.board.pops.filter((p) => p.from === member.idx));
@@ -39,7 +40,7 @@
 
 <span class="talker" style:--size={`${size}px`} data-testid={`alien-${member.idx}`} data-mood={mood} data-alien={member.idx}>
   <span class="avatar" class:beamed class:talking={!!bubble} class:away={!!store.away[member.idx]} title={member.peerShort}>
-    <Avatar avatar={member.avatar} {size} seed={member.idx} {mood} {sway} />
+    <Avatar {look} {size} seed={member.idx} {mood} {sway} />
   </span>
   {#if member.lovesCurrent}
     <span class="badge" data-testid={`fan-${member.idx}`} aria-hidden="true"><Icon name="heart" size={10} /></span>

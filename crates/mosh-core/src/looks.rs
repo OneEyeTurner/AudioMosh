@@ -8,7 +8,7 @@
 //! |---|---|
 //! | 0 | stage mark |
 //! | 1-5 | saucer |
-//! | 6-24 | alien parts |
+//! | 6-24 | alien parts: a [`Look`] |
 //! | 25-37 | saucer extras |
 //! | 38-42 | temperament: chatty, excitable, easy, party, sass |
 //! | 43-44 | bubble tint: finish, color |
@@ -21,12 +21,16 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::avatar::Avatar;
+use crate::look::{LOOK_BYTES, Look};
 use crate::temper::{Finish, Step, Temperament, Tint, TintColor};
 
 /// The longest looks a peer may send.
 pub const MAX_LOOKS: usize = 64;
 /// A part with no choice.
 pub const UNSET: u8 = 255;
+/// Where the alien's [`LOOK_BYTES`] start.
+pub const ALIEN_AT: usize = 6;
 /// Where the temperament's five bytes start.
 pub const TEMPERAMENT_AT: usize = 38;
 /// Where the bubble tint's two bytes start.
@@ -76,6 +80,17 @@ impl Looks {
         bytes[LASER_AT] = laser.kind;
         bytes[LASER_AT + 1] = laser.impact;
         Looks(bytes)
+    }
+
+    /// These looks wearing `look`: its bytes in the alien's place, which [`Looks::new`] leaves
+    /// `UNSET`.
+    pub fn with_alien(mut self, look: &Look) -> Looks {
+        let end = ALIEN_AT + LOOK_BYTES;
+        if self.0.len() < end {
+            self.0.resize(end, UNSET);
+        }
+        self.0[ALIEN_AT..end].copy_from_slice(&look.bytes());
+        self
     }
 
     /// `None` for more than [`MAX_LOOKS`] bytes.
@@ -137,6 +152,18 @@ impl Looks {
     }
 }
 
+/// The alien a member wears: the one its looks carry, read over its avatar as
+/// [`Look::from_old`] reads it, so each part whose byte is missing, `UNSET` or unknown is the
+/// avatar's. A member that sends no looks wears its avatar.
+pub fn alien(looks: Option<&Looks>, avatar: Avatar) -> Look {
+    let base = Look::from_old(avatar);
+    let Some(Looks(bytes)) = looks else {
+        return base;
+    };
+    let end = bytes.len().min(ALIEN_AT + LOOK_BYTES);
+    Look::parse(bytes.get(ALIEN_AT..end).unwrap_or_default(), base).unwrap_or(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +193,8 @@ mod tests {
         assert_eq!(bytes.len(), 47);
         assert!(bytes[..TEMPERAMENT_AT].iter().all(|&b| b == UNSET));
         assert_eq!(&bytes[TEMPERAMENT_AT..], &[4, 0, 3, 1, 4, 3, 3, 4, 3]);
+        assert_eq!(ALIEN_AT, 6);
+        assert_eq!(ALIEN_AT + LOOK_BYTES, 25);
         assert_eq!(TEMPERAMENT_AT, 38);
         assert_eq!(TINT_AT, 43);
         assert_eq!(LASER_AT, 45);
@@ -227,6 +256,65 @@ mod tests {
                 impact: 0
             }
         );
+    }
+
+    fn an_alien() -> Look {
+        let mut b = Look::from_old(Avatar::default()).bytes();
+        b[0] = 9;
+        b[7] = 3;
+        b[11] = 13 * 8 + 5;
+        b[12] = 194;
+        Look::strict(&b).unwrap()
+    }
+
+    #[test]
+    fn the_alien_fills_its_place_and_nothing_else() {
+        let (t, tint) = some();
+        let plain = Looks::new(t, tint, LASER);
+        let worn = plain.clone().with_alien(&an_alien());
+        let (bytes, before) = (worn.as_bytes(), plain.as_bytes());
+        assert_eq!(bytes.len(), before.len());
+        assert_eq!(&bytes[ALIEN_AT..ALIEN_AT + LOOK_BYTES], &an_alien().bytes());
+        assert_eq!(&bytes[..ALIEN_AT], &before[..ALIEN_AT]);
+        assert_eq!(
+            &bytes[ALIEN_AT + LOOK_BYTES..],
+            &before[ALIEN_AT + LOOK_BYTES..]
+        );
+        assert_eq!(
+            (worn.temperament(), worn.tint(), worn.laser()),
+            (t, tint, LASER)
+        );
+        let short = Looks::default().with_alien(&an_alien());
+        assert_eq!(short.as_bytes().len(), ALIEN_AT + LOOK_BYTES);
+        assert!(short.as_bytes()[..ALIEN_AT].iter().all(|&b| b == UNSET));
+    }
+
+    #[test]
+    fn the_alien_reads_back_over_the_avatar() {
+        let avatar = Avatar::default();
+        let base = Look::from_old(avatar);
+        let plain = Looks::new(Temperament::default(), Tint::default(), Laser::default());
+        let worn = plain.clone().with_alien(&an_alien());
+        assert_eq!(alien(Some(&worn), avatar), an_alien());
+        assert_eq!(alien(Some(&plain), avatar), base);
+        assert_eq!(alien(Some(&Looks::default()), avatar), base);
+        assert_eq!(alien(None, avatar), base);
+        let mut cut = worn.as_bytes().to_vec();
+        cut.truncate(ALIEN_AT + 8);
+        let read = alien(Some(&Looks(cut)), avatar).bytes();
+        assert_eq!(&read[..8], &an_alien().bytes()[..8]);
+        assert_eq!(&read[8..], &base.bytes()[8..]);
+        let mut odd = worn.as_bytes().to_vec();
+        odd[ALIEN_AT] = 200;
+        odd[ALIEN_AT + 11] = 250;
+        let read = alien(Some(&Looks(odd)), avatar).bytes();
+        assert_eq!((read[0], read[11]), (base.bytes()[0], base.bytes()[11]));
+        assert_eq!(&read[1..11], &an_alien().bytes()[1..11]);
+    }
+
+    #[test]
+    fn unset_names_no_option_of_any_alien_part() {
+        assert!(crate::look::SLOTS.iter().all(|s| !s.names(UNSET)));
     }
 
     #[test]

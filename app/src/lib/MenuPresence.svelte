@@ -11,6 +11,7 @@
   import { FLY_MS, MENU_LABEL, crowd, easeInOutCubic, menuSpots, spread, type MenuName, type Pt } from "./lasers";
   import { alienAt, center, firstShown, pointOn } from "./screen";
   import WorkingAlien from "./WorkingAlien.svelte";
+  import { decode } from "./look";
 
   interface Visitor { idx: number; menu: MenuName; leaving: boolean; from: Pt; t0: number }
   type Edge = { x1: number; x2: number; y: number };
@@ -149,6 +150,6 @@
   {@const m = findMember(store.view, p.v.idx)}
   {#if m}
     {@const names = tags.get(m.idx)}
-    <WorkingAlien avatar={m.avatar} seed={m.idx} at={p.at} edge={p.edge} tag={names === undefined ? null : { name: names, menu: MENU_LABEL[p.v.menu] }} member={m.idx} />
+    <WorkingAlien look={decode(m.look, m.avatar)} seed={m.idx} at={p.at} edge={p.edge} tag={names === undefined ? null : { name: names, menu: MENU_LABEL[p.v.menu] }} member={m.idx} />
   {/if}
 {/each}

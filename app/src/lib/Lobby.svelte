@@ -7,6 +7,7 @@
   import LibraryButton from "./LibraryButton.svelte";
   import FavoritesButton from "./FavoritesButton.svelte";
   import { clock } from "./invite";
+  import { decode } from "./look";
   import { company } from "./recent";
   import { DEV_HELP, ago, devBuild } from "./update";
 
@@ -36,7 +37,7 @@
       <div class="you">
         <!-- The saved alien loads with the settings; until then the button holds its place. -->
         <button type="button" class="alien" data-testid="lobby-alien" aria-label="Change your alien" aria-haspopup="dialog" title="Change your alien" onclick={changeAlien}>
-          {#if store.settingsReady}<Avatar avatar={store.settings.avatar} size={44} />{/if}
+          {#if store.settingsReady}<Avatar look={decode(store.settings.look, store.settings.avatar)} size={44} />{/if}
           <span class="pen" aria-hidden="true">✎</span>
         </button>
         <label class="field">

@@ -17,6 +17,11 @@ export type UpdateChannel = "stable" | "dev";
 /** How often your alien speaks on its own. `off` also hides the other aliens' quips and answers. */
 export type Chatter = "off" | "rare" | "lively";
 
+/** A look kept under a name: 1 to 24 characters, and the 19 bytes. */
+export interface SavedLook { name: string; look: number[] }
+export const SAVED_LOOK_COUNT = 3;
+export type SavedLooks = [SavedLook | null, SavedLook | null, SavedLook | null];
+
 /** Which look the stage card shows: `bars`, drawn in the style `stageBars` names, or a canvas visual. */
 export type StageVisual = "bars" | Visual;
 
@@ -52,6 +57,11 @@ export interface Settings {
   discordJoin: boolean;
   /** The alien the room shows beside your name. A first run draws one at random. */
   avatar: Avatar;
+  /** The alien's look: 19 bytes, one per slot (`look.ts`). `avatar` keeps the nearest 0.4.0 alien
+   * to it, so an older build still shows a valid one. */
+  look: number[];
+  /** Three places to keep a look and wear it in one click. */
+  savedLooks: SavedLooks;
   /** "Get dev builds (from main)" in Settings, About, Updates. Stable by default. */
   updateChannel: UpdateChannel;
   /** "Save every download to my library": songs downloaded from links stay in the library after
@@ -105,6 +115,9 @@ export const DEFAULT_SETTINGS: Settings = {
   // The Rust side always sends a saved avatar; this stands in only until settings load. It is
   // `DEFAULT_AVATAR`, which `settings.test.ts` checks.
   avatar: { head: "round", eyes: "two", look: "googly", mouth: "smile", top: "antennae", extra: "plain", skin: "lime", backdrop: "night" },
+  // `fromOld(DEFAULT_AVATAR)` as bytes, which `settings.test.ts` checks.
+  look: [0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 200, 200, 200, 200, 200, 200, 200, 200],
+  savedLooks: [null, null, null],
   updateChannel: "stable",
   keepDownloads: false,
   libraryCapGb: null,
@@ -131,18 +144,21 @@ export const TURN_RULE = `Turn length is ${MIN_TURN_SEC} to ${MAX_TURN_SEC} seco
  * embeddings, overrides and isolates, interlinear annotations, and direction marks. */
 const BAD_NAME_CHAR = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/u;
 
-/** A quick check before the Rust side has the last word: 1 to 32 characters, none of them
+/** A quick check before the Rust side has the last word: 1 to `max` characters, none of them
  * control or text direction characters, and something visible (`valid_name` refuses a name of
  * only Default_Ignorable_Code_Point characters and spaces). */
-export function plausibleName(name: string): boolean {
-  const n = name.trim();
+export function plausibleText(text: string, max: number): boolean {
+  const n = text.trim();
   return (
     n.length > 0 &&
-    [...n].length <= MAX_NAME_CHARS &&
+    [...n].length <= max &&
     !BAD_NAME_CHAR.test(n) &&
     n.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim().length > 0
   );
 }
+
+/** `plausibleText` for a member's name. */
+export const plausibleName = (name: string): boolean => plausibleText(name, MAX_NAME_CHARS);
 
 /** The Accent color group's choices: Album art, then the four colors. */
 export type AccentChoice = "album" | Accent;
