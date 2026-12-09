@@ -84,7 +84,7 @@ The journey's `README.md` says what the journey proves: each step, the checks th
 ## What the scripts refuse
 
 - **A second definition of a helper.** The functions of `verify.sh` are read-only once the first folder loads. A `run.sh` that defines `shot`, or any other helper, fails the check `<name> loads from journeys/<name>`, and its `run` never runs. The check's detail names the file and the line.
-- **Another journey's name.** `pipe`, `shot`, `crop_card`, `rec_start`, `rec_card`, `rec_window` and `clip` fail a check and write nothing when the name is not the journey's name or `<name>-` and more. A `gallery` line with such a name stops the journey from loading, and `ci.sh` leaves the line out.
+- **Another journey's name.** `pipe`, `shot`, `crop_card`, `crop_box`, `rec_start`, `rec_card`, `rec_window` and `clip` fail a check and write nothing when the name is not the journey's name or `<name>-` and more. A `gallery` line with such a name stops the journey from loading, and `ci.sh` leaves the line out.
 - **A folder that is not a journey.** A folder with another kind of name, or without `run.sh`, `gallery` or `README.md`, fails a check.
 - **A link.** The folder and every file in it are the journey's own. `verify.sh` sources nothing through a symlink. A linked folder, `run.sh`, `gallery` or `README.md` fails a check. `test_journeys.sh` fails for a symlink anywhere under `journeys/`, so CI runs no linked `test_*.py`.
 - **A player started directly.** `test_journeys.sh` fails for a line of a `journeys/*/*.sh` that starts `mpv`, `pw-play`, `pw-cat`, `paplay`, `aplay`, `ffplay`, `"$APP"` or `"$MOSH"` itself, and names the file and the line.

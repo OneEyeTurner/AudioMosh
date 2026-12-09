@@ -198,6 +198,7 @@ crop_card() { # crop_card <name> <log> [line]: cut a screenshot down to the stag
 
 # crop_box <name> <log> <line>: cut a screenshot down to the `box=x,y,w,h` (device pixels) of the first E2E line starting with <line>, and enlarge it 3 times.
 crop_box() {
+  own "$1" || return 1
   local r x y w h; r=$(grep "^E2E $3" "$2" | grep -o ' box=[0-9,]*' | head -n1 | cut -d= -f2)
   [ -n "$r" ] || return 0
   IFS=, read -r x y w h <<<"$r"
