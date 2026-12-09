@@ -321,14 +321,18 @@ body.shot .frame { border: 0; border-radius: 0; }
 /* A queue: its first song, and its next songs behind a chevron. */
 .unfold .chev { transition: transform .2s; }
 .unfold[aria-expanded="true"] .chev { transform: rotate(180deg); }
-.songs { display: flex; flex-direction: column; gap: 2px; padding: 6px 0 2px 164px; border-top: 1px solid var(--border); font-size: 12px; }
-@container room (max-width: 999px) { .songs { padding-left: 138px; } }
-@container room (max-width: 719px) { .songs { padding-left: 0; } }
-.songs li { max-width: 420px; }
-.songs li { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-.songs .pos { min-width: 2.6ch; font-weight: 600; font-size: 11px; color: var(--muted); }
-.songs .t { flex: 1; color: var(--text); }
-.songs li.is-next .pos, .songs li.is-next .t { color: var(--accent-text); }
+.fold-body { border-top: 1px solid var(--border); padding: 6px 0 2px 152px; }
+@container room (max-width: 999px) { .fold-body { padding-left: 126px; } }
+@container room (max-width: 719px) { .fold-body { padding-left: 0; } }
+.songs { display: flex; flex-direction: column; gap: 1px; max-width: 640px; font-size: 12.5px; }
+.qrow.fsong { min-height: 34px; padding: 3px 6px; gap: 8px; }
+.fsong .pos { min-width: 3ch; text-align: right; font-weight: 600; font-size: 11.5px; color: var(--muted); flex: none; }
+.fsong .t { flex: 1; min-width: 0; color: var(--text); }
+.fsong .tag { font-size: 11px; color: var(--accent-text); flex: none; }
+.fsong.current .tag { color: var(--green-text); }
+.fsong .dur { font-size: 12px; color: var(--muted); flex: none; }
+.fsong .tools .icon-btn { width: 26px; height: 26px; }
+.fsong.own .tools { opacity: 1; }
 .qstack { position: relative; width: 44px; height: 44px; flex: none; }
 .qstack .qtile { position: absolute; }
 .qstack .qtile:nth-child(1) { left: 8px; top: 0; opacity: .45; }
@@ -949,10 +953,10 @@ function mayMove(e) {
 /** A move keeps every slot's owner (the rounds rule holds) unless the rule lets this member move freely. */
 const freeMove = () => S.mode === "queue" && (S.move === "any" || (S.move === "host" && isHost()));
 const lockedAt = (gi) => (S.mode === "queue" && gi === 0) || (S.mode !== "queue" && S.stage?.s === "queue" && gi === S.queue.findIndex((e) => e.owner === S.stage?.m));
-/** Where song `id` may go, as indices of the room's queue. */
-function targets(id) {
+/** Where song `id` may go, as indices of the room's queue. A row's fold shows one member's songs, so a move there stays in that member's places. */
+function targets(id, free = freeMove()) {
   const from = S.queue.findIndex((e) => e.id === id), owner = S.queue[from].owner;
-  return S.queue.map((e, i) => i).filter((i) => !lockedAt(i) && (freeMove() || S.queue[i].owner === owner));
+  return S.queue.map((e, i) => i).filter((i) => !lockedAt(i) && (free || S.queue[i].owner === owner));
 }
 function applyMove(list, id, to, free) {
   const from = list.findIndex((e) => e.id === id);
@@ -1065,7 +1069,7 @@ function renderCard(k, next) {
     title = `<bdi>${esc(entries[0].title)}</bdi>`;
     sub = `${on ? "Playing" : "Up first"} · <span class="num">${fmt(entries[0].dur)}</span>`;
     const then = entries.slice(1, 3).map((e) => `${S.mode === "queue" ? `<span class="num">#${S.queue.indexOf(e) + 1}</span> ` : ""}<bdi>${esc(e.title)}</bdi>`).join(" · ");
-    more = `<span class="count num">${entries.length === 1 ? "1 song" : `${entries.length} songs`} · ${fmt(entries.reduce((t, e) => t + e.dur, 0))}</span>${then ? `<span class="then trunc">Then ${then}</span>` : ""}`;
+    more = `<span class="count num">${entries.length === 1 ? "1 song" : `${entries.length} songs`} · ${fmt(entries.reduce((t, e) => t + e.dur, 0))}</span>${then && S.unfold !== kid(k) ? `<span class="then trunc">Then ${then}</span>` : ""}`;
   } else if (song) {
     art = `<span class="art" data-cover="${kid(k)}">${cover(song.seed, 44, song.paused ? "art-paused" : "")}</span>`;
     title = `<bdi>${esc(song.title)}</bdi>`; sub = `<bdi>${esc(song.artist)}</bdi>`;
@@ -1089,22 +1093,42 @@ function renderCard(k, next) {
   } else if (S.mode === "multi" && on) {
     flair = `<span class="fl">Seat ${S.seats.findIndex((x) => keq(x, k)) + 1} of 4</span>`;
   }
-  // The rest of a queue folds behind its chevron; the next two songs show inline.
-  const open = S.unfold === kid(k);
-  const rest = entries.slice(3);
-  const unfold = rest.length ? `<button class="icon-btn unfold" data-k="unfold:${kid(k)}" data-act="unfold:${kid(k)}" aria-expanded="${open}" aria-controls="songs-${k.m}" aria-label="The rest of ${esc(what(k))}, ${rest.length} more" title="${rest.length} more">${icon("chevron", 15, "chev")}</button>` : "";
+  // A queue of two or more songs folds them all behind its chevron; closed, the next two show inline.
+  const open = isQ && entries.length > 1 && S.unfold === kid(k);
+  const unfold = isQ && entries.length > 1 ? `<button class="icon-btn unfold" data-k="unfold:${kid(k)}" data-act="unfold:${kid(k)}" aria-expanded="${open}" aria-controls="songs-${k.m}" aria-label="Every song in ${esc(what(k))}, ${entries.length}" title="${open ? "Hide the songs" : "Show every song"}">${icon("chevron", 15, "chev")}</button>` : "";
   let foot = "";
   if (S.mode === "roundRobin" && on) {
     foot += `<span class="drain" aria-hidden="true"><i data-rr-drain style="width:${(rrLeft() / S.rr.turnMs) * 100}%"></i></span>`;
     if (S.rr.overtime) foot += `<p class="hint c-foot">Time's up: this song finishes, then the turn passes</p>`;
   }
-  if (isQ && open) {
-    const list = entries.map((e, i) => ({ e, pos: S.mode === "queue" ? S.queue.indexOf(e) + 1 : i + 1 })).slice(3);
-    foot += `<ol class="songs c-foot" id="songs-${k.m}" aria-label="The rest of ${esc(what(k))}">${list.slice(0, 6).map(({ e, pos }) => `<li><span class="pos num">${S.mode === "queue" ? "#" : ""}${pos}</span><span class="t trunc"><bdi>${esc(e.title)}</bdi></span><span class="num">${fmt(e.dur)}</span></li>`).join("")}${list.length > 6 ? `<li><span class="muted">+${list.length - 6} more</span></li>` : ""}</ol>`;
+  if (open) {
+    const help = entries.some((e) => foldMovable(e)) ? `<p class="sr-only" id="grip-help-fold">Press Space to pick the song up, the arrow keys to move it, Space to put it down, or Escape to put it back.</p>` : "";
+    foot += `<div class="c-foot fold-body">${help}<ol class="songs" id="songs-${k.m}" aria-label="${esc(what(k)[0].toUpperCase() + what(k).slice(1))}, ${entries.length} songs">${entries.map((e, i) => foldSong(e, i, on)).join("")}</ol></div>`;
   }
   return `<li class="src ${on ? "on-stage" : ""} ${keq(k, next) ? "next" : ""} ${mine ? "mine" : ""}" data-card="${kid(k)}">
     ${who}<span class="c-song">${art}<span class="text"><span class="title trunc">${title}</span><span class="sub trunc">${sub}</span></span></span><span class="c-more">${more}</span><span class="c-flair">${flair}</span><span class="c-state">${stateChip(k, next)}</span><span class="c-acts">${actionFor(k)}${unfold}</span>${foot}
   </li>`;
+}
+
+/** A fold whose songs carry grips; it and the queue bar's dropdown never show the same grips at once. */
+const foldEditable = (id) => !!id && queueOf(parseKey(id).m).some((e) => foldMovable(e));
+/** Who may move a song inside a row's fold: your own songs in every mode, and the host any song in Queue mode. The playing song stays. */
+function foldMovable(e) {
+  const gi = S.queue.indexOf(e);
+  if (lockedAt(gi) || queueOf(e.owner).length < 2) return false;
+  return S.mode === "queue" ? mayMove(e) : e.owner === S.me;
+}
+/** One song in an open fold. Its place is its turn in the room's queue in Queue mode, and in its owner's queue otherwise. */
+function foldSong(e, i, rowOnStage) {
+  const gi = S.queue.indexOf(e), room = S.mode === "queue";
+  const playing = lockedAt(gi) || (i === 0 && rowOnStage);
+  const pos = room ? `#${gi + 1}` : `${i + 1}`;
+  const tag = playing ? "playing" : i === 0 ? "up first" : "";
+  const can = e.owner === S.me || isHost();
+  const grip = foldMovable(e) ? `<button type="button" class="grip" data-k="grip:${e.id}" data-grip="${e.id}" aria-label="Move ${esc(e.title)}" aria-describedby="grip-help-fold" aria-pressed="${S.grab?.id === e.id}" title="Drag to move, or press Space">${icon("grip", 14)}</button>` : `<span class="gripgap" aria-hidden="true"></span>`;
+  const tools = can ? `<span class="tools" role="group" aria-label="Change ${esc(e.title)}"><button class="icon-btn" data-k="fx:${e.id}" aria-label="Effects for ${esc(e.title)}" title="Effects" aria-expanded="false">${icon("sliders", 13)}</button><button class="icon-btn" data-k="rm:${e.id}" data-act="rm:${e.id}" aria-label="Remove ${esc(e.title)} from the queue" title="Remove">${icon("trash", 13)}</button></span>` : "";
+  const chips = (e.repeat ? `<span class="chip rep" aria-hidden="true">${icon("repeat", 10)}+${e.repeat}</span>` : "") + (e.fx ? `<span class="chip rep" aria-hidden="true">${icon("sliders", 10)}${e.fx}</span>` : "");
+  return `<li class="qrow fsong ${e.owner === S.me ? "own" : ""} ${playing ? "current" : ""} ${S.grab?.id === e.id ? "grabbed" : ""} ${S.moved?.id === e.id ? "moved" : ""}" data-id="${e.id}" data-gi="${gi}" data-flip="q${e.id}">${grip}<span class="pos num">${pos}</span><span class="t trunc"><bdi>${esc(e.title)}</bdi>${e.repeat ? `<span class="sr-only">, plays ${e.repeat} more times</span>` : ""}</span>${tag ? `<span class="tag">${tag}</span>` : ""}${chips}<span class="dur num">${fmt(e.dur)}</span>${tools}</li>`;
 }
 
 /** Folded, a source is a puck: its cover, its alien, a name, the mode's mark and its one button. */
@@ -1304,8 +1328,8 @@ document.addEventListener("click", (ev) => {
     case "kick": S.confirming = +arg; render(); document.querySelector(`[data-k="kickno:${arg}"]`)?.focus(); return;
     case "kickno": S.confirming = null; render(); document.querySelector(`[data-k="kick:${arg}"]`)?.focus(); return;
     case "kickyes": S.confirming = null; render(); document.querySelector('[data-k="crew"]')?.focus(); return;
-    case "qopen": S.qopen = !S.qopen; render(); return;
-    case "unfold": S.unfold = S.unfold === arg ? null : arg; render(); return;
+    case "qopen": S.qopen = !S.qopen; if (S.qopen && foldEditable(S.unfold)) S.unfold = null; render(); return;
+    case "unfold": S.unfold = S.unfold === arg ? null : arg; if (foldEditable(S.unfold)) S.qopen = false; render(); return;
     case "fold": S.strip = !folded(); render(); return;
     case "share": if (!LIVE[S.me]) startSharing(); else announce("The share sheet opens, as it does today."); return;
     case "stop": {
@@ -1319,7 +1343,15 @@ document.addEventListener("click", (ev) => {
     }
     case "explain-ok": S.explain = false; render(); document.querySelector('[data-k="aubar"]')?.focus(); return;
     case "again": { const e = S.queue.find((x) => x.id === +arg); if (e) e.repeat = Math.min(9, (e.repeat ?? 0) + 1); render(); return; }
-    case "rm": stageChange(() => { S.queue = S.queue.filter((x) => x.id !== +arg); }, (s) => `${describe(s)} is on stage.`); return;
+    case "rm": {
+      // The focus goes to the next song's Remove, else the one before, else the row's chevron or first button.
+      const li = t.closest("li"), near = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector('[data-k^="rm:"]')?.dataset.k;
+      const row = t.closest("[data-card]")?.dataset.card;
+      stageChange(() => { S.queue = S.queue.filter((x) => x.id !== +arg); }, (s) => `${describe(s)} is on stage.`);
+      const to = (near && document.querySelector(`[data-k="${near}"]`)) || (row && (document.querySelector(`[data-k="unfold:${row}"]`) || document.querySelector(`[data-card="${row}"] button`)));
+      to?.focus();
+      return;
+    }
     case "addfiles": stageChange(() => { S.queue.push({ id: S.nextId++, owner: S.me, title: ["Harbor Lights", "Neon Orchard", "Quiet Comet"][S.nextId % 3], dur: 200000 + (S.nextId % 5) * 13000 }); }, (s) => `${describe(s)} is on stage.`); return;
     case "addlink": if (!S.link.trim()) return; stageChange(() => { S.queue.push({ id: S.nextId++, owner: S.me, title: "Downloaded song", dur: 214000 }); S.link = ""; }, (s) => `${describe(s)} is on stage.`); return;
     case "sim": if (arg === "join") simJoin(); else simulate(arg); return;
@@ -1374,7 +1406,8 @@ document.addEventListener("pointerdown", (ev) => {
   if (!g || ev.button !== 0) return;
   ev.preventDefault();
   const id = +g.dataset.grip, row = g.closest(".qrow");
-  drag = { id, row, y0: ev.clientY, over: posOf(id), free: freeMove() && S.mode === "queue", ok: targets(id) };
+  const free = !g.closest(".fsong") && freeMove() && S.mode === "queue";
+  drag = { id, row, y0: ev.clientY, over: posOf(id), free, ok: targets(id, free) };
   g.setPointerCapture(ev.pointerId);
   row.classList.add("dragging");
   document.querySelectorAll(".qrow[data-gi]").forEach((r) => { if (!drag.ok.includes(+r.dataset.gi) && +r.dataset.id !== id) r.classList.add("dimmed"); });
@@ -1412,7 +1445,7 @@ document.addEventListener("keydown", (ev) => {
   const g = ev.target.closest?.("[data-grip]");
   if (!g) return;
   const id = +g.dataset.grip, title = S.queue[posOf(id)].title;
-  const free = freeMove() && S.mode === "queue";
+  const free = !g.closest(".fsong") && freeMove() && S.mode === "queue";
   if (ev.key === " " || ev.key === "Enter") {
     ev.preventDefault();
     if (!S.grab) { S.grab = { id, origin: S.queue.slice() }; S.announce = `Picked up ${title}, at ${shownPos(id)} of ${shownLen()}. Use the arrow keys to move it, Space to put it down, Escape to put it back.`; render(); }
@@ -1423,7 +1456,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); const origin = S.grab.origin; flip(() => { S.queue = origin; S.grab = null; S.announce = `Put back. ${title} is at ${shownPos(id)} of ${shownLen()}.`; }); return; }
   if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
     ev.preventDefault();
-    const ok = targets(id), from = posOf(id);
+    const ok = targets(id, free), from = posOf(id);
     const to = ev.key === "ArrowUp" ? [...ok].reverse().find((i) => i < from) : ok.find((i) => i > from);
     if (to === undefined) { S.announce = `${title} cannot move ${ev.key === "ArrowUp" ? "up" : "down"} any further.`; document.getElementById("announce").textContent = S.announce; return; }
     flip(() => { S.queue = applyMove(S.queue, id, to, free); settle(); S.announce = `${title}, ${shownPos(id)} of ${shownLen()}.`; });
